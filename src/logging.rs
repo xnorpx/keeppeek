@@ -1146,7 +1146,7 @@ sub_rtsp_url = "rtsp://192.0.2.44/sub"
         );
 
         let mcp_probe = format!(
-            "cfg={} parent={} medium={} long={} catalog={} thumb={} ip=192.0.2.44 uid=UID-FRONT-44 url http://127.0.0.1:8081/mcp/secret-entry?token=HandoffToken123 user=cam-user-44 pass=CamPass-9988",
+            "cfg={} parent={} medium={} long={} catalog={} thumb={} ip=192.0.2.44 uid=UID-FRONT-44 main=rtsp://192.0.2.44/main sub=rtsp://192.0.2.44/sub url http://127.0.0.1:8081/mcp/secret-entry?token=HandoffToken123 user=cam-user-44 pass=CamPass-9988",
             config_path.display(),
             dir.display(),
             medium_dir.display(),
@@ -1162,6 +1162,8 @@ sub_rtsp_url = "rtsp://192.0.2.44/sub"
         assert!(mcp_out.contains(&*long_dir.to_string_lossy()), "{mcp_out}");
         assert!(mcp_out.contains("ip=192.0.2.44"), "{mcp_out}");
         assert!(mcp_out.contains("uid=UID-FRONT-44"), "{mcp_out}");
+        assert!(mcp_out.contains("main=rtsp://192.0.2.44/main"), "{mcp_out}");
+        assert!(mcp_out.contains("sub=rtsp://192.0.2.44/sub"), "{mcp_out}");
         assert!(
             mcp_out.contains("http://127.0.0.1:8081/mcp/secret-entry?token=HandoffToken123"),
             "{mcp_out}"
@@ -1171,7 +1173,7 @@ sub_rtsp_url = "rtsp://192.0.2.44/sub"
 
         tracing::dispatcher::with_default(&dispatch, || {
             tracing::info!(
-                "log line cfg={} medium={} long={} ip=192.0.2.44 uid=UID-FRONT-44 http://127.0.0.1:8081/mcp/secret-entry?token=HandoffToken123 user=cam-user-44 pass=CamPass-9988",
+                "log line cfg={} medium={} long={} ip=192.0.2.44 uid=UID-FRONT-44 main=rtsp://192.0.2.44/main sub=rtsp://192.0.2.44/sub http://127.0.0.1:8081/mcp/secret-entry?token=HandoffToken123 user=cam-user-44 pass=CamPass-9988",
                 config_path.display(),
                 medium_dir.display(),
                 long_dir.display()
@@ -1185,6 +1187,8 @@ sub_rtsp_url = "rtsp://192.0.2.44/sub"
             long_dir.to_string_lossy().as_ref(),
             "192.0.2.44",
             "UID-FRONT-44",
+            "rtsp://192.0.2.44/main",
+            "rtsp://192.0.2.44/sub",
             "HandoffToken123",
             "cam-user-44",
             "CamPass-9988",
@@ -1198,6 +1202,8 @@ sub_rtsp_url = "rtsp://192.0.2.44/sub"
         let log_out = hub.redact_output(&mcp_probe);
         assert!(!log_out.contains("HandoffToken123"), "{log_out}");
         assert!(!log_out.contains("192.0.2.44"), "{log_out}");
+        assert!(!log_out.contains("rtsp://192.0.2.44/main"), "{log_out}");
+        assert!(!log_out.contains("rtsp://192.0.2.44/sub"), "{log_out}");
         assert!(
             !log_out.contains(&*config_path.to_string_lossy()),
             "{log_out}"

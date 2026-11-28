@@ -6944,6 +6944,8 @@ display_name = "Front Door"
             "{local_ui_url}"
         );
         assert!(!local_ui_url.contains("[REDACTED]"), "{local_ui_url}");
+        let content_text = secret_req["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(content_text.contains(local_ui_url), "{content_text}");
         let cli_cmd = secret_sc["cli_commands"][0].as_str().unwrap();
         assert!(
             cli_cmd.contains(&*config_path.to_string_lossy()),

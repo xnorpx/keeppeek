@@ -584,8 +584,16 @@ fn rebuild_sensitive_values(state: &mut HubState) {
         .collect::<Vec<_>>();
     sort_and_dedup_desc(&mut sensitive_values);
 
-    debug_assert!(secret_values.iter().all(|value| !value.is_empty()));
-    debug_assert!(sensitive_values.len() >= secret_values.len());
+    debug_assert!(
+        secret_values.iter().all(|value| !value.is_empty()),
+        "secret_values must not contain empty entries"
+    );
+    debug_assert!(
+        sensitive_values.len() >= secret_values.len(),
+        "sensitive_values (len={}) must include all secret_values (len={})",
+        sensitive_values.len(),
+        secret_values.len()
+    );
     state.secret_values = secret_values;
     state.sensitive_values = sensitive_values;
 }

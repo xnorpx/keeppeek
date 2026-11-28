@@ -301,7 +301,8 @@ fn redact_inline_assignments(text: &str) -> String {
             let value_start = start + marker.len();
             let value_end = redacted[value_start..]
                 .find(|character: char| {
-                    character.is_whitespace() || matches!(character, '&' | ',' | ';' | '"' | '\'')
+                    character.is_whitespace()
+                        || matches!(character, '&' | '#' | ',' | ';' | '"' | '\'')
                 })
                 .map_or(redacted.len(), |offset| value_start + offset);
             let candidate = &redacted[value_start..value_end];
@@ -335,10 +336,10 @@ fn is_loopback_secret_entry_url_prefix(prefix: &str) -> bool {
         return false;
     }
     let enclosing_token = before_scheme
-        .rsplit(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\''))
+        .rsplit(char::is_whitespace)
         .next()
         .unwrap_or("");
-    if enclosing_token.contains("://") {
+    if enclosing_token.contains("://") || enclosing_token.contains("//") {
         return false;
     }
     let authority = &before_path[scheme_pos + "http://".len()..];
@@ -375,6 +376,7 @@ fn is_loopback_authority(authority: &str) -> bool {
 
 fn is_valid_tcp_port(port: &str) -> bool {
     !port.is_empty()
+        && !port.starts_with('0')
         && port.bytes().all(|byte| byte.is_ascii_digit())
         && port.parse::<u16>().is_ok()
 }
@@ -623,22 +625,39 @@ mod tests {
         let with_json_quote =
             r#"{"local_ui_url":"http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890"}"#;
         assert_eq!(redactor.redact_str(with_json_quote), with_json_quote);
+        let with_markdown =
+            "[open link](http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890)";
+        assert_eq!(redactor.redact_str(with_markdown), with_markdown);
+        let with_quotes = "\"http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890\"";
+        assert_eq!(redactor.redact_str(with_quotes), with_quotes);
         assert_eq!(
             redactor.redact_str(
-                "Open http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890 (secret top-secret-hub-value cfg C:\\Users\\demo\\config.toml ip 192.0.2.10)"
+                "rtsp://admin:{secret:CAM_PASS|url}@192.0.2.10/main open http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890 (secret top-secret-hub-value cfg C:\\Users\\demo\\config.toml)"
             ),
-            "Open http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890 (secret [REDACTED] cfg C:\\Users\\demo\\config.toml ip 192.0.2.10)"
+            "rtsp://admin:{secret:CAM_PASS|url}@192.0.2.10/main open http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890 (secret [REDACTED] cfg C:\\Users\\demo\\config.toml)"
+        );
+        assert_eq!(
+            redactor.redact_str(
+                "http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890#token=FragmentSecret99"
+            ),
+            "http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890#token=[REDACTED]"
         );
 
         for disguised in [
             "https://evil.example/http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890",
             "https://evil.example/?next=http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890",
+            "https://evil.example/?next='http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890'",
+            "https://evil.example/?next=\"http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890\"",
             "https://evil.example/?x=(http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890)",
+            "//evil.example/?next=(http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890)",
             "https://evil.example/a,http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890",
             "xhttp://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890",
             "http://127.0.0.1:8081@evil.example/mcp/secret-entry?token=AbCdEf1234567890",
             "http://[::1]evil.example/mcp/secret-entry?token=AbCdEf1234567890",
             "http://[::1]:bad/mcp/secret-entry?token=AbCdEf1234567890",
+            "http://127.0.0.1:0/mcp/secret-entry?token=AbCdEf1234567890",
+            "http://[::1]:0/mcp/secret-entry?token=AbCdEf1234567890",
+            "http://127.0.0.1:00080/mcp/secret-entry?token=AbCdEf1234567890",
             "http://127.0.0.1:/mcp/secret-entry?token=AbCdEf1234567890",
             "http://127.0.0.1:notaport/mcp/secret-entry?token=AbCdEf1234567890",
             "http://127.0.0.1:8081/extra/http://127.0.0.1:8081/mcp/secret-entry?token=AbCdEf1234567890",
