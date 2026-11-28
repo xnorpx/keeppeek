@@ -590,9 +590,7 @@ fn rebuild_sensitive_values(state: &mut HubState) {
     );
     debug_assert!(
         sensitive_values.len() >= secret_values.len(),
-        "sensitive_values (len={}) must include all secret_values (len={})",
-        sensitive_values.len(),
-        secret_values.len()
+        "sensitive_values must include all secret entries"
     );
     state.secret_values = secret_values;
     state.sensitive_values = sensitive_values;

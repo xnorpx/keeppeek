@@ -339,7 +339,7 @@ fn is_loopback_secret_entry_url_prefix(prefix: &str) -> bool {
         .rsplit(char::is_whitespace)
         .next()
         .unwrap_or("");
-    if enclosing_token.contains("://") || enclosing_token.contains("//") {
+    if enclosing_token.contains("//") {
         return false;
     }
     let authority = &before_path[scheme_pos + "http://".len()..];
