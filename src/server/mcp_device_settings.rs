@@ -3381,12 +3381,14 @@ mod tests {
         let redir_port = redir_listener.local_addr().unwrap().port();
         let redir_thread = thread::spawn(move || {
             let (mut stream, _) = redir_listener.accept().unwrap();
-            let mut buf = [0_u8; 2048];
-            let _ = stream.read(&mut buf);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = read_http_request(&mut stream);
             let resp = format!(
                 "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{sink_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         });
         let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "onvif-redir");
         cfg.onvif_port = Some(redir_port);
@@ -3425,6 +3427,8 @@ mod tests {
                 body.len()
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         });
         let mut cfg2 = base_camera_config(Ipv4Addr::LOCALHOST, "onvif-foreign");
         cfg2.onvif_port = Some(foreign_port);
