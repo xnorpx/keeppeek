@@ -697,7 +697,10 @@ fn json_rpc_http_response(
     if !allow_raw {
         redactor.redact_value(&mut value);
     }
-    let bytes = serde_json::to_vec(&value).unwrap_or_default();
+    let mut bytes = serde_json::to_vec(&value).unwrap_or_default();
+    if bytes.len() > max_bytes && compact_redundant_text_when_oversized(&mut value) {
+        bytes = serde_json::to_vec(&value).unwrap_or_default();
+    }
     let final_bytes = if bytes.len() <= max_bytes {
         bytes
     } else {
@@ -717,6 +720,43 @@ fn json_rpc_http_response(
     Response::from_data("application/json", final_bytes)
         .with_status_code(status)
         .with_additional_header("Cache-Control", "no-store")
+}
+
+// ponytail: strip duplicate JSON text only on budget overflow so small tools preserve text fallback.
+fn compact_redundant_text_when_oversized(response_value: &mut Value) -> bool {
+    const COMPACT_NOTE: &str = "Structured JSON returned in structuredContent.";
+    let Some(result) = response_value
+        .get_mut("result")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    if !result.contains_key("structuredContent") {
+        return false;
+    }
+    let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut compacted = false;
+    for item in content {
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        if object.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = object.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        if text.len() > COMPACT_NOTE.len()
+            && (text.starts_with('{') || text.starts_with('['))
+            && serde_json::from_str::<Value>(text).is_ok()
+        {
+            object.insert("text".to_owned(), Value::String(COMPACT_NOTE.to_owned()));
+            compacted = true;
+        }
+    }
+    compacted
 }
 
 fn dispatch_json_rpc(
@@ -1225,7 +1265,11 @@ fn tool_search_logs(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult,
         .clamp(1, MAX_LOG_SEARCH_LIMIT);
     let truncated = snapshot.truncated || matched_count > limit;
     if matched.len() > limit {
-        matched.drain(..matched.len() - limit);
+        if args.since_sequence.is_some() {
+            matched.truncate(limit);
+        } else {
+            matched.drain(..matched.len() - limit);
+        }
     }
     ctx.audit("mcp_search_logs", None, "success");
     Ok(ToolCallResult::json(json!({
@@ -4017,6 +4061,158 @@ display_name = "Front Door"
         assert_eq!(resp.status_code, 200);
         let body = read_response_json(resp);
         assert_eq!(body["error"]["code"], ERROR_RESPONSE_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&filter_dir);
+    }
+
+    #[test]
+    fn response_byte_budget_compacts_duplicate_text_before_overflowing() {
+        let (state, router_tx) = state_with_mcp(McpConfig {
+            enabled: true,
+            max_response_bytes: crate::config::mcp::MIN_MAX_RESPONSE_BYTES,
+            ..McpConfig::default()
+        });
+        let filter_dir = std::env::temp_dir().join(format!(
+            "keeppeek-mcp-compact-budget-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&filter_dir).unwrap();
+        let (logging_service, dispatch) =
+            LoggingService::for_test(LogFilterFile::new(filter_dir.join("log-filter")), "trace");
+        let state = state.with_logging(logging_service);
+        let payload = "y".repeat(160);
+        tracing::dispatcher::with_default(&dispatch, || {
+            for index in 0..10 {
+                tracing::info!(target: "keeppeek::compact_budget", "entry {index} {payload}");
+            }
+        });
+        let resp = super::super::handle_request(
+            &mcp_post_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 100,
+                    "method": "tools/call",
+                    "params": { "name": "search_logs", "arguments": { "limit": 10 } }
+                }),
+                Vec::new(),
+                "127.0.0.1:50000",
+            ),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(resp.status_code, 200);
+        let body = read_response_json(resp);
+        assert!(body.get("error").is_none(), "{body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["entries"]
+                .as_array()
+                .map(Vec::len),
+            Some(10)
+        );
+        assert_eq!(
+            body["result"]["content"][0]["text"],
+            "Structured JSON returned in structuredContent."
+        );
+        let _ = std::fs::remove_dir_all(&filter_dir);
+    }
+
+    #[test]
+    fn search_logs_since_sequence_advances_chronologically_without_dropping_oldest() {
+        let (state, router_tx) = state_with_mcp(McpConfig {
+            enabled: true,
+            ..McpConfig::default()
+        });
+        let filter_dir = std::env::temp_dir().join(format!(
+            "keeppeek-mcp-log-cursor-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&filter_dir).unwrap();
+        let (logging_service, dispatch) =
+            LoggingService::for_test(LogFilterFile::new(filter_dir.join("log-filter")), "trace");
+        let state = state.with_logging(logging_service);
+        tracing::dispatcher::with_default(&dispatch, || {
+            for index in 1..=6 {
+                tracing::info!(target: "keeppeek::cursor", "seq-msg-{index}");
+            }
+        });
+
+        // Without since_sequence, return the newest entries.
+        let tail = call_mcp_tool(
+            &state,
+            &router_tx,
+            201,
+            "search_logs",
+            json!({ "target": "keeppeek::cursor", "limit": 2 }),
+        );
+        let tail_entries = tail["result"]["structuredContent"]["entries"]
+            .as_array()
+            .unwrap();
+        assert_eq!(tail_entries.len(), 2);
+        assert_eq!(tail["result"]["structuredContent"]["truncated"], true);
+        assert!(
+            tail_entries[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-5")
+        );
+        assert!(
+            tail_entries[1]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-6")
+        );
+
+        // With since_sequence, advance chronologically in pages of 2 without gaps.
+        let page1 = call_mcp_tool(
+            &state,
+            &router_tx,
+            202,
+            "search_logs",
+            json!({ "target": "keeppeek::cursor", "since_sequence": 0, "limit": 2 }),
+        );
+        let page1_entries = page1["result"]["structuredContent"]["entries"]
+            .as_array()
+            .unwrap();
+        assert_eq!(page1_entries.len(), 2);
+        assert_eq!(page1["result"]["structuredContent"]["truncated"], true);
+        assert!(
+            page1_entries[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-1")
+        );
+        assert!(
+            page1_entries[1]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-2")
+        );
+        let cursor1 = page1_entries[1]["sequence"].as_u64().unwrap();
+
+        let page2 = call_mcp_tool(
+            &state,
+            &router_tx,
+            203,
+            "search_logs",
+            json!({ "target": "keeppeek::cursor", "since_sequence": cursor1, "limit": 2 }),
+        );
+        let page2_entries = page2["result"]["structuredContent"]["entries"]
+            .as_array()
+            .unwrap();
+        assert_eq!(page2_entries.len(), 2);
+        assert_eq!(page2["result"]["structuredContent"]["truncated"], true);
+        assert!(
+            page2_entries[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-3")
+        );
+        assert!(
+            page2_entries[1]["message"]
+                .as_str()
+                .unwrap()
+                .contains("seq-msg-4")
+        );
+
         let _ = std::fs::remove_dir_all(&filter_dir);
     }
 

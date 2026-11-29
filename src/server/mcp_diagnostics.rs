@@ -161,13 +161,13 @@ pub(super) fn get_recording_coverage(
     if let Some(camera_id) = requested_camera {
         camera_access::require_camera(&access, camera_id)?;
     }
-    let query_string = build_coverage_query_string(map, requested_camera)?;
     let max_segments = clamp_usize(
         optional_u64(map, "max_segments")?,
         COVERAGE_SEGMENTS_PER_STREAM_DEFAULT,
         1,
         COVERAGE_SEGMENTS_PER_STREAM_MAX,
     );
+    let query_string = build_coverage_query_string(map, requested_camera, max_segments)?;
     let request = rouille::Request::fake_http(
         "GET",
         format!("/api/recording-coverage?{query_string}"),
@@ -602,6 +602,7 @@ fn event_hit_json(hit: EventSearchHit) -> Value {
 fn build_coverage_query_string(
     map: &Map<String, Value>,
     requested_camera: Option<&str>,
+    max_segments: usize,
 ) -> Result<String, ControlCommandError> {
     let now_ms = unix_time_ms();
     let end_ms = optional_u64(map, "end_ms")?.unwrap_or(now_ms);
@@ -631,8 +632,13 @@ fn build_coverage_query_string(
     serializer.append_pair("start_ms", &start_ms.to_string());
     serializer.append_pair("end_ms", &end_ms.to_string());
     serializer.append_pair("page_size", &page_size.to_string());
+    serializer.append_pair("max_segments", &max_segments.to_string());
+    serializer.append_pair("include_buckets", "false");
     if let Some(minimum_gap_ms) = optional_u64(map, "minimum_gap_ms")? {
         serializer.append_pair("minimum_gap_ms", &minimum_gap_ms.to_string());
+    }
+    if let Some(camera_id) = requested_camera {
+        serializer.append_pair("camera_id", camera_id);
     }
     if let Some(stream) = optional_nonempty_str(map, "stream")? {
         serializer.append_pair("stream", stream);
@@ -643,8 +649,7 @@ fn build_coverage_query_string(
     if let Some(group) = optional_nonempty_str(map, "group")? {
         serializer.append_pair("group", group);
     }
-    let search = requested_camera.or(optional_nonempty_str(map, "search")?);
-    if let Some(search) = search {
+    if let Some(search) = optional_nonempty_str(map, "search")? {
         serializer.append_pair("search", search);
     }
     Ok(serializer.finish())
@@ -1558,6 +1563,10 @@ mod tests {
         let returned_cameras = allowed["cameras"].as_array().unwrap();
         assert_eq!(returned_cameras.len(), 1);
         assert_eq!(returned_cameras[0]["camera_id"], front_id);
+        for stream in returned_cameras[0]["streams"].as_array().unwrap() {
+            assert!(stream["buckets"].as_array().unwrap().is_empty());
+            assert!(stream["gaps"].as_array().unwrap().len() <= 4);
+        }
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);

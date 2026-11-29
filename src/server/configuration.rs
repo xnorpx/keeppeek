@@ -3623,7 +3623,7 @@ fn configuration_domains(state: &ServerState) -> Vec<proto::ConfigurationDomain>
         (
             "groups",
             "Groups",
-            "/groups",
+            "/settings#groups",
             "keeppeek.group-admin.v1",
             false,
         ),
@@ -5307,6 +5307,18 @@ redirect_uri = "https://keeppeek.example/auth/callback"
         assert!(plan_bytes <= CONTROL_MESSAGE_BUDGET_BYTES);
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn groups_domain_points_to_existing_settings_groups_anchor() {
+        let state = ServerState::empty();
+        let domains = configuration_domains(&state);
+        let groups = domains
+            .iter()
+            .find(|domain| domain.domain_id == "groups")
+            .expect("groups domain must exist");
+        assert_eq!(groups.owner_path, "/settings#groups");
+        assert_eq!(groups.capability_id, "keeppeek.group-admin.v1");
     }
 
     fn nearest_rank(sorted: &[u128], percentile: usize) -> u128 {

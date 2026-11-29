@@ -17,6 +17,9 @@ pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 const DEPTH_LIMIT_PLACEHOLDER: &str = "[REDACTED:DEPTH_LIMIT]";
 const MAX_REDACTION_DEPTH: usize = 64;
 const MIN_RAW_SUBSTRING_SECRET_BYTES: usize = 4;
+// Require token boundaries for short identifier-shaped secrets so configured usernames
+// such as "admin" do not corrupt "local-administrator" or "keeppeek.group-admin.v1".
+const MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES: usize = 16;
 
 const OPAQUE_ID_KEYS: &[&str] = &[
     "plan_id",
@@ -113,7 +116,7 @@ impl SecretRedactor {
         let mut redacted = text.to_owned();
         for sensitive in &self.sensitive_values {
             if !sensitive.is_empty() {
-                redacted = redacted.replace(sensitive, REDACTED_PLACEHOLDER);
+                redacted = replace_sensitive_value(&redacted, sensitive);
             }
         }
         redacted = redact_url_userinfo(&redacted);
@@ -220,6 +223,77 @@ fn is_opaque_id_key(key: &str) -> bool {
     OPAQUE_ID_KEYS
         .iter()
         .any(|opaque| key.eq_ignore_ascii_case(opaque))
+}
+
+fn requires_identifier_boundary(sensitive: &str) -> bool {
+    sensitive.len() < MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES
+        && sensitive
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+const fn is_identifier_part(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn has_identifier_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
+    if let Some(&prev) = start.checked_sub(1).and_then(|idx| bytes.get(idx)) {
+        if is_identifier_part(prev) {
+            return false;
+        }
+        if matches!(prev, b'-' | b'.')
+            && start
+                .checked_sub(2)
+                .and_then(|idx| bytes.get(idx))
+                .is_some_and(|&outer| is_identifier_part(outer))
+        {
+            return false;
+        }
+    }
+    if let Some(&next) = bytes.get(end) {
+        if is_identifier_part(next) {
+            return false;
+        }
+        if matches!(next, b'-' | b'.')
+            && bytes
+                .get(end + 1)
+                .is_some_and(|&outer| is_identifier_part(outer))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn replace_sensitive_value(text: &str, sensitive: &str) -> String {
+    if !requires_identifier_boundary(sensitive) {
+        return text.replace(sensitive, REDACTED_PLACEHOLDER);
+    }
+    let bytes = text.as_bytes();
+    let mut output: Option<String> = None;
+    let mut emit_from = 0;
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find(sensitive) {
+        let start = search_from + offset;
+        let end = start + sensitive.len();
+        if has_identifier_boundary(bytes, start, end) {
+            let buffer = output.get_or_insert_with(|| String::with_capacity(text.len()));
+            buffer.push_str(&text[emit_from..start]);
+            buffer.push_str(REDACTED_PLACEHOLDER);
+            emit_from = end;
+            search_from = end;
+        } else {
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            search_from = start + step;
+        }
+    }
+    output.map_or_else(
+        || text.to_owned(),
+        |mut buffer| {
+            buffer.push_str(&text[emit_from..]);
+            buffer
+        },
+    )
 }
 
 fn percent_encode_rfc3986(value: &str) -> String {
@@ -382,15 +456,80 @@ fn is_valid_tcp_port(port: &str) -> bool {
 }
 
 fn apply_log_hub_preserving_secret_refs(hub: &LogHub, text: &str) -> String {
-    if !text.contains("{secret:") {
-        return hub.redact_secrets_only(text);
-    }
     let mut preserved = Vec::new();
-    let masked = mask_secret_ref_spans(text, &mut preserved);
+    let masked = if text.contains("{secret:") {
+        mask_secret_ref_spans(text, &mut preserved)
+    } else {
+        text.to_owned()
+    };
     let mut output = hub.redact_secrets_only(&masked);
+    if output != masked {
+        let mut preserved_idents = Vec::new();
+        let ident_masked = mask_protected_identifier_tokens(&masked, hub, &mut preserved_idents);
+        if !preserved_idents.is_empty() {
+            output = hub.redact_secrets_only(&ident_masked);
+            for (token, original) in preserved_idents {
+                output = output.replace(&token, &original);
+            }
+        }
+    }
     for (token, original) in preserved {
         output = output.replace(&token, &original);
     }
+    output
+}
+
+fn mask_protected_identifier_tokens(
+    text: &str,
+    hub: &LogHub,
+    preserved: &mut Vec<(String, String)>,
+) -> String {
+    let bytes = text.as_bytes();
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if !(bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-' | b'.')) {
+            index += 1;
+            continue;
+        }
+        let raw_start = index;
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-' | b'.'))
+        {
+            index += 1;
+        }
+        let mut start = raw_start;
+        let mut end = index;
+        while start < end && matches!(bytes[start], b'.' | b'-') {
+            start += 1;
+        }
+        while end > start && matches!(bytes[end - 1], b'.' | b'-') {
+            end -= 1;
+        }
+        let Some(token) = text.get(start..end) else {
+            continue;
+        };
+        if token.is_empty() || token.starts_with("__KEEPPEEK_") {
+            continue;
+        }
+        let token_redacted = hub.redact_secrets_only(token);
+        if token_redacted == token || token_redacted == REDACTED_PLACEHOLDER {
+            continue;
+        }
+        let remaining_bytes: usize = token_redacted
+            .split(REDACTED_PLACEHOLDER)
+            .map(str::len)
+            .sum();
+        if token.len().saturating_sub(remaining_bytes) < MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES {
+            output.push_str(&text[cursor..start]);
+            let placeholder = format!("__KEEPPEEK_SAFE_IDENT_{}__", preserved.len());
+            preserved.push((placeholder.clone(), token.to_owned()));
+            output.push_str(&placeholder);
+            cursor = end;
+        }
+    }
+    output.push_str(&text[cursor..]);
     output
 }
 
@@ -675,5 +814,44 @@ mod tests {
             hub.redact_output(loopback),
             "http://127.0.0.1:8081/mcp/secret-entry?token=[REDACTED]"
         );
+    }
+
+    #[test]
+    fn short_username_redaction_preserves_compound_identifiers() {
+        let secrets = Secrets::from_map(BTreeMap::from([
+            ("CAMERA_USERNAME".to_owned(), "admin".to_owned()),
+            (
+                "LONG_API_KEY".to_owned(),
+                "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            ),
+        ]));
+        let hub = LogHub::default();
+        hub.set_sensitive_values(["admin".to_owned()]);
+        for redactor in [
+            SecretRedactor::new(&secrets, Vec::new(), None),
+            SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
+        ] {
+            let mut payload = json!({
+                "principal_id": "local-administrator",
+                "owner_kind": "keeppeek.group-admin.v1",
+                "role_label": "administrator",
+                "group_slug": "group-admin",
+                "standalone_username": "admin",
+                "inline_user": "user=admin host=192.0.2.10",
+                "sentence_user": "leaked admin.",
+                "embedded_detail": "prefix_550e8400-e29b-41d4-a716-446655440000_end"
+            });
+
+            redactor.redact_value(&mut payload);
+
+            assert_eq!(payload["principal_id"], "local-administrator");
+            assert_eq!(payload["owner_kind"], "keeppeek.group-admin.v1");
+            assert_eq!(payload["role_label"], "administrator");
+            assert_eq!(payload["group_slug"], "group-admin");
+            assert_eq!(payload["standalone_username"], REDACTED_PLACEHOLDER);
+            assert_eq!(payload["inline_user"], "user=[REDACTED] host=192.0.2.10");
+            assert_eq!(payload["sentence_user"], "leaked [REDACTED].");
+            assert_eq!(payload["embedded_detail"], "prefix_[REDACTED]_end");
+        }
     }
 }
