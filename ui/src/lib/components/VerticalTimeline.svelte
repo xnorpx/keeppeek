@@ -521,7 +521,15 @@
 					{playheadMs === null ? '--:-- UTC' : `${formatTime(playheadMs)} UTC`}
 				</span>
 			</div>
-			<div class="flex items-center">
+			<div class="flex items-center gap-1">
+				{#if isLiveDay}
+					<span
+						data-timeline-live-badge
+						class="mr-1 grid h-4 place-items-center rounded-[2px] bg-live px-1.5 font-mono text-2xs font-semibold tracking-caps text-white"
+					>
+						LIVE
+					</span>
+				{/if}
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -625,7 +633,9 @@
 				>
 					{#if tick.major}
 						<span
-							class="w-12 -translate-y-1/2 pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
+							class="w-12 {!paperFrame && tick.top < 8
+								? 'translate-y-0'
+								: '-translate-y-1/2'} pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
 						>
 							{formatTime(tick.timestampMs)}
 						</span>
@@ -766,18 +776,18 @@
 			{/each}
 
 			{#if isLiveDay}
-				<div
-					class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center {paperFrame
-						? ''
-						: 'flex-row-reverse'}"
-				>
-					<span
-						class="grid h-3.5 w-12 place-items-center rounded-[2px] bg-live font-mono text-2xs font-semibold tracking-caps text-white"
-					>
-						LIVE
-					</span>
-					<span class="h-px flex-1 bg-live"></span>
-				</div>
+				{#if paperFrame}
+					<div class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center">
+						<span
+							class="grid h-3.5 w-12 place-items-center rounded-[2px] bg-live font-mono text-2xs font-semibold tracking-caps text-white"
+						>
+							LIVE
+						</span>
+						<span class="h-px flex-1 bg-live"></span>
+					</div>
+				{:else}
+					<div class="pointer-events-none absolute inset-x-0 top-0 z-20 h-px bg-live"></div>
+				{/if}
 			{/if}
 
 			{#if playheadTop !== null && displayedPlayheadMs !== null}

@@ -1938,7 +1938,7 @@
 				<nav class="flex items-center justify-center gap-3 py-2" aria-label="Event result pages">
 					<button
 						type="button"
-						class="h-9 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40"
+						class="h-11 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40 md:h-9"
 						disabled={pageIndex <= pageTokenBase || loading}
 						onclick={showNewerEvents}
 					>
@@ -1949,7 +1949,7 @@
 					</span>
 					<button
 						type="button"
-						class="h-9 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40"
+						class="h-11 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40 md:h-9"
 						disabled={loadingEarlier || loading || !nextPageToken}
 						onclick={() => void showEarlierEvents()}
 					>

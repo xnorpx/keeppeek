@@ -148,15 +148,15 @@
 	}
 
 	function formatUtc(ms: number): string {
-		return new Date(ms).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
+		return new Date(ms)
+			.toISOString()
+			.replace('T', ' ')
+			.replace('.000Z', ' UTC')
+			.replace('Z', ' UTC');
 	}
 
-	function formatLocal(ms: number): string {
-		return new Date(ms).toLocaleTimeString([], {
-			hour: '2-digit',
-			minute: '2-digit',
-			second: '2-digit'
-		});
+	function formatUtcTime(ms: number): string {
+		return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
 	}
 
 	function currentCadence():
@@ -592,7 +592,7 @@
 			>
 				<div class="mb-2 flex items-center justify-between text-xs">
 					<span class="font-medium">
-						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatLocal(
+						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatUtcTime(
 							activeSample.actualTimeMs
 						)}
 					</span>
@@ -653,7 +653,7 @@
 						</div>
 						<div class="flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
 							<span class="font-mono font-medium" title={formatUtc(entry.actualTimeMs)}>
-								{formatLocal(entry.actualTimeMs)}
+								{formatUtcTime(entry.actualTimeMs)}
 							</span>
 							<span class="text-2xs text-text-muted">
 								{entry.codec} · {entry.width}×{entry.height}
@@ -671,7 +671,7 @@
 							<span>{timelapseGapLabel(entry.reason)}</span>
 						</div>
 						<p class="mt-2 font-mono text-2xs text-text-muted">
-							{formatLocal(entry.startMs)} – {formatLocal(entry.endMs)}
+							{formatUtcTime(entry.startMs)} – {formatUtcTime(entry.endMs)}
 						</p>
 						<p class="mt-1 text-2xs text-text-muted">
 							Omitted interval ({formatDurationCompact(Math.max(0, entry.endMs - entry.startMs))});

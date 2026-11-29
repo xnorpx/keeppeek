@@ -327,13 +327,13 @@
 </script>
 
 <section
-	class="relative h-40 overflow-hidden border-y bg-card/95"
+	class="relative h-[10.25rem] overflow-hidden border-y bg-card/95 md:h-40"
 	aria-label="Recording timeline"
 	aria-busy={loading}
 	data-timeline-orientation="horizontal"
 	data-timeline-zoom={zoomLevel.label}
 >
-	<header class="flex h-10 items-center justify-between border-b px-3">
+	<header class="flex h-11 items-center justify-between border-b px-3 md:h-10">
 		<div class="flex min-w-0 items-center gap-2">
 			<span class="text-xs font-semibold">Timeline</span>
 			<span class="font-mono text-[10px] text-muted-foreground tabular-nums">

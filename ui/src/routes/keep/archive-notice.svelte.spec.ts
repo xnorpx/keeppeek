@@ -675,3 +675,154 @@ it('discards a scrub cursor that finishes opening after Close', async () => {
 		dispose();
 	}
 });
+
+it('clears a transient startup error once fallback playback decodes and avoids dual banners', async () => {
+	const original = window.location.href;
+	const failedMain = cursor('failed-main');
+	failedMain.playback.streamId = 'main';
+	const recoveredSub = cursor('recovered-sub');
+	const mainRecording = { ...recording, stream: 'main' as const, url: 'stored:front:main' };
+	const open = vi
+		.fn()
+		.mockResolvedValueOnce(failedMain.playback)
+		.mockResolvedValueOnce(recoveredSub.playback);
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{
+				id: 'front',
+				name: 'Front',
+				profiles: [
+					{ stream: 'main', encoding: 'H264' },
+					{ stream: 'sub', encoding: 'H264' }
+				]
+			}
+		],
+		getHealth: async () => null,
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async () => [{ segments: [mainRecording, recording], events: [] }],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: open
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=front&stream=main&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());
+		failedMain.emitError('Main stream failed before its first frame.');
+		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+		await expect.element(page.getByText(/Playing Sub instead\./)).toBeVisible();
+		await vi.waitFor(() => expect(recoveredSub.playback.setPlaying).toHaveBeenCalled());
+		recoveredSub.emitError('Sub stream delayed before first frame.');
+		await expect.element(page.getByText('Playback unavailable', { exact: true })).toBeVisible();
+		await expect.element(page.getByText(/Playing Sub instead\./)).not.toBeInTheDocument();
+
+		const video = document.querySelector('video')!;
+		Object.defineProperty(video, 'readyState', {
+			configurable: true,
+			value: HTMLMediaElement.HAVE_CURRENT_DATA,
+			writable: true
+		});
+		Object.defineProperty(video, 'currentSrc', {
+			configurable: true,
+			value: video.src,
+			writable: true
+		});
+		Object.defineProperty(video, 'videoWidth', { configurable: true, value: 640 });
+		Object.defineProperty(video, 'videoHeight', { configurable: true, value: 360 });
+		video.dispatchEvent(new Event('loadeddata'));
+
+		await expect
+			.element(page.getByText('Playback unavailable', { exact: true }))
+			.not.toBeInTheDocument();
+	} finally {
+		window.history.replaceState(null, '', original);
+		failedMain.dispose();
+		recoveredSub.dispose();
+	}
+});
+
+it('selects recorded sub stream immediately when health reports main is unrecorded', async () => {
+	const original = window.location.href;
+	const subCursor = cursor('sub-only');
+	const mainRecording = { ...recording, stream: 'main' as const, url: 'stored:front:main' };
+	const open = vi.fn().mockResolvedValue(subCursor.playback);
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{
+				id: 'front',
+				name: 'Front',
+				profiles: [
+					{ stream: 'main', encoding: 'H264' },
+					{ stream: 'sub', encoding: 'H264' }
+				]
+			},
+			{ id: 'back', name: 'Back', profiles: [{ stream: 'sub', encoding: 'H264' }] }
+		],
+		getHealth: async () => ({
+			cameras: [
+				{
+					id: 'front',
+					configured_profiles: [],
+					dimensions: {
+						recording_video_stream_ids: ['front/sub'],
+						recorded_main_duration_ms: 0,
+						recorded_sub_duration_ms: 60_000
+					}
+				}
+			]
+		}),
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async () => [{ segments: [mainRecording, recording], events: [] }],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: open
+	});
+	try {
+		await page.viewport(390, 844);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=front&stream=main&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+		expect(open.mock.calls[0]?.[0]).toMatchObject({ streamId: 'sub' });
+
+		const compareLabel = page.getByText('Compare with', { exact: false }).element();
+		const compareSelect = compareLabel.querySelector('select')!;
+		expect(compareSelect.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+		expect(getComputedStyle(compareLabel).whiteSpace).toBe('nowrap');
+
+		const digitalLabel = document.querySelector<HTMLElement>(
+			'[data-keep-media-frame] [data-digital-zoom-controls] .text-text-muted'
+		)!;
+		expect(getComputedStyle(digitalLabel).color).toBe('rgb(226, 232, 240)');
+
+		await page.viewport(1280, 800);
+		await page.getByLabelText('Quality').selectOptions('low');
+		await expect.element(page.getByText(/Playing Main instead\./)).not.toBeInTheDocument();
+		expect(open).toHaveBeenCalledOnce();
+	} finally {
+		window.history.replaceState(null, '', original);
+		subCursor.dispose();
+	}
+});

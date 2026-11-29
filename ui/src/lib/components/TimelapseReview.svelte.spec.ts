@@ -92,4 +92,49 @@ describe('TimelapseReview', () => {
 			.toBe('20');
 		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 	});
+
+	it('displays sampled frame timestamps in UTC matching Actual range', async () => {
+		const sampleTimeMs = Date.UTC(2026, 10, 29, 18, 53, 48, 618);
+		const response: TimelapsePlanResponse = {
+			...planResponse(1),
+			requestedStartMs: Date.UTC(2026, 10, 29, 18, 0, 0),
+			requestedEndMs: Date.UTC(2026, 10, 29, 19, 0, 0),
+			items: [
+				{
+					kind: 'sample',
+					index: 0,
+					requestedTimeMs: sampleTimeMs,
+					actualTimeMs: sampleTimeMs,
+					recordingId: 'rec-1',
+					fragmentSequence: 1n,
+					sampleOrdinal: 0,
+					sampleToken: new Uint8Array([1]),
+					tokenKey: 'tok-1',
+					codec: 'h265',
+					width: 640,
+					height: 360,
+					encodedBytes: 2048
+				}
+			]
+		};
+		context.control.mockReturnValue({
+			planTimelapse: vi.fn().mockResolvedValue(response),
+			listExports: vi.fn().mockResolvedValue([]),
+			fetchTimelapseSampleWindow: vi.fn()
+		});
+
+		const { container } = await render(TimelapseReview, {
+			props: {
+				sourceId: 'cam-1',
+				sourceName: 'Deck',
+				streamId: 'sub',
+				anchorMs: Date.UTC(2026, 10, 29, 19, 0, 0),
+				onseek: vi.fn()
+			}
+		});
+
+		await expect
+			.poll(() => container.querySelector('[data-timelapse-sample-card]')?.textContent ?? '')
+			.toContain('18:53:48 UTC');
+	});
 });

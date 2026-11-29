@@ -208,6 +208,9 @@
 	const exportKey = $derived(exportSelectionKey(cameraId, selected, exportSeedEvent));
 	let exportReturnHref = $state<string | null>(null);
 	let configuredFrameRates = $state.raw<ReadonlyMap<string, number>>(new Map());
+	let recordedStreamsByCamera = $state.raw<ReadonlyMap<string, ReadonlySet<RecordedStreamId>>>(
+		new Map()
+	);
 	let coldSeekTimestampMs: number | null = $state(null);
 	let coldSeekElapsedMs = $state(0);
 	let coldSeekStartedAt = 0;
@@ -679,6 +682,26 @@
 				)
 			)
 		);
+		const recordedMap = new Map<string, ReadonlySet<RecordedStreamId>>();
+		for (const camera of health?.cameras ?? []) {
+			const dimensions = camera.dimensions;
+			if (!dimensions || dimensions.recording_video_stream_ids.length === 0) continue;
+			const recorded = new Set<RecordedStreamId>();
+			if (
+				dimensions.recorded_main_duration_ms > 0 ||
+				dimensions.recording_video_stream_ids.some((id) => id === 'main' || id.endsWith('/main'))
+			) {
+				recorded.add('main');
+			}
+			if (
+				dimensions.recorded_sub_duration_ms > 0 ||
+				dimensions.recording_video_stream_ids.some((id) => id === 'sub' || id.endsWith('/sub'))
+			) {
+				recorded.add('sub');
+			}
+			if (recorded.size > 0) recordedMap.set(camera.id, recorded);
+		}
+		recordedStreamsByCamera = recordedMap;
 	}
 
 	async function loadRouteRecordings(route: KeepRoute, version: number): Promise<void> {
@@ -838,7 +861,16 @@
 			exactMoment: boolean;
 		}
 	): Promise<void> {
-		const selection = chooseRecordedStream(available, requestedStream);
+		const covering =
+			timestampMs !== undefined && exactMoment
+				? available.filter(
+						(segment) => timestampMs >= segment.start_time_ms && timestampMs < segment.end_time_ms
+					)
+				: [];
+		const selection = chooseRecordedStream(
+			covering.length > 0 ? covering : available,
+			requestedStream
+		);
 		if (selection.selectedStream === null) {
 			await selectSegment(null);
 			playerError = unsupportedRecordedPlaybackMessage(selection);
@@ -898,8 +930,13 @@
 		requestedStream: RecordedStreamId | null,
 		preference = recordedPreference(playbackPreferences, cameraId)
 	): RecordedStreamSelection {
+		const availableSet = new Set(availableSegments.map((segment) => segment.stream));
+		const recordedStreams = recordedStreamsByCamera.get(cameraId);
+		const filteredStreams = recordedStreams
+			? new Set([...availableSet].filter((candidate) => recordedStreams.has(candidate)))
+			: availableSet;
 		const selection = selectRecordedStream(selectedCamera, {
-			availableStreams: new Set(availableSegments.map((segment) => segment.stream)),
+			availableStreams: filteredStreams.size > 0 ? filteredStreams : availableSet,
 			requestedStream,
 			preference,
 			isEncodingSupported: browserSupportsRecordedEncoding
@@ -1616,9 +1653,21 @@
 		releaseSecondaryLoads();
 	}
 
+	function videoHasDecodedFrame(): boolean {
+		return (
+			playbackUrl !== null &&
+			video !== null &&
+			video.currentSrc === playbackUrl &&
+			video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+			video.videoWidth > 0 &&
+			video.videoHeight > 0
+		);
+	}
+
 	function handlePlayerLoadedData(): void {
 		clearPlaybackStartupTimer();
 		playbackStartupPhase = 'first-frame';
+		playerError = null;
 		const shouldAnimate = cameraSwitchPending;
 		clearStillPreview();
 		if (!shouldAnimate) return;
@@ -1707,6 +1756,10 @@
 		playbackStartupTimer = setTimeout(() => {
 			playbackStartupTimer = null;
 			if (version !== playbackVersion || playbackStartupPhase === 'first-frame') return;
+			if (videoHasDecodedFrame()) {
+				handlePlayerLoadedData();
+				return;
+			}
 			void handlePlaybackFailure(
 				`No ${expected} arrived within ${timeoutMs / 1_000} seconds.`,
 				version,
@@ -1743,6 +1796,7 @@
 				selectedFallbackStream = fallbackStream;
 				selectedPlaybackVariant = fallbackStream;
 				stream = fallbackStream;
+				playerError = null;
 				playbackNotice = `${safePlaybackFailure(message, failedSegment.stream)} Playing ${streamLabel(fallbackStream)} instead.`;
 				playbackFailureHandling = false;
 				await selectSegment(target.segment, target.offsetSeconds, play);
@@ -1750,8 +1804,15 @@
 				return;
 			}
 		}
+		if (videoHasDecodedFrame()) {
+			handlePlayerLoadedData();
+			playbackFailureHandling = false;
+			return;
+		}
 		cameraSwitchPending = false;
 		cameraSwitchAnimating = false;
+		playbackNotice = null;
+		pauseFailedPlaybackSource();
 		playerError = terminalPlaybackFailure(message, failedSegment.stream);
 		releaseSecondaryLoads();
 		playbackFailureHandling = false;
@@ -2118,8 +2179,18 @@
 		try {
 			if (reusablePlayback && previousPlayback) {
 				await reuseStoredSegment(previousPlayback, segment, requestedTimestampMs, version);
-			} else
-				await openStoredSegment(segment, requestedTimestampMs, play, version, previousPlayback);
+			} else {
+				let previous = previousPlayback;
+				if (previous) {
+					previous.setPlaying(false);
+					if (previous.sourceId === cameraId && previous.streamId !== segment.stream) {
+						await closeStoredPlayback();
+						if (version !== playbackVersion) return;
+						previous = null;
+					}
+				}
+				await openStoredSegment(segment, requestedTimestampMs, play, version, previous);
+			}
 		} finally {
 			if (playbackSourceCommitVersion === version) playbackSourceCommitVersion = null;
 		}
@@ -2925,6 +2996,12 @@
 			playbackSourceCommitVersion === playbackVersion
 		)
 			return;
+		if (
+			videoHasDecodedFrame() &&
+			(playbackStartupPhase !== 'first-frame' || playerError !== null)
+		) {
+			handlePlayerLoadedData();
+		}
 		playing = true;
 		rememberPlayIntent(true);
 		shuttleDirection = 1;
@@ -3239,11 +3316,11 @@
 			</div>
 
 			{#if cameras.length > 1 && cameraId && playheadMs !== null}
-				<label class="inline-flex min-h-11 items-center gap-2 text-sm"
+				<label class="inline-flex min-h-11 shrink-0 items-center gap-2 text-sm whitespace-nowrap"
 					>Compare with
 					<select
 						value=""
-						class="h-9 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
 						onchange={(event) => {
 							const id = event.currentTarget.value;
 							event.currentTarget.value = '';
@@ -3514,6 +3591,9 @@
 											onloadedmetadata={applyPendingSeek}
 											ondurationchange={applyPendingSeek}
 											onloadeddata={handlePlayerLoadedData}
+											oncanplay={() => {
+												if (videoHasDecodedFrame()) handlePlayerLoadedData();
+											}}
 											onseeked={clearStillPreview}
 											ontimeupdate={updatePlayhead}
 											onended={handleEnded}
@@ -3728,6 +3808,7 @@
 		.keep-view {
 			display: flex;
 			flex-direction: column;
+			padding-bottom: 0.25rem;
 		}
 		.keep-command-bar {
 			flex-shrink: 0;
@@ -3735,16 +3816,25 @@
 		.keep-view-content {
 			flex: 1;
 		}
+		.keep-view-content:has(> [data-keep-timeline-layout]) {
+			overflow-y: hidden;
+		}
 		[data-keep-timeline-layout] {
 			display: flex;
-			height: auto;
+			height: 100%;
+			min-height: 0;
 			flex-direction: column;
 			gap: 0.5rem;
-			overflow: visible;
+			overflow: hidden;
 		}
 		[data-keep-timeline-layout] > :global(*) {
 			width: 100%;
 			flex-shrink: 0;
+		}
+		[data-keep-timeline-layout] > [data-keep-player] {
+			min-height: 0;
+			flex: 1 1 0%;
+			overflow-y: auto;
 		}
 		[data-recording-empty-notice='true'] {
 			display: grid;
@@ -3878,6 +3968,10 @@
 
 	[data-keep-media-frame] :global([data-digital-zoom-controls] button) {
 		color: #f8fafc;
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls] .text-text-muted) {
+		color: #e2e8f0;
 	}
 
 	@media (max-width: 47.999rem) {
