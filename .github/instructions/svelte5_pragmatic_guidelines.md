@@ -183,17 +183,18 @@ Use DOM event properties and callback props.
 
 ## Validate the Touched UI (M-VALIDATE)
 
-After changing anything under `ui/`, run the narrowest relevant checks and finish from the repository root with the platform script:
+After changing anything under `ui/`, run the narrowest relevant checks and finish from the repository root with the local fast-check script:
 
 ```sh
-./check.sh
+./check-fast.sh
 ```
 
 ```bat
-.\check.bat
+.\check-fast.bat
 ```
 
-- The full platform script must pass before the work is considered complete. CI uses the same entry points.
+- Always run only `check-fast.sh` / `check-fast.bat` locally; do not run full `./check.sh` or `.\check.bat` unless the user explicitly asks for the full CI suite (CI runs the full entry points).
+- The fast-check script must pass before local work is considered complete.
 - Add focused tests when the touched behavior has an existing test surface or meaningful regression risk.
 - Verify user-facing workflows in a browser for playback, WebRTC, timeline, responsive, or interaction changes.
 - Do not suppress Svelte or TypeScript diagnostics to make validation pass.

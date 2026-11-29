@@ -36,12 +36,12 @@ For every Svelte, SvelteKit, or frontend TypeScript implementation, refactor, re
 
 Treat every applicable Svelte `M-*` guideline as a repository requirement. Prefer modern Svelte 5 runes, snippets, callback props, and SvelteKit patterns over legacy Svelte APIs. If a guideline conflicts with generated third-party component code, existing behavior, or an explicit user request, identify the conflict before changing behavior.
 
-After any change under `ui/`, run the canonical UI validation script from the repository root before considering the work complete:
+After any code, config, or UI change, always run only the fast validation script from the repository root locally:
 
-- macOS or Linux: `./check.sh`
-- Windows: `.\check.bat`
+- macOS or Linux: `./check-fast.sh`
+- Windows: `.\check-fast.bat`
 
-CI uses these same entry points. Individual UI commands may be used while diagnosing failures, but the full platform script must pass before completion.
+Do not run full `./check.sh` or `.\check.bat` locally unless the user explicitly requests the full CI suite (CI uses `./check.sh` / `.\check.bat`). Individual commands may be used while diagnosing failures, but the platform fast-check script must pass before completion.
 
 ## Package Registries
 
