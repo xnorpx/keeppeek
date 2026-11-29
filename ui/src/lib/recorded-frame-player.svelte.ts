@@ -164,7 +164,8 @@ function presentWhileDecoding(
 		video.addEventListener('ended', failed, { once: true });
 		video.addEventListener('seeked', start, { once: true });
 		video.muted = true;
-		video.playbackRate = 0.75;
+		// Keep VSync intervals below 10 ms clamped DTS steps so reordered frames cannot vanish between paints.
+		video.playbackRate = targetUs - startUs <= 750_000 && budgetMs >= 3_500 ? 0.25 : 0.5;
 		try {
 			video.currentTime = startUs / 1_000_000;
 		} catch {
@@ -358,7 +359,19 @@ export class RecordedFramePlayer {
 				return true;
 		}
 		if (positions.length < 2 || !current() || !video.paused) return false;
-		const startUs = Math.max(Math.min(...positions), targetUs - 1_000_000);
+		let prerollMinUs = Math.min(...positions);
+		const buffered = video.buffered;
+		if (buffered) {
+			for (let index = 0; index < buffered.length; index++) {
+				const start = Math.round(buffered.start(index) * 1_000_000);
+				const end = Math.round(buffered.end(index) * 1_000_000);
+				if (start <= targetUs && targetUs <= end) {
+					prerollMinUs = Math.min(prerollMinUs, start);
+					break;
+				}
+			}
+		}
+		const startUs = Math.max(prerollMinUs, targetUs - 700_000);
 		const remaining = deadline - performance.now();
 		if (startUs >= targetUs || remaining <= 0) return false;
 		this.preroll = true;

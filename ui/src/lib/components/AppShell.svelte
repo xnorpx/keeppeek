@@ -862,7 +862,7 @@
 					{/if}
 					<header
 						data-shell-context
-						class="h-[50px] shrink-0 items-center gap-2 border-b border-border bg-background px-4 md:h-[52px] md:gap-3 {settingsPageActive ||
+						class="h-[50px] shrink-0 items-center gap-1.5 border-b border-border bg-background px-3 md:h-[52px] md:gap-3 sm:gap-2 sm:px-4 {settingsPageActive ||
 						healthOverviewActive ||
 						mobileCameraWizardActive ||
 						mobileCameraDetailActive
@@ -871,7 +871,7 @@
 					>
 						<a
 							href={resolve('/')}
-							class="inline-flex min-h-11 items-center font-semibold md:hidden"
+							class="inline-flex min-h-11 shrink-0 items-center font-semibold md:hidden"
 							aria-label="KeepPeek home"
 						>
 							KeepPeek
@@ -879,7 +879,7 @@
 						<span class="hidden text-sm font-semibold md:inline">{currentRoute.label}</span>
 						<a
 							href={resolve('/settings#runtime-profiles')}
-							class="ml-auto inline-flex min-h-11 min-w-16 items-center justify-center rounded-sm border border-border px-2 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
+							class="ml-auto inline-flex min-h-11 shrink-0 items-center justify-center rounded-sm border border-border px-2 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0 md:min-w-16"
 							aria-label="Active camera profile {shellProfileLabel}; {shellDegradedCameras === null
 								? 'application status pending'
 								: `${shellDegradedCameras} cameras degraded`}"
@@ -889,12 +889,16 @@
 								<span class="text-live-text"> · degraded</span>
 							{/if}
 						</a>
-						<span class="ml-auto flex items-center gap-2 font-mono text-xs text-muted-foreground">
-							<span class="size-1.5 rounded-full bg-healthy"></span>
-							{accessState.session?.local ? 'Local' : 'Remote'} · {accessState.session?.role ===
-							'administrator'
-								? 'Administrator'
-								: 'User'}
+						<span
+							class="ml-auto flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground sm:gap-2"
+						>
+							<span class="size-1.5 shrink-0 rounded-full bg-healthy"></span>
+							<span class="truncate">
+								{accessState.session?.local ? 'Local' : 'Remote'} · {accessState.session?.role ===
+								'administrator'
+									? 'Administrator'
+									: 'User'}
+							</span>
 						</span>
 						{#if accessState.session?.local === false}
 							<button

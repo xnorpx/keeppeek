@@ -25,6 +25,9 @@ mod volume_file;
 use volume_file::WriterFile;
 
 const VIDEO_TIMESCALE: u32 = 90_000;
+// 10 ms step keeps reordered/duplicate samples seekable in browser MSE (1-tick = 11 us samples
+// can be skipped on paused seek and VSync playback) while still fitting inside normal frame gaps.
+const CLAMPED_DTS_STEP_TICKS: u64 = VIDEO_TIMESCALE as u64 / 100;
 const CATALOG_FRAGMENT_BATCH_MAX: usize = 4_096;
 // Each simultaneous writer can retain one undecoded or uncommitted GOP. This caps eight
 // writers at 128 MiB of charged GOP data, independently of the shared event pre-roll budget.
@@ -1341,16 +1344,18 @@ fn resolve_video_dts_step(
         return (camera_dts, false);
     }
 
-    // Small duplicate or backward jitter (< 1 s) advances by 1 tick so normal timestamps
-    // immediately re-sync without compounding a stalled frame gap into permanent drift.
+    // Small duplicate or backward jitter (< 1 s) advances by a fixed 10 ms step so samples remain
+    // seekable in MSE while normal timestamps re-sync without compounding stall gaps into drift.
     let step = if previous_dts - camera_dts >= u64::from(VIDEO_TIMESCALE) {
         match previous_camera_dts {
             Some(prev_cam) if camera_dts > prev_cam => camera_dts - prev_cam,
-            Some(prev_cam) if prev_cam - camera_dts < u64::from(VIDEO_TIMESCALE) => 1,
+            Some(prev_cam) if prev_cam - camera_dts < u64::from(VIDEO_TIMESCALE) => {
+                CLAMPED_DTS_STEP_TICKS
+            }
             _ => u64::from(fallback_duration.max(1)),
         }
     } else {
-        1
+        CLAMPED_DTS_STEP_TICKS
     };
     let clamped = previous_dts.saturating_add(step);
     tracing::debug!(
@@ -2436,7 +2441,7 @@ mod tests {
                     .start_time
             })
             .collect::<Vec<_>>();
-        assert_eq!(start_times, vec![0, 3_600, 3_601, 3_602]);
+        assert_eq!(start_times, vec![0, 3_600, 4_500, 5_400]);
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2947,11 +2952,11 @@ mod tests {
         last_dts = Some(dts);
         last_camera_dts = Some(118_000);
 
-        // Duplicate frame arrives right after the hiccup: must step +1 tick, not +18_000.
+        // Duplicate frame arrives right after the hiccup: must step 10 ms, not +18_000.
         let (dts, clamped) =
             resolve_video_dts_step(last_dts, last_camera_dts, 118_000, last_duration);
         assert!(clamped);
-        assert_eq!(dts, 118_001);
+        assert_eq!(dts, 118_900);
         last_dts = Some(dts);
 
         // Subsequent normal frame immediately re-syncs onto the real camera timestamp.

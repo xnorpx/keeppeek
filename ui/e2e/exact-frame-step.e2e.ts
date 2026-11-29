@@ -326,8 +326,8 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			}
 			await page.getByRole('button', { name: 'Export', exact: true }).click();
 			const panel = page.locator('[data-keep-export]');
-			await expect(panel).toHaveAttribute('data-export-start-ms', String(bounds.start));
-			await expect(panel).toHaveAttribute('data-export-end-ms', String(bounds.end));
+			await expect(panel).toHaveAttribute('data-export-start-ms', String(Math.trunc(bounds.start)));
+			await expect(panel).toHaveAttribute('data-export-end-ms', String(Math.trunc(bounds.end)));
 			for (const [label, value] of [
 				['FROM (UTC)', bounds.start],
 				['TO (UTC)', bounds.end]
