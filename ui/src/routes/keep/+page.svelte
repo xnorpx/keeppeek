@@ -1824,11 +1824,11 @@
 	): void {
 		if (nextCameraId === cameraId) return;
 		selectedWorkflowEvent = null;
-		const play = mode === 'export' ? false : playbackIntent();
+		const play = mode === 'timeline' ? playbackIntent() : false;
 		exportSeedEvent = null;
 		exportRangeStartMs = null;
 		exportRangeEndMs = null;
-		if (mode === 'export') {
+		if (mode !== 'timeline') {
 			cameraSwitchVersion += 1;
 			void selectSegment(null);
 		} else beginCameraSwitch(direction);
@@ -1861,10 +1861,10 @@
 		if (nextMode === mode) return;
 		cancelFrameResume();
 		const scrubTarget =
-			nextMode === 'export' && scrubbing && playheadMs !== null
+			nextMode !== 'timeline' && scrubbing && playheadMs !== null
 				? recordingTarget(orderedSegments, playheadMs)
 				: null;
-		if (nextMode === 'export') {
+		if (nextMode !== 'timeline') {
 			shuttleDirection = 0;
 			scrubVersion += 1;
 			scrubTargetMs = null;
@@ -1881,7 +1881,10 @@
 			void selectSegment(scrubTarget.segment, scrubTarget.offsetSeconds);
 		} else if (recoveringPlayback) {
 			if (nextMode === 'timeline') void resumeStoredPlayback();
-		} else if (nextMode === 'export' || (nextMode === 'timeline' && selected && !storedPlayback)) {
+		} else if (
+			nextMode !== 'timeline' ||
+			(nextMode === 'timeline' && selected && !storedPlayback)
+		) {
 			const target = retryPlaybackTarget;
 			if (target?.cameraId === cameraId && target.segment.date === selectedDate) {
 				const offset =
@@ -2000,7 +2003,7 @@
 		segment: RecordingSegment,
 		timestampMs: number
 	): Promise<void> {
-		// Keep the chosen stream and draft while Export has no mounted video.
+		// Keep the chosen stream and playhead while non-timeline views have no mounted video.
 		cameraSwitchPending = false;
 		cameraSwitchAnimating = false;
 		clearCameraSwitchFrame();
@@ -2056,7 +2059,7 @@
 			exportRangeStartMs = null;
 			exportRangeEndMs = null;
 		}
-		if (mode === 'export') {
+		if (mode !== 'timeline') {
 			await selectExportSegment(segment, requestedTimestampMs);
 			return;
 		}
@@ -2312,7 +2315,7 @@
 		if (!target) return;
 		// Let an authority change unmount this page before opening another cursor.
 		await tick();
-		if (target !== interruptedPlayback || reconnectPending || mode === 'export') return;
+		if (target !== interruptedPlayback || reconnectPending || mode !== 'timeline') return;
 		interruptedPlayback = null;
 		if (target.version !== playbackVersion || target.camera !== cameraId) return;
 		rememberPlaybackTarget(

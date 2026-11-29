@@ -301,6 +301,8 @@ import type {
 import type { StorageWriteProbe } from './first-run';
 
 const controlTimeoutMs = 10_000;
+// Catalog inspection allows 5 s snapshot read + 10 s filesystem check on large archives.
+const maintenanceTimeoutMs = 25_000;
 const disconnectGraceMs = 4_000;
 const discoveryTimeoutMs = 8 * 60_000;
 const streamProbeTimeoutMs = 30_000;
@@ -758,7 +760,7 @@ export class ControlClient {
 		this.request(command, timeout)
 	);
 	readonly recordingMaintenance = new RecordingMaintenanceClient((command) =>
-		this.request(command)
+		this.request(command, maintenanceTimeoutMs)
 	);
 	#mqtt = new MqttControlClient((command) => this.request(command));
 	#peekLayouts = new PeekLayoutControlClient((command) => this.request(command));
