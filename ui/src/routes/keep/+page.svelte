@@ -609,11 +609,21 @@
 			exportReturnHref = route.returnHref;
 			exportSeedEvent = null;
 			const cachedCameras = controlClient.peekCachedCameras?.() ?? [];
-			cameraProfilesPromise = controlClient.getCameras();
+			const rawCamerasPromise = controlClient.getCameras();
 			const healthPromise = loadConfiguredFrameRates(version);
 			const canUseCachedCameras =
 				cachedCameras.length > 0 &&
 				(!route.cameraId || cachedCameras.some((camera) => camera.id === route.cameraId));
+			cameraProfilesPromise = canUseCachedCameras
+				? rawCamerasPromise.catch(() => cachedCameras)
+				: rawCamerasPromise;
+			if (canUseCachedCameras) {
+				void cameraProfilesPromise
+					.then((fresh) => {
+						if (version === routeVersion && fresh.length > 0) cameras = fresh;
+					})
+					.catch(() => undefined);
+			}
 			const nextCameras = canUseCachedCameras ? cachedCameras : await cameraProfilesPromise;
 			if (version !== routeVersion) return;
 			cameras = nextCameras;
@@ -644,13 +654,9 @@
 			const recordingsPromise = loadRouteRecordings(route, version);
 			const routeEventPromise =
 				cameraSwitchVersion === switchVersion ? loadRouteEvent(route, version) : Promise.resolve();
-			const freshCamerasPromise = cameraProfilesPromise.then((fresh) => {
-				if (version === routeVersion && fresh.length > 0) cameras = fresh;
-			});
 			await recordingsPromise;
 			if (version !== routeVersion) return;
 			await routeEventPromise;
-			void freshCamerasPromise.catch(() => undefined);
 			void healthPromise;
 		} catch (cause) {
 			if (version === routeVersion)

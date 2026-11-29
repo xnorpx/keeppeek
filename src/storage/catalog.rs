@@ -2141,13 +2141,20 @@ fn run_catalog(
                         .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
                     fragment.byte_len,
                 );
+                let fence = read_cache.begin_fragment_stats_write();
                 let result = pollster::block_on(insert_fragment_and_record(&connection, fragment));
                 match result {
                     Ok((stream_id, finalized)) => {
-                        read_cache.record_fragments(stream_id.as_deref(), &[span], finalized);
+                        read_cache.record_fragments(
+                            fence,
+                            stream_id.as_deref(),
+                            &[span],
+                            finalized,
+                        );
                         let _ = reply.send(Ok(()));
                     }
                     Err(error) => {
+                        read_cache.abort_fragment_stats_write();
                         let _ = reply.send(Err(error));
                     }
                 }
@@ -2164,6 +2171,7 @@ fn run_catalog(
                         .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
                     fragment.byte_len,
                 );
+                let fence = read_cache.begin_fragment_stats_write();
                 let result = pollster::block_on(insert_fragment_with_keyframe(
                     &connection,
                     fragment,
@@ -2171,10 +2179,16 @@ fn run_catalog(
                 ));
                 match result {
                     Ok((stream_id, finalized)) => {
-                        read_cache.record_fragments(stream_id.as_deref(), &[span], finalized);
+                        read_cache.record_fragments(
+                            fence,
+                            stream_id.as_deref(),
+                            &[span],
+                            finalized,
+                        );
                         let _ = reply.send(Ok(()));
                     }
                     Err(error) => {
+                        read_cache.abort_fragment_stats_write();
                         let _ = reply.send(Err(error));
                     }
                 }
@@ -2192,14 +2206,16 @@ fn run_catalog(
                         )
                     })
                     .collect();
+                let fence = read_cache.begin_fragment_stats_write();
                 let result =
                     pollster::block_on(insert_fragments_with_keyframes(&connection, items));
                 match result {
                     Ok((stream_id, finalized)) => {
-                        read_cache.record_fragments(stream_id.as_deref(), &spans, finalized);
+                        read_cache.record_fragments(fence, stream_id.as_deref(), &spans, finalized);
                         let _ = reply.send(Ok(()));
                     }
                     Err(error) => {
+                        read_cache.abort_fragment_stats_write();
                         let _ = reply.send(Err(error));
                     }
                 }
