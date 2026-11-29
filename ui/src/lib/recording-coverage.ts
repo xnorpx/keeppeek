@@ -58,6 +58,13 @@ export function formatDuration(durationMs: number | null): string {
 	return `${seconds}s`;
 }
 
+export function formatFindingMessage(message: string): string {
+	return message.replace(/\b(\d+)\s*ms\b/gi, (_, rawMs) => {
+		const ms = Number(rawMs);
+		return Number.isFinite(ms) ? formatDuration(ms) : `${rawMs} ms`;
+	});
+}
+
 export function formatTimestamp(timestampMs: number | null): string {
 	if (timestampMs === null) return 'No evidence';
 	return new Intl.DateTimeFormat(undefined, {
@@ -65,7 +72,9 @@ export function formatTimestamp(timestampMs: number | null): string {
 		day: 'numeric',
 		hour: '2-digit',
 		minute: '2-digit',
-		second: '2-digit'
+		second: '2-digit',
+		timeZone: 'UTC',
+		timeZoneName: 'short'
 	}).format(new Date(timestampMs));
 }
 

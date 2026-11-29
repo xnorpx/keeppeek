@@ -136,4 +136,41 @@ describe('Isolated shared evidence page', () => {
 		expect(document.querySelector('video')).toBeNull();
 		expect(fetchMock).toHaveBeenCalledOnce();
 	});
+
+	it('renders an informative unavailable notice when guest sharing returns 503', async () => {
+		handoff({ kind: 'none' });
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ code: 503, message: 'guest review is unavailable' }), {
+						status: 503
+					})
+			)
+		);
+		await render(Share);
+		await expect
+			.element(page.getByRole('heading', { name: 'Guest review is unavailable.' }))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Return to KeepPeek sign-in' }))
+			.toBeVisible();
+	});
+
+	it('flags query-parameter share URLs as invalid without querying the server', async () => {
+		handoff({ kind: 'none' });
+		window.history.replaceState(null, '', '/share?token=invalid-test-token');
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			await render(Share);
+			await expect
+				.element(page.getByRole('heading', { name: 'This link is unavailable.' }))
+				.toBeVisible();
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally {
+			window.history.replaceState(null, '', '/share');
+		}
+	});
 });

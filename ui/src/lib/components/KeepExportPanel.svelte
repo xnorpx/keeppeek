@@ -831,7 +831,7 @@
 							? 'gap-[5px]'
 							: 'gap-1.5'}"
 					>
-						FROM
+						{paperFrame ? 'FROM' : 'FROM (UTC)'}
 						<input
 							type={paperFrame ? 'text' : 'time'}
 							step={paperFrame ? undefined : 0.001}
@@ -848,7 +848,7 @@
 							? 'gap-[5px]'
 							: 'gap-1.5'}"
 					>
-						TO
+						{paperFrame ? 'TO' : 'TO (UTC)'}
 						<input
 							type={paperFrame ? 'text' : 'time'}
 							step={paperFrame ? undefined : 0.001}

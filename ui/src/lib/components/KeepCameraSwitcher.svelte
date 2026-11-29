@@ -125,7 +125,7 @@
 					{:else}
 						<CameraIcon class="size-3.5 shrink-0 text-muted-foreground" />
 					{/if}
-					<span class="max-w-36 truncate text-sm font-semibold">
+					<span class="min-w-0 truncate text-sm font-semibold">
 						{cameraName(selectedCamera)}
 					</span>
 				</span>

@@ -257,7 +257,7 @@
 			role="timer"
 			aria-label="Playback time"
 			aria-live="off"
-			class="w-28 shrink-0 truncate font-mono text-xs tabular-nums"
+			class="min-w-32 shrink-0 font-mono text-xs whitespace-nowrap tabular-nums"
 		>
 			{formatTime(positionSeconds)} / {formatTime(duration)}
 		</span>
@@ -299,6 +299,8 @@
 		>
 	{/if}
 	{#if frameLoading}<p class="text-xs text-muted-foreground">Loading recorded picture…</p>{/if}
-	{#if frameNotice}<p role="status" class="text-xs text-muted-foreground">{frameNotice}</p>{/if}
+	{#if frameNotice}<p role="status" class="text-xs text-amber-700 dark:text-amber-300"
+			>{frameNotice}</p
+		>{/if}
 	{#if fullscreenError}<p role="alert" class="text-xs text-destructive">{fullscreenError}</p>{/if}
 </div>

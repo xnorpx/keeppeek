@@ -58,10 +58,10 @@ test('sends UTC range and zone filters server-side with bounded text debounce', 
 	await page.goto(`/events?date=${eventDate}`);
 	await expect(page.locator('[data-event-card]')).toHaveCount(5);
 
-	await page.getByLabel('Start time UTC').fill('06:00');
-	await page.getByLabel('Start time UTC').press('Tab');
-	await page.getByLabel('End time UTC').fill('07:00');
-	await page.getByLabel('End time UTC').press('Tab');
+	await page.getByLabel('From (UTC)').fill('06:00');
+	await page.getByLabel('From (UTC)').press('Tab');
+	await page.getByLabel('To (UTC)').fill('07:00');
+	await page.getByLabel('To (UTC)').press('Tab');
 	await page.getByLabel('Zone').fill('porch');
 	await page.getByRole('searchbox', { name: 'Search events' }).fill('p');
 	await page.getByRole('searchbox', { name: 'Search events' }).fill('pe');
@@ -335,6 +335,20 @@ test('Board 10 detail restores its deep link and exposes only returned Event evi
 	await expect(detail.getByText('REVISION 1', { exact: true })).toBeVisible();
 	await expect(detail.getByText('front-door', { exact: true })).toBeVisible();
 	await expect(detail.getByText('Not reported by REST API', { exact: true })).toHaveCount(1);
+	await expect(detail.getByText('ONE THUMBNAIL URL', { exact: true })).toHaveCount(0);
+	const evidenceSection = detail.getByRole('region', { name: 'Event API evidence' });
+	const evidenceMetrics = await evidenceSection.evaluate((section) => {
+		const rect = section.getBoundingClientRect();
+		const lastRow = section.lastElementChild?.lastElementChild?.getBoundingClientRect();
+		return {
+			sectionBottom: rect.bottom,
+			lastRowBottom: lastRow?.bottom ?? 0,
+			scrollHeight: section.scrollHeight,
+			clientHeight: section.clientHeight
+		};
+	});
+	expect(evidenceMetrics.scrollHeight).toBeLessThanOrEqual(evidenceMetrics.clientHeight + 1);
+	expect(evidenceMetrics.lastRowBottom).toBeLessThanOrEqual(evidenceMetrics.sectionBottom + 1);
 	await expect(
 		detail
 			.locator('[data-capability-gate][data-capability="keeppeek.media-export.v1"]')
@@ -476,7 +490,7 @@ test('keeps mixed Event cards and detail usable at the authored mobile viewport'
 
 	await expect(page.locator('[data-event-card]')).toHaveCount(5);
 	await expect(page.getByLabel('Event filters')).toBeVisible();
-	await expect(page.getByLabel('Start time UTC')).toBeHidden();
+	await expect(page.getByLabel('From (UTC)')).toBeHidden();
 	const filterToggle = page.getByRole('button', { name: /Filters/ });
 	await expect(filterToggle).toBeInViewport();
 	await expect(page.locator('[data-event-card]').first()).toBeInViewport();
@@ -489,7 +503,7 @@ test('keeps mixed Event cards and detail usable at the authored mobile viewport'
 		})
 		.toEqual([44, 44]);
 	await filterToggle.click();
-	await expect(page.getByLabel('Start time UTC')).toBeVisible();
+	await expect(page.getByLabel('From (UTC)')).toBeVisible();
 	await page.locator('[data-event-card="front-door:motion-no-image"]').click();
 	const detail = page.getByRole('complementary', { name: 'Event detail' });
 	await expect(detail).toBeVisible();

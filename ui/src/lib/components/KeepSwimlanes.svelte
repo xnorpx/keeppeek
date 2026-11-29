@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { useControlClient } from '$lib/control-context';
-	import { createSwimlaneWindow } from '$lib/keep-modes';
+	import { createSwimlaneWindow, MAX_SWIMLANE_CAMERAS } from '$lib/keep-modes';
 	import type { CameraListItem, RecordingEvent, RecordingSegment } from '$lib/types';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import Rows3Icon from '@lucide/svelte/icons/rows-3';
@@ -34,18 +34,21 @@
 		onselect
 	}: Props = $props();
 	const controlClient = useControlClient();
-	const initialCameraIds = untrack(() => cameras.slice(0, 8).map((camera) => camera.id));
+	const maxLanes = untrack(() => (paperFrame ? 8 : MAX_SWIMLANE_CAMERAS));
+	const initialCameraIds = untrack(() => cameras.slice(0, maxLanes).map((camera) => camera.id));
 	let selectedIds = $state.raw<ReadonlySet<string>>(new Set(initialCameraIds));
+	let cameraPickerOpen = $state(false);
 	let laneData = $state.raw<LaneData[]>([]);
 	let loading = $state(false);
 	let requestVersion = 0;
 	let selectedCameras = $derived(
-		cameras.filter((camera) => selectedIds.has(camera.id)).slice(0, 8)
+		cameras.filter((camera) => selectedIds.has(camera.id)).slice(0, maxLanes)
 	);
 	let window = $derived(
 		createSwimlaneWindow(
 			laneData.map((lane) => ({ cameraId: lane.camera.id, segments: lane.segments })),
-			anchorMs
+			anchorMs,
+			maxLanes
 		)
 	);
 	const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -86,7 +89,7 @@
 			if (next.size === 1) return;
 			next.delete(cameraId);
 		} else {
-			if (next.size >= 8) return;
+			if (next.size >= maxLanes) return;
 			next.add(cameraId);
 		}
 		selectedIds = next;
@@ -101,7 +104,7 @@
 	): Promise<void> {
 		const dayStartMs = Date.parse(`${selectedDate}T00:00:00Z`);
 		const dayEndMs = dayStartMs + 86_400_000;
-		const requestedWindow = createSwimlaneWindow([], anchorTimestampMs);
+		const requestedWindow = createSwimlaneWindow([], anchorTimestampMs, maxLanes);
 		const startMs = Math.max(dayStartMs, requestedWindow.startMs);
 		const endMs = Math.min(dayEndMs, requestedWindow.endMs);
 		const sourceIds = cameraList.map((camera) => camera.id);
@@ -218,40 +221,42 @@
 				<Rows3Icon class="size-4 text-primary-soft" />
 				<h2 class="text-sm font-semibold">Swimlanes</h2>
 				<span class="font-mono text-2xs tracking-caps text-text-faint">
-					{selectedCameras.length} OF 8 LANES
+					{selectedCameras.length} OF {Math.min(cameras.length, maxLanes)} LANES
 				</span>
 			</div>
 			<div class="min-w-2 flex-1"></div>
-			<details class="relative">
+			<details bind:open={cameraPickerOpen} class="relative">
 				<summary
-					class="flex h-8 cursor-pointer list-none items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="flex h-11 cursor-pointer list-none items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8"
 				>
 					Choose cameras
 				</summary>
-				<div
-					class="absolute top-10 right-0 z-50 max-h-72 w-64 overflow-y-auto rounded-md border border-hairline-strong bg-surface p-1.5 shadow-lg"
-				>
-					{#each cameras as camera (camera.id)}
-						<button
-							type="button"
-							class="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-							disabled={!selectedIds.has(camera.id) && selectedIds.size >= 8}
-							aria-pressed={selectedIds.has(camera.id)}
-							onclick={() => toggleCamera(camera.id)}
-						>
-							<span
-								class="grid size-4 shrink-0 place-items-center rounded-xs border border-hairline-strong {selectedIds.has(
-									camera.id
-								)
-									? 'bg-primary text-on-primary'
-									: ''}"
+				{#if cameraPickerOpen}
+					<div
+						class="absolute top-12 right-0 z-50 max-h-72 w-64 overflow-y-auto rounded-md border border-hairline-strong bg-surface p-1.5 shadow-lg md:top-10"
+					>
+						{#each cameras as camera (camera.id)}
+							<button
+								type="button"
+								class="flex min-h-11 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 md:min-h-9"
+								disabled={!selectedIds.has(camera.id) && selectedIds.size >= maxLanes}
+								aria-pressed={selectedIds.has(camera.id)}
+								onclick={() => toggleCamera(camera.id)}
 							>
-								{#if selectedIds.has(camera.id)}<CheckIcon class="size-3" />{/if}
-							</span>
-							<span class="truncate">{cameraLabel(camera)}</span>
-						</button>
-					{/each}
-				</div>
+								<span
+									class="grid size-4 shrink-0 place-items-center rounded-xs border border-hairline-strong {selectedIds.has(
+										camera.id
+									)
+										? 'bg-primary text-on-primary'
+										: ''}"
+								>
+									{#if selectedIds.has(camera.id)}<CheckIcon class="size-3" />{/if}
+								</span>
+								<span class="truncate">{cameraLabel(camera)}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</details>
 		{/if}
 	</header>
@@ -383,8 +388,8 @@
 		</div>
 	{:else}
 		<p class="text-xs leading-5 text-text-muted">
-			All lanes share one hour. Missing footage remains dashed, and no more than eight cameras are
-			mounted at once.
+			All lanes share one hour. Missing footage remains dashed, and up to {maxLanes} cameras can be mounted
+			at once.
 		</p>
 	{/if}
 </section>

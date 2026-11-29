@@ -57,7 +57,7 @@ test('contains every Keep mode at the authored mobile viewport', async ({ page }
 	await expect(page.getByRole('region', { name: 'Stories' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'Footage calendar' })).toBeVisible();
 	await page.getByRole('button', { name: 'Swimlanes', exact: true }).click();
-	await expect(page.locator('[data-swimlane]')).toHaveCount(8);
+	await expect(page.locator('[data-swimlane]')).toHaveCount(10);
 	await expect
 		.poll(() =>
 			page

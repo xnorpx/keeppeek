@@ -794,3 +794,23 @@ test('falls back once when the media element rejects playback during a cold seek
 	await expect(page.getByRole('status')).toContainText('Playing Sub instead.');
 	await expect.poll(() => video.getAttribute('src')).not.toBe(currentSource);
 });
+
+test('sizes quality selector cleanly next to refresh without overlap at desktop width', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockKeepTimeline(page);
+	await page.goto(`/keep?camera=front-door&stream=main&date=${date}`);
+
+	const qualitySelect = page.locator('#recorded-quality');
+	const refreshButton = page.locator('[data-keep-refresh]');
+	await qualitySelect.selectOption('main');
+	await expect(qualitySelect).toHaveValue('main');
+	const [qualityBox, refreshBox] = await Promise.all([
+		qualitySelect.boundingBox(),
+		refreshButton.boundingBox()
+	]);
+	expect(qualityBox).not.toBeNull();
+	expect(refreshBox).not.toBeNull();
+	expect(qualityBox!.x + qualityBox!.width).toBeLessThanOrEqual(refreshBox!.x + 0.5);
+});

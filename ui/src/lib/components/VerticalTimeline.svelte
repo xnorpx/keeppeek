@@ -766,7 +766,11 @@
 			{/each}
 
 			{#if isLiveDay}
-				<div class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center">
+				<div
+					class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center {paperFrame
+						? ''
+						: 'flex-row-reverse'}"
+				>
 					<span
 						class="grid h-3.5 w-12 place-items-center rounded-[2px] bg-live font-mono text-2xs font-semibold tracking-caps text-white"
 					>
@@ -779,7 +783,9 @@
 			{#if playheadTop !== null && displayedPlayheadMs !== null}
 				<button
 					type="button"
-					class="absolute left-0 z-40 flex h-7 w-[5.4375rem] -translate-y-1/2 touch-none items-center select-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none {dragPointerId ===
+					class="absolute left-0 z-40 flex h-7 w-[5.4375rem] {!paperFrame && playheadTop < 14
+						? 'translate-y-0'
+						: '-translate-y-1/2'} touch-none items-center select-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none {dragPointerId ===
 					null
 						? 'cursor-grab'
 						: 'cursor-grabbing'}"

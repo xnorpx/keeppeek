@@ -329,8 +329,8 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			await expect(panel).toHaveAttribute('data-export-start-ms', String(bounds.start));
 			await expect(panel).toHaveAttribute('data-export-end-ms', String(bounds.end));
 			for (const [label, value] of [
-				['FROM', bounds.start],
-				['TO', bounds.end]
+				['FROM (UTC)', bounds.start],
+				['TO (UTC)', bounds.end]
 			] as const) {
 				const actual = await panel.getByLabel(label, { exact: true }).inputValue();
 				expect(Date.parse('1970-01-01T' + actual + 'Z')).toBe(Math.floor(value) % 86_400_000);

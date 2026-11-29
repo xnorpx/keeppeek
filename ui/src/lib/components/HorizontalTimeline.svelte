@@ -490,7 +490,7 @@
 		class="pointer-events-none absolute top-10 bottom-0 z-30 w-0.5 -translate-x-1/2 bg-red-500"
 	>
 		<span
-			class="absolute top-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
+			class="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
 		>
 			{formatTime(markerTimestampMs)}
 		</span>

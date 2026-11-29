@@ -220,6 +220,8 @@ export function updateExportRange(
 	};
 }
 
+export const MAX_SWIMLANE_CAMERAS = 16;
+
 export function createSwimlaneWindow(
 	inputs: readonly SwimlaneInput[],
 	anchorMs: number,

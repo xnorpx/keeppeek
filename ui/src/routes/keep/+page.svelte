@@ -1667,17 +1667,18 @@
 				: phase === 'initialization'
 					? 'first media fragment'
 					: 'first decoded frame';
+		const timeoutMs = phase === 'first-fragment' ? 5_000 : startupPhaseTimeoutMs;
 		playbackStartupTimer = setTimeout(() => {
 			playbackStartupTimer = null;
 			if (version !== playbackVersion || playbackStartupPhase === 'first-frame') return;
 			void handlePlaybackFailure(
-				`No ${expected} arrived within ${startupPhaseTimeoutMs / 1_000} seconds.`,
+				`No ${expected} arrived within ${timeoutMs / 1_000} seconds.`,
 				version,
 				selected ?? segment,
 				playheadMs ?? timestampMs,
 				playbackIntent()
 			);
-		}, startupPhaseTimeoutMs);
+		}, timeoutMs);
 	}
 
 	async function handlePlaybackFailure(
@@ -2676,7 +2677,7 @@
 			});
 			return;
 		}
-		if (nextPlaying && frames.busy) frames.clear();
+		if (nextPlaying && (frames.busy || frames.notice)) frames.clear();
 		playing = nextPlaying;
 		rememberPlayIntent(nextPlaying);
 		if (playbackSourceCommitVersion === playbackVersion) {
@@ -3204,6 +3205,7 @@
 					>Compare with
 					<select
 						value=""
+						class="h-9 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						onchange={(event) => {
 							const id = event.currentTarget.value;
 							event.currentTarget.value = '';
@@ -3286,7 +3288,7 @@
 								<select
 									value={selectedDate}
 									disabled={dates.length === 0}
-									class="min-w-0 flex-1 appearance-none bg-transparent pr-4 text-sm outline-none"
+									class="min-w-0 flex-1 appearance-none bg-background pr-4 text-sm text-foreground outline-none"
 									onchange={(event) => changeDate(event.currentTarget.value)}
 								>
 									{#each dates as date (date)}
@@ -3315,7 +3317,7 @@
 							<select
 								id="recorded-quality"
 								value={recordedPreference(playbackPreferences, cameraId)}
-								class="h-11 rounded-md border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
+								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
 								onchange={handleRecordedQualityChange}
 							>
 								{#each recordedQualityOptions as option (option.value)}
@@ -3515,6 +3517,14 @@
 								>
 									{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
 								</span>
+								{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
+									<div
+										data-keep-startup-overlay
+										class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45 px-4 text-center text-xs font-medium text-white"
+									>
+										Loading first frame…
+									</div>
+								{/if}
 							{:else if selected}
 								<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
 									Loading recording…
@@ -3573,9 +3583,14 @@
 							volume={playbackVolume}
 							rate={playbackRate}
 							positionSeconds={selected && playheadMs !== null
-								? (playheadMs - selected.start_time_ms) / 1_000
+								? Math.max(0, (playheadMs - selected.start_time_ms) / 1_000)
 								: 0}
-							durationSeconds={(selected?.duration_ms ?? 0) / 1_000}
+							durationSeconds={selected
+								? Math.max(
+										selected.duration_ms,
+										playheadMs !== null ? playheadMs - selected.start_time_ms : 0
+									) / 1_000
+								: 0}
 							disabled={!video || scrubbing}
 							fullscreenTarget={recordedPlayer}
 							ontoggleplay={toggleTransport}
@@ -3593,8 +3608,8 @@
 						/>
 						{#if recordedAudio && !mobilePortrait}
 							<Button
-								variant="ghost"
-								class="min-h-11 justify-start text-xs"
+								variant="outline"
+								class="min-h-11 self-start text-xs"
 								disabled={scrubbing || audioPreviewBusy}
 								onclick={openRecordedAudioPreview}
 								>Recorded audio preview{recordedAudio.preview ? ' · Active' : ''}</Button
@@ -3765,11 +3780,11 @@
 		}
 
 		.keep-command-secondary :global([data-camera-switcher]) {
-			width: clamp(8rem, 15vw, 13rem);
+			width: clamp(8.5rem, calc(24vw - 5.5rem), 17.5rem);
 		}
 
 		.keep-command-secondary [data-keep-date-control] {
-			width: clamp(6rem, 12vw, 9rem);
+			width: clamp(7.5rem, calc(22vw - 5.5rem), 15.5rem);
 		}
 
 		.keep-command-secondary [data-keep-date-control] > div {
@@ -3799,13 +3814,32 @@
 		}
 
 		.keep-command-secondary [data-keep-quality-control] {
-			width: 4rem;
+			width: auto;
+			min-width: 7rem;
 		}
 
 		.keep-view-content {
 			min-width: 0;
 			min-height: 0;
 			overflow-y: hidden;
+		}
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls]) {
+		background: rgb(14 17 20 / 0.68);
+		color: #f8fafc;
+		border: 1px solid rgb(255 255 255 / 0.16);
+		backdrop-filter: blur(6px);
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls] button) {
+		color: #f8fafc;
+	}
+
+	@media (max-width: 47.999rem) {
+		[data-keep-media-frame] :global([data-digital-zoom-controls]) {
+			margin: 0.375rem;
+			padding: 0.125rem 0.25rem;
 		}
 	}
 
