@@ -389,16 +389,18 @@ jobs:
             python -c 'import hashlib, pathlib; path = pathlib.Path("'"$desktop_asset"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$desktop_asset.sha256"
             assets=("$standalone" "$standalone.sha256" "$desktop_asset" "$desktop_asset.sha256")
           else
-            mkdir -p "$archive/skills/keeppeek-mcp" "$archive/skills/keeppeek-camera-debug"
-            cp target/release/keeppeek "$archive/"
-            cp skills/keeppeek-mcp/SKILL.md "$archive/skills/keeppeek-mcp/SKILL.md"
-            cp skills/keeppeek-camera-debug/SKILL.md "$archive/skills/keeppeek-camera-debug/SKILL.md"
+            staging_directory="$(mktemp -d)"
+            mkdir -p "$staging_directory/$archive/skills/keeppeek-mcp" "$staging_directory/$archive/skills/keeppeek-camera-debug"
+            cp target/release/keeppeek "$staging_directory/$archive/"
+            cp skills/keeppeek-mcp/SKILL.md "$staging_directory/$archive/skills/keeppeek-mcp/SKILL.md"
+            cp skills/keeppeek-camera-debug/SKILL.md "$staging_directory/$archive/skills/keeppeek-camera-debug/SKILL.md"
+            tar czf "$archive.tar.gz" -C "$staging_directory" "$archive"
+            rm -rf "$staging_directory"
             standalone="keeppeek-${VERSION}-${PLATFORM}"
             cp target/release/keeppeek "$standalone"
             chmod 755 "$standalone"
             python -c 'import hashlib, pathlib; path = pathlib.Path("'"$standalone"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$standalone.sha256"
             assets=("$standalone" "$standalone.sha256")
-            tar czf "$archive.tar.gz" "$archive"
             asset="$archive.$EXTENSION"
           fi
           python -c 'import hashlib, pathlib; path = pathlib.Path("'"$asset"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$asset.sha256"
