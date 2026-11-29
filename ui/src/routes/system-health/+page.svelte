@@ -88,12 +88,12 @@
 		)
 	);
 	let clientTracks = $derived(Object.values(livePeer.tracks));
-	let clientSessionNumericId = $derived(
-		livePeer.sessionId === null ? null : Number(livePeer.sessionId)
-	);
+	let clientSessionKey = $derived(livePeer.sessionId);
 	let clientQueues = $derived(
-		health && clientSessionNumericId !== null
-			? health.webrtc.session_queues.filter((queue) => queue.session_id === clientSessionNumericId)
+		health && clientSessionKey !== null
+			? health.webrtc.session_queues.filter(
+					(queue) => (queue.session_id_key ?? String(queue.session_id)) === clientSessionKey
+				)
 			: []
 	);
 	let clientMainTracks = $derived(
@@ -369,23 +369,6 @@
 </svelte:head>
 
 <div class="mx-auto h-full min-h-0 w-full max-w-[120rem] overflow-y-auto md:overflow-hidden">
-	{#if health}
-		<MobileHealthOverview {health} />
-	{:else if loading}
-		<div
-			class="grid min-h-[calc(100svh-78px)] place-items-center text-sm text-text-muted md:hidden"
-		>
-			Loading server health
-		</div>
-	{:else if error}
-		<div
-			class="border-y border-live/40 bg-live/5 px-4 py-3 text-sm text-live-text md:hidden"
-			role="alert"
-		>
-			{error}
-		</div>
-	{/if}
-
 	<div class="hidden h-full min-h-0 flex-col gap-6 overflow-hidden md:flex">
 		<header class="flex shrink-0 flex-wrap items-start gap-3">
 			<div class="min-w-0">
@@ -422,10 +405,7 @@
 				Loading server health
 			</div>
 		{:else if error && !health}
-			<div
-				class="border-y border-destructive/40 bg-destructive/8 px-4 py-3 text-sm text-destructive"
-				role="alert"
-			>
+			<div class="border-y border-live/40 bg-live/8 px-4 py-3 text-sm text-live-text" role="alert">
 				{error}
 			</div>
 		{:else if health}
@@ -631,10 +611,10 @@
 										<AlertTriangleIcon class="mt-0.5 size-3.5 shrink-0" />
 										<div class="min-w-0">
 											<p class="font-semibold capitalize">{finding.issue.scope}</p>
-											<p class="mt-0.5 opacity-85">{finding.issue.message}</p>
+											<p class="mt-0.5 text-foreground">{finding.issue.message}</p>
 										</div>
 										<div class="ml-auto flex shrink-0 items-center gap-3">
-											<span class="font-mono text-[9px] uppercase opacity-60"
+											<span class="font-mono text-[10px] font-medium uppercase"
 												>{finding.issue.severity}</span
 											>
 											{#if finding.camera}
@@ -936,16 +916,12 @@
 														</p></td
 													>
 													<td class="px-3 py-2.5 align-top font-mono"
-														><span
-															class={(stream.drops ?? 0) > 0
-																? 'text-amber-600 dark:text-amber-300'
-																: ''}>{compactFormatter.format(stream.drops ?? 0)}</span
+														><span class={(stream.drops ?? 0) > 0 ? 'text-activity' : ''}
+															>{compactFormatter.format(stream.drops ?? 0)}</span
 														>
 														/
-														<span
-															class={(stream.errors ?? 0) > 0
-																? 'text-red-600 dark:text-red-300'
-																: ''}>{compactFormatter.format(stream.errors ?? 0)}</span
+														<span class={(stream.errors ?? 0) > 0 ? 'text-live-text' : ''}
+															>{compactFormatter.format(stream.errors ?? 0)}</span
 														></td
 													>
 													<td class="px-3 py-2.5 align-top font-mono"
@@ -1264,12 +1240,13 @@
 									></thead
 								>
 								<tbody class="divide-y"
-									>{#each health.webrtc.session_queues as queue (`${queue.session_id}-${queue.track_id ?? 'legacy'}`)}<tr
-											><td class="px-3 py-2 font-mono">{queue.session_id}</td><td
-												class="px-3 py-2 font-mono">{queue.track_id ?? '—'}</td
-											><td class="px-3 py-2 font-mono">{queue.camera_ip}</td><td
-												class="px-3 py-2 font-medium capitalize">{queue.stream}</td
+									>{#each health.webrtc.session_queues as queue (`${queue.session_id_key ?? queue.session_id}-${queue.track_id === null ? 'legacy' : `track:${queue.track_id}`}`)}<tr
 											><td class="px-3 py-2 font-mono"
+												>{queue.session_id_key ?? queue.session_id}</td
+											><td class="px-3 py-2 font-mono">{queue.track_id ?? '—'}</td><td
+												class="px-3 py-2 font-mono">{queue.camera_ip}</td
+											><td class="px-3 py-2 font-medium capitalize">{queue.stream}</td><td
+												class="px-3 py-2 font-mono"
 												>{queue.depth} / {health.webrtc.queue_capacity}</td
 											><td class="px-3 py-2 font-mono">{queue.high_water}</td><td
 												class="px-3 py-2 font-mono"
@@ -1591,4 +1568,21 @@
 			{/if}
 		{/if}
 	</div>
+
+	{#if health}
+		<MobileHealthOverview {health} {refreshing} onrefresh={() => void loadHealth()} />
+	{:else if loading}
+		<div
+			class="grid min-h-[calc(100svh-78px)] place-items-center text-sm text-text-muted md:hidden"
+		>
+			Loading server health
+		</div>
+	{:else if error}
+		<div
+			class="border-y border-live/40 bg-live/5 px-4 py-3 text-sm text-live-text md:hidden"
+			role="alert"
+		>
+			{error}
+		</div>
+	{/if}
 </div>

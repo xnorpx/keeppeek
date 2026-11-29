@@ -8,6 +8,7 @@ export type MobileSettingsRenderTarget =
 	| 'integrations'
 	| 'notifications'
 	| 'runtime-profiles'
+	| 'server-settings'
 	| 'storage';
 
 export type MobileSettingsSection = {
@@ -90,7 +91,15 @@ export const mobileSettingsSections = Object.freeze<MobileSettingsSection[]>([
 		group: 'system',
 		href: '#integrations',
 		renderTarget: 'integrations',
-		keywords: ['integrations', 'home assistant', 'mqtt', 'webhooks', 'prometheus']
+		keywords: [
+			'integrations',
+			'mcp',
+			'model context protocol',
+			'home assistant',
+			'mqtt',
+			'webhooks',
+			'prometheus'
+		]
 	},
 	{
 		id: 'appearance',
@@ -107,6 +116,14 @@ export const mobileSettingsSections = Object.freeze<MobileSettingsSection[]>([
 		href: '#system',
 		renderTarget: 'appearance',
 		keywords: ['system', 'updates', 'version', 'restart', 'config', 'usage reporting', 'telemetry']
+	},
+	{
+		id: 'server-settings',
+		label: 'Server',
+		group: 'system',
+		href: '#server-settings',
+		renderTarget: 'server-settings',
+		keywords: ['server', 'host', 'port', 'bind', 'network', 'address']
 	},
 	{
 		id: 'logs',
@@ -138,7 +155,12 @@ export function mobileSettingsFocus(
 	backupAvailable = true
 ): MobileSettingsSection | null {
 	const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
-	const id = rawId === 'usage-reporting' ? 'system' : rawId;
+	const id =
+		rawId === 'usage-reporting'
+			? 'system'
+			: rawId === 'runtime-settings-form'
+				? 'server-settings'
+				: rawId;
 	return (
 		mobileSettingsSections.find(
 			(section) =>

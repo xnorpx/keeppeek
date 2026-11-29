@@ -17,7 +17,8 @@ import {
 	ServerHealthSnapshotSchema,
 	StorageHealthSnapshotSchema,
 	SystemHealthSnapshotSchema,
-	WebRtcHealthSnapshotSchema
+	WebRtcHealthSnapshotSchema,
+	WebRtcSessionQueueHealthSnapshotSchema
 } from './proto/webrtc_pb';
 import {
 	RuntimeConfigurationResultSchema,
@@ -232,5 +233,47 @@ describe('control client system mapping', () => {
 			timeline_end_ms: Date.parse('2026-08-20T01:02:00Z')
 		});
 		expect(health.operational_events).toEqual([mappedEvent]);
+	});
+
+	it('preserves exact 64-bit WebRTC session queue keys above MAX_SAFE_INTEGER', () => {
+		const firstId = 18_446_744_073_709_551_614n;
+		const secondId = 18_446_744_073_709_551_615n;
+		const health = serverHealth(
+			create(ServerHealthSnapshotSchema, {
+				healthContractVersion: 1,
+				totals: create(HealthTotalsSnapshotSchema),
+				system: create(SystemHealthSnapshotSchema, {
+					process: create(ProcessHealthSnapshotSchema),
+					memory: create(MemoryHealthSnapshotSchema),
+					load: create(LoadHealthSnapshotSchema)
+				}),
+				storage: create(StorageHealthSnapshotSchema, {
+					demand: create(RecordingDemandHealthSnapshotSchema)
+				}),
+				webrtc: create(WebRtcHealthSnapshotSchema, {
+					sessionQueues: [
+						create(WebRtcSessionQueueHealthSnapshotSchema, {
+							sessionId: firstId,
+							trackId: 'camera-0',
+							cameraIp: '192.168.137.15',
+							stream: 'sub'
+						}),
+						create(WebRtcSessionQueueHealthSnapshotSchema, {
+							sessionId: secondId,
+							trackId: 'camera-0',
+							cameraIp: '192.168.137.15',
+							stream: 'sub'
+						})
+					]
+				})
+			}),
+			unusedEventMapper
+		);
+
+		expect(health.webrtc.session_queues.map((queue) => queue.session_id_key)).toEqual([
+			firstId.toString(),
+			secondId.toString()
+		]);
+		expect(new Set(health.webrtc.session_queues.map((queue) => queue.session_id_key)).size).toBe(2);
 	});
 });

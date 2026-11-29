@@ -502,14 +502,14 @@
 			href: '/events',
 			label: 'Events',
 			icon: ScanLineIcon,
-			paths: ['/events'],
+			paths: ['/events', '/activity'],
 			administrator: false
 		},
 		{
 			href: '/cameras',
 			label: 'Cameras',
 			icon: CameraIcon,
-			paths: ['/cameras'],
+			paths: ['/cameras', '/camera'],
 			administrator: true
 		},
 		{
@@ -586,7 +586,18 @@
 		);
 	}
 
+	const primaryRoutes = new Set([
+		'/',
+		'/viewer',
+		'/keep',
+		'/recordings',
+		'/events',
+		'/cameras',
+		'/system-health'
+	]);
 	let settingsActive = $derived(page.url.pathname.startsWith('/settings'));
+	let settingsPageActive = $derived(page.url.pathname === '/settings');
+	let settingsIndexActive = $derived(settingsPageActive && page.url.hash.length === 0);
 	let dashboardActive = $derived(page.url.pathname === '/');
 	let viewerActive = $derived(page.url.pathname === '/viewer');
 	let liveViewActive = $derived(dashboardActive || viewerActive);
@@ -594,16 +605,13 @@
 		if (verificationWindow || accessState.status !== 'authenticated' || !liveViewActive) return;
 		return livePeer.hold();
 	});
-	let primaryViewActive = $derived(
-		dashboardActive ||
-			allNavigation.some((item) => item.paths.some((pathname) => pathname === page.url.pathname))
-	);
+	let primaryViewActive = $derived(primaryRoutes.has(page.url.pathname));
 	let setupActive = $derived(page.url.pathname === '/setup');
 	let mobileCameraWizardActive = $derived(page.url.pathname === '/cameras/new');
 	let mobileCameraDetailActive = $derived(page.url.pathname === '/camera');
 	let healthOverviewActive = $derived(page.url.pathname === '/system-health');
 	let cameraDiagnosisActive = $derived(page.url.pathname.startsWith('/system-health/camera/'));
-	let mobileSettingsActionActive = $derived(settingsActive && page.url.hash === '#access');
+	let mobileSettingsActionActive = $derived(settingsPageActive && page.url.hash === '#access');
 	let mobileFocusedActionActive = $derived(
 		mobileSettingsActionActive || cameraDiagnosisActive || mobileCameraWizardActive
 	);
@@ -615,8 +623,12 @@
 				? { label: 'Dashboard' }
 				: settingsActive
 					? { label: 'Settings' }
-					: (navigation.find((item) => matchesRoute(item.paths, page.url.pathname)) ??
-						navigation[0])
+					: page.url.pathname === '/camera'
+						? { label: 'Camera' }
+						: page.url.pathname === '/activity'
+							? { label: 'Activity' }
+							: (navigation.find((item) => matchesRoute(item.paths, page.url.pathname)) ??
+								navigation[0])
 	);
 	const healthNavigation = allNavigation[4];
 	let healthActive = $derived(matchesRoute(healthNavigation.paths, page.url.pathname));
@@ -687,7 +699,7 @@
 	{#if controlClient.externalAuthentication.error}
 		<p
 			role="alert"
-			class="fixed top-0 right-0 z-50 max-w-sm border border-destructive bg-background p-4 text-sm text-destructive"
+			class="fixed top-0 right-0 z-50 max-w-sm border border-destructive bg-background p-4 text-sm text-live-text"
 		>
 			{controlClient.externalAuthentication.error}
 		</p>
@@ -845,32 +857,36 @@
 						: 'pb-[78px]'} md:h-svh md:min-h-0 md:pb-0"
 			>
 				{#if !cameraDiagnosisActive}
-					{#if settingsActive && page.url.hash.length === 0}
+					{#if settingsIndexActive}
 						<MobileSettingsHeader title="More" />
 					{/if}
 					<header
 						data-shell-context
-						class="h-[50px] shrink-0 items-center gap-3 border-b border-border bg-background px-4 md:h-[52px] {settingsActive ||
+						class="h-[50px] shrink-0 items-center gap-2 border-b border-border bg-background px-4 md:h-[52px] md:gap-3 {settingsPageActive ||
 						healthOverviewActive ||
 						mobileCameraWizardActive ||
 						mobileCameraDetailActive
 							? 'hidden'
 							: 'flex'} {primaryViewActive ? 'md:hidden' : 'md:flex'}"
 					>
-						<a href={resolve('/')} class="font-semibold md:hidden" aria-label="KeepPeek home">
+						<a
+							href={resolve('/')}
+							class="inline-flex min-h-11 items-center font-semibold md:hidden"
+							aria-label="KeepPeek home"
+						>
 							KeepPeek
 						</a>
 						<span class="hidden text-sm font-semibold md:inline">{currentRoute.label}</span>
 						<a
 							href={resolve('/settings#runtime-profiles')}
-							class="ml-auto min-w-16 rounded-sm border border-border px-2 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							class="ml-auto inline-flex min-h-11 min-w-16 items-center justify-center rounded-sm border border-border px-2 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
 							aria-label="Active camera profile {shellProfileLabel}; {shellDegradedCameras === null
 								? 'application status pending'
 								: `${shellDegradedCameras} cameras degraded`}"
 						>
 							{shellProfileLabel}
 							{#if shellDegradedCameras !== null && shellDegradedCameras > 0}
-								<span class="text-destructive"> · degraded</span>
+								<span class="text-live-text"> · degraded</span>
 							{/if}
 						</a>
 						<span class="ml-auto flex items-center gap-2 font-mono text-xs text-muted-foreground">
@@ -883,7 +899,7 @@
 						{#if accessState.session?.local === false}
 							<button
 								type="button"
-								class="grid size-8 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
+								class="grid size-11 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
 								aria-label="Sign out"
 								title="Sign out"
 								onclick={() => void controlClient.signOut()}
@@ -893,7 +909,7 @@
 						{/if}
 						<button
 							type="button"
-							class="grid size-8 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
+							class="grid size-11 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
 							aria-label={appearance.effectiveTheme === 'dark'
 								? 'Switch to light theme'
 								: 'Switch to dark theme'}
@@ -919,7 +935,7 @@
 						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-foreground"
 					>
 						<div class="flex min-w-0 items-center gap-2">
-							<ShieldAlertIcon class="size-4 shrink-0 text-amber-500" />
+							<ShieldAlertIcon class="size-4 shrink-0 text-activity" />
 							<span class="leading-5">{mcpLongEnabledIssue.message}</span>
 						</div>
 						<div class="flex flex-wrap items-center gap-2">
@@ -928,7 +944,7 @@
 									type="button"
 									disabled={mcpBannerBusy !== null}
 									onclick={() => void handleMcpBannerAction('disable')}
-									class="text-destructive-foreground inline-flex h-7 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium text-on-destructive hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"
 								>
 									{mcpBannerBusy === 'disable' ? 'Disabling…' : 'Disable MCP'}
 								</button>
@@ -939,7 +955,7 @@
 										? 'Silence this 7-day MCP warning until MCP is disabled'
 										: 'Silencing requires trusted local network access or an interactive OIDC/identity-proxy browser session, not a Bearer access key'}
 									onclick={() => void handleMcpBannerAction('silence')}
-									class="inline-flex h-7 items-center gap-1.5 rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"
 								>
 									<BellOffIcon class="size-3.5" />
 									{mcpBannerBusy === 'silence' ? 'Silencing…' : 'Silence warning'}
@@ -947,13 +963,13 @@
 							{/if}
 							<a
 								href={resolve('/settings#integrations')}
-								class="inline-flex h-7 items-center rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+								class="inline-flex min-h-11 items-center rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-7"
 							>
 								Manage MCP
 							</a>
 						</div>
 						{#if mcpBannerError}
-							<p class="w-full text-xs text-destructive" role="alert">{mcpBannerError}</p>
+							<p class="w-full text-xs text-live-text" role="alert">{mcpBannerError}</p>
 						{/if}
 					</div>
 				{/if}

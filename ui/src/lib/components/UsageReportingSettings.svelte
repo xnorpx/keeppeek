@@ -395,12 +395,12 @@
 							for="{id}-camera"
 							class="flex items-start gap-3 rounded-md border border-border p-3 {basic
 								? 'cursor-pointer'
-								: 'cursor-not-allowed opacity-60'}"
+								: 'cursor-not-allowed bg-muted/20'}"
 						>
 							<input
 								id="{id}-camera"
 								type="checkbox"
-								class="mt-1 size-4"
+								class="mt-1 size-4 disabled:opacity-60"
 								checked={cameraCompatibility}
 								disabled={!basic}
 								onchange={(event) => {
@@ -423,12 +423,12 @@
 							for="{id}-feature"
 							class="flex items-start gap-3 rounded-md border border-border p-3 {basic
 								? 'cursor-pointer'
-								: 'cursor-not-allowed opacity-60'}"
+								: 'cursor-not-allowed bg-muted/20'}"
 						>
 							<input
 								id="{id}-feature"
 								type="checkbox"
-								class="mt-1 size-4"
+								class="mt-1 size-4 disabled:opacity-60"
 								checked={featureAdoption}
 								disabled={!basic}
 								onchange={(event) => {
@@ -448,12 +448,17 @@
 					</fieldset>
 
 					<div class="flex flex-wrap items-center gap-2">
-						<Button type="submit" disabled={busy || mustReload || !hasUnsavedChanges}>
+						<Button
+							type="submit"
+							class="max-md:min-h-11"
+							disabled={busy || mustReload || !hasUnsavedChanges}
+						>
 							{saving ? 'Saving…' : 'Save usage reporting preferences'}
 						</Button>
 						<Button
 							type="button"
 							variant="outline"
+							class="max-md:min-h-11"
 							disabled={previewLoading}
 							onclick={() => void refreshPreview()}
 						>
@@ -480,7 +485,7 @@
 								All categories are disabled. No JSON payload is built or sent.
 							</p>
 						{:else if !preview.valid}
-							<p class="text-xs text-destructive" role="alert">
+							<p class="text-xs text-live-text" role="alert">
 								Preview rejected locally: {failureKindLabel(preview.validationError) ??
 									'Validation failed'}.
 							</p>
@@ -530,12 +535,12 @@
 						</div>
 					</dl>
 					{#if lastFailureText}
-						<p class="text-xs text-destructive" role="status">
+						<p class="text-xs text-live-text" role="status">
 							Last delivery issue: {lastFailureText}
 						</p>
 					{/if}
 					{#if lastDeletionFailureText}
-						<p class="text-xs text-destructive" role="status">
+						<p class="text-xs text-live-text" role="status">
 							Last deletion issue: {lastDeletionFailureText}
 						</p>
 					{/if}
@@ -545,6 +550,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy || mustReload || !deliveryStatus.identityConfigured}
 							onclick={() => void handleResetIdentity()}
 						>
@@ -554,6 +560,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy || mustReload || pendingDeletions === 0}
 							onclick={() => void handleRetryDeletion()}
 						>
@@ -569,7 +576,7 @@
 				</p>
 			{/if}
 			{#if error}
-				<p class="text-sm text-destructive" role="alert">{error}</p>
+				<p class="text-sm text-live-text" role="alert">{error}</p>
 			{/if}
 		</Card.Content>
 	</Card.Root>

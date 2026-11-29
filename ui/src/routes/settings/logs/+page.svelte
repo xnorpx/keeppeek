@@ -178,6 +178,7 @@
 				href={resolve('/settings')}
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				aria-label="Back to settings"
 			>
 				<ArrowLeftIcon />
@@ -196,6 +197,7 @@
 			{/if}
 			<Button
 				variant="outline"
+				class="max-md:min-h-11"
 				disabled={!settings || downloadingDiagnostics}
 				onclick={() => void exportDiagnostics()}
 			>
@@ -215,8 +217,10 @@
 			class="flex flex-wrap items-center justify-between gap-3 border-y border-destructive/35 bg-destructive/5 px-4 py-3"
 			role="alert"
 		>
-			<p class="text-sm text-destructive">{loadError}</p>
-			<Button variant="outline" onclick={() => void loadLogging()}>Retry</Button>
+			<p class="text-sm text-live-text">{loadError}</p>
+			<Button variant="outline" class="max-md:min-h-11" onclick={() => void loadLogging()}>
+				Retry
+			</Button>
 		</div>
 	{:else}
 		<div class="flex border-b" role="tablist" aria-label="Log source">
@@ -226,7 +230,7 @@
 				role="tab"
 				aria-selected={activeTab === 'server'}
 				aria-controls="server-log-panel"
-				class="border-b-2 px-4 py-2 text-sm font-medium {activeTab === 'server'
+				class="min-h-11 border-b-2 px-4 py-2 text-sm font-medium md:min-h-0 {activeTab === 'server'
 					? 'border-primary text-foreground'
 					: 'border-transparent text-muted-foreground hover:text-foreground'}"
 				onclick={() => (activeTab = 'server')}
@@ -239,7 +243,7 @@
 				role="tab"
 				aria-selected={activeTab === 'browser'}
 				aria-controls="browser-log-panel"
-				class="border-b-2 px-4 py-2 text-sm font-medium {activeTab === 'browser'
+				class="min-h-11 border-b-2 px-4 py-2 text-sm font-medium md:min-h-0 {activeTab === 'browser'
 					? 'border-primary text-foreground'
 					: 'border-transparent text-muted-foreground hover:text-foreground'}"
 				onclick={() => (activeTab = 'browser')}
@@ -258,13 +262,14 @@
 						Server capture filter
 						<Input
 							id="server-log-filter"
+							class="max-md:h-11"
 							bind:value={filterDraft}
 							spellcheck="false"
 							autocomplete="off"
 							placeholder="info,str0m=warn"
 						/>
 					</label>
-					<Button type="submit" disabled={savingFilter}>
+					<Button type="submit" class="max-md:min-h-11" disabled={savingFilter}>
 						<SaveIcon />
 						{savingFilter ? 'Saving' : 'Save filter'}
 					</Button>
@@ -275,9 +280,9 @@
 					{/if}
 				</form>
 				{#if filterError}
-					<p class="text-sm text-destructive" role="alert">{filterError}</p>
+					<p class="text-sm text-live-text" role="alert">{filterError}</p>
 				{:else if settings?.filter_error}
-					<p class="text-sm text-amber-700" role="status">{settings.filter_error}</p>
+					<p class="text-sm text-activity" role="status">{settings.filter_error}</p>
 				{/if}
 				<LogViewer
 					entries={serverEntries}
@@ -306,7 +311,7 @@
 		{/if}
 
 		{#if exportError}
-			<p class="text-sm text-destructive" role="alert">{exportError}</p>
+			<p class="text-sm text-live-text" role="alert">{exportError}</p>
 		{/if}
 	{/if}
 </div>

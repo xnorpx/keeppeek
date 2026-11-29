@@ -118,7 +118,7 @@
 			case 'debug':
 				return 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25';
 			default:
-				return 'text-white/45 bg-white/5 border-white/10';
+				return 'text-white/70 bg-white/5 border-white/10';
 		}
 	}
 
@@ -129,13 +129,15 @@
 
 <div class="space-y-3">
 	<div class="flex flex-wrap items-end gap-2">
-		<fieldset class="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3">
+		<fieldset
+			class="flex min-h-11 w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-1 md:min-h-9 md:w-auto md:py-0"
+		>
 			<legend class="sr-only">Log levels</legend>
 			{#each levelOptions as level (level.value)}
-				<label class="flex items-center gap-1.5 text-xs font-medium capitalize">
+				<label class="flex min-h-11 items-center gap-1.5 text-xs font-medium capitalize md:min-h-0">
 					<input
 						type="checkbox"
-						class="size-3.5 accent-primary"
+						class="size-4 accent-primary md:size-3.5"
 						bind:checked={levels[level.value]}
 					/>
 					{level.label}
@@ -144,16 +146,27 @@
 		</fieldset>
 		<label class="grid min-w-36 flex-1 gap-1 text-xs font-medium" for="log-target-filter">
 			<span class="sr-only">Target filter</span>
-			<Input id="log-target-filter" bind:value={targetFilter} placeholder="Target" />
+			<Input
+				id="log-target-filter"
+				class="max-md:h-11"
+				bind:value={targetFilter}
+				placeholder="Target"
+			/>
 		</label>
 		<label class="grid min-w-44 flex-[1.5] gap-1 text-xs font-medium" for="log-text-filter">
 			<span class="sr-only">Text filter</span>
-			<Input id="log-text-filter" bind:value={textFilter} placeholder="Search messages" />
+			<Input
+				id="log-text-filter"
+				class="max-md:h-11"
+				bind:value={textFilter}
+				placeholder="Search messages"
+			/>
 		</label>
 		<div class="flex items-center gap-1">
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={togglePaused}
 				aria-label={paused ? `Resume${unread ? ` (${unread} unread)` : ''}` : 'Pause'}
 				title={paused ? 'Resume log updates' : 'Pause log updates'}
@@ -163,6 +176,7 @@
 			<Button
 				variant={follow ? 'secondary' : 'outline'}
 				size="icon"
+				class="max-md:size-11"
 				onclick={() => (follow = !follow)}
 				aria-label="Follow latest logs"
 				aria-pressed={follow}
@@ -173,6 +187,7 @@
 			<Button
 				variant={wrap ? 'secondary' : 'outline'}
 				size="icon"
+				class="max-md:size-11"
 				onclick={() => (wrap = !wrap)}
 				aria-label="Wrap log lines"
 				aria-pressed={wrap}
@@ -183,6 +198,7 @@
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={clearView}
 				aria-label="Clear log view"
 				title="Clear log view"
@@ -192,6 +208,7 @@
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={ondownload}
 				disabled={downloading}
 				aria-label="Download bug report"
@@ -211,7 +228,7 @@
 		{/if}
 		<span>{visibleEntries.length} shown</span>
 		{#if paused}<span>{unread} unread</span>{/if}
-		{#if skipped > 0}<span class="text-amber-400">{skipped} skipped</span>{/if}
+		{#if skipped > 0}<span class="font-medium text-activity">{skipped} skipped</span>{/if}
 	</div>
 
 	<div
@@ -222,7 +239,7 @@
 		aria-live={paused ? 'off' : 'polite'}
 	>
 		{#if visibleEntries.length === 0}
-			<div class="grid h-full min-h-48 place-items-center px-4 text-sm text-white/40">
+			<div class="grid h-full min-h-48 place-items-center px-4 text-sm text-white/70">
 				No logs match the current filters.
 			</div>
 		{:else}
@@ -232,7 +249,7 @@
 						class="grid grid-cols-[7.5rem_4.5rem_minmax(11rem,17rem)_1fr] border-b border-white/5 text-xs hover:bg-white/[0.035]"
 					>
 						<time
-							class="px-3 py-2 font-mono text-[11px] text-white/45 tabular-nums"
+							class="px-3 py-2 font-mono text-[11px] text-white/65 tabular-nums"
 							datetime={new Date(entry.timestamp_ms).toISOString()}
 							title={new Date(entry.timestamp_ms).toLocaleString()}
 						>
@@ -248,7 +265,7 @@
 							</span>
 						</div>
 						<div
-							class="truncate px-2 py-2 font-mono text-[11px] text-white/50"
+							class="truncate px-2 py-2 font-mono text-[11px] text-white/65"
 							title={entry.target}
 						>
 							{entry.target}
@@ -260,7 +277,7 @@
 								{entry.message}
 							</p>
 							{#if hasDetails(entry)}
-								<details class="mt-1 text-[11px] text-white/45">
+								<details class="mt-1 text-[11px] text-white/65">
 									<summary class="w-fit cursor-pointer select-none hover:text-white/70"
 										>Details</summary
 									>

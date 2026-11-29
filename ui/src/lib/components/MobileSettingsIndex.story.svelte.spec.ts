@@ -32,10 +32,11 @@ describe('Board 27 mobile administration story', () => {
 		const settingsLinks = [
 			...frame!.querySelectorAll<HTMLElement>('[aria-label="Settings sections"] a')
 		];
-		expect(settingsLinks).toHaveLength(11);
+		expect(settingsLinks).toHaveLength(12);
 		expect(settingsLinks.map((link) => Math.round(link.getBoundingClientRect().height))).toEqual([
-			44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44
+			44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44
 		]);
+		expect(frame!.textContent).not.toContain('—');
 		const viewportBounds = frame!
 			.querySelector('[data-mobile-settings-viewport]')!
 			.getBoundingClientRect();

@@ -524,6 +524,7 @@ export function serverHealth(
 			queue_recovery_drops: numeric(webrtc.queueRecoveryDrops),
 			session_queues: webrtc.sessionQueues.map((queue) => ({
 				session_id: numeric(queue.sessionId),
+				session_id_key: queue.sessionId.toString(),
 				track_id: queue.trackId ?? null,
 				camera_ip: queue.cameraIp,
 				stream: healthStream(queue.stream),

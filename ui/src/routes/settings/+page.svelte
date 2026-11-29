@@ -191,11 +191,17 @@
 				'integrations',
 				'notifications',
 				'appearance',
-				'usage-reporting'
+				'usage-reporting',
+				'runtime-profiles',
+				'system',
+				'server-settings'
 			].includes(targetId)
 		)
 			return;
-		if (window.matchMedia('(max-width: 767px)').matches && mobileSettingsFocus(targetId)) {
+		if (
+			window.matchMedia('(max-width: 767px)').matches &&
+			mobileSettingsFocus(targetId, backupAvailable)
+		) {
 			document.querySelector('[data-mobile-settings-focus]')?.scrollIntoView({ block: 'start' });
 			return;
 		}
@@ -418,13 +424,13 @@
 			{/each}
 		</div>
 	{:else if error}
-		<Card.Root class="max-w-2xl border-destructive">
+		<Card.Root class="max-w-2xl border-live/40">
 			<Card.Header>
 				<Card.Title>Settings unavailable</Card.Title>
 			</Card.Header>
 			<Card.Content class="flex flex-wrap items-center justify-between gap-3 pb-6">
-				<p class="text-sm text-destructive">{error}</p>
-				<Button variant="outline" onclick={() => void loadSettings()}>
+				<p class="text-sm text-live-text">{error}</p>
+				<Button variant="outline" class="max-md:min-h-11" onclick={() => void loadSettings()}>
 					<RefreshCwIcon />
 					Retry
 				</Button>
@@ -442,7 +448,9 @@
 						/>
 					</div>
 				{:else}
-					<MobileSettingsIndex {config} {backupAvailable} />
+					<div class="max-md:pb-6">
+						<MobileSettingsIndex {config} {backupAvailable} />
+					</div>
 				{/if}
 			</div>
 
@@ -453,7 +461,7 @@
 						: 'max-md:hidden'}"
 					role="status"
 				>
-					<p class={restartError ? 'text-destructive' : 'text-muted-foreground'}>
+					<p class={restartError ? 'text-live-text' : 'text-muted-foreground'}>
 						{restartError ??
 							(restarting && (pendingStorageMigration || metadataRestart)
 								? 'Restarting KeepPeek. Existing storage moves before recording resumes.'
@@ -556,7 +564,9 @@
 				<GroupsSection />
 			</div>
 
-			<div class={mobileSectionClass('access')}>
+			<div
+				class="{mobileSectionClass('access')} {mobileFocus?.id === 'access' ? 'max-md:pb-24' : ''}"
+			>
 				<AccessSection
 					controller={controlClient}
 					onrevealaccesskey={() => controlClient.revealAccessKey()}
@@ -603,7 +613,9 @@
 
 			<form
 				id="runtime-settings-form"
-				class="scroll-mt-4 space-y-4 {runtimeEditor === 'server' ? 'block' : 'hidden md:block'}"
+				class="scroll-mt-4 space-y-4 {runtimeEditor === 'server'
+					? 'block max-md:mx-4 max-md:pb-6'
+					: `${mobileSectionClass('server-settings')} max-md:pb-6`}"
 				onsubmit={saveRuntimeSettings}
 			>
 				<fieldset disabled={savingRuntimeSettings} class="contents">
@@ -613,7 +625,12 @@
 								<Card.Title>Server</Card.Title>
 								{#if runtimeEditor !== 'server'}
 									<Card.Action>
-										<Button variant="outline" size="sm" onclick={() => void openServerSettings()}>
+										<Button
+											variant="outline"
+											size="sm"
+											class="max-md:min-h-11"
+											onclick={() => void openServerSettings()}
+										>
 											<PencilIcon />
 											Edit server
 										</Button>
@@ -675,15 +692,16 @@
 						/>
 					{/if}
 					{#if runtimeSettingsError}
-						<p class="text-sm text-destructive" role="alert">{runtimeSettingsError}</p>
+						<p class="text-sm text-live-text" role="alert">{runtimeSettingsError}</p>
 					{/if}
-					<div class="flex justify-end gap-2">
+					<div class="flex flex-wrap justify-end gap-2">
 						<Button
 							variant="outline"
+							class="max-md:min-h-11"
 							onclick={closeRuntimeSettings}
 							disabled={savingRuntimeSettings}>Cancel</Button
 						>
-						<Button type="submit" disabled={savingRuntimeSettings}>
+						<Button type="submit" class="max-md:min-h-11" disabled={savingRuntimeSettings}>
 							{#if !savingRuntimeSettings}<SaveIcon />{:else}<RefreshCwIcon
 									class="animate-spin"
 								/>{/if}

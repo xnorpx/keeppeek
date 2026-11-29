@@ -87,4 +87,22 @@ describe('LogViewer', () => {
 		await expect.element(page.getByText('failed')).not.toBeInTheDocument();
 		await expect.element(page.getByText('No logs match the current filters.')).toBeVisible();
 	});
+
+	it('renders skipped counts and empty log message with accessible contrast classes', async () => {
+		const view = await render(LogViewer, {
+			props: {
+				entries: [],
+				skipped: 3,
+				onclear: vi.fn(),
+				ondownload: vi.fn()
+			}
+		});
+
+		const skipped = view.container.querySelector<HTMLElement>('[role="status"] .text-activity');
+		expect(skipped?.textContent).toBe('3 skipped');
+
+		const empty = page.getByText('No logs match the current filters.');
+		await expect.element(empty).toBeVisible();
+		expect(empty.element().className).toContain('text-white/70');
+	});
 });
