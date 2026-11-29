@@ -28,6 +28,7 @@ const VIDEO_TIMESCALE: u32 = 90_000;
 // 20 ms step keeps reordered/duplicate samples seekable and VSync-visible under CPU load
 // (shorter steps can vanish between paints) while still fitting inside normal frame gaps.
 const CLAMPED_DTS_STEP_TICKS: u64 = VIDEO_TIMESCALE as u64 / 50;
+const DTS_CLAMP_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const CATALOG_FRAGMENT_BATCH_MAX: usize = 4_096;
 // Each simultaneous writer can retain one undecoded or uncommitted GOP. This caps eight
 // writers at 128 MiB of charged GOP data, independently of the shared event pre-roll budget.
@@ -91,6 +92,8 @@ struct ActiveWriter {
     fragment_start_dts: Option<u64>,
     next_audio_dts: Option<u64>,
     audio_after_gap: bool,
+    last_dts_clamp_log: Option<Instant>,
+    clamped_dts_suppressed: u64,
 }
 
 pub(super) struct PreparedFinalization {
@@ -709,6 +712,8 @@ impl MediumTermWriter {
             fragment_start_dts: None,
             next_audio_dts: None,
             audio_after_gap: false,
+            last_dts_clamp_log: None,
+            clamped_dts_suppressed: 0,
         })
     }
 
@@ -837,6 +842,25 @@ impl MediumTermWriter {
         active.last_video_dts = Some(dts);
         if !clamped || active.last_video_duration == 0 {
             active.last_video_duration = duration;
+        }
+        if clamped {
+            let now = Instant::now();
+            if active
+                .last_dts_clamp_log
+                .is_none_or(|last| now.saturating_duration_since(last) >= DTS_CLAMP_LOG_INTERVAL)
+            {
+                let suppressed = std::mem::take(&mut active.clamped_dts_suppressed);
+                active.last_dts_clamp_log = Some(now);
+                tracing::debug!(
+                    recording = recording_id,
+                    camera_dts,
+                    clamped_dts = dts,
+                    suppressed,
+                    "clamped non-monotonic video DTS in MP4 muxer"
+                );
+            } else {
+                active.clamped_dts_suppressed = active.clamped_dts_suppressed.saturating_add(1);
+            }
         }
         self.frames_written += 1;
         self.bytes_written += data_len as u64;
@@ -1358,13 +1382,15 @@ fn resolve_video_dts_step(
         CLAMPED_DTS_STEP_TICKS
     };
     let clamped = previous_dts.saturating_add(step);
-    tracing::debug!(
-        previous_dts,
-        camera_dts,
-        fallback_duration = step,
-        clamped_dts = clamped,
-        "clamped non-monotonic video DTS in MP4 muxer"
-    );
+    if tracing::enabled!(tracing::Level::TRACE) {
+        tracing::trace!(
+            previous_dts,
+            camera_dts,
+            fallback_duration = step,
+            clamped_dts = clamped,
+            "clamped non-monotonic video DTS in MP4 muxer"
+        );
+    }
     (clamped, true)
 }
 
@@ -3114,6 +3140,61 @@ mod tests {
         writer.finalize()?;
         drop(handle);
         catalog.shutdown();
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn clamped_video_dts_debug_logging_is_rate_limited() -> anyhow::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct DebugClamps(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for DebugClamps {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == tracing::Level::DEBUG {
+                    let mut text = String::new();
+                    struct Visitor<'a>(&'a mut String);
+                    impl tracing::field::Visit for Visitor<'_> {
+                        fn record_debug(
+                            &mut self,
+                            field: &tracing::field::Field,
+                            value: &dyn std::fmt::Debug,
+                        ) {
+                            if field.name() == "message" {
+                                self.0.push_str(&format!("{value:?}"));
+                            }
+                        }
+                    }
+                    event.record(&mut Visitor(&mut text));
+                    if text.contains("clamped non-monotonic video DTS in MP4 muxer") {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-dts-ratelimit-{}", uuid::Uuid::new_v4()));
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create(&dir, "camera/main", start, 8192)?;
+        let debug_clamps = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(DebugClamps(debug_clamps.clone()));
+        tracing::subscriber::with_default(subscriber, || -> std::io::Result<()> {
+            writer.append_one(video_frame(start, Duration::from_millis(100)))?;
+            for index in 1..20_u64 {
+                writer.append_one(video_frame(
+                    start + Duration::from_millis(index * 40),
+                    Duration::from_millis(100),
+                ))?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(debug_clamps.load(Ordering::Relaxed), 1);
+        writer.finalize()?;
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

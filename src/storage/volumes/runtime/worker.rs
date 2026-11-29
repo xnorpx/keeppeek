@@ -133,8 +133,8 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
                 if scan.is_backed_off(&id, now) {
                     continue;
                 }
-                let warn_unindexed = !scan.has_logged_unindexed(&id);
-                let outcome = run_job(&manager, &id, cancelled, warn_unindexed);
+                let first_failure = !scan.has_logged_failure(&id);
+                let outcome = run_job(&manager, &id, cancelled, first_failure);
                 scan.record_outcome(&id, outcome, Instant::now());
                 worked = true;
             }
@@ -160,6 +160,7 @@ enum JobOutcome {
     Deferred,
     Failed,
     Unindexed,
+    Unrecoverable,
 }
 
 #[cfg(test)]
@@ -171,7 +172,7 @@ fn run_job(
     manager: &Manager,
     id: &str,
     cancelled: &AtomicBool,
-    warn_unindexed: bool,
+    warn_on_failure: bool,
 ) -> JobOutcome {
     if cancelled.load(Ordering::Acquire) {
         return JobOutcome::Deferred;
@@ -192,7 +193,7 @@ fn run_job(
                 return JobOutcome::Deferred;
             }
             if error.is::<super::recording_recovery::UnindexedRecordingBytes>() {
-                if warn_unindexed {
+                if warn_on_failure {
                     tracing::warn!(
                         job_id = id,
                         %error,
@@ -207,7 +208,27 @@ fn run_job(
                 }
                 return JobOutcome::Unindexed;
             }
-            tracing::warn!(job_id = id, %error, "volume move attempt failed; journal retained for next scan");
+            if error.is::<super::recording_recovery::UnrecoverableRecording>() {
+                if warn_on_failure {
+                    tracing::warn!(
+                        job_id = id,
+                        %error,
+                        "volume move recovery mismatch; backing off further recovery checks"
+                    );
+                } else {
+                    tracing::debug!(
+                        job_id = id,
+                        %error,
+                        "volume move recovery mismatch; recovery still backed off"
+                    );
+                }
+                return JobOutcome::Unrecoverable;
+            }
+            if warn_on_failure {
+                tracing::warn!(job_id = id, %error, "volume move attempt failed; journal retained for next scan");
+            } else {
+                tracing::debug!(job_id = id, %error, "volume move attempt failed; retry backed off");
+            }
             JobOutcome::Failed
         }
     }
@@ -262,11 +283,19 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Transient,
+    Unindexed,
+    Unrecoverable,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FailureState {
     attempts: u32,
     retry_after: Instant,
-    unindexed: bool,
+    kind: FailureKind,
+    warned: bool,
 }
 
 struct Scan {
@@ -307,7 +336,8 @@ impl Scan {
             .failures
             .values()
             .filter_map(|state| {
-                (state.attempts > 0 && !state.unindexed).then_some(state.retry_after)
+                (state.attempts > 0 && state.kind == FailureKind::Transient)
+                    .then_some(state.retry_after)
             })
             .min()
         {
@@ -321,47 +351,60 @@ impl Scan {
             .is_some_and(|state| now < state.retry_after)
     }
 
+    fn has_logged_failure(&self, id: &str) -> bool {
+        self.failures.get(id).is_some_and(|state| state.warned)
+    }
+
+    #[cfg(test)]
     fn has_logged_unindexed(&self, id: &str) -> bool {
-        self.failures.get(id).is_some_and(|state| state.unindexed)
+        self.failures
+            .get(id)
+            .is_some_and(|state| state.kind == FailureKind::Unindexed && state.warned)
     }
 
     fn record_outcome(&mut self, id: &str, outcome: JobOutcome, now: Instant) {
-        match outcome {
+        let kind = match outcome {
             JobOutcome::Completed | JobOutcome::Deferred => {
                 // ponytail: Deferred jobs hold an active lease; keep periodic SCAN_INTERVAL
                 // cadence instead of 1 Hz scans, and clear backoff so lease-release wakes act now.
                 self.failures.remove(id);
+                return;
             }
-            JobOutcome::Failed | JobOutcome::Unindexed => {
-                if self.failures.len() >= SCAN_LIMIT && !self.failures.contains_key(id) {
-                    return;
-                }
-                let unindexed = outcome == JobOutcome::Unindexed;
-                let prev = self.failures.get(id).copied();
-                let attempts = match prev {
-                    Some(state) if state.unindexed == unindexed => state.attempts.saturating_add(1),
-                    _ => 1,
-                };
-                let shift = attempts.saturating_sub(1).min(6);
-                let delay = if unindexed {
-                    SCAN_INTERVAL
-                        .saturating_mul(1 << shift)
-                        .min(UNINDEXED_BACKOFF_MAX)
-                } else {
-                    FAILURE_BACKOFF_BASE
-                        .saturating_mul(1 << shift)
-                        .min(SCAN_INTERVAL)
-                };
-                self.failures.insert(
-                    id.to_owned(),
-                    FailureState {
-                        attempts,
-                        retry_after: now + delay,
-                        unindexed: unindexed || prev.is_some_and(|state| state.unindexed),
-                    },
-                );
-            }
+            JobOutcome::Failed => FailureKind::Transient,
+            JobOutcome::Unindexed => FailureKind::Unindexed,
+            JobOutcome::Unrecoverable => FailureKind::Unrecoverable,
+        };
+        if self.failures.len() >= SCAN_LIMIT && !self.failures.contains_key(id) {
+            return;
         }
+        let prev = self.failures.get(id).copied();
+        let attempts = match prev {
+            Some(state) if state.kind == kind => state.attempts.saturating_add(1),
+            _ => 1,
+        };
+        let delay = match kind {
+            FailureKind::Unindexed | FailureKind::Unrecoverable => {
+                let shift = attempts.saturating_sub(1).min(6);
+                SCAN_INTERVAL
+                    .saturating_mul(1 << shift)
+                    .min(UNINDEXED_BACKOFF_MAX)
+            }
+            FailureKind::Transient => {
+                let shift = attempts.saturating_sub(1).min(12);
+                FAILURE_BACKOFF_BASE
+                    .saturating_mul(1 << shift)
+                    .min(UNINDEXED_BACKOFF_MAX)
+            }
+        };
+        self.failures.insert(
+            id.to_owned(),
+            FailureState {
+                attempts,
+                retry_after: now + delay,
+                kind,
+                warned: true,
+            },
+        );
     }
 
     fn idle_wait(&self, now: Instant) -> Duration {
@@ -760,6 +803,122 @@ mod tests {
         assert_eq!(warnings.load(Ordering::Relaxed), 1);
 
         fixture.catalog.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn unrecoverable_recovery_mismatch_backs_off_up_to_one_hour_and_warns_once()
+    -> anyhow::Result<()> {
+        use crate::storage::{
+            MediaFrame, RecordingFrame, RecordingStreamIdentity, VideoCodec, VideoFrame,
+            medium_term::MediumTermWriter,
+        };
+        use bytes::Bytes;
+        use std::sync::atomic::AtomicUsize;
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for Warnings {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let (root, catalog, manager) = super::super::tests::fixture(2 * 1_048_576)?;
+        let object = crate::storage::catalog::locations::Object {
+            kind: crate::storage::catalog::locations::Kind::Recording,
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        let reservation = manager
+            .reserve(
+                crate::storage::volumes::VolumeRole::Active,
+                "camera",
+                &[],
+                object.clone(),
+                1,
+            )?
+            .unwrap();
+        let operation = reservation.operation.clone();
+        let path = reservation.path().to_path_buf();
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create_with_reservation(
+            reservation,
+            object.id,
+            RecordingStreamIdentity::legacy("camera/main"),
+            start,
+            1,
+            catalog.handle(),
+        )?;
+        for seconds in 0..3 {
+            let timestamp = Duration::from_secs(seconds);
+            writer.append_one(RecordingFrame {
+                source_rtp: None,
+                received_at: start + timestamp,
+                timestamp: Some(timestamp),
+                frame: MediaFrame::Video(VideoFrame {
+                    codec: VideoCodec::H264,
+                    is_keyframe: true,
+                    width: 320,
+                    height: 240,
+                    data: Bytes::from_static(&[
+                        0, 0, 0, 8, 0x67, 0x42, 0x00, 0x1f, 0xe5, 0x88, 0x68, 0x40, 0, 0, 0, 4,
+                        0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65,
+                    ]),
+                }),
+            })?;
+        }
+        drop(writer);
+
+        // Overwrite bytes with zeros to force deterministic validate_index/container mismatch.
+        let len = usize::try_from(std::fs::metadata(&path)?.len())?;
+        std::fs::write(&path, vec![0_u8; len])?;
+
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+        let cancelled = AtomicBool::new(false);
+        let mut scan = Scan::new();
+        let now = Instant::now();
+        tracing::subscriber::with_default(subscriber, || {
+            let first = run_job(
+                &manager,
+                &operation,
+                &cancelled,
+                !scan.has_logged_failure(&operation),
+            );
+            assert_eq!(first, JobOutcome::Unrecoverable);
+            scan.record_outcome(&operation, first, now);
+            assert!(scan.has_logged_failure(&operation));
+            assert!(scan.is_backed_off(&operation, now + Duration::from_secs(30)));
+
+            let second = run_job(
+                &manager,
+                &operation,
+                &cancelled,
+                !scan.has_logged_failure(&operation),
+            );
+            assert_eq!(second, JobOutcome::Unrecoverable);
+            scan.record_outcome(&operation, second, now + SCAN_INTERVAL);
+        });
+        assert_eq!(warnings.load(Ordering::Relaxed), 1);
+
+        // Escalates exponentially up to UNINDEXED_BACKOFF_MAX (1h) and survives wake().
+        for step in 2..10 {
+            scan.record_outcome(
+                &operation,
+                JobOutcome::Unrecoverable,
+                now + Duration::from_secs(step * 100),
+            );
+        }
+        scan.wake();
+        assert!(scan.is_backed_off(&operation, now + UNINDEXED_BACKOFF_MAX));
+        scan.defer();
+        assert!(scan.next >= Instant::now() + SCAN_INTERVAL - Duration::from_millis(50));
+
+        drop(manager);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
         Ok(())
     }
 }

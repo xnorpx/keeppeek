@@ -1786,12 +1786,31 @@ fn enforce_storage_limit_with(
     }
 }
 
+fn cleanup_keeppeek_bytes(
+    config: &StorageConfig,
+    catalog: &RecordingCatalogHandle,
+) -> anyhow::Result<u64> {
+    let legacy_bytes = catalog.legacy_recording_bytes()?;
+    if config.volume_runtime.is_none() && config.named_volumes.is_none() {
+        return Ok(legacy_bytes);
+    }
+    let super::catalog::locations::Reply::Usage(usage) = catalog
+        .volume_location_read_only_retried(super::catalog::locations::Request::Usage, None)?
+    else {
+        anyhow::bail!("invalid volume usage reply");
+    };
+    let named_bytes = usage.iter().fold(0_u64, |total, entry| {
+        total.saturating_add(entry.allocated_bytes)
+    });
+    Ok(legacy_bytes.saturating_add(named_bytes))
+}
+
 fn cleanup_capacity_with(
     config: &StorageConfig,
     catalog: &RecordingCatalogHandle,
     capacity: Option<FilesystemCapacity>,
 ) -> anyhow::Result<FilesystemCapacity> {
-    let recording_bytes = catalog.legacy_recording_bytes()?;
+    let recording_bytes = cleanup_keeppeek_bytes(config, catalog)?;
     match capacity {
         Some(mut capacity) => {
             capacity.keeppeek_bytes = recording_bytes;
@@ -1841,11 +1860,14 @@ fn try_enforce_storage_limit_with(
     let mut bytes_removed = 0u64;
 
     while capacity.keeppeek_bytes > target_bytes {
-        let candidate = catalog
-            .claim_archive_cleanup(long_term, None)?
-            .ok_or_else(|| {
-                anyhow::anyhow!("no eligible finalized recording remains to restore headroom")
-            })?;
+        let Some(candidate) = catalog.claim_archive_cleanup(long_term, None)? else {
+            if config.volume_runtime.is_some() {
+                // Named-volume recordings are reclaimed by per-volume retention, not legacy cleanup.
+                safety.cleanup_finished(files_removed, bytes_removed);
+                return Ok(());
+            }
+            anyhow::bail!("no eligible finalized recording remains to restore headroom");
+        };
         let removed =
             remove_cleanup_candidate_with(&catalog, long_term, safety, &candidate, reason)?;
         files_removed = files_removed.saturating_add(u64::from(removed > 0));
@@ -1860,7 +1882,10 @@ fn try_enforce_storage_limit_with(
     }
 
     if !injected_capacity {
-        capacity = filesystem_capacity(&config.long_term_path, catalog.legacy_recording_bytes()?)?;
+        capacity = filesystem_capacity(
+            &config.long_term_path,
+            cleanup_keeppeek_bytes(config, &catalog)?,
+        )?;
     }
     finish_storage_cleanup_with(
         config,
@@ -3462,5 +3487,62 @@ mod tests {
         assert_eq!(guard.len(), FINALIZER_FAILED_STREAMS_LIMIT);
         assert!(!guard.contains("overflow/main"));
         assert!(dirty.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn cleanup_capacity_counts_named_volume_bytes_without_false_pause() {
+        let (root, catalog, manager) =
+            super::super::volumes::runtime::tests::fixture(8 * MEBIBYTE_BYTES).unwrap();
+        let mut config = storage_config("named-safety-keeppeek-bytes");
+        config.medium_term_path = root.join("legacy-medium");
+        config.long_term_path = root.join("legacy-archive");
+        config.recording_catalog_path = root.join("catalog.db");
+        config.short_term_duration = Duration::ZERO;
+        config.flush_interval = Duration::ZERO;
+        config.long_term_max_bytes = 10;
+        config.volume_runtime = Some(Arc::new(manager));
+
+        let mut worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(catalog.handle()),
+        );
+        let now = Instant::now();
+        let identity = RecordingStreamIdentity::legacy("camera");
+        worker.ingest(identity.clone(), key_frame(now));
+        worker.ingest(identity, key_frame(now + Duration::from_millis(40)));
+        worker.finalize_all();
+
+        let expected_bytes = catalog.handle().stats().unwrap().recording_bytes;
+        assert!(expected_bytes > 10);
+        let observed_capacity = cleanup_capacity_with(
+            &worker.config,
+            &catalog.handle(),
+            Some(FilesystemCapacity {
+                total_bytes: 1_000_000,
+                available_bytes: 500_000,
+                keeppeek_bytes: 0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(observed_capacity.keeppeek_bytes, expected_bytes);
+
+        worker.enforce_storage_limit_with_capacity(
+            StorageCleanupTrigger::Periodic,
+            FilesystemCapacity {
+                total_bytes: 1_000_000,
+                available_bytes: 500_000,
+                keeppeek_bytes: 0,
+            },
+        );
+        let snapshot = worker.safety.snapshot();
+        assert_eq!(snapshot.keeppeek_bytes, Some(expected_bytes));
+        assert_eq!(snapshot.pressure, StoragePressure::Warning);
+        assert_eq!(snapshot.recording_state, StorageRecordingState::Degraded);
+        assert!(snapshot.last_failure.is_none());
+
+        drop(worker);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

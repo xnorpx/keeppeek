@@ -6,9 +6,29 @@ use crate::storage::{
     long_term::inspection::container,
     volumes::root::{OwnedFile, Root},
 };
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 mod abandonment;
 pub(in crate::storage::volumes::runtime) use abandonment::UnindexedRecordingBytes;
+
+#[derive(Debug)]
+pub(in crate::storage::volumes::runtime) struct UnrecoverableRecording(String);
+
+impl UnrecoverableRecording {
+    fn from_error(error: impl fmt::Display) -> anyhow::Error {
+        anyhow::Error::new(Self(error.to_string()))
+    }
+}
+
+impl fmt::Display for UnrecoverableRecording {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnrecoverableRecording {}
 
 impl Manager {
     pub(super) fn recover_pending_recording(&self, operation: &str) -> anyhow::Result<bool> {
@@ -56,10 +76,11 @@ impl Manager {
             file_identity,
             digest,
         };
-        anyhow::ensure!(
-            evidence == plan.evidence,
-            "recovered recording evidence changed"
-        );
+        if evidence != plan.evidence {
+            return Err(UnrecoverableRecording::from_error(
+                "recovered recording evidence changed",
+            ));
+        }
         self.inner
             .catalog
             .volume_location(Request::RecordingRecovery(Action::Complete(evidence)))?;
@@ -143,13 +164,15 @@ impl Manager {
 pub(super) fn recovery_plan(file: &mut OwnedFile, pending: &Pending) -> anyhow::Result<Plan> {
     let before = file.file_mut().metadata()?;
     let original_bytes = before.len();
-    let (endpoint, retained) = prefix_endpoint(pending, original_bytes)?;
+    let (endpoint, retained) =
+        prefix_endpoint(pending, original_bytes).map_err(UnrecoverableRecording::from_error)?;
     let parsed = container::inspect(
         file.file_mut(),
         endpoint,
         Instant::now() + Duration::from_secs(2),
-    )?;
-    validate_index(pending, &parsed, retained)?;
+    )
+    .map_err(UnrecoverableRecording::from_error)?;
+    validate_index(pending, &parsed, retained).map_err(UnrecoverableRecording::from_error)?;
     let digest = file.prefix_digest(endpoint)?;
     let after = file.file_mut().metadata()?;
     anyhow::ensure!(
