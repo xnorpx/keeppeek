@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { useAppearanceState } from '$lib/appearance-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { useCapabilityState } from '$lib/capability-context';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
@@ -29,15 +29,7 @@
 	}: Props = $props();
 	const capabilities = useCapabilityState();
 
-	function optionalAppearance() {
-		try {
-			return useAppearanceState();
-		} catch {
-			return null;
-		}
-	}
-
-	const appearance = optionalAppearance();
+	const appearance = useOptionalAppearanceState();
 	let streamMode = $derived(
 		evidence.camera.state === 'degraded' || evidence.camera.state === 'stale'
 	);

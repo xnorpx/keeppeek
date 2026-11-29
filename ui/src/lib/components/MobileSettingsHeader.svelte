@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { useAppearanceState } from '$lib/appearance-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import SunIcon from '@lucide/svelte/icons/sun';
@@ -12,15 +12,7 @@
 
 	let { title, backHref, trailing }: Props = $props();
 
-	function optionalAppearance() {
-		try {
-			return useAppearanceState();
-		} catch {
-			return null;
-		}
-	}
-
-	const appearance = optionalAppearance();
+	const appearance = useOptionalAppearanceState();
 </script>
 
 <header

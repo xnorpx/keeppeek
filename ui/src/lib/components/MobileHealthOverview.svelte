@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { useAppearanceState } from '$lib/appearance-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { rankHealthFindings } from '$lib/health-presentation';
 	import type { CameraHealth, HealthIssue, ServerHealthResponse } from '$lib/types';
 	import MoonIcon from '@lucide/svelte/icons/moon';
@@ -16,15 +16,7 @@
 
 	let { health, paperFrame = false, refreshing = false, onrefresh }: Props = $props();
 
-	function optionalAppearance() {
-		try {
-			return useAppearanceState();
-		} catch {
-			return null;
-		}
-	}
-
-	const appearance = optionalAppearance();
+	const appearance = useOptionalAppearanceState();
 	let findings = $derived(rankHealthFindings(health));
 	let primary = $derived(findings[0] ?? null);
 	let visibleFindings = $derived(paperFrame ? findings.slice(0, 3) : findings);

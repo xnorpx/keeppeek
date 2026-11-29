@@ -1564,51 +1564,14 @@ impl ReolinkClient {
             password,
             EncryptionMode::BcEncrypt,
         ))))?;
-        let mut buffer = vec![0; BAICHUAN_MOTION_BUFFER_BYTES];
-        let mut received = 0;
-        let mut requested = false;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            anyhow::ensure!(
-                !remaining.is_zero(),
-                "Reolink Baichuan motion request timed out"
-            );
-            match session.poll_output(&mut buffer)? {
-                BcOutput::TcpSend { data } => {
-                    socket.set_write_timeout(Some(remaining))?;
-                    socket.write_all(data)?;
-                }
-                BcOutput::Event(BcEvent::LoggedIn(_)) if !requested => {
-                    session.handle_input(BcInput::Command(Command::Alarm(command)))?;
-                    requested = true;
-                }
-                BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetect(cfg))) if expect_read => {
-                    return Ok(Some(cfg));
-                }
-                BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetectAck)) if !expect_read => {
-                    return Ok(None);
-                }
-                BcOutput::Event(
-                    BcEvent::LoginFailed(_)
-                    | BcEvent::CommandFailed { .. }
-                    | BcEvent::SessionTimeout,
-                ) => anyhow::bail!("Reolink Baichuan motion request failed"),
-                BcOutput::Event(_) => {}
-                BcOutput::Timeout(_) => {
-                    anyhow::ensure!(
-                        received < BAICHUAN_MOTION_BUFFER_BYTES * 4,
-                        "Reolink Baichuan motion response exceeded buffer bound"
-                    );
-                    let limit = BAICHUAN_MOTION_BUFFER_BYTES
-                        .min(BAICHUAN_MOTION_BUFFER_BYTES * 4 - received);
-                    socket.set_read_timeout(Some(remaining))?;
-                    let size = socket.read(&mut buffer[..limit])?;
-                    anyhow::ensure!(size > 0, "Reolink Baichuan motion connection closed");
-                    received += size;
-                    session.handle_input(BcInput::TcpData(Instant::now(), &buffer[..size]))?;
-                }
-            }
-        }
+        exchange_baichuan_motion(
+            &mut socket,
+            &mut session,
+            command,
+            expect_read,
+            deadline,
+            BAICHUAN_MOTION_BUFFER_BYTES,
+        )
     }
 
     pub fn set_md_alarm(&self, channel: u32, sensitivity: u32) -> anyhow::Result<()> {
@@ -2080,6 +2043,58 @@ impl ReolinkClient {
         };
 
         Ok((client, camera))
+    }
+}
+
+fn exchange_baichuan_motion(
+    socket: &mut TcpStream,
+    session: &mut BcSession,
+    command: AlarmCommand,
+    expect_read: bool,
+    deadline: Instant,
+    buffer_bytes: usize,
+) -> anyhow::Result<Option<MotionDetectConfig>> {
+    let mut buffer = vec![0; buffer_bytes];
+    let mut received = 0;
+    let mut requested = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "Reolink Baichuan motion request timed out"
+        );
+        match session.poll_output(&mut buffer)? {
+            BcOutput::TcpSend { data } => {
+                socket.set_write_timeout(Some(remaining))?;
+                socket.write_all(data)?;
+            }
+            BcOutput::Event(BcEvent::LoggedIn(_)) if !requested => {
+                session.handle_input(BcInput::Command(Command::Alarm(command)))?;
+                requested = true;
+            }
+            BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetect(cfg))) if expect_read => {
+                return Ok(Some(cfg));
+            }
+            BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetectAck)) if !expect_read => {
+                return Ok(None);
+            }
+            BcOutput::Event(
+                BcEvent::LoginFailed(_) | BcEvent::CommandFailed { .. } | BcEvent::SessionTimeout,
+            ) => anyhow::bail!("Reolink Baichuan motion request failed"),
+            BcOutput::Event(_) => {}
+            BcOutput::Timeout(_) => {
+                anyhow::ensure!(
+                    received < buffer_bytes * 4,
+                    "Reolink Baichuan motion response exceeded buffer bound"
+                );
+                let limit = buffer_bytes.min(buffer_bytes * 4 - received);
+                socket.set_read_timeout(Some(remaining))?;
+                let size = socket.read(&mut buffer[..limit])?;
+                anyhow::ensure!(size > 0, "Reolink Baichuan motion connection closed");
+                received += size;
+                session.handle_input(BcInput::TcpData(Instant::now(), &buffer[..size]))?;
+            }
+        }
     }
 }
 

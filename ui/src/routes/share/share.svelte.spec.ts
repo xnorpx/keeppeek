@@ -173,4 +173,46 @@ describe('Isolated shared evidence page', () => {
 			window.history.replaceState(null, '', '/share');
 		}
 	});
+
+	it('rejects query parameters even when a valid fragment handoff token is present', async () => {
+		handoff({ kind: 'token', token: 'A'.repeat(43) });
+		window.history.replaceState(null, '', `/share?token=leak#${'A'.repeat(43)}`);
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			await render(Share);
+			await expect
+				.element(page.getByRole('heading', { name: 'This link is unavailable.' }))
+				.toBeVisible();
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally {
+			window.history.replaceState(null, '', '/share');
+		}
+	});
+
+	it('retries GET /guest/session when Try again is clicked after 503 with one-shot handoff', async () => {
+		let calls = 0;
+		Object.defineProperty(window, '__keeppeekTakeGuestToken', {
+			configurable: true,
+			value: () => (++calls === 1 ? { kind: 'none' } : { kind: 'invalid' })
+		});
+		const fetchMock = vi
+			.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ code: 503, message: 'guest review is unavailable' }), {
+					status: 503
+				})
+			)
+			.mockResolvedValueOnce(Response.json(ready));
+		vi.stubGlobal('fetch', fetchMock);
+
+		await render(Share);
+		await expect
+			.element(page.getByRole('heading', { name: 'Guest review is unavailable.' }))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Try again', exact: true }).click();
+		await expect.element(page.getByRole('heading', { name: 'Front step visit' })).toBeVisible();
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock.mock.calls.every(([url]) => url === '/guest/session')).toBe(true);
+	});
 });

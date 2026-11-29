@@ -113,16 +113,14 @@
 		const work = beginRequest();
 		boundSession = undefined;
 		cookieResumeAllowed = false;
+		if (hasUnexpectedGuestQuery(window.location.search, window.location.pathname)) {
+			consumeGuestHandoff();
+			acceptSession({ status: 'invalid_link' });
+			return;
+		}
 		const handoff = consumeGuestHandoff();
 		if (handoff.kind === 'invalid') {
 			acceptSession({ status: 'unavailable' });
-			return;
-		}
-		if (
-			handoff.kind === 'none' &&
-			hasUnexpectedGuestQuery(window.location.search, window.location.pathname)
-		) {
-			acceptSession({ status: 'invalid_link' });
 			return;
 		}
 		cookieResumeAllowed = handoff.kind === 'none';
@@ -323,12 +321,16 @@
 					{/if}
 				</p>
 				<div class="flex flex-wrap items-center gap-3 pt-1">
-					{#if isServiceUnavailable}
+					{#if isServiceUnavailable && canRetry}
 						<button
 							type="button"
 							class="min-h-11 rounded-sm border border-input bg-background px-4 text-sm font-medium text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-							onclick={() => void openHandoff()}>Try again</button
+							onclick={() => void retrySession()}>Try again</button
 						>
+					{:else if isServiceUnavailable}
+						<p class="text-sm text-muted-foreground">
+							Open the original link again to try. This page does not keep the link secret.
+						</p>
 					{/if}
 					<a
 						href={resolve('/')}

@@ -17,9 +17,10 @@ pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 const DEPTH_LIMIT_PLACEHOLDER: &str = "[REDACTED:DEPTH_LIMIT]";
 const MAX_REDACTION_DEPTH: usize = 64;
 const MIN_RAW_SUBSTRING_SECRET_BYTES: usize = 4;
-// Require token boundaries for short identifier-shaped secrets so configured usernames
-// such as "admin" do not corrupt "local-administrator" or "keeppeek.group-admin.v1".
-const MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES: usize = 16;
+// Require token boundaries only for short lowercase word-like identifiers so
+// configured usernames such as "admin" do not corrupt "local-administrator" or
+// "keeppeek.group-admin.v1", while never exempting passwords or mixed secrets.
+const MAX_BOUNDED_USERNAME_WORD_BYTES: usize = 8;
 
 const OPAQUE_ID_KEYS: &[&str] = &[
     "plan_id",
@@ -226,10 +227,8 @@ fn is_opaque_id_key(key: &str) -> bool {
 }
 
 fn requires_identifier_boundary(sensitive: &str) -> bool {
-    sensitive.len() < MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES
-        && sensitive
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    sensitive.len() <= MAX_BOUNDED_USERNAME_WORD_BYTES
+        && sensitive.bytes().all(|byte| byte.is_ascii_lowercase())
 }
 
 const fn is_identifier_part(byte: u8) -> bool {
@@ -517,11 +516,7 @@ fn mask_protected_identifier_tokens(
         if token_redacted == token || token_redacted == REDACTED_PLACEHOLDER {
             continue;
         }
-        let remaining_bytes: usize = token_redacted
-            .split(REDACTED_PLACEHOLDER)
-            .map(str::len)
-            .sum();
-        if token.len().saturating_sub(remaining_bytes) < MIN_UNBOUNDED_IDENTIFIER_SECRET_BYTES {
+        if all_replaced_spans_require_boundary(token, &token_redacted) {
             output.push_str(&text[cursor..start]);
             let placeholder = format!("__KEEPPEEK_SAFE_IDENT_{}__", preserved.len());
             preserved.push((placeholder.clone(), token.to_owned()));
@@ -531,6 +526,37 @@ fn mask_protected_identifier_tokens(
     }
     output.push_str(&text[cursor..]);
     output
+}
+
+fn all_replaced_spans_require_boundary(token: &str, token_redacted: &str) -> bool {
+    let mut parts = token_redacted.split(REDACTED_PLACEHOLDER);
+    let Some(prefix) = parts.next() else {
+        return false;
+    };
+    let Some(mut rest) = token.strip_prefix(prefix) else {
+        return false;
+    };
+    let remaining_parts: Vec<&str> = parts.collect();
+    let Some((&last_part, middle_parts)) = remaining_parts.split_last() else {
+        return false;
+    };
+    for part in middle_parts {
+        if part.is_empty() {
+            return false;
+        }
+        let Some(match_end) = rest.find(part) else {
+            return false;
+        };
+        let span = &rest[..match_end];
+        if span.is_empty() || !requires_identifier_boundary(span) {
+            return false;
+        }
+        rest = &rest[match_end + part.len()..];
+    }
+    let Some(final_span) = rest.strip_suffix(last_part) else {
+        return false;
+    };
+    !final_span.is_empty() && requires_identifier_boundary(final_span)
 }
 
 fn mask_secret_ref_spans(text: &str, preserved: &mut Vec<(String, String)>) -> String {
@@ -852,6 +878,34 @@ mod tests {
             assert_eq!(payload["inline_user"], "user=[REDACTED] host=192.0.2.10");
             assert_eq!(payload["sentence_user"], "leaked [REDACTED].");
             assert_eq!(payload["embedded_detail"], "prefix_[REDACTED]_end");
+        }
+    }
+
+    #[test]
+    fn password_secrets_stay_redacted_inside_compound_tokens_and_with_log_hub() {
+        let secrets = Secrets::from_map(BTreeMap::from([
+            ("CAMERA_PASS_1".to_owned(), "MyCamPass2026".to_owned()),
+            ("CAMERA_PASS_2".to_owned(), "Secret99".to_owned()),
+        ]));
+        let hub = LogHub::default();
+        hub.set_sensitive_values(["MyCamPass2026".to_owned(), "Secret99".to_owned()]);
+        for redactor in [
+            SecretRedactor::new(&secrets, Vec::new(), None),
+            SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
+        ] {
+            let mut payload = json!({
+                "prefixed": "prefix_MyCamPass2026",
+                "hyphenated": "token-MyCamPass2026",
+                "log_file": "MyCamPass2026.log",
+                "short_digit_mixed": "prefix_Secret99"
+            });
+
+            redactor.redact_value(&mut payload);
+
+            assert_eq!(payload["prefixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["hyphenated"], "token-[REDACTED]");
+            assert_eq!(payload["log_file"], "[REDACTED].log");
+            assert_eq!(payload["short_digit_mixed"], "prefix_[REDACTED]");
         }
     }
 }
