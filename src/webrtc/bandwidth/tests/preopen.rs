@@ -394,6 +394,7 @@ fn session_control(handler: &Arc<dyn ControlRequestHandler>) -> ApiSessionContro
         media_camera_ips: Mutex::new(HashSet::new()),
         background_operation_in_flight: Arc::new(AtomicBool::new(false)),
         share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+        telemetry: Default::default(),
     }
 }
 

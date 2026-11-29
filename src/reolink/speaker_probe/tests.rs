@@ -138,3 +138,62 @@ fn standalone_discovery_authenticates_and_never_opens_a_speaker() {
         assert_eq!(result.unwrap(), expected);
     }
 }
+
+#[test]
+fn discovery_falls_back_to_extern_stream_when_direct_query_is_rejected() {
+    use reo_proto::COMMAND_STREAM;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let password = Uuid::new_v4().simple().to_string();
+    let expected_password = password.clone();
+    let camera = std::thread::spawn(move || {
+        // Attempt 1 rejects ReadTalkAbility without StreamType::Extern by closing the connection.
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        authenticate(&mut socket, &expected_password);
+        let (request, _) = take_packet(&mut socket);
+        assert_eq!(request.msg_id, COMMAND_TALK_CAPABILITIES);
+        drop(socket);
+
+        // Attempt 2 opens StreamType::Extern first and then answers TalkAbility without configuring audio.
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        authenticate(&mut socket, &expected_password);
+        let (stream_req, _) = take_packet(&mut socket);
+        assert_eq!(stream_req.msg_id, COMMAND_STREAM);
+        assert_eq!(stream_req.channel_id(), CHANNEL);
+        assert_eq!((stream_req.encryption_offset >> 8) & 0xFF, 2);
+        let mut ack = format!(
+            "<body><Preview version=\"1.1\"><channelId>{CHANNEL}</channelId><handle>1</handle><streamType>externStream</streamType></Preview></body>"
+        )
+        .into_bytes();
+        send_packet(
+            &mut socket,
+            PacketHeader {
+                body_len: ack.len() as u32,
+                status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+                extension: Some(0),
+                ..stream_req
+            },
+            &mut ack,
+        );
+        let (request, mut extension) = take_packet(&mut socket);
+        assert_eq!(request.msg_id, COMMAND_TALK_CAPABILITIES);
+        encryption::bc_xor(&mut extension, CHANNEL);
+        let mut xml = extension;
+        xml.extend_from_slice(br#"<body><TalkAbility version="1.1"><duplexList><duplex>fullDuplex</duplex></duplexList><audioStreamModeList><audioStreamMode>speaker</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>640</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#);
+        send_packet(
+            &mut socket,
+            PacketHeader {
+                body_len: xml.len() as u32,
+                status_class: make_status(BC_CLASS_MODERN_EXT, 200),
+                ..request
+            },
+            &mut xml,
+        );
+        assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+    });
+    assert!(compatible(address, "viewer", &password, CHANNEL).unwrap());
+    camera.join().unwrap();
+}

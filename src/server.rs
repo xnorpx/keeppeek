@@ -9833,17 +9833,21 @@ impl ServerState {
     fn camera_info(&self, camera: &CameraEntry) -> CameraInfo {
         let mut info = camera.info.clone();
         info.capabilities.two_way_audio = camera.speaker_available();
-        if let Ok(ip) = info.ip.parse()
-            && let Some(evidence) = self.health.events.snapshot(ip)
-        {
-            info.capabilities.events |=
-                evidence.pull_capable || evidence.metadata_available || !evidence.kinds.is_empty();
-            info.capabilities.analytics |= evidence.kinds.iter().any(|kind| {
-                !matches!(
-                    kind.as_str(),
-                    "motion" | "tamper" | "digital_input" | "audio_detected" | "video_loss"
-                )
-            });
+        if let Ok(ip) = info.ip.parse() {
+            if !self.webrtc.live_audio_sources(ip).is_empty() {
+                info.capabilities.audio = true;
+            }
+            if let Some(evidence) = self.health.events.snapshot(ip) {
+                info.capabilities.events |= evidence.pull_capable
+                    || evidence.metadata_available
+                    || !evidence.kinds.is_empty();
+                info.capabilities.analytics |= evidence.kinds.iter().any(|kind| {
+                    !matches!(
+                        kind.as_str(),
+                        "motion" | "tamper" | "digital_input" | "audio_detected" | "video_loss"
+                    )
+                });
+            }
         }
         if camera.configuration.events.mode == crate::cameras::events::EventMode::Disabled
             || !self.health.events.enabled(camera.configuration.ip)

@@ -12,7 +12,7 @@ use crate::{
         VideoFrame,
     },
     webrtc::{
-        Publisher, Source,
+        Publisher, Source, TalkbackRoute,
         audio::{AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame, encode_g711},
     },
 };
@@ -817,19 +817,13 @@ impl RtspLoop {
             .collect();
         let mut video_deadline = Instant::now() + MEDIA_IDLE_TIMEOUT;
         let mut reported_unsupported_recording_audio = false;
-        let mut pending_talkback = None;
-        let mut talkback_session: Option<IsapiTalk> = None;
-        let mut talkback_speaker: Option<IsapiSpeaker> = None;
+        let mut talkback = HikvisionTalkback::default();
 
         let result = loop {
             if self.shutdown.is_cancelled() {
                 break Ok(());
             }
-            self.drive_hikvision_talkback(
-                &mut pending_talkback,
-                &mut talkback_session,
-                &mut talkback_speaker,
-            );
+            self.drive_hikvision_talkback(&mut talkback);
             let item = match driver.next_item(&self.shutdown, Some(video_deadline)) {
                 Ok(Some(item)) => item,
                 Ok(None) => break Ok(()),
@@ -1033,51 +1027,128 @@ impl RtspLoop {
         self.report_source_timing(driver.streams(), session, "session_end");
         result
     }
+}
 
-    fn drive_hikvision_talkback(
-        &self,
-        pending: &mut Option<WebRtcAudioFrame>,
-        session: &mut Option<IsapiTalk>,
-        speaker: &mut Option<IsapiSpeaker>,
+const TALKBACK_RETRY_INITIAL: Duration = Duration::from_secs(1);
+const TALKBACK_RETRY_MAX: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct HikvisionTalkback {
+    route: Option<TalkbackRoute>,
+    session: Option<IsapiTalk>,
+    speaker: Option<IsapiSpeaker>,
+    failed_route: Option<TalkbackRoute>,
+    retry_after: Option<Instant>,
+    consecutive_failures: u32,
+}
+
+impl HikvisionTalkback {
+    fn close(&mut self, ip: IpAddr) {
+        if self.speaker.is_some() || self.session.is_some() {
+            tracing::debug!(%ip, "closing Hikvision talkback speaker");
+        }
+        self.route.take();
+        self.speaker.take();
+        self.session.take();
+    }
+
+    fn reset_failure(&mut self) {
+        self.failed_route = None;
+        self.retry_after = None;
+        self.consecutive_failures = 0;
+    }
+
+    fn in_backoff(&self, route: &TalkbackRoute, now: Instant) -> bool {
+        self.failed_route
+            .as_ref()
+            .is_some_and(|failed| failed.matches(route))
+            && self.retry_after.is_some_and(|until| now < until)
+    }
+
+    fn record_failure(
+        &mut self,
+        rtsp: &RtspLoop,
+        live: &Publisher,
+        source_id: &str,
+        route: &TalkbackRoute,
+        now: Instant,
     ) {
-        let Some(live) = &self.live else {
+        self.close(rtsp.camera_ip);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1).min(6);
+        let shift = self.consecutive_failures.saturating_sub(1);
+        let backoff = TALKBACK_RETRY_INITIAL
+            .saturating_mul(1_u32 << shift)
+            .min(TALKBACK_RETRY_MAX);
+        self.failed_route = Some(route.clone());
+        self.retry_after = Some(now + backoff);
+        live.fail_talkback_route(source_id, route);
+    }
+
+    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
+        let Some(live) = &rtsp.live else {
             return;
         };
-        let source_id = self.camera_ip.to_string();
-        if self.stream != StreamKind::Main || !live.talkback_is_armed(&source_id) {
-            if speaker.is_some() || session.is_some() {
-                tracing::debug!(ip = %self.camera_ip, "closing Hikvision talkback speaker");
-            }
-            pending.take();
-            speaker.take();
-            session.take();
+        let source_id = rtsp.camera_ip.to_string();
+        if rtsp.stream != StreamKind::Main || !live.talkback_is_armed(&source_id) {
+            self.close(rtsp.camera_ip);
+            self.reset_failure();
             return;
         }
-        if pending.is_none() {
-            *pending = live.take_talkback_audio(&source_id);
+        if self
+            .route
+            .as_ref()
+            .is_some_and(|route| !live.talkback_route_is_current(&source_id, route))
+        {
+            self.close(rtsp.camera_ip);
         }
-        let Some(frame) = pending.take() else {
+        let Some((route, frame)) = live.take_routed_talkback_audio(&source_id, self.route.as_ref())
+        else {
             return;
         };
+        if self.in_backoff(&route, now) {
+            return;
+        }
+        if !self
+            .failed_route
+            .as_ref()
+            .is_some_and(|failed| failed.matches(&route))
+        {
+            self.reset_failure();
+        }
         if frame.codec != WebRtcAudioCodec::PcmS16Le
             || frame.sample_rate_hz != 8_000
             || frame.channel_count != 1
         {
+            self.record_failure(rtsp, live, &source_id, &route, now);
             return;
         }
-        if speaker.is_none() {
-            self.open_hikvision_speaker(session, speaker);
+        if self.speaker.is_none()
+            && !rtsp.open_hikvision_speaker(&mut self.session, &mut self.speaker)
+        {
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
         }
-        self.send_hikvision_talkback_frame(session, speaker, &frame);
+        self.route = Some(route.clone());
+        if !rtsp.send_hikvision_talkback_frame(&mut self.session, &mut self.speaker, &frame) {
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
+        }
+        self.reset_failure();
+    }
+}
+
+impl RtspLoop {
+    fn drive_hikvision_talkback(&self, talkback: &mut HikvisionTalkback) {
+        talkback.drive(self, Instant::now());
     }
 
     fn open_hikvision_speaker(
         &self,
         session: &mut Option<IsapiTalk>,
         speaker: &mut Option<IsapiSpeaker>,
-    ) {
+    ) -> bool {
         let Some(channel) = self.talkback_channel else {
-            return;
+            return false;
         };
         let origin = format!("http://{}:{}", self.camera_ip, self.http_port);
         let credentials = IsapiCredentials::new(self.username.clone(), self.password.clone());
@@ -1091,14 +1162,14 @@ impl RtspLoop {
             Ok(client) => client,
             Err(error) => {
                 tracing::warn!(ip = %self.camera_ip, %error, "unable to build Hikvision talkback client");
-                return;
+                return false;
             }
         };
         let mut audio = match client.open_audio(channel, Duration::from_secs(300)) {
             Ok(audio) => audio,
             Err(error) => {
                 tracing::warn!(ip = %self.camera_ip, %error, "unable to open Hikvision talkback audio");
-                return;
+                return false;
             }
         };
         match audio.speaker() {
@@ -1111,9 +1182,11 @@ impl RtspLoop {
                 );
                 *session = Some(audio);
                 *speaker = Some(opened);
+                true
             }
             Err(error) => {
                 tracing::warn!(ip = %self.camera_ip, %error, "Hikvision speaker is unavailable");
+                false
             }
         }
     }
@@ -1123,17 +1196,17 @@ impl RtspLoop {
         session: &mut Option<IsapiTalk>,
         speaker: &mut Option<IsapiSpeaker>,
         frame: &WebRtcAudioFrame,
-    ) {
+    ) -> bool {
         let Some(speaker_ref) = speaker.as_mut() else {
-            return;
+            return false;
         };
         let codec = match speaker_ref.codec() {
             IsapiAudioCodec::G711Alaw => WebRtcAudioCodec::G711Alaw,
             IsapiAudioCodec::G711Ulaw => WebRtcAudioCodec::G711Ulaw,
-            _ => return,
+            _ => return false,
         };
         let Some(encoded) = encode_g711(codec, &frame.data) else {
-            return;
+            return false;
         };
         let mut send_failed = false;
         for chunk in encoded.chunks(1_600) {
@@ -1146,12 +1219,16 @@ impl RtspLoop {
         if send_failed {
             speaker.take();
             session.take();
-        } else if tracing::enabled!(tracing::Level::TRACE) {
-            tracing::trace!(
-                pcm_bytes = frame.data.len(),
-                encoded_bytes = encoded.len(),
-                "sent Hikvision talkback audio frame"
-            );
+            false
+        } else {
+            if tracing::enabled!(tracing::Level::TRACE) {
+                tracing::trace!(
+                    pcm_bytes = frame.data.len(),
+                    encoded_bytes = encoded.len(),
+                    "sent Hikvision talkback audio frame"
+                );
+            }
+            true
         }
     }
 
@@ -1281,8 +1358,8 @@ mod tests {
     mod audio;
 
     use super::{
-        BlockingRtsp, RtspTransport, StreamKind, VideoContinuity, probe_rtsp_video,
-        setup_described_tracks,
+        BlockingRtsp, Publisher, RtspTransport, StreamKind, VideoContinuity, VideoEncoding,
+        VideoMeta, probe_rtsp_video, setup_described_tracks,
     };
     use crate::shutdown::Shutdown;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -2000,5 +2077,136 @@ mod tests {
         );
         assert!(logs.contains("configured RTSP tracks"), "{logs}");
         assert!(!logs.contains("swordfish-rtsp"), "leaked password: {logs}");
+    }
+
+    struct RecordingTalkbackHandler(std::sync::Mutex<Vec<(String, crate::webrtc::SessionId)>>);
+
+    impl crate::webrtc::ControlRequestHandler for RecordingTalkbackHandler {
+        fn handle(&self, request: crate::api::proto::Request) -> crate::webrtc::ControlDispatch {
+            unreachable!("unexpected request {}", request.request_id)
+        }
+
+        fn talkback_source_failed(&self, source_id: &str, owner: crate::webrtc::SessionId) {
+            self.0.lock().unwrap().push((source_id.to_owned(), owner));
+        }
+    }
+
+    fn test_talkback_rtsp_loop(http_port: u16, publisher: Publisher) -> super::RtspLoop {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+        super::RtspLoop {
+            timing_camera_id: None,
+            camera_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            camera_name: Some("front".to_owned()),
+            camera_brand: Some("Annke".to_owned()),
+            camera_port: 554,
+            http_port,
+            talkback_channel: Some(1),
+            stream: StreamKind::Main,
+            rtsp_url: "rtsp://127.0.0.1:554/Streaming/Channels/101".to_owned(),
+            username: "test".to_owned(),
+            password: "test".to_owned(),
+            transport: RtspTransport::Tcp,
+            video_meta: VideoMeta {
+                encoding: VideoEncoding::H264,
+                width: 1920,
+                height: 1080,
+                framerate: 25.0,
+            },
+            storage: None,
+            live: Some(publisher),
+            health: crate::stats::HealthRegistry::default(),
+            tx,
+            shutdown: Shutdown::new(),
+        }
+    }
+
+    fn test_pcm_frame() -> super::WebRtcAudioFrame {
+        super::WebRtcAudioFrame {
+            codec: super::WebRtcAudioCodec::PcmS16Le,
+            sample_rate_hz: 8_000,
+            channel_count: 1,
+            duration: Some(Duration::from_millis(20)),
+            timestamp: None,
+            received_at: Instant::now(),
+            data: Bytes::from(vec![0_u8; 320]),
+        }
+    }
+
+    #[test]
+    fn hikvision_talkback_open_failure_notifies_route_failure_and_backs_off() {
+        use crate::webrtc::{ControlRequestHandler, SessionId, WebRtc};
+        use std::sync::{Arc, Mutex};
+
+        let fake = test_hikvision::FakeHikvision::builder().start().unwrap();
+        fake.set_resource(
+            "/ISAPI/System/TwoWayAudio/channels/1",
+            "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
+        )
+        .unwrap();
+
+        let webrtc = WebRtc::new();
+        let failed = Arc::new(RecordingTalkbackHandler(Mutex::new(Vec::new())));
+        let weak: Arc<dyn ControlRequestHandler> = failed.clone();
+        webrtc.set_control_handler(Arc::downgrade(&weak));
+        let publisher = webrtc.live();
+
+        let owner = SessionId::from_u64(42);
+        let source_id = "127.0.0.1".to_owned();
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner, test_pcm_frame());
+
+        let rtsp = test_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::HikvisionTalkback::default();
+        let start = Instant::now();
+        talkback.drive(&rtsp, start);
+        assert!(!publisher.talkback_is_armed(&source_id));
+        assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
+        let initial_requests = fake.requests().len();
+        assert!((1..=2).contains(&initial_requests));
+
+        let retained_route = super::TalkbackRoute::for_test();
+        talkback.failed_route = Some(retained_route.clone());
+        talkback.retry_after = Some(start + Duration::from_secs(10));
+        assert!(talkback.in_backoff(&retained_route, start + Duration::from_millis(20)));
+        assert!(!talkback.in_backoff(&retained_route, start + Duration::from_secs(10)));
+        assert_eq!(fake.requests().len(), initial_requests);
+    }
+
+    #[test]
+    fn hikvision_talkback_send_failure_notifies_route_failure() {
+        use crate::webrtc::{ControlRequestHandler, SessionId, WebRtc};
+        use std::sync::{Arc, Mutex};
+
+        let fake = test_hikvision::FakeHikvision::builder().start().unwrap();
+        let webrtc = WebRtc::new();
+        let failed = Arc::new(RecordingTalkbackHandler(Mutex::new(Vec::new())));
+        let weak: Arc<dyn ControlRequestHandler> = failed.clone();
+        webrtc.set_control_handler(Arc::downgrade(&weak));
+        let publisher = webrtc.live();
+
+        let owner = SessionId::from_u64(43);
+        let source_id = "127.0.0.1".to_owned();
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner, test_pcm_frame());
+
+        let rtsp = test_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::HikvisionTalkback::default();
+        let start = Instant::now();
+        talkback.drive(&rtsp, start);
+        assert!(fake.wait_for_audio_bytes(160, Duration::from_secs(2)));
+        assert!(talkback.speaker.is_some());
+        drop(fake);
+
+        for attempt in 1..=8 {
+            std::thread::sleep(Duration::from_millis(5));
+            publisher.route_test_talkback_audio(owner, test_pcm_frame());
+            talkback.drive(&rtsp, start + Duration::from_millis(20 * attempt));
+            if !publisher.talkback_is_armed(&source_id) {
+                break;
+            }
+        }
+        assert!(!publisher.talkback_is_armed(&source_id));
+        assert!(talkback.speaker.is_none());
+        assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
     }
 }

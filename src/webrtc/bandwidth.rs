@@ -16,6 +16,12 @@ pub(super) struct SessionBandwidth {
     connection: connection::ConnectionReporting,
 }
 
+impl SessionBandwidth {
+    pub(super) const fn transport_estimate_bps(&self) -> Option<u64> {
+        self.transport_estimate_bps
+    }
+}
+
 #[derive(Default)]
 struct BandwidthDemand {
     desired_bps: u64,

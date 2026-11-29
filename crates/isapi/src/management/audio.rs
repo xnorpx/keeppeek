@@ -23,8 +23,8 @@ impl AudioCodec {
             return Err(Error::new(Kind::Protocol));
         }
         Ok(match value.to_ascii_lowercase().as_str() {
-            "g.711alaw" => Self::G711Alaw,
-            "g.711ulaw" => Self::G711Ulaw,
+            "g.711alaw" | "g711alaw" => Self::G711Alaw,
+            "g.711ulaw" | "g711ulaw" => Self::G711Ulaw,
             _ => Self::Other(value),
         })
     }
@@ -177,6 +177,14 @@ impl AudioChannel {
     /// Returns the camera speaker output codec required for uploaded audio.
     pub const fn output_codec(&self) -> &AudioCodec {
         &self.output_codec
+    }
+    /// Returns whether this channel satisfies all preconditions to open a speaker session.
+    pub const fn speaker_openable(&self) -> bool {
+        self.enabled && self.speaker && self.output_codec.sample_rate_hz().is_some()
+    }
+    /// Returns whether this channel satisfies all preconditions to open a microphone session.
+    pub const fn microphone_openable(&self) -> bool {
+        self.enabled && self.microphone && self.input_codec.sample_rate_hz().is_some()
     }
     /// Returns the reported speaker volume on the camera's 0..100 scale.
     pub const fn speaker_volume(&self) -> Option<u32> {

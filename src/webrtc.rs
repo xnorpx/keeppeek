@@ -676,6 +676,7 @@ struct SessionSender {
     queue_stats: Arc<SessionQueueStats>,
     queue_high_water: Arc<AtomicUsize>,
     latest_keyframe: Arc<Mutex<Option<MediaFrame>>>,
+    control: Option<Arc<SessionControl>>,
     poller: Arc<Poller>,
     shutdown: Arc<AtomicBool>,
 }
@@ -690,6 +691,7 @@ struct SessionControl {
     requested_quality: AtomicU8,
     active_stream: AtomicU8,
     estimated_bitrate_bps: AtomicU64,
+    has_estimated_bitrate: AtomicBool,
 }
 
 impl SessionControl {
@@ -698,8 +700,31 @@ impl SessionControl {
             requested_quality: AtomicU8::new(quality.as_u8()),
             active_stream: AtomicU8::new(stream_as_u8(active_stream)),
             estimated_bitrate_bps: AtomicU64::new(0),
+            has_estimated_bitrate: AtomicBool::new(false),
         }
     }
+}
+
+const MAX_CONCURRENT_TIMELAPSE_FETCHES: usize = 4;
+
+#[derive(Default)]
+struct ApiSessionTelemetry {
+    timelapse_fetch_slots: [Arc<AtomicBool>; MAX_CONCURRENT_TIMELAPSE_FETCHES],
+    transport_estimate_bps: AtomicU64,
+    has_transport_estimate: AtomicBool,
+}
+
+struct HealthSourcesSummary {
+    sources: Vec<WebRtcSourceHealth>,
+    session_ids: HashSet<SessionId>,
+    adaptive_session_ids: HashSet<SessionId>,
+    active_main: usize,
+    active_sub: usize,
+    requested_auto: usize,
+    requested_high: usize,
+    requested_low: usize,
+    source_bitrate_bps: u64,
+    session_queues: Vec<WebRtcSessionQueueHealth>,
 }
 
 #[derive(Default)]
@@ -748,6 +773,7 @@ struct ApiSessionControl {
     media_camera_ips: Mutex<HashSet<IpAddr>>,
     background_operation_in_flight: Arc<AtomicBool>,
     share_inspection_in_flight: Arc<AtomicBool>,
+    telemetry: ApiSessionTelemetry,
 }
 
 struct ApiControlRuntime {
@@ -1507,6 +1533,26 @@ impl ApiSessionControl {
         self.completion.finish();
     }
 
+    fn record_transport_estimate(&self, bitrate_bps: u64) {
+        self.telemetry
+            .transport_estimate_bps
+            .store(bitrate_bps, Ordering::Release);
+        self.telemetry
+            .has_transport_estimate
+            .store(true, Ordering::Release);
+    }
+
+    fn transport_estimate(&self) -> Option<u64> {
+        self.telemetry
+            .has_transport_estimate
+            .load(Ordering::Acquire)
+            .then(|| {
+                self.telemetry
+                    .transport_estimate_bps
+                    .load(Ordering::Acquire)
+            })
+    }
+
     fn wait_for_finish(&self) -> bool {
         self.completion.wait_for_finish()
     }
@@ -1629,8 +1675,13 @@ impl SourceBitrate {
 pub(crate) struct TalkbackRoute(Arc<()>);
 
 impl TalkbackRoute {
-    fn matches(&self, other: &Self) -> bool {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self(Arc::new(()))
     }
 }
 
@@ -1853,7 +1904,7 @@ impl SourceSubscription {
 
     fn adaptive(
         inner: Arc<Inner>,
-        sender: SessionSender,
+        mut sender: SessionSender,
         high_source: Source,
         low_source: Option<Source>,
         control: Arc<SessionControl>,
@@ -1864,6 +1915,7 @@ impl SourceSubscription {
         control
             .active_stream
             .store(stream_as_u8(active_source.stream), Ordering::Release);
+        sender.control = Some(Arc::clone(&control));
         let demand_guard = recording_demand
             .as_ref()
             .map(|demand| demand.acquire(format!("{recording_label}/{}", active_source.stream)));
@@ -2030,6 +2082,7 @@ impl SourceSubscription {
             control
                 .estimated_bitrate_bps
                 .store(bitrate.as_u64(), Ordering::Release);
+            control.has_estimated_bitrate.store(true, Ordering::Release);
         }
     }
 
@@ -2275,6 +2328,14 @@ impl Drop for SourceSubscription {
 }
 
 impl Inner {
+    fn refresh_camera_capabilities(&self, source_id: &str) {
+        for control in self.sessions.api_controls() {
+            if control.camera_updates.mark(source_id) {
+                let _ = control.poller.notify();
+            }
+        }
+    }
+
     fn camera_timing(&self, ip: IpAddr) -> Arc<live_timing::CameraTiming> {
         self.live_timing
             .lock()
@@ -2329,6 +2390,7 @@ impl TrackRuntime {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: inner.queue_high_water.clone(),
             latest_keyframe: Arc::new(Mutex::new(None)),
+            control: Some(Arc::clone(&control)),
             poller,
             shutdown,
         };
@@ -2621,6 +2683,7 @@ impl Publisher {
         Some((sink.route.clone(), sink.audio.pop(Instant::now())?))
     }
 
+    #[cfg(test)]
     pub(crate) fn take_talkback_audio(&self, source_id: &str) -> Option<WebRtcAudioFrame> {
         self.take_routed_talkback_audio(source_id, None)
             .map(|(_, frame)| frame)
@@ -2665,12 +2728,13 @@ impl Publisher {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let codec = audio_codec_name(frame.codec);
-            if capabilities.get(&source).is_none_or(|capability| {
+            let capability_changed = capabilities.get(&source).is_none_or(|capability| {
                 capability.codec != codec
                     || capability.sample_rate_hz != frame.sample_rate_hz
                     || capability.channel_count != frame.channel_count
                     || capability.decoder_config != decoder_config
-            }) {
+            });
+            if capability_changed {
                 capabilities.insert(
                     source,
                     LiveAudioSourceCapability {
@@ -2683,6 +2747,10 @@ impl Publisher {
                 );
             }
             drop(capabilities);
+            if capability_changed {
+                self.inner
+                    .refresh_camera_capabilities(&source.camera_ip.to_string());
+            }
             let mut subscribers = self
                 .inner
                 .audio_subscribers
@@ -2989,11 +3057,7 @@ impl WebRtc {
     }
 
     pub(crate) fn refresh_camera_capabilities(&self, source_id: &str) {
-        for control in self.live.inner.sessions.api_controls() {
-            if control.camera_updates.mark(source_id) {
-                let _ = control.poller.notify();
-            }
-        }
+        self.live.inner.refresh_camera_capabilities(source_id);
     }
 
     pub(crate) fn has_api_session(&self, session_id: SessionId) -> bool {
@@ -3289,6 +3353,7 @@ impl WebRtc {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         });
         self.live
             .inner
@@ -3461,92 +3526,22 @@ impl WebRtc {
 
     pub(crate) fn health_snapshot(&self) -> WebRtcHealth {
         self.live.inner.sessions.reap_finished();
-        let api_session_ids = self.live.inner.sessions.active_api_ids();
+        let api_controls = self.live.inner.sessions.api_controls();
+        let api_session_ids: HashSet<SessionId> = api_controls
+            .iter()
+            .map(|control| control.session_id)
+            .collect();
+        let mut session_estimates: HashMap<SessionId, u64> = api_controls
+            .iter()
+            .filter_map(|control| {
+                control
+                    .transport_estimate()
+                    .map(|bps| (control.session_id, bps))
+            })
+            .collect();
         let now = Instant::now();
-        let (sources, session_ids, active_main, active_sub, source_bitrate_bps, mut session_queues) = {
-            let source_states = self
-                .live
-                .inner
-                .sources
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut session_ids = HashSet::new();
-            let mut queue_ids = HashSet::new();
-            let mut active_main = 0;
-            let mut active_sub = 0;
-            let mut source_bitrate_bps = 0u64;
-            let mut session_queues = Vec::new();
-            let mut sources = source_states
-                .iter()
-                .map(|(source, state)| {
-                    for subscriber in &state.subscribers {
-                        session_ids.insert(subscriber.id);
-                        if queue_ids.insert((subscriber.id, subscriber.track_id.clone())) {
-                            session_queues.push(WebRtcSessionQueueHealth {
-                                session_id: subscriber.id,
-                                track_id: subscriber.track_id.clone(),
-                                camera_ip: source.camera_ip,
-                                stream: source.stream,
-                                depth: subscriber.tx.len(),
-                                high_water: subscriber
-                                    .queue_stats
-                                    .high_water
-                                    .load(Ordering::Relaxed),
-                                written_frames: subscriber
-                                    .queue_stats
-                                    .written_frames
-                                    .load(Ordering::Relaxed),
-                                full_drops: subscriber
-                                    .queue_stats
-                                    .full_drops
-                                    .load(Ordering::Relaxed),
-                                discarded_frames: subscriber
-                                    .queue_stats
-                                    .discarded_frames
-                                    .load(Ordering::Relaxed),
-                                recovery_drops: subscriber
-                                    .queue_stats
-                                    .recovery_drops
-                                    .load(Ordering::Relaxed),
-                            });
-                        }
-                    }
-                    match source.stream {
-                        StreamKind::Main => active_main += state.subscribers.len(),
-                        StreamKind::Sub => active_sub += state.subscribers.len(),
-                    }
-                    source_bitrate_bps =
-                        source_bitrate_bps.saturating_add(state.bitrate.estimate_bps.unwrap_or(0));
-                    WebRtcSourceHealth {
-                        live_audio: self
-                            .live
-                            .inner
-                            .camera_timing(source.camera_ip)
-                            .report(source.stream, None),
-                        camera_ip: source.camera_ip,
-                        stream: source.stream,
-                        subscribers: state.subscribers.len(),
-                        bitrate_bps: state.bitrate.estimate_bps,
-                        has_keyframe: state.keyframe.is_some(),
-                        keyframe_age_ms: state.keyframe.as_ref().map(|frame| {
-                            now.saturating_duration_since(frame.received_at)
-                                .as_millis()
-                                .try_into()
-                                .unwrap_or(u64::MAX)
-                        }),
-                    }
-                })
-                .collect::<Vec<_>>();
-            sources.sort_unstable_by_key(|source| (source.camera_ip, source.stream.to_string()));
-            (
-                sources,
-                session_ids,
-                active_main,
-                active_sub,
-                source_bitrate_bps,
-                session_queues,
-            )
-        };
+        let summary = self.collect_health_sources(now, &api_session_ids, &mut session_estimates);
+        let mut session_queues = summary.session_queues;
         session_queues.sort_unstable_by_key(|queue| (queue.session_id.0, queue.track_id.clone()));
         let queued_frames = session_queues.iter().map(|queue| queue.depth).sum();
         let queue_depth_max = session_queues
@@ -3555,38 +3550,37 @@ impl WebRtc {
             .max()
             .unwrap_or(0);
 
-        let adaptive_sessions = 0;
+        let adaptive_sessions = summary.adaptive_session_ids.len();
         let multi_track_sessions = api_session_ids.len();
         let multi_tracks = session_queues
             .iter()
             .filter(|queue| queue.track_id.is_some() && api_session_ids.contains(&queue.session_id))
             .count();
-        let requested_auto = 0;
-        let requested_high = 0;
-        let requested_low = 0;
-        let estimates: Vec<u64> = Vec::new();
-        let estimated_bitrate_min_bps = estimates.iter().copied().min();
-        let estimated_bitrate_max_bps = estimates.iter().copied().max();
-        let estimated_bitrate_avg_bps = (!estimates.is_empty())
-            .then(|| estimates.iter().copied().sum::<u64>() / estimates.len() as u64);
-        let active_sessions = session_ids.union(&api_session_ids).count();
+        let non_fixed_sessions = summary.adaptive_session_ids.union(&api_session_ids).count();
+        let active_sessions = summary.session_ids.union(&api_session_ids).count();
+        let estimated_bitrate_min_bps = session_estimates.values().copied().min();
+        let estimated_bitrate_max_bps = session_estimates.values().copied().max();
+        let estimated_bitrate_avg_bps = (!session_estimates.is_empty()).then(|| {
+            let sum: u128 = session_estimates.values().copied().map(u128::from).sum();
+            let avg = sum / session_estimates.len() as u128;
+            u64::try_from(avg).unwrap_or(u64::MAX)
+        });
 
         WebRtcHealth {
             active_sessions,
             adaptive_sessions,
             multi_track_sessions,
             multi_tracks,
-            fixed_sessions: active_sessions
-                .saturating_sub(adaptive_sessions + multi_track_sessions),
-            active_main,
-            active_sub,
-            requested_auto,
-            requested_high,
-            requested_low,
+            fixed_sessions: active_sessions.saturating_sub(non_fixed_sessions),
+            active_main: summary.active_main,
+            active_sub: summary.active_sub,
+            requested_auto: summary.requested_auto,
+            requested_high: summary.requested_high,
+            requested_low: summary.requested_low,
             estimated_bitrate_min_bps,
             estimated_bitrate_avg_bps,
             estimated_bitrate_max_bps,
-            source_bitrate_bps,
+            source_bitrate_bps: summary.source_bitrate_bps,
             published_frames: self.live.inner.published_frames.load(Ordering::Relaxed),
             published_bytes: self.live.inner.published_bytes.load(Ordering::Relaxed),
             delivered_frames: self.live.inner.delivered_frames.load(Ordering::Relaxed),
@@ -3603,7 +3597,116 @@ impl WebRtc {
                 .load(Ordering::Relaxed),
             queue_recovery_drops: self.live.inner.queue_recovery_drops.load(Ordering::Relaxed),
             session_queues,
+            sources: summary.sources,
+        }
+    }
+
+    fn collect_health_sources(
+        &self,
+        now: Instant,
+        api_session_ids: &HashSet<SessionId>,
+        session_estimates: &mut HashMap<SessionId, u64>,
+    ) -> HealthSourcesSummary {
+        let source_states = self
+            .live
+            .inner
+            .sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut session_ids = HashSet::new();
+        let mut adaptive_session_ids = HashSet::new();
+        let mut queue_ids = HashSet::new();
+        let mut active_main = 0;
+        let mut active_sub = 0;
+        let mut requested_auto = 0;
+        let mut requested_high = 0;
+        let mut requested_low = 0;
+        let mut source_bitrate_bps = 0u64;
+        let mut session_queues = Vec::new();
+        let mut sources = source_states
+            .iter()
+            .map(|(source, state)| {
+                for subscriber in &state.subscribers {
+                    session_ids.insert(subscriber.id);
+                    if queue_ids.insert((subscriber.id, subscriber.track_id.clone())) {
+                        if let Some(control) = subscriber.control.as_ref() {
+                            adaptive_session_ids.insert(subscriber.id);
+                            match StreamQuality::from_u8(
+                                control.requested_quality.load(Ordering::Acquire),
+                            ) {
+                                StreamQuality::Auto => requested_auto += 1,
+                                StreamQuality::High => requested_high += 1,
+                                StreamQuality::Low => requested_low += 1,
+                            }
+                            if !api_session_ids.contains(&subscriber.id)
+                                && control.has_estimated_bitrate.load(Ordering::Acquire)
+                            {
+                                session_estimates.entry(subscriber.id).or_insert_with(|| {
+                                    control.estimated_bitrate_bps.load(Ordering::Acquire)
+                                });
+                            }
+                        }
+                        session_queues.push(WebRtcSessionQueueHealth {
+                            session_id: subscriber.id,
+                            track_id: subscriber.track_id.clone(),
+                            camera_ip: source.camera_ip,
+                            stream: source.stream,
+                            depth: subscriber.tx.len(),
+                            high_water: subscriber.queue_stats.high_water.load(Ordering::Relaxed),
+                            written_frames: subscriber
+                                .queue_stats
+                                .written_frames
+                                .load(Ordering::Relaxed),
+                            full_drops: subscriber.queue_stats.full_drops.load(Ordering::Relaxed),
+                            discarded_frames: subscriber
+                                .queue_stats
+                                .discarded_frames
+                                .load(Ordering::Relaxed),
+                            recovery_drops: subscriber
+                                .queue_stats
+                                .recovery_drops
+                                .load(Ordering::Relaxed),
+                        });
+                    }
+                }
+                match source.stream {
+                    StreamKind::Main => active_main += state.subscribers.len(),
+                    StreamKind::Sub => active_sub += state.subscribers.len(),
+                }
+                source_bitrate_bps =
+                    source_bitrate_bps.saturating_add(state.bitrate.estimate_bps.unwrap_or(0));
+                WebRtcSourceHealth {
+                    live_audio: self
+                        .live
+                        .inner
+                        .camera_timing(source.camera_ip)
+                        .report(source.stream, None),
+                    camera_ip: source.camera_ip,
+                    stream: source.stream,
+                    subscribers: state.subscribers.len(),
+                    bitrate_bps: state.bitrate.estimate_bps,
+                    has_keyframe: state.keyframe.is_some(),
+                    keyframe_age_ms: state.keyframe.as_ref().map(|frame| {
+                        now.saturating_duration_since(frame.received_at)
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u64::MAX)
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        sources.sort_unstable_by_key(|source| (source.camera_ip, source.stream.to_string()));
+        HealthSourcesSummary {
             sources,
+            session_ids,
+            adaptive_session_ids,
+            active_main,
+            active_sub,
+            requested_auto,
+            requested_high,
+            requested_low,
+            source_bitrate_bps,
+            session_queues,
         }
     }
 
@@ -3631,6 +3734,7 @@ impl WebRtc {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: self.live.inner.queue_high_water.clone(),
             latest_keyframe,
+            control: None,
             poller: poller.clone(),
             shutdown: shutdown.clone(),
         };
@@ -3814,21 +3918,74 @@ fn rtc_config() -> RtcConfig {
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE))
 }
 
+const MAX_HOST_ICE_ADDRESSES: usize = 8;
+
 fn candidate_addresses() -> Vec<Ipv4Addr> {
-    let mut addresses = vec![Ipv4Addr::LOCALHOST];
-    if let Ok(interfaces) = NetworkInterface::show() {
-        addresses.extend(interfaces.into_iter().flat_map(|interface| {
-            interface.addr.into_iter().filter_map(|address| {
-                let Addr::V4(address) = address else {
-                    return None;
-                };
-                usable_ipv4_ice_address(address.ip).then_some(address.ip)
-            })
-        }));
+    let Ok(interfaces) = NetworkInterface::show() else {
+        return vec![Ipv4Addr::LOCALHOST];
+    };
+    select_host_ice_addresses(interfaces.iter().flat_map(|interface| {
+        interface.addr.iter().filter_map(move |address| {
+            let Addr::V4(address) = address else {
+                return None;
+            };
+            Some((interface.name.as_str(), interface.internal, address.ip))
+        })
+    }))
+}
+
+fn select_host_ice_addresses<'a>(
+    interfaces: impl IntoIterator<Item = (&'a str, bool, Ipv4Addr)>,
+) -> Vec<Ipv4Addr> {
+    // ponytail: Bound host ICE addresses to stay below is::Agent's 100-pair limit on multi-homed Windows hosts.
+    let mut best_tier: HashMap<Ipv4Addr, u8> = HashMap::from([(Ipv4Addr::LOCALHOST, 1)]);
+    for (name, internal, ip) in interfaces {
+        if !usable_ipv4_ice_address(ip) {
+            continue;
+        }
+        let tier = host_ice_tier(name, internal, ip);
+        best_tier
+            .entry(ip)
+            .and_modify(|existing| *existing = (*existing).min(tier))
+            .or_insert(tier);
     }
-    addresses.sort_unstable();
-    addresses.dedup();
-    addresses
+    let mut ranked: Vec<(u8, Ipv4Addr)> =
+        best_tier.into_iter().map(|(ip, tier)| (tier, ip)).collect();
+    ranked.sort_unstable();
+    ranked.truncate(MAX_HOST_ICE_ADDRESSES);
+    ranked.into_iter().map(|(_, ip)| ip).collect()
+}
+
+fn host_ice_tier(name: &str, internal: bool, ip: Ipv4Addr) -> u8 {
+    if ip == Ipv4Addr::LOCALHOST {
+        return 1;
+    }
+    let is_cgnat = ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64;
+    if internal || ip.is_loopback() || is_cgnat || is_virtual_interface_name(name) {
+        return 3;
+    }
+    if ip.is_private() { 0 } else { 2 }
+}
+
+fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "docker",
+        "vmnet",
+        "vbox",
+        "virtual",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "npcap",
+        "loopback",
+        "utun",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
 }
 
 const fn usable_ipv4_ice_address(address: Ipv4Addr) -> bool {
@@ -4803,17 +4960,34 @@ fn drain_api_outputs(
     transport: &mut TransportState,
     control_runtime: &mut ApiControlRuntime,
 ) -> anyhow::Result<Instant> {
+    let mut flushed_pending = false;
     loop {
-        flush_api_control_outputs(rtc, channels, control_runtime, media)?;
-        media.flush_outbound(rtc, channels)?;
         match bandwidth::poll_api_output(rtc, media, Instant::now())? {
             Output::Timeout(deadline) => {
+                if let Some(estimate_bps) = media.bandwidth.transport_estimate_bps() {
+                    control.record_transport_estimate(estimate_bps);
+                }
+                if !flushed_pending && rtc.is_alive() {
+                    let control_before =
+                        control_runtime.outbound.len() + media.control_notifications.len();
+                    let data_before = media.outbound.len();
+                    flush_api_control_outputs(rtc, channels, control_runtime, media)?;
+                    media.flush_outbound(rtc, channels)?;
+                    let control_after =
+                        control_runtime.outbound.len() + media.control_notifications.len();
+                    let data_after = media.outbound.len();
+                    if control_after < control_before || data_after < data_before {
+                        flushed_pending = true;
+                        continue;
+                    }
+                }
                 for action in std::mem::take(&mut control_runtime.after_send) {
                     action();
                 }
                 return Ok(deadline);
             }
             Output::Transmit(transmit) => {
+                flushed_pending = false;
                 send_datagram(
                     &media.permits,
                     socket,
@@ -5160,15 +5334,38 @@ const fn background_operation_slot<'a>(
     }
 }
 
+fn acquire_background_slot(
+    control: &ApiSessionControl,
+    request: &crate::api::proto::Request,
+) -> Option<Arc<AtomicBool>> {
+    if matches!(
+        request.command.as_ref(),
+        Some(crate::api::proto::request::Command::StoredMediaCommand(command))
+            if matches!(
+                command.action.as_ref(),
+                Some(crate::api::proto::stored_media_command::Action::FetchTimelapseSamples(_))
+            )
+    ) {
+        return control
+            .telemetry
+            .timelapse_fetch_slots
+            .iter()
+            .find(|slot| !slot.swap(true, Ordering::AcqRel))
+            .cloned();
+    }
+    let slot = background_operation_slot(control, request);
+    (!slot.swap(true, Ordering::AcqRel)).then(|| Arc::clone(slot))
+}
+
 fn spawn_background_control_operation(
     request: crate::api::proto::Request,
     handler: Arc<dyn ControlRequestHandler>,
+    operation_in_flight: Arc<AtomicBool>,
     control: &ApiSessionControl,
     dispatch_tx: Sender<BackgroundControlDispatch>,
 ) -> std::io::Result<()> {
     let session_id = control.session_id;
     let poller = control.poller.clone();
-    let operation_in_flight = background_operation_slot(control, &request).clone();
     let data_group = control_data_group(request.command.as_ref());
     std::thread::Builder::new()
         .name(format!("webrtc-control-operation-{session_id}"))
@@ -6062,6 +6259,7 @@ impl WebRtc {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         });
         self.live.inner.sessions.insert_api(session_id, control);
         let mut media = ApiMediaRuntime::default();
@@ -6563,6 +6761,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: Arc::new(AtomicUsize::new(0)),
             latest_keyframe: latest_keyframe.clone(),
+            control: None,
             poller: Arc::new(Poller::new().unwrap()),
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -6624,6 +6823,7 @@ mod tests {
                     queue_stats: Arc::new(SessionQueueStats::default()),
                     queue_high_water: queue_high_water.clone(),
                     latest_keyframe: Arc::new(Mutex::new(None)),
+                    control: None,
                     poller: Arc::new(Poller::new().unwrap()),
                     shutdown: Arc::new(AtomicBool::new(false)),
                 },
@@ -6712,6 +6912,104 @@ mod tests {
     }
 
     #[test]
+    fn health_snapshot_reports_live_adaptive_qualities_and_session_bwe() {
+        let webrtc = WebRtc::default();
+        let inner = webrtc.live.inner.clone();
+        let main_source = Source {
+            camera_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+            stream: StreamKind::Main,
+        };
+        let sub_source = Source {
+            stream: StreamKind::Sub,
+            ..main_source
+        };
+        let make_sender = |id, track_id, control: Option<Arc<SessionControl>>| {
+            let (tx, _rx) = bounded(4);
+            SessionSender {
+                id: SessionId(id),
+                track_id,
+                tx,
+                queue_stats: Arc::new(SessionQueueStats::default()),
+                queue_high_water: inner.queue_high_water.clone(),
+                latest_keyframe: Arc::new(Mutex::new(None)),
+                control,
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+            }
+        };
+
+        let fixed =
+            SourceSubscription::fixed(inner.clone(), make_sender(1, None, None), main_source, None);
+        let standalone_control =
+            Arc::new(SessionControl::new(StreamQuality::High, StreamKind::Main));
+        standalone_control
+            .estimated_bitrate_bps
+            .store(3_000_000, Ordering::Release);
+        standalone_control
+            .has_estimated_bitrate
+            .store(true, Ordering::Release);
+        let standalone = SourceSubscription::adaptive(
+            inner.clone(),
+            make_sender(2, None, Some(Arc::clone(&standalone_control))),
+            main_source,
+            None,
+            standalone_control,
+            None,
+            "standalone".to_owned(),
+        );
+
+        let api_control = test_api_session_control(&webrtc, SessionId(3));
+        api_control.record_transport_estimate(1_500_000);
+        inner.sessions.insert_api(SessionId(3), api_control);
+        let auto_control = Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Main));
+        let track_a = SourceSubscription::adaptive(
+            inner.clone(),
+            make_sender(
+                3,
+                Some(TrackId::parse("cam-a".to_owned()).unwrap()),
+                Some(Arc::clone(&auto_control)),
+            ),
+            main_source,
+            None,
+            auto_control,
+            None,
+            "cam-a".to_owned(),
+        );
+        let low_control = Arc::new(SessionControl::new(StreamQuality::Low, StreamKind::Sub));
+        let track_b = SourceSubscription::adaptive(
+            inner.clone(),
+            make_sender(
+                3,
+                Some(TrackId::parse("cam-b".to_owned()).unwrap()),
+                Some(Arc::clone(&low_control)),
+            ),
+            main_source,
+            Some(sub_source),
+            low_control,
+            None,
+            "cam-b".to_owned(),
+        );
+
+        let health = webrtc.health_snapshot();
+        assert_eq!(health.active_sessions, 3);
+        assert_eq!(health.adaptive_sessions, 2);
+        assert_eq!(health.multi_track_sessions, 1);
+        assert_eq!(health.multi_tracks, 2);
+        assert_eq!(health.fixed_sessions, 1);
+        assert_eq!(health.active_main, 3);
+        assert_eq!(health.active_sub, 1);
+        assert_eq!(health.requested_auto, 1);
+        assert_eq!(health.requested_high, 1);
+        assert_eq!(health.requested_low, 1);
+        assert_eq!(health.estimated_bitrate_min_bps, Some(1_500_000));
+        assert_eq!(health.estimated_bitrate_avg_bps, Some(2_250_000));
+        assert_eq!(health.estimated_bitrate_max_bps, Some(3_000_000));
+
+        drop((fixed, standalone, track_a, track_b));
+        inner.sessions.clear_api();
+    }
+
+    #[test]
     fn local_ice_candidates_exclude_unusable_ipv4_addresses() {
         assert!(usable_ipv4_ice_address(Ipv4Addr::LOCALHOST));
         assert!(usable_ipv4_ice_address(Ipv4Addr::new(192, 168, 1, 10)));
@@ -6719,6 +7017,56 @@ mod tests {
         assert!(!usable_ipv4_ice_address(Ipv4Addr::BROADCAST));
         assert!(!usable_ipv4_ice_address(Ipv4Addr::new(224, 0, 0, 1)));
         assert!(!usable_ipv4_ice_address(Ipv4Addr::UNSPECIFIED));
+    }
+
+    #[test]
+    fn select_host_ice_addresses_bounds_virtual_windows_interfaces_and_keeps_localhost() {
+        let mut adapters = vec![
+            ("vEthernet (WSL)", false, Ipv4Addr::new(172, 24, 16, 1)),
+            (
+                "vEthernet (Default Switch)",
+                false,
+                Ipv4Addr::new(172, 28, 160, 1),
+            ),
+            ("DockerNAT", false, Ipv4Addr::new(172, 17, 0, 1)),
+            ("Tailscale", false, Ipv4Addr::new(100, 64, 0, 1)),
+            ("ZeroTier", false, Ipv4Addr::new(100, 88, 1, 2)),
+            (
+                "VirtualBox Host-Only Network",
+                false,
+                Ipv4Addr::new(192, 168, 56, 1),
+            ),
+            (
+                "VMware Network Adapter VMnet1",
+                false,
+                Ipv4Addr::new(192, 168, 137, 1),
+            ),
+            ("LinkLocal", false, Ipv4Addr::new(169, 254, 10, 20)),
+        ];
+        for octet in 1..=12 {
+            adapters.push(("Hyper-V Virtual", false, Ipv4Addr::new(172, 18, octet, 1)));
+        }
+        adapters.push(("Ethernet", false, Ipv4Addr::new(192, 168, 1, 50)));
+        adapters.push(("Wi-Fi", false, Ipv4Addr::new(10, 0, 0, 12)));
+        adapters.push(("Ethernet Dup", false, Ipv4Addr::new(192, 168, 1, 50)));
+        adapters.push(("Loopback Pseudo-Interface 1", true, Ipv4Addr::LOCALHOST));
+
+        let selected = select_host_ice_addresses(adapters);
+        assert!(selected.len() <= MAX_HOST_ICE_ADDRESSES);
+        assert!(selected.contains(&Ipv4Addr::LOCALHOST));
+        assert!(selected.contains(&Ipv4Addr::new(192, 168, 1, 50)));
+        assert!(selected.contains(&Ipv4Addr::new(10, 0, 0, 12)));
+        assert!(!selected.contains(&Ipv4Addr::new(169, 254, 10, 20)));
+        assert_eq!(
+            &selected[..3],
+            &[
+                Ipv4Addr::new(10, 0, 0, 12),
+                Ipv4Addr::new(192, 168, 1, 50),
+                Ipv4Addr::LOCALHOST,
+            ]
+        );
+        let unique: HashSet<_> = selected.iter().copied().collect();
+        assert_eq!(unique.len(), selected.len());
     }
 
     #[test]
@@ -6772,6 +7120,7 @@ mod tests {
                 queue_stats: Arc::new(SessionQueueStats::default()),
                 queue_high_water: publisher.inner.queue_high_water.clone(),
                 latest_keyframe: subscriber_keyframe.clone(),
+                control: None,
                 poller: Arc::new(Poller::new().unwrap()),
                 shutdown: Arc::new(AtomicBool::new(false)),
             });
@@ -6905,6 +7254,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: webrtc.live.inner.queue_high_water.clone(),
             latest_keyframe: prepared_keyframe.clone(),
+            control: None,
             poller: Arc::new(Poller::new().unwrap()),
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -6959,6 +7309,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: Arc::new(AtomicUsize::new(0)),
             latest_keyframe: Arc::new(Mutex::new(None)),
+            control: None,
             poller,
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -7040,6 +7391,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: Arc::new(AtomicUsize::new(0)),
             latest_keyframe: Arc::new(Mutex::new(None)),
+            control: None,
             poller,
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -7559,6 +7911,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         };
         let mut media = ApiMediaRuntime::default();
         media
@@ -7658,6 +8011,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         });
         webrtc
             .live
@@ -7739,6 +8093,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         });
         webrtc
             .live
@@ -7851,6 +8206,7 @@ mod tests {
                 media_camera_ips: Mutex::new(media_camera_ips),
                 background_operation_in_flight: Arc::new(AtomicBool::new(false)),
                 share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+                telemetry: ApiSessionTelemetry::default(),
             })
         };
         let affected = api_control(SessionId::from_u64(7), HashSet::from([camera_ip]));
@@ -7896,6 +8252,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         });
         webrtc.live.inner.sessions.insert_api(session_id, control);
         data_rx
@@ -8065,6 +8422,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(true)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         }
     }
 
@@ -8098,6 +8456,55 @@ mod tests {
                 }
             )),
         }));
+    }
+
+    #[test]
+    fn concurrent_timelapse_fetches_do_not_collide_within_limit() {
+        use crate::api::proto::{
+            FetchTimelapseSamples, Request, StepStoredFrame, StoredMediaCommand, request,
+            stored_media_command,
+        };
+
+        let webrtc = WebRtc::new();
+        let control = test_api_session_control(&webrtc, SessionId(7));
+        let fetch = |id| Request {
+            request_id: id,
+            command: Some(request::Command::StoredMediaCommand(StoredMediaCommand {
+                action: Some(stored_media_command::Action::FetchTimelapseSamples(
+                    FetchTimelapseSamples {
+                        transfer_id: format!("tl-{id}"),
+                        ..Default::default()
+                    },
+                )),
+            })),
+        };
+        let step = Request {
+            request_id: 99,
+            command: Some(request::Command::StoredMediaCommand(StoredMediaCommand {
+                action: Some(stored_media_command::Action::StepFrame(
+                    StepStoredFrame::default(),
+                )),
+            })),
+        };
+
+        let mut held = Vec::new();
+        for index in 0..MAX_CONCURRENT_TIMELAPSE_FETCHES {
+            held.push(
+                acquire_background_slot(&control, &fetch(index as u64))
+                    .expect("concurrent timelapse fetch within bound should acquire a slot"),
+            );
+        }
+        assert!(
+            acquire_background_slot(&control, &fetch(100)).is_none(),
+            "fetching past the bounded concurrency limit must fail closed"
+        );
+        let step_slot = acquire_background_slot(&control, &step)
+            .expect("timelapse slots must not block non-timelapse stored media operations");
+        assert!(acquire_background_slot(&control, &step).is_none());
+
+        held[0].store(false, Ordering::Release);
+        assert!(acquire_background_slot(&control, &fetch(101)).is_some());
+        step_slot.store(false, Ordering::Release);
     }
 
     struct BlockingMediaHandler {
@@ -8149,8 +8556,14 @@ mod tests {
             started: started_tx,
             release: release_rx,
         });
-        spawn_background_control_operation(blocked_media, handler.clone(), &control, dispatch_tx)
-            .unwrap();
+        spawn_background_control_operation(
+            blocked_media,
+            handler.clone(),
+            control.background_operation_in_flight.clone(),
+            &control,
+            dispatch_tx,
+        )
+        .unwrap();
 
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(dispatch_rx.try_recv().is_err());
@@ -8449,6 +8862,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         };
         let mut media = ApiMediaRuntime {
             permits: TransportPermits::default(),
@@ -8891,6 +9305,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         };
         let mut media = ApiMediaRuntime::default();
         let request = crate::api::proto::SubscribeMedia {
@@ -9127,6 +9542,7 @@ mod tests {
                 queue_stats: Arc::new(SessionQueueStats::default()),
                 queue_high_water: webrtc.live.inner.queue_high_water.clone(),
                 latest_keyframe: Arc::new(Mutex::new(None)),
+                control: None,
                 poller: Arc::new(Poller::new().unwrap()),
                 shutdown: Arc::new(AtomicBool::new(false)),
             },
@@ -9165,6 +9581,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: Arc::new(AtomicUsize::new(0)),
             latest_keyframe: Arc::new(Mutex::new(None)),
+            control: None,
             poller: poller.clone(),
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -9175,6 +9592,7 @@ mod tests {
             queue_stats: Arc::new(SessionQueueStats::default()),
             queue_high_water: Arc::new(AtomicUsize::new(0)),
             latest_keyframe: Arc::new(Mutex::new(None)),
+            control: None,
             poller,
             shutdown: Arc::new(AtomicBool::new(false)),
         };
@@ -9734,6 +10152,7 @@ mod tests {
             media_camera_ips: Mutex::new(HashSet::new()),
             background_operation_in_flight: Arc::new(AtomicBool::new(false)),
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
         })
     }
 
@@ -9871,6 +10290,7 @@ mod tests {
                 queue_stats: Arc::new(SessionQueueStats::default()),
                 queue_high_water: webrtc.live.inner.queue_high_water.clone(),
                 latest_keyframe: Arc::new(Mutex::new(None)),
+                control: None,
                 poller: Arc::new(Poller::new().unwrap()),
                 shutdown: Arc::new(AtomicBool::new(false)),
             },
@@ -10339,6 +10759,130 @@ mod tests {
         assert!(
             saw_closed,
             "browser peer must observe Event::Closed immediately"
+        );
+    }
+
+    fn capture_stream_zero_errors(run: impl FnOnce()) -> Vec<String> {
+        use tracing::{Event as TracingEvent, Metadata, Subscriber, span};
+
+        #[derive(Default)]
+        struct ErrorCapture(Arc<Mutex<Vec<String>>>);
+
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+
+        impl Subscriber for ErrorCapture {
+            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::ERROR
+            }
+            fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+            fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
+            fn event(&self, event: &TracingEvent<'_>) {
+                let mut visitor = MessageVisitor(String::new());
+                event.record(&mut visitor);
+                if visitor.0.contains("stream 0") && visitor.0.contains("not found") {
+                    self.0.lock().unwrap().push(visitor.0);
+                }
+            }
+            fn enter(&self, _span: &span::Id) {}
+            fn exit(&self, _span: &span::Id) {}
+        }
+
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let dispatch = tracing::Dispatch::new(ErrorCapture(Arc::clone(&errors)));
+        tracing::dispatcher::with_default(&dispatch, run);
+        errors.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn sctp_session_close_and_control_channel_reset_emit_no_stream_zero_errors() {
+        let recorded = capture_stream_zero_errors(|| {
+            let mut peers = connected_video_and_data_peers();
+            let webrtc = WebRtc::new();
+            let control = test_api_session_control(&webrtc, SessionId(9));
+            let mut media = ApiMediaRuntime::default();
+            let (dispatch_tx, dispatch_rx) = bounded(4);
+            let mut control_runtime = ApiControlRuntime {
+                selection: background::Selection::default(),
+                dispatch_tx,
+                dispatch_rx,
+                control_output_ready: true,
+                outbound: VecDeque::new(),
+                outbound_bytes: 0,
+                outbound_messages: 0,
+                after_send: Vec::new(),
+            };
+            let mut transport = TransportState {
+                connected: true,
+                disconnect_grace: DisconnectGrace::default(),
+            };
+            assert!(peers.server.channel(peers.channels.control).is_some());
+
+            control_runtime
+                .outbound
+                .push_back(QueuedControlOutput::Payload(vec![1, 2, 3, 4]));
+            media
+                .enqueue_control_notification(crate::api::proto::Notification { event: None })
+                .unwrap();
+            peers
+                .browser
+                .direct_api()
+                .close_data_channel(peers.channels.control);
+            let browser_addr = peers.browser_socket.local_addr().unwrap();
+            let server_addr = peers.server_socket.local_addr().unwrap();
+            for _ in 0..16 {
+                match peers.browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => {
+                        peers
+                            .server
+                            .handle_input(Input::Receive(
+                                Instant::now(),
+                                Receive {
+                                    proto: tx.proto,
+                                    source: browser_addr,
+                                    destination: server_addr,
+                                    contents: (&tx.contents[..]).try_into().unwrap(),
+                                },
+                            ))
+                            .unwrap();
+                    }
+                }
+            }
+            let result = drain_api_outputs(
+                &mut peers.server,
+                &peers.server_socket,
+                peers.channels,
+                &control,
+                &mut media,
+                &mut transport,
+                &mut control_runtime,
+            );
+            assert!(result.is_err());
+
+            let mut peers2 = connected_video_and_data_peers();
+            if let Some(mut channel) = peers2.server.channel(peers2.channels.control) {
+                let _ = channel.write(true, b"closing");
+            }
+            send_rtc_close_notify(
+                &mut peers2.server,
+                &peers2.server_socket,
+                &TransportPermits::default(),
+            );
+        });
+        assert!(
+            recorded.is_empty(),
+            "unexpected SCTP stream 0 errors during teardown: {recorded:?}"
         );
     }
 }

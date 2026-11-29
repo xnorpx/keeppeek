@@ -55,11 +55,7 @@ impl Client {
         if configuration.id() != channel {
             return Err(Error::new(Kind::Protocol));
         }
-        let speaker = configuration.speaker_supported()
-            && configuration.output_codec().sample_rate_hz().is_some();
-        let microphone = configuration.microphone_supported()
-            && configuration.input_codec().sample_rate_hz().is_some();
-        if !configuration.enabled() || (!speaker && !microphone) {
+        if !configuration.speaker_openable() && !configuration.microphone_openable() {
             return Err(Error::new(Kind::InvalidInput));
         }
         let session = self.query_until(&configuration.open()?, setup)?;

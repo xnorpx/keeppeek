@@ -101,9 +101,9 @@ impl ServerState {
         });
         camera.info.capabilities.events |= report.motion.is_some();
         camera.info.capabilities.two_way_audio = report.audio.as_ref().is_some_and(|channels| {
-            channels
-                .iter()
-                .any(|audio| associated(audio, channel) && audio.speaker_supported())
+            channels.iter().any(|audio| {
+                audio.id() == channel && associated(audio, channel) && audio.speaker_openable()
+            })
         });
         camera.info.capabilities.audio = report.inherited_audio
             || report.audio.as_ref().is_some_and(|channels| {
@@ -164,5 +164,55 @@ pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapab
         zoom: supported,
         presets: supported,
         relative: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cameras::CameraConfig;
+
+    #[test]
+    fn two_way_audio_requires_enabled_openable_speaker_on_matching_channel() {
+        for (xml, expected) in [
+            (
+                "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
+                false,
+            ),
+            (
+                "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.726</audioCompressionType></TwoWayAudioChannel>",
+                false,
+            ),
+            (
+                "<TwoWayAudioChannel><id>2</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType><associateVideoInputs><enabled>true</enabled><videoInputChannelList><videoInputChannelID>1</videoInputChannelID></videoInputChannelList></associateVideoInputs></TwoWayAudioChannel>",
+                false,
+            ),
+            (
+                "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.711alaw</audioCompressionType></TwoWayAudioChannel>",
+                true,
+            ),
+        ] {
+            let fake = test_hikvision::FakeHikvision::builder().start().unwrap();
+            fake.set_resource("/ISAPI/System/TwoWayAudio/channels/1", xml)
+                .unwrap();
+            let config: CameraConfig = toml::from_str(&format!(
+                "ip='127.0.0.1'\nmanufacturer='Annke'\nusername='test'\npassword='test'\nhttp_port={}\n",
+                fake.address().port()
+            ))
+            .unwrap();
+            let state = ServerState::empty();
+            state.upsert_camera(crate::server::camera_entry(&config, None));
+            state.probe_hikvision_capabilities(config.ip);
+            assert_eq!(
+                state
+                    .camera("127.0.0.1")
+                    .unwrap()
+                    .info
+                    .capabilities
+                    .two_way_audio,
+                expected,
+                "{xml}"
+            );
+        }
     }
 }

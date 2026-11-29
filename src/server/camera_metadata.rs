@@ -180,6 +180,7 @@ fn apply_audio_capabilities(
             && std::sync::Arc::ptr_eq(&camera.control_revision, &previous.control_revision)
     }) {
         let before = camera.speaker_available();
+        let before_audio = camera.info.capabilities.audio;
         let different_assets = |previous: &[crate::cameras::CameraAudioAsset],
                                 next: &[(String, String)]| {
             !previous
@@ -192,6 +193,7 @@ fn apply_audio_capabilities(
                 &camera.info.capabilities.quick_replies,
                 &capabilities.quick_reply_assets,
             ) || different_assets(&camera.info.capabilities.chimes, &capabilities.chime_assets);
+        camera.info.capabilities.audio |= capabilities.audio;
         camera.reolink_talk_permitted = capabilities.talkback;
         if !camera.reolink_talk_permitted {
             camera.reolink_profile_verified = false;
@@ -200,7 +202,9 @@ fn apply_audio_capabilities(
         if before && !camera.speaker_available() {
             state.talkback.retire_source(&camera.info.id, &state.webrtc);
         }
-        let changed = assets_changed || before != camera.speaker_available();
+        let changed = assets_changed
+            || before != camera.speaker_available()
+            || before_audio != camera.info.capabilities.audio;
         drop(cameras);
         if changed {
             state.webrtc.refresh_camera_capabilities(&previous.info.id);
@@ -244,6 +248,7 @@ mod tests {
         state.upsert_camera(super::super::camera_entry(&config, None));
         let current = state.camera("127.0.0.1").unwrap();
         let inventory = || ReolinkDoorbellCapabilities {
+            audio: true,
             talkback: true,
             quick_reply_assets: vec![("2".into(), "Delivery".into())],
             chime_assets: vec![("hall".into(), "Hallway".into())],
@@ -252,6 +257,7 @@ mod tests {
 
         apply_audio_capabilities(&state, &current, inventory());
         let updated = state.camera("127.0.0.1").unwrap();
+        assert!(updated.info.capabilities.audio);
         assert!(updated.reolink_talk_permitted);
         assert!(!updated.info.capabilities.two_way_audio);
         assert_eq!(updated.info.capabilities.quick_replies[0].asset_id, "2");
