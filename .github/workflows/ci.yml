@@ -604,8 +604,8 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
-    # ponytail: Keep a 45-minute core timeout for full push-to-main suites and cold builds.
-    timeout-minutes: ${{ matrix.suite == 'core' && 45 || 30 }}
+    # ponytail: Allow 60 minutes for Windows core push-to-main builds and 45 minutes on other core runners.
+    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os == 'windows-latest' && 60 || 45) || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -693,7 +693,7 @@ jobs:
               cargo test --locked -p test-camera --test tui_recording_continuity \
                 --features keeppeek/macos-test-aws-crypto -- "${threads[@]}" 2>&1 | tee -a rust-test-results.log
             elif [[ "$RUNNER_OS" == "Windows" ]]; then
-              cargo nextest run --locked --workspace --lib --bins --tests --test-threads=2 -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+              cargo nextest run --locked --workspace --lib --bins --tests -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
             else
               cargo test --locked --all --lib --bins --tests "${features[@]}" -- --skip "$DURABLE_STATE_TESTS" "${threads[@]}" "${post_merge_tests[@]}" 2>&1 | tee rust-test-results.log
             fi
