@@ -1835,12 +1835,15 @@ fn try_enforce_storage_limit_with(
     let catalog = catalog
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("recording catalog is unavailable for safe cleanup"))?;
-    let Some(_owner) = catalog.try_legacy_cleanup_owner()? else {
-        return Ok(());
-    };
+    let owner = catalog.try_legacy_cleanup_owner()?;
     let injected_capacity = capacity.is_some();
     let mut capacity = cleanup_capacity_with(config, &catalog, capacity)?;
     let policy = config.safety_policy();
+    let Some(_owner) = owner else {
+        // Observe read-only capacity and pressure when retention temporarily owns cleanup.
+        safety.observe(trigger, capacity, policy.evaluate(capacity));
+        return Ok(());
+    };
     reconcile_pending_cleanup_with(config, &catalog, long_term, safety, &mut capacity)?;
     let evaluation = policy.evaluate(capacity);
 
@@ -3542,6 +3545,43 @@ mod tests {
         assert!(snapshot.last_failure.is_none());
 
         drop(worker);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_safety_check_observes_capacity_while_cleanup_lock_is_held() {
+        let root =
+            std::env::temp_dir().join(format!("keeppeek-safety-lock-{}", uuid::Uuid::new_v4()));
+        let mut config = storage_config("safety-lock-observed");
+        config.medium_term_path = root.join("medium");
+        config.long_term_path = root.join("long");
+        config.recording_catalog_path = root.join("catalog.db");
+        std::fs::create_dir_all(&config.medium_term_path).unwrap();
+        std::fs::create_dir_all(&config.long_term_path).unwrap();
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let _held_owner = handle.try_legacy_cleanup_owner().unwrap().unwrap();
+        let safety = StorageSafetyHealthRegistry::default();
+        let long_term =
+            LongTermStore::for_recording_roots(&config.long_term_path, &config.medium_term_path);
+
+        enforce_storage_limit_with(
+            &config,
+            Some(&handle),
+            &long_term,
+            &safety,
+            StorageCleanupTrigger::Startup,
+        );
+
+        let snapshot = safety.snapshot();
+        assert_eq!(snapshot.keeppeek_bytes, Some(0));
+        assert!(snapshot.last_evaluation_at_ms.is_some());
+        assert_eq!(
+            snapshot.last_evaluation_trigger,
+            Some(StorageCleanupTrigger::Startup)
+        );
+        drop(_held_owner);
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }

@@ -85,9 +85,25 @@ pub(super) fn search_events(
         1,
         EVENT_SEARCH_LIMIT_MAX,
     );
-    let query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
+    let mut query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
     if query.source_ids.is_empty() && !access.all_cameras {
         return Ok(empty_event_search_response(start_ms, end_ms, limit));
+    }
+    if let Some(raw_text) = query.text.as_deref() {
+        let candidate_sources = if query.source_ids.is_empty() {
+            camera_access::query_cameras(state, &access, &[])?
+                .into_iter()
+                .map(|camera| camera.info.id)
+                .collect()
+        } else {
+            query.source_ids.clone()
+        };
+        let normalized = super::normalize_camera_query_text(raw_text);
+        let matched = super::matching_camera_source_ids(state, &candidate_sources, &normalized);
+        if !matched.is_empty() {
+            query.source_ids = matched;
+            query.text = None;
+        }
     }
     let catalog = event_search_catalog(state)?;
     let page = EventSearch::new(catalog.clone())
@@ -1480,6 +1496,31 @@ mod tests {
 
         let defaulted = search_events(&state, &router_tx, &viewer, &json!({})).unwrap();
         assert_eq!(defaulted["limit"], EVENT_SEARCH_LIMIT_DEFAULT);
+
+        let admin = admin_principal();
+        let by_name = search_events(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({ "query": "front-door" }),
+        )
+        .unwrap();
+        let by_name_events = by_name["events"].as_array().unwrap();
+        assert_eq!(by_name_events.len(), 1);
+        assert_eq!(by_name_events[0]["camera_id"], front_id);
+
+        let partial_ip =
+            search_events(&state, &router_tx, &admin, &json!({ "text": "192" })).unwrap();
+        assert_eq!(partial_ip["events"].as_array().unwrap().len(), 0);
+
+        let cross_cam = search_events(
+            &state,
+            &router_tx,
+            &viewer,
+            &json!({ "query": "private-office" }),
+        )
+        .unwrap();
+        assert_eq!(cross_cam["events"].as_array().unwrap().len(), 0);
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);
