@@ -211,6 +211,38 @@ fn soap_deadline_reaches_stalled_headers_and_body() {
 }
 
 #[test]
+fn snapshot_deadline_reaches_stalled_headers_and_body() {
+    for steps in [
+        vec![Step::Stall],
+        vec![
+            Step::Bytes(
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/jpeg\r\nContent-Length: 100\r\n\r\n\xff\xd8"
+                    .to_vec(),
+            ),
+            Step::Stall,
+        ],
+    ] {
+        let (mut client, wire) = client(vec![steps]);
+        let endpoint = client.camera.resolve("/picture").unwrap();
+        let timeout = Duration::from_millis(150);
+        let started = wire.lock().unwrap().now;
+        let error = client
+            .snapshot_with_clock(&endpoint, timeout, || wire.lock().unwrap().now)
+            .unwrap_err();
+        assert_network(error);
+        let wire = wire.lock().unwrap();
+        assert_eq!(wire.now.duration_since(started), timeout);
+        assert_eq!(wire.budgets, [timeout]);
+        assert_eq!(wire.stalls.len(), 1);
+        assert!(wire.stalls[0] <= timeout);
+        assert!(wire.exchanges.is_empty());
+        assert_eq!(wire.requests.len(), 1);
+        assert!(wire.requests[0].starts_with(b"GET /picture HTTP/1.1\r\n"));
+    }
+}
+
+#[test]
 fn deadline_rejects_exact_expiry_and_later_times() {
     let now = std::cell::Cell::new(Instant::now());
     let started = now.get();
