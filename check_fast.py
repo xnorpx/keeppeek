@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -119,9 +120,20 @@ def _extract_highlight(output: str) -> str:
     return " | ".join(highlights[-2:]) if highlights else ""
 
 
-def _run_step(name: str, lane: str, command: list[str], cwd: Path) -> StepResult:
+def _run_step(
+    name: str,
+    lane: str,
+    command: list[str],
+    cwd: Path,
+    temp_dir: Path | None = None,
+) -> StepResult:
     started_at = time.perf_counter()
     env = {**os.environ, "CARGO_TERM_COLOR": "never"}
+    if temp_dir is not None:
+        temp_str = str(temp_dir)
+        env["TEMP"] = temp_str
+        env["TMP"] = temp_str
+        env["TMPDIR"] = temp_str
     process = subprocess.Popen(
         command,
         cwd=cwd,
@@ -262,6 +274,7 @@ def _run_rust_lane(
     cargo_exe: str,
     bun_exe: str,
     changed_files: list[str],
+    temp_dir: Path,
 ) -> list[StepResult]:
     results: list[StepResult] = []
     static_jobs: list[tuple[str, list[str]]] = [
@@ -284,7 +297,8 @@ def _run_rust_lane(
     ]
     with ThreadPoolExecutor(max_workers=len(static_jobs)) as pool:
         futures = [
-            pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT) for name, cmd in static_jobs
+            pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT, temp_dir)
+            for name, cmd in static_jobs
         ]
         for future in futures:
             results.append(future.result())
@@ -297,6 +311,7 @@ def _run_rust_lane(
         "Rust",
         [cargo_exe, "clippy", "--locked", "--all", "--all-targets", "--", "-D", "warnings"],
         REPOSITORY_ROOT,
+        temp_dir,
     )
     results.append(clippy)
     if clippy.status == "fail":
@@ -323,6 +338,7 @@ def _run_rust_lane(
             *skip_args,
         ],
         REPOSITORY_ROOT,
+        temp_dir,
     )
     results.append(rust_tests)
 
@@ -333,6 +349,7 @@ def _run_rust_lane(
                 "Rust",
                 [cargo_exe, "test", "--locked", "-p", crate_name, "--lib", "--", "-q"],
                 REPOSITORY_ROOT,
+                temp_dir,
             )
         )
     return results
@@ -341,6 +358,7 @@ def _run_rust_lane(
 def _run_ui_lane(
     bun_exe: str,
     changed_files: list[str],
+    temp_dir: Path,
 ) -> list[StepResult]:
     results: list[StepResult] = []
     # Run sequential UI steps so svelte-kit sync inside `check` and `test:unit:bun` never race on .svelte-kit.
@@ -348,7 +366,7 @@ def _run_ui_lane(
         ("UI lint (oxlint)", [bun_exe, "run", "lint"]),
         ("UI svelte-check", [bun_exe, "run", "check"]),
     ]:
-        results.append(_run_step(name, "UI", cmd, UI_ROOT))
+        results.append(_run_step(name, "UI", cmd, UI_ROOT, temp_dir))
 
     prettier_paths = _changed_prettier_paths(changed_files)
     if prettier_paths:
@@ -358,6 +376,7 @@ def _run_ui_lane(
                 "UI",
                 [bun_exe, "x", "prettier", "--check", "--ignore-unknown", *prettier_paths],
                 UI_ROOT,
+                temp_dir,
             )
         )
     else:
@@ -367,7 +386,7 @@ def _run_ui_lane(
         ("UI unit tests (Bun)", [bun_exe, "run", "test:unit:bun"]),
         ("UI unit tests (Vitest compat)", [bun_exe, "run", "test:unit:vitest-compat"]),
     ]:
-        results.append(_run_step(name, "UI", cmd, UI_ROOT))
+        results.append(_run_step(name, "UI", cmd, UI_ROOT, temp_dir))
 
     browser_specs = _changed_browser_specs(changed_files)
     if browser_specs:
@@ -387,6 +406,7 @@ def _run_ui_lane(
                     *browser_specs,
                 ],
                 UI_ROOT,
+                temp_dir,
             )
         )
     else:
@@ -403,34 +423,42 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     bun_exe = _resolve_tool("bun", "https://bun.sh/")
-    cargo_exe = _resolve_tool("cargo", "https://rustup.rs/")
-    _resolve_tool("cargo-machete", "cargo install cargo-machete")
+    cargo_exe = ""
+    if not args.ui_only:
+        cargo_exe = _resolve_tool("cargo", "https://rustup.rs/")
+        _resolve_tool("cargo-machete", "cargo install cargo-machete")
+        if importlib.util.find_spec("black") is None:
+            raise RuntimeError(
+                "Black is required: python -m pip install -r "
+                "examples/object_detection_service/requirements.txt"
+            )
     git_exe = shutil.which("git")
-    if importlib.util.find_spec("black") is None:
-        raise RuntimeError(
-            "Black is required: python -m pip install -r "
-            "examples/object_detection_service/requirements.txt"
-        )
 
     changed_files = _changed_repo_files(git_exe)
     started_at = time.perf_counter()
     all_results: list[StepResult] = []
+    # ponytail: Scope child TEMP/TMP per run so repeated test runs never accumulate gigabytes of temp files.
+    run_temp_dir = Path(tempfile.mkdtemp(prefix="keeppeek-check-fast-"))
 
     try:
         if args.rust_only:
-            all_results.extend(_run_rust_lane(cargo_exe, bun_exe, changed_files))
+            all_results.extend(_run_rust_lane(cargo_exe, bun_exe, changed_files, run_temp_dir))
         elif args.ui_only:
-            all_results.extend(_run_ui_lane(bun_exe, changed_files))
+            all_results.extend(_run_ui_lane(bun_exe, changed_files, run_temp_dir))
         else:
             with ThreadPoolExecutor(max_workers=2) as lanes:
-                rust_future = lanes.submit(_run_rust_lane, cargo_exe, bun_exe, changed_files)
-                ui_future = lanes.submit(_run_ui_lane, bun_exe, changed_files)
+                rust_future = lanes.submit(
+                    _run_rust_lane, cargo_exe, bun_exe, changed_files, run_temp_dir
+                )
+                ui_future = lanes.submit(_run_ui_lane, bun_exe, changed_files, run_temp_dir)
                 all_results.extend(rust_future.result())
                 all_results.extend(ui_future.result())
     except KeyboardInterrupt:
         _terminate_active_processes()
         print("\nFast check interrupted.", file=sys.stderr)
         return 130
+    finally:
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
 
     wall_seconds = time.perf_counter() - started_at
     failures = [step for step in all_results if step.status == "fail"]
