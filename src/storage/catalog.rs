@@ -2590,7 +2590,7 @@ fn run_search_catalog(
     read_cache: &CatalogReadCache,
     semantic_available: &AtomicBool,
 ) {
-    pollster::block_on(read_cache::warm_read_cache(&connection, read_cache));
+    pollster::block_on(warm_read_cache(&connection, read_cache));
     while let Ok(command) = rx.recv() {
         match command {
             SearchCommand::Maintenance(request) => maintenance::read(&connection, request),
@@ -2638,7 +2638,7 @@ fn run_search_catalog(
                 reply,
             } => {
                 let result = if bucket_ms == DAY_MS as u64 {
-                    pollster::block_on(read_cache::day_availability_with_cache(
+                    pollster::block_on(day_availability_with_cache(
                         &connection,
                         read_cache,
                         &stream_id,
@@ -2662,7 +2662,7 @@ fn run_search_catalog(
                 end_ms,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(read_cache::timeline_ranges_with_cache(
+                let _ = reply.send(pollster::block_on(timeline_ranges_with_cache(
                     &connection,
                     read_cache,
                     &stream_id,
@@ -2684,7 +2684,7 @@ fn run_search_catalog(
                         continue;
                     }
                 };
-                let result = pollster::block_on(read_cache::timeline_ranges_with_cache(
+                let result = pollster::block_on(timeline_ranges_with_cache(
                     &connection,
                     read_cache,
                     &stream_id,
@@ -4951,6 +4951,368 @@ async fn availability_ranges_in_range(
     let mut ranges = Vec::new();
     while let Some(row) = rows.next().await? {
         ranges.push((row.get(0)?, row.get(1)?));
+    }
+    Ok(ranges)
+}
+
+async fn warm_read_cache(connection: &turso::Connection, cache: &CatalogReadCache) {
+    let timeline_epoch = cache.timeline_epoch();
+    if let Ok(Some(streams)) = load_all_stream_timelines(connection).await {
+        cache.store_warm_timelines(timeline_epoch, streams);
+    }
+    let stats_gen = cache.stats_generation();
+    if let Ok(stats) = catalog_stats(connection).await {
+        cache.store_stats(stats_gen, stats);
+    }
+    let op_gen = cache.operational_events_generation();
+    if let Ok(events) = open_operational_events(connection).await {
+        cache.store_open_operational_events(op_gen, events);
+    }
+}
+
+async fn timeline_ranges_with_cache(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    if let Some(cached) = cache.timeline_ranges(stream_id, start_ms, end_ms) {
+        return Ok(cached);
+    }
+    if cache.can_cache_stream(stream_id)
+        && let Some(timeline) = load_and_store_stream_timeline(connection, cache, stream_id).await?
+    {
+        return Ok(read_cache::slice_ranges(&timeline.ranges, start_ms, end_ms));
+    }
+    query_ranged_timeline_fallback(connection, stream_id, start_ms, end_ms).await
+}
+
+async fn day_availability_with_cache(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    if let Some(cached) = cache.day_availability_ranges(stream_id, start_ms, end_ms) {
+        return Ok(cached);
+    }
+    if cache.can_cache_stream(stream_id)
+        && let Some(timeline) = load_and_store_stream_timeline(connection, cache, stream_id).await?
+    {
+        return Ok(read_cache::compute_day_buckets(
+            &timeline.finalized_day_buckets,
+            &timeline.open_file_spans,
+            start_ms,
+            end_ms,
+        ));
+    }
+    availability_ranges_in_range(
+        connection,
+        stream_id,
+        start_ms,
+        end_ms,
+        u64::try_from(DAY_MS).unwrap_or(86_400_000),
+    )
+    .await
+}
+
+async fn load_and_store_stream_timeline(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
+    let epoch_before = cache.timeline_epoch();
+    let Some(timeline) = load_stream_timeline(connection, stream_id).await? else {
+        return Ok(None);
+    };
+    cache.store_stream_timeline(epoch_before, stream_id.to_owned(), timeline.clone());
+    Ok(Some(timeline))
+}
+
+async fn load_all_stream_timelines(
+    connection: &turso::Connection,
+) -> anyhow::Result<Option<std::collections::HashMap<String, read_cache::CachedStreamTimeline>>> {
+    let mut streams = std::collections::HashMap::new();
+    let mut oversized = std::collections::HashSet::new();
+    if !load_all_coverage_ranges(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    if !load_all_pending_fragments(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    if !load_all_file_spans(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    for entry in streams.values_mut() {
+        entry.day_buckets_ready = true;
+    }
+    Ok(Some(streams))
+}
+
+async fn load_all_coverage_ranges(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.finalized = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY r.stream_id, c.start_ms, c.end_ms",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_all_pending_fragments(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY r.stream_id, f.start_ms, f.sequence",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_all_file_spans(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+             FROM recording_files AS r
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM recording_maintenance_claims
+                 WHERE recording_id = r.id AND active = 1
+             )",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if oversized.contains(&stream_id) {
+            continue;
+        }
+        if !streams.contains_key(&stream_id) && streams.len() >= read_cache::READ_CACHE_MAX_STREAMS
+        {
+            return Ok(false);
+        }
+        let entry = streams.entry(stream_id.clone()).or_default();
+        read_cache::record_file_span(
+            entry,
+            row.get(1)?,
+            row.get::<i64>(2)? != 0,
+            row.get(3)?,
+            row.get(4)?,
+        );
+        if !read_cache::stream_within_bounds(entry) {
+            streams.remove(&stream_id);
+            oversized.insert(stream_id);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_timeline(
+    connection: &turso::Connection,
+    stream_id: &str,
+) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
+    let mut entry = read_cache::CachedStreamTimeline::default();
+    if !load_stream_coverage_ranges(connection, stream_id, &mut entry.ranges).await? {
+        return Ok(None);
+    }
+    if !load_stream_pending_fragments(connection, stream_id, &mut entry.ranges).await? {
+        return Ok(None);
+    }
+    if !load_stream_file_spans(connection, stream_id, &mut entry).await? {
+        return Ok(None);
+    }
+    entry.day_buckets_ready = true;
+    Ok(Some(entry))
+}
+
+async fn load_stream_coverage_ranges(
+    connection: &turso::Connection,
+    stream_id: &str,
+    ranges: &mut Vec<(i64, i64)>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.stream_id = ?1
+               AND r.finalized = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY c.start_ms, c.end_ms",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
+        if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_pending_fragments(
+    connection: &turso::Connection,
+    stream_id: &str,
+    ranges: &mut Vec<(i64, i64)>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE r.stream_id = ?1
+               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY f.start_ms, f.sequence",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
+        if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_file_spans(
+    connection: &turso::Connection,
+    stream_id: &str,
+    entry: &mut read_cache::CachedStreamTimeline,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+             FROM recording_files AS r
+             WHERE r.stream_id = ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::record_file_span(
+            entry,
+            row.get(0)?,
+            row.get::<i64>(1)? != 0,
+            row.get(2)?,
+            row.get(3)?,
+        );
+        if !read_cache::stream_within_bounds(entry) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn query_ranged_timeline_fallback(
+    connection: &turso::Connection,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    let mut ranges = Vec::new();
+    let mut coverage_rows = connection
+        .query(
+            "SELECT c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.stream_id = ?1
+               AND r.finalized = 1
+               AND c.start_ms < ?3
+               AND c.end_ms > ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY c.start_ms, c.end_ms",
+            (stream_id, start_ms, end_ms),
+        )
+        .await?;
+    while let Some(row) = coverage_rows.next().await? {
+        let clamped_start = row.get::<i64>(0)?.max(start_ms);
+        let clamped_end = row.get::<i64>(1)?.min(end_ms);
+        read_cache::insert_coalesced_range(&mut ranges, clamped_start, clamped_end);
+    }
+    drop(coverage_rows);
+
+    let mut pending_rows = connection
+        .query(
+            "SELECT f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE r.stream_id = ?1
+               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND r.started_at_ms < ?3
+               AND COALESCE(r.ended_at_ms, ?3) > ?2
+               AND f.start_ms < ?3
+               AND f.start_ms + f.duration_ms > ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY f.start_ms, f.sequence",
+            (stream_id, start_ms, end_ms),
+        )
+        .await?;
+    while let Some(row) = pending_rows.next().await? {
+        let clamped_start = row.get::<i64>(0)?.max(start_ms);
+        let clamped_end = row.get::<i64>(1)?.min(end_ms);
+        read_cache::insert_coalesced_range(&mut ranges, clamped_start, clamped_end);
     }
     Ok(ranges)
 }
