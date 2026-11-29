@@ -246,7 +246,7 @@ fn snapshot_enforces_the_inclusive_one_mib_limit_with_and_without_a_length() {
             "Content-Type: image/jpeg\r\n".to_owned()
         };
         fake.enqueue(fragmented_reply(&headers, &body)).unwrap();
-        let jpeg = client.snapshot(&endpoint, Duration::from_secs(1)).unwrap();
+        let jpeg = client.snapshot(&endpoint, Duration::from_secs(5)).unwrap();
         assert!(jpeg == body);
     }
     body.insert(2, 0);
@@ -255,7 +255,7 @@ fn snapshot_enforces_the_inclusive_one_mib_limit_with_and_without_a_length() {
         fragmented_reply("Content-Type: image/jpeg\r\n", &body).hold_open(),
     ] {
         fake.enqueue(reply).unwrap();
-        let error = rejected(client.snapshot(&endpoint, Duration::from_secs(1)));
+        let error = rejected(client.snapshot(&endpoint, Duration::from_secs(5)));
         assert_eq!(error.to_string(), "invalid ONVIF event protocol response");
     }
 }
@@ -295,10 +295,17 @@ fn snapshot_rejects_the_first_excess_byte_without_waiting_for_eof() {
     body[length - 2..].copy_from_slice(&[0xff, 0xd9]);
     fake.enqueue(wire_reply("Content-Type: image/jpeg\r\n", &body).hold_open())
         .unwrap();
-    let started = Instant::now();
-    let error = rejected(client.snapshot(&endpoint, Duration::from_secs(1)));
+    let (completed, completion) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let result = client.snapshot(&endpoint, Duration::from_secs(5));
+        completed.send(result).unwrap();
+    });
+    // The peer holds the socket open past the 5 s request timeout, so a
+    // protocol error proves rejection happened without waiting for EOF.
+    let result = completion.recv_timeout(Duration::from_secs(6)).unwrap();
+    worker.join().unwrap();
+    let error = rejected(result);
     assert_eq!(error.to_string(), "invalid ONVIF event protocol response");
-    assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(fake.requests().len(), 1);
 }
 

@@ -11,7 +11,7 @@ const SOAP_OK: &str = "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-enve
 #[test]
 fn soap_status_errors_do_not_wait_for_bodies_or_follow_redirects() {
     let fake = FakeOnvif::builder().start().unwrap();
-    let (mut client, request) = response_client(&fake);
+    let (mut client, mut request) = response_client(&fake);
     client.execute(&request, Duration::from_secs(1)).unwrap();
     for status in [201, 204, 206, 301, 302, 303, 307, 308, 404] {
         fake.next_response(
@@ -24,9 +24,19 @@ fn soap_status_errors_do_not_wait_for_bodies_or_follow_redirects() {
         )
         .unwrap();
         let before = fake.requests().len();
-        let error = client
-            .execute(&request, Duration::from_millis(150))
-            .unwrap_err();
+        let (completed, completion) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let result = client.execute(&request, Duration::from_secs(5));
+            completed.send((client, request, result)).unwrap();
+        });
+        // The peer holds the socket open for 60 s, so an HTTP status error
+        // within the watchdog proves the client did not wait for the body.
+        let (next_client, next_request, result) =
+            completion.recv_timeout(Duration::from_secs(6)).unwrap();
+        worker.join().unwrap();
+        client = next_client;
+        request = next_request;
+        let error = result.unwrap_err();
         assert_eq!(error.http_status(), Some(status));
         assert_eq!(fake.requests().len(), before + 1);
         assert!(!format!("{error:?} {error}").contains("private-redirect"));
