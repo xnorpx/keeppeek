@@ -1470,6 +1470,7 @@
 									<!-- eslint-disable svelte/no-navigation-without-resolve -->
 									<a
 										href={historyHref(focusedCamera.id)}
+										data-sveltekit-preload-code="hover"
 										class="flex h-7 items-center justify-center gap-1 rounded-xs px-2 text-[11px] font-medium text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 									>
 										<HistoryIcon class="size-3.5" />

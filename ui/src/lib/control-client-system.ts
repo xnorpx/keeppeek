@@ -49,6 +49,12 @@ type SendRequest = (command: Request['command'], signal?: AbortSignal) => Promis
 type MapRecordingEvent = (event: ProtoEvent) => RecordingEvent;
 
 export class SystemControlClient {
+	#healthInFlight: {
+		promise: Promise<ServerHealthResponse>;
+		controller: AbortController;
+		waiters: number;
+	} | null = null;
+
 	constructor(
 		private readonly sendRequest: SendRequest,
 		private readonly mapRecordingEvent: MapRecordingEvent
@@ -70,15 +76,63 @@ export class SystemControlClient {
 
 	async getHealth(signal?: AbortSignal): Promise<ServerHealthResponse> {
 		signal?.throwIfAborted();
-		const command = create(HealthCommandSchema, {
-			action: { case: 'get', value: create(GetHealthSchema) }
-		});
-		const result = await this.sendRequest({ case: 'healthCommand', value: command }, signal);
-		signal?.throwIfAborted();
-		if (result.case !== 'healthResult') {
-			throw new Error('Server returned an unexpected health response.');
+		let entry = this.#healthInFlight;
+		if (!entry) {
+			const controller = new AbortController();
+			const promise = (async () => {
+				const command = create(HealthCommandSchema, {
+					action: { case: 'get', value: create(GetHealthSchema) }
+				});
+				const result = await this.sendRequest(
+					{ case: 'healthCommand', value: command },
+					controller.signal
+				);
+				controller.signal.throwIfAborted();
+				if (result.case !== 'healthResult') {
+					throw new Error('Server returned an unexpected health response.');
+				}
+				return serverHealth(result.value, this.mapRecordingEvent);
+			})();
+			entry = {
+				promise: promise.finally(() => {
+					if (this.#healthInFlight === entry) this.#healthInFlight = null;
+				}),
+				controller,
+				waiters: 0
+			};
+			this.#healthInFlight = entry;
 		}
-		return serverHealth(result.value, this.mapRecordingEvent);
+		const active = entry;
+		active.waiters += 1;
+		return new Promise<ServerHealthResponse>((resolve, reject) => {
+			let settled = false;
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				active.waiters = Math.max(0, active.waiters - 1);
+				const reason = signal?.reason;
+				if (active.waiters === 0) {
+					if (this.#healthInFlight === active) this.#healthInFlight = null;
+					active.controller.abort(reason);
+				}
+				reject(reason);
+			};
+			signal?.addEventListener('abort', onAbort, { once: true });
+			active.promise.then(
+				(value) => {
+					if (settled) return;
+					settled = true;
+					signal?.removeEventListener('abort', onAbort);
+					resolve(value);
+				},
+				(error) => {
+					if (settled) return;
+					settled = true;
+					signal?.removeEventListener('abort', onAbort);
+					reject(error);
+				}
+			);
+		});
 	}
 
 	async getLoggingSettings(signal?: AbortSignal): Promise<LoggingSettings> {

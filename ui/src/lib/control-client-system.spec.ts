@@ -276,4 +276,50 @@ describe('control client system mapping', () => {
 		]);
 		expect(new Set(health.webrtc.session_queues.map((queue) => queue.session_id_key)).size).toBe(2);
 	});
+
+	it('coalesces concurrent getHealth requests and keeps shared requests alive until all waiters abort', async () => {
+		let calls = 0;
+		const signals: Array<AbortSignal | undefined> = [];
+		let resolveRequest!: (value: {
+			case: 'healthResult';
+			value: ReturnType<typeof create<typeof ServerHealthSnapshotSchema>>;
+		}) => void;
+		const client = new SystemControlClient(async (_command, signal) => {
+			calls += 1;
+			signals.push(signal);
+			return await new Promise((resolve) => {
+				resolveRequest = resolve;
+			});
+		}, unusedEventMapper);
+
+		const firstAbort = new AbortController();
+		const secondAbort = new AbortController();
+		const first = client.getHealth(firstAbort.signal);
+		const second = client.getHealth(secondAbort.signal);
+		expect(calls).toBe(1);
+
+		const firstReason = new Error('first caller cancelled');
+		firstAbort.abort(firstReason);
+		await expect(first).rejects.toBe(firstReason);
+		expect(signals[0]?.aborted).toBe(false);
+
+		resolveRequest({
+			case: 'healthResult',
+			value: create(ServerHealthSnapshotSchema, {
+				healthContractVersion: 1,
+				status: 'healthy',
+				totals: create(HealthTotalsSnapshotSchema),
+				system: create(SystemHealthSnapshotSchema, {
+					load: create(LoadHealthSnapshotSchema),
+					memory: create(MemoryHealthSnapshotSchema),
+					process: create(ProcessHealthSnapshotSchema)
+				}),
+				storage: create(StorageHealthSnapshotSchema, {
+					demand: create(RecordingDemandHealthSnapshotSchema)
+				}),
+				webrtc: create(WebRtcHealthSnapshotSchema)
+			})
+		});
+		await expect(second).resolves.toMatchObject({ status: 'healthy' });
+	});
 });

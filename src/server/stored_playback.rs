@@ -40,6 +40,8 @@ struct Snapshot {
     timing: proto::RecordedAudioTiming,
 }
 
+const STORED_MEDIA_OPEN_INITIAL_BUFFER_MS: u64 = 4_000;
+
 pub(super) fn open(
     state: &ServerState,
     open: proto::OpenStoredMedia,
@@ -63,7 +65,8 @@ pub(super) fn open(
             end_time_ms: options.end_ms,
             mode: options.mode,
             media_target: options.target,
-            max_buffer_ms: options.buffer_ms,
+            // ponytail: Ship an initial ~4s playable slice on open and let client refill reach full max_buffer_ms.
+            max_buffer_ms: options.buffer_ms.min(STORED_MEDIA_OPEN_INITIAL_BUFFER_MS),
             generation: 1,
         },
         &timing,

@@ -286,7 +286,7 @@ pub enum Request {
 }
 
 impl Request {
-    const fn is_read_only(&self) -> bool {
+    pub(super) const fn is_read_only(&self) -> bool {
         match self {
             Self::CheckBinding(_)
             | Self::EnsureRemovable(_)

@@ -91,8 +91,8 @@
 		second: '2-digit',
 		timeZone: 'UTC'
 	});
-	const initialRecordingWindowMs = 5 * 60_000;
-	const maximumRecordingWindowMs = 6 * 60 * 60_000;
+	const initialRecordingWindowMs = 30 * 60_000;
+	const maximumRecordingWindowMs = 86_400_000;
 	const cameraSwitchDurationMs = 180;
 	const startupPhaseTimeoutMs = 3_000;
 	const recordedQualityOptions: ReadonlyArray<{
@@ -608,9 +608,13 @@
 			mode = route.mode;
 			exportReturnHref = route.returnHref;
 			exportSeedEvent = null;
+			const cachedCameras = controlClient.peekCachedCameras?.() ?? [];
 			cameraProfilesPromise = controlClient.getCameras();
 			const healthPromise = loadConfiguredFrameRates(version);
-			const nextCameras = await cameraProfilesPromise;
+			const canUseCachedCameras =
+				cachedCameras.length > 0 &&
+				(!route.cameraId || cachedCameras.some((camera) => camera.id === route.cameraId));
+			const nextCameras = canUseCachedCameras ? cachedCameras : await cameraProfilesPromise;
 			if (version !== routeVersion) return;
 			cameras = nextCameras;
 			cameraId = route.cameraId || cameras[0]?.id || '';
@@ -640,9 +644,13 @@
 			const recordingsPromise = loadRouteRecordings(route, version);
 			const routeEventPromise =
 				cameraSwitchVersion === switchVersion ? loadRouteEvent(route, version) : Promise.resolve();
+			const freshCamerasPromise = cameraProfilesPromise.then((fresh) => {
+				if (version === routeVersion && fresh.length > 0) cameras = fresh;
+			});
 			await recordingsPromise;
 			if (version !== routeVersion) return;
 			await routeEventPromise;
+			void freshCamerasPromise.catch(() => undefined);
 			void healthPromise;
 		} catch (cause) {
 			if (version === routeVersion)
@@ -668,13 +676,13 @@
 
 	async function loadRouteRecordings(route: KeepRoute, version: number): Promise<void> {
 		if (!cameraId) return;
-		let date = route.date ?? new Date().toISOString().slice(0, 10);
-		if (route.date === null && route.timestampMs === null) {
-			const nextDates = await controlClient.getRecordingDates(cameraId).catch(() => []);
-			if (version !== routeVersion) return;
-			dates = nextDates;
-			date = nextDates[0] ?? date;
-		}
+		const targetSourceId = cameraId;
+		const today = new Date().toISOString().slice(0, 10);
+		const date = route.date ?? today;
+		const discoverLatest = route.date === null && route.timestampMs === null;
+		const datesPromise = discoverLatest
+			? controlClient.getRecordingDates(targetSourceId).catch((): string[] => [])
+			: null;
 		if (version !== routeVersion) return;
 		const exactStream =
 			route.streamPreference === 'main' || route.streamPreference === 'sub'
@@ -689,7 +697,26 @@
 				exactMoment: route.timestampMs !== null
 			}
 		);
-		if (version === routeVersion && route.date !== null) scheduleRecordingDateDiscovery();
+		if (version !== routeVersion || targetSourceId !== cameraId) return;
+		if (datesPromise) {
+			const nextDates = await datesPromise;
+			if (version !== routeVersion || targetSourceId !== cameraId) return;
+			dates =
+				segments.length > 0 && !nextDates.includes(date)
+					? [...nextDates, date].toSorted().toReversed()
+					: nextDates;
+			if (segments.length === 0 && nextDates[0] && nextDates[0] !== date) {
+				await loadRecordings(
+					nextDates[0],
+					undefined,
+					playbackPreferences.media.playing,
+					exactStream,
+					{ exactMoment: false }
+				);
+			}
+		} else if (route.date !== null) {
+			scheduleRecordingDateDiscovery();
+		}
 	}
 
 	async function loadRouteEvent(route: KeepRoute, version: number): Promise<void> {
@@ -773,6 +800,7 @@
 			});
 			if (version !== loadVersion || controller.signal.aborted) return;
 			emitKeepFirstSegment();
+			releaseSecondaryLoads();
 			updateUrl();
 		} catch (cause) {
 			if (version !== loadVersion) return;
@@ -957,7 +985,7 @@
 				startMs === dayStart;
 			if (!searchComplete) {
 				if (targetTimestampMs === undefined) cursorMs = startMs;
-				durationMs = Math.min(durationMs * 2, maximumRecordingWindowMs);
+				durationMs = maximumRecordingWindowMs;
 			}
 		} while (!searchComplete);
 		return { segments: accumulated, coverage };
@@ -1759,7 +1787,7 @@
 	function scheduleSecondaryLoads(): void {
 		if (secondaryLoadsReady) return;
 		if (secondaryLoadsTimer !== null) window.clearTimeout(secondaryLoadsTimer);
-		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 5_000);
+		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 400);
 	}
 
 	function releaseSecondaryLoads(): void {
@@ -2072,7 +2100,6 @@
 		const previousPlayback = storedPlayback;
 		if (previousPlayback) {
 			pauseVideoForTransition();
-			previousPlayback.setPlaying(false);
 			coldSeekTimestampMs = requestedTimestampMs;
 			coldSeekElapsedMs = 0;
 			coldSeekStartedAt = performance.now();

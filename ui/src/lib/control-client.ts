@@ -1714,6 +1714,10 @@ export class ControlClient {
 		});
 	}
 
+	peekCachedCameras(): CameraListItem[] {
+		return this.#serverCapabilities ? camerasFromCapabilities(this.#serverCapabilities) : [];
+	}
+
 	async getCameras(signal?: AbortSignal): Promise<CameraListItem[]> {
 		return camerasFromCapabilities(await this.getServerCapabilities(signal));
 	}

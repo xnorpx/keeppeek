@@ -39,10 +39,13 @@ mod event_write;
 pub mod locations;
 pub mod maintenance;
 mod native_close;
+mod read_cache;
 pub(crate) mod readers;
 pub(crate) mod relocation;
 pub mod retention;
 pub mod workflow;
+
+use read_cache::CatalogReadCache;
 
 const COMMAND_CAPACITY: usize = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -379,6 +382,7 @@ pub(crate) struct CatalogStreamCoverage {
 pub struct RecordingCatalogHandle {
     legacy_cleanup: Arc<Mutex<()>>,
     readers: Arc<readers::Registry>,
+    read_cache: Arc<CatalogReadCache>,
     tx: SyncSender<Command>,
     search_tx: SyncSender<SearchCommand>,
     retention: std::sync::Weak<retention::Connection>,
@@ -566,9 +570,6 @@ enum Command {
         end_ms: i64,
         reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
     },
-    OpenOperationalEvents {
-        reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
-    },
     LinkEventKeyframe {
         link: CatalogEventKeyframeLink,
         reply: SyncSender<anyhow::Result<()>>,
@@ -673,6 +674,22 @@ enum SearchCommand {
         bucket_ms: u64,
         reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
     },
+    TimelineRanges {
+        stream_id: String,
+        start_ms: i64,
+        end_ms: i64,
+        reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
+    },
+    BucketedTimelineRanges {
+        stream_id: String,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: u64,
+        reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
+    },
+    OpenOperationalEvents {
+        reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
+    },
     Coverage {
         start_ms: i64,
         end_ms: i64,
@@ -723,6 +740,7 @@ impl RecordingCatalog {
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (search_tx, search_rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let readers = Arc::new(readers::Registry::new(&lease));
+        let read_cache = Arc::new(CatalogReadCache::new());
         let maintenance_shutdown = Arc::new(AtomicBool::new(false));
         let semantic_available = Arc::new(AtomicBool::new(semantic_ok));
         let retention_connection = retention::connect(&database, Arc::clone(&lease))?;
@@ -731,23 +749,38 @@ impl RecordingCatalog {
             tx,
             search_tx,
             readers: Arc::clone(&readers),
+            read_cache: Arc::clone(&read_cache),
             retention: Arc::downgrade(&retention_connection),
             retention_shutdown: maintenance_shutdown.clone(),
             semantic_available: Arc::clone(&semantic_available),
         };
         let writer_lease = lease.clone();
         let writer_semantic = Arc::clone(&semantic_available);
+        let writer_cache = Arc::clone(&read_cache);
         let thread = std::thread::Builder::new()
             .name("recording-catalog".to_owned())
             .spawn(move || {
-                run_catalog(connection, rx, readers, &writer_lease, &writer_semantic);
+                run_catalog(
+                    connection,
+                    rx,
+                    readers,
+                    &writer_cache,
+                    &writer_lease,
+                    &writer_semantic,
+                );
             })?;
         let search_semantic = Arc::clone(&semantic_available);
+        let search_cache = Arc::clone(&read_cache);
         let search_thread = std::thread::Builder::new()
             .name("recording-catalog-search".to_owned())
             .spawn(move || {
                 let _lease = lease;
-                run_search_catalog(search_connection, search_rx, &search_semantic);
+                run_search_catalog(
+                    search_connection,
+                    search_rx,
+                    &search_cache,
+                    &search_semantic,
+                );
             })?;
         let maintenance = (!legacy_recordings.is_empty())
             .then(|| {
@@ -945,6 +978,7 @@ impl RecordingCatalogHandle {
         Self {
             legacy_cleanup: Arc::default(),
             readers: Arc::new(readers::Registry::default()),
+            read_cache: Arc::new(CatalogReadCache::new()),
             tx,
             search_tx,
             retention: std::sync::Weak::new(),
@@ -1170,6 +1204,66 @@ impl RecordingCatalogHandle {
             .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
     }
 
+    pub(crate) fn timeline_ranges_in_range(
+        &self,
+        stream_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> anyhow::Result<Vec<(i64, i64)>> {
+        if start_ms >= end_ms {
+            anyhow::bail!("timeline range query start must be before end");
+        }
+        if let Some(cached) = self.read_cache.timeline_ranges(stream_id, start_ms, end_ms) {
+            return Ok(cached);
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        self.search_tx
+            .send(SearchCommand::TimelineRanges {
+                stream_id: stream_id.to_owned(),
+                start_ms,
+                end_ms,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    pub(crate) fn bucketed_timeline_ranges_in_range(
+        &self,
+        stream_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: u64,
+    ) -> anyhow::Result<Vec<(i64, i64)>> {
+        if start_ms >= end_ms || bucket_ms == 0 {
+            anyhow::bail!("availability range and bucket must be positive");
+        }
+        let bucket_i64 = to_i64(bucket_ms, "availability bucket")?;
+        if bucket_i64 >= DAY_MS {
+            return self.availability_ranges_in_range(stream_id, start_ms, end_ms, bucket_ms);
+        }
+        if let Some(cached) = self.read_cache.timeline_ranges(stream_id, start_ms, end_ms) {
+            return Ok(read_cache::bucketize_ranges(
+                &cached, start_ms, end_ms, bucket_i64,
+            ));
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        self.search_tx
+            .send(SearchCommand::BucketedTimelineRanges {
+                stream_id: stream_id.to_owned(),
+                start_ms,
+                end_ms,
+                bucket_ms,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
     pub(crate) fn availability_ranges_in_range(
         &self,
         stream_id: &str,
@@ -1179,6 +1273,13 @@ impl RecordingCatalogHandle {
     ) -> anyhow::Result<Vec<(i64, i64)>> {
         if start_ms >= end_ms || bucket_ms == 0 {
             anyhow::bail!("availability range and bucket must be positive");
+        }
+        if bucket_ms == DAY_MS as u64
+            && let Some(cached) = self
+                .read_cache
+                .day_availability_ranges(stream_id, start_ms, end_ms)
+        {
+            return Ok(cached);
         }
         let (reply, response) = mpsc::sync_channel(1);
         self.search_tx
@@ -1440,9 +1541,12 @@ impl RecordingCatalogHandle {
     }
 
     pub(crate) fn open_operational_events(&self) -> anyhow::Result<Vec<OperationalEvent>> {
+        if let Some(cached) = self.read_cache.cached_open_operational_events() {
+            return Ok(cached);
+        }
         let (reply, response) = mpsc::sync_channel(1);
-        self.tx
-            .send(Command::OpenOperationalEvents { reply })
+        self.search_tx
+            .send(SearchCommand::OpenOperationalEvents { reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -1765,6 +1869,9 @@ impl RecordingCatalogHandle {
     }
 
     pub fn stats(&self) -> anyhow::Result<CatalogStats> {
+        if let Some(cached) = self.read_cache.cached_stats() {
+            return Ok(cached);
+        }
         let (reply, response) = mpsc::sync_channel(1);
         // Route catalog stats through the dedicated read/search worker so
         // full-catalog aggregates never stall recording writes or volume-mover.
@@ -1800,6 +1907,7 @@ fn run_catalog(
     connection: turso::Connection,
     rx: Receiver<Command>,
     readers: Arc<readers::Registry>,
+    read_cache: &CatalogReadCache,
     lease: &authority::Lease,
     semantic_available: &AtomicBool,
 ) {
@@ -1811,8 +1919,12 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
+                let mutating = !request.is_read_only();
                 let result =
                     pollster::block_on(archive::execute(&connection, &readers, request, deadline));
+                if result.is_ok() && mutating {
+                    read_cache.invalidate_all();
+                }
                 let fatal = result
                     .as_ref()
                     .is_err_and(|error| error.is::<locations::FatalTransaction>());
@@ -1821,6 +1933,7 @@ fn run_catalog(
                     tracing::error!(
                         "archive catalog transaction state is unknown; stopping writer"
                     );
+                    read_cache.invalidate_all();
                     break;
                 }
             }
@@ -1845,6 +1958,14 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
+                let invalidate_all = matches!(
+                    &request,
+                    locations::Request::AdvanceMove(_)
+                        | locations::Request::CompleteArchive { .. }
+                        | locations::Request::RecordingRetention(_)
+                        | locations::Request::RecordingRecovery(_)
+                );
+                let finalized_recording = matches!(&request, locations::Request::Finalize(_));
                 let result = pollster::block_on(async {
                     if let locations::Request::RecordingRecovery(
                         locations::recording_recovery::Action::Begin(pending, _),
@@ -1860,6 +1981,23 @@ fn run_catalog(
                     }
                     locations::execute(&connection, request, deadline).await
                 });
+                if let Ok(ref loc_reply) = result {
+                    if invalidate_all {
+                        read_cache.invalidate_all();
+                    } else if finalized_recording {
+                        if let locations::Reply::Location(Some(loc)) = loc_reply
+                            && loc.object.kind == locations::Kind::Recording
+                        {
+                            pollster::block_on(refresh_finalized_recording_cache(
+                                &connection,
+                                read_cache,
+                                &loc.object.id,
+                            ));
+                        } else {
+                            read_cache.invalidate_all();
+                        }
+                    }
+                }
                 let fatal = result
                     .as_ref()
                     .is_err_and(|error| error.is::<locations::FatalTransaction>());
@@ -1868,6 +2006,7 @@ fn run_catalog(
                     tracing::error!(
                         "volume catalog transaction state is unknown; stopping catalog writer"
                     );
+                    read_cache.invalidate_all();
                     break;
                 }
             }
@@ -1876,12 +2015,16 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(maintenance::jobs::recovery::recover(
+                let result = pollster::block_on(maintenance::jobs::recovery::recover(
                     &connection,
                     &intent_epoch,
                     &archive,
                     deadline,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ReindexRecording {
                 expected,
@@ -1891,7 +2034,7 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(readers::ensure_idle(&readers).and_then(|()| {
+                let result = readers::ensure_idle(&readers).and_then(|()| {
                     pollster::block_on(maintenance::reconciliation::reindex::apply(
                         &connection,
                         &expected,
@@ -1900,7 +2043,11 @@ fn run_catalog(
                         evidence,
                         deadline,
                     ))
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ReconcileMissing {
                 expected,
@@ -1908,14 +2055,18 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(readers::ensure_idle(&readers).and_then(|()| {
+                let result = readers::ensure_idle(&readers).and_then(|()| {
                     pollster::block_on(maintenance::reconciliation::remove_missing(
                         &connection,
                         &expected,
                         revision,
                         deadline,
                     ))
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::DeletionWork {
                 actor,
@@ -1932,6 +2083,9 @@ fn run_catalog(
                     action,
                     deadline,
                 ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
                 let _ = reply.send(result);
             }
             Command::ClaimRecordings {
@@ -1946,17 +2100,25 @@ fn run_catalog(
                     maintenance::jobs::claims::reserve(&connection, &actor, &id, named, deadline)
                         .await
                 });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
                 let _ = reply.send(result);
             }
             Command::DeletionIntent { request, reply } => {
-                let _ = reply.send(pollster::block_on(maintenance::jobs::execute(
+                let result = pollster::block_on(maintenance::jobs::execute(
                     &connection,
                     &intent_epoch,
                     request,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::UpsertRecording { recording, reply } => {
-                let _ = reply.send(pollster::block_on(async {
+                let snapshot = recording.clone();
+                let result = pollster::block_on(async {
                     readers::ensure_path_change_idle(
                         &connection,
                         &readers,
@@ -1965,34 +2127,90 @@ fn run_catalog(
                     )
                     .await?;
                     upsert_recording(&connection, recording).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.on_upsert_recording(&snapshot);
+                }
+                let _ = reply.send(result);
             }
             Command::InsertFragment { fragment, reply } => {
-                let _ = reply.send(pollster::block_on(insert_fragment(&connection, fragment)));
+                let span = (
+                    fragment.start_ms,
+                    fragment
+                        .start_ms
+                        .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
+                    fragment.byte_len,
+                );
+                let result = pollster::block_on(insert_fragment_and_record(&connection, fragment));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(stream_id.as_deref(), &[span], finalized);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::InsertFragmentWithKeyframe {
                 fragment,
                 keyframe,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_fragment_with_keyframe(
+                let span = (
+                    fragment.start_ms,
+                    fragment
+                        .start_ms
+                        .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
+                    fragment.byte_len,
+                );
+                let result = pollster::block_on(insert_fragment_with_keyframe(
                     &connection,
                     fragment,
                     keyframe,
-                )));
+                ));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(stream_id.as_deref(), &[span], finalized);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::InsertFragmentsWithKeyframes { items, reply } => {
-                let _ = reply.send(pollster::block_on(insert_fragments_with_keyframes(
-                    &connection,
-                    items,
-                )));
+                let spans: Vec<(i64, i64, u64)> = items
+                    .iter()
+                    .map(|(fragment, _)| {
+                        (
+                            fragment.start_ms,
+                            fragment.start_ms.saturating_add(
+                                i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX),
+                            ),
+                            fragment.byte_len,
+                        )
+                    })
+                    .collect();
+                let result =
+                    pollster::block_on(insert_fragments_with_keyframes(&connection, items));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(stream_id.as_deref(), &spans, finalized);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::Relocation { request, reply } => {
-                let _ = reply.send(pollster::block_on(relocation::dispatch(
-                    &connection,
-                    &readers,
-                    request,
-                )));
+                let result =
+                    pollster::block_on(relocation::dispatch(&connection, &readers, request));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::FinalizedRelocation {
                 source,
@@ -2028,11 +2246,15 @@ fn run_catalog(
                 finalized,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_path_change_idle(&connection, &readers, &recording_id, &path)
                         .await?;
                     update_recording_path(&connection, &recording_id, &path, finalized).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::FragmentsInRange {
                 stream_id,
@@ -2065,28 +2287,29 @@ fn run_catalog(
                 publication,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_event(
-                    &connection,
-                    event,
-                    publication,
-                )));
+                let result = pollster::block_on(insert_event(&connection, event, publication));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::CloseEvent {
                 id,
                 end_time_ms,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(close_event(
-                    &connection,
-                    &id,
-                    end_time_ms,
-                )));
+                let result = pollster::block_on(close_event(&connection, &id, end_time_ms));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::CloseNativeEvents { endings, reply } => {
-                let _ = reply.send(pollster::block_on(close_native_events(
-                    &connection,
-                    &endings,
-                )));
+                let result = pollster::block_on(close_native_events(&connection, &endings));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::AttachEventThumbnail {
                 id,
@@ -2094,24 +2317,36 @@ fn run_catalog(
                 byte_len,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(attach_event_thumbnail(
+                let result = pollster::block_on(attach_event_thumbnail(
                     &connection,
                     &id,
                     &thumbnail_filename,
                     byte_len,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::DetachEventThumbnail { id, reply } => {
-                let _ = reply.send(pollster::block_on(detach_event_thumbnail(&connection, &id)));
+                let result = pollster::block_on(detach_event_thumbnail(&connection, &id));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::DetachEventThumbnailFile {
                 thumbnail_filename,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(detach_event_thumbnail_file(
+                let result = pollster::block_on(detach_event_thumbnail_file(
                     &connection,
                     &thumbnail_filename,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::EventThumbnailFilenames { reply } => {
                 let _ = reply.send(pollster::block_on(event_thumbnail_filenames(&connection)));
@@ -2142,10 +2377,11 @@ fn run_catalog(
                 )));
             }
             Command::UpsertOperationalEvent { event, reply } => {
-                let _ = reply.send(pollster::block_on(upsert_operational_event(
-                    &connection,
-                    event,
-                )));
+                let result = pollster::block_on(upsert_operational_event(&connection, event));
+                if result.is_ok() {
+                    read_cache.invalidate_open_operational_events();
+                }
+                let _ = reply.send(result);
             }
             Command::OperationalEventsInRange {
                 camera_id,
@@ -2159,9 +2395,6 @@ fn run_catalog(
                     start_ms,
                     end_ms,
                 )));
-            }
-            Command::OpenOperationalEvents { reply } => {
-                let _ = reply.send(pollster::block_on(open_operational_events(&connection)));
             }
             Command::LinkEventKeyframe { link, reply } => {
                 let _ = reply.send(pollster::block_on(link_event_keyframe(&connection, link)));
@@ -2182,11 +2415,15 @@ fn run_catalog(
                 keyframes,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_backfilled_keyframes(
+                let result = pollster::block_on(insert_backfilled_keyframes(
                     &connection,
                     &recording_id,
                     keyframes,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::BackfillRecordingIdentity {
                 recording_stream_id,
@@ -2194,22 +2431,30 @@ fn run_catalog(
                 logical_stream_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(backfill_recording_identity(
+                let result = pollster::block_on(backfill_recording_identity(
                     &connection,
                     &recording_stream_id,
                     &source_id,
                     &logical_stream_id,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::DeleteRecording {
                 recording_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_recording_idle(&connection, &readers, &recording_id, "")
                         .await?;
                     delete_recording(&connection, &recording_id).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ClaimCleanupCandidate { filter, reply } => {
                 let claim = claim_cleanup_candidate(&connection, &readers, &filter);
@@ -2223,31 +2468,40 @@ fn run_catalog(
                 reason,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_recording_idle(&connection, &readers, &recording_id, "")
                         .await?;
                     complete_cleanup(&connection, &recording_id, reason).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::CancelCleanup {
                 recording_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(cancel_cleanup(
-                    &connection,
-                    &recording_id,
-                )));
+                let result = pollster::block_on(cancel_cleanup(&connection, &recording_id));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::SetRecordingProtected {
                 recording_id,
                 protected,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(set_recording_protected(
+                let result = pollster::block_on(set_recording_protected(
                     &connection,
                     &recording_id,
                     protected,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::ReplaceEventSearchTerms {
                 event_id,
@@ -2317,8 +2571,10 @@ fn run_catalog(
 fn run_search_catalog(
     connection: turso::Connection,
     rx: Receiver<SearchCommand>,
+    read_cache: &CatalogReadCache,
     semantic_available: &AtomicBool,
 ) {
+    pollster::block_on(read_cache::warm_read_cache(&connection, read_cache));
     while let Ok(command) = rx.recv() {
         match command {
             SearchCommand::Maintenance(request) => maintenance::read(&connection, request),
@@ -2365,13 +2621,70 @@ fn run_search_catalog(
                 bucket_ms,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(availability_ranges_in_range(
+                let result = if bucket_ms == DAY_MS as u64 {
+                    pollster::block_on(read_cache::day_availability_with_cache(
+                        &connection,
+                        read_cache,
+                        &stream_id,
+                        start_ms,
+                        end_ms,
+                    ))
+                } else {
+                    pollster::block_on(availability_ranges_in_range(
+                        &connection,
+                        &stream_id,
+                        start_ms,
+                        end_ms,
+                        bucket_ms,
+                    ))
+                };
+                let _ = reply.send(result);
+            }
+            SearchCommand::TimelineRanges {
+                stream_id,
+                start_ms,
+                end_ms,
+                reply,
+            } => {
+                let _ = reply.send(pollster::block_on(read_cache::timeline_ranges_with_cache(
                     &connection,
+                    read_cache,
                     &stream_id,
                     start_ms,
                     end_ms,
-                    bucket_ms,
                 )));
+            }
+            SearchCommand::BucketedTimelineRanges {
+                stream_id,
+                start_ms,
+                end_ms,
+                bucket_ms,
+                reply,
+            } => {
+                let bucket_i64 = match to_i64(bucket_ms, "availability bucket") {
+                    Ok(bucket) => bucket,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
+                };
+                let result = pollster::block_on(read_cache::timeline_ranges_with_cache(
+                    &connection,
+                    read_cache,
+                    &stream_id,
+                    start_ms,
+                    end_ms,
+                ))
+                .map(|ranges| read_cache::bucketize_ranges(&ranges, start_ms, end_ms, bucket_i64));
+                let _ = reply.send(result);
+            }
+            SearchCommand::OpenOperationalEvents { reply } => {
+                let generation = read_cache.operational_events_generation();
+                let result = pollster::block_on(open_operational_events(&connection));
+                if let Ok(ref events) = result {
+                    read_cache.store_open_operational_events(generation, events.clone());
+                }
+                let _ = reply.send(result);
             }
             SearchCommand::Coverage {
                 start_ms,
@@ -2401,7 +2714,12 @@ fn run_search_catalog(
                 )));
             }
             SearchCommand::Stats { reply } => {
-                let _ = reply.send(pollster::block_on(catalog_stats(&connection)));
+                let generation = read_cache.stats_generation();
+                let result = pollster::block_on(catalog_stats(&connection));
+                if let Ok(ref stats) = result {
+                    read_cache.store_stats(generation, stats.clone());
+                }
+                let _ = reply.send(result);
             }
             SearchCommand::Shutdown => break,
         }
@@ -3862,26 +4180,84 @@ async fn insert_fragment(
     Ok(())
 }
 
+async fn insert_fragment_and_record(
+    connection: &turso::Connection,
+    fragment: CatalogFragment,
+) -> anyhow::Result<(Option<String>, bool)> {
+    let recording_id = fragment.recording_id.clone();
+    insert_fragment(connection, fragment).await?;
+    let mut rows = connection
+        .query(
+            "SELECT stream_id, finalized FROM recording_files WHERE id = ?1",
+            [recording_id.as_str()],
+        )
+        .await?;
+    let meta = match rows.next().await? {
+        Some(row) => (Some(row.get::<String>(0)?), row.get::<i64>(1)? != 0),
+        None => (None, false),
+    };
+    Ok(meta)
+}
+
+async fn refresh_finalized_recording_cache(
+    connection: &turso::Connection,
+    read_cache: &CatalogReadCache,
+    recording_id: &str,
+) {
+    let Ok(mut rows) = connection
+        .query(
+            "SELECT stream_id, started_at_ms, ended_at_ms FROM recording_files WHERE id = ?1",
+            [recording_id],
+        )
+        .await
+    else {
+        read_cache.invalidate_all();
+        return;
+    };
+    match rows.next().await {
+        Ok(Some(row)) => {
+            if let (Ok(stream_id), Ok(started_at_ms), Ok(ended_at_ms)) = (
+                row.get::<String>(0),
+                row.get::<i64>(1),
+                row.get::<Option<i64>>(2),
+            ) {
+                read_cache.on_finalize_recording(
+                    &stream_id,
+                    recording_id,
+                    started_at_ms,
+                    ended_at_ms,
+                );
+                return;
+            }
+            read_cache.invalidate_all();
+        }
+        _ => read_cache.invalidate_all(),
+    }
+}
+
 async fn insert_fragment_with_keyframe(
     connection: &turso::Connection,
     fragment: CatalogFragment,
     keyframe: CatalogKeyframe,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Option<String>, bool)> {
     insert_fragments_with_keyframes(connection, vec![(fragment, keyframe)]).await
 }
 
 async fn insert_fragments_with_keyframes(
     connection: &turso::Connection,
     items: Vec<(CatalogFragment, CatalogKeyframe)>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Option<String>, bool)> {
     let Some((first, _)) = items.first() else {
-        return Ok(());
+        return Ok((None, false));
     };
     let recording_id = first.recording_id.clone();
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = insert_batch_items(connection, &recording_id, items).await;
     match result {
-        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+        Ok(meta) => {
+            connection.execute_batch("COMMIT").await?;
+            Ok(meta)
+        }
         Err(error) => {
             let _ = connection.execute_batch("ROLLBACK").await;
             Err(error)
@@ -3893,7 +4269,7 @@ async fn insert_batch_items(
     connection: &turso::Connection,
     recording_id: &str,
     items: Vec<(CatalogFragment, CatalogKeyframe)>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Option<String>, bool)> {
     for (fragment, keyframe) in &items {
         anyhow::ensure!(
             fragment.recording_id == recording_id && keyframe.recording_id == recording_id,
@@ -3902,18 +4278,19 @@ async fn insert_batch_items(
     }
     let mut file_rows = connection
         .query(
-            "SELECT source_id, logical_stream_id, finalized FROM recording_files WHERE id = ?1",
+            "SELECT stream_id, source_id, logical_stream_id, finalized FROM recording_files WHERE id = ?1",
             turso::params![recording_id],
         )
         .await?;
-    let (event_identity, finalized) = match file_rows.next().await? {
+    let (stream_id, event_identity, finalized) = match file_rows.next().await? {
         Some(row) => {
-            let source_id = row.get::<Option<String>>(0)?;
-            let stream_id = row.get::<Option<String>>(1)?;
-            let finalized = row.get::<i64>(2)? != 0;
-            (source_id.zip(stream_id), finalized)
+            let stream_id = row.get::<String>(0)?;
+            let source_id = row.get::<Option<String>>(1)?;
+            let logical_stream_id = row.get::<Option<String>>(2)?;
+            let finalized = row.get::<i64>(3)? != 0;
+            (Some(stream_id), source_id.zip(logical_stream_id), finalized)
         }
-        None => (None, false),
+        None => (None, None, false),
     };
     drop(file_rows);
     for (fragment, keyframe) in items {
@@ -3951,7 +4328,7 @@ async fn insert_batch_items(
         rebuild_recording_coverage(connection, recording_id).await?;
         bump_catalog_revision(connection).await?;
     }
-    Ok(())
+    Ok((stream_id, finalized))
 }
 
 async fn update_recording_path(

@@ -749,6 +749,7 @@
 								{#snippet child({ props })}
 									<a
 										href={item.href}
+										data-sveltekit-preload-code="hover"
 										{...props}
 										data-shell-rail-link={railIndex}
 										tabindex={railFocusIndex === railIndex ? 0 : -1}

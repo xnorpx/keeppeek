@@ -7382,7 +7382,9 @@ fn query_stored_media_timeline(
                 } else {
                     let queried = if bucket_ms > 0 {
                         catalog
-                            .availability_ranges_in_range(&stream_id, start_ms, end_ms, bucket_ms)
+                            .bucketed_timeline_ranges_in_range(
+                                &stream_id, start_ms, end_ms, bucket_ms,
+                            )
                             .map_err(|error| {
                                 ControlCommandError::new(
                                     proto::ErrorCode::Internal,
@@ -7392,7 +7394,7 @@ fn query_stored_media_timeline(
                             })?
                     } else {
                         catalog
-                            .media_fragments_in_range(&stream_id, start_ms, end_ms)
+                            .timeline_ranges_in_range(&stream_id, start_ms, end_ms)
                             .map_err(|error| {
                                 ControlCommandError::new(
                                     proto::ErrorCode::Internal,
@@ -7400,14 +7402,6 @@ fn query_stored_media_timeline(
                                     format!("unable to query recording availability: {error}"),
                                 )
                             })?
-                            .into_iter()
-                            .map(|fragment| {
-                                let end = fragment.start_ms.saturating_add(
-                                    i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX),
-                                );
-                                (fragment.start_ms.max(start_ms), end.min(end_ms))
-                            })
-                            .collect()
                     };
                     physical_ranges.insert(stream_id, queried.clone());
                     queried
