@@ -859,6 +859,7 @@ impl RecordingCatalog {
 
     fn shutdown_inner(&mut self) {
         self.maintenance_shutdown.store(true, Ordering::Release);
+        self.handle.read_cache.mark_closed();
         self.retention_connection.take();
         self.wait_for_maintenance();
         let _ = self.handle.search_tx.send(SearchCommand::Shutdown);

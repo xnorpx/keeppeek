@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -30,6 +30,7 @@ pub(super) struct FragmentStatsFence {
 /// Bounded in-memory read cache for catalog timelines, day availability, stats, and open alerts.
 /// All SQL queries run outside cache locks; mutations bump generation counters monotonically.
 pub(super) struct CatalogReadCache {
+    closed: AtomicBool,
     stats_generation: AtomicU64,
     stats: Mutex<Option<(u64, CatalogStats)>>,
     operational_events_generation: AtomicU64,
@@ -47,6 +48,7 @@ impl Default for CatalogReadCache {
 impl CatalogReadCache {
     pub(super) fn new() -> Self {
         Self {
+            closed: AtomicBool::new(false),
             stats_generation: AtomicU64::new(1),
             stats: Mutex::new(None),
             operational_events_generation: AtomicU64::new(1),
@@ -56,11 +58,20 @@ impl CatalogReadCache {
         }
     }
 
+    pub(super) fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.invalidate_all();
+        self.invalidate_open_operational_events();
+    }
+
     pub(super) fn stats_generation(&self) -> u64 {
         self.stats_generation.load(Ordering::Acquire)
     }
 
     pub(super) fn cached_stats(&self) -> Option<CatalogStats> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         let generation = self.stats_generation.load(Ordering::Acquire);
         let guard = self
             .stats
@@ -109,6 +120,9 @@ impl CatalogReadCache {
     }
 
     pub(super) fn cached_open_operational_events(&self) -> Option<Vec<OperationalEvent>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         let generation = self.operational_events_generation.load(Ordering::Acquire);
         let guard = self
             .open_operational_events
@@ -162,6 +176,9 @@ impl CatalogReadCache {
         start_ms: i64,
         end_ms: i64,
     ) -> Option<Vec<(i64, i64)>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         if start_ms >= end_ms {
             return Some(Vec::new());
         }
@@ -179,6 +196,9 @@ impl CatalogReadCache {
         start_ms: i64,
         end_ms: i64,
     ) -> Option<Vec<(i64, i64)>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         if start_ms >= end_ms {
             return Some(Vec::new());
         }
@@ -799,6 +819,8 @@ mod tests {
         assert_eq!(handle.stats().unwrap().recording_files, 0);
 
         catalog.shutdown();
+        assert!(handle.open_operational_events().is_err());
+        assert!(handle.stats().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -897,6 +919,8 @@ mod tests {
         );
 
         catalog.shutdown();
+        assert!(handle.open_operational_events().is_err());
+        assert!(handle.stats().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }
