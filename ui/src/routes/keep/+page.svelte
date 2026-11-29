@@ -92,6 +92,7 @@
 		timeZone: 'UTC'
 	});
 	const initialRecordingWindowMs = 30 * 60_000;
+	const exactMomentWindowMs = 5 * 60_000;
 	const maximumRecordingWindowMs = 86_400_000;
 	const cameraSwitchDurationMs = 180;
 	const startupPhaseTimeoutMs = 3_000;
@@ -958,7 +959,8 @@
 		const edgeMs =
 			targetTimestampMs ?? (date === currentDay ? Math.min(Date.now(), dayEnd) : dayEnd);
 		let cursorMs = edgeMs;
-		let durationMs = initialRecordingWindowMs;
+		let durationMs =
+			targetTimestampMs !== undefined ? exactMomentWindowMs : initialRecordingWindowMs;
 		let accumulated: RecordingSegment[] = [];
 		let coverage: TimelineInterval[] = [];
 		let searchComplete = false;
@@ -2509,8 +2511,8 @@
 		const sourceId = cameraId;
 		const streamId = stream;
 		const date = selectedDate;
-		const startMs = Math.max(dayStartMs, timestampMs - initialRecordingWindowMs);
-		const endMs = Math.min(dayStartMs + 86_400_000, timestampMs + initialRecordingWindowMs);
+		const startMs = Math.max(dayStartMs, timestampMs - exactMomentWindowMs);
+		const endMs = Math.min(dayStartMs + 86_400_000, timestampMs + exactMomentWindowMs);
 		try {
 			const [response] = await controlClient.getRecordingsInRange(
 				[sourceId],

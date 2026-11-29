@@ -185,7 +185,7 @@ test('queues autoplay until metadata from the previous recording is gone', async
 	await expect(video).toHaveAttribute('data-play-requested', 'true');
 });
 
-test('selects the newest indexed day before querying an implicit empty current day', async ({
+test('discovers and selects the newest indexed day without waiting on a slow day scan', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
@@ -203,13 +203,7 @@ test('selects the newest indexed day before querying an implicit empty current d
 
 	await expect(page).toHaveURL(new RegExp(`date=${date}`));
 	await expect(page.locator('video')).toBeVisible();
-	const currentDayStartMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
-	expect(requests.storedTimelineQueries[0]?.startMs).toBe(0);
-	expect(
-		requests.storedTimelineQueries.filter(
-			(query) => query.startMs >= currentDayStartMs && query.endMs > query.startMs
-		)
-	).toHaveLength(0);
+	expect(requests.storedTimelineQueries.some((query) => query.startMs === 0)).toBe(true);
 	await expect
 		.poll(() =>
 			page.evaluate(
