@@ -129,9 +129,16 @@
 	let focusQuality = $state<FocusedLivePreference>('auto');
 	let playbackPreferences = $state.raw(defaultPlaybackPreferences());
 	let focusedAudioMuted = $derived(playbackPreferences.media.muted);
+	let focusedAudioAutoplayBlocked = $state(false);
 	let focusSurfaceElement = $state<HTMLElement | null>(null);
 	let focusFullscreen = $state(false);
 	let overlayEscapePending = false;
+
+	function cameraHasAudioCapability(camera: CameraListItem, health: CameraHealth | null): boolean {
+		if (health?.streams.some((candidate) => candidate.type.includes('audio'))) return true;
+		if (camera.capabilities !== undefined) return camera.capabilities.audio;
+		return true;
+	}
 
 	function formatTalkbackGroupLabel(group: { id: string; label: string }): string {
 		const raw = group.label.trim();
@@ -141,8 +148,30 @@
 	}
 
 	function toggleFocusAudioMute(): void {
-		playbackPreferences = withMediaPreferences(playbackPreferences, { muted: !focusedAudioMuted });
+		if (!focusedCameraHasAudio) return;
+		if (focusedAudioAutoplayBlocked) {
+			focusedAudioAutoplayBlocked = false;
+			if (focusedAudioMuted) {
+				playbackPreferences = withMediaPreferences(playbackPreferences, { muted: false });
+				savePlaybackPreferences(window.localStorage, playbackPreferences);
+			}
+			void livePeer.resumeAudioPlayback();
+			const focusedAudio = focusSurfaceElement?.querySelector<HTMLAudioElement>('audio');
+			if (focusedAudio && focusedAudio.srcObject) {
+				focusedAudio.muted = false;
+				void focusedAudio.play().catch(() => {
+					focusedAudioAutoplayBlocked = true;
+				});
+			}
+			scheduleLivePlanReconcile();
+			return;
+		}
+		const nextMuted = !focusedAudioMuted;
+		playbackPreferences = withMediaPreferences(playbackPreferences, { muted: nextMuted });
 		savePlaybackPreferences(window.localStorage, playbackPreferences);
+		if (!nextMuted) {
+			void livePeer.resumeAudioPlayback();
+		}
 		scheduleLivePlanReconcile();
 	}
 
@@ -283,6 +312,11 @@
 	let cameraHealthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((camera) => [camera.id, camera]))
 	);
+	let focusedCameraHasAudio = $derived(
+		focusedCamera !== null &&
+			cameraHasAudioCapability(focusedCamera, cameraHealthById.get(focusedCamera.id) ?? null)
+	);
+	let focusAudioVisuallyMuted = $derived(focusedAudioMuted || focusedAudioAutoplayBlocked);
 	let focusedPrivacyActive = $derived(
 		focusedCamera !== null && cameraHealthById.get(focusedCamera.id)?.privacy?.active === true
 	);
@@ -925,6 +959,7 @@
 	): LivePeerPlan {
 		const focused = !focusReturnPending && focusedCameraId === camera.id;
 		const focusVariant = focusPreviewPresented ? focusedVariant : previewStream(camera);
+		const hasAudio = cameraHasAudioCapability(camera, cameraHealthById.get(camera.id) ?? null);
 		return {
 			cameraId: camera.id,
 			quality:
@@ -932,7 +967,7 @@
 					? effectiveFocusQuality
 					: (grants.get(camera.id)?.quality ?? 'low'),
 			active: screenActive && grants.has(camera.id),
-			audio: focused && !focusedAudioMuted,
+			audio: focused && !focusedAudioMuted && hasAudio,
 			variantId:
 				focused && focusedNetworkAuto ? undefined : focused ? focusVariant : previewStream(camera)
 		};
@@ -1022,6 +1057,7 @@
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
 		focusedCameraId = cameraId;
+		focusedAudioAutoplayBlocked = false;
 		focusQuality = focusedLivePreference(playbackPreferences, cameraId);
 		focusFallbackVariant = null;
 		focusFallbackAttempted = false;
@@ -1083,6 +1119,7 @@
 		wallRevealTimer = null;
 		focusReturnPending = false;
 		focusedCameraId = null;
+		focusedAudioAutoplayBlocked = false;
 		focusFallbackVariant = null;
 		focusPreviewPresented = false;
 		focusRuntimeNotice = null;
@@ -1435,7 +1472,10 @@
 								{:else}
 									<LiveVideo
 										cameraId={focusedCamera.id}
-										audioEnabled={!focusedAudioMuted}
+										audioEnabled={!focusedAudioMuted && focusedCameraHasAudio}
+										onaudioautoplayblocked={(blocked) => {
+											focusedAudioAutoplayBlocked = blocked;
+										}}
 										digitalZoom
 										{focusedControls}
 										stream={focusPreviewPresented
@@ -1504,13 +1544,24 @@
 								>
 									<button
 										type="button"
-										class="grid w-[var(--focused-media-control-size)] place-items-center rounded-xs text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-										aria-label={focusedAudioMuted ? 'Unmute camera audio' : 'Mute camera audio'}
-										aria-pressed={focusedAudioMuted}
-										title={focusedAudioMuted ? 'Unmute audio' : 'Mute audio'}
+										disabled={!focusedCameraHasAudio}
+										class="grid w-[var(--focused-media-control-size)] place-items-center rounded-xs text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+										aria-label={!focusedCameraHasAudio
+											? 'Camera audio unavailable'
+											: focusAudioVisuallyMuted
+												? 'Unmute camera audio'
+												: 'Mute camera audio'}
+										aria-pressed={focusedCameraHasAudio && focusAudioVisuallyMuted}
+										title={!focusedCameraHasAudio
+											? 'Camera reports no audio'
+											: focusedAudioAutoplayBlocked
+												? 'Click to unmute audio'
+												: focusedAudioMuted
+													? 'Unmute audio'
+													: 'Mute audio'}
 										onclick={toggleFocusAudioMute}
 									>
-										{#if focusedAudioMuted}
+										{#if !focusedCameraHasAudio || focusAudioVisuallyMuted}
 											<VolumeXIcon class="size-3.5" />
 										{:else}
 											<Volume2Icon class="size-3.5" />

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { presentCameraControl } from '$lib/camera-control';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
@@ -10,9 +11,11 @@
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import MicIcon from '@lucide/svelte/icons/mic';
 	import MicOffIcon from '@lucide/svelte/icons/mic-off';
+	import MoonIcon from '@lucide/svelte/icons/moon';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import SettingsIcon from '@lucide/svelte/icons/settings-2';
 	import SlidersIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import SunIcon from '@lucide/svelte/icons/sun';
 	import SpeakerIcon from '@lucide/svelte/icons/volume-2';
 	import VolumeXIcon from '@lucide/svelte/icons/volume-x';
 
@@ -57,6 +60,7 @@
 		onmode,
 		details
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
 	let control = $derived(presentCameraControl(camera, commandTransportAvailable));
 	let videoStream = $derived(
 		health?.streams.find((candidate) => candidate.type.includes(stream)) ??
@@ -163,45 +167,66 @@
 				{/if}
 			</div>
 		</div>
-		{#if mode === 'live'}
-			{#if catalogUrl}
-				<a
-					href={catalogUrl}
-					target="_blank"
-					rel="noopener noreferrer"
-					class="grid shrink-0 place-items-center rounded-sm border border-hairline text-text-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
-						? 'size-8'
-						: 'size-11'}"
-					title="Open CCTV Database"
-					aria-label={`Open ${[camera.manufacturer, camera.model].filter(Boolean).join(' ') || 'camera'} on CCTV Database`}
-				>
-					<ExternalLinkIcon class="size-[18px]" />
-				</a>
-			{:else if paperFrame}
-				<EllipsisIcon class="size-[18px] text-text-faint" />
-			{:else}
+		<div class="flex shrink-0 items-center gap-1">
+			{#if !paperFrame && appearance}
 				<button
 					type="button"
-					class="-mr-2 grid size-11 shrink-0 place-items-center rounded-sm text-text-faint hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					aria-label="Jump to camera details"
-					title="Camera details"
-					onclick={() =>
-						document
-							.getElementById('mobile-camera-details')
-							?.scrollIntoView({ behavior: 'smooth' })}
+					class="grid size-11 shrink-0 place-items-center rounded-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					aria-label={appearance.effectiveTheme === 'dark'
+						? 'Switch to light theme'
+						: 'Switch to dark theme'}
+					title={appearance.effectiveTheme === 'dark'
+						? 'Switch to light theme'
+						: 'Switch to dark theme'}
+					onclick={() => appearance.toggleEffectiveTheme()}
 				>
-					<EllipsisIcon class="size-[18px]" />
+					{#if appearance.effectiveTheme === 'dark'}
+						<SunIcon class="size-4" strokeWidth={1.75} />
+					{:else}
+						<MoonIcon class="size-4" strokeWidth={1.75} />
+					{/if}
 				</button>
 			{/if}
-		{:else if mode === 'ptz'}
-			<span
-				class="rounded-full border border-hairline px-2.5 py-1 font-mono text-2xs leading-3 text-text-faint"
-			>
-				{Math.round(videoStream?.fps ?? profile(stream)?.framerate ?? 0)} FPS
-			</span>
-		{:else}
-			<span class="font-mono text-2xs leading-3 text-text-faint">NO BULK SAVE API</span>
-		{/if}
+			{#if mode === 'live'}
+				{#if catalogUrl}
+					<a
+						href={catalogUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="grid shrink-0 place-items-center rounded-sm border border-hairline text-text-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+							? 'size-8'
+							: 'size-11'}"
+						title="Open CCTV Database"
+						aria-label={`Open ${[camera.manufacturer, camera.model].filter(Boolean).join(' ') || 'camera'} on CCTV Database`}
+					>
+						<ExternalLinkIcon class="size-[18px]" />
+					</a>
+				{:else if paperFrame}
+					<EllipsisIcon class="size-[18px] text-text-faint" />
+				{:else}
+					<button
+						type="button"
+						class="-mr-2 grid size-11 shrink-0 place-items-center rounded-sm text-text-faint hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						aria-label="Jump to camera details"
+						title="Camera details"
+						onclick={() =>
+							document
+								.getElementById('mobile-camera-details')
+								?.scrollIntoView({ behavior: 'smooth' })}
+					>
+						<EllipsisIcon class="size-[18px]" />
+					</button>
+				{/if}
+			{:else if mode === 'ptz'}
+				<span
+					class="rounded-full border border-hairline px-2.5 py-1 font-mono text-2xs leading-3 text-text-faint"
+				>
+					{Math.round(videoStream?.fps ?? profile(stream)?.framerate ?? 0)} FPS
+				</span>
+			{:else}
+				<span class="font-mono text-2xs leading-3 text-text-faint">NO BULK SAVE API</span>
+			{/if}
+		</div>
 	</header>
 
 	{#if mode === 'live'}
@@ -236,15 +261,13 @@
 					</div>
 				{/if}
 				<div
-					class="pointer-events-none absolute inset-x-2.5 top-2.5 flex items-center justify-start gap-2 pr-28 font-mono text-2xs leading-3 text-white/85"
+					class="pointer-events-none absolute inset-x-2 bottom-2 flex items-center gap-1.5 font-mono text-2xs leading-3 text-white/85"
 				>
-					<span class="shrink-0 rounded-sm bg-video/85 px-2 py-1">● LIVE</span>
-					<span class="truncate rounded-sm bg-video/85 px-2 py-1">{videoLabel()}</span>
-				</div>
-				<div
-					class="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center justify-between font-mono text-2xs leading-3 text-white/60"
-				>
-					<span>LIVE</span><span>{formatBitrate(videoStream?.kbps)}</span>
+					<span class="shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5">● LIVE</span>
+					<span class="min-w-0 truncate rounded-sm bg-video/85 px-1.5 py-0.5">{videoLabel()}</span>
+					<span class="ml-auto shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5 text-white/75"
+						>{formatBitrate(videoStream?.kbps)}</span
+					>
 				</div>
 			</div>
 

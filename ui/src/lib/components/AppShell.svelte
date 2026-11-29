@@ -611,10 +611,7 @@
 	let mobileCameraDetailActive = $derived(page.url.pathname === '/camera');
 	let healthOverviewActive = $derived(page.url.pathname === '/system-health');
 	let cameraDiagnosisActive = $derived(page.url.pathname.startsWith('/system-health/camera/'));
-	let mobileSettingsActionActive = $derived(settingsPageActive && page.url.hash === '#access');
-	let mobileFocusedActionActive = $derived(
-		mobileSettingsActionActive || cameraDiagnosisActive || mobileCameraWizardActive
-	);
+	let mobileFocusedActionActive = $derived(cameraDiagnosisActive || mobileCameraWizardActive);
 	let mobileRouteOwnsBottom = $derived(mobileFocusedActionActive || mobileCameraDetailActive);
 	let currentRoute = $derived(
 		setupActive

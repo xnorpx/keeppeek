@@ -564,9 +564,7 @@
 				<GroupsSection />
 			</div>
 
-			<div
-				class="{mobileSectionClass('access')} {mobileFocus?.id === 'access' ? 'max-md:pb-24' : ''}"
-			>
+			<div class={mobileSectionClass('access')}>
 				<AccessSection
 					controller={controlClient}
 					onrevealaccesskey={() => controlClient.revealAccessKey()}

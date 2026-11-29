@@ -53,7 +53,7 @@
 					href={`${resolve('/cameras/new')}#discover-camera`}
 					class="inline-flex items-center gap-2 rounded-sm bg-primary font-semibold text-on-primary {paperFrame
 						? 'h-[38px] w-[155px] justify-center px-5 text-sm'
-						: 'h-9 px-4 text-xs'}"
+						: 'min-h-11 px-4 text-xs md:h-9 md:min-h-0'}"
 				>
 					{#if !paperFrame}<ScanLineIcon class="size-3.5" />{/if} Scan this network
 				</a>
@@ -61,7 +61,7 @@
 					href={`${resolve('/cameras/new')}#manual-camera`}
 					class="inline-flex items-center gap-2 rounded-sm border border-hairline-strong bg-raised font-medium {paperFrame
 						? 'h-[38px] w-[139px] justify-center px-4 text-sm'
-						: 'h-9 px-4 text-xs'}"
+						: 'min-h-11 px-4 text-xs md:h-9 md:min-h-0'}"
 				>
 					{#if !paperFrame}<CameraIcon class="size-3.5" />{/if} Enter an address
 				</a>

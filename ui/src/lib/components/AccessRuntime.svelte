@@ -211,13 +211,19 @@
 			<Button
 				variant="outline"
 				size="sm"
+				class="max-md:min-h-11"
 				onclick={() => void refresh()}
 				disabled={loading}
 				title="Refresh access records"
 			>
 				<RefreshCwIcon class="size-3.5" /> Refresh
 			</Button>
-			<Button data-new-access-credential size="sm" onclick={() => (createOpen = !createOpen)}>
+			<Button
+				data-new-access-credential
+				size="sm"
+				class="max-md:min-h-11"
+				onclick={() => (createOpen = !createOpen)}
+			>
 				<PlusIcon class="size-3.5" /> New credential
 			</Button>
 		</div>
@@ -316,6 +322,7 @@
 									<Button
 										variant="ghost"
 										size="icon-sm"
+										class="max-md:size-11"
 										onclick={() => (editingCameraAccess = credential)}
 										disabled={busyId === credential.id || credential.revokedAtMs !== null}
 										aria-label={`User access for ${credential.name}`}
@@ -325,6 +332,7 @@
 								<Button
 									variant="ghost"
 									size="icon-sm"
+									class="max-md:size-11"
 									onclick={() => void rotateCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
 									title="Rotate credential"><RotateCwIcon class="size-3.5" /></Button
@@ -332,6 +340,7 @@
 								<Button
 									variant="ghost"
 									size="icon-sm"
+									class="max-md:size-11"
 									onclick={() => void toggleCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
 									title={credential.disabled ? 'Enable credential' : 'Disable credential'}
@@ -340,6 +349,7 @@
 								<Button
 									variant={pendingRevoke === credential.id ? 'destructive' : 'ghost'}
 									size="icon-sm"
+									class="max-md:size-11"
 									onclick={() => void revokeCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
 									title={pendingRevoke === credential.id ? 'Confirm revoke' : 'Revoke credential'}
@@ -384,6 +394,7 @@
 					<Button
 						variant="ghost"
 						size="icon-sm"
+						class="max-md:size-11"
 						onclick={() => void revokeSession(session)}
 						disabled={busyId === session.id}
 						title="Revoke session"><Trash2Icon class="size-3.5" /></Button

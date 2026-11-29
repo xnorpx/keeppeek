@@ -112,7 +112,7 @@
 				</div>
 				<button
 					type="button"
-					class="inline-flex h-9 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-4 text-xs font-medium"
+					class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-4 text-xs font-medium md:h-9 md:min-h-0"
 					onclick={() => void loadEvidence()}
 				>
 					<RefreshCwIcon class="size-3.5" /> Retry

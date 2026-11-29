@@ -3,6 +3,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import type { BrowserLogEntry, LogLevel, ServerLogEntry } from '$lib/types';
+	import CheckIcon from '@lucide/svelte/icons/check';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import PauseIcon from '@lucide/svelte/icons/pause';
 	import PlayIcon from '@lucide/svelte/icons/play';
@@ -134,12 +135,24 @@
 		>
 			<legend class="sr-only">Log levels</legend>
 			{#each levelOptions as level (level.value)}
-				<label class="flex min-h-11 items-center gap-1.5 text-xs font-medium capitalize md:min-h-0">
+				<label
+					class="relative flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 px-1 text-xs font-medium capitalize md:min-h-0 md:min-w-0 md:px-0"
+				>
 					<input
 						type="checkbox"
-						class="size-4 accent-primary md:size-3.5"
+						class="peer max-md:absolute max-md:inset-0 max-md:size-full max-md:cursor-pointer max-md:appearance-none max-md:opacity-0 md:size-3.5 md:accent-primary"
 						bind:checked={levels[level.value]}
 					/>
+					<span
+						aria-hidden="true"
+						class="pointer-events-none grid size-4 shrink-0 place-items-center rounded-xs border border-hairline-strong peer-focus-visible:ring-2 peer-focus-visible:ring-ring md:hidden {levels[
+							level.value
+						]
+							? 'border-primary bg-primary text-on-primary'
+							: 'bg-raised'}"
+					>
+						{#if levels[level.value]}<CheckIcon class="size-3" strokeWidth={3} />{/if}
+					</span>
 					{level.label}
 				</label>
 			{/each}

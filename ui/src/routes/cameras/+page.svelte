@@ -24,6 +24,9 @@
 
 	let cameras = $state.raw<CameraListItem[]>([]);
 	let serverHealth = $state.raw<ServerHealthResponse | null>(null);
+	let lastEventsById = $state.raw<ReadonlyMap<string, { label: string; timestampMs: number }>>(
+		new Map()
+	);
 	let error: string | null = $state(null);
 	let loading = $state(true);
 	let searchTerm = $state('');
@@ -82,26 +85,65 @@
 	});
 
 	onMount(() => {
-		void loadFleet();
+		const controller = new AbortController();
+		void loadFleet(controller.signal);
+		return () => controller.abort();
 	});
 
-	async function loadFleet(): Promise<void> {
+	async function loadLastEvents(
+		targetCameras: readonly CameraListItem[],
+		signal: AbortSignal
+	): Promise<void> {
+		if (targetCameras.length === 0 || typeof controlClient.searchEventMetadata !== 'function') {
+			return;
+		}
+		try {
+			const endMs = Date.now();
+			const page = await controlClient.searchEventMetadata({
+				sourceIds: targetCameras.map((camera) => camera.id),
+				streamId: 'main',
+				startMs: endMs - 30 * 86_400_000,
+				endMs,
+				pageSize: 50,
+				signal
+			});
+			if (signal.aborted) return;
+			const newest = new Map<string, { label: string; timestampMs: number }>();
+			for (const hit of page.hits) {
+				const existing = newest.get(hit.sourceId);
+				if (!existing || hit.startMs > existing.timestampMs) {
+					newest.set(hit.sourceId, {
+						label: hit.eventType.replaceAll('_', ' '),
+						timestampMs: hit.startMs
+					});
+				}
+			}
+			lastEventsById = newest;
+		} catch {
+			// Preserve the fallback indicator when event history is unavailable.
+		}
+	}
+
+	async function loadFleet(signal: AbortSignal): Promise<void> {
 		try {
 			const camerasPromise = controlClient.getCameras().then((nextCameras) => {
 				cameras = nextCameras;
+				void loadLastEvents(nextCameras, signal);
 				return nextCameras;
 			});
 			const [camerasResult, healthResult] = await Promise.allSettled([
 				camerasPromise,
 				controlClient.getHealth()
 			]);
+			if (signal.aborted) return;
 			if (camerasResult.status === 'rejected') throw camerasResult.reason;
 			serverHealth = healthResult.status === 'fulfilled' ? healthResult.value : null;
 			error = null;
 		} catch (cause) {
+			if (signal.aborted) return;
 			error = cause instanceof Error ? cause.message : 'Failed to load cameras';
 		} finally {
-			loading = false;
+			if (!signal.aborted) loading = false;
 		}
 	}
 
@@ -325,6 +367,7 @@
 									<CameraFleetRow
 										camera={row.camera}
 										presentation={row.presentation}
+										lastEvent={lastEventsById.get(row.camera.id) ?? null}
 										selected={selectedIds.has(row.camera.id)}
 										tabindex={focusedCameraId === row.camera.id ||
 										(focusedCameraId === null && filteredRows[0]?.camera.id === row.camera.id)
@@ -350,7 +393,7 @@
 					<span class="text-xs font-medium">{selectedIds.size} selected</span>
 					<button
 						type="button"
-						class="text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						class="text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:px-2"
 						onclick={clearSelection}
 					>
 						Clear
@@ -359,7 +402,12 @@
 			{/if}
 			{#if selectedIds.size > 0}
 				{#if configurationSupported}
-					<Button variant="outline" size="sm" onclick={() => (configurationOpen = true)}>
+					<Button
+						variant="outline"
+						size="sm"
+						class="max-md:min-h-11"
+						onclick={() => (configurationOpen = true)}
+					>
 						<SlidersHorizontalIcon />
 						Manage selected
 					</Button>

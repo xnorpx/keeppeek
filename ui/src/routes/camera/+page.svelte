@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -28,11 +29,14 @@
 	} from '$lib/types';
 	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
 	import CheckIcon from '@lucide/svelte/icons/check';
+	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PencilIcon from '@lucide/svelte/icons/pencil';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SettingsIcon from '@lucide/svelte/icons/settings-2';
+	import SunIcon from '@lucide/svelte/icons/sun';
 	import XIcon from '@lucide/svelte/icons/x';
 
 	const REFRESH_INTERVAL_MS = 5_000;
@@ -41,6 +45,7 @@
 		notation: 'compact',
 		maximumFractionDigits: 1
 	});
+	const appearance = useOptionalAppearanceState();
 	const livePeer = useLivePeer();
 	const controlClient = useControlClient();
 	const serverCapabilities = useCapabilityState();
@@ -711,6 +716,42 @@
 		</div>
 		{#if mobileViewport}
 			{#if mobileMode === 'settings'}
+				<header
+					class="flex h-[52px] items-center justify-between gap-2 border-b border-hairline px-4 md:hidden"
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<button
+							type="button"
+							class="-ml-2 grid size-11 shrink-0 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							aria-label="Back to camera live view"
+							onclick={closeConfiguration}
+						>
+							<ChevronLeftIcon class="size-[18px]" strokeWidth={2} />
+						</button>
+						<h1 class="truncate text-lg leading-5 font-semibold">
+							{camera.name ?? camera.id} · Settings
+						</h1>
+					</div>
+					{#if appearance}
+						<button
+							type="button"
+							class="grid size-11 shrink-0 place-items-center rounded-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							aria-label={appearance.effectiveTheme === 'dark'
+								? 'Switch to light theme'
+								: 'Switch to dark theme'}
+							title={appearance.effectiveTheme === 'dark'
+								? 'Switch to light theme'
+								: 'Switch to dark theme'}
+							onclick={() => appearance.toggleEffectiveTheme()}
+						>
+							{#if appearance.effectiveTheme === 'dark'}
+								<SunIcon class="size-4" strokeWidth={1.75} />
+							{:else}
+								<MoonIcon class="size-4" strokeWidth={1.75} />
+							{/if}
+						</button>
+					{/if}
+				</header>
 				<div id="configuration" class="p-3">
 					{#if cameraSettings}
 						<CameraConfigurationEditor

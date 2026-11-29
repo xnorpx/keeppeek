@@ -126,6 +126,7 @@
 		}) => void;
 		onvisibilitychange?: (visibility: GridTileVisibility) => void;
 		onvideosizechange?: (size: { width: number; height: number; stream: 'main' | 'sub' }) => void;
+		onaudioautoplayblocked?: (blocked: boolean) => void;
 		class?: string;
 	};
 
@@ -156,6 +157,7 @@
 		onframepresented,
 		onvisibilitychange,
 		onvideosizechange,
+		onaudioautoplayblocked,
 		class: className = ''
 	}: Props = $props();
 
@@ -185,6 +187,7 @@
 	let frozenFrameUrl = $state<string | null>(null);
 	let reportedVideoSize = '';
 	let mounted = false;
+	let audioPlaySequence = 0;
 	// The compositor discards every frame while the tab is hidden; those are not render drops.
 	let renderDropsNeedRebaseline = false;
 	let status = $derived(track?.status ?? 'connecting');
@@ -346,15 +349,49 @@
 		}
 	});
 
+	function attemptAudioPlay(element: HTMLAudioElement): void {
+		const sequence = ++audioPlaySequence;
+		try {
+			const playResult = element.play();
+			if (playResult && typeof playResult.then === 'function') {
+				void playResult.then(
+					() => {
+						if (mounted && sequence === audioPlaySequence && element === audio) {
+							onaudioautoplayblocked?.(element.paused);
+						}
+					},
+					() => {
+						if (mounted && sequence === audioPlaySequence && element === audio) {
+							onaudioautoplayblocked?.(true);
+						}
+					}
+				);
+			} else {
+				onaudioautoplayblocked?.(element.paused);
+			}
+		} catch {
+			onaudioautoplayblocked?.(true);
+		}
+	}
+
+	function handleContainerPointerDown(): void {
+		void livePeer.resumeAudioPlayback();
+		if (audio && audioEnabled && track?.audioEnabled && audio.srcObject && audio.paused) {
+			attemptAudioPlay(audio);
+		}
+	}
+
 	$effect(() => {
 		if (!audio) return;
 		const stream = audioEnabled && track?.audioEnabled ? (track.audioStream ?? null) : null;
 		audio.muted = stream === null;
 		if (audio.srcObject !== stream) audio.srcObject = stream;
 		if (stream) {
-			void audio.play().catch(() => {});
+			attemptAudioPlay(audio);
 		} else {
+			audioPlaySequence += 1;
 			audio.pause();
+			onaudioautoplayblocked?.(false);
 		}
 	});
 
@@ -684,8 +721,8 @@
 <div
 	bind:this={container}
 	role="group"
-	onpointerdown={() => void livePeer.resumeAudioPlayback()}
-	class="relative bg-video {className}"
+	onpointerdown={handleContainerPointerDown}
+	class="relative {digitalZoom ? 'bg-ground' : 'bg-video'} {className}"
 	class:media-framed={mediaAspectRatio !== undefined}
 	style={matchVideoAspectRatio && videoAspectRatio !== null
 		? `aspect-ratio: ${videoAspectRatio}`
@@ -713,7 +750,7 @@
 		{/snippet}
 		<div
 			data-live-media-frame
-			class={mediaAspectRatio === undefined ? 'relative size-full' : 'media-frame'}
+			class="{mediaAspectRatio === undefined ? 'relative size-full' : 'media-frame'} bg-video"
 			style:--live-media-ratio={mediaAspectRatio}
 		>
 			<video
@@ -747,6 +784,12 @@
 				muted={!audioEnabled || !track?.audioEnabled}
 				autoplay
 				playsinline
+				onplaying={() => onaudioautoplayblocked?.(false)}
+				onpause={() => {
+					if (audioEnabled && track?.audioEnabled && audio?.srcObject) {
+						onaudioautoplayblocked?.(true);
+					}
+				}}
 				class="sr-only"
 				aria-label={`Audio from ${cameraId}`}
 			></audio>
@@ -949,7 +992,7 @@
 						align={compactPopover ? 'end' : 'start'}
 						sideOffset={6}
 						collisionPadding={8}
-						class="z-50 max-h-[min(calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
+						class="z-50 max-h-[min(70vh,calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
 						aria-label={diagnosticsAccessibleLabel}
 						trapFocus={false}
 						onEscapeKeydown={handleDiagnosticsEscape}
@@ -971,13 +1014,15 @@
 								<span class="font-mono text-[10px] text-white/45">#{sessionId ?? '—'}</span>
 							</div>
 
-							<dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5">
+							<dl
+								class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dt]:whitespace-nowrap"
+							>
 								{#if diagnosticsRecording}
 									<dt class="text-white/45">Recording</dt>
 									<dd
 										data-web-rtc-recording={cameraId}
 										data-recording-state={diagnosticsRecording.state}
-										class="flex max-w-44 items-center justify-end gap-1.5 text-right font-medium"
+										class="flex max-w-full items-center justify-end gap-1.5 justify-self-end text-right font-medium"
 									>
 										<span
 											class="size-1.5 shrink-0 rounded-full {recordingIndicatorClass(
@@ -1125,7 +1170,7 @@
 								</dd>
 								<dt class="text-white/45">Decoder</dt>
 								<dd
-									class="max-w-40 truncate text-right"
+									class="max-w-full justify-self-end truncate text-right"
 									title={diagnostics.decoderImplementation ?? ''}
 								>
 									{diagnostics.decoderImplementation ??

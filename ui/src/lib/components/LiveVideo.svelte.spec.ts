@@ -671,4 +671,94 @@ describe('Live frame readiness cover', () => {
 			}
 		}
 	});
+
+	it('reports autoplay-blocked audio when play() rejects and clears it on pointerdown retry', async () => {
+		const context = new AudioContext();
+		const destination = context.createMediaStreamDestination();
+		const audioStream = destination.stream;
+		let rejectPlay = true;
+		const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+			this: HTMLMediaElement
+		) {
+			if (this.tagName === 'AUDIO' && rejectPlay) {
+				return Promise.reject(new DOMException('Autoplay blocked', 'NotAllowedError'));
+			}
+			return Promise.resolve();
+		});
+		const blockedChanges: boolean[] = [];
+		state.trackOverride = () => ({
+			status: 'live',
+			subscribed: true,
+			requestedQuality: 'auto',
+			activeStream: 'main',
+			audioEnabled: true,
+			audioStream
+		});
+		try {
+			const view = await render(LiveVideo, {
+				cameraId: 'cam-15',
+				stream: 'main',
+				audioEnabled: true,
+				onaudioautoplayblocked: (blocked) => blockedChanges.push(blocked)
+			});
+			await expect.poll(() => blockedChanges.at(-1)).toBe(true);
+
+			rejectPlay = false;
+			const audio = view.container.querySelector<HTMLAudioElement>('audio')!;
+			Object.defineProperty(audio, 'paused', { configurable: true, get: () => false });
+			view.container
+				.querySelector<HTMLElement>('[data-camera-id="cam-15"]')!
+				.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+			await expect.poll(() => blockedChanges.at(-1)).toBe(false);
+			await view.unmount();
+		} finally {
+			playSpy.mockRestore();
+			state.trackOverride = null;
+			for (const track of audioStream.getTracks()) track.stop();
+			await context.close();
+		}
+	});
+
+	it('uses theme-appropriate bg-ground stage framing in digitalZoom mode and keeps Camera info dl labels separated', async () => {
+		await page.viewport(1440, 900);
+		state.timing = create(LiveAudioTimingSchema, {
+			configuredOffsetMs: 0,
+			appliedOffsetMs: 0,
+			preview: false,
+			heldAudioBytes: 0,
+			heldVideoBytes: 0,
+			heldVideoFrames: 0,
+			capacityDrops: 0n,
+			expiredDrops: 0n
+		});
+		try {
+			const view = await render(LiveVideo, {
+				cameraId: 'cam-121',
+				stream: 'main',
+				digitalZoom: true,
+				diagnosticsLabel: 'Deck',
+				class: 'size-full'
+			});
+			const root = view.container.querySelector<HTMLElement>('[data-camera-id="cam-121"]')!;
+			expect(root.className).toContain('bg-ground');
+			expect(root.className).not.toContain('bg-video');
+
+			await page.getByRole('button', { name: 'Deck camera information' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Deck camera information' });
+			await expect.element(dialog).toBeVisible();
+			const dl = document.querySelector<HTMLElement>('[data-web-rtc-diagnostics="cam-121"] dl')!;
+			expect(dl.className).toContain('grid-cols-[auto_minmax(0,1fr)]');
+			const dtLabels = [...dl.querySelectorAll('dt')];
+			const resolutionDt = dtLabels.find((el) => el.textContent?.trim() === 'Resolution')!;
+			const resolutionDd = resolutionDt.nextElementSibling as HTMLElement;
+			expect(resolutionDt.getBoundingClientRect().right).toBeLessThan(
+				resolutionDd.getBoundingClientRect().left + 1
+			);
+			const contentBounds = dialog.element().getBoundingClientRect();
+			expect(contentBounds.height).toBeLessThanOrEqual(900 * 0.7 + 2);
+			await view.unmount();
+		} finally {
+			state.timing = undefined;
+		}
+	});
 });

@@ -176,14 +176,14 @@
 					<div class="flex flex-wrap gap-2">
 						<button
 							type="button"
-							class="inline-flex h-7 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:opacity-50"
+							class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:opacity-50 md:h-7 md:min-h-0"
 							disabled={probingStorage}
 							onclick={onretryprobe}
 							>{probingStorage ? 'Verifying storage' : 'Verify storage again'}</button
 						>
 						<a
 							href={`${resolve('/settings')}?edit=storage#storage`}
-							class="inline-flex h-7 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
+							class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium md:h-7 md:min-h-0"
 							>Change recording storage</a
 						>
 					</div>
@@ -266,7 +266,7 @@
 			type="button"
 			class="inline-flex items-center gap-2 rounded-sm bg-primary font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-45 {paperFrame
 				? 'h-[38px] w-[174px] justify-center px-5 text-sm'
-				: 'h-9 px-4 text-xs'}"
+				: 'min-h-11 px-4 text-xs md:h-9 md:min-h-0'}"
 			disabled={!storageEvidence.canStartRecorder}
 			title={storageEvidence.detail}
 			onclick={onstart}

@@ -19,6 +19,7 @@
 		| { kind: 'session'; value: GuestSession }
 		| { kind: 'error' }
 		| { kind: 'closed' };
+	const guestSessionHintKey = 'keeppeek.guest-session-hint';
 	let view = $state.raw<View>({ kind: 'loading' });
 	let video = $state<HTMLVideoElement | undefined>();
 	let boundSession = $state<string | undefined>();
@@ -93,18 +94,52 @@
 		return version === generation && !signal.aborted;
 	}
 
+	function readGuestSessionHint(): boolean {
+		try {
+			const raw = window.localStorage.getItem(guestSessionHintKey);
+			if (!raw) return false;
+			const expiresAtMs = Number(raw);
+			if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+				window.localStorage.removeItem(guestSessionHintKey);
+				return false;
+			}
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	function writeGuestSessionHint(expiresAtMs: number): void {
+		try {
+			window.localStorage.setItem(guestSessionHintKey, String(expiresAtMs));
+		} catch {
+			return;
+		}
+	}
+
+	function clearGuestSessionHint(): void {
+		try {
+			window.localStorage.removeItem(guestSessionHintKey);
+		} catch {
+			return;
+		}
+	}
+
 	function acceptSession(value: GuestSession): void {
 		if (value.status === 'ready') {
 			if (boundSession !== undefined && value.session_id !== boundSession) {
 				clearMedia();
+				clearGuestSessionHint();
 				view = { kind: 'session', value: { status: 'unavailable' } };
 				return;
 			}
 			boundSession = value.session_id;
+			writeGuestSessionHint(value.expires_at_ms);
 			view = { kind: 'session', value };
 			pollTimer = setTimeout(() => void pollSession(), 1_000);
 		} else {
 			clearMedia();
+			if (value.status !== 'service_unavailable') clearGuestSessionHint();
 			view = { kind: 'session', value };
 		}
 	}
@@ -123,7 +158,12 @@
 			acceptSession({ status: 'unavailable' });
 			return;
 		}
-		cookieResumeAllowed = handoff.kind === 'none';
+		const hasSessionHint = handoff.kind === 'none' && readGuestSessionHint();
+		if (handoff.kind === 'none' && !hasSessionHint) {
+			acceptSession({ status: 'unavailable' });
+			return;
+		}
+		cookieResumeAllowed = hasSessionHint;
 		try {
 			const value =
 				handoff.kind === 'token'
@@ -165,6 +205,7 @@
 		const sessionId = boundSession;
 		cancelWork();
 		clearMedia();
+		clearGuestSessionHint();
 		view = { kind: 'closed' };
 		if (sessionId === undefined) return;
 		controller = new AbortController();
