@@ -119,20 +119,24 @@ fn run(state: &ServerState) {
         if let Some(control) = entry.control.as_ref()
             && current(state, &entry)
         {
-            let capabilities = if entry.may_read_audio_outputs(answered_metadata, wake) {
-                super::logged_in_reolink(control)
-                    .map(|mut client| {
-                        let capabilities = client.get_audio_output_capabilities(
-                            u32::from(crate::reolink::CONFIGURED_CHANNEL),
-                            &control.username,
-                        );
-                        let _ = client.logout();
-                        capabilities
-                    })
-                    .unwrap_or_default()
-            } else {
-                ReolinkDoorbellCapabilities::default()
-            };
+            let (capabilities, reolink_profiles) =
+                if entry.may_read_audio_outputs(answered_metadata, wake) {
+                    super::logged_in_reolink(control)
+                        .map(|mut client| {
+                            let channel = u32::from(crate::reolink::CONFIGURED_CHANNEL);
+                            let capabilities =
+                                client.get_audio_output_capabilities(channel, &control.username);
+                            let profiles = client.get_enc(channel).ok().unwrap_or_default();
+                            let _ = client.logout();
+                            (capabilities, profiles)
+                        })
+                        .unwrap_or_default()
+                } else {
+                    (ReolinkDoorbellCapabilities::default(), Vec::new())
+                };
+            if !reolink_profiles.is_empty() {
+                state.apply_reolink_profiles(&entry, &reolink_profiles);
+            }
             let may_query_speaker = capabilities.talkback;
             apply_audio_capabilities(state, &entry, capabilities);
             if may_query_speaker {

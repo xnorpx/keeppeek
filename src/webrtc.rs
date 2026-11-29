@@ -3918,7 +3918,7 @@ fn rtc_config() -> RtcConfig {
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE))
 }
 
-const MAX_HOST_ICE_ADDRESSES: usize = 8;
+const MAX_HOST_ICE_ADDRESSES: usize = 6;
 
 fn candidate_addresses() -> Vec<Ipv4Addr> {
     let Ok(interfaces) = NetworkInterface::show() else {
@@ -5316,6 +5316,21 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
             command.action.as_ref(),
             Some(crate::api::proto::export_command::Action::Download(_))
         ),
+        Some(crate::api::proto::request::Command::RecordingMaintenanceCommand(command)) => {
+            matches!(
+                command.action.as_ref(),
+                Some(
+                    crate::api::proto::recording_maintenance_command::Action::InspectCatalog(_)
+                        | crate::api::proto::recording_maintenance_command::Action::ApplyRemedy(_)
+                        | crate::api::proto::recording_maintenance_command::Action::Preview(_)
+                        | crate::api::proto::recording_maintenance_command::Action::Get(_)
+                        | crate::api::proto::recording_maintenance_command::Action::Cancel(_)
+                        | crate::api::proto::recording_maintenance_command::Action::List(_)
+                        | crate::api::proto::recording_maintenance_command::Action::Confirm(_)
+                        | crate::api::proto::recording_maintenance_command::Action::Retry(_)
+                )
+            )
+        }
         _ => false,
     }
 }
@@ -7052,7 +7067,8 @@ mod tests {
         adapters.push(("Loopback Pseudo-Interface 1", true, Ipv4Addr::LOCALHOST));
 
         let selected = select_host_ice_addresses(adapters);
-        assert!(selected.len() <= MAX_HOST_ICE_ADDRESSES);
+        assert_eq!(selected.len(), MAX_HOST_ICE_ADDRESSES);
+        assert_eq!(MAX_HOST_ICE_ADDRESSES, 6);
         assert!(selected.contains(&Ipv4Addr::LOCALHOST));
         assert!(selected.contains(&Ipv4Addr::new(192, 168, 1, 50)));
         assert!(selected.contains(&Ipv4Addr::new(10, 0, 0, 12)));
@@ -8456,6 +8472,35 @@ mod tests {
                 }
             )),
         }));
+    }
+
+    #[test]
+    fn recording_maintenance_actions_run_as_background_control_requests() {
+        use crate::api::proto::{
+            ApplyRecordingRemedy, CancelRecordingDeletion, ConfirmRecordingDeletion,
+            GetRecordingDeletion, InspectRecordingCatalog, ListRecordingDeletions,
+            PreviewRecordingDeletion, RecordingMaintenanceCommand, Request, RetryRecordingDeletion,
+            recording_maintenance_command::Action, request,
+        };
+        for action in [
+            Action::InspectCatalog(InspectRecordingCatalog::default()),
+            Action::ApplyRemedy(ApplyRecordingRemedy::default()),
+            Action::Preview(PreviewRecordingDeletion::default()),
+            Action::Get(GetRecordingDeletion::default()),
+            Action::Cancel(CancelRecordingDeletion::default()),
+            Action::List(ListRecordingDeletions::default()),
+            Action::Confirm(ConfirmRecordingDeletion::default()),
+            Action::Retry(RetryRecordingDeletion::default()),
+        ] {
+            assert!(is_background_control_request(&Request {
+                request_id: 3,
+                command: Some(request::Command::RecordingMaintenanceCommand(
+                    RecordingMaintenanceCommand {
+                        action: Some(action),
+                    }
+                )),
+            }));
+        }
     }
 
     #[test]

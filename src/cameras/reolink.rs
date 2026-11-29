@@ -1471,9 +1471,19 @@ impl ReolinkClient {
         }
         if let Ok(channel_u8) = u8::try_from(channel)
             && self.baichuan_fallback_available()
-            && let Ok(Some(cfg)) = self.baichuan_motion_detect(channel_u8)
         {
-            return Ok(cfg.enabled);
+            match self.baichuan_motion_detect(channel_u8) {
+                Ok(Some(cfg)) => return Ok(cfg.enabled),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        ip = %self.ip,
+                        channel,
+                        %error,
+                        "Reolink Baichuan motion_detect fallback failed",
+                    );
+                }
+            }
         }
         anyhow::bail!("camera did not report a valid motion enable state")
     }
@@ -1529,8 +1539,10 @@ impl ReolinkClient {
         command: AlarmCommand,
         expect_read: bool,
     ) -> anyhow::Result<Option<MotionDetectConfig>> {
-        const BAICHUAN_MOTION_TIMEOUT: Duration = Duration::from_millis(1_500);
-        const BAICHUAN_MOTION_BUFFER_BYTES: usize = 16 * 1024;
+        const BAICHUAN_MOTION_TIMEOUT: Duration = Duration::from_millis(2_000);
+        // Match reo-proto's default receive capacity because 4K models include >16 KiB motion grids.
+        const BAICHUAN_MOTION_READ_CHUNK_BYTES: usize = 64 * 1024;
+        const BAICHUAN_MOTION_MAX_BYTES: usize = reo_proto::TCP_RECV_BUF_SIZE;
 
         let Some((username, password)) = self.credentials.as_ref() else {
             anyhow::bail!("Reolink credentials are unavailable");
@@ -1552,8 +1564,6 @@ impl ReolinkClient {
         let mut socket = TcpStream::connect_timeout(&addr, remaining)?;
         let mut session = BcSession::new(
             BcSessionConfig {
-                tcp_recv_buf_size: BAICHUAN_MOTION_BUFFER_BYTES,
-                tcp_send_buf_size: BAICHUAN_MOTION_BUFFER_BYTES,
                 keepalive_channel: 0,
                 ..BcSessionConfig::default_client()
             },
@@ -1570,7 +1580,8 @@ impl ReolinkClient {
             command,
             expect_read,
             deadline,
-            BAICHUAN_MOTION_BUFFER_BYTES,
+            BAICHUAN_MOTION_READ_CHUNK_BYTES,
+            BAICHUAN_MOTION_MAX_BYTES,
         )
     }
 
@@ -2052,9 +2063,10 @@ fn exchange_baichuan_motion(
     command: AlarmCommand,
     expect_read: bool,
     deadline: Instant,
-    buffer_bytes: usize,
+    chunk_bytes: usize,
+    max_bytes: usize,
 ) -> anyhow::Result<Option<MotionDetectConfig>> {
-    let mut buffer = vec![0; buffer_bytes];
+    let mut buffer = vec![0; chunk_bytes];
     let mut received = 0;
     let mut requested = false;
     loop {
@@ -2084,12 +2096,16 @@ fn exchange_baichuan_motion(
             BcOutput::Event(_) => {}
             BcOutput::Timeout(_) => {
                 anyhow::ensure!(
-                    received < buffer_bytes * 4,
+                    received < max_bytes,
                     "Reolink Baichuan motion response exceeded buffer bound"
                 );
-                let limit = buffer_bytes.min(buffer_bytes * 4 - received);
+                let limit = chunk_bytes.min(max_bytes - received);
                 socket.set_read_timeout(Some(remaining))?;
-                let size = socket.read(&mut buffer[..limit])?;
+                let size = match socket.read(&mut buffer[..limit]) {
+                    Ok(size) => size,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 anyhow::ensure!(size > 0, "Reolink Baichuan motion connection closed");
                 received += size;
                 session.handle_input(BcInput::TcpData(Instant::now(), &buffer[..size]))?;
@@ -2717,8 +2733,9 @@ mod tests {
                 match cmd.msg_id {
                     COMMAND_MOTION_DETECT_READ => {
                         let flag = u8::from(*bc_enabled.lock().unwrap());
+                        let grid = "1".repeat(25_600);
                         let mut reply = format!(
-                            "<body><MotionDetect version=\"1.1\"><channelId>0</channelId><enable>{flag}</enable><sensitivity>42</sensitivity></MotionDetect></body>"
+                            "<body><MotionDetect version=\"1.1\"><channelId>0</channelId><enable>{flag}</enable><sensitivity>42</sensitivity><scope><cols>160</cols><rows>160</rows><table>{grid}</table></scope></MotionDetect></body>"
                         )
                         .into_bytes();
                         send(

@@ -296,7 +296,7 @@ fn target_window<'a>(
     };
     let mut inspection_bytes = index::MAX_ENCODED_BYTES;
     let mut ordered = |source: &CatalogMediaFragment, index: &index::Fragment| {
-        index.presentation_order(|picture| {
+        presentation_order_for_fragment(index, |picture| {
             inspection_bytes = inspection_bytes
                 .checked_sub(u64::from(picture.size))
                 .ok_or(Unavailable::Limit)?;
@@ -350,39 +350,9 @@ fn target_window<'a>(
     let order = ordered(neighbor, &adjacent)?;
     let target =
         *if forward { order.first() } else { order.last() }.ok_or(Unavailable::Boundary)?;
-    let old = current.pictures[displayed]
-        .source
-        .ok_or(Unavailable::Timing)?;
-    let new = adjacent.pictures[target]
-        .source
-        .ok_or(Unavailable::Timing)?;
-    // A new MP4 starts a fresh per-file calibration even when the camera clock continues.
-    // Only its first physical media fragment can carry that marker across a file boundary.
-    let first_of_new_file = left.recording_id != right.recording_id
-        && left.path != right.path
-        && right.init_offset.checked_add(right.init_len) == Some(right.byte_offset);
-    if old.session_id != new.session_id
-        || old.epoch_id != new.epoch_id
-        || old.clock_rate != new.clock_rate
-        || (fragment.recording_id == neighbor.recording_id && old.anchor != new.anchor)
-        || (if forward {
-            adjacent.pictures[0].source
-        } else {
-            current.pictures[0].source
-        })
-        .is_some_and(|p| p.discontinuity && !first_of_new_file)
-    {
-        return Err(Unavailable::Discontinuity);
-    }
-    // Across two independently indexed GOPs, source clocks must establish the order.
-    // A new codec description is safe because every transfer carries its own config
-    // and starts decoding at an independently decodable picture.
-    match old.timestamp.cmp(&new.timestamp) {
-        std::cmp::Ordering::Equal => return Err(Unavailable::Ambiguous),
-        std::cmp::Ordering::Less if !forward => return Err(Unavailable::Discontinuity),
-        std::cmp::Ordering::Greater if forward => return Err(Unavailable::Discontinuity),
-        _ => {}
-    }
+    verify_boundary_transition(
+        fragment, neighbor, &current, &adjacent, displayed, target, forward, left, right,
+    )?;
     Ok(Window {
         fragment: neighbor,
         index: adjacent,
@@ -390,6 +360,89 @@ fn target_window<'a>(
         target,
         witness: adjacent_file,
     })
+}
+
+fn presentation_order_for_fragment(
+    index: &index::Fragment,
+    payload: impl FnMut(&index::Picture) -> Result<Vec<u8>, Unavailable>,
+) -> Result<Vec<usize>, Unavailable> {
+    if index.pictures.is_empty() {
+        return Err(Unavailable::Timing);
+    }
+    if index.pictures.iter().any(|p| p.source.is_some()) {
+        return index.presentation_order(payload);
+    }
+    // ReoProto recordings omit original RTP timestamps and record monotonic PTS in trun.
+    let mut order: Vec<usize> = (0..index.pictures.len()).collect();
+    order.sort_unstable_by_key(|&i| index.pictures[i].stored_ns);
+    if order
+        .windows(2)
+        .any(|pair| index.pictures[pair[0]].stored_ns >= index.pictures[pair[1]].stored_ns)
+    {
+        return Err(Unavailable::Timing);
+    }
+    Ok(order)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_boundary_transition(
+    fragment: &CatalogMediaFragment,
+    neighbor: &CatalogMediaFragment,
+    current: &index::Fragment,
+    adjacent: &index::Fragment,
+    displayed: usize,
+    target: usize,
+    forward: bool,
+    left: &CatalogMediaFragment,
+    right: &CatalogMediaFragment,
+) -> Result<(), Unavailable> {
+    match (
+        current.pictures[displayed].source,
+        adjacent.pictures[target].source,
+    ) {
+        (Some(old), Some(new)) => {
+            // A new MP4 starts a fresh per-file calibration even when the camera clock continues.
+            // Only its first physical media fragment can carry that marker across a file boundary.
+            let first_of_new_file = left.recording_id != right.recording_id
+                && left.path != right.path
+                && right.init_offset.checked_add(right.init_len) == Some(right.byte_offset);
+            if old.session_id != new.session_id
+                || old.epoch_id != new.epoch_id
+                || old.clock_rate != new.clock_rate
+                || (fragment.recording_id == neighbor.recording_id && old.anchor != new.anchor)
+                || (if forward {
+                    adjacent.pictures[0].source
+                } else {
+                    current.pictures[0].source
+                })
+                .is_some_and(|p| p.discontinuity && !first_of_new_file)
+            {
+                return Err(Unavailable::Discontinuity);
+            }
+            // Across two independently indexed GOPs, source clocks must establish the order.
+            // A new codec description is safe because every transfer carries its own config
+            // and starts decoding at an independently decodable picture.
+            match old.timestamp.cmp(&new.timestamp) {
+                std::cmp::Ordering::Equal => return Err(Unavailable::Ambiguous),
+                std::cmp::Ordering::Less if !forward => return Err(Unavailable::Discontinuity),
+                std::cmp::Ordering::Greater if forward => return Err(Unavailable::Discontinuity),
+                _ => {}
+            }
+            Ok(())
+        }
+        (None, None) => {
+            match current.pictures[displayed]
+                .stored_ns
+                .cmp(&adjacent.pictures[target].stored_ns)
+            {
+                std::cmp::Ordering::Equal => Err(Unavailable::Ambiguous),
+                std::cmp::Ordering::Less if !forward => Err(Unavailable::Discontinuity),
+                std::cmp::Ordering::Greater if forward => Err(Unavailable::Discontinuity),
+                _ => Ok(()),
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => Err(Unavailable::Discontinuity),
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -457,6 +510,36 @@ struct Plan {
     ranks: Vec<u32>,
 }
 
+fn plan_timing(
+    target_picture: &index::Picture,
+    samples: &[index::Picture],
+) -> Result<(i128, i64, u32, bool), Unavailable> {
+    const FALLBACK_TIMESCALE_HZ: u32 = 1_000_000;
+
+    if let (Some(clock), Some(source_ns)) = (target_picture.source, target_picture.presentation_ns)
+    {
+        if !samples
+            .iter()
+            .all(|p| p.source.is_some() && p.presentation_ns.is_some())
+        {
+            return Err(Unavailable::Timing);
+        }
+        return Ok((source_ns, clock.timestamp, clock.clock_rate.get(), true));
+    }
+    if target_picture.source.is_some()
+        || target_picture.presentation_ns.is_some()
+        || !samples
+            .iter()
+            .all(|p| p.source.is_none() && p.presentation_ns.is_none())
+    {
+        return Err(Unavailable::Timing);
+    }
+    let source_ns = target_picture.stored_ns;
+    let source_ticks =
+        i64::try_from(source_ns.div_euclid(1_000)).map_err(|_| Unavailable::Timing)?;
+    Ok((source_ns, source_ticks, FALLBACK_TIMESCALE_HZ, false))
+}
+
 fn plan(
     window: Window<'_>,
     request: &proto::StepStoredFrame,
@@ -470,8 +553,6 @@ fn plan(
         witness,
     } = window;
     let target_picture = &index.pictures[target];
-    let clock = target_picture.source.ok_or(Unavailable::Timing)?;
-    let source_ns = target_picture.presentation_ns.ok_or(Unavailable::Timing)?;
     let first = (0..=target)
         .rev()
         .find(|&i| index.pictures[i].sync)
@@ -482,6 +563,8 @@ fn plan(
         .find(|&i| index.pictures[i].sync)
         .unwrap_or(index.pictures.len());
     let samples = &index.pictures[first..end];
+    let (source_ns, source_ticks, source_timescale, has_source_clock) =
+        plan_timing(target_picture, samples)?;
     let mut ranks = vec![0_u32; samples.len()];
     for (rank, &i) in order
         .iter()
@@ -498,7 +581,11 @@ fn plan(
             .checked_add(u64::from(p.size))
             .filter(|v| *v <= index::MAX_ENCODED_BYTES)
             .ok_or(Unavailable::Limit)?;
-        let ns = p.presentation_ns.ok_or(Unavailable::Timing)?;
+        let ns = if has_source_clock {
+            p.presentation_ns.ok_or(Unavailable::Timing)?
+        } else {
+            p.stored_ns
+        };
         min = min.min(ns);
         max = max.max(ns);
     }
@@ -526,8 +613,8 @@ fn plan(
         status: proto::StoredFrameStepStatus::Ready as i32,
         sample_token: selected.token.as_bytes().to_vec(),
         presentation_time: Some(message_time(source_ns)?),
-        source_ticks: clock.timestamp,
-        source_timescale: clock.clock_rate.get(),
+        source_ticks,
+        source_timescale,
         stored_time: Some(message_time(target_picture.stored_ns)?),
         target_presentation_rank: ranks[target - first],
         sample_count: samples.len() as u32,
@@ -863,4 +950,137 @@ fn step_until(
         messages: Vec::new(),
         notifications: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod stored_timing_tests {
+    use super::*;
+    use crate::storage::archive::target::Work;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn reolink_hevc_recordings_without_source_rtp_step_using_stored_presentation_timing() {
+        let dir = std::env::temp_dir().join(format!("keeppeek-hevc-step-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("reolink-hevc.mp4");
+
+        let track = mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 90_000,
+            language: "und".into(),
+            media_conf: mp4::MediaConfig::HevcConfig(mp4::HevcConfig {
+                width: 3840,
+                height: 2160,
+                vps: STANDARD
+                    .decode("QAEMAf//AWAAAAMAsAAAAwAAAwBarAwAAAMABAAAAwAyqA==")
+                    .unwrap(),
+                sps: STANDARD
+                    .decode("QgEBAWAAAAMAsAAAAwAAAwBaoAWCAeFja5JFL83BQYFBAAADAAEAAAMADKE=")
+                    .unwrap(),
+                pps: STANDARD.decode("RAHA8saNA7NA").unwrap(),
+                decoder_config: Vec::new(),
+            }),
+        };
+        let config = mp4::Mp4Config {
+            major_brand: "iso6".parse().unwrap(),
+            minor_version: 1,
+            compatible_brands: vec!["iso6".parse().unwrap()],
+            timescale: 90_000,
+        };
+        let mut writer = mp4::FragmentedMp4Writer::write_start(
+            std::fs::File::create(&path).unwrap(),
+            &config,
+            &[track],
+        )
+        .unwrap();
+
+        let mut fragments = Vec::new();
+        for index in 0_u64..6 {
+            let sync = index.is_multiple_of(3);
+            let mut payload = vec![0_u8; 8];
+            payload[..4].copy_from_slice(&4_u32.to_be_bytes());
+            payload[4] = if sync { 0x26 } else { 0x02 };
+            payload[5] = 0x01;
+            payload[6] = index as u8;
+            writer
+                .write_sample_with_source_timing(
+                    1,
+                    1,
+                    mp4::Mp4Sample {
+                        start_time: index * 3_600,
+                        duration: 3_600,
+                        rendering_offset: 0,
+                        is_sync: sync,
+                        bytes: payload.into(),
+                    },
+                    None,
+                )
+                .unwrap();
+            if index % 3 == 2 {
+                fragments.push(writer.flush_fragment().unwrap().unwrap());
+            }
+        }
+        writer.write_end().unwrap();
+
+        let init_len = fragments[0].range.offset;
+        let catalog_fragments: Vec<CatalogMediaFragment> = fragments
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| CatalogMediaFragment {
+                recording_id: "reolink-hevc".into(),
+                recording_started_at_ms: 10_000,
+                path: path.to_str().unwrap().into(),
+                init_offset: 0,
+                init_len,
+                sequence: u64::from(f.sequence_number),
+                start_ms: 10_000 + i as i64 * 120,
+                duration_ms: 120,
+                byte_offset: f.range.offset,
+                byte_len: f.range.size,
+                archive: None,
+            })
+            .collect();
+
+        let work = Work {
+            deadline: Instant::now() + Duration::from_secs(2),
+            cancelled: &|| false,
+        };
+        let request = proto::StepStoredFrame {
+            generation: 1,
+            step_id: "hevc".into(),
+            stored_media_id: "playback".into(),
+            ..Default::default()
+        };
+
+        let mut previous = None;
+        let mut anchor = 10_000_000_000;
+        for (forward, expected_seq, expected_ordinal, expected_ms) in [
+            (true, 1, 2, 10_040),
+            (true, 1, 3, 10_080),
+            (true, 2, 1, 10_120),
+            (false, 1, 3, 10_080),
+        ] {
+            let window = target_window(
+                &catalog_fragments,
+                anchor,
+                previous.as_ref(),
+                forward,
+                &work,
+            )
+            .unwrap();
+            let prepared = plan(window, &request, &work).unwrap();
+            assert_eq!(
+                prepared.result.status(),
+                proto::StoredFrameStepStatus::Ready
+            );
+            assert_eq!(prepared.selected.catalog_entry.sequence, expected_seq);
+            assert_eq!(prepared.selected.ordinal, expected_ordinal);
+            assert_eq!(prepared.result.source_timescale, 1_000_000);
+            assert_eq!(prepared.result.source_ticks, expected_ms * 1_000);
+            anchor = prepared.selected.stored_ns;
+            previous = Some(prepared.selected);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
