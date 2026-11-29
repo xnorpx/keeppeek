@@ -127,6 +127,7 @@
 	async function loadFleet(signal: AbortSignal): Promise<void> {
 		try {
 			const camerasPromise = controlClient.getCameras().then((nextCameras) => {
+				if (signal.aborted) return nextCameras;
 				cameras = nextCameras;
 				void loadLastEvents(nextCameras, signal);
 				return nextCameras;

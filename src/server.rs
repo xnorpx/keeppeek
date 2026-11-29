@@ -5765,12 +5765,46 @@ fn normalize_camera_query_text(raw: &str) -> String {
         .to_lowercase()
 }
 
+fn camera_name_matches_query(name: &str, normalized_query: &str) -> bool {
+    let normalized_name = normalize_camera_query_text(name);
+    if normalized_name == normalized_query {
+        return true;
+    }
+    let name_words: Vec<&str> = normalized_name.split_whitespace().collect();
+    let query_words: Vec<&str> = normalized_query.split_whitespace().collect();
+    if name_words.is_empty() || query_words.is_empty() {
+        return false;
+    }
+    if query_words.len() >= 2 && query_words.len() <= name_words.len() {
+        // Match full-phrase or multi-token word prefixes in order (e.g. "front ga" -> "Front Gate").
+        let mut cursor = 0usize;
+        for token in query_words {
+            if token.len() < 2 {
+                return false;
+            }
+            let Some(offset) = name_words[cursor..]
+                .iter()
+                .position(|word| word.starts_with(token))
+            else {
+                return false;
+            };
+            cursor += offset + 1;
+        }
+        return true;
+    }
+    // Single-token matches only trigger unambiguously on full-word single-word camera names (e.g. "deck").
+    query_words.len() == 1
+        && normalized_query.len() >= 3
+        && name_words.len() == 1
+        && name_words[0] == normalized_query
+}
+
 fn matching_camera_source_ids(
     state: &ServerState,
     allowed_sources: &[String],
     normalized_text: &str,
 ) -> Vec<String> {
-    if normalized_text.is_empty() {
+    if normalized_text.len() < 2 {
         return Vec::new();
     }
     let mut matched = Vec::new();
@@ -5782,10 +5816,10 @@ fn matching_camera_source_ids(
             .info
             .name
             .as_deref()
-            .is_some_and(|name| normalize_camera_query_text(name).contains(normalized_text));
+            .is_some_and(|name| camera_name_matches_query(name, normalized_text));
         if matches_name
-            || normalize_camera_query_text(&camera.info.id).contains(normalized_text)
-            || normalize_camera_query_text(&camera.info.ip).contains(normalized_text)
+            || normalize_camera_query_text(&camera.info.id) == normalized_text
+            || normalize_camera_query_text(&camera.info.ip) == normalized_text
         {
             matched.push(camera.info.id);
         }
@@ -5811,7 +5845,8 @@ fn expand_camera_name_text_predicates(
             field: None,
             prefix,
         }) => {
-            let matched = matching_camera_source_ids(state, authorized_cameras, &prefix);
+            let normalized = normalize_camera_query_text(&prefix);
+            let matched = matching_camera_source_ids(state, authorized_cameras, &normalized);
             let text_leaf = Expression::Predicate(Predicate::Text {
                 field: None,
                 prefix,
@@ -25594,6 +25629,41 @@ mod tests {
             ),
             vec!["ev-front".to_owned()]
         );
+        // Short/substring/IP fragments ("1", "192", "at") must never hijack cross-camera text search.
+        for non_camera_query in ["1", "192", "at", "or"] {
+            assert!(
+                matching_camera_source_ids(
+                    &state,
+                    &["192.0.2.10".to_owned(), "192.0.2.20".to_owned()],
+                    &normalize_camera_query_text(non_camera_query),
+                )
+                .is_empty(),
+                "expected query '{non_camera_query}' not to hijack camera matching"
+            );
+            assert!(
+                run_query(
+                    &format!("meta-no-hijack-{non_camera_query}"),
+                    proto::query_events::Search::Metadata(proto::EventMetadataSearch {
+                        source_ids: vec!["192.0.2.10".to_owned(), "192.0.2.20".to_owned()],
+                        text: Some(non_camera_query.to_owned()),
+                        ..Default::default()
+                    }),
+                )
+                .is_empty(),
+                "metadata text search '{non_camera_query}' should not match untagged events"
+            );
+            assert!(
+                run_query(
+                    &format!("text-no-hijack-{non_camera_query}"),
+                    proto::query_events::Search::Text(proto::EventTextSearch {
+                        query: non_camera_query.to_owned(),
+                        field: None,
+                    }),
+                )
+                .is_empty(),
+                "free-text search '{non_camera_query}' should not match untagged events"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&directory);
     }

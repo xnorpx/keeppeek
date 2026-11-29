@@ -908,6 +908,7 @@ fn project_stream(
         catalog,
         context.window,
         window_duration_ms,
+        context.generated_at_ms,
         context.active_segment_window_ms,
     );
     let gap_count = selected_gap_count(catalog, context.window, active_trailing_covered);
@@ -1056,9 +1057,11 @@ fn active_trailing_segment_covered(
     catalog: Option<&CatalogStreamCoverage>,
     window: CoverageWindow,
     window_duration_ms: u64,
+    generated_at_ms: u64,
     active_segment_window_ms: u64,
 ) -> bool {
-    if writer_state != WriterState::Progressing {
+    let now_ms = i64::try_from(generated_at_ms).unwrap_or(i64::MAX);
+    if writer_state != WriterState::Progressing || window.end_ms < now_ms.saturating_sub(1_000) {
         return false;
     }
     catalog
@@ -2346,6 +2349,20 @@ mod tests {
             195_000,
         );
         assert_eq!(large_gap.cause, RecordingGapCause::WriterFailure);
+
+        // Historical windows must preserve trailing gaps even when today's writer is Progressing.
+        let mut historical_context = context;
+        historical_context.generated_at_ms = (end_ms + 86_400_000) as u64;
+        let historical = project_camera(&camera, &historical_context, true);
+        let historical_sub = &historical.streams[0];
+        assert_eq!(historical_sub.gap_count, 1);
+        assert_eq!(
+            historical_sub.largest_gap_ms,
+            (end_ms - finalized_end_ms) as u64
+        );
+        assert_eq!(historical_sub.gaps.len(), 1);
+        assert_eq!(historical_sub.gaps[0].end_ms, Some(end_ms));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
