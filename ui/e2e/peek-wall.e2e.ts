@@ -420,3 +420,190 @@ test('confirmed additional camera grants update the mounted Peek wall in place',
 	await expect(granted.locator('[data-camera-id]')).toHaveAttribute('data-stream', 'sub');
 	expect(await previous.evaluate((current, before) => current === before, original)).toBe(true);
 });
+
+test('filmstrip suppresses Queued badges on thumbnails and remains clickable when queued', async ({
+	page
+}) => {
+	const controls = await mockWall(page, {
+		cameras,
+		health: mixedHealth,
+		peekLayoutRegistry: {
+			schema_version: 1,
+			active_layout_id: 'default',
+			layouts: [
+				{
+					id: 'default',
+					name: 'All cameras',
+					scope: 'shared',
+					owner_id: 'server',
+					activity_focus: true,
+					display: wallDisplayToWire({ ...defaultPeekWallPreferences(), streamLimit: 1 }),
+					tiles: cameras.map((camera, index) => ({
+						camera_id: camera.id,
+						column: index === 0 ? 1 : 9,
+						row: index === 2 ? 7 : 1,
+						column_span: index === 0 ? 8 : 4,
+						row_span: index === 0 ? 12 : 6,
+						pinned: index === 0
+					}))
+				}
+			]
+		}
+	});
+	await page.goto('/');
+	await expect.poll(() => controls.mediaSubscriptions.length).toBeGreaterThan(0);
+
+	await page.locator(`[data-peek-focus="${cameras[0].id}"]`).click();
+	const focus = page.getByRole('region', { name: `${cameras[0].name} focus` });
+	await expect(focus).toBeVisible();
+
+	const queuedOption = focus.locator(
+		`aside[aria-label="Camera filmstrip"] [data-focus-camera-option="${cameras[2].id}"]`
+	);
+	await expect(queuedOption).toBeVisible();
+	await expect(queuedOption.locator(`[data-camera-id="${cameras[2].id}"]`)).toHaveAttribute(
+		'data-status',
+		'queued'
+	);
+	await expect(queuedOption).not.toContainText('Queued');
+	await expect(queuedOption).not.toContainText('RESTORING');
+
+	await queuedOption.getByRole('button', { name: `Focus ${cameras[2].name}` }).click();
+	await expect(page.getByRole('region', { name: `${cameras[2].name} focus` })).toBeVisible();
+});
+
+test('wall states H.265 is not supported on Edge on Windows and recommends Chrome', async ({
+	page
+}) => {
+	const source = cameras[0];
+	const controls = await mockWall(page, {
+		cameras: [{ ...source, profiles: [{ ...source.profiles[0], encoding: 'h265' }] }],
+		health: mixedHealth
+	});
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'userAgent', {
+			configurable: true,
+			value:
+				'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0'
+		});
+	});
+	await page.goto('/');
+	await expect(
+		page.getByText('H.265 is not supported on Edge on Windows; use Chrome')
+	).toBeVisible();
+	expect(controls.mediaSubscriptions).toEqual([]);
+});
+
+test('admits all 9 cameras on the wall without audio mixing and enables audio only when focused', async ({
+	page
+}) => {
+	const base = cameras[0];
+	const baseHealth = mixedHealth.cameras?.[0];
+	if (!baseHealth) throw new Error('Expected fixture camera health entry');
+	const nineCameras = Array.from({ length: 9 }, (_, index) => ({
+		...base,
+		id: `cam-${index + 1}`,
+		ip: `192.0.2.${10 + index}`,
+		name: `Camera ${index + 1}`,
+		capabilities: {
+			ptz: false,
+			events: true,
+			recording: true,
+			analytics: false,
+			imaging: false,
+			two_way_audio: false,
+			...base.capabilities,
+			audio: true
+		},
+		profiles: [
+			{
+				name: 'Main',
+				stream: 'main' as const,
+				encoding: 'h264',
+				resolution: '2560x1440',
+				framerate: 25,
+				audio: { encoding: 'opus', sample_rate: 48_000, bitrate_kbps: 64 }
+			},
+			{
+				name: 'Sub',
+				stream: 'sub' as const,
+				encoding: 'h264',
+				resolution: '640x360',
+				framerate: 15,
+				audio: { encoding: 'opus', sample_rate: 48_000, bitrate_kbps: 64 }
+			}
+		]
+	}));
+	const gridTiles = nineCameras.map((camera, index) => ({
+		camera_id: camera.id,
+		column: (index % 3) * 4 + 1,
+		row: Math.floor(index / 3) * 4 + 1,
+		column_span: 4,
+		row_span: 4,
+		pinned: index === 0
+	}));
+	const controls = await mockWall(page, {
+		cameras: nineCameras,
+		capabilityIds: ['keeppeek.peek-layouts.v1', 'keeppeek.live-audio-timing.v1'],
+		health: {
+			...mixedHealth,
+			status: 'healthy',
+			cameras: nineCameras.map((camera) => ({
+				...baseHealth,
+				id: camera.id
+			}))
+		},
+		peekLayoutRegistry: {
+			schema_version: 1,
+			active_layout_id: 'default',
+			layouts: [
+				{
+					id: 'default',
+					name: 'All cameras',
+					scope: 'shared',
+					owner_id: 'server',
+					activity_focus: true,
+					display: wallDisplayToWire(defaultPeekWallPreferences()),
+					tiles: gridTiles
+				}
+			]
+		}
+	});
+	await page.goto('/');
+
+	await expect(page.locator('[data-peek-camera]')).toHaveCount(9);
+	for (const camera of nineCameras) {
+		await expect(page.locator(`[data-peek-camera="${camera.id}"]`)).toHaveAttribute(
+			'data-peek-admission',
+			'admitted'
+		);
+	}
+	await expect(page.getByText('Device stream budget reached')).toHaveCount(0);
+	await expect.poll(() => controls.mediaSubscriptions.length).toBeGreaterThanOrEqual(9);
+	expect(
+		controls.mediaSubscriptions.filter((sub) => sub.subscriptionId.startsWith('audio-'))
+	).toEqual([]);
+	expect(
+		await page.evaluate(() =>
+			[...document.querySelectorAll('audio')].every(
+				(element) => element.muted && element.srcObject === null
+			)
+		)
+	).toBe(true);
+
+	await page.locator(`[data-peek-focus="${nineCameras[0].id}"]`).click();
+	const focus = page.getByRole('region', { name: `${nineCameras[0].name} focus` });
+	await expect(focus).toBeVisible();
+	await expect
+		.poll(
+			() =>
+				controls.mediaSubscriptions.filter((sub) => sub.subscriptionId.startsWith('audio-')).length
+		)
+		.toBe(1);
+
+	await page.keyboard.press('Escape');
+	await expect(focus).toBeHidden();
+	await expect
+		.poll(() => controls.mediaUnsubscriptions.flat().some((id) => id.startsWith('audio-')))
+		.toBe(true);
+});

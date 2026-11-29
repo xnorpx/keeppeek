@@ -347,6 +347,19 @@ impl Request {
             | Self::ImageRetirementAcknowledged(_) => false,
         }
     }
+
+    const fn is_idempotent(&self) -> bool {
+        self.is_read_only()
+            || matches!(
+                self,
+                Self::Reserve(_)
+                    | Self::ReserveArchive(_, _)
+                    | Self::Grow(_)
+                    | Self::Materialize(_)
+                    | Self::Publish(_)
+                    | Self::Finalize(_)
+            )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,7 +425,36 @@ impl RecordingCatalogHandle {
             request.is_read_only(),
             "read-only retry requires a read-only location request"
         );
-        // ponytail: Retry read-only catalog queries up to two times on transient commit delays.
+        self.volume_location_retried(request, deadline)
+    }
+
+    /// Retries an operation-keyed idempotent location request up to two times on unconfirmed
+    /// timeouts.
+    ///
+    /// # Panics
+    /// Panics if `request` is not idempotent.
+    ///
+    /// # Errors
+    /// Returns any non-timeout catalog error immediately, or [`UnconfirmedOutcome`] once retries
+    /// or `deadline` are exhausted.
+    pub(crate) fn volume_location_idempotent_retried(
+        &self,
+        request: Request,
+        deadline: Option<Instant>,
+    ) -> anyhow::Result<Reply> {
+        assert!(
+            request.is_idempotent(),
+            "idempotent retry requires an idempotent location request"
+        );
+        self.volume_location_retried(request, deadline)
+    }
+
+    fn volume_location_retried(
+        &self,
+        request: Request,
+        deadline: Option<Instant>,
+    ) -> anyhow::Result<Reply> {
+        // ponytail: Retry transient catalog timeouts only when replay cannot duplicate an effect.
         let mut retries_remaining = 2;
         loop {
             match self.volume_location(request.clone()) {

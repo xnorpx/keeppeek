@@ -90,6 +90,7 @@
 		cameraId: string;
 		stream: 'main' | 'sub';
 		quality?: LiveQuality;
+		audioEnabled?: boolean;
 		digitalZoom?: boolean;
 		focusedControls?: Snippet;
 		matchVideoAspectRatio?: boolean;
@@ -98,6 +99,7 @@
 		suspensionReason?: string | null;
 		showFreshness?: boolean;
 		showDiagnostics?: boolean;
+		showQueuedOverlay?: boolean;
 		statusOverlay?: Snippet;
 		diagnosticsLabel?: string;
 		diagnosticsStatusClass?: string;
@@ -128,6 +130,7 @@
 		cameraId,
 		stream,
 		quality,
+		audioEnabled = false,
 		digitalZoom = false,
 		focusedControls,
 		matchVideoAspectRatio = false,
@@ -136,6 +139,7 @@
 		suspensionReason = null,
 		showFreshness = false,
 		showDiagnostics = true,
+		showQueuedOverlay = true,
 		statusOverlay,
 		diagnosticsLabel,
 		diagnosticsStatusClass = 'bg-white/65',
@@ -280,7 +284,7 @@
 		};
 	});
 
-	onMount(() => {
+	$effect(() => {
 		if (!container || !onvisibilitychange) return;
 		return observeGridVisibility(container, cameraId, onvisibilitychange);
 	});
@@ -304,18 +308,24 @@
 
 	$effect(() => {
 		if (!audio) return;
-		const stream = track?.audioStream ?? null;
+		const stream = audioEnabled && track?.audioEnabled ? (track.audioStream ?? null) : null;
+		audio.muted = stream === null;
 		if (audio.srcObject !== stream) audio.srcObject = stream;
-		if (stream) void audio.play().catch(() => {});
+		if (stream) {
+			void audio.play().catch(() => {});
+		} else {
+			audio.pause();
+		}
 	});
 
 	$effect(() => {
 		const element = video;
-		if (!element) return;
+		const stream = track?.subscribed === false ? null : (track?.stream ?? null);
+		if (!element || !stream || typeof element.requestVideoFrameCallback !== 'function') return;
 		let active = true;
-		let handle: number | null = null;
-		if (typeof element.requestVideoFrameCallback === 'function') {
-			handle = element.requestVideoFrameCallback(function onFrame(_now, metadata) {
+		let handle: number | null = element.requestVideoFrameCallback(function onFrame(_now, metadata) {
+			if (!active || element.srcObject !== stream) return;
+			if (element.videoWidth > 0 && element.videoHeight > 0) {
 				presentedFrames = metadata.presentedFrames;
 				presentedFrameReady = true;
 				markFrameActivity();
@@ -325,9 +335,17 @@
 					stream: activeStream,
 					status
 				});
-				if (active) handle = element.requestVideoFrameCallback(onFrame);
-			});
-		}
+			}
+			if (active) handle = element.requestVideoFrameCallback(onFrame);
+		});
+		return () => {
+			active = false;
+			if (handle !== null) element.cancelVideoFrameCallback?.(handle);
+		};
+	});
+
+	$effect(() => {
+		if (!video) return;
 		const monitor = window.setInterval(() => {
 			if (frameActivityActive && performance.now() - lastPresentedFrameAt >= 5_000) {
 				setFrameActivity(false);
@@ -340,8 +358,6 @@
 			}
 		}, 500);
 		return () => {
-			active = false;
-			if (handle !== null) element.cancelVideoFrameCallback?.(handle);
 			window.clearInterval(monitor);
 			setFrameActivity(false);
 		};
@@ -386,7 +402,7 @@
 
 	function reportPresentedFrame(markReady = true) {
 		if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
-		if (markReady) presentedFrameReady = true;
+		if (markReady && track?.subscribed !== false) presentedFrameReady = true;
 		onframepresented?.({
 			width: video.videoWidth,
 			height: video.videoHeight,
@@ -642,7 +658,6 @@
 	data-requested-quality={requestedQuality}
 	data-requested-variant={track?.requestedVariantId ?? undefined}
 	data-estimated-bitrate-bps={estimatedBitrateBps}
-	data-decoder="browser"
 	data-codec={negotiatedCodec}
 	data-frame-activity={frameActivityActive ? 'active' : 'idle'}
 >
@@ -689,17 +704,25 @@
 			></video>
 			<audio
 				bind:this={audio}
+				muted={!audioEnabled || !track?.audioEnabled}
 				autoplay
 				playsinline
 				class="sr-only"
 				aria-label={`Audio from ${cameraId}`}
 			></audio>
+			{#if !presentedFrameReady}
+				<div
+					data-live-frame-pending
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-0 z-10 bg-video"
+				></div>
+			{/if}
 			{#if fallbackFrameUrl && (!presentedFrameReady || status !== 'live')}
 				<img
 					data-peek-cached-frame
 					src={fallbackFrameUrl}
 					alt=""
-					class="pointer-events-none absolute inset-0 z-20 size-full bg-black"
+					class="pointer-events-none absolute inset-0 z-10 size-full bg-black"
 					style:object-fit={mediaFit}
 				/>
 			{/if}
@@ -707,7 +730,7 @@
 				<img
 					src={frozenFrameUrl}
 					alt=""
-					class="pointer-events-none absolute inset-0 z-10 size-full"
+					class="pointer-events-none absolute inset-0 z-20 size-full bg-black"
 					style:object-fit={mediaFit}
 				/>
 			{/if}
@@ -988,7 +1011,9 @@
 								<dt class="text-white/45">Round trip</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.roundTripTimeMs)}</dd>
 								<dt class="text-white/45">Feedback</dt>
-								<dd class="font-mono">{diagnostics.pliCount} PLI · {diagnostics.nackCount} NACK</dd>
+								<dd class="font-mono">
+									{diagnostics.pliCount} PLI · {diagnostics.nackCount} NACK
+								</dd>
 
 								<div class="col-span-2 my-1 border-t border-white/10"></div>
 
@@ -1011,7 +1036,9 @@
 									{compactNumber.format(diagnostics.renderFramesDropped)}
 								</dd>
 								<dt class="text-white/45">Decode time</dt>
-								<dd class="font-mono">{formatMilliseconds(diagnostics.averageDecodeTimeMs)}</dd>
+								<dd class="font-mono">
+									{formatMilliseconds(diagnostics.averageDecodeTimeMs)}
+								</dd>
 								<dt class="text-white/45">Freezes</dt>
 								<dd class="font-mono">
 									{diagnostics.freezeCount} · {diagnostics.totalFreezeDurationSeconds.toFixed(1)} s
@@ -1034,14 +1061,16 @@
 		{/if}
 	{/snippet}
 	{#if !showFreshness && status === 'unavailable'}
-		<div class="absolute inset-0 z-20 grid place-items-center bg-black/35">
+		<div class="pointer-events-none absolute inset-0 z-20 grid place-items-center bg-black/35">
 			<span class="rounded-sm bg-black/70 px-2 py-1 text-xs font-medium text-white/70"
 				>Live view unavailable</span
 			>
 		</div>
-	{:else if !showFreshness && status === 'queued'}
+	{:else if !showFreshness && status === 'queued' && showQueuedOverlay && !frozenFrameUrl}
 		<div
-			class="absolute inset-0 z-20 grid place-items-center {fallbackFrameUrl ? '' : 'bg-black/35'}"
+			class="pointer-events-none absolute inset-0 z-20 grid place-items-center {fallbackFrameUrl
+				? ''
+				: 'bg-black/35'}"
 		>
 			<span
 				class="rounded-sm bg-black/70 px-2 py-1 text-xs font-medium {fallbackFrameUrl

@@ -383,26 +383,84 @@ fn frame_step_catalog_window_reports_the_first_excess_fragment_as_a_limit() {
     let (_, initial, leases) = read().unwrap();
     drop(leases);
     assert_eq!(initial.len(), 2);
-    for i in 2_u32..33 {
+    for i in 2_u32..34 {
         handle
             .insert_fragment(crate::storage::CatalogFragment {
                 recording_id: initial[0].recording_id.clone(),
                 sequence: initial[0].sequence + u64::from(i),
-                start_ms: 10_000 + 120 * i64::from(i),
+                start_ms: 10_000,
                 duration_ms: 120,
                 byte_offset: initial[0].byte_offset,
                 byte_len: initial[0].byte_len,
                 random_access: true,
             })
             .unwrap();
-        if i == 31 {
-            assert_eq!(read().unwrap().1.len(), 32);
+        if i == 32 {
+            assert_eq!(read().unwrap().1.len(), 33);
         }
     }
     let Err(error) = read() else {
-        panic!("33 fragments exceeded the bounded frame window");
+        panic!("33 overlapping fragments exceeded the bounded frame window");
     };
     assert_eq!(window_failure(error), Unavailable::Limit);
+    drop(state);
+    catalog.shutdown();
+}
+
+#[test]
+fn frame_step_catalog_window_handles_dense_sequential_fragments() {
+    let root = RecordingDirectory::new();
+    let (state, catalog) = routed_fixture(&root.0);
+    let handle = state.catalog.as_ref().unwrap();
+    let (_, initial, leases) = handle
+        .frame_step_window(
+            "front-door/sub",
+            10_001,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    drop(leases);
+    assert_eq!(initial.len(), 2);
+    handle
+        .upsert_recording(crate::storage::CatalogRecording {
+            id: initial[0].recording_id.clone(),
+            stream_id: "front-door/sub".into(),
+            source_id: Some("127.0.0.1".into()),
+            logical_stream_id: Some("sub".into()),
+            started_at_ms: initial[0].recording_started_at_ms,
+            ended_at_ms: Some(26_000),
+            path: initial[0].path.clone(),
+            init_offset: initial[0].init_offset,
+            init_len: initial[0].init_len,
+            finalized: true,
+        })
+        .unwrap();
+    for i in 2_u32..64 {
+        handle
+            .insert_fragment(crate::storage::CatalogFragment {
+                recording_id: initial[0].recording_id.clone(),
+                sequence: initial[0].sequence + u64::from(i),
+                start_ms: 10_000 + 240 * i64::from(i),
+                duration_ms: 240,
+                byte_offset: initial[0].byte_offset,
+                byte_len: initial[0].byte_len,
+                random_access: true,
+            })
+            .unwrap();
+    }
+    let (_, middle, middle_leases) = handle
+        .frame_step_window(
+            "front-door/sub",
+            15_000,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    drop(middle_leases);
+    assert_eq!(middle.len(), 3);
+    assert!(middle[0].start_ms + i64::try_from(middle[0].duration_ms).unwrap() <= 15_000);
+    assert!(middle[1].start_ms <= 15_000);
+    assert!(middle[1].start_ms + i64::try_from(middle[1].duration_ms).unwrap() > 15_000);
+    assert!(middle[2].start_ms > 15_000);
     drop(state);
     catalog.shutdown();
 }

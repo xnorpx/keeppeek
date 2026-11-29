@@ -10,6 +10,18 @@ const MAX_LOCATIONS: usize = 4096;
 const MAX_MOVE_WORKERS: usize = 4096;
 type Key = (String, String);
 
+/// Typed error when a volume move or active writer already leases `job_id`.
+#[derive(Debug)]
+pub struct MoveWorkerActive;
+
+impl std::fmt::Display for MoveWorkerActive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("volume move worker is already active")
+    }
+}
+
+impl std::error::Error for MoveWorkerActive {}
+
 #[derive(Default)]
 pub struct Registry {
     active: Mutex<BTreeMap<Key, usize>>,
@@ -26,6 +38,20 @@ impl Registry {
         }
     }
 
+    fn lock_moves(&self) -> anyhow::Result<std::sync::MutexGuard<'_, BTreeMap<String, Weak<()>>>> {
+        let mut moves = self
+            .moves
+            .lock()
+            .map_err(|_| anyhow::anyhow!("volume move registry is poisoned"))?;
+        // ponytail: Reap at most 4096 expired workers on access; no cleanup thread.
+        moves.retain(|_, worker| worker.strong_count() != 0);
+        Ok(moves)
+    }
+
+    pub(crate) fn is_move_active(&self, job_id: &str) -> anyhow::Result<bool> {
+        Ok(self.lock_moves()?.contains_key(job_id))
+    }
+
     fn claim_move(&self, job_id: &str) -> anyhow::Result<MoveLease> {
         anyhow::ensure!(
             !job_id.is_empty() && job_id.len() <= 256 && !job_id.chars().any(char::is_control),
@@ -35,16 +61,10 @@ impl Registry {
             .authority
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("catalog authority is unavailable"))?;
-        let mut moves = self
-            .moves
-            .lock()
-            .map_err(|_| anyhow::anyhow!("volume move registry is poisoned"))?;
-        // ponytail: Reap at most 4096 expired workers on admission; no cleanup thread.
-        moves.retain(|_, worker| worker.strong_count() != 0);
-        anyhow::ensure!(
-            !moves.contains_key(job_id),
-            "volume move worker is already active"
-        );
+        let mut moves = self.lock_moves()?;
+        if moves.contains_key(job_id) {
+            return Err(MoveWorkerActive.into());
+        }
         anyhow::ensure!(
             moves.len() < MAX_MOVE_WORKERS,
             "volume move worker limit exceeded"
@@ -142,6 +162,7 @@ pub(super) enum Request {
     FrameWindow {
         stream: String,
         start: i64,
+        anchor: i64,
         end: i64,
     },
     FrameCatalogRevision,
@@ -297,6 +318,7 @@ impl RecordingCatalogHandle {
         let request = Request::FrameWindow {
             stream: stream.to_owned(),
             start,
+            anchor: anchor_ms,
             end,
         };
         match self.read_lease_until(request, deadline)? {
@@ -447,12 +469,16 @@ pub(super) async fn execute(
         Request::FrameCatalogRevision => Ok(Reply::FrameCatalogRevision(
             frame_catalog_revision(connection).await?,
         )),
-        Request::FrameWindow { stream, start, end } => {
-            let Reply::Fragments(fragments, lease) =
-                fragments_reply(connection, registry, &stream, start, end, Some(32)).await?
-            else {
-                unreachable!()
-            };
+        Request::FrameWindow {
+            stream,
+            start,
+            anchor,
+            end,
+        } => {
+            let fragments =
+                super::frame_step_fragments_in_window(connection, &stream, start, anchor, end)
+                    .await?;
+            let lease = acquire_fragment_leases(connection, registry, &fragments).await?;
             Ok(Reply::FrameWindow(
                 frame_catalog_revision(connection).await?,
                 fragments,
@@ -568,17 +594,12 @@ async fn frame_catalog_revision(connection: &turso::Connection) -> anyhow::Resul
     super::to_u64(row.get(0)?, "recording catalog revision")
 }
 
-async fn fragments_reply(
+async fn acquire_fragment_leases(
     connection: &turso::Connection,
     registry: &Arc<Registry>,
-    stream: &str,
-    start: i64,
-    end: i64,
-    maximum: Option<u32>,
-) -> anyhow::Result<Reply> {
-    let fragments =
-        super::media_fragments_in_range_with_limit(connection, stream, start, end, maximum).await?;
-    let owned = owned_locations(connection, fragment_keys(&fragments)?).await?;
+    fragments: &[CatalogMediaFragment],
+) -> anyhow::Result<LeaseSet> {
+    let owned = owned_locations(connection, fragment_keys(fragments)?).await?;
     anyhow::ensure!(
         fragments
             .iter()
@@ -592,7 +613,21 @@ async fn fragments_reply(
             }),
         "archive recording location changed"
     );
-    Ok(Reply::Fragments(fragments, registry.acquire(owned)?))
+    registry.acquire(owned)
+}
+
+async fn fragments_reply(
+    connection: &turso::Connection,
+    registry: &Arc<Registry>,
+    stream: &str,
+    start: i64,
+    end: i64,
+    maximum: Option<u32>,
+) -> anyhow::Result<Reply> {
+    let fragments =
+        super::media_fragments_in_range_with_limit(connection, stream, start, end, maximum).await?;
+    let lease = acquire_fragment_leases(connection, registry, &fragments).await?;
+    Ok(Reply::Fragments(fragments, lease))
 }
 
 async fn archive_export_reply(
@@ -698,7 +733,9 @@ async fn owned_locations(
             continue;
         }
         let mut rows = connection.query(
-            "SELECT r.path, (r.finalized=1 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind = 'recording' AND a.state != 'cancelled' AND (a.object_id = r.id OR a.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE)))
+            // ponytail: Split object_id and destination_path probes so Turso seeks unique/partial indexes cleanly.
+            "SELECT r.path, (r.finalized=1 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled')
+                 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE AND a.kind = 'recording' AND a.state NOT IN ('cancelled')))
              FROM recording_files r WHERE r.id = ?1 AND r.cleanup_pending = 0
              AND NOT EXISTS (SELECT 1 FROM archive_replicas WHERE recording_id=r.id AND local_evicted!=0)
              AND NOT EXISTS (SELECT 1 FROM storage_recording_retirements WHERE recording_id = r.id AND complete = 0)
@@ -706,7 +743,8 @@ async fn owned_locations(
                  WHERE q.complete=0 AND (q.recording_id=r.id OR a.destination_path=replace(r.path,char(92),'/') COLLATE NOCASE))
              AND NOT EXISTS (SELECT 1 FROM storage_volume_moves m JOIN storage_volume_allocations source ON source.operation = m.source_operation
                  WHERE m.phase IN ('published','retiring','complete') AND source.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE)
-             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE (recording_id = r.id OR replace(path, char(92), '/') = replace(r.path, char(92), '/') COLLATE NOCASE) AND active = 1)",
+             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE replace(path, char(92), '/') = replace(r.path, char(92), '/') COLLATE NOCASE AND active = 1)",
             [id.as_str()],
         ).await?;
         let row = rows.next().await?.ok_or_else(|| {
@@ -1201,6 +1239,42 @@ mod tests {
         let reopened = handle.claim_volume_move("move-0").unwrap();
         assert_eq!(handle.readers.moves.lock().unwrap().len(), 1);
         drop(reopened);
+        drop(handle);
+        drop(catalog);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn move_worker_active_check_tracks_and_reaps_leases_with_typed_error() {
+        let (root, catalog, handle) = fixture("move-worker-active-check", false);
+        assert!(
+            !handle
+                .reader_leases()
+                .is_move_active("move-active")
+                .unwrap()
+        );
+        let lease = handle.claim_volume_move("move-active").unwrap();
+        assert!(
+            handle
+                .reader_leases()
+                .is_move_active("move-active")
+                .unwrap()
+        );
+        let Err(duplicate) = handle.claim_volume_move("move-active") else {
+            panic!("active move worker claim unexpectedly succeeded");
+        };
+        assert!(duplicate.is::<MoveWorkerActive>());
+        assert_eq!(
+            duplicate.to_string(),
+            "volume move worker is already active"
+        );
+        drop(lease);
+        assert!(
+            !handle
+                .reader_leases()
+                .is_move_active("move-active")
+                .unwrap()
+        );
         drop(handle);
         drop(catalog);
         std::fs::remove_dir_all(root).unwrap();

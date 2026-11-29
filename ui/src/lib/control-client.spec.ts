@@ -2299,6 +2299,129 @@ describe('ControlClient', () => {
 		await client.close();
 	});
 
+	it('recovers from transient disconnected state within the grace period without reconnecting', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession.mockResolvedValueOnce({ session_id: 'first', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		const states: string[] = [];
+		client.onAccessState((state) => states.push(state.status));
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(3_999);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+
+		peer.connectionState = 'connected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+		expect(api.deleteSession).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+
+		await client.close();
+		expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith('first', 'retained-bearer');
+	});
+
+	it('escalates a sustained disconnected peer after the bounded grace timeout without resetting on repeated events', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'first', answer })
+			.mockResolvedValueOnce({ session_id: 'restored', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		const states: string[] = [];
+		client.onAccessState((state) => states.push(state.status));
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(2_000);
+		peer.connectionState = 'connecting';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(states.at(-1)).toBe('authenticated'));
+		expect(states.slice(-2)).toEqual(['checking', 'authenticated']);
+		expect(api.createSession).toHaveBeenCalledTimes(2);
+		expect(api.createSession).toHaveBeenLastCalledWith(
+			expect.any(Object),
+			'retained-bearer',
+			'first'
+		);
+		expect(vi.getTimerCount()).toBe(0);
+
+		await client.close();
+	});
+
+	it.each(['failed', 'closed', 'control-channel', 'reliable-data'] as const)(
+		'escalates immediately on %s even while disconnect grace is pending',
+		async (trigger) => {
+			vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+			const answer = { type: 'answer', sdp: 'v=0' };
+			api.createSession
+				.mockResolvedValueOnce({ session_id: 'first', answer })
+				.mockResolvedValueOnce({ session_id: 'restored', answer });
+			api.deleteSession.mockResolvedValue(undefined);
+			const client = new ControlClient();
+			const states: string[] = [];
+			client.onAccessState((state) => states.push(state.status));
+			await client.signIn('retained-bearer');
+			const peer = FakePeerConnection.latest!;
+			vi.useFakeTimers();
+
+			peer.connectionState = 'disconnected';
+			peer.onconnectionstatechange?.();
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(api.createSession).toHaveBeenCalledTimes(1);
+
+			if (trigger === 'failed' || trigger === 'closed') {
+				peer.connectionState = trigger;
+				peer.onconnectionstatechange?.();
+			} else {
+				peer.channels.find((channel) => channel.label === trigger)!.close();
+			}
+			expect(states.at(-1)).toBe('checking');
+			await vi.waitFor(() => expect(states.at(-1)).toBe('authenticated'));
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+			expect(vi.getTimerCount()).toBe(0);
+
+			await client.close();
+		}
+	);
+
+	it('cancels a pending disconnect grace timer when the client closes', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession.mockResolvedValueOnce({ session_id: 'first', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		expect(vi.getTimerCount()).toBe(1);
+
+		await client.close();
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([false, true])(
 		'ends a lost replacement before capabilities (channel open: %s)',
 		async (opened) => {

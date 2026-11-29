@@ -14,7 +14,7 @@ pub(super) const MAX_AGE: Duration = Duration::from_millis(250);
 const _: () = assert!(MAX_AGE.as_millis() >= crate::cameras::MAX_LIVE_AUDIO_OFFSET_MS as u128 + 50);
 // Per camera profile across listeners: bound encoded video bursts by both byte
 // count and frame count, and reserve a separate smaller budget for audio units.
-const MAX_VIDEO_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_VIDEO_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 256 * 1024;
 const MAX_FRAMES: usize = 128;
 

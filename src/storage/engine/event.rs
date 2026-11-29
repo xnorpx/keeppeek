@@ -778,20 +778,52 @@ impl WriterWorker {
                 }
             }
         }
-        for count in 0..32 {
-            let Some(output) = self
-                .event_recordings
-                .as_mut()
-                .and_then(|runtime| runtime.next_output(now))
-            else {
-                return count;
+        let processed = 'drain: {
+            for count in 0..32 {
+                let Some(output) = self
+                    .event_recordings
+                    .as_mut()
+                    .and_then(|runtime| runtime.next_output(now))
+                else {
+                    break 'drain count;
+                };
+                match output {
+                    EventOutput::Frame { identity, frame } => {
+                        self.write_event_frame(identity, frame);
+                    }
+                    EventOutput::Finish { identity, end } => {
+                        self.finish_event_recording(identity, end);
+                    }
+                }
+            }
+            32
+        };
+        self.flush_event_batch_catalogs();
+        processed
+    }
+
+    fn flush_event_batch_catalogs(&mut self) {
+        let mut failed = Vec::new();
+        for (key, pipeline) in &mut self.pipelines {
+            if !self
+                .event_sources
+                .contains_key(&pipeline.identity.source_id)
+            {
+                continue;
+            }
+            let Some(writer) = &mut pipeline.medium_term else {
+                continue;
             };
-            match output {
-                EventOutput::Frame { identity, frame } => self.write_event_frame(identity, frame),
-                EventOutput::Finish { identity, end } => self.finish_event_recording(identity, end),
+            writer.set_catalog_batching(false);
+            if let Err(error) = writer.flush_catalog_fragments() {
+                failed.push((key.clone(), pipeline.identity.source_id.clone(), error));
             }
         }
-        32
+        for (key, source, error) in failed {
+            self.health.note_failure(&key, &error.to_string());
+            self.admission.note_writer_failure(&source);
+            self.invalidate_event_source(&source, PreRecordReason::WriterFailure);
+        }
     }
 
     fn write_event_frame(&mut self, identity: RecordingStreamIdentity, frame: RecordingFrame) {
@@ -802,7 +834,7 @@ impl WriterWorker {
         let key = identity.storage_key.clone();
         self.pipeline_for(&identity);
         self.health.note_attempt(&key);
-        match self.write_frame_to_pipeline(&key, frame, true) {
+        match self.write_frame_to_pipeline(&key, frame, true, true) {
             Ok(progress) => progress.report(&self.health, &key),
             Err(error) => {
                 self.health.note_failure(&key, &error.to_string());

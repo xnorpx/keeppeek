@@ -43,6 +43,11 @@ CREATE INDEX IF NOT EXISTS storage_volume_allocation_volume
     ON storage_volume_allocations(volume_id, state);
 CREATE INDEX IF NOT EXISTS storage_volume_object_page
     ON storage_volume_allocations(volume_id, state, kind, object_id);
+CREATE INDEX IF NOT EXISTS storage_volume_allocations_reserved
+    ON storage_volume_allocations(kind, operation) WHERE state = 'reserved';
+CREATE INDEX IF NOT EXISTS storage_active_recording_paths
+    ON storage_volume_allocations(kind, destination_path COLLATE NOCASE)
+    WHERE kind = 'recording' AND state != 'cancelled';
 CREATE INDEX IF NOT EXISTS storage_volume_maintenance_path
     ON recording_maintenance_claims(replace(path, char(92), '/') COLLATE NOCASE) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS storage_volume_cleanup_path
@@ -58,21 +63,30 @@ AFTER INSERT ON storage_volume_allocations BEGIN
         SET pending_count = pending_count + CASE WHEN NEW.state = 'reserved' THEN 1 ELSE 0 END
         WHERE singleton = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS storage_volume_allocation_maintenance_fence
+DROP TRIGGER IF EXISTS storage_volume_allocation_maintenance_fence;
+CREATE TRIGGER storage_volume_allocation_maintenance_fence
 BEFORE INSERT ON storage_volume_allocations
 WHEN NEW.kind = 'recording' AND (
     EXISTS (SELECT 1 FROM recording_maintenance_claims
-        WHERE active = 1 AND (recording_id = NEW.object_id
-            OR replace(path, char(92), '/') = NEW.destination_path COLLATE NOCASE))
-    OR EXISTS (SELECT 1 FROM recording_files WHERE cleanup_pending = 1
-        AND (id = NEW.object_id OR replace(path, char(92), '/') = NEW.destination_path COLLATE NOCASE))
+        WHERE active = 1 AND recording_id = NEW.object_id)
+    OR EXISTS (SELECT 1 FROM recording_maintenance_claims
+        WHERE active = 1 AND replace(path, char(92), '/') = NEW.destination_path COLLATE NOCASE)
+    OR EXISTS (SELECT 1 FROM recording_files
+        WHERE cleanup_pending = 1 AND id = NEW.object_id)
+    OR EXISTS (SELECT 1 FROM recording_files
+        WHERE cleanup_pending = 1 AND replace(path, char(92), '/') = NEW.destination_path COLLATE NOCASE)
 )
 BEGIN SELECT RAISE(ABORT, 'recording maintenance conflicts with allocation'); END;
-CREATE TRIGGER IF NOT EXISTS storage_volume_maintenance_allocation_fence
+DROP TRIGGER IF EXISTS storage_volume_maintenance_allocation_fence;
+CREATE TRIGGER storage_volume_maintenance_allocation_fence
 BEFORE INSERT ON recording_maintenance_claims
-WHEN EXISTS (SELECT 1 FROM storage_volume_allocations
-    WHERE kind = 'recording' AND state != 'cancelled'
-        AND (object_id = NEW.recording_id OR destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE))
+WHEN (
+    EXISTS (SELECT 1 FROM storage_volume_allocations
+        WHERE kind = 'recording' AND object_id = NEW.recording_id AND state != 'cancelled')
+    OR EXISTS (SELECT 1 FROM storage_volume_allocations
+        WHERE destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE
+          AND kind = 'recording' AND state NOT IN ('cancelled'))
+)
 AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a
     JOIN storage_volume_bindings b ON b.id=a.volume_id AND b.generation=a.generation
     WHERE a.operation=NEW.volume_operation AND a.kind='recording' AND a.state='published'
@@ -83,22 +97,36 @@ AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a
         AND NOT EXISTS (SELECT 1 FROM storage_recording_retirements r WHERE r.recording_id=NEW.recording_id AND r.acknowledged=0)
         AND NOT EXISTS (SELECT 1 FROM storage_recording_recovery r WHERE r.recording_id=NEW.recording_id AND r.complete=0))
 BEGIN SELECT RAISE(ABORT, 'volume ownership requires volume maintenance'); END;
-CREATE TRIGGER IF NOT EXISTS storage_volume_recording_update_fence
+DROP TRIGGER IF EXISTS storage_volume_recording_update_fence;
+CREATE TRIGGER storage_volume_recording_update_fence
 BEFORE UPDATE ON recording_files
-WHEN EXISTS (SELECT 1 FROM storage_volume_allocations
-    WHERE kind = 'recording' AND state != 'cancelled'
-        AND (((NEW.cleanup_pending != OLD.cleanup_pending OR NEW.cleanup_pending = 1)
-            AND (object_id = OLD.id OR destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE
-                OR destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE))
-            OR (object_id = OLD.id AND state = 'published' AND (NEW.path != OLD.path OR NEW.id != OLD.id
-                OR NEW.finalized != OLD.finalized OR NEW.file_bytes != OLD.file_bytes
-                OR NEW.file_identity IS NOT OLD.file_identity))))
+WHEN (
+    (NEW.cleanup_pending != OLD.cleanup_pending OR NEW.cleanup_pending = 1)
+    AND (
+        EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE kind = 'recording' AND object_id = OLD.id AND state != 'cancelled')
+        OR EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE
+              AND kind = 'recording' AND state NOT IN ('cancelled'))
+        OR EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE
+              AND kind = 'recording' AND state NOT IN ('cancelled'))
+    )
+) OR (
+    (NEW.path != OLD.path OR NEW.id != OLD.id OR NEW.finalized != OLD.finalized
+        OR NEW.file_bytes != OLD.file_bytes OR NEW.file_identity IS NOT OLD.file_identity)
+    AND EXISTS (SELECT 1 FROM storage_volume_allocations
+        WHERE kind = 'recording' AND object_id = OLD.id AND state = 'published')
+)
 BEGIN SELECT RAISE(ABORT, 'volume ownership requires a location transition'); END;
-CREATE TRIGGER IF NOT EXISTS storage_volume_recording_delete_fence
+DROP TRIGGER IF EXISTS storage_volume_recording_delete_fence;
+CREATE TRIGGER storage_volume_recording_delete_fence
 BEFORE DELETE ON recording_files
 WHEN EXISTS (SELECT 1 FROM storage_volume_allocations
-    WHERE kind = 'recording' AND state != 'cancelled'
-        AND (object_id = OLD.id OR destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE))
+    WHERE kind = 'recording' AND object_id = OLD.id AND state != 'cancelled')
+  OR EXISTS (SELECT 1 FROM storage_volume_allocations
+    WHERE destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE
+      AND kind = 'recording' AND state NOT IN ('cancelled'))
 BEGIN SELECT RAISE(ABORT, 'volume ownership requires volume maintenance'); END;
 DROP TRIGGER IF EXISTS storage_volume_allocation_update;
 CREATE TRIGGER storage_volume_allocation_update

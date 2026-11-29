@@ -50,10 +50,8 @@ impl Background {
         }
     }
 
-    pub(in crate::storage::engine) fn wake(&self) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.try_send(());
-        }
+    pub(in crate::storage::engine) fn waker(&self) -> Option<mpsc::SyncSender<()>> {
+        self.sender.clone()
     }
 
     pub(in crate::storage::engine) fn take_published(&self) -> bool {

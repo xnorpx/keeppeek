@@ -1,8 +1,10 @@
+import { untrack } from 'svelte';
 import { create, equals, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ApiRequestError, createSession, deleteSession } from './api';
 import { AacAudioPlayback } from './audio-playback';
 import { replaceKnownCamera } from './camera-inventory';
 import { liveVariant, safeBitrate } from './live-quality';
+import { isEdgeOnWindows } from './recorded-playback-policy';
 import {
 	ControlEnvelopeSchema,
 	CameraControlCommandSchema,
@@ -40,6 +42,7 @@ import {
 import type { CreateResponse, LiveQuality } from './types';
 
 const controlTimeoutMs = 10_000;
+const disconnectGraceMs = 4_000;
 
 class MediaAdmissionError extends Error {}
 
@@ -81,12 +84,14 @@ export type LivePeerPlan = {
 	variantId?: 'main' | 'sub';
 	liveAudioPreviewOffsetMs?: number;
 	active?: boolean;
+	audio?: boolean;
 };
 
 export type LivePeerTrack = {
 	cameraId: string;
 	trackId: string;
 	audioTrackId: string;
+	audioEnabled?: boolean;
 	receiver: RTCRtpReceiver | null;
 	stream: MediaStream | null;
 	audioReceiver: RTCRtpReceiver | null;
@@ -198,6 +203,7 @@ export class LivePeer {
 			retry?: ReturnType<typeof setTimeout>;
 		}
 	>();
+	#disconnectTimer: { peer: RTCPeerConnection; timer: ReturnType<typeof setTimeout> } | null = null;
 	#sessionTransport: LiveSessionTransport;
 
 	constructor(sessionTransport: LiveSessionTransport = defaultSessionTransport) {
@@ -231,17 +237,28 @@ export class LivePeer {
 
 	configure(plans: LivePeerPlan[], intent: 'open' | 'reconcile' = 'open'): Promise<void> {
 		const nextPlans = plans
-			.map((plan) => ({ ...plan, active: plan.active ?? true }))
+			.map((plan) => ({
+				...plan,
+				active: plan.active ?? true,
+				audio: plan.audio === true
+			}))
 			.toSorted((left, right) => left.cameraId.localeCompare(right.cameraId));
 		const cameraIds = Object.create(null) as Record<string, true>;
+		let audioOwners = 0;
 		for (const plan of nextPlans) {
 			if (cameraIds[plan.cameraId]) {
 				return Promise.reject(new Error('Live peer plans must contain each camera at most once'));
 			}
 			cameraIds[plan.cameraId] = true;
+			if (plan.active && plan.audio) audioOwners += 1;
+		}
+		if (audioOwners > 1) {
+			return Promise.reject(new Error('Live peer plans may enable audio for at most one camera'));
 		}
 		const wasActive = this.#desiredPlans.some((plan) => plan.active);
 		this.setDesiredPlans(nextPlans);
+		// ponytail: Configure must not subscribe caller $effects to track state updates.
+		untrack(() => this.enforceAudioSuppression());
 		return this.enqueue(async () => {
 			if (this.#desiredPlans !== nextPlans) return;
 			const recovering = this.#recoveryAttempts > 0 || this.#recoveryStopped;
@@ -262,6 +279,39 @@ export class LivePeer {
 				throw error;
 			}
 		});
+	}
+
+	private activeAudioCameraId(): string | null {
+		let enabledCamera: string | null = null;
+		for (const plan of this.#desiredPlans) {
+			if (!plan.active || !plan.audio) continue;
+			if (enabledCamera !== null) return null;
+			enabledCamera = plan.cameraId;
+		}
+		return enabledCamera;
+	}
+
+	private isAudioEnabled(cameraId: string): boolean {
+		return this.activeAudioCameraId() === cameraId;
+	}
+
+	private enforceAudioSuppression(activeCameraId = this.activeAudioCameraId()): void {
+		for (const [cameraId, bindingId] of Object.entries(this.#audioBindingByCamera)) {
+			this.#audioPlaybackByBinding.get(bindingId)?.setMuted(cameraId !== activeCameraId);
+		}
+		for (const track of Object.values(this.tracks)) {
+			if (track.cameraId === activeCameraId) continue;
+			if (track.audioStream) {
+				for (const mediaTrack of track.audioStream.getAudioTracks()) mediaTrack.enabled = false;
+			}
+			if (track.audioEnabled || track.audioStream !== null || track.audioReceiver !== null) {
+				this.replaceTrack(track.cameraId, {
+					audioEnabled: false,
+					audioReceiver: null,
+					audioStream: null
+				});
+			}
+		}
 	}
 
 	private setDesiredPlans(plans: LivePeerPlan[]): void {
@@ -507,8 +557,53 @@ export class LivePeer {
 			this.#healthySince = { peer: this.#peer, at: performance.now() };
 	}
 
+	private clearDisconnectTimer(): void {
+		if (!this.#disconnectTimer) return;
+		clearTimeout(this.#disconnectTimer.timer);
+		this.#disconnectTimer = null;
+	}
+
+	private handlePeerDisconnectState(peer: RTCPeerConnection): void {
+		if (peer !== this.#peer) return;
+		const failedOrClosed =
+			['failed', 'closed'].includes(peer.connectionState) ||
+			['failed', 'closed'].includes(peer.iceConnectionState);
+		if (failedOrClosed) {
+			this.clearDisconnectTimer();
+			this.estimatedBitrateBps = null;
+			this.transportLost(peer);
+			return;
+		}
+		const disconnected =
+			peer.connectionState === 'disconnected' || peer.iceConnectionState === 'disconnected';
+		if (disconnected) {
+			this.estimatedBitrateBps = null;
+			if (this.#disconnectTimer?.peer !== peer) {
+				this.clearDisconnectTimer();
+				const timer = setTimeout(() => {
+					if (this.#disconnectTimer?.timer !== timer) return;
+					this.#disconnectTimer = null;
+					const stillDisconnected =
+						peer.connectionState === 'disconnected' ||
+						peer.connectionState === 'connecting' ||
+						peer.iceConnectionState === 'disconnected' ||
+						peer.iceConnectionState === 'checking';
+					if (peer === this.#peer && stillDisconnected) {
+						this.transportLost(peer);
+					}
+				}, disconnectGraceMs);
+				this.#disconnectTimer = { peer, timer };
+			}
+			return;
+		}
+		if (peer.connectionState !== 'connecting' && peer.iceConnectionState !== 'checking') {
+			this.clearDisconnectTimer();
+		}
+	}
+
 	private transportLost(owner: RTCPeerConnection): void {
 		if (owner !== this.#peer) return;
+		this.clearDisconnectTimer();
 		if (owner === this.#closingPeer) {
 			this.releaseLocalResources();
 			return;
@@ -573,7 +668,12 @@ export class LivePeer {
 			plans.map(async (plan) => {
 				const track = this.track(plan.cameraId);
 				if (!track) return;
+				const wantAudio = Boolean(plan.active && plan.audio);
+				const wasAudioEnabled = track.audioEnabled === true;
 				if (!plan.active) return;
+				if (!wasAudioEnabled && wantAudio) {
+					this.replaceTrack(plan.cameraId, { audioEnabled: true });
+				}
 				const variant = plan.variantId ?? null;
 				const timingChanged =
 					track.timingReconciliationNeeded ||
@@ -585,8 +685,22 @@ export class LivePeer {
 					track.requestedQuality === plan.quality &&
 					track.requestedVariantId === variant
 				) {
-					if (track.audioAdmission === 'retry' && plan.liveAudioPreviewOffsetMs === undefined)
+					if (wantAudio && !wasAudioEnabled && track.audioVariantId === undefined) {
+						await this.subscribeAudio(
+							plan.cameraId,
+							track.audioTrackId,
+							variant,
+							plan.liveAudioPreviewOffsetMs,
+							false
+						);
 						this.followActiveAudio(plan.cameraId, true);
+					} else if (
+						wantAudio &&
+						track.audioAdmission === 'retry' &&
+						plan.liveAudioPreviewOffsetMs === undefined
+					) {
+						this.followActiveAudio(plan.cameraId, true);
+					}
 					return;
 				}
 				try {
@@ -653,11 +767,28 @@ export class LivePeer {
 			await Promise.all(
 				plans.flatMap((plan) => {
 					const track = this.track(plan.cameraId);
-					return !plan.active && track?.subscribed
-						? [this.unsubscribeTrack(plan.cameraId, track.trackId)]
-						: [];
+					if (!plan.active && track?.subscribed) {
+						return [this.unsubscribeTrack(plan.cameraId, track.trackId)];
+					}
+					if (!plan.active || !plan.audio) {
+						this.clearAudioSync(plan.cameraId);
+						if (
+							track?.subscribed &&
+							(track.audioVariantId !== undefined || track.audioAdmission === 'admitted')
+						) {
+							return [
+								this.unsubscribeAudio(plan.cameraId, track.audioTrackId).then(() => {
+									this.replaceTrack(plan.cameraId, { audioEnabled: false });
+								})
+							];
+						}
+						this.releaseAudio(plan.cameraId);
+						this.replaceTrack(plan.cameraId, { audioEnabled: false });
+					}
+					return [];
 				})
 			);
+			this.enforceAudioSuppression();
 		} catch (error) {
 			const sessionToken = this.releaseLocalResources();
 			this.error = 'Unable to release live streams';
@@ -763,6 +894,7 @@ export class LivePeer {
 					cameraId: track.cameraId,
 					trackId: track.trackId,
 					audioTrackId: track.audioTrackId,
+					audioEnabled: Boolean(track.active && track.audio),
 					receiver: null,
 					stream: null,
 					audioReceiver: null,
@@ -787,23 +919,27 @@ export class LivePeer {
 			this.#trackEventByMid[event.transceiver.mid] = event;
 			const cameraId =
 				this.#cameraByMid[event.transceiver.mid] ?? this.#audioCameraByMid[event.transceiver.mid];
-			if (!cameraId) return;
+			if (!cameraId) {
+				if (event.track?.kind === 'audio') {
+					event.track.enabled = false;
+					for (const track of event.streams.flatMap((stream) => stream.getAudioTracks())) {
+						track.enabled = false;
+					}
+				}
+				return;
+			}
 			if (event.track?.kind === 'audio') this.attachAudioTrackEvent(cameraId, event);
 			else this.attachTrackEvent(cameraId, event);
 		};
 		peer.onconnectionstatechange = () => {
 			if (peer !== this.#peer) return;
 			this.connectionState = peer.connectionState;
-			if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) {
-				this.transportLost(peer);
-			}
+			this.handlePeerDisconnectState(peer);
 		};
 		peer.oniceconnectionstatechange = () => {
 			if (peer !== this.#peer) return;
 			this.iceConnectionState = peer.iceConnectionState;
-			if (['disconnected', 'failed', 'closed'].includes(peer.iceConnectionState)) {
-				this.transportLost(peer);
-			}
+			this.handlePeerDisconnectState(peer);
 		};
 	}
 
@@ -985,6 +1121,20 @@ export class LivePeer {
 		confirmTiming: boolean
 	) {
 		const { cameraId } = plan;
+		if (!this.isAudioEnabled(cameraId)) {
+			if (liveAudioPreviewOffsetMs !== undefined) {
+				throw new Error('Enable camera audio before previewing audio timing.');
+			}
+			this.clearAudioSync(cameraId);
+			this.releaseAudio(cameraId);
+			this.replaceTrack(cameraId, {
+				liveAudioPreviewOffsetMs: undefined,
+				timingReconciliationNeeded: false,
+				restoredSavedTiming: false,
+				audioEnabled: false
+			});
+			return;
+		}
 		if (liveAudioPreviewOffsetMs !== undefined) {
 			if (variantId === null) throw new Error('Choose a video profile for timing preview.');
 			await this.waitForPreviewProfile(plan, variantId);
@@ -1021,6 +1171,7 @@ export class LivePeer {
 			current.activeStream !== selectedStream
 				? selectedStream
 				: null;
+		this.clearVideoMid(cameraId, mid);
 		this.#cameraByMid[mid] = cameraId;
 		this.replaceTrack(cameraId, {
 			admissionError: null,
@@ -1081,6 +1232,10 @@ export class LivePeer {
 		previewOffset?: number,
 		confirmTiming = previewOffset !== undefined
 	): Promise<void> {
+		if (!this.isAudioEnabled(cameraId)) {
+			this.releaseAudio(cameraId);
+			return;
+		}
 		const lifetime = this.#peerLifetime.signal;
 		const sourceSessionId = this.#sourceSessionByCamera[cameraId];
 		if (!sourceSessionId) return;
@@ -1136,9 +1291,17 @@ export class LivePeer {
 		lifetime.throwIfAborted();
 		if (
 			owner !== this.#peer ||
+			!this.isAudioEnabled(cameraId) ||
 			this.#sourceSessionByCamera[cameraId] !== sourceSessionId ||
 			result?.case !== 'subscriptionResult'
 		) {
+			if (
+				owner === this.#peer &&
+				!this.isAudioEnabled(cameraId) &&
+				result?.case === 'subscriptionResult'
+			) {
+				await this.unsubscribeAudio(cameraId, subscriptionId).catch(() => undefined);
+			}
 			if (confirmTiming) throw new Error('Audio timing preview was not admitted.');
 			return;
 		}
@@ -1210,12 +1373,17 @@ export class LivePeer {
 				format.value.sampleRateHz,
 				format.value.channelCount
 			);
-			if (owner !== this.#peer || this.track(cameraId)?.audioSourceSessionId !== sourceSessionId) {
+			if (
+				owner !== this.#peer ||
+				!this.isAudioEnabled(cameraId) ||
+				this.track(cameraId)?.audioSourceSessionId !== sourceSessionId
+			) {
 				playback.close();
 				return;
 			}
 			this.#audioPlaybackByBinding.set(delivery.value.streamBindingId, playback);
 			this.#audioBindingByCamera[cameraId] = delivery.value.streamBindingId;
+			this.enforceAudioSuppression();
 		} catch (error) {
 			playback?.close();
 			if (requirePlayback)
@@ -1254,6 +1422,7 @@ export class LivePeer {
 		});
 		this.releaseAudio(cameraId);
 		this.clearAudioSync(cameraId);
+		this.clearVideoMid(cameraId);
 		this.#previewWaiters.get(cameraId)?.(new Error('The video subscription closed.'));
 		this.replaceTrack(cameraId, {
 			confirmedVideoVariant: undefined,
@@ -1267,6 +1436,12 @@ export class LivePeer {
 		});
 	}
 
+	private clearVideoMid(cameraId: string, keepMid?: string): void {
+		for (const [mid, sourceId] of Object.entries(this.#cameraByMid)) {
+			if (sourceId === cameraId && mid !== keepMid) delete this.#cameraByMid[mid];
+		}
+	}
+
 	private releaseAudioDecoder(cameraId: string): void {
 		const binding = this.#audioBindingByCamera[cameraId];
 		if (binding) {
@@ -1277,11 +1452,16 @@ export class LivePeer {
 	}
 
 	private releaseAudio(cameraId: string): void {
+		const current = this.track(cameraId);
+		if (current?.audioStream) {
+			for (const mediaTrack of current.audioStream.getAudioTracks()) mediaTrack.enabled = false;
+		}
 		this.releaseAudioDecoder(cameraId);
 		for (const [mid, sourceId] of Object.entries(this.#audioCameraByMid)) {
 			if (sourceId === cameraId) delete this.#audioCameraByMid[mid];
 		}
 		this.replaceTrack(cameraId, {
+			audioEnabled: this.isAudioEnabled(cameraId),
 			audioSourceSessionId: undefined,
 			audioVariantId: undefined,
 			audioDelivery: undefined,
@@ -1310,10 +1490,31 @@ export class LivePeer {
 
 	private attachAudioTrackEvent(cameraId: string, event: RTCTrackEvent): void {
 		const mediaTrack = event.track ?? event.receiver.track;
+		if (!this.isAudioEnabled(cameraId)) {
+			if (mediaTrack) mediaTrack.enabled = false;
+			for (const track of event.streams.flatMap((stream) => stream.getAudioTracks())) {
+				track.enabled = false;
+			}
+			this.replaceTrack(cameraId, {
+				audioEnabled: false,
+				audioReceiver: null,
+				audioStream: null
+			});
+			return;
+		}
+		if (mediaTrack) mediaTrack.enabled = true;
+		for (const track of event.streams.flatMap((stream) => stream.getAudioTracks())) {
+			track.enabled = true;
+		}
 		const stream = mediaTrack
 			? new MediaStream([mediaTrack])
 			: (event.streams[0] ?? new MediaStream());
-		this.replaceTrack(cameraId, { audioReceiver: event.receiver, audioStream: stream });
+		this.replaceTrack(cameraId, {
+			audioEnabled: true,
+			audioReceiver: event.receiver,
+			audioStream: stream
+		});
+		this.enforceAudioSuppression();
 	}
 
 	private async request(command: Request['command']): Promise<Ok['result']> {
@@ -1471,6 +1672,13 @@ export class LivePeer {
 
 	private followActiveAudio(cameraId: string, refresh = false): void {
 		const track = this.track(cameraId);
+		if (!this.isAudioEnabled(cameraId)) {
+			this.clearAudioSync(cameraId);
+			if (track?.audioVariantId !== undefined || track?.audioStream !== null) {
+				this.releaseAudio(cameraId);
+			}
+			return;
+		}
 		const source = this.#capabilities?.sourceSessions.find(
 			(item) => item.sourceSessionId === this.#sourceSessionByCamera[cameraId]
 		);
@@ -1500,7 +1708,8 @@ export class LivePeer {
 		void this.enqueue(async () => {
 			if (this.#audioSync.get(cameraId) !== pending) return;
 			const latest = this.track(cameraId);
-			if (!latest?.subscribed || this.calibratingAudio(cameraId)) return;
+			if (!this.isAudioEnabled(cameraId) || !latest?.subscribed || this.calibratingAudio(cameraId))
+				return;
 			pending.attempts++;
 			await this.subscribeAudio(cameraId, latest.audioTrackId, latest.activeStream);
 		})
@@ -1612,10 +1821,19 @@ export class LivePeer {
 		if (!(event.data instanceof ArrayBuffer)) return;
 		try {
 			const message = fromBinary(MessageSchema, new Uint8Array(event.data));
-			if (message.message.case !== 'audio' || message.message.value.message.case !== 'frame')
-				return;
-			const frame = message.message.value.message.value;
-			this.#audioPlaybackByBinding.get(frame.streamBindingId)?.push(frame);
+			if (message.message.case === 'audio' && message.message.value.message.case === 'frame') {
+				const frame = message.message.value.message.value;
+				const ownerCamera = Object.entries(this.#audioBindingByCamera).find(
+					([, bindingId]) => bindingId === frame.streamBindingId
+				)?.[0];
+				const playback = this.#audioPlaybackByBinding.get(frame.streamBindingId);
+				if (!playback) return;
+				if (!ownerCamera || !this.isAudioEnabled(ownerCamera)) {
+					playback.setMuted(true);
+					return;
+				}
+				playback.push(frame);
+			}
 		} catch (error) {
 			console.debug('Ignoring invalid WebRTC media data', error);
 		}
@@ -1651,6 +1869,18 @@ export class LivePeer {
 	private replaceTrack(cameraId: string, update: Partial<LivePeerTrack>): void {
 		const current = this.track(cameraId);
 		if (!current) return;
+		// ponytail: Skip allocating a fresh tracks map when no updated field changed.
+		let changed = false;
+		for (const [key, value] of Object.entries(update) as [
+			keyof LivePeerTrack,
+			LivePeerTrack[keyof LivePeerTrack]
+		][]) {
+			if (!Object.is(current[key], value)) {
+				changed = true;
+				break;
+			}
+		}
+		if (!changed) return;
 		this.tracks = { ...this.tracks, [cameraId]: { ...current, ...update } };
 	}
 
@@ -1679,6 +1909,7 @@ export class LivePeer {
 	}
 
 	private releaseLocalResources(): string | null {
+		this.clearDisconnectTimer();
 		this.#peerLifetime.abort(
 			new Error('The live connection changed. Send the command again if needed.')
 		);
@@ -1763,14 +1994,16 @@ function timingConfirmed(
 }
 
 function preferH265(transceiver: RTCRtpTransceiver): void {
+	if (isEdgeOnWindows()) return;
 	const codecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs;
 	if (!codecs || !transceiver.setCodecPreferences) return;
-	const h265 = codecs.filter((codec) => codec.mimeType.toLowerCase() === 'video/h265');
+	const isHevc = (mimeType: string) => {
+		const lower = mimeType.toLowerCase();
+		return lower === 'video/h265' || lower === 'video/hevc';
+	};
+	const h265 = codecs.filter((codec) => isHevc(codec.mimeType));
 	if (h265.length === 0) return;
-	transceiver.setCodecPreferences([
-		...h265,
-		...codecs.filter((codec) => codec.mimeType.toLowerCase() !== 'video/h265')
-	]);
+	transceiver.setCodecPreferences([...h265, ...codecs.filter((codec) => !isHevc(codec.mimeType))]);
 }
 
 function protoQuality(quality: LiveQuality): VideoQuality {

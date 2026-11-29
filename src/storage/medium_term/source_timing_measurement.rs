@@ -1,7 +1,6 @@
 use super::*;
 use crate::storage::segment::{RecordingRtpEpoch, RecordingRtpTime};
 use bytes::Bytes;
-use std::sync::Arc;
 
 const GOP_COUNT: u32 = 30;
 const VIDEO_HZ: u32 = 90_000;

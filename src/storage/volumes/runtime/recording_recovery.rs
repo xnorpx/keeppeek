@@ -8,6 +8,7 @@ use crate::storage::{
 };
 use std::time::{Duration, Instant};
 mod abandonment;
+pub(in crate::storage::volumes::runtime) use abandonment::UnindexedRecordingBytes;
 
 impl Manager {
     pub(super) fn recover_pending_recording(&self, operation: &str) -> anyhow::Result<bool> {
@@ -20,6 +21,19 @@ impl Manager {
         };
         if pending.owned.file_identity.is_none() {
             return self.release_unopened_recording(pending);
+        }
+        if pending.owned.materialized_bytes == 0
+            && pending.fragments.is_empty()
+            && pending.plan.is_none()
+            && self
+                .recording_root(&pending)?
+                .reclaim_empty_or_confirm_absent(&pending.owned.relative_key)
+                .is_ok()
+        {
+            self.inner
+                .catalog
+                .volume_location(Request::RecordingRecovery(Action::ReleaseUnopened(pending)))?;
+            return Ok(true);
         }
         let plan = if let Some(plan) = &pending.plan {
             plan.clone()
@@ -73,7 +87,7 @@ impl Manager {
 
     fn release_unopened_recording(&self, pending: Box<Pending>) -> anyhow::Result<bool> {
         self.recording_root(&pending)?
-            .confirm_absent(&[&pending.owned.relative_key])?;
+            .reclaim_empty_or_confirm_absent(&pending.owned.relative_key)?;
         self.inner
             .catalog
             .volume_location(Request::RecordingRecovery(Action::ReleaseUnopened(pending)))?;
@@ -114,10 +128,11 @@ impl Manager {
     }
 
     fn pending_recording(&self, operation: &str) -> anyhow::Result<Option<Box<Pending>>> {
-        let Reply::PendingRecording(pending) = self
-            .inner
-            .catalog
-            .volume_location(Request::RecordingRecovery(Action::Load(operation.into())))?
+        let Reply::PendingRecording(pending) =
+            self.inner.catalog.volume_location_read_only_retried(
+                Request::RecordingRecovery(Action::Load(operation.into())),
+                None,
+            )?
         else {
             anyhow::bail!("invalid pending recording reply");
         };

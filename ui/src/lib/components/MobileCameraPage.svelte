@@ -160,6 +160,7 @@
 						cameraId={camera.id}
 						{stream}
 						quality="auto"
+						audioEnabled
 						class="size-full overflow-hidden"
 					/>
 				{:else}
@@ -257,6 +258,7 @@
 						cameraId={camera.id}
 						{stream}
 						quality="auto"
+						audioEnabled
 						class="size-full overflow-hidden"
 					/>
 				{:else}

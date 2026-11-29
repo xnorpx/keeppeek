@@ -67,6 +67,34 @@ impl Root {
         self.sync()
     }
 
+    /// Reclaims a confined zero-byte regular file at `key`, or confirms no leaf is present.
+    ///
+    /// Preserves non-empty files, symlinks, reparse points, hard links, and non-regular entries
+    /// so unidentified bytes and external aliases are never destroyed.
+    ///
+    /// # Errors
+    /// Rejects unsafe keys, non-empty or non-regular leaves, hard links, changed roots, or failed
+    /// synchronization.
+    pub(crate) fn reclaim_empty_or_confirm_absent(&self, key: &str) -> anyhow::Result<()> {
+        validate_key(key)?;
+        self.sync()?;
+        if absent(&self.directory, key)? {
+            return self.sync();
+        }
+        self.revalidate()?;
+        let metadata = self.directory.symlink_metadata(key)?;
+        anyhow::ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0,
+            "owned leaf is still present"
+        );
+        let file = open_removal(&self.directory, key)?;
+        let identity = file_identity(&file)?;
+        anyhow::ensure!(file.metadata()?.len() == 0, "owned leaf is still present");
+        verify_named(&self.directory, key, &identity)?;
+        remove_named(&self.directory, key, file)?;
+        self.confirm_absent(&[key])
+    }
+
     /// Retires an exact owned leaf through a private, durable quarantine receipt.
     /// The caller must hold the move worker lease and authorize source retirement.
     /// Receipts remain until catalog acknowledgement; 4096 retained jobs stop new work.
@@ -546,15 +574,19 @@ fn rename(parent: &Dir, key: &str, directory: &Dir, file: &File) -> anyhow::Resu
 }
 
 fn remove(directory: &Dir, file: File) -> anyhow::Result<()> {
+    remove_named(directory, LEAF, file)
+}
+
+fn remove_named(directory: &Dir, name: &str, file: File) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
-        let _ = directory;
+        let _ = (directory, name);
         removal::windows::remove(cap_std::fs::File::from_std(file))?;
     }
     #[cfg(unix)]
     {
         use cap_fs_ext::MetadataExt;
-        directory.remove_file(LEAF)?;
+        directory.remove_file(name)?;
         anyhow::ensure!(
             cap_std::fs::File::from_std(file).metadata()?.nlink() == 0,
             "retirement unlink did not remove selected file"
@@ -562,7 +594,7 @@ fn remove(directory: &Dir, file: File) -> anyhow::Result<()> {
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (directory, file);
+        let _ = (directory, name, file);
         anyhow::bail!("retirement is unsupported");
     }
     Ok(())

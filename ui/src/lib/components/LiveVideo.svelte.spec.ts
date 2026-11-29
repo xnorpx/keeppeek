@@ -9,7 +9,7 @@ import {
 	LiveQualitySelectionReason,
 	type LiveQualityDiagnostics
 } from '$lib/proto/webrtc_pb';
-import type { CameraAudioAssets } from '$lib/stream-peer.svelte';
+import type { CameraAudioAssets, LivePeerTrack } from '$lib/stream-peer.svelte';
 import '../../app.css';
 
 const state = vi.hoisted(() => ({
@@ -20,20 +20,22 @@ const state = vi.hoisted(() => ({
 	playChime: vi.fn(),
 	quality: undefined as LiveQualityDiagnostics | undefined,
 	announceFailure: false,
-	requestedQuality: 'high' as 'auto' | 'high'
+	requestedQuality: 'high' as 'auto' | 'high',
+	trackOverride: null as (() => Partial<LivePeerTrack> | null) | null
 }));
 
 vi.mock('$lib/stream-peer-context', () => ({
 	useLivePeer: () => ({
-		track: () => ({
-			status: state.announceFailure ? 'live' : 'queued',
-			subscribed: false,
-			requestedQuality: state.requestedQuality,
-			activeStream: 'main',
-			estimatedBitrateBps: 123_000,
-			liveQuality: state.quality,
-			liveAudio: state.timing
-		}),
+		track: () =>
+			state.trackOverride?.() ?? {
+				status: state.announceFailure ? 'live' : 'queued',
+				subscribed: false,
+				requestedQuality: state.requestedQuality,
+				activeStream: 'main',
+				estimatedBitrateBps: 123_000,
+				liveQuality: state.quality,
+				liveAudio: state.timing
+			},
 		startTalkback: async () => {
 			throw new Error(
 				'The live connection changed. Check whether the command ran before trying again.'
@@ -332,5 +334,251 @@ describe('Live network estimate diagnostics', () => {
 		const dialogBounds = panel.closest('[role="dialog"]')!.getBoundingClientRect();
 		expect(dialogBounds.top).toBeGreaterThanOrEqual(0);
 		expect(dialogBounds.bottom).toBeLessThanOrEqual(844);
+	});
+});
+
+describe('Live frame readiness cover', () => {
+	function canvasStream(color: string): MediaStream {
+		const canvas = document.createElement('canvas');
+		canvas.width = 64;
+		canvas.height = 36;
+		const context = canvas.getContext('2d')!;
+		context.fillStyle = color;
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		return canvas.captureStream(15);
+	}
+
+	it('covers video pixels until requestVideoFrameCallback fires and re-covers when stream changes', async () => {
+		const firstStream = canvasStream('#00ff00');
+		const secondStream = canvasStream('#0000ff');
+		const currentTrack = $state<Partial<LivePeerTrack>>({
+			status: 'live',
+			subscribed: true,
+			requestedQuality: 'low',
+			activeStream: 'sub',
+			stream: firstStream
+		});
+		state.trackOverride = () => currentTrack;
+		const presented = vi.fn();
+		try {
+			const { container, unmount } = await render(LiveVideo, {
+				cameraId: 'front-door',
+				stream: 'sub',
+				class: 'h-48 w-80',
+				onframepresented: presented
+			});
+			const video = container.querySelector('video')!;
+			expect(container.querySelector('[data-live-frame-pending]')).not.toBeNull();
+			const initialRect = video.getBoundingClientRect();
+			expect(initialRect.width).toBeGreaterThan(0);
+			expect(initialRect.height).toBeGreaterThan(0);
+
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).toBeNull();
+			expect(presented).toHaveBeenCalled();
+			const readyRect = video.getBoundingClientRect();
+			expect(readyRect.width).toBe(initialRect.width);
+			expect(readyRect.height).toBe(initialRect.height);
+
+			currentTrack.stream = secondStream;
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).not.toBeNull();
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).toBeNull();
+			expect(video.getBoundingClientRect().width).toBe(initialRect.width);
+			expect(video.getBoundingClientRect().height).toBe(initialRect.height);
+
+			await unmount();
+		} finally {
+			state.trackOverride = null;
+			for (const track of [...firstStream.getTracks(), ...secondStream.getTracks()]) track.stop();
+		}
+	});
+
+	it.each(['loadeddata', 'timeupdate'] as const)(
+		'clears the pending frame cover on %s when requestVideoFrameCallback is absent',
+		async (eventName) => {
+			const stream = new MediaStream();
+			const currentTrack = $state<Partial<LivePeerTrack>>({
+				status: 'live',
+				subscribed: true,
+				requestedQuality: 'low',
+				activeStream: 'sub',
+				stream
+			});
+			state.trackOverride = () => currentTrack;
+			const originalDescriptor = Object.getOwnPropertyDescriptor(
+				HTMLVideoElement.prototype,
+				'requestVideoFrameCallback'
+			);
+			Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', {
+				configurable: true,
+				value: undefined
+			});
+			const presented = vi.fn();
+			try {
+				const { container, unmount } = await render(LiveVideo, {
+					cameraId: 'front-door',
+					stream: 'sub',
+					class: 'h-48 w-80',
+					onframepresented: presented
+				});
+				const video = container.querySelector('video')!;
+				expect(container.querySelector('[data-live-frame-pending]')).not.toBeNull();
+				Object.defineProperties(video, {
+					videoWidth: { configurable: true, value: 640 },
+					videoHeight: { configurable: true, value: 360 }
+				});
+				video.dispatchEvent(new Event(eventName));
+				await expect.poll(() => container.querySelector('[data-live-frame-pending]')).toBeNull();
+				expect(presented).toHaveBeenCalledWith({
+					width: 640,
+					height: 360,
+					stream: 'sub',
+					status: 'live'
+				});
+				await unmount();
+			} finally {
+				if (originalDescriptor) {
+					Object.defineProperty(
+						HTMLVideoElement.prototype,
+						'requestVideoFrameCallback',
+						originalDescriptor
+					);
+				}
+				state.trackOverride = null;
+			}
+		}
+	);
+
+	it('makes queued and unavailable overlays pointer-events-none and suppresses Queued in filmstrip mode', async () => {
+		state.trackOverride = () => ({
+			status: 'queued',
+			subscribed: false,
+			requestedQuality: 'low',
+			activeStream: 'sub',
+			estimatedBitrateBps: null
+		});
+		try {
+			const withOverlay = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'sub',
+				class: 'h-24 w-44'
+			});
+			const queuedLabel = Array.from(withOverlay.container.querySelectorAll('span')).find(
+				(el) => el.textContent?.trim() === 'Queued'
+			);
+			expect(queuedLabel).toBeTruthy();
+			expect(queuedLabel?.parentElement?.className).toContain('pointer-events-none');
+			await withOverlay.unmount();
+
+			const filmstrip = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'sub',
+				class: 'h-24 w-44',
+				showQueuedOverlay: false,
+				fallbackFrameUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
+			});
+			const texts = Array.from(filmstrip.container.querySelectorAll('span')).map((el) =>
+				el.textContent?.trim()
+			);
+			expect(texts).not.toContain('Queued');
+			expect(texts).not.toContain('RESTORING');
+			expect(filmstrip.container.querySelector('[data-peek-cached-frame]')).not.toBeNull();
+			await filmstrip.unmount();
+		} finally {
+			state.trackOverride = null;
+		}
+	});
+
+	it('layers freshly captured frozen frames above stale fallback frames when evicted', async () => {
+		const canvas = document.createElement('canvas');
+		canvas.width = 64;
+		canvas.height = 36;
+		const context = canvas.getContext('2d')!;
+		context.fillStyle = '#00ff00';
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		const stream = canvas.captureStream(15);
+		const currentTrack = $state<Partial<LivePeerTrack>>({
+			status: 'live',
+			subscribed: true,
+			requestedQuality: 'low',
+			activeStream: 'sub',
+			stream
+		});
+		state.trackOverride = () => currentTrack;
+		try {
+			const { container, unmount } = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'sub',
+				class: 'h-24 w-44',
+				showQueuedOverlay: false,
+				fallbackFrameUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
+			});
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).toBeNull();
+
+			currentTrack.status = 'queued';
+			currentTrack.subscribed = false;
+			currentTrack.stream = undefined;
+
+			await expect
+				.poll(() =>
+					Array.from(container.querySelectorAll('img')).find((img) =>
+						img.getAttribute('src')?.startsWith('blob:')
+					)
+				)
+				.toBeDefined();
+			const cachedImg = container.querySelector<HTMLImageElement>('[data-peek-cached-frame]')!;
+			const frozenImg = Array.from(container.querySelectorAll('img')).find((img) =>
+				img.getAttribute('src')?.startsWith('blob:')
+			)!;
+			expect(Number(getComputedStyle(frozenImg).zIndex)).toBeGreaterThan(
+				Number(getComputedStyle(cachedImg).zIndex)
+			);
+			await unmount();
+		} finally {
+			state.trackOverride = null;
+			for (const track of stream.getTracks()) track.stop();
+		}
+	});
+
+	it('mutes and clears audio unless audioEnabled and track audio are both active', async () => {
+		const context = new AudioContext();
+		const destination = context.createMediaStreamDestination();
+		const audioStream = destination.stream;
+		const currentTrack = $state<Partial<LivePeerTrack>>({
+			status: 'live',
+			subscribed: true,
+			requestedQuality: 'low',
+			activeStream: 'sub',
+			audioEnabled: true,
+			audioStream
+		});
+		state.trackOverride = () => currentTrack;
+		try {
+			const overview = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'sub'
+			});
+			const overviewAudio = overview.container.querySelector<HTMLAudioElement>('audio')!;
+			expect(overviewAudio.muted).toBe(true);
+			expect(overviewAudio.srcObject).toBeNull();
+			await overview.unmount();
+
+			const focused = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'main',
+				audioEnabled: true
+			});
+			const focusedAudio = focused.container.querySelector<HTMLAudioElement>('audio')!;
+			await expect.poll(() => focusedAudio.srcObject).toBe(audioStream);
+			expect(focusedAudio.muted).toBe(false);
+
+			currentTrack.audioEnabled = false;
+			await expect.poll(() => focusedAudio.srcObject).toBeNull();
+			expect(focusedAudio.muted).toBe(true);
+			await focused.unmount();
+		} finally {
+			state.trackOverride = null;
+			for (const track of audioStream.getTracks()) track.stop();
+			await context.close();
+		}
 	});
 });

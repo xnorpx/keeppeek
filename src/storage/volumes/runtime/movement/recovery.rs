@@ -73,13 +73,7 @@ impl Manager {
             bytes: job.destination.bytes,
             _writer_lease: None,
         };
-        let mut output = ReservedFile {
-            reservation,
-            file,
-            evidence: RefCell::new(None),
-            published: Cell::new(false),
-            failed: false,
-        };
+        let output = ReservedFile::new(file, reservation);
         output.checkpoint()?;
         self.finish_copy(&job.source, input, output, deadline, cancelled)
     }

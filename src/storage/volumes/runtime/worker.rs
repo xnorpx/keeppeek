@@ -3,7 +3,7 @@
 use super::Manager;
 use crate::storage::catalog::locations::{Reply, Request, moves::Page};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,6 +16,8 @@ use std::{
 const QUEUE_CAPACITY: usize = 64;
 const SCAN_LIMIT: usize = 4_096;
 const SCAN_INTERVAL: Duration = Duration::from_secs(60);
+const FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(1);
+const UNINDEXED_BACKOFF_MAX: Duration = Duration::from_secs(3_600);
 
 #[cfg(test)]
 mod archive_tests;
@@ -121,14 +123,19 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
             || manager.inner.rescan_requested.swap(false, Ordering::AcqRel)
         {
             scan.wake();
-            worked = true;
         }
         if cancelled.load(Ordering::Acquire) {
             break;
         }
         match scan.next(&manager) {
             Ok(Some(id)) => {
-                process(&manager, &id, cancelled);
+                let now = Instant::now();
+                if scan.is_backed_off(&id, now) {
+                    continue;
+                }
+                let warn_unindexed = !scan.has_logged_unindexed(&id);
+                let outcome = run_job(&manager, &id, cancelled, warn_unindexed);
+                scan.record_outcome(&id, outcome, Instant::now());
                 worked = true;
             }
             Ok(None) => {}
@@ -138,7 +145,7 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
             }
         }
         if !worked {
-            match receiver.recv_timeout(Duration::from_millis(250)) {
+            match receiver.recv_timeout(scan.idle_wait(Instant::now())) {
                 Ok(()) => scan.wake(),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -147,15 +154,62 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobOutcome {
+    Completed,
+    Deferred,
+    Failed,
+    Unindexed,
+}
+
+#[cfg(test)]
 fn process(manager: &Manager, id: &str, cancelled: &AtomicBool) {
+    let _ = run_job(manager, id, cancelled, true);
+}
+
+fn run_job(
+    manager: &Manager,
+    id: &str,
+    cancelled: &AtomicBool,
+    warn_unindexed: bool,
+) -> JobOutcome {
     if cancelled.load(Ordering::Acquire) {
-        return;
+        return JobOutcome::Deferred;
     }
-    // ponytail: The periodic journal scan retries failures; this worker need not sleep per job.
-    if let Err(error) = execute(manager, id, cancelled)
-        && !cancelled.load(Ordering::Acquire)
-    {
-        tracing::warn!(job_id = id, %error, "volume move attempt failed; journal retained for next scan");
+    if matches!(
+        manager.inner.catalog.reader_leases().is_move_active(id),
+        Ok(true)
+    ) {
+        return JobOutcome::Deferred;
+    }
+    match execute(manager, id, cancelled) {
+        Ok(()) => JobOutcome::Completed,
+        Err(error) => {
+            if cancelled.load(Ordering::Acquire) {
+                return JobOutcome::Deferred;
+            }
+            if error.is::<crate::storage::catalog::readers::MoveWorkerActive>() {
+                return JobOutcome::Deferred;
+            }
+            if error.is::<super::recording_recovery::UnindexedRecordingBytes>() {
+                if warn_unindexed {
+                    tracing::warn!(
+                        job_id = id,
+                        %error,
+                        "volume move attempt failed; backing off further unindexed recovery checks"
+                    );
+                } else {
+                    tracing::debug!(
+                        job_id = id,
+                        %error,
+                        "volume move attempt failed; unindexed recovery still backed off"
+                    );
+                }
+                return JobOutcome::Unindexed;
+            }
+            tracing::warn!(job_id = id, %error, "volume move attempt failed; journal retained for next scan");
+            JobOutcome::Failed
+        }
     }
 }
 
@@ -175,15 +229,19 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
     if manager.retire_unused_image(id)? {
         return Ok(());
     }
-    if !manager.admit_archive(id)? {
-        return Ok(());
+    match manager.admit_archive(id)? {
+        super::archive::ArchiveStep::Completed => return Ok(()),
+        super::archive::ArchiveStep::NotPending | super::archive::ArchiveStep::Admitted => {}
     }
-    let Reply::Move(job) = manager
+    let Reply::OptionalMove(job) = manager
         .inner
         .catalog
-        .volume_location(Request::Move(id.to_owned()))?
+        .volume_location_read_only_retried(Request::FindMove(id.to_owned()), None)?
     else {
         anyhow::bail!("invalid move journal reply");
+    };
+    let Some(job) = job else {
+        return Ok(());
     };
     if job.cancellation_requested {
         return manager.finish_cancelled_move(id);
@@ -204,6 +262,13 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FailureState {
+    attempts: u32,
+    retry_after: Instant,
+    unindexed: bool,
+}
+
 struct Scan {
     after: Option<String>,
     pending: VecDeque<String>,
@@ -211,6 +276,8 @@ struct Scan {
     next: Instant,
     active: bool,
     rescan_after_pass: bool,
+    failures: HashMap<String, FailureState>,
+    pass_seen: HashSet<String>,
 }
 
 impl Scan {
@@ -222,6 +289,8 @@ impl Scan {
             next: Instant::now(),
             active: false,
             rescan_after_pass: false,
+            failures: HashMap::new(),
+            pass_seen: HashSet::new(),
         }
     }
 
@@ -234,6 +303,73 @@ impl Scan {
         self.active = false;
         self.pending.clear();
         self.next = Instant::now() + SCAN_INTERVAL;
+        if let Some(earliest_retry) = self
+            .failures
+            .values()
+            .filter_map(|state| {
+                (state.attempts > 0 && !state.unindexed).then_some(state.retry_after)
+            })
+            .min()
+        {
+            self.next = self.next.min(earliest_retry);
+        }
+    }
+
+    fn is_backed_off(&self, id: &str, now: Instant) -> bool {
+        self.failures
+            .get(id)
+            .is_some_and(|state| now < state.retry_after)
+    }
+
+    fn has_logged_unindexed(&self, id: &str) -> bool {
+        self.failures.get(id).is_some_and(|state| state.unindexed)
+    }
+
+    fn record_outcome(&mut self, id: &str, outcome: JobOutcome, now: Instant) {
+        match outcome {
+            JobOutcome::Completed | JobOutcome::Deferred => {
+                // ponytail: Deferred jobs hold an active lease; keep periodic SCAN_INTERVAL
+                // cadence instead of 1 Hz scans, and clear backoff so lease-release wakes act now.
+                self.failures.remove(id);
+            }
+            JobOutcome::Failed | JobOutcome::Unindexed => {
+                if self.failures.len() >= SCAN_LIMIT && !self.failures.contains_key(id) {
+                    return;
+                }
+                let unindexed = outcome == JobOutcome::Unindexed;
+                let prev = self.failures.get(id).copied();
+                let attempts = match prev {
+                    Some(state) if state.unindexed == unindexed => state.attempts.saturating_add(1),
+                    _ => 1,
+                };
+                let shift = attempts.saturating_sub(1).min(6);
+                let delay = if unindexed {
+                    SCAN_INTERVAL
+                        .saturating_mul(1 << shift)
+                        .min(UNINDEXED_BACKOFF_MAX)
+                } else {
+                    FAILURE_BACKOFF_BASE
+                        .saturating_mul(1 << shift)
+                        .min(SCAN_INTERVAL)
+                };
+                self.failures.insert(
+                    id.to_owned(),
+                    FailureState {
+                        attempts,
+                        retry_after: now + delay,
+                        unindexed: unindexed || prev.is_some_and(|state| state.unindexed),
+                    },
+                );
+            }
+        }
+    }
+
+    fn idle_wait(&self, now: Instant) -> Duration {
+        const IDLE_POLL_MAX: Duration = Duration::from_millis(250);
+        if self.active || self.next <= now {
+            return IDLE_POLL_MAX;
+        }
+        self.next.saturating_duration_since(now).min(IDLE_POLL_MAX)
     }
 
     fn next(&mut self, manager: &Manager) -> anyhow::Result<Option<String>> {
@@ -244,6 +380,9 @@ impl Scan {
             manager.recover_roots()?;
             manager.check_recording_pressure();
             self.seen = 0;
+            if self.after.is_none() {
+                self.pass_seen.clear();
+            }
             self.active = true;
         }
         if let Some(id) = self.pending.pop_front() {
@@ -253,15 +392,14 @@ impl Scan {
             self.defer();
             return Ok(None);
         }
-        let Reply::PendingMoves(jobs) =
-            manager
-                .inner
-                .catalog
-                .volume_location(Request::PendingMoves(Page {
-                    after: self.after.clone(),
-                    limit: QUEUE_CAPACITY as u16,
-                    include_terminal: false,
-                }))?
+        let Reply::PendingMoves(jobs) = manager.inner.catalog.volume_location_read_only_retried(
+            Request::PendingMoves(Page {
+                after: self.after.clone(),
+                limit: QUEUE_CAPACITY as u16,
+                include_terminal: false,
+            }),
+            None,
+        )?
         else {
             anyhow::bail!("invalid move scan reply");
         };
@@ -271,6 +409,8 @@ impl Scan {
         );
         if jobs.is_empty() {
             self.after = None;
+            self.failures.retain(|id, _| self.pass_seen.contains(id));
+            self.pass_seen.clear();
             self.defer();
             // ponytail: Coalesce wakes without restarting a pass or starving later jobs.
             if std::mem::take(&mut self.rescan_after_pass) {
@@ -280,6 +420,11 @@ impl Scan {
         }
         self.after = jobs.last().cloned();
         self.seen += jobs.len();
+        for id in &jobs {
+            if self.pass_seen.len() < SCAN_LIMIT {
+                self.pass_seen.insert(id.clone());
+            }
+        }
         self.pending.extend(jobs);
         Ok(self.pending.pop_front())
     }
@@ -421,6 +566,199 @@ mod tests {
         assert!(!fixture.destination.path.exists());
         assert!(!fixture.destination.path.with_extension("tmp").exists());
         assert!(fixture.source_path.exists());
+        fixture.catalog.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn process_skips_actively_leased_operation_without_warning_or_catalog_churn()
+    -> anyhow::Result<()> {
+        use std::sync::atomic::AtomicUsize;
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for Warnings {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let fixture = fixture()?;
+        let _lease = fixture
+            .catalog
+            .handle()
+            .claim_volume_move(&fixture.job_id)?;
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+        let cancelled = AtomicBool::new(false);
+        tracing::subscriber::with_default(subscriber, || {
+            process(&fixture.manager, &fixture.job_id, &cancelled);
+        });
+        assert_eq!(warnings.load(Ordering::Relaxed), 0);
+        assert!(!fixture.destination.path.exists());
+        let direct = execute(&fixture.manager, &fixture.job_id, &cancelled).unwrap_err();
+        assert!(direct.is::<crate::storage::catalog::readers::MoveWorkerActive>());
+        fixture.catalog.shutdown();
+        // Calling process while lease remains active does not query the stopped catalog or warn.
+        let warnings_after_stop = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Warnings(warnings_after_stop.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            process(&fixture.manager, &fixture.job_id, &cancelled);
+        });
+        assert_eq!(warnings_after_stop.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn execute_skips_non_pending_id_without_move_row_cleanly() -> anyhow::Result<()> {
+        let fixture = fixture()?;
+        let missing_id = uuid::Uuid::new_v4().to_string();
+        execute(&fixture.manager, &missing_id, &AtomicBool::new(false))?;
+        fixture.catalog.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn scan_failure_backoff_skips_immediate_retries_and_resets_on_completion() {
+        let mut scan = Scan::new();
+        let now = Instant::now();
+        assert!(!scan.is_backed_off("job-1", now));
+
+        scan.record_outcome("job-1", JobOutcome::Failed, now);
+        assert!(scan.is_backed_off("job-1", now + Duration::from_millis(500)));
+        assert!(!scan.is_backed_off("job-1", now + FAILURE_BACKOFF_BASE));
+
+        scan.record_outcome("job-1", JobOutcome::Failed, now + FAILURE_BACKOFF_BASE);
+        assert!(scan.is_backed_off(
+            "job-1",
+            now + FAILURE_BACKOFF_BASE + Duration::from_millis(1_500),
+        ));
+        assert!(!scan.is_backed_off("job-1", now + FAILURE_BACKOFF_BASE * 3));
+
+        scan.record_outcome(
+            "job-1",
+            JobOutcome::Completed,
+            now + FAILURE_BACKOFF_BASE * 3,
+        );
+        assert!(!scan.is_backed_off("job-1", now + FAILURE_BACKOFF_BASE * 3));
+    }
+
+    #[test]
+    fn deferred_active_lease_keeps_scan_idle_interval_without_growing_failures() {
+        let mut scan = Scan::new();
+        let now = Instant::now();
+        for index in 0..=SCAN_LIMIT {
+            let id = format!("active-recording-{index}");
+            scan.record_outcome(&id, JobOutcome::Deferred, now);
+            assert!(!scan.is_backed_off(&id, now));
+        }
+        assert!(scan.failures.is_empty());
+
+        let before_defer = Instant::now();
+        scan.defer();
+        assert!(
+            scan.next >= before_defer + SCAN_INTERVAL - Duration::from_millis(50),
+            "deferred active leases must not shorten periodic scan interval: {:?}",
+            scan.next.saturating_duration_since(before_defer)
+        );
+    }
+
+    #[test]
+    fn unindexed_backoff_caps_at_one_hour_persists_across_wake_and_warns_once() -> anyhow::Result<()>
+    {
+        use std::sync::atomic::AtomicUsize;
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for Warnings {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let mut scan = Scan::new();
+        let now = Instant::now();
+        assert!(!scan.has_logged_unindexed("unindexed-1"));
+        scan.record_outcome("unindexed-1", JobOutcome::Unindexed, now);
+        assert!(scan.has_logged_unindexed("unindexed-1"));
+        assert!(scan.is_backed_off("unindexed-1", now + Duration::from_secs(30)));
+        assert!(!scan.is_backed_off("unindexed-1", now + SCAN_INTERVAL));
+
+        // New-recording wakes must not discard unindexed recovery backoff.
+        scan.wake();
+        assert!(scan.is_backed_off("unindexed-1", now + Duration::from_secs(30)));
+
+        // Unindexed backoff remains bounded by UNINDEXED_BACKOFF_MAX (1h).
+        for step in 1..10 {
+            scan.record_outcome(
+                "unindexed-1",
+                JobOutcome::Unindexed,
+                now + Duration::from_secs(step * 10),
+            );
+        }
+        assert!(scan.is_backed_off("unindexed-1", now + UNINDEXED_BACKOFF_MAX));
+        assert!(!scan.is_backed_off(
+            "unindexed-1",
+            now + Duration::from_secs(90) + UNINDEXED_BACKOFF_MAX + Duration::from_secs(1)
+        ));
+
+        let before_defer = Instant::now();
+        scan.defer();
+        assert!(
+            scan.next >= before_defer + SCAN_INTERVAL - Duration::from_millis(50),
+            "unindexed backoff must keep periodic scan cadence: {:?}",
+            scan.next.saturating_duration_since(before_defer)
+        );
+
+        // Verify WARN is emitted on the first Unindexed failure and suppressed afterwards.
+        let fixture = super::super::movement_tests::fixture()?;
+        let object = crate::storage::catalog::locations::Object {
+            kind: crate::storage::catalog::locations::Kind::Recording,
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        let reservation = fixture
+            .manager
+            .reserve(
+                crate::storage::volumes::VolumeRole::Active,
+                "camera",
+                &[],
+                object,
+                64,
+            )?
+            .unwrap();
+        let operation = reservation.operation.clone();
+        let mut writer = reservation.open()?;
+        std::io::Write::write_all(&mut writer, b"unindexed payload without fragment index")?;
+        drop(writer);
+
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+        let cancelled = AtomicBool::new(false);
+        let mut live_scan = Scan::new();
+        tracing::subscriber::with_default(subscriber, || {
+            let first = run_job(
+                &fixture.manager,
+                &operation,
+                &cancelled,
+                !live_scan.has_logged_unindexed(&operation),
+            );
+            assert_eq!(first, JobOutcome::Unindexed);
+            live_scan.record_outcome(&operation, first, Instant::now());
+
+            let second = run_job(
+                &fixture.manager,
+                &operation,
+                &cancelled,
+                !live_scan.has_logged_unindexed(&operation),
+            );
+            assert_eq!(second, JobOutcome::Unindexed);
+        });
+        assert_eq!(warnings.load(Ordering::Relaxed), 1);
+
         fixture.catalog.shutdown();
         Ok(())
     }

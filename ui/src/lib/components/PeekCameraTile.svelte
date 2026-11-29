@@ -23,11 +23,11 @@
 
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { onMount } from 'svelte';
 	import { observeGridVisibility, type GridTileVisibility } from '$lib/grid-visibility';
 	import { videoFrameIsVisible } from '$lib/video-visibility';
 	import { videoResolutionMatches } from '$lib/video-resolution';
 	import type { GridTileAdmission } from '$lib/grid-stream-scheduler';
+	import { unsupportedLiveTileMessage } from '$lib/recorded-playback-policy';
 	import {
 		stableNativeRatio,
 		type PeekMediaFit,
@@ -35,9 +35,9 @@
 	} from '$lib/peek-wall-preferences';
 	import type { CameraHealth, CameraListItem } from '$lib/types';
 	import {
-		peekCameraStateColorClass,
 		presentPeekCamera,
-		presentPeekRecordingDiagnostics
+		presentPeekRecordingDiagnostics,
+		peekCameraStateColorClass
 	} from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -120,7 +120,11 @@
 		unavailable: 'Stream unavailable'
 	};
 	let suspensionReason = $derived(
-		admission && admission !== 'admitted' ? admissionLabels[admission] : null
+		admission && admission !== 'admitted'
+			? admission === 'unsupported'
+				? unsupportedLiveTileMessage(camera.profiles)
+				: admissionLabels[admission]
+			: null
 	);
 	let presentation = $derived(presentPeekCamera(camera, health));
 	let privacyActive = $derived(health?.privacy?.active === true);
@@ -232,7 +236,7 @@
 		return () => window.clearInterval(timer);
 	});
 
-	onMount(() => {
+	$effect(() => {
 		if (!tileElement || !onvisibilitychange) return;
 		return observeGridVisibility(tileElement, camera.id, onvisibilitychange);
 	});
@@ -334,6 +338,7 @@
 		<LiveVideo
 			cameraId={camera.id}
 			{stream}
+			audioEnabled={false}
 			{fallbackFrameUrl}
 			{mediaFit}
 			mediaAspectRatio={tileShape ? tileRatio : undefined}

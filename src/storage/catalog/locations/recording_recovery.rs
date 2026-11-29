@@ -214,7 +214,10 @@ async fn release_unopened(
         .await?
         .ok_or_else(|| anyhow::anyhow!("recording allocation is no longer pending"))?;
     anyhow::ensure!(
-        &current == expected && current.owned.file_identity.is_none() && current.plan.is_none(),
+        &current == expected
+            && current.plan.is_none()
+            && current.fragments.is_empty()
+            && (current.owned.file_identity.is_none() || current.owned.materialized_bytes == 0),
         "unopened recording changed"
     );
     let mut rows = connection

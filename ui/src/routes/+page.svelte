@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { afterNavigate, goto, onNavigate } from '$app/navigation';
 	import { navigating, page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import type { CameraHealth, CameraListItem, LiveQuality } from '$lib/types';
 	import { useControlClient } from '$lib/control-context';
 	import { usePeekViewState } from '$lib/peek-view-context.svelte';
@@ -31,7 +31,11 @@
 	} from '$lib/peek-camera';
 	import { isKeyboardTypingTarget } from '$lib/keyboard-shortcuts';
 	import { selectPeekLayout, type PeekLayout } from '$lib/peek-layout';
-	import { browserSupportsLiveEncoding, selectRecordedStream } from '$lib/recorded-playback-policy';
+	import {
+		browserSupportsLiveEncoding,
+		focusedLiveCompatibilityNotice,
+		selectRecordedStream
+	} from '$lib/recorded-playback-policy';
 	import {
 		canUseFocusedNetworkAuto,
 		matchesFocusedLiveFrame,
@@ -85,6 +89,7 @@
 
 	let serverHealth = $derived(peekViewState.serverHealth);
 	let cameras = $derived(peekViewState.cameras);
+
 	let previewStreams = $derived(
 		new Map(
 			cameras.map(
@@ -207,9 +212,6 @@
 			isEncodingSupported: browserSupportsLiveEncoding
 		});
 	});
-	let focusedVariant = $derived(
-		focusFallbackVariant ?? focusedVariantSelection?.selectedStream ?? 'main'
-	);
 	let focusedNetworkAuto = $derived(
 		canUseFocusedNetworkAuto(focusedCamera, {
 			preference: focusQuality,
@@ -217,6 +219,9 @@
 			fallbackStream: focusFallbackVariant,
 			isEncodingSupported: browserSupportsLiveEncoding
 		})
+	);
+	let focusedVariant = $derived(
+		focusFallbackVariant ?? focusedVariantSelection?.selectedStream ?? 'main'
 	);
 	let focusedPresentedVariant = $derived(
 		focusedNetworkAuto ? (focusedTrack?.activeStream ?? focusedVariant) : focusedVariant
@@ -227,12 +232,7 @@
 	let focusCompatibilityNotice = $derived.by(() => {
 		const selection = focusedVariantSelection;
 		if (!selection) return null;
-		if (selection.selectedStream === null) return 'No browser-compatible live stream is available.';
-		const rejected = selection.rejectedStreams.find(
-			(candidate) => candidate.stream === focusQuality
-		);
-		if (!rejected) return null;
-		return `${focusStreamLabel(rejected.stream)} uses ${rejected.encoding}, which this browser cannot decode. Showing ${focusStreamLabel(selection.selectedStream)} instead.`;
+		return focusedLiveCompatibilityNotice(selection, focusQuality, focusStreamLabel);
 	});
 	let focusNotice = $derived(focusRuntimeNotice ?? focusCompatibilityNotice);
 	let cameraHealthById = $derived(
@@ -325,8 +325,11 @@
 	});
 	$effect(() => {
 		if (loading || !livePlansReady) return;
-		void livePeer.configure(livePlans, 'reconcile').catch((error) => {
-			console.error('Unable to configure shared live view', error);
+		const plans = livePlans;
+		untrack(() => {
+			void livePeer.configure(plans, 'reconcile').catch((error) => {
+				console.error('Unable to configure shared live view', error);
+			});
 		});
 	});
 
@@ -335,6 +338,9 @@
 		void focusQuality;
 		void focusFallbackVariant;
 		void focusedNetworkAuto;
+		void focusedVariant;
+		void focusPreviewPresented;
+		void previewStreams;
 		void wallPreferences.streamingMode;
 		gridScheduler.setCapacity({ subscriptionSlots: wallCapacity, decoderSlots: wallCapacity });
 		scheduleLivePlanReconcile();
@@ -865,6 +871,7 @@
 					? effectiveFocusQuality
 					: (grants.get(camera.id)?.quality ?? 'low'),
 			active: screenActive && grants.has(camera.id),
+			audio: focused,
 			variantId:
 				focused && focusedNetworkAuto ? undefined : focused ? focusVariant : previewStream(camera)
 		};
@@ -947,6 +954,8 @@
 	function activateFocus(cameraId: string): void {
 		const enteringFocus = focusedCameraId === null;
 		if (enteringFocus) livePeer.resumeRecovery();
+		const capturedFrames = captureCameraFrames();
+		if (Object.keys(capturedFrames).length > 0) peekViewState.updateCameraFrames(capturedFrames);
 		rememberViewerCamera(cameraId);
 		focusReturnPending = false;
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
@@ -1318,6 +1327,7 @@
 								{:else}
 									<LiveVideo
 										cameraId={focusedCamera.id}
+										audioEnabled
 										digitalZoom
 										{focusedControls}
 										stream={focusPreviewPresented
@@ -1419,10 +1429,13 @@
 										{:else}
 											<LiveVideo
 												cameraId={camera.id}
-												stream="sub"
+												stream={previewStream(camera)}
+												audioEnabled={false}
 												showDiagnostics={false}
+												showQueuedOverlay={false}
+												fallbackFrameUrl={peekViewState.cameraFrame(camera.id)}
 												onframepresented={(frame) => {
-													if (frame.status === 'live' && frame.stream === 'sub') {
+													if (frame.status === 'live' && frame.stream === previewStream(camera)) {
 														handleBackgroundFramePresented(camera.id);
 													}
 												}}
@@ -1432,7 +1445,7 @@
 										{/if}
 										<button
 											type="button"
-											class="absolute inset-0 z-10 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none focus-visible:ring-inset"
+											class="absolute inset-0 z-30 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none focus-visible:ring-inset"
 											aria-label={`Focus ${cameraLabel(camera)}`}
 											aria-pressed={camera.id === focusedCamera.id}
 											onclick={() => openFocus(camera.id)}
@@ -1490,7 +1503,7 @@
 											mobileFeatured={cameraIndex === 0}
 											onframepresented={handleBackgroundFramePresented}
 											onframeactivitychange={handleWallFrameActivity}
-											onvisibilitychange={handleTileVisibility}
+											onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 											onfocus={openFocus}
 										/>
 									{:else}
@@ -1526,7 +1539,7 @@
 										mobileFeatured={cameraIndex === 0}
 										onframepresented={handleBackgroundFramePresented}
 										onframeactivitychange={handleWallFrameActivity}
-										onvisibilitychange={handleTileVisibility}
+										onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 										onfocus={openFocus}
 									/>
 								</div>

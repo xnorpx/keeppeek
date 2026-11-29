@@ -301,6 +301,7 @@ import type {
 import type { StorageWriteProbe } from './first-run';
 
 const controlTimeoutMs = 10_000;
+const disconnectGraceMs = 4_000;
 const discoveryTimeoutMs = 8 * 60_000;
 const streamProbeTimeoutMs = 30_000;
 const maxTimelineAttachmentBytes = 1_048_576;
@@ -621,6 +622,7 @@ export class ControlClient {
 	#unreliableChannel: RTCDataChannel | null = null;
 	#sessionId: string | null = null;
 	#connecting: Promise<void> | null = null;
+	#disconnectTimer: { peer: RTCPeerConnection; timer: ReturnType<typeof setTimeout> } | null = null;
 	#transportGeneration = 0;
 	#nextRequestId = 1n;
 	#pending = new Map<bigint, PendingRequest>();
@@ -3162,16 +3164,44 @@ export class ControlClient {
 			if (peer === this.#peer) this.receiveData(event);
 		};
 		reliable.onclose = () => this.controlTransportLost(peer);
-		peer.onconnectionstatechange = () => {
-			if (['failed', 'disconnected', 'closed'].includes(peer.connectionState))
-				this.controlTransportLost(peer);
-		};
+		peer.onconnectionstatechange = () => this.handleConnectionStateChange(peer);
 
 		return control;
 	}
 
+	private clearDisconnectTimer(): void {
+		if (!this.#disconnectTimer) return;
+		clearTimeout(this.#disconnectTimer.timer);
+		this.#disconnectTimer = null;
+	}
+
+	private handleConnectionStateChange(peer: RTCPeerConnection): void {
+		if (peer !== this.#peer) return;
+		if (peer.connectionState === 'connected') {
+			this.clearDisconnectTimer();
+			return;
+		}
+		if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+			this.clearDisconnectTimer();
+			this.controlTransportLost(peer);
+			return;
+		}
+		if (peer.connectionState === 'disconnected' && this.#disconnectTimer?.peer !== peer) {
+			this.clearDisconnectTimer();
+			const timer = setTimeout(() => {
+				if (this.#disconnectTimer?.timer !== timer) return;
+				this.#disconnectTimer = null;
+				if (peer === this.#peer && peer.connectionState !== 'connected') {
+					this.controlTransportLost(peer);
+				}
+			}, disconnectGraceMs);
+			this.#disconnectTimer = { peer, timer };
+		}
+	}
+
 	private controlTransportLost(peer: RTCPeerConnection): void {
 		if (peer !== this.#peer) return;
+		this.clearDisconnectTimer();
 		const access = this.#accessState;
 		const previous = access.status === 'authenticated' ? access.session : null;
 		const credential = this.#accessKey;
@@ -3907,6 +3937,7 @@ export class ControlClient {
 	}
 
 	private releaseTransport(revokeObjectUrls: boolean): string | null {
+		this.clearDisconnectTimer();
 		this.#connecting = null;
 		const sessionId = this.#sessionId;
 		const controlChannel = this.#controlChannel;

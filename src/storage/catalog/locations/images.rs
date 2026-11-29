@@ -73,7 +73,8 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
         active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
         PRIMARY KEY(event_id, attachment_id, event_revision)
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS storage_event_image_current ON storage_event_images(event_id, attachment_id) WHERE active = 1;").await?;
+    CREATE UNIQUE INDEX IF NOT EXISTS storage_event_image_current ON storage_event_images(event_id, attachment_id) WHERE active = 1;
+    CREATE INDEX IF NOT EXISTS storage_event_image_retired ON storage_event_images(object_id) WHERE active = 0;").await?;
     retirement::initialize(connection).await?;
     pressure::initialize(connection).await?;
     Ok(())

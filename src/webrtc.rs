@@ -81,10 +81,10 @@ const API_CONTROL_NOTIFICATION_MAX_MESSAGES: usize = 512;
 const UDP_EVENT_KEY: usize = 1;
 const UDP_PACKET_CAPACITY: usize = 2_048;
 const DEFAULT_FRAME_TICKS: u64 = 3_000;
-const INITIAL_EGRESS_BITRATE: Bitrate = Bitrate::mbps(2);
+const INITIAL_EGRESS_BITRATE: Bitrate = Bitrate::mbps(12);
 const DEFAULT_MAIN_BITRATE: Bitrate = Bitrate::mbps(8);
 const DEFAULT_SUB_BITRATE: Bitrate = Bitrate::mbps(1);
-const MAX_DESIRED_BITRATE: Bitrate = Bitrate::mbps(20);
+const MAX_DESIRED_BITRATE: Bitrate = Bitrate::mbps(100);
 const SOURCE_BITRATE_WINDOW: Duration = Duration::from_secs(1);
 const TARGET_FRAME_DELIVERY: Duration = Duration::from_millis(100);
 const DESIRED_BITRATE_REFRESH: Duration = Duration::from_secs(1);
@@ -92,6 +92,9 @@ const UPGRADE_HOLD: Duration = Duration::from_secs(3);
 const DOWNGRADE_HOLD: Duration = Duration::from_secs(1);
 /// Bounds an HTTP close request while the poller wakes and the session thread releases resources.
 const SESSION_CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Bounds transient ICE disconnection before terminating a WebRTC session.
+// str0m/is-0.11.1 emits Disconnected intermittently and can recover back to Connected.
+const ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(10);
 /// Limits client-generated track identifiers kept in server session state.
 const MAX_TRACK_ID_BYTES: usize = 64;
 const CONTROL_CHANNEL_LABEL: &str = "control-channel";
@@ -931,6 +934,7 @@ struct ApiMediaRuntime {
     bandwidth: bandwidth::SessionBandwidth,
     available_video_mids: Vec<Mid>,
     available_audio_mids: Vec<Mid>,
+    video_clocks_by_mid: HashMap<Mid, MediaClock>,
     audio_clocks_by_mid: HashMap<Mid, live_timing::AudioClock>,
     tracks: Vec<ApiMediaTrack>,
     audio_tracks: Vec<ApiAudioTrack>,
@@ -1403,7 +1407,11 @@ impl ApiMediaRuntime {
                 let track = self.tracks.swap_remove(index);
                 self.discard_queued_stream_states(&track.runtime.track_id);
                 match track.runtime.delivery {
-                    TrackDelivery::Rtp(mid) => self.available_video_mids.push(mid),
+                    TrackDelivery::Rtp(mid) => {
+                        self.video_clocks_by_mid
+                            .insert(mid, track.runtime.media_clock);
+                        self.available_video_mids.push(mid);
+                    }
                     TrackDelivery::ReliableData(binding) => {
                         self.cancel_group(&binding.stream_binding_id);
                     }
@@ -3895,7 +3903,6 @@ fn run_api_session(
         &mut media,
         &mut control_runtime,
     );
-    control.inner.sessions.remove_api(control.session_id);
     discard_api_session_commands(&data_rx);
     for track in media.tracks {
         let queue_stats = track.runtime.subscription.sender.queue_stats.clone();
@@ -3936,7 +3943,7 @@ fn drive_api_session(
     let mut events = Events::new();
     let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut peer_destinations = HashMap::new();
-    let mut connected = false;
+    let mut transport = TransportState::default();
     let mut camera_batch_at = Instant::now();
     let mut next_timeout = drain_api_outputs(
         rtc,
@@ -3944,14 +3951,19 @@ fn drive_api_session(
         deps.channels,
         deps.control,
         media,
-        &mut connected,
+        &mut transport,
         control_runtime,
     )?;
 
     loop {
         if deps.shutdown.load(Ordering::Acquire) {
+            send_rtc_close_notify(rtc, socket, &media.permits);
             break;
         }
+        map_api_transport_end(
+            transport.disconnect_grace.check_expired(Instant::now()),
+            &media.permits,
+        )?;
         drain_api_session_commands(deps.data_rx, media);
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
@@ -3960,7 +3972,7 @@ fn drive_api_session(
                 deps.channels,
                 deps.control,
                 media,
-                &mut connected,
+                &mut transport,
                 control_runtime,
             )?;
         }
@@ -3970,8 +3982,13 @@ fn drive_api_session(
         let mut media_data_messages = Vec::new();
         let mut control_notifications = Vec::new();
         for track in &mut media.tracks {
-            let result =
-                drive_track_runtime(rtc, &mut track.runtime, connected, now, &mut media.permits)?;
+            let result = drive_track_runtime(
+                rtc,
+                &mut track.runtime,
+                transport.connected,
+                now,
+                &mut media.permits,
+            )?;
             wrote_media |= result.wrote_media;
             media_data_messages.extend(result.data_messages);
             control_notifications.extend(result.notifications);
@@ -3984,7 +4001,7 @@ fn drive_api_session(
             let result = drive_audio_track_runtime(
                 rtc,
                 &mut track.runtime,
-                connected,
+                transport.connected,
                 now,
                 &mut media.permits,
             )?;
@@ -4018,7 +4035,7 @@ fn drive_api_session(
                 deps.channels,
                 deps.control,
                 media,
-                &mut connected,
+                &mut transport,
                 control_runtime,
             )?;
         }
@@ -4040,6 +4057,12 @@ fn drive_api_session(
             } else {
                 wake
             };
+        let wake_at = map_api_transport_end(
+            transport
+                .disconnect_grace
+                .apply_deadline(wake_at, Instant::now()),
+            &media.permits,
+        )?;
         poller.wait(
             &mut events,
             Some(wake_at.saturating_duration_since(Instant::now())),
@@ -4051,7 +4074,7 @@ fn drive_api_session(
                 deps.channels,
                 deps.control,
                 media,
-                &mut connected,
+                &mut transport,
                 control_runtime,
             )?;
         }
@@ -4081,7 +4104,7 @@ fn drive_api_session(
                             deps.channels,
                             deps.control,
                             media,
-                            &mut connected,
+                            &mut transport,
                             control_runtime,
                         )?;
                     }
@@ -4101,7 +4124,7 @@ fn drive_api_session(
                 deps.channels,
                 deps.control,
                 media,
-                &mut connected,
+                &mut transport,
                 control_runtime,
             )?;
         }
@@ -4752,13 +4775,32 @@ fn send_datagram(
     Ok(())
 }
 
+fn send_rtc_close_notify(rtc: &mut Rtc, socket: &UdpSocket, permits: &TransportPermits) {
+    if !rtc.is_alive() || rtc.close().is_err() {
+        return;
+    }
+    // ponytail: Flush queued close_notify/SCTP/BYE packets synchronously before dropping the socket.
+    for _ in 0..32 {
+        match rtc.poll_output() {
+            Ok(Output::Transmit(transmit)) => {
+                if send_datagram(permits, socket, &transmit.contents, transmit.destination).is_err()
+                {
+                    break;
+                }
+            }
+            Ok(Output::Timeout(_)) | Err(_) => break,
+            Ok(Output::Event(_)) => {}
+        }
+    }
+}
+
 fn drain_api_outputs(
     rtc: &mut Rtc,
     socket: &UdpSocket,
     channels: SessionChannels,
     control: &ApiSessionControl,
     media: &mut ApiMediaRuntime,
-    connected: &mut bool,
+    transport: &mut TransportState,
     control_runtime: &mut ApiControlRuntime,
 ) -> anyhow::Result<Instant> {
     loop {
@@ -4779,11 +4821,14 @@ fn drain_api_outputs(
                     transmit.destination,
                 )?;
             }
-            Output::Event(event) if terminal_session_event(&event) => {
-                anyhow::bail!("WebRTC transport ended")
+            Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
+                map_api_transport_end(
+                    transport.disconnect_grace.on_event(&event, Instant::now()),
+                    &media.permits,
+                )?;
             }
             Output::Event(Event::Connected) => {
-                *connected = true;
+                transport.on_connected();
                 tracing::debug!("API WebRTC session connected");
             }
             Output::Event(Event::MediaAdded(added))
@@ -5154,7 +5199,7 @@ fn drive_session(
     let mut events = Events::new();
     let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut video_mid = None;
-    let mut connected = false;
+    let mut transport = TransportState::default();
     let mut keyframe_gate = KeyframeGate::new();
     let mut timing = live_timing::Queue::new(
         subscription
@@ -5175,16 +5220,18 @@ fn drive_session(
         rtc,
         socket,
         &mut video_mid,
-        &mut connected,
+        &mut transport,
         subscription,
         &permits,
     )?;
 
     'session: loop {
         if shutdown.load(Ordering::Acquire) {
+            send_rtc_close_notify(rtc, socket, &permits);
             break;
         }
         let now = Instant::now();
+        transport.disconnect_grace.check_expired(now)?;
         let requested_quality = subscription.requested_quality();
         if video_mid.is_some()
             && (requested_quality != configured_quality || now >= next_desired_bitrate_refresh)
@@ -5204,10 +5251,10 @@ fn drive_session(
             subscription.select_source(rtc, video_mid, Instant::now());
         }
         let use_cached = timing.offsets(subscription.active_source.stream).1 >= 0;
-        if !connected {
+        if !transport.connected {
             timing.clear();
         }
-        if connected && !keyframe_prepared {
+        if transport.connected && !keyframe_prepared {
             if use_cached {
                 subscription.prepare_keyframe(rx);
             }
@@ -5215,7 +5262,7 @@ fn drive_session(
             recovering_queue_gap = false;
             keyframe_prepared = true;
         }
-        if connected && use_cached && keyframe_gate.allows(FrameOrigin::Cached, true) {
+        if transport.connected && use_cached && keyframe_gate.allows(FrameOrigin::Cached, true) {
             let keyframe = subscription
                 .sender
                 .latest_keyframe
@@ -5240,7 +5287,7 @@ fn drive_session(
                         rtc,
                         socket,
                         &mut video_mid,
-                        &mut connected,
+                        &mut transport,
                         subscription,
                         &permits,
                     )?;
@@ -5289,7 +5336,7 @@ fn drive_session(
                         received_source_frame = true;
                     }
                     let frame_allowed = keyframe_gate.allows(FrameOrigin::Live, frame.is_keyframe);
-                    let wrote_frame = connected
+                    let wrote_frame = transport.connected
                         && frame_allowed
                         && write_frame(
                             rtc,
@@ -5307,11 +5354,11 @@ fn drive_session(
                             rtc,
                             socket,
                             &mut video_mid,
-                            &mut connected,
+                            &mut transport,
                             subscription,
                             &permits,
                         )?;
-                    } else if connected && recovering_queue_gap && !frame_allowed {
+                    } else if transport.connected && recovering_queue_gap && !frame_allowed {
                         subscription.record_discarded_frames(1);
                         subscription
                             .sender
@@ -5335,6 +5382,9 @@ fn drive_session(
         let wake = timing
             .deadline()
             .map_or(next_timeout, |due| due.min(next_timeout));
+        let wake = transport
+            .disconnect_grace
+            .apply_deadline(wake, Instant::now())?;
         poller.wait(
             &mut events,
             Some(wake.saturating_duration_since(Instant::now())),
@@ -5363,7 +5413,7 @@ fn drive_session(
                             rtc,
                             socket,
                             &mut video_mid,
-                            &mut connected,
+                            &mut transport,
                             subscription,
                             &permits,
                         )?;
@@ -5382,7 +5432,7 @@ fn drive_session(
                 rtc,
                 socket,
                 &mut video_mid,
-                &mut connected,
+                &mut transport,
                 subscription,
                 &permits,
             )?;
@@ -5398,18 +5448,84 @@ fn route_local_address(remote: SocketAddr, port: u16) -> std::io::Result<SocketA
     Ok(SocketAddr::new(probe.local_addr()?.ip(), port))
 }
 
-const fn terminal_session_event(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::Closed | Event::IceConnectionStateChange(IceConnectionState::Disconnected)
-    )
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct TransportState {
+    connected: bool,
+    disconnect_grace: DisconnectGrace,
+}
+
+impl TransportState {
+    const fn on_connected(&mut self) {
+        self.connected = true;
+        self.disconnect_grace.on_connected();
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct DisconnectGrace {
+    disconnected_since: Option<Instant>,
+}
+
+impl DisconnectGrace {
+    fn on_event(&mut self, event: &Event, now: Instant) -> anyhow::Result<()> {
+        match event {
+            Event::Closed => anyhow::bail!("WebRTC transport ended"),
+            Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
+                self.disconnected_since.get_or_insert(now);
+            }
+            Event::IceConnectionStateChange(
+                IceConnectionState::Connected | IceConnectionState::Completed,
+            )
+            | Event::Connected => self.on_connected(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    const fn on_connected(&mut self) {
+        self.disconnected_since = None;
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.disconnected_since
+            .map(|since| since + ICE_DISCONNECT_GRACE)
+    }
+
+    fn check_expired(&self, now: Instant) -> anyhow::Result<()> {
+        if let Some(deadline) = self.deadline()
+            && now >= deadline
+        {
+            anyhow::bail!("WebRTC ICE disconnect grace expired");
+        }
+        Ok(())
+    }
+
+    fn apply_deadline(&self, wake_at: Instant, now: Instant) -> anyhow::Result<Instant> {
+        self.check_expired(now)?;
+        Ok(self
+            .deadline()
+            .map_or(wake_at, |deadline| wake_at.min(deadline)))
+    }
+}
+
+fn map_api_transport_end<T>(
+    result: anyhow::Result<T>,
+    permits: &TransportPermits,
+) -> anyhow::Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            permits.send(|| Ok(()))?;
+            Err(error)
+        }
+    }
 }
 
 fn drain_outputs(
     rtc: &mut Rtc,
     socket: &UdpSocket,
     video_mid: &mut Option<Mid>,
-    connected: &mut bool,
+    transport: &mut TransportState,
     subscription: &SourceSubscription,
     permits: &TransportPermits,
 ) -> anyhow::Result<Instant> {
@@ -5419,11 +5535,13 @@ fn drain_outputs(
             Output::Transmit(transmit) => {
                 send_datagram(permits, socket, &transmit.contents, transmit.destination)?;
             }
-            Output::Event(event) if terminal_session_event(&event) => {
-                anyhow::bail!("WebRTC transport ended")
+            Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
+                transport
+                    .disconnect_grace
+                    .on_event(&event, Instant::now())?;
             }
             Output::Event(Event::Connected) => {
-                *connected = true;
+                transport.on_connected();
                 tracing::debug!("WebRTC session connected");
             }
             Output::Event(Event::MediaAdded(media)) if media.kind == MediaKind::Video => {
@@ -6975,12 +7093,115 @@ mod tests {
     }
 
     #[test]
-    fn dtls_close_and_ice_disconnect_end_session_delivery() {
-        assert!(terminal_session_event(&Event::Closed));
-        assert!(terminal_session_event(&Event::IceConnectionStateChange(
-            IceConnectionState::Disconnected
-        )));
-        assert!(!terminal_session_event(&Event::Connected));
+    fn dtls_close_terminates_immediately() {
+        let now = Instant::now();
+        let mut grace = DisconnectGrace::default();
+        for event in [
+            Event::Connected,
+            Event::IceConnectionStateChange(IceConnectionState::New),
+            Event::IceConnectionStateChange(IceConnectionState::Checking),
+            Event::IceConnectionStateChange(IceConnectionState::Connected),
+            Event::IceConnectionStateChange(IceConnectionState::Completed),
+        ] {
+            grace.on_event(&event, now).unwrap();
+            assert_eq!(grace.deadline(), None);
+        }
+        let error = grace.on_event(&Event::Closed, now).unwrap_err();
+        assert!(error.to_string().contains("WebRTC transport ended"));
+    }
+
+    #[test]
+    fn transient_ice_disconnect_grace_recovers_and_expires() {
+        let t0 = Instant::now();
+        let expected_deadline = t0 + ICE_DISCONNECT_GRACE;
+        for recovery_event in [
+            Event::IceConnectionStateChange(IceConnectionState::Connected),
+            Event::IceConnectionStateChange(IceConnectionState::Completed),
+            Event::Connected,
+        ] {
+            let mut grace = DisconnectGrace::default();
+            grace
+                .on_event(
+                    &Event::IceConnectionStateChange(IceConnectionState::Disconnected),
+                    t0,
+                )
+                .unwrap();
+            assert_eq!(grace.deadline(), Some(expected_deadline));
+
+            // Repeated Disconnected events must not reset the initial grace start time.
+            grace
+                .on_event(
+                    &Event::IceConnectionStateChange(IceConnectionState::Disconnected),
+                    t0 + Duration::from_secs(4),
+                )
+                .unwrap();
+            assert_eq!(grace.deadline(), Some(expected_deadline));
+
+            let earlier_wake = t0 + Duration::from_secs(6);
+            let later_wake = t0 + Duration::from_secs(30);
+            assert_eq!(
+                grace
+                    .apply_deadline(earlier_wake, t0 + Duration::from_secs(5))
+                    .unwrap(),
+                earlier_wake
+            );
+            assert_eq!(
+                grace
+                    .apply_deadline(later_wake, t0 + Duration::from_secs(5))
+                    .unwrap(),
+                expected_deadline
+            );
+            grace
+                .check_expired(expected_deadline - Duration::from_millis(1))
+                .unwrap();
+
+            grace
+                .on_event(&recovery_event, t0 + Duration::from_secs(9))
+                .unwrap();
+            assert_eq!(grace.deadline(), None);
+            grace.check_expired(t0 + Duration::from_secs(60)).unwrap();
+        }
+
+        let mut sustained = DisconnectGrace::default();
+        sustained
+            .on_event(
+                &Event::IceConnectionStateChange(IceConnectionState::Disconnected),
+                t0,
+            )
+            .unwrap();
+        assert!(sustained.check_expired(expected_deadline).is_err());
+        assert!(
+            sustained
+                .apply_deadline(t0 + Duration::from_secs(30), expected_deadline)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn closed_api_transport_preserves_privacy_retirement_when_permit_revoked() {
+        let now = Instant::now();
+        let registry = Arc::new(PrivacyRegistry::new(Default::default()).unwrap());
+        let permit = registry.media_permit("front".into()).unwrap();
+        let mut permits = TransportPermits::default();
+        permits.remember(Some(&permit)).unwrap();
+
+        let mut clean_grace = DisconnectGrace::default();
+        let non_privacy_error =
+            map_api_transport_end(clean_grace.on_event(&Event::Closed, now), &permits).unwrap_err();
+        assert!(
+            non_privacy_error
+                .to_string()
+                .contains("WebRTC transport ended")
+        );
+
+        registry
+            .replace_profile_overrides([("front".into(), true)].into())
+            .unwrap();
+        let mut retired_grace = DisconnectGrace::default();
+        let retired_error =
+            map_api_transport_end(retired_grace.on_event(&Event::Closed, now), &permits)
+                .unwrap_err();
+        assert!(retired_error.is::<crate::privacy::PrivacyTransportRetired>());
     }
 
     #[test]
@@ -8234,6 +8455,7 @@ mod tests {
             bandwidth: bandwidth::SessionBandwidth::default(),
             available_video_mids: vec![Mid::from("video_0")],
             available_audio_mids: Vec::new(),
+            video_clocks_by_mid: HashMap::new(),
             audio_clocks_by_mid: HashMap::new(),
             tracks: Vec::new(),
             audio_tracks: Vec::new(),
@@ -9004,7 +9226,7 @@ mod tests {
         let received = Instant::now();
         let source = test_source();
         let (tx, rx) = bounded(1);
-        let mut avcc = vec![0x65; 640 * 1024];
+        let mut avcc = vec![0x65; live_timing::MAX_VIDEO_BYTES * 3 / 8];
         let nal_size = u32::try_from(avcc.len() - 4).unwrap();
         avcc[..4].copy_from_slice(&nal_size.to_be_bytes());
         let mut frame = live_frame(true);
@@ -9392,6 +9614,731 @@ mod tests {
         assert_eq!(
             second.try_recv().unwrap().value.data,
             Bytes::from_static(&[0xd5])
+        );
+    }
+
+    struct ConnectedVideoPeers {
+        browser: Rtc,
+        server: Rtc,
+        browser_socket: UdpSocket,
+        server_socket: UdpSocket,
+        channels: SessionChannels,
+        video_mid: Mid,
+        now: Instant,
+    }
+
+    fn connected_video_and_data_peers() -> ConnectedVideoPeers {
+        let now = Instant::now();
+        let browser_socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server_socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let browser_addr = browser_socket.local_addr().unwrap();
+        let server_addr = server_socket.local_addr().unwrap();
+
+        let mut browser = rtc_config().build(now);
+        browser.add_local_candidate(Candidate::host(browser_addr, "udp").unwrap());
+        let mut server = rtc_config().set_ice_lite(true).build(now);
+        server.add_local_candidate(Candidate::host(server_addr, "udp").unwrap());
+        let channels = configure_session_channels(&mut server);
+
+        let mut changes = browser.sdp_api();
+        let video_mid = changes.add_media(
+            MediaKind::Video,
+            str0m::media::Direction::RecvOnly,
+            None,
+            None,
+            None,
+        );
+        for config in session_channel_configs() {
+            changes.add_channel_with_config(config);
+        }
+        let (offer, pending) = changes.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut server_connected = false;
+        let mut browser_connected = false;
+        let mut current = now;
+        for _ in 0..256 {
+            for _ in 0..64 {
+                match browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::Connected) => browser_connected = true,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => {
+                        server
+                            .handle_input(Input::Receive(
+                                current,
+                                Receive {
+                                    proto: tx.proto,
+                                    source: browser_addr,
+                                    destination: server_addr,
+                                    contents: (&tx.contents[..]).try_into().unwrap(),
+                                },
+                            ))
+                            .unwrap();
+                    }
+                }
+            }
+            for _ in 0..64 {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::Connected) => server_connected = true,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => {
+                        browser
+                            .handle_input(Input::Receive(
+                                current,
+                                Receive {
+                                    proto: tx.proto,
+                                    source: server_addr,
+                                    destination: browser_addr,
+                                    contents: (&tx.contents[..]).try_into().unwrap(),
+                                },
+                            ))
+                            .unwrap();
+                    }
+                }
+            }
+            if server_connected && browser_connected {
+                return ConnectedVideoPeers {
+                    browser,
+                    server,
+                    browser_socket,
+                    server_socket,
+                    channels,
+                    video_mid,
+                    now: current,
+                };
+            }
+            current += Duration::from_millis(20);
+            browser.handle_input(Input::Timeout(current)).unwrap();
+            server.handle_input(Input::Timeout(current)).unwrap();
+        }
+        panic!("loopback video peers failed to connect");
+    }
+
+    fn test_api_session_control(webrtc: &WebRtc, session_id: SessionId) -> Arc<ApiSessionControl> {
+        let (data_tx, _) = bounded(8);
+        Arc::new(ApiSessionControl {
+            session_id,
+            inner: webrtc.live.inner.clone(),
+            recording_demand: None,
+            poller: Arc::new(Poller::new().unwrap()),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            completion: SessionCompletion::default(),
+            control_handler: Arc::new(RwLock::new(None)),
+            data_tx,
+            pending_event_bytes: Arc::new(AtomicUsize::new(0)),
+            pending_event_count: Arc::new(AtomicUsize::new(0)),
+            camera_updates: Default::default(),
+            media_camera_ips: Mutex::new(HashSet::new()),
+            background_operation_in_flight: Arc::new(AtomicBool::new(false)),
+            share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    fn h264_sps_idr_frame(
+        profile_level_id: u32,
+        received_at: Instant,
+        timestamp: Duration,
+    ) -> MediaFrame {
+        let [_, profile_idc, profile_iop, level_idc] = profile_level_id.to_be_bytes();
+        let avcc = Bytes::from(vec![
+            0,
+            0,
+            0,
+            4,
+            0x67,
+            profile_idc,
+            profile_iop,
+            level_idc,
+            0,
+            0,
+            0,
+            2,
+            0x65,
+            0x88,
+        ]);
+        MediaFrame {
+            codec: VideoCodec::H264,
+            is_keyframe: true,
+            received_at,
+            timestamp: Some(timestamp),
+            data: Arc::new(MediaFrameData::new(avcc)),
+        }
+    }
+
+    fn test_video_subscription_plan(
+        subscription_id: &str,
+        camera_ip: IpAddr,
+        codec_name: &str,
+    ) -> (crate::api::proto::SubscribeMedia, MediaSubscriptionPlan) {
+        let source_session_id = format!("camera:{subscription_id}");
+        let request = crate::api::proto::SubscribeMedia {
+            live_audio_preview_offset_ms: None,
+            subscription_id: subscription_id.to_owned(),
+            source_session_id: source_session_id.clone(),
+            kind: crate::api::proto::MediaKind::Video as i32,
+            requested_delivery_transport: crate::api::proto::DeliveryTransport::Rtp as i32,
+            video_quality: crate::api::proto::VideoQuality::High as i32,
+            variant_id: "main".to_owned(),
+        };
+        let plan = MediaSubscriptionPlan {
+            media_kind: crate::api::proto::MediaKind::Video,
+            source_session_id,
+            camera_ip,
+            has_main_stream: true,
+            has_sub_stream: false,
+            recording_label: subscription_id.to_owned(),
+            quality: StreamQuality::High,
+            delivery_transport: crate::api::proto::DeliveryTransport::Rtp,
+            codec: crate::api::proto::CodecDescriptor {
+                name: codec_name.to_owned(),
+                parameters: HashMap::new(),
+            },
+            format: crate::api::proto::MediaDataFormat::default(),
+            selected_variant_id: "main".to_owned(),
+        };
+        (request, plan)
+    }
+
+    fn exchange_loopback_packets_until_connected(
+        browser: &mut Rtc,
+        server: &mut Rtc,
+        browser_addr: SocketAddr,
+        server_addr: SocketAddr,
+        mut now: Instant,
+        grace: &mut DisconnectGrace,
+    ) -> Instant {
+        for _ in 0..40 {
+            now += Duration::from_millis(100);
+            browser.handle_input(Input::Timeout(now)).unwrap();
+            server.handle_input(Input::Timeout(now)).unwrap();
+            while let Output::Transmit(tx) = browser.poll_output().unwrap() {
+                server
+                    .handle_input(Input::Receive(
+                        now,
+                        Receive {
+                            proto: tx.proto,
+                            source: browser_addr,
+                            destination: server_addr,
+                            contents: (&tx.contents[..]).try_into().unwrap(),
+                        },
+                    ))
+                    .unwrap();
+            }
+            loop {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(event) => {
+                        grace.on_event(&event, now).unwrap();
+                    }
+                    Output::Transmit(tx) => {
+                        browser
+                            .handle_input(Input::Receive(
+                                now,
+                                Receive {
+                                    proto: tx.proto,
+                                    source: server_addr,
+                                    destination: browser_addr,
+                                    contents: (&tx.contents[..]).try_into().unwrap(),
+                                },
+                            ))
+                            .unwrap();
+                    }
+                }
+            }
+            if grace.deadline().is_none() {
+                return now;
+            }
+        }
+        panic!("peer traffic should recover ICE from Disconnected");
+    }
+
+    #[test]
+    fn transient_ice_disconnect_does_not_immediately_fail_session_drains() {
+        let mut fixed = connected_video_and_data_peers();
+        let browser_addr = fixed.browser_socket.local_addr().unwrap();
+        let server_addr = fixed.server_socket.local_addr().unwrap();
+        let webrtc = WebRtc::new();
+        let (tx, _rx) = bounded(1);
+        let subscription = SourceSubscription::fixed(
+            webrtc.live.inner.clone(),
+            SessionSender {
+                id: SessionId(1),
+                track_id: None,
+                tx,
+                queue_stats: Arc::new(SessionQueueStats::default()),
+                queue_high_water: webrtc.live.inner.queue_high_water.clone(),
+                latest_keyframe: Arc::new(Mutex::new(None)),
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+            },
+            test_source(),
+            None,
+        );
+        let permits = TransportPermits::default();
+        let mut video_mid = Some(fixed.video_mid);
+        let mut fixed_transport = TransportState {
+            connected: true,
+            disconnect_grace: DisconnectGrace::default(),
+        };
+        let mut now = fixed.now;
+        for _ in 0..80 {
+            now += Duration::from_millis(250);
+            fixed.server.handle_input(Input::Timeout(now)).unwrap();
+            drain_outputs(
+                &mut fixed.server,
+                &fixed.server_socket,
+                &mut video_mid,
+                &mut fixed_transport,
+                &subscription,
+                &permits,
+            )
+            .expect("transient ICE Disconnected must survive drain_outputs within grace");
+            if fixed_transport.disconnect_grace.deadline().is_some() {
+                break;
+            }
+        }
+        assert!(
+            fixed_transport.disconnect_grace.deadline().is_some(),
+            "drain_outputs should observe Disconnected without failing"
+        );
+        exchange_loopback_packets_until_connected(
+            &mut fixed.browser,
+            &mut fixed.server,
+            browser_addr,
+            server_addr,
+            now,
+            &mut fixed_transport.disconnect_grace,
+        );
+        assert_eq!(fixed_transport.disconnect_grace.deadline(), None);
+        drop(subscription);
+        webrtc.shutdown();
+
+        let mut api = connected_video_and_data_peers();
+        let api_browser_addr = api.browser_socket.local_addr().unwrap();
+        let api_server_addr = api.server_socket.local_addr().unwrap();
+        let api_webrtc = WebRtc::new();
+        let control = test_api_session_control(&api_webrtc, SessionId(2));
+        let mut media = ApiMediaRuntime::default();
+        let (dispatch_tx, dispatch_rx) = bounded(4);
+        let mut control_runtime = ApiControlRuntime {
+            selection: background::Selection::default(),
+            dispatch_tx,
+            dispatch_rx,
+            control_output_ready: false,
+            outbound: VecDeque::new(),
+            outbound_bytes: 0,
+            outbound_messages: 0,
+            after_send: Vec::new(),
+        };
+        let mut api_transport = TransportState {
+            connected: true,
+            disconnect_grace: DisconnectGrace::default(),
+        };
+        let mut api_now = api.now;
+        for _ in 0..80 {
+            api_now += Duration::from_millis(250);
+            api.server.handle_input(Input::Timeout(api_now)).unwrap();
+            drain_api_outputs(
+                &mut api.server,
+                &api.server_socket,
+                api.channels,
+                &control,
+                &mut media,
+                &mut api_transport,
+                &mut control_runtime,
+            )
+            .expect("transient ICE Disconnected must survive drain_api_outputs within grace");
+            if api_transport.disconnect_grace.deadline().is_some() {
+                break;
+            }
+        }
+        assert!(
+            api_transport.disconnect_grace.deadline().is_some(),
+            "drain_api_outputs should observe Disconnected without failing"
+        );
+        exchange_loopback_packets_until_connected(
+            &mut api.browser,
+            &mut api.server,
+            api_browser_addr,
+            api_server_addr,
+            api_now,
+            &mut api_transport.disconnect_grace,
+        );
+        assert_eq!(api_transport.disconnect_grace.deadline(), None);
+        api_webrtc.shutdown();
+    }
+
+    fn drive_browser_loopback_step(
+        browser: &mut Rtc,
+        socket: &UdpSocket,
+        browser_addr: SocketAddr,
+        buf: &mut [u8],
+    ) -> (usize, bool) {
+        browser
+            .handle_input(Input::Timeout(Instant::now()))
+            .unwrap();
+        let mut opened = 0;
+        let mut delivered = false;
+        loop {
+            match browser.poll_output().unwrap() {
+                Output::Timeout(_) => break,
+                Output::Event(Event::ChannelOpen(_, _)) => opened += 1,
+                Output::Event(Event::ChannelData(_)) => delivered = true,
+                Output::Event(_) => {}
+                Output::Transmit(tx) => {
+                    if tx.destination.ip().is_loopback() {
+                        let _ = socket.send_to(&tx.contents, tx.destination);
+                    }
+                }
+            }
+        }
+        while let Ok((len, src)) = socket.recv_from(buf) {
+            browser
+                .handle_input(Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source: src,
+                        destination: browser_addr,
+                        contents: (&buf[..len]).try_into().unwrap(),
+                    },
+                ))
+                .unwrap();
+        }
+        (opened, delivered)
+    }
+
+    #[test]
+    fn privacy_retired_api_session_stays_active_until_handler_retires_it() {
+        struct PrivacyActiveCheckHandler {
+            webrtc: std::sync::Weak<Inner>,
+            result_tx: Sender<bool>,
+        }
+
+        impl ControlRequestHandler for PrivacyActiveCheckHandler {
+            fn handle(&self, request: crate::api::proto::Request) -> ControlDispatch {
+                failed_control_dispatch(
+                    request.request_id,
+                    ErrorCode::UnsupportedRequest,
+                    "unused in privacy test",
+                )
+            }
+
+            fn session_privacy_retired(&self, session_id: SessionId) {
+                let active = self
+                    .webrtc
+                    .upgrade()
+                    .is_some_and(|inner| inner.sessions.active_api_ids().contains(&session_id));
+                let _ = self.result_tx.send(active);
+            }
+        }
+
+        let registry = Arc::new(PrivacyRegistry::new(Default::default()).unwrap());
+        let webrtc = WebRtc::new();
+        webrtc.set_privacy_registry(registry.clone());
+        let (result_tx, result_rx) = bounded(1);
+        let handler: Arc<dyn ControlRequestHandler> = Arc::new(PrivacyActiveCheckHandler {
+            webrtc: Arc::downgrade(&webrtc.live.inner),
+            result_tx,
+        });
+        webrtc.set_control_handler(Arc::downgrade(&handler));
+
+        let browser_socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        browser_socket
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let browser_addr = browser_socket.local_addr().unwrap();
+        let mut browser = rtc_config().build(Instant::now());
+        browser.add_local_candidate(Candidate::host(browser_addr, "udp").unwrap());
+        let mut changes = browser.sdp_api();
+        for config in session_channel_configs() {
+            changes.add_channel_with_config(config);
+        }
+        let (offer, pending) = changes.apply().unwrap();
+        let session = webrtc.accept_api_offer(offer).unwrap();
+        browser
+            .sdp_api()
+            .accept_answer(pending, session.answer)
+            .unwrap();
+
+        let mut buf = [0_u8; 2048];
+        let mut opened_channels = 0_usize;
+        for _ in 0..300 {
+            let (opened, _) =
+                drive_browser_loopback_step(&mut browser, &browser_socket, browser_addr, &mut buf);
+            opened_channels += opened;
+            if opened_channels >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(opened_channels >= 3, "browser data channels should open");
+
+        let permit = registry.media_permit("front".into());
+        assert!(permit.is_some());
+        webrtc
+            .enqueue_api_data(
+                session.id,
+                OutboundDataMessage {
+                    permit,
+                    target: DataChannelTarget::Reliable,
+                    group: "front".into(),
+                    message: test_event_data_message(),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+
+        let mut delivered = false;
+        for _ in 0..200 {
+            let (_, got_data) =
+                drive_browser_loopback_step(&mut browser, &browser_socket, browser_addr, &mut buf);
+            if got_data {
+                delivered = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            delivered,
+            "permitted data should flush before privacy activation"
+        );
+
+        registry
+            .replace_profile_overrides([("front".into(), true)].into())
+            .unwrap();
+        let _ = webrtc
+            .try_enqueue_api_notification(session.id, crate::api::proto::Notification::default());
+        for _ in 0..200 {
+            if let Ok(active_during_callback) = result_rx.try_recv() {
+                assert!(
+                    active_during_callback,
+                    "session_id must stay active until session_privacy_retired runs"
+                );
+                for _ in 0..50 {
+                    if !webrtc.active_api_session_ids().contains(&session.id) {
+                        webrtc.shutdown();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("retired session remained in active_api_session_ids");
+            }
+            let _ =
+                drive_browser_loopback_step(&mut browser, &browser_socket, browser_addr, &mut buf);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("PrivacyTransportRetired handler notification did not fire");
+    }
+
+    #[test]
+    fn h264_high_profile_0x640033_negotiates_with_0x64001f() {
+        assert_eq!(h264_profile(0x640033), Some(H264Profile::High));
+        assert_eq!(h264_profile(0x64001f), Some(H264Profile::High));
+        assert!(h264_profiles_match(0x640033, 0x64001f));
+
+        let mut peers = connected_video_and_data_peers();
+        let pt = negotiated_video_payload_type(
+            &mut peers.server,
+            Some(peers.video_mid),
+            VideoCodec::H264,
+            Some(0x640033),
+        )
+        .expect("High profile 0x640033 must negotiate with 0x64001f");
+        let spec = peers
+            .server
+            .writer(peers.video_mid)
+            .unwrap()
+            .payload_params()
+            .find(|params| params.pt() == pt)
+            .unwrap()
+            .spec();
+        assert_eq!(spec.format.profile_level_id, Some(0x64001f));
+        assert_eq!(spec.format.packetization_mode, Some(1));
+
+        let frame = h264_sps_idr_frame(0x640033, peers.now, Duration::ZERO);
+        let mut clock = MediaClock::default();
+        let mut permits = TransportPermits::default();
+        assert!(
+            write_frame(
+                &mut peers.server,
+                Some(peers.video_mid),
+                &frame,
+                &mut clock,
+                None,
+                &mut permits,
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn reused_mid_video_subscription_preserves_monotonic_media_clock_across_codec_switches() {
+        let mut peers = connected_video_and_data_peers();
+        let webrtc = WebRtc::new();
+        let control = test_api_session_control(&webrtc, SessionId(42));
+        let mut media = ApiMediaRuntime {
+            available_video_mids: vec![peers.video_mid],
+            ..Default::default()
+        };
+
+        let (req1, plan1) = test_video_subscription_plan(
+            "sub-h264-1",
+            Ipv4Addr::new(192, 168, 137, 31).into(),
+            "h264",
+        );
+        media.subscribe(&control, &req1, plan1).unwrap();
+        let h264_f1 = h264_sps_idr_frame(0x640033, peers.now, Duration::from_secs(1));
+        let h264_f2 = h264_sps_idr_frame(
+            0x640033,
+            peers.now + Duration::from_millis(40),
+            Duration::from_millis(1_040),
+        );
+        assert!(
+            write_frame(
+                &mut peers.server,
+                Some(peers.video_mid),
+                &h264_f1,
+                &mut media.tracks[0].runtime.media_clock,
+                None,
+                &mut media.permits,
+            )
+            .unwrap()
+        );
+        assert!(
+            write_frame(
+                &mut peers.server,
+                Some(peers.video_mid),
+                &h264_f2,
+                &mut media.tracks[0].runtime.media_clock,
+                None,
+                &mut media.permits,
+            )
+            .unwrap()
+        );
+        let t1 = media.tracks[0].runtime.media_clock.last_media_time.unwrap();
+
+        media.unsubscribe(&control, &[req1.subscription_id]);
+        assert_eq!(media.available_video_mids, vec![peers.video_mid]);
+
+        let (req2, plan2) = test_video_subscription_plan(
+            "sub-h265-2",
+            Ipv4Addr::new(192, 168, 137, 28).into(),
+            "h265",
+        );
+        media.subscribe(&control, &req2, plan2).unwrap();
+        let h265_f = MediaFrame {
+            codec: VideoCodec::H265,
+            is_keyframe: true,
+            received_at: peers.now,
+            timestamp: Some(Duration::ZERO),
+            data: Arc::new(MediaFrameData::new(fixture_video_keyframe(
+                "cc-4k-640x360-h265.mp4",
+                mp4::MediaType::H265,
+            ))),
+        };
+        assert!(
+            write_frame(
+                &mut peers.server,
+                Some(peers.video_mid),
+                &h265_f,
+                &mut media.tracks[0].runtime.media_clock,
+                None,
+                &mut media.permits,
+            )
+            .unwrap()
+        );
+        let t2 = media.tracks[0].runtime.media_clock.last_media_time.unwrap();
+        assert!(
+            t2 > t1,
+            "reused mid must preserve monotonic H265 MediaClock: t1={t1:?}, t2={t2:?}"
+        );
+
+        media.unsubscribe(&control, &[req2.subscription_id]);
+        let (req_idle, plan_idle) = test_video_subscription_plan(
+            "sub-idle-3",
+            Ipv4Addr::new(192, 168, 137, 37).into(),
+            "h264",
+        );
+        media.subscribe(&control, &req_idle, plan_idle).unwrap();
+        media.unsubscribe(&control, &[req_idle.subscription_id]);
+
+        let (req4, plan4) = test_video_subscription_plan(
+            "sub-h264-4",
+            Ipv4Addr::new(192, 168, 137, 39).into(),
+            "h264",
+        );
+        media.subscribe(&control, &req4, plan4).unwrap();
+        let h264_back = h264_sps_idr_frame(0x640033, peers.now, Duration::ZERO);
+        assert!(
+            write_frame(
+                &mut peers.server,
+                Some(peers.video_mid),
+                &h264_back,
+                &mut media.tracks[0].runtime.media_clock,
+                None,
+                &mut media.permits,
+            )
+            .unwrap()
+        );
+        let t4 = media.tracks[0].runtime.media_clock.last_media_time.unwrap();
+        assert!(
+            t4 > t2,
+            "reused mid across idle switch back to H264 must remain monotonic: t2={t2:?}, t4={t4:?}"
+        );
+        webrtc.shutdown();
+    }
+
+    #[test]
+    fn server_shutdown_close_notify_closes_browser_peer_immediately() {
+        let mut peers = connected_video_and_data_peers();
+        peers
+            .browser_socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let browser_addr = peers.browser_socket.local_addr().unwrap();
+
+        send_rtc_close_notify(
+            &mut peers.server,
+            &peers.server_socket,
+            &TransportPermits::default(),
+        );
+
+        let mut buf = [0_u8; UDP_PACKET_CAPACITY];
+        let mut received = 0_usize;
+        let mut saw_closed = false;
+        while let Ok((len, source)) = peers.browser_socket.recv_from(&mut buf) {
+            received += 1;
+            peers
+                .browser
+                .handle_input(Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: str0m::net::Protocol::Udp,
+                        source,
+                        destination: browser_addr,
+                        contents: (&buf[..len]).try_into().unwrap(),
+                    },
+                ))
+                .unwrap();
+            for _ in 0..32 {
+                match peers.browser.poll_output().unwrap() {
+                    Output::Event(Event::Closed) => saw_closed = true,
+                    Output::Timeout(_) => break,
+                    Output::Transmit(_) | Output::Event(_) => {}
+                }
+            }
+            if saw_closed || received >= 32 {
+                break;
+            }
+        }
+        assert!(received > 0, "close_notify must transmit UDP packet(s)");
+        assert!(
+            saw_closed,
+            "browser peer must observe Event::Closed immediately"
         );
     }
 }

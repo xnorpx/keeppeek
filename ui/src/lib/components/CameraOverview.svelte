@@ -115,7 +115,13 @@
 					</div>
 				</div>
 			{:else if previewAvailable}
-				<LiveVideo cameraId={camera.id} {stream} quality="auto" class="size-full overflow-hidden" />
+				<LiveVideo
+					cameraId={camera.id}
+					{stream}
+					quality="auto"
+					audioEnabled
+					class="size-full overflow-hidden"
+				/>
 			{:else}
 				<div class="absolute inset-0 grid place-items-center px-6 text-center">
 					<div class="space-y-2">

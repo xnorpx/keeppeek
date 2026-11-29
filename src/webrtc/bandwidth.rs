@@ -118,13 +118,19 @@ impl ApiMediaRuntime {
                 .desired_source_bitrate(subscription.active_source)
                 .as_u64();
             let retained_bps = desired_bps.max(active_required_bps);
-            demand.active_bps = demand.active_bps.saturating_add(
-                subscription
-                    .source_bitrate(subscription.active_source)
-                    .as_u64(),
-            );
-            demand.desired_bps = demand.desired_bps.saturating_add(retained_bps);
+            let active_source_bps = subscription
+                .source_bitrate(subscription.active_source)
+                .as_u64();
+            demand.active_bps = demand.active_bps.saturating_add(active_source_bps);
             if adaptive_auto(subscription) {
+                // ponytail: Add 25% probe headroom while an Auto track stays on Sub so str0m
+                // probes cleanly past automatic_source's Main upgrade threshold.
+                let target_bps = if subscription.active_source != subscription.high_source {
+                    retained_bps.saturating_add(retained_bps / 4)
+                } else {
+                    retained_bps
+                };
+                demand.desired_bps = demand.desired_bps.saturating_add(target_bps);
                 demand.automatic_tracks += 1;
                 let low = subscription
                     .low_source
@@ -133,8 +139,23 @@ impl ApiMediaRuntime {
                     .minimum_bps
                     .saturating_add(subscription.source_bitrate(low).as_u64());
             } else {
-                demand.reserved_bps = demand.reserved_bps.saturating_add(retained_bps);
-                demand.minimum_bps = demand.minimum_bps.saturating_add(desired_bps);
+                demand.desired_bps = demand.desired_bps.saturating_add(retained_bps);
+                let target_source = match quality {
+                    StreamQuality::Low => {
+                        subscription.low_source.unwrap_or(subscription.high_source)
+                    }
+                    StreamQuality::Auto | StreamQuality::High => subscription.high_source,
+                };
+                let target_source_bps = subscription.source_bitrate(target_source).as_u64();
+                // ponytail: reserve sustained source bitrate on Low background substreams so keyframe
+                // bursts do not starve focused Auto upgrades, while keeping burst headroom on Main.
+                let fixed_reserved_bps = if matches!(quality, StreamQuality::Low) {
+                    active_source_bps.max(target_source_bps)
+                } else {
+                    retained_bps
+                };
+                demand.reserved_bps = demand.reserved_bps.saturating_add(fixed_reserved_bps);
+                demand.minimum_bps = demand.minimum_bps.saturating_add(target_source_bps);
             }
         }
         for track in &self.audio_tracks {

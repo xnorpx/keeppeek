@@ -1,6 +1,12 @@
 use super::*;
 use crate::storage::catalog::locations::archives::{Job, Policy};
 
+pub(super) enum ArchiveStep {
+    Completed,
+    NotPending,
+    Admitted,
+}
+
 impl Manager {
     pub(super) fn archive_policy(&self, source: &str, groups: &[&str]) -> Option<Policy> {
         let rule = self
@@ -34,7 +40,7 @@ impl Manager {
         })
     }
 
-    pub(super) fn admit_archive(&self, id: &str) -> anyhow::Result<bool> {
+    pub(super) fn admit_archive(&self, id: &str) -> anyhow::Result<ArchiveStep> {
         let Reply::Archive(job) = self
             .inner
             .catalog
@@ -42,7 +48,9 @@ impl Manager {
         else {
             anyhow::bail!("invalid archive journal reply");
         };
-        let Some(job) = job else { return Ok(true) };
+        let Some(job) = job else {
+            return Ok(ArchiveStep::NotPending);
+        };
         let _guard = self
             .inner
             .admission
@@ -56,7 +64,7 @@ impl Manager {
                     id: id.to_owned(),
                     source: job.source,
                 })?;
-            return Ok(false);
+            return Ok(ArchiveStep::Completed);
         }
         let index = self
             .inner
@@ -72,7 +80,7 @@ impl Manager {
             id,
             VolumeRole::Archive,
         )?;
-        Ok(true)
+        Ok(ArchiveStep::Admitted)
     }
 
     fn archive_destination(&self, job: &Job) -> anyhow::Result<super::super::VolumeId> {

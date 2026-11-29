@@ -2,7 +2,7 @@
 	import { useCapabilityState } from '$lib/capability-context';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import CameraConfigurationEditor from '$lib/components/CameraConfigurationEditor.svelte';
 	import CameraOverview from '$lib/components/CameraOverview.svelte';
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
@@ -126,6 +126,7 @@
 		return {
 			cameraId: id,
 			quality: 'auto' as const,
+			audio: true,
 			...(preview?.cameraId === id
 				? { variantId: preview.stream, liveAudioPreviewOffsetMs: preview.offset }
 				: {})
@@ -197,8 +198,11 @@
 
 	$effect(() => {
 		if (loading) return;
-		void livePeer.configure(livePlans, 'reconcile').catch((cause) => {
-			console.error('Unable to configure Camera live preview', cause);
+		const plans = livePlans;
+		untrack(() => {
+			void livePeer.configure(plans, 'reconcile').catch((cause) => {
+				console.error('Unable to configure Camera live preview', cause);
+			});
 		});
 	});
 

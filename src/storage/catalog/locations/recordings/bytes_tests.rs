@@ -220,3 +220,103 @@ fn legacy_byte_total_initialization_rolls_back_failed_schema_installation() -> R
         anyhow::Ok(())
     })
 }
+
+#[test]
+fn legacy_bytes_with_thousands_of_named_recordings_completes_well_below_busy_timeout() -> Result<()>
+{
+    pollster::block_on(async {
+        let database = turso::Builder::new_local(":memory:").build().await?;
+        let connection = database.connect()?;
+        connection.execute_batch(
+            "CREATE TABLE recording_files (
+                id TEXT PRIMARY KEY,path TEXT NOT NULL,file_bytes INTEGER NOT NULL,protected INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE storage_volume_allocations (
+                operation TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,
+                object_id TEXT NOT NULL,destination_path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                UNIQUE (kind, object_id));
+            CREATE INDEX storage_active_recording_allocations ON storage_volume_allocations(kind, object_id)
+                WHERE kind='recording' AND state!='cancelled';
+            CREATE INDEX storage_active_recording_paths ON storage_volume_allocations(kind, destination_path COLLATE NOCASE)
+                WHERE kind='recording' AND state!='cancelled';",
+        ).await?;
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+        for idx in 0..4_000 {
+            let id = format!("rec-{idx:04}");
+            let path = format!("D:\\keeppeek-dev-storage\\media\\{id}.mp4");
+            let dest = format!("D:/keeppeek-dev-storage/media/{id}.mp4");
+            connection
+                .execute(
+                    "INSERT INTO recording_files VALUES (?1, ?2, 1024, 0)",
+                    [id.as_str(), path.as_str()],
+                )
+                .await?;
+            connection.execute(
+                "INSERT INTO storage_volume_allocations VALUES (?1, 'recording', 'published', ?2, ?3)",
+                [format!("op-{idx:04}").as_str(), id.as_str(), dest.as_str()],
+            ).await?;
+        }
+        connection
+            .execute(
+                "INSERT INTO recording_files VALUES ('legacy-1', 'D:\\legacy.mp4', 42, 0)",
+                (),
+            )
+            .await?;
+        connection.execute_batch("COMMIT").await?;
+        let started = std::time::Instant::now();
+        let bytes = super::legacy_bytes(&connection).await?;
+        let elapsed = started.elapsed();
+        assert_eq!(bytes, 42);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "legacy_bytes across 4000 named allocations took {elapsed:?}"
+        );
+        anyhow::Ok(())
+    })
+}
+
+#[test]
+fn initialize_upgrades_legacy_active_allocation_index_to_include_object_id() -> Result<()> {
+    pollster::block_on(async {
+        let database = turso::Builder::new_local(":memory:").build().await?;
+        let connection = database.connect()?;
+        seed(&connection).await?;
+        connection
+            .execute_batch(
+                "CREATE INDEX storage_active_recording_allocations ON storage_volume_allocations(kind)
+                     WHERE kind='recording' AND state!='cancelled';",
+            )
+            .await?;
+        super::initialize(&connection).await?;
+        let mut rows = connection
+            .query(
+                "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'storage_active_recording_allocations'",
+                (),
+            )
+            .await?;
+        let sql: String = rows
+            .next()
+            .await?
+            .context("missing upgraded index")?
+            .get(0)?;
+        assert!(
+            sql.contains("object_id"),
+            "expected upgraded index to include object_id, got: {sql}"
+        );
+        let mut path_rows = connection
+            .query(
+                "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'storage_active_recording_paths'",
+                (),
+            )
+            .await?;
+        let path_sql: String = path_rows
+            .next()
+            .await?
+            .context("missing path ownership index")?
+            .get(0)?;
+        assert!(
+            path_sql.contains("destination_path"),
+            "expected path index to include destination_path, got: {path_sql}"
+        );
+        anyhow::Ok(())
+    })
+}

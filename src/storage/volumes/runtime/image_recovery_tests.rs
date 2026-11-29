@@ -156,3 +156,37 @@ fn read_only_root_preserves_partial_image_until_writable_restart() -> anyhow::Re
     catalog.shutdown();
     Ok(())
 }
+
+#[test]
+fn worker_reclaims_leftover_zero_byte_thumbnail_when_identity_is_absent() -> anyhow::Result<()> {
+    let (_root, catalog, manager) = fixture()?;
+    let reservation = reserve(&manager)?;
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    drop(reservation);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&path, b"")?;
+    assert!(manager.recover_pending_image(&operation)?);
+    assert!(!path.exists());
+    assert_eq!(allocated(&catalog)?, 0);
+    drop(manager);
+    catalog.shutdown();
+    Ok(())
+}
+
+#[test]
+fn worker_preserves_unknown_non_empty_thumbnail_when_identity_is_absent() -> anyhow::Result<()> {
+    let (_root, catalog, manager) = fixture()?;
+    let reservation = reserve(&manager)?;
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    drop(reservation);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&path, b"foreign thumbnail bytes")?;
+    let error = manager.recover_pending_image(&operation).unwrap_err();
+    assert!(error.to_string().contains("owned leaf is still present"));
+    assert_eq!(fs::read(&path)?, b"foreign thumbnail bytes");
+    drop(manager);
+    catalog.shutdown();
+    Ok(())
+}

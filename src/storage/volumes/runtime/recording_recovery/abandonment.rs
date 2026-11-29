@@ -1,7 +1,21 @@
 //! Reuses retirement receipts for proven empty or initialization-only recordings.
 
 use super::{Action, Manager, Mode, OwnedFile, Pending, Plan, Publication, Request, container};
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug)]
+pub(in crate::storage::volumes::runtime) struct UnindexedRecordingBytes;
+
+impl fmt::Display for UnindexedRecordingBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("unindexed recording bytes require inspection")
+    }
+}
+
+impl std::error::Error for UnindexedRecordingBytes {}
 
 pub(super) fn plan(file: &mut OwnedFile, pending: &Pending) -> anyhow::Result<Plan> {
     anyhow::ensure!(
@@ -10,10 +24,9 @@ pub(super) fn plan(file: &mut OwnedFile, pending: &Pending) -> anyhow::Result<Pl
     );
     let before = file.file_mut().metadata()?;
     let bytes = before.len();
-    anyhow::ensure!(
-        bytes == 0 || (pending.init_offset == 0 && bytes == pending.init_bytes),
-        "unindexed recording bytes require inspection"
-    );
+    if bytes != 0 && !(pending.init_offset == 0 && bytes == pending.init_bytes) {
+        return Err(anyhow::Error::new(UnindexedRecordingBytes));
+    }
     if bytes != 0 {
         container::inspect_initialization(
             file.file_mut(),
