@@ -76,6 +76,7 @@
 	let exportError = $state<string | null>(null);
 
 	let planRequestSerial = 0;
+	let activePlanPromise: Promise<void> | null = null;
 
 	let timelapseSupported = $derived(capabilities.supports('keeppeek.timelapse.v1'));
 	let exportCapabilitySupported = $derived(capabilities.supports('keeppeek.timelapse-export.v1'));
@@ -183,6 +184,17 @@
 		if (!sourceId || !timelapseSupported) return;
 		const serial = ++planRequestSerial;
 		const requestSignature = currentDraftSignature;
+		const targetSourceId = sourceId;
+		const targetStreamId = streamId;
+		const range = currentRange();
+		const cadence = currentCadence();
+		const pageToken = append ? nextPageToken : '';
+		const preview = {
+			outputFps,
+			maxWidth: dimensions.maxWidth,
+			maxHeight: dimensions.maxHeight,
+			timestampOverlay
+		};
 		planError = null;
 		if (append) {
 			loadingMore = true;
@@ -195,35 +207,44 @@
 			thumbErrors = {};
 			confirmedExpensive = false;
 		}
-		try {
-			const range = currentRange();
-			const response = await controlClient.planTimelapse({
-				sourceId,
-				streamId,
-				startMs: range.startMs,
-				endMs: range.endMs,
-				cadence: currentCadence(),
-				pageSize: 24,
-				pageToken: append ? nextPageToken : '',
-				outputPreview: {
-					outputFps,
-					maxWidth: dimensions.maxWidth,
-					maxHeight: dimensions.maxHeight,
-					timestampOverlay
+		// ponytail: serialize planTimelapse per peer since backend allows one non-fetch background control RPC at a time; upgrade to concurrent server slots if needed.
+		while (activePlanPromise) {
+			await activePlanPromise.catch(() => undefined);
+			if (serial !== planRequestSerial) return;
+		}
+		const requestPromise = (async () => {
+			try {
+				const response = await controlClient.planTimelapse({
+					sourceId: targetSourceId,
+					streamId: targetStreamId,
+					startMs: range.startMs,
+					endMs: range.endMs,
+					cadence,
+					pageSize: 24,
+					pageToken,
+					outputPreview: preview
+				});
+				if (serial !== planRequestSerial) return;
+				plan = response;
+				plannedSignature = requestSignature;
+				items = append ? [...items, ...response.items] : response.items;
+				nextPageToken = response.nextPageToken;
+			} catch (cause) {
+				if (serial !== planRequestSerial) return;
+				planError = cause instanceof Error ? cause.message : 'Unable to plan timelapse review.';
+			} finally {
+				if (serial === planRequestSerial) {
+					loadingPlan = false;
+					loadingMore = false;
 				}
-			});
-			if (serial !== planRequestSerial) return;
-			plan = response;
-			plannedSignature = requestSignature;
-			items = append ? [...items, ...response.items] : response.items;
-			nextPageToken = response.nextPageToken;
-		} catch (cause) {
-			if (serial !== planRequestSerial) return;
-			planError = cause instanceof Error ? cause.message : 'Unable to plan timelapse review.';
+			}
+		})();
+		activePlanPromise = requestPromise;
+		try {
+			await requestPromise;
 		} finally {
-			if (serial === planRequestSerial) {
-				loadingPlan = false;
-				loadingMore = false;
+			if (activePlanPromise === requestPromise) {
+				activePlanPromise = null;
 			}
 		}
 	}

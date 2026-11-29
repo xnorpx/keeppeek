@@ -3387,13 +3387,19 @@
 					onselect={selectSwimlane}
 				/>
 			{:else if mode === 'timelapse'}
-				<TimelapseReview
-					sourceId={cameraId}
-					sourceName={selectedCamera?.name ?? cameraId}
-					streamId={selected?.stream === 'sub' ? 'sub' : 'main'}
-					anchorMs={playheadMs}
-					onseek={openTimestamp}
-				/>
+				{#if loading && selected === null}
+					<div class="rounded-md border border-hairline bg-surface p-4 text-xs text-text-muted">
+						Loading recorded stream…
+					</div>
+				{:else}
+					<TimelapseReview
+						sourceId={cameraId}
+						sourceName={selectedCamera?.name ?? cameraId}
+						streamId={selected?.stream ?? stream}
+						anchorMs={playheadMs}
+						onseek={openTimestamp}
+					/>
+				{/if}
 			{:else if mode === 'export'}
 				<div class="space-y-3">
 					{#key exportKey}
