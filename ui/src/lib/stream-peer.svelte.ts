@@ -147,9 +147,11 @@ export class LivePeer {
 	error = $state<string | null>(null);
 	talkbackActive = $state(false);
 	talkbackError = $state<string | null>(null);
+	talkbackTarget = $state.raw<TalkbackTargetSelection | null>(null);
 	tracks = $state.raw<Record<string, LivePeerTrack>>({});
 	talkbackGroups = $state.raw<ReadonlyArray<{ id: string; label: string }>>([]);
 	cameraAudioAssets = $state.raw<Record<string, CameraAudioAssets>>({});
+	#cameraGroups = $state.raw<Record<string, readonly string[]>>({});
 
 	#peer: RTCPeerConnection | null = null;
 	#closingPeer: RTCPeerConnection | null = null;
@@ -337,6 +339,19 @@ export class LivePeer {
 		);
 	}
 
+	clearTalkbackError(): void {
+		this.talkbackError = null;
+	}
+
+	isTalkbackActiveFor(cameraId: string): boolean {
+		if (!this.talkbackActive || !this.cameraAudioAssets[cameraId]?.twoWayAudio) return false;
+		const target = this.talkbackTarget;
+		if (!target) return false;
+		if ('sourceId' in target) return target.sourceId === cameraId;
+		if ('groupId' in target) return this.#cameraGroups[cameraId]?.includes(target.groupId) ?? false;
+		return Boolean(target.all);
+	}
+
 	private hasTalkbackTarget(target: TalkbackTargetSelection): boolean {
 		if ('sourceId' in target) return this.cameraAudioAssets[target.sourceId]?.twoWayAudio === true;
 		if ('groupId' in target)
@@ -346,6 +361,7 @@ export class LivePeer {
 
 	startTalkback(target: TalkbackTargetSelection): Promise<void> {
 		return this.enqueueCommand(async () => {
+			this.talkbackError = null;
 			const transceiver = this.#talkbackTransceiver;
 			const signal = this.#peerLifetime.signal;
 			if (transceiver === null) {
@@ -397,6 +413,7 @@ export class LivePeer {
 				signal.throwIfAborted();
 				if (this.#microphone !== microphone)
 					throw new Error('The talkback route ended before the microphone started.');
+				this.talkbackTarget = target;
 				this.talkbackActive = true;
 			} catch (error) {
 				if (this.#microphone === microphone) {
@@ -410,6 +427,7 @@ export class LivePeer {
 
 	stopTalkback(): Promise<void> {
 		return this.enqueueCommand(async () => {
+			this.talkbackError = null;
 			if (!this.talkbackActive) return;
 			this.releaseMicrophone();
 			await this.request({
@@ -428,20 +446,25 @@ export class LivePeer {
 			state.ownerSessionId !== this.sessionId ||
 			!state.target ||
 			!equals(TalkbackTargetSchema, state.target, microphone.target) ||
-			state.activeSourceIds.length !== 0 ||
 			state.failedSourceIds.length === 0
 		)
 			return;
 		const selection = microphone.target.selection;
 		if (selection.case === 'sourceId' && !state.failedSourceIds.includes(selection.value)) return;
-		this.releaseMicrophone();
-		this.talkbackError = 'All selected talkback routes ended. The microphone was released.';
+		if (state.activeSourceIds.length === 0) {
+			this.releaseMicrophone();
+			this.talkbackError = 'All selected talkback routes ended. The microphone was released.';
+			return;
+		}
+		const failedCount = state.failedSourceIds.length;
+		this.talkbackError = `${failedCount} talkback ${failedCount === 1 ? 'route' : 'routes'} failed while ${state.activeSourceIds.length} stayed active.`;
 	}
 
 	private releaseMicrophone(): void {
 		const microphone = this.#microphone;
 		if (!microphone) return;
 		this.#microphone = null;
+		this.talkbackTarget = null;
 		this.talkbackActive = false;
 		for (const track of microphone.stream.getTracks()) track.stop();
 		// The microphone is already stopped even if a closing peer rejects the detach.
@@ -1760,10 +1783,13 @@ export class LivePeer {
 
 	private updateTalkbackGroups(cameras: readonly CameraInfo[]): void {
 		const groups = new Set<string>();
+		const nextCameraGroups: Record<string, readonly string[]> = {};
 		for (const camera of cameras) {
+			nextCameraGroups[camera.sourceId] = camera.groupIds;
 			if (!camera.deviceCapabilities?.twoWayAudio) continue;
 			for (const groupId of camera.groupIds) groups.add(groupId);
 		}
+		this.#cameraGroups = nextCameraGroups;
 		const ids = [...groups].sort((left, right) => left.localeCompare(right));
 		if (
 			ids.length !== this.talkbackGroups.length ||

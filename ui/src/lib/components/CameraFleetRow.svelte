@@ -108,7 +108,7 @@
 	<div
 		class="hidden h-full items-center md:grid {paperFrame
 			? 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_80px]'
-			: 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_60px]'}"
+			: 'grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px]'}"
 	>
 		<div>
 			<input
@@ -145,10 +145,14 @@
 				{presentation.transportDetail}
 			</p>
 		</div>
-		<div class="flex min-w-0 gap-1.5 overflow-hidden pr-4">
+		<div
+			class="flex min-w-0 pr-3 {paperFrame
+				? 'gap-1.5 overflow-hidden pr-4'
+				: 'flex-wrap items-center gap-1'}"
+		>
 			{#each presentation.streams as stream (stream)}
 				<span
-					class="shrink-0 rounded-xs border border-hairline bg-raised px-1.5 py-0.5 font-mono text-[10px] text-text-muted"
+					class="shrink-0 rounded-xs border border-hairline bg-raised px-1.5 py-0.5 font-mono text-[10px] leading-tight text-text-muted"
 				>
 					{stream}
 				</span>

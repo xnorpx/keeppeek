@@ -114,6 +114,23 @@ test('renders exactly one accessible wizard owner at each responsive breakpoint'
 	await expect(page.getByLabel('Password')).toHaveCount(1);
 });
 
+test('accepts a manual hostname RTSP URL across step 1 without ONVIF lookup notices', async ({
+	page
+}) => {
+	await mockControlPeer(page);
+	await page.goto('/cameras/new');
+	const desktopWizard = page.locator('[data-desktop-camera-wizard]');
+	await desktopWizard.getByLabel('Address or RTSP URL').fill('rtsp://camera.local:554/stream');
+	await desktopWizard.getByLabel('Username').fill('operator');
+	await desktopWizard.getByLabel('Password').fill('write-only-password');
+	await expect(desktopWizard.getByText('Enter a valid IPv4 camera address.')).toHaveCount(0);
+	await expect(
+		desktopWizard.getByText('Manual RTSP URL supplied. ONVIF lookup is skipped.')
+	).toBeVisible();
+	await desktopWizard.getByRole('button', { name: 'Continue' }).click();
+	await expect(desktopWizard.getByRole('heading', { name: 'Connection options' })).toBeVisible();
+});
+
 test('Board 12 discovers and saves a camera only after the fifth-step review', async ({ page }) => {
 	let releaseDiscovery!: () => void;
 	const discoveryGate = new Promise<void>((resolve) => {

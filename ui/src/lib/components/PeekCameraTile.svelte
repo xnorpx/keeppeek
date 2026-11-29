@@ -349,6 +349,7 @@
 				nativeRatio = stableNativeRatio(nativeRatio, width, height);
 			}}
 			showDiagnostics={!compactStatus && !layoutMode}
+			showTalkbackError={false}
 			diagnosticsLabel={!compactStatus && !layoutMode ? label : undefined}
 			diagnosticsStatusClass={stateColor}
 			diagnosticsRecording={recordingDiagnostics}

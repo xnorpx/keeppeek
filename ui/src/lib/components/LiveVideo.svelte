@@ -18,6 +18,7 @@
 	import InfoIcon from '@lucide/svelte/icons/info';
 	import MicIcon from '@lucide/svelte/icons/mic';
 	import MicOffIcon from '@lucide/svelte/icons/mic-off';
+	import XIcon from '@lucide/svelte/icons/x';
 	import { Popover } from 'bits-ui';
 	import FocusedMediaViewport from './FocusedMediaViewport.svelte';
 
@@ -100,6 +101,8 @@
 		showFreshness?: boolean;
 		showDiagnostics?: boolean;
 		showQueuedOverlay?: boolean;
+		standbyLabel?: string;
+		showTalkbackError?: boolean;
 		statusOverlay?: Snippet;
 		diagnosticsLabel?: string;
 		diagnosticsStatusClass?: string;
@@ -140,6 +143,8 @@
 		showFreshness = false,
 		showDiagnostics = true,
 		showQueuedOverlay = true,
+		standbyLabel,
+		showTalkbackError = true,
 		statusOverlay,
 		diagnosticsLabel,
 		diagnosticsStatusClass = 'bg-white/65',
@@ -163,6 +168,7 @@
 	let digitalZoomScale = $state(1);
 	let negotiatedCodec = $state<string | null>(null);
 	let diagnosticsOpen = $state(false);
+	let compactPopover = $state(false);
 	let diagnostics = $state.raw<VideoDiagnostics>(EMPTY_DIAGNOSTICS);
 	let previousStatsSample: StatsSample | null = null;
 	let dropBaseline: {
@@ -241,7 +247,34 @@
 	let audioAssets = $derived(livePeer.cameraAudioAssets?.[cameraId]);
 	let failedCommand = $state<{ cameraId: string; message: string }>();
 	let talkbackControls = $derived(livePeer.canUseMicrophone && audioAssets?.twoWayAudio === true);
-	let talkbackActive = $derived(talkbackControls && livePeer.talkbackActive);
+	let talkbackActive = $derived(
+		talkbackControls &&
+			(typeof livePeer.isTalkbackActiveFor === 'function'
+				? livePeer.isTalkbackActiveFor(cameraId)
+				: livePeer.talkbackActive)
+	);
+	let activeTalkbackError = $derived(
+		failedCommand?.cameraId === cameraId
+			? failedCommand.message
+			: showTalkbackError && talkbackControls
+				? livePeer.talkbackError
+				: null
+	);
+	let cameraControlSurfaceClass = $derived(
+		digitalZoom
+			? 'border border-hairline-strong bg-surface/95 text-foreground shadow-sm hover:bg-accent focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50'
+			: 'border border-white/20 bg-video/85 text-white/90 shadow-sm backdrop-blur-sm hover:bg-video hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none disabled:opacity-50'
+	);
+	let cameraControlIconClass = $derived(
+		digitalZoom
+			? 'grid h-full min-h-11 w-[calc(var(--focused-media-control-size,1.75rem)+4px)] min-w-11 shrink-0 place-items-center md:min-h-0 md:min-w-0'
+			: 'grid h-7 min-w-7 place-items-center'
+	);
+
+	function dismissTalkbackError(): void {
+		failedCommand = undefined;
+		livePeer.clearTalkbackError?.();
+	}
 
 	async function runCameraCommand(command: () => Promise<void>): Promise<void> {
 		const target = cameraId;
@@ -276,9 +309,16 @@
 
 	onMount(() => {
 		mounted = true;
+		const compactMedia = window.matchMedia('(max-width: 359px)');
+		const updateCompactPopover = () => {
+			compactPopover = compactMedia.matches;
+		};
+		updateCompactPopover();
+		compactMedia.addEventListener('change', updateCompactPopover);
 		const detach = livePeer.attach(cameraId);
 		return () => {
 			mounted = false;
+			compactMedia.removeEventListener('change', updateCompactPopover);
 			detach();
 			if (frozenFrameUrl) URL.revokeObjectURL(frozenFrameUrl);
 		};
@@ -736,12 +776,24 @@
 			{/if}
 		</div>
 	</FocusedMediaViewport>
-	{#if failedCommand?.cameraId === cameraId}
-		<p
-			role="status"
-			class="absolute top-10 right-2 z-30 max-w-[calc(100%-1rem)] rounded bg-black/90 p-2 text-xs text-white"
-			>{failedCommand.message}</p
+	{#if activeTalkbackError}
+		<div
+			class="pointer-events-auto absolute right-2 z-40 flex max-w-[calc(100%-1rem)] items-start gap-2 rounded-sm border border-destructive/40 bg-popover/95 px-2.5 py-1.5 text-xs text-destructive shadow-md {digitalZoom
+				? 'top-2'
+				: diagnosticsPosition === 'bottom-right'
+					? 'bottom-12'
+					: 'top-10'}"
 		>
+			<p role="status" class="min-w-0 flex-1">{activeTalkbackError}</p>
+			<button
+				type="button"
+				class="grid size-5 shrink-0 place-items-center rounded-xs hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				aria-label="Dismiss audio alert"
+				onclick={dismissTalkbackError}
+			>
+				<XIcon class="size-3.5" />
+			</button>
+		</div>
 	{/if}
 	{#if statusOverlay || freshnessVisible || mediaFit === 'cover'}
 		<div
@@ -775,7 +827,7 @@
 				<div
 					data-live-video-camera-controls={cameraHref ? '' : undefined}
 					class="z-30 flex items-stretch justify-end {digitalZoom
-						? 'relative mr-2 shrink-0'
+						? 'relative min-h-11 shrink-0 md:min-h-0'
 						: `absolute right-2 max-w-[calc(100%-1rem)] ${diagnosticsPosition === 'bottom-right' ? 'bottom-2' : 'top-2'}`}"
 					style:height={digitalZoom
 						? 'calc(var(--focused-media-control-size, 1.75rem) + 4px)'
@@ -784,14 +836,14 @@
 					{#if talkbackControls}
 						<button
 							type="button"
-							class="grid size-6 place-items-center rounded-sm border border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none disabled:opacity-50"
+							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-sm"
 							aria-label={talkbackActive ? `Stop talkback to ${cameraId}` : `Talk to ${cameraId}`}
 							title={talkbackActive ? 'Stop talkback' : 'Talkback'}
 							disabled={status !== 'live'}
 							onclick={() => void toggleTalkback()}
 						>
 							{#if talkbackActive}
-								<MicOffIcon class="size-3.5 text-amber-300" />
+								<MicOffIcon class="size-3.5 text-amber-400" />
 							{:else}
 								<MicIcon class="size-3.5" />
 							{/if}
@@ -800,17 +852,34 @@
 					{#if (audioAssets?.quickReplies.length ?? 0) > 0 || (audioAssets?.chimes.length ?? 0) > 0}
 						<details class="relative">
 							<summary
-								class="grid size-6 cursor-pointer list-none place-items-center rounded-sm border border-white/15 bg-black/65 text-white/65 hover:bg-black/85 focus-visible:ring-2 focus-visible:ring-white/70"
-								aria-label="Play doorbell sound">♫</summary
+								class="{cameraControlIconClass} {cameraControlSurfaceClass} cursor-pointer list-none rounded-sm"
+								aria-label="Play doorbell sound"
+								onkeydown={(event) => {
+									const details = event.currentTarget.closest('details');
+									if (event.key === 'Escape' && details?.open) {
+										event.preventDefault();
+										event.stopPropagation();
+										details.open = false;
+									}
+								}}>♫</summary
 							>
 							<div
-								class="absolute top-8 right-0 z-40 flex min-w-40 flex-col gap-1 rounded-md border border-white/15 bg-zinc-950/95 p-2 text-left shadow-xl"
+								class="absolute top-full right-0 z-40 mt-1 flex min-w-44 flex-col gap-1 rounded-md border border-hairline-strong bg-popover p-1.5 text-left text-popover-foreground shadow-xl"
 							>
 								{#each audioAssets?.quickReplies ?? [] as asset (asset.id)}
 									<button
 										type="button"
-										class="rounded px-2 py-1 text-left text-xs text-white/80 hover:bg-white/10 disabled:opacity-50"
+										class="min-h-9 rounded px-2 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
 										disabled={livePeer.talkbackActive}
+										onkeydown={(event) => {
+											const details = event.currentTarget.closest('details');
+											if (event.key === 'Escape' && details?.open) {
+												event.preventDefault();
+												event.stopPropagation();
+												details.open = false;
+												details.querySelector('summary')?.focus();
+											}
+										}}
 										onclick={() => void playAudioAsset('quickReply', asset.id)}
 										>{asset.label}</button
 									>
@@ -818,8 +887,17 @@
 								{#each audioAssets?.chimes ?? [] as asset (asset.id)}
 									<button
 										type="button"
-										class="rounded px-2 py-1 text-left text-xs text-white/80 hover:bg-white/10 disabled:opacity-50"
+										class="min-h-9 rounded px-2 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
 										disabled={livePeer.talkbackActive}
+										onkeydown={(event) => {
+											const details = event.currentTarget.closest('details');
+											if (event.key === 'Escape' && details?.open) {
+												event.preventDefault();
+												event.stopPropagation();
+												details.open = false;
+												details.querySelector('summary')?.focus();
+											}
+										}}
 										onclick={() => void playAudioAsset('chime', asset.id)}>{asset.label}</button
 									>
 								{/each}
@@ -830,9 +908,7 @@
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
 						<a
 							href={cameraHref}
-							class="grid shrink-0 place-items-center rounded-l-sm border border-r-0 border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none {digitalZoom
-								? 'h-full w-[var(--focused-media-control-size,1.75rem)]'
-								: 'h-[26px] w-7'}"
+							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-l-sm border-r-0"
 							aria-label={`Open ${diagnosticsLabel} camera`}
 							title={`Open ${diagnosticsLabel} camera`}
 						>
@@ -842,22 +918,26 @@
 					{/if}
 					<Popover.Trigger
 						data-peek-camera-label={diagnosticsLabel ?? undefined}
-						class="min-w-0 border border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none {cameraHref &&
-						diagnosticsLabel
+						class="min-w-0 {cameraControlSurfaceClass} {cameraHref && diagnosticsLabel
 							? 'rounded-r-sm'
 							: 'rounded-sm'} {digitalZoom
-							? 'inline-flex h-full min-w-[var(--focused-media-control-size,1.75rem)] items-center gap-2 px-2'
+							? 'inline-flex h-full min-h-11 min-w-11 items-center gap-2 px-2 md:min-h-0 md:min-w-[calc(var(--focused-media-control-size,1.75rem)+4px)]'
 							: diagnosticsLabel
-								? 'inline-flex h-[26px] items-center gap-2 px-2'
-								: 'grid size-6 place-items-center'} {diagnosticsOpen
-							? 'bg-black/90 text-white ring-1 ring-white/35'
+								? 'inline-flex h-7 items-center gap-2 px-2'
+								: 'grid h-7 min-w-7 place-items-center'} {diagnosticsOpen
+							? digitalZoom
+								? 'bg-accent ring-1 ring-ring'
+								: 'bg-video text-white ring-1 ring-white/40'
 							: ''}"
 						aria-label={diagnosticsAccessibleLabel}
 					>
 						{#if diagnosticsLabel}
 							<span class="size-1.5 shrink-0 rounded-full {diagnosticsStatusClass}"></span>
-							<span class="max-w-36 truncate text-xs font-medium">{diagnosticsLabel}</span>
-							<span class="h-3.5 w-px shrink-0 bg-white/15"></span>
+							<span class="max-w-20 truncate text-xs font-medium lg:max-w-36"
+								>{diagnosticsLabel}</span
+							>
+							<span class="h-3.5 w-px shrink-0 {digitalZoom ? 'bg-hairline-strong' : 'bg-white/20'}"
+							></span>
 						{/if}
 						<InfoIcon class="size-3.5 shrink-0" />
 					</Popover.Trigger>
@@ -865,11 +945,11 @@
 				<Popover.Portal>
 					<Popover.Content
 						role="dialog"
-						side="left"
-						align="start"
+						side={compactPopover ? 'bottom' : 'left'}
+						align={compactPopover ? 'end' : 'start'}
 						sideOffset={6}
 						collisionPadding={8}
-						class="z-50 max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
+						class="z-50 max-h-[min(calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
 						aria-label={diagnosticsAccessibleLabel}
 						trapFocus={false}
 						onEscapeKeydown={handleDiagnosticsEscape}
@@ -1060,7 +1140,18 @@
 			</Popover.Root>
 		{/if}
 	{/snippet}
-	{#if !showFreshness && status === 'unavailable'}
+	{#if standbyLabel && !frozenFrameUrl && !fallbackFrameUrl && !presentedFrameReady && (status === 'queued' || status === 'unavailable')}
+		<div
+			data-live-filmstrip-standby={status}
+			class="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-0.5 bg-surface/95 px-2 text-center"
+		>
+			<span class="max-w-full truncate text-[11px] font-medium text-foreground">{standbyLabel}</span
+			>
+			<span class="text-[10px] text-text-muted">
+				{status === 'unavailable' ? 'Unavailable' : 'Standby'}
+			</span>
+		</div>
+	{:else if !showFreshness && status === 'unavailable'}
 		<div class="pointer-events-none absolute inset-0 z-20 grid place-items-center bg-black/35">
 			<span class="rounded-sm bg-black/70 px-2 py-1 text-xs font-medium text-white/70"
 				>Live view unavailable</span

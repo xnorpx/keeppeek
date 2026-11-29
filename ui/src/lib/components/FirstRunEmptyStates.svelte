@@ -69,71 +69,77 @@
 		</div>
 	</section>
 
-	<section
-		data-empty-state="keep"
-		class="flex flex-col rounded-md border border-hairline bg-surface sm:flex-row sm:items-center {paperFrame
-			? 'h-[116px] w-[708px] shrink-0 gap-5 p-[22px]'
-			: 'gap-4 p-5 sm:justify-between'}"
-	>
-		<div class={paperFrame ? 'flex w-[430px] shrink-0 flex-col gap-1.5' : 'max-w-sm'}>
-			<h2
-				class="flex items-center gap-2 font-semibold {paperFrame
-					? 'text-lg leading-[22px]'
-					: 'text-base'}"
-			>
-				{#if !paperFrame}<ArchiveIcon class="size-4" />{/if} Keep, before there is anything to keep
-			</h2>
-			<p class="text-text-muted {paperFrame ? 'text-[13px] leading-5' : 'mt-1 text-xs leading-5'}">
-				The timeline still draws — it just shows an honest empty day rather than a spinner or a
-				shrug. Recording starts the moment a camera is saved.
-			</p>
-		</div>
-		<a
-			href={resolve('/keep')}
-			class="flex w-[212px] shrink-0 flex-col gap-1.5 font-mono text-2xs tracking-caps text-text-faint"
+	{#if paperFrame || cameraCount === 0}
+		<section
+			data-empty-state="keep"
+			class="flex flex-col rounded-md border border-hairline bg-surface sm:flex-row sm:items-center {paperFrame
+				? 'h-[116px] w-[708px] shrink-0 gap-5 p-[22px]'
+				: 'gap-4 p-5 sm:justify-between'}"
 		>
-			<span class="flex h-11 w-[212px] gap-0.5">
-				<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
-				<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
-				<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
-				<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
-			</span>
-			<span class="text-[10px] leading-3 tracking-[0.08em]">
-				{emptyDayLabel ? `NO FOOTAGE ON ${emptyDayLabel}` : 'NO FOOTAGE YET'}
-			</span>
-		</a>
-	</section>
+			<div class={paperFrame ? 'flex w-[430px] shrink-0 flex-col gap-1.5' : 'max-w-sm'}>
+				<h2
+					class="flex items-center gap-2 font-semibold {paperFrame
+						? 'text-lg leading-[22px]'
+						: 'text-base'}"
+				>
+					{#if !paperFrame}<ArchiveIcon class="size-4" />{/if} Keep, before there is anything to keep
+				</h2>
+				<p
+					class="text-text-muted {paperFrame ? 'text-[13px] leading-5' : 'mt-1 text-xs leading-5'}"
+				>
+					The timeline still draws — it just shows an honest empty day rather than a spinner or a
+					shrug. Recording starts the moment a camera is saved.
+				</p>
+			</div>
+			<a
+				href={resolve('/keep')}
+				class="flex w-[212px] shrink-0 flex-col gap-1.5 font-mono text-2xs tracking-caps text-text-faint"
+			>
+				<span class="flex h-11 w-[212px] gap-0.5">
+					<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
+					<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
+					<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
+					<span class="h-11 w-[52px] rounded-[2px] bg-raised"></span>
+				</span>
+				<span class="text-[10px] leading-3 tracking-[0.08em]">
+					{emptyDayLabel ? `NO FOOTAGE ON ${emptyDayLabel}` : 'NO FOOTAGE YET'}
+				</span>
+			</a>
+		</section>
 
-	<section
-		data-empty-state="events"
-		class="flex flex-col rounded-md border border-hairline bg-surface sm:flex-row sm:items-center {paperFrame
-			? 'h-[116px] w-[708px] shrink-0 gap-5 p-[22px]'
-			: 'gap-4 p-5 sm:justify-between'}"
-	>
-		<div class={paperFrame ? 'flex w-[430px] shrink-0 flex-col gap-1.5' : 'max-w-sm'}>
-			<h2
-				class="flex items-center gap-2 font-semibold {paperFrame
-					? 'text-lg leading-[22px]'
-					: 'text-base'}"
-			>
-				{#if !paperFrame}<ScanLineIcon class="size-4" />{/if} Event source registry unavailable
-			</h2>
-			<p class="text-text-muted {paperFrame ? 'text-[13px] leading-5' : 'mt-1 text-xs leading-5'}">
-				No event-source configuration API is available, so this is not presented as “no results.”
-			</p>
-		</div>
-		<div class="flex w-[212px] shrink-0 flex-col gap-2">
-			<span class="font-mono text-2xs leading-[14px] tracking-[0.1em] text-text-faint">
-				EVENT SOURCE REGISTRY UNAVAILABLE
-			</span>
-			<button
-				type="button"
-				class="h-8 self-start rounded-sm border border-hairline-strong bg-raised px-3 text-xs text-text-muted"
-				disabled
-				title="Event-source configuration is unavailable"
-			>
-				Registry unavailable
-			</button>
-		</div>
-	</section>
+		<section
+			data-empty-state="events"
+			class="flex flex-col rounded-md border border-hairline bg-surface sm:flex-row sm:items-center {paperFrame
+				? 'h-[116px] w-[708px] shrink-0 gap-5 p-[22px]'
+				: 'gap-4 p-5 sm:justify-between'}"
+		>
+			<div class={paperFrame ? 'flex w-[430px] shrink-0 flex-col gap-1.5' : 'max-w-sm'}>
+				<h2
+					class="flex items-center gap-2 font-semibold {paperFrame
+						? 'text-lg leading-[22px]'
+						: 'text-base'}"
+				>
+					{#if !paperFrame}<ScanLineIcon class="size-4" />{/if} Event source registry unavailable
+				</h2>
+				<p
+					class="text-text-muted {paperFrame ? 'text-[13px] leading-5' : 'mt-1 text-xs leading-5'}"
+				>
+					No event-source configuration API is available, so this is not presented as “no results.”
+				</p>
+			</div>
+			<div class="flex w-[212px] shrink-0 flex-col gap-2">
+				<span class="font-mono text-2xs leading-[14px] tracking-[0.1em] text-text-faint">
+					EVENT SOURCE REGISTRY UNAVAILABLE
+				</span>
+				<button
+					type="button"
+					class="h-8 self-start rounded-sm border border-hairline-strong bg-raised px-3 text-xs text-text-muted"
+					disabled
+					title="Event-source configuration is unavailable"
+				>
+					Registry unavailable
+				</button>
+			</div>
+		</section>
+	{/if}
 </aside>

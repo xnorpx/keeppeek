@@ -2638,4 +2638,75 @@ describe('LivePeer', () => {
 			await peer.close();
 		}
 	});
+
+	it('scopes isTalkbackActiveFor per target and reports partial talkback route failures', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'talkback-scope',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		const connection = FakePeerConnection.latest!;
+		connection.channels[0].onmessage?.(
+			notification({
+				case: 'initialCapabilities',
+				value: create(ServerCapabilitiesSchema, {
+					accessSession: { role: AccessRole.ADMINISTRATOR },
+					cameras: [
+						{
+							sourceId: 'front-door',
+							groupIds: ['entrance'],
+							deviceCapabilities: { twoWayAudio: true, quickReplies: [], chimes: [] }
+						},
+						{
+							sourceId: 'side-door',
+							groupIds: ['yard'],
+							deviceCapabilities: { twoWayAudio: true, quickReplies: [], chimes: [] }
+						}
+					],
+					sourceSessions: [
+						{ sourceId: 'front-door', sourceSessionId: 'camera:front-door', video: {} }
+					]
+				})
+			})
+		);
+		const sender = { replaceTrack: vi.fn(async () => undefined) };
+		Object.defineProperty(connection.transceivers[0], 'sender', { value: sender });
+		const track = { kind: 'audio', stop: vi.fn() } as unknown as MediaStreamTrack;
+		vi.stubGlobal('navigator', {
+			mediaDevices: {
+				getUserMedia: vi.fn(async () => ({
+					getTracks: () => [track],
+					getAudioTracks: () => [track]
+				}))
+			}
+		});
+
+		await peer.startTalkback({ sourceId: 'front-door' });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(false);
+		await peer.stopTalkback();
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(false);
+
+		await peer.startTalkback({ groupId: 'entrance' });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(false);
+
+		connection.channels[0].onmessage?.(
+			talkbackRoute('talkback-scope', 'entrance', ['front-door'], ['side-door'])
+		);
+		expect(peer.talkbackActive).toBe(true);
+		expect(peer.talkbackError).toContain('1 talkback route failed');
+		peer.clearTalkbackError();
+		expect(peer.talkbackError).toBeNull();
+
+		await peer.startTalkback({ all: true });
+		await peer.stopTalkback();
+		await peer.startTalkback({ all: true });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(true);
+		await peer.close();
+	});
 });

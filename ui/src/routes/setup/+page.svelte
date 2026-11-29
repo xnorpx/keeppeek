@@ -88,13 +88,6 @@
 				Storage and time stay local. Remote readiness requires a retrieved Administrator credential.
 			</p>
 		</div>
-		{#if health}
-			<span
-				class="rounded-full border border-activity/50 bg-activity/10 px-3 py-1 font-mono text-2xs tracking-caps"
-			>
-				PROOF OF CONCEPT · {health.version}
-			</span>
-		{/if}
 	</header>
 
 	{#if loading}

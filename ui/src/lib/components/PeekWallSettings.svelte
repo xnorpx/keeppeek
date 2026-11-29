@@ -22,6 +22,7 @@
 		saving?: boolean;
 		saveError?: string | null;
 		dashboardName?: string;
+		placement?: 'floating' | 'toolbar';
 		onchange: (preferences: PeekWallPreferences) => void;
 		onsave?: () => void;
 		ondiscard?: () => void;
@@ -36,6 +37,7 @@
 		saving = false,
 		saveError = null,
 		dashboardName,
+		placement = 'floating',
 		onchange,
 		onsave,
 		ondiscard
@@ -114,10 +116,15 @@
 	}
 </script>
 
-<div data-peek-wall-settings class="absolute top-3 right-3 z-40">
+<div
+	data-peek-wall-settings
+	class={placement === 'floating' ? 'absolute top-3 right-3 z-40' : 'relative z-40 shrink-0'}
+>
 	<Popover.Root bind:open>
 		<Popover.Trigger
-			class="group/wall-settings relative flex size-11 items-start justify-center text-white/90 focus-visible:outline-none"
+			class="group/wall-settings relative flex size-11 {placement === 'floating'
+				? 'items-start'
+				: 'items-center'} justify-center text-white/90 focus-visible:outline-none"
 			aria-label="Wall display settings"
 			title="Wall display settings"
 		>

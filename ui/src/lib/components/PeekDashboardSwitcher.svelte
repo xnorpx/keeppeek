@@ -9,10 +9,11 @@
 		layouts: readonly PeekLayout[];
 		activeLayout: PeekLayout | null;
 		busy: boolean;
+		placement?: 'floating' | 'toolbar';
 		onselect: (dashboardId: string) => Promise<void>;
 	};
 
-	let { layouts, activeLayout, busy, onselect }: Props = $props();
+	let { layouts, activeLayout, busy, placement = 'floating', onselect }: Props = $props();
 	let open = $state(false);
 	let activeName = $derived(activeLayout?.name ?? 'All cameras');
 
@@ -25,7 +26,9 @@
 
 <div
 	data-peek-dashboard-switcher
-	class="absolute top-3 left-1/2 z-30 flex h-8 max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center overflow-hidden rounded-sm bg-video/70 text-white shadow-md ring-1 ring-white/10 backdrop-blur-md"
+	class="{placement === 'floating'
+		? 'absolute top-3 left-1/2 z-30 max-w-[calc(100%-1.5rem)] -translate-x-1/2'
+		: 'relative z-30 max-w-full'} flex h-8 items-center overflow-hidden rounded-sm bg-video/70 text-white shadow-md ring-1 ring-white/10 backdrop-blur-md"
 >
 	<Popover.Root bind:open>
 		<Popover.Trigger

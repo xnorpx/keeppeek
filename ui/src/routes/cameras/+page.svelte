@@ -196,7 +196,7 @@
 			<span class="sr-only">Search cameras</span>
 			<input
 				type="search"
-				class="h-8 w-full rounded-sm border border-hairline bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring"
+				class="h-11 w-full rounded-sm border border-hairline bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring md:h-8"
 				placeholder="Name, address, model…"
 				value={searchTerm}
 				oninput={handleSearch}
@@ -204,7 +204,7 @@
 		</label>
 		<button
 			type="button"
-			class="inline-flex h-8 items-center gap-2 rounded-sm border px-2.5 text-xs {unhealthyOnly
+			class="inline-flex h-11 items-center gap-2 rounded-sm border px-2.5 text-xs md:h-8 {unhealthyOnly
 				? 'border-live bg-live/10 text-foreground'
 				: 'border-hairline-strong bg-raised text-text-muted'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 			aria-pressed={unhealthyOnly}
@@ -215,7 +215,12 @@
 			<span class="font-mono text-2xs text-text-faint">{unhealthyCount}</span>
 		</button>
 		{#if configurationSupported}
-			<Button variant="outline" size="sm" onclick={() => (configurationOpen = true)}>
+			<Button
+				variant="outline"
+				size="sm"
+				class="h-11 md:h-8"
+				onclick={() => (configurationOpen = true)}
+			>
 				<SlidersHorizontalIcon />
 				Configuration
 			</Button>
@@ -224,7 +229,7 @@
 		{/if}
 		<a
 			href={resolve('/cameras/new')}
-			class="inline-flex h-8 items-center rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="inline-flex h-11 items-center rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8"
 		>
 			Add camera
 		</a>
@@ -277,7 +282,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_60px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input

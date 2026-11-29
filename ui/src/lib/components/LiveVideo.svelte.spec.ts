@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
 	playChime: vi.fn(),
 	quality: undefined as LiveQualityDiagnostics | undefined,
 	announceFailure: false,
+	talkbackError: null as string | null,
+	talkbackTargetCameraId: null as string | null,
 	requestedQuality: 'high' as 'auto' | 'high',
 	trackOverride: null as (() => Partial<LivePeerTrack> | null) | null
 }));
@@ -46,6 +48,16 @@ vi.mock('$lib/stream-peer-context', () => ({
 		resumeAudioPlayback: async () => {},
 		sessionId: 'session-network',
 		canUseMicrophone: true,
+		get talkbackError() {
+			return state.talkbackError;
+		},
+		clearTalkbackError: () => {
+			state.talkbackError = null;
+		},
+		get talkbackActive() {
+			return state.talkbackTargetCameraId !== null;
+		},
+		isTalkbackActiveFor: (cameraId: string) => state.talkbackTargetCameraId === cameraId,
 		cameraAudioAssets: state.cameraAudioAssets,
 		playQuickReply: state.playQuickReply,
 		playChime: state.playChime,
@@ -579,6 +591,84 @@ describe('Live frame readiness cover', () => {
 			state.trackOverride = null;
 			for (const track of audioStream.getTracks()) track.stop();
 			await context.close();
+		}
+	});
+
+	it('scopes talkback active state per target, surfaces talkbackError, and enforces >=44px mobile controls in digitalZoom mode', async () => {
+		state.cameraAudioAssets['front-door'] = {
+			twoWayAudio: true,
+			quickReplies: [],
+			chimes: []
+		};
+		state.cameraAudioAssets['garden'] = {
+			twoWayAudio: true,
+			quickReplies: [],
+			chimes: []
+		};
+		state.talkbackTargetCameraId = 'front-door';
+		state.talkbackError = 'Camera speaker busy';
+		try {
+			await page.viewport(390, 844);
+			const front = await render(LiveVideo, {
+				cameraId: 'front-door',
+				stream: 'main',
+				digitalZoom: true
+			});
+			const garden = await render(LiveVideo, {
+				cameraId: 'garden',
+				stream: 'main',
+				digitalZoom: true
+			});
+			expect(
+				front.container.querySelector('[aria-label="Stop talkback to front-door"]')
+			).not.toBeNull();
+			expect(garden.container.querySelector('[aria-label="Talk to garden"]')).not.toBeNull();
+			expect(front.container.querySelector('p[role="status"]')?.textContent?.trim()).toBe(
+				'Camera speaker busy'
+			);
+			const talkButton = front.container
+				.querySelector('[aria-label="Stop talkback to front-door"]')!
+				.getBoundingClientRect();
+			expect(talkButton.height).toBeGreaterThanOrEqual(44);
+			expect(talkButton.width).toBeGreaterThanOrEqual(44);
+			await front.unmount();
+			await garden.unmount();
+		} finally {
+			delete state.cameraAudioAssets['front-door'];
+			delete state.cameraAudioAssets['garden'];
+			state.talkbackTargetCameraId = null;
+			state.talkbackError = null;
+		}
+	});
+
+	it('shows camera standby and unavailable labels on un-captured filmstrip thumbnails', async () => {
+		for (const [trackStatus, expectedLabel] of [
+			['queued', 'Standby'],
+			['unavailable', 'Unavailable']
+		] as const) {
+			state.trackOverride = () => ({
+				status: trackStatus,
+				subscribed: false,
+				requestedQuality: 'auto',
+				activeStream: 'sub',
+				estimatedBitrateBps: null
+			});
+			try {
+				const rendered = await render(LiveVideo, {
+					cameraId: 'cam-3',
+					stream: 'sub',
+					standbyLabel: 'Backyard',
+					showDiagnostics: false,
+					showFreshness: false
+				});
+				const overlay = rendered.container.querySelector('[data-live-filmstrip-standby]');
+				expect(overlay?.getAttribute('data-live-filmstrip-standby')).toBe(trackStatus);
+				expect(overlay?.textContent).toContain('Backyard');
+				expect(overlay?.textContent).toContain(expectedLabel);
+				await rendered.unmount();
+			} finally {
+				state.trackOverride = null;
+			}
 		}
 	});
 });

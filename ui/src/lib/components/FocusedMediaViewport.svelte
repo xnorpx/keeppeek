@@ -86,7 +86,7 @@
 		</div>
 		<div
 			data-focused-media-toolbar
-			class="flex shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden {controlsPosition ===
+			class="flex shrink-0 flex-wrap items-center gap-1.5 overflow-x-hidden p-2 md:flex-nowrap lg:gap-2 {controlsPosition ===
 			'top-left'
 				? 'order-first'
 				: ''}"
@@ -96,10 +96,10 @@
 				data-digital-zoom-controls
 				role="group"
 				aria-label="Digital zoom controls"
-				class="relative z-30 m-2 flex shrink-0 items-center gap-1 rounded-sm border border-hairline-strong bg-surface/95 text-foreground shadow-sm"
+				class="relative z-30 flex shrink-0 items-center gap-1 rounded-sm border border-hairline-strong bg-surface/95 text-foreground shadow-sm"
 				style:padding="var(--focused-media-control-padding, 0.25rem)"
 			>
-				<div class="flex min-w-14 items-center gap-1 px-1">
+				<div class="flex min-w-12 items-center gap-1 px-1 lg:min-w-14">
 					<span class="text-[10px] font-medium text-text-muted">Digital</span>
 					<span
 						id={zoomId}

@@ -189,8 +189,12 @@
 	</header>
 
 	{#if stage === 'find-connect'}
-		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] overflow-y-auto p-4">
-			<div class="h-[49px] shrink-0">
+		<div
+			class="flex flex-col gap-[14px] overflow-y-auto p-4 {actionFixed
+				? 'min-h-0 flex-1 pb-28'
+				: 'h-[660px] shrink-0'}"
+		>
+			<div class="shrink-0">
 				<h2 class="text-xl leading-6 font-semibold">Find and connect</h2>
 				<p class="mt-[5px] text-xs leading-5 text-text-muted">
 					Parallel protocol probes usually finish in about five seconds. Nothing is saved yet.
@@ -288,7 +292,7 @@
 			{/if}
 
 			<div
-				class="flex h-[104px] shrink-0 flex-col gap-2.5 rounded-md border border-hairline bg-surface p-[14px]"
+				class="flex min-h-[104px] shrink-0 flex-col gap-2.5 rounded-md border border-hairline bg-surface p-[14px]"
 			>
 				<div class="flex h-[18px] items-center justify-between">
 					<h2 class="text-md leading-[18px] font-semibold">Sign-in</h2>
@@ -323,15 +327,23 @@
 				</div>
 				<p class="text-xs leading-4 text-primary-soft">
 					{streamProbing
-						? 'Trying ONVIF…'
-						: streamResolution === 'onvif'
-							? `ONVIF stream endpoints are ready${draft.onvifPort ? ` on port ${draft.onvifPort}` : ''}`
-							: (streamProbeMessage ?? 'Valid address and credentials start ONVIF automatically')}
+						? streamResolution === 'manual'
+							? 'Verifying RTSP stream…'
+							: 'Trying ONVIF…'
+						: streamResolution === 'manual'
+							? 'Manual RTSP URL is set. ONVIF lookup is skipped.'
+							: streamResolution === 'onvif'
+								? `ONVIF stream endpoints are ready${draft.onvifPort ? ` on port ${draft.onvifPort}` : ''}`
+								: (streamProbeMessage ?? 'Valid address and credentials start ONVIF automatically')}
 				</p>
 			</div>
 		</div>
 	{:else if stage === 'streams'}
-		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] overflow-y-auto p-4">
+		<div
+			class="flex flex-col gap-[14px] overflow-y-auto p-4 {actionFixed
+				? 'min-h-0 flex-1 pb-28'
+				: 'h-[660px] shrink-0'}"
+		>
 			{#if hasCatalogStreamHints}
 				<button
 					type="button"
@@ -343,15 +355,19 @@
 					{catalogStreamsApplied ? 'Catalog streams applied' : 'Restore catalog streams'}</button
 				>
 			{/if}
-			<p class="h-10 shrink-0 text-xs leading-5 text-text-muted">
-				{streamResolution === 'probing'
-					? 'ONVIF lookup is in progress. You can enter RTSP URLs manually now.'
-					: streamResolution === 'onvif'
-						? 'ONVIF reported candidate RTSP endpoints. You can edit either URL before saving.'
-						: streamResolution === 'catalog'
-							? 'Catalog candidate RTSP endpoints are applied. You can edit either URL before saving.'
-							: (streamProbeMessage ??
-								'No candidate endpoint was found. Enter RTSP URLs manually if needed.')}
+			<p class="min-h-10 shrink-0 text-xs leading-5 text-text-muted">
+				{streamResolution === 'manual'
+					? streamProbing
+						? 'Verifying your manual RTSP URL without ONVIF lookup.'
+						: 'Using your manual RTSP URL. ONVIF discovery was skipped; you can edit either URL before saving.'
+					: streamResolution === 'probing'
+						? 'ONVIF lookup is in progress. You can enter RTSP URLs manually now.'
+						: streamResolution === 'onvif'
+							? 'ONVIF reported candidate RTSP endpoints. You can edit either URL before saving.'
+							: streamResolution === 'catalog'
+								? 'Catalog candidate RTSP endpoints are applied. You can edit either URL before saving.'
+								: (streamProbeMessage ??
+									'No candidate endpoint was found. Enter RTSP URLs manually if needed.')}
 			</p>
 			<div class="h-[250px] shrink-0 overflow-hidden rounded-md border border-primary bg-surface">
 				<div class="grid h-[170px] place-items-center bg-video">
@@ -437,7 +453,11 @@
 			</div>
 		</div>
 	{:else}
-		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] overflow-y-auto p-4">
+		<div
+			class="flex flex-col gap-[14px] overflow-y-auto p-4 {actionFixed
+				? 'min-h-0 flex-1 pb-28'
+				: 'h-[660px] shrink-0'}"
+		>
 			<label
 				class="flex h-[76px] shrink-0 flex-col gap-[5px] font-mono text-2xs leading-3 text-text-faint"
 			>
@@ -495,26 +515,28 @@
 	<footer
 		data-mobile-wizard-actions
 		class="{actionFixed
-			? 'fixed inset-x-0 bottom-0 z-50'
-			: 'relative'} flex shrink-0 flex-col border-t border-hairline bg-surface px-4 {error
-			? 'h-[100px] gap-1 pt-2 pb-3'
-			: 'h-[68px] pt-2.5 pb-5'} md:hidden"
+			? 'fixed inset-x-0 bottom-0 z-50 min-h-[68px] gap-1.5 py-2.5'
+			: error
+				? 'relative h-[100px] gap-1 pt-2 pb-3'
+				: 'relative h-[68px] pt-2.5 pb-5'} flex shrink-0 flex-col border-t border-hairline bg-surface px-4 md:hidden"
 	>
 		{#if error}<p class="w-full text-xs leading-4 text-live-text" role="alert">{error}</p>{/if}
-		<div class="flex w-full items-start gap-2">
+		<div class="flex w-full items-center gap-2">
 			{#if stage === 'find-connect'}
 				<button
 					type="button"
-					class="inline-flex h-9 shrink-0 items-center gap-1 rounded-sm border border-hairline-strong bg-raised px-2 text-xs font-medium text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="inline-flex {actionFixed
+						? 'h-11'
+						: 'h-9'} shrink-0 items-center gap-1 rounded-sm border border-hairline-strong bg-raised px-2.5 text-xs font-medium text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 					aria-label="Browse camera models"
 					title="Browse camera models"
 					onclick={() => (catalogPickerOpen = true)}
 				>
 					<SearchIcon class="size-3.5" /> Model
 				</button>
-				<div class="relative h-9 min-w-0 flex-1">
+				<div class="relative {actionFixed ? 'h-11' : 'h-9'} min-w-0 flex-1">
 					<input
-						class="h-9 w-full bg-transparent pr-6 text-xs-plus leading-4 outline-none placeholder:text-text-faint"
+						class="size-full rounded-sm border border-hairline-strong bg-raised px-2.5 pr-7 text-xs-plus leading-4 outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring"
 						value={manualAddress}
 						placeholder="IP or rtsp://"
 						aria-label="Address or RTSP URL"
@@ -526,12 +548,12 @@
 					/>
 					{#if manualAddressValid}
 						<CircleCheckIcon
-							class="pointer-events-none absolute top-2 right-0 size-4 text-healthy"
+							class="pointer-events-none absolute top-1/2 right-2 size-4 -translate-y-1/2 text-healthy"
 							aria-hidden="true"
 						/>
 					{:else if manualAddressError}
 						<CircleAlertIcon
-							class="pointer-events-none absolute top-2 right-0 size-4 text-live-text"
+							class="pointer-events-none absolute top-1/2 right-2 size-4 -translate-y-1/2 text-live-text"
 							aria-hidden="true"
 						/>
 					{/if}
@@ -542,13 +564,17 @@
 				</div>
 				<button
 					type="button"
-					class="h-9 rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-50"
+					class="{actionFixed
+						? 'h-11'
+						: 'h-9'} shrink-0 rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-50"
 					onclick={() => void onconnect?.()}>{streamProbing ? 'Continue' : 'Connect'}</button
 				>
 			{:else if stage === 'streams'}
 				<button
 					type="button"
-					class="inline-flex h-9 items-center gap-1.5 text-xs-plus leading-4 text-primary-soft disabled:opacity-50"
+					class="inline-flex {actionFixed
+						? 'h-11'
+						: 'h-9'} items-center gap-1.5 px-1 text-xs-plus leading-4 text-primary-soft disabled:opacity-50"
 					disabled={streamProbing}
 					onclick={onverifystreams}
 				>
@@ -556,14 +582,18 @@
 				</button>
 				<button
 					type="button"
-					class="ml-auto h-9 rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+					class="ml-auto {actionFixed
+						? 'h-11'
+						: 'h-9'} rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
 					disabled={streamVerificationError !== null}
 					onclick={onreview}>Review</button
 				>
 			{:else}
 				<button
 					type="button"
-					class="h-[38px] w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+					class="{actionFixed
+						? 'h-11'
+						: 'h-[38px]'} w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
 					disabled={saving || streamVerificationError !== null}
 					onclick={() => void onsave?.()}
 				>

@@ -610,7 +610,7 @@
 		</header>
 
 		<div
-			class="flex min-w-0 items-center gap-2 overflow-x-auto border-b border-hairline px-3 py-2 md:px-5"
+			class="flex min-w-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 md:px-5"
 			role="tablist"
 			aria-label="Configuration views"
 		>
@@ -622,7 +622,7 @@
 					aria-selected={activeTab === tab}
 					aria-controls="configuration-panel"
 					tabindex={activeTab === tab ? 0 : -1}
-					class="h-8 shrink-0 rounded-sm px-3 text-xs font-semibold capitalize focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {activeTab ===
+					class="h-11 shrink-0 rounded-sm px-3 text-xs font-semibold capitalize focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 {activeTab ===
 					tab
 						? 'bg-primary text-on-primary'
 						: 'text-text-muted hover:bg-raised hover:text-foreground'}"
@@ -636,10 +636,10 @@
 					{tab}
 				</button>
 			{/each}
-			<div class="min-w-2 flex-1"></div>
 			<Button
 				variant="ghost"
 				size="sm"
+				class="ml-auto h-11 shrink-0 md:h-8"
 				onclick={() => void refreshSnapshot()}
 				disabled={loading || busy}
 			>
