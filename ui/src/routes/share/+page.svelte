@@ -381,7 +381,7 @@
 				</div>
 			</section>
 		{/if}
-		{#if view.kind !== 'closed'}
+		{#if ready || view.kind === 'loading'}
 			<button
 				type="button"
 				class="min-h-11 rounded-sm bg-primary px-4 text-sm font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

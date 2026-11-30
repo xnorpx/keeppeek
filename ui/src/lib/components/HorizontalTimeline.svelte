@@ -20,7 +20,7 @@
 		{ label: 'Fine', tickMs: 15_000, bucketMs: 15_000, prefetchMs: 10 * MINUTE_MS }
 	] as const;
 	const TICK_EXTENT_PX = 12;
-	const EVENT_CLUSTER_GAP_PX = 96;
+	const EVENT_CLUSTER_GAP_PX = 140;
 	const timeFormatter = new Intl.DateTimeFormat(undefined, {
 		hour: '2-digit',
 		minute: '2-digit',
@@ -165,7 +165,7 @@
 	}
 
 	function eventCardLeft(leftPx: number): number {
-		const halfCardWidth = 44;
+		const halfCardWidth = 66;
 		return Math.max(
 			halfCardWidth,
 			Math.min(Math.max(halfCardWidth, timelineWidth - halfCardWidth), leftPx)
@@ -255,6 +255,7 @@
 	}
 
 	function formatTime(timestampMs: number): string {
+		if (timestampMs === dayEndMs) return '24:00';
 		return timeFormatter.format(new Date(timestampMs));
 	}
 
@@ -265,7 +266,8 @@
 
 	$effect(() => {
 		if (nowMs !== undefined) return;
-		const timer = window.setInterval(() => (clockNowMs = Date.now()), 1_000);
+		// Keep clock freshness without triggering 1Hz viewport reloads against the cache.
+		const timer = window.setInterval(() => (clockNowMs = Date.now()), 5_000);
 		return () => window.clearInterval(timer);
 	});
 
@@ -346,7 +348,7 @@
 			{#if isLiveDay}
 				<button
 					type="button"
-					class="inline-flex min-h-11 items-center gap-1 rounded-sm px-2 font-mono text-[10px] font-semibold text-live hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0"
+					class="inline-flex min-h-11 items-center gap-1 rounded-sm px-2 font-mono text-2xs font-semibold text-live hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0"
 					title="Jump to live"
 					onclick={() => {
 						centerTimestamp(timelineEndMs, 'smooth');
@@ -364,6 +366,9 @@
 				disabled={zoomIndex === 0}
 				onclick={() => void zoom(-1)}><ZoomOutIcon class="size-3.5" /></button
 			>
+			<span class="min-w-7 text-center font-mono text-2xs font-medium text-text-muted tabular-nums">
+				{zoomLevel.label}
+			</span>
 			<button
 				type="button"
 				class="grid size-11 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:size-7"
@@ -407,7 +412,7 @@
 						style:left={`${tick.left}px`}
 					>
 						{#if tick.major}
-							<span class="ml-1 font-mono text-[9px] text-muted-foreground">
+							<span class="ml-1 font-mono text-2xs text-muted-foreground tabular-nums">
 								{formatTime(tick.timestampMs)}
 							</span>
 						{/if}
@@ -462,7 +467,7 @@
 				{#each eventClusters as cluster (cluster.event.id)}
 					<button
 						type="button"
-						class="absolute top-14 flex h-11 w-[88px] -translate-x-1/2 items-center gap-1 overflow-hidden rounded-sm border border-hairline bg-surface p-1 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						class="absolute top-14 flex h-11 w-[132px] -translate-x-1/2 items-center gap-1.5 overflow-hidden rounded-sm border border-hairline bg-surface p-1 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 						style:left={`${eventCardLeft(cluster.left)}px`}
 						data-timeline-bookmarked={cluster.event.workflow?.bookmark?.active || undefined}
 						aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
@@ -473,31 +478,41 @@
 						}}
 					>
 						{#if cluster.event.thumbnail_url}
-							<img
-								src={cluster.event.thumbnail_url}
-								alt=""
-								loading="lazy"
-								decoding="async"
-								class="h-9 w-12 shrink-0 rounded-[2px] object-cover"
-							/>
+							<span class="relative h-9 w-12 shrink-0 overflow-hidden rounded-[2px]">
+								<img
+									src={cluster.event.thumbnail_url}
+									alt=""
+									loading="lazy"
+									decoding="async"
+									class="size-full object-cover"
+								/>
+								{#if cluster.count > 1}
+									<span
+										class="absolute right-0.5 bottom-0.5 rounded-xs bg-black/80 px-1 font-mono text-2xs leading-none font-semibold text-white tabular-nums"
+									>
+										+{cluster.count - 1}
+									</span>
+								{/if}
+							</span>
+						{:else if cluster.count > 1}
+							<span
+								class="grid h-9 w-9 shrink-0 place-items-center rounded-[2px] bg-raised font-mono text-2xs font-semibold text-text-muted tabular-nums"
+							>
+								+{cluster.count - 1}
+							</span>
 						{/if}
 						<span class="min-w-0 flex-1">
-							<span class="block truncate text-[9px] font-medium">
+							<span class="block truncate text-2xs font-medium">
 								{#if cluster.event.workflow?.bookmark?.active}<BookmarkIcon
 										class="mr-1 inline size-3 text-primary"
 										aria-label="Bookmarked event"
 										fill="currentColor"
 									/>{/if}{eventLabel(cluster.event.kind)}
 							</span>
-							<span class="block font-mono text-[8px] text-text-faint">
+							<span class="block font-mono text-2xs text-text-faint tabular-nums">
 								{formatTime(cluster.event.start_time_ms)}
 							</span>
 						</span>
-						{#if cluster.count > 1}
-							<span class="absolute top-0 right-0 bg-black/75 px-1 text-[8px] text-white">
-								+{cluster.count - 1}
-							</span>
-						{/if}
 					</button>
 				{/each}
 			</div>
@@ -507,7 +522,7 @@
 			class="pointer-events-none absolute top-9 bottom-0 z-30 w-0.5 -translate-x-1/2 bg-red-500"
 		>
 			<span
-				class="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
+				class="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1.5 py-0.5 font-mono text-2xs font-semibold text-white tabular-nums"
 			>
 				{formatTime(markerTimestampMs)}
 			</span>

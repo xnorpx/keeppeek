@@ -1523,21 +1523,21 @@
 			<p class="text-xs text-text-muted">Review detections across every camera.</p>
 		</div>
 		<div class="min-w-2 flex-1"></div>
-		<div class="flex flex-wrap items-center gap-2">
+		<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
 			{#if capabilities.supports('keeppeek.activity-analytics.v1')}<a
 					href={resolve('/activity')}
-					class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-border px-3 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border px-2.5 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:gap-2 sm:px-3"
 					><BarChart3Icon class="size-4 shrink-0" />Activity summary</a
 				>{/if}
 			{#if workflowIdentity}<button
 					type="button"
-					class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-border px-3 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border px-2.5 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:gap-2 sm:px-3"
 					onclick={() => (bookmarkLibraryOpen = true)}
 					><BookmarkIcon class="size-4 shrink-0" />Saved bookmarks</button
 				>{/if}
 			{#if isToday}
 				<span
-					class="inline-flex h-8 items-center gap-2 px-1.5 font-mono text-2xs tracking-caps text-text-muted"
+					class="inline-flex h-8 items-center gap-1.5 px-1 font-mono text-2xs tracking-caps text-text-muted sm:gap-2 sm:px-1.5"
 				>
 					<span class="size-1.5 rounded-full {refreshDelayed ? 'bg-destructive' : 'bg-primary'}"
 					></span>
@@ -1830,7 +1830,11 @@
 				? loadingEarlier
 					? 'Loading earlier events'
 					: 'Loading events'
-				: `${records.length}${nextPageToken ? '+' : ''} ${records.length === 1 && !nextPageToken ? 'event' : 'events'}`}</span
+				: workflowCounts
+					? nextPageToken
+						? `${records.length} of ${workflowCounts.total} events`
+						: `${records.length} ${records.length === 1 ? 'event' : 'events'}`
+					: `${records.length}${nextPageToken ? '+' : ''} ${records.length === 1 && !nextPageToken ? 'event' : 'events'}`}</span
 		>
 		<span aria-hidden="true">·</span>
 		<span class="min-w-0 break-words"

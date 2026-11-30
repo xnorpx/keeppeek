@@ -164,7 +164,11 @@
 	aria-label="Playback controls"
 	class="shrink-0 space-y-1 border-b pb-2"
 >
-	<div class="flex flex-wrap items-center gap-1">
+	<div
+		class="flex flex-wrap items-center gap-1 {onoptions && !fullscreen
+			? 'justify-between sm:justify-start'
+			: ''}"
+	>
 		<Button
 			variant="outline"
 			size="icon"
@@ -179,25 +183,25 @@
 		{#if onframe && (!onoptions || fullscreen)}{@render frameButtons()}{/if}
 		<Button
 			variant="outline"
-			size="icon"
-			class="size-11"
+			class="h-11 min-w-11 gap-0.5 px-2 font-mono text-xs tabular-nums"
 			{disabled}
 			aria-label="Back 10 seconds"
 			title="Back 10 seconds"
 			onclick={() => onskip(-10)}
 		>
-			<RotateCcwIcon />
+			<RotateCcwIcon class="size-3.5" />
+			<span>-10s</span>
 		</Button>
 		<Button
 			variant="outline"
-			size="icon"
-			class="size-11"
+			class="h-11 min-w-11 gap-0.5 px-2 font-mono text-xs tabular-nums"
 			{disabled}
 			aria-label="Forward 10 seconds"
 			title="Forward 10 seconds"
 			onclick={() => onskip(10)}
 		>
-			<RotateCwIcon />
+			<span>+10s</span>
+			<RotateCwIcon class="size-3.5" />
 		</Button>
 		<Button
 			variant="outline"
@@ -243,7 +247,7 @@
 		<Button
 			variant="outline"
 			size="icon"
-			class="ml-auto size-11"
+			class="{onoptions && !fullscreen ? '' : 'ml-auto'} size-11"
 			disabled={disabled || !fullscreenTarget || !fullscreenAvailable}
 			aria-label={fullscreen ? 'Exit recording fullscreen' : 'Enter recording fullscreen'}
 			title={fullscreen ? 'Exit recording fullscreen' : 'Enter recording fullscreen'}

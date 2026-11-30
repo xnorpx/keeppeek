@@ -534,12 +534,14 @@
 					</p>
 					<ul class="divide-y divide-hairline rounded-sm border border-hairline">
 						{#each Object.values(currentStatus.cameras).sort( (left, right) => left.camera_id.localeCompare(right.camera_id) ) as cameraStatus (cameraStatus.camera_id)}
-							<li class="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+							<li
+								class="flex flex-wrap items-center justify-between gap-2 p-3 text-sm md:grid md:grid-cols-[minmax(0,17rem)_auto_minmax(0,1fr)] md:items-center md:gap-4"
+							>
 								<span class="min-w-0 truncate font-mono"
 									>{cameraStatusLabel(cameraStatus.camera_id)}</span
 								>
 								<span
-									class="rounded-sm border border-hairline px-2 py-1 capitalize"
+									class="justify-self-start rounded-sm border border-hairline px-2 py-1 capitalize"
 									aria-label="{cameraStatus.state} policy application">{cameraStatus.state}</span
 								>
 								<span class="text-text-muted"
@@ -552,7 +554,7 @@
 										? 'enabled'
 										: 'suppressed'} ({cameraStatus.policy.notifications_source})</span
 								>
-								{#if cameraStatus.reason}<span class="w-full text-live-text"
+								{#if cameraStatus.reason}<span class="w-full text-live-text md:col-span-3"
 										>{cameraStatus.reason}</span
 									>{/if}
 							</li>

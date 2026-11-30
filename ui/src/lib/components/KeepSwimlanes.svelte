@@ -34,7 +34,7 @@
 		onselect
 	}: Props = $props();
 	const controlClient = useControlClient();
-	const maxLanes = untrack(() => (paperFrame ? 8 : MAX_SWIMLANE_CAMERAS));
+	const maxLanes = 8;
 	const initialCameraIds = untrack(() => cameras.slice(0, maxLanes).map((camera) => camera.id));
 	let selectedIds = $state.raw<ReadonlySet<string>>(new Set(initialCameraIds));
 	let cameraPickerOpen = $state(false);
@@ -267,14 +267,14 @@
 			? 'h-[212px] w-[1440px] shrink-0 overflow-hidden rounded-lg'
 			: 'overflow-x-auto rounded-md'}"
 	>
-		<div class={paperFrame ? 'relative min-w-0' : 'min-w-[46rem]'}>
+		<div class={paperFrame ? 'relative min-w-0' : 'relative min-w-[46rem]'}>
 			<div class="grid h-[34px] grid-cols-[150px_minmax(0,1fr)] border-b border-hairline">
 				<div
 					class="flex items-center border-r border-hairline px-3 font-mono text-2xs tracking-caps text-text-faint"
 				>
 					CAMERA
 				</div>
-				<div class="relative">
+				<div class="relative {paperFrame ? '' : 'mx-3'}">
 					{#each ticks as tick (tick.timestampMs)}
 						<span
 							class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 font-mono text-2xs text-text-faint first:translate-x-0 last:-translate-x-full"
@@ -324,7 +324,7 @@
 								{#each laneWindow.availability.gaps as gap (`${gap.startMs}-${gap.endMs}`)}
 									<span
 										data-swimlane-gap
-										class="pointer-events-none absolute inset-y-0 border-x border-dashed border-hairline-strong"
+										class="pointer-events-none absolute inset-y-0 border-x border-dashed border-hairline-strong bg-ground"
 										style:left={`${leftPercent(gap.startMs)}%`}
 										style:width={`${widthPercent(gap.startMs, gap.endMs)}%`}
 										title={`No footage ${timeFormatter.format(new Date(gap.startMs))}–${timeFormatter.format(new Date(gap.endMs))}`}
@@ -362,6 +362,16 @@
 					class="pointer-events-none absolute top-0 z-30 h-[210px] w-0.5 bg-foreground"
 					style:left={`${paperPlayheadPercent(playheadMs)}%`}
 				></span>
+			{:else if !paperFrame && playheadMs !== null && playheadMs >= window.startMs && playheadMs <= window.endMs}
+				<div class="pointer-events-none absolute inset-y-0 right-0 left-[150px] z-30">
+					<div class="relative mx-3 h-full">
+						<span
+							data-swimlane-playhead
+							class="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-live"
+							style:left={`${leftPercent(playheadMs)}%`}
+						></span>
+					</div>
+				</div>
 			{/if}
 		</div>
 	</div>

@@ -349,7 +349,9 @@
 			{#if hasCatalogStreamHints}
 				<button
 					type="button"
-					class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-primary/60 bg-primary/5 px-3 text-xs font-medium text-primary-soft"
+					class="inline-flex {actionFixed
+						? 'min-h-11'
+						: 'h-8'} shrink-0 items-center justify-center gap-1.5 rounded-sm border border-primary/60 bg-primary/5 px-3 text-xs font-medium text-primary-soft"
 					aria-pressed={catalogStreamsApplied}
 					onclick={onapplycatalogstreams}
 				>
@@ -616,7 +618,9 @@
 					<h2 id="mobile-catalog-picker-title" class="text-base font-semibold">Camera model</h2>
 					<button
 						type="button"
-						class="grid size-8 shrink-0 place-items-center rounded-sm text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						class="grid shrink-0 place-items-center rounded-sm text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {actionFixed
+							? 'size-11'
+							: 'size-8'}"
 						aria-label="Close camera catalog"
 						title="Close"
 						onclick={() => (catalogPickerOpen = false)}
@@ -628,7 +632,9 @@
 					<label class="sr-only" for="mobile-catalog-query">Camera model</label>
 					<input
 						id="mobile-catalog-query"
-						class="h-9 min-w-0 flex-1 rounded-sm border border-hairline bg-raised px-3 text-xs outline-none focus:border-ring focus:ring-1 focus:ring-ring"
+						class="{actionFixed
+							? 'h-11'
+							: 'h-9'} min-w-0 flex-1 rounded-sm border border-hairline bg-raised px-3 text-xs outline-none focus:border-ring focus:ring-1 focus:ring-ring"
 						value={catalogQuery}
 						placeholder="Search catalog"
 						autocomplete="off"
@@ -636,7 +642,9 @@
 					/>
 					<button
 						type="submit"
-						class="h-9 shrink-0 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-50"
+						class="{actionFixed
+							? 'h-11'
+							: 'h-9'} shrink-0 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-50"
 						disabled={!catalogQuery.trim() || catalogSearching}
 					>
 						{catalogSearching ? 'Searching' : 'Search'}

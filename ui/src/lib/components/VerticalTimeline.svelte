@@ -14,7 +14,6 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { buildTimelineAvailability } from '$lib/timeline-availability';
 	import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
-	import ScanSearchIcon from '@lucide/svelte/icons/scan-search';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import BookmarkIcon from '@lucide/svelte/icons/bookmark';
 	import ZoomInIcon from '@lucide/svelte/icons/zoom-in';
@@ -360,22 +359,31 @@
 		onScrubCancel?.();
 	}
 
-	async function zoom(direction: number) {
+	async function zoom(direction: number, explicitAnchorMs?: number) {
 		const nextZoomIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, zoomIndex + direction));
 		if (nextZoomIndex === zoomIndex) return;
 		const node = scroller;
-		const markerOffsetPx = node ? node.scrollTop + node.clientHeight / 2 : 0;
-		const markerTimestampMs = timestampAtTop(markerOffsetPx);
+		const fallbackCenterMs = timestampAtTop(node ? node.scrollTop + node.clientHeight / 2 : 0);
+		const playheadAnchorMs =
+			displayedPlayheadMs !== null &&
+			displayedPlayheadMs >= timelineStartMs &&
+			displayedPlayheadMs <= timelineEndMs
+				? displayedPlayheadMs
+				: null;
+		const anchorMs =
+			explicitAnchorMs ??
+			(followPlayhead ? liveTimelineEndMs : (playheadAnchorMs ?? fallbackCenterMs));
 		zoomIndex = nextZoomIndex;
 		await tick();
 		if (!node || node.clientHeight <= 0) return;
-		node.scrollTop = Math.max(
-			0,
-			Math.min(
-				timelineHeight - node.clientHeight,
-				timestampTop(markerTimestampMs) - node.clientHeight / 2
-			)
-		);
+		if (explicitAnchorMs === undefined && followPlayhead) {
+			node.scrollTop = 0;
+		} else {
+			node.scrollTop = Math.max(
+				0,
+				Math.min(timelineHeight - node.clientHeight, timestampTop(anchorMs) - node.clientHeight / 2)
+			);
+		}
 		syncViewport(node);
 	}
 
@@ -396,7 +404,9 @@
 	}
 
 	function handleScroll(event: Event): void {
-		syncViewport(event.currentTarget as HTMLDivElement);
+		const node = event.currentTarget as HTMLDivElement;
+		if (followPlayhead && node.scrollTop > 16) stopFollowing();
+		syncViewport(node);
 	}
 
 	function stopFollowing(): void {
@@ -412,7 +422,16 @@
 	}
 
 	function formatTime(timestampMs: number): string {
+		if (timestampMs === dayEndMs) return '24:00';
 		return timeFormatter.format(new Date(timestampMs));
+	}
+
+	function selectCluster(cluster: EventCluster): void {
+		selectEvent(cluster.event);
+		if (!paperFrame && cluster.count > 1 && zoomIndex < ZOOM_LEVELS.length - 1) {
+			stopFollowing();
+			void zoom(1, cluster.event.start_time_ms);
+		}
 	}
 
 	$effect(() => {
@@ -422,9 +441,10 @@
 
 	$effect(() => {
 		if (nowMs !== undefined) return;
+		// Keep clock freshness without triggering 1Hz viewport reloads against the cache.
 		const timer = window.setInterval(() => {
 			clockNowMs = Date.now();
-		}, 1_000);
+		}, 5_000);
 		return () => window.clearInterval(timer);
 	});
 
@@ -617,7 +637,10 @@
 		onwheel={handleWheel}
 		onscroll={handleScroll}
 	>
-		<div class="relative min-w-full" style={`height: ${timelineHeight}px`}>
+		<div
+			class="relative min-w-full {paperFrame ? '' : 'pb-6'}"
+			style={`height: ${timelineHeight}px`}
+		>
 			<button
 				bind:this={seekSurface}
 				type="button"
@@ -646,7 +669,7 @@
 				>
 					<span class="h-px w-full bg-foreground/30"></span>
 					<span
-						class="absolute left-1.5 -translate-y-1/2 rounded-sm border border-hairline-strong bg-surface/95 px-1.5 py-0.5 font-mono text-[9px] text-foreground shadow-sm"
+						class="absolute left-1.5 -translate-y-1/2 rounded-sm border border-hairline-strong bg-surface/95 px-1.5 py-0.5 font-mono text-2xs text-foreground tabular-nums shadow-sm"
 					>
 						{formatTime(timestampAtTop(hoverTopPx))} UTC
 					</span>
@@ -739,7 +762,7 @@
 					type="button"
 					data-timeline-event={cluster.event.id}
 					data-timeline-bookmarked={cluster.event.workflow?.bookmark?.active || undefined}
-					class="absolute left-[5.375rem] z-30 flex h-[68px] overflow-hidden rounded-sm border bg-surface p-1.5 text-left shadow-sm transition-colors hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+					class="absolute left-[5.375rem] z-30 flex h-[68px] gap-2 overflow-hidden rounded-sm border bg-surface p-1.5 text-left shadow-sm transition-colors hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
 						? 'right-[9px]'
 						: 'right-2'} {playheadMs !== null &&
 					playheadMs >= cluster.event.start_time_ms &&
@@ -748,36 +771,47 @@
 						: 'border-hairline'}"
 					style={`top: ${cluster.cardTop}px`}
 					aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
-					title={`${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}`}
-					onclick={() => selectEvent(cluster.event)}
+					title={cluster.count > 1 && !paperFrame
+						? `${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)} (+${cluster.count - 1} clustered — click to zoom in)`
+						: `${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}`}
+					onclick={() => selectCluster(cluster)}
 				>
-					{#if cluster.event.operational}
-						<span
-							class="grid h-[53px] w-[94px] shrink-0 place-items-center rounded-[2px] border border-activity/60 bg-activity/10 text-activity"
-						>
-							<TriangleAlertIcon class="size-5" />
-						</span>
-					{:else if cluster.event.thumbnail_url}
-						{#if paperFrame}
-							<span class="h-[53px] w-[94px] shrink-0 rounded-[2px] bg-video"></span>
+					<span class="relative h-[53px] w-[94px] shrink-0 overflow-hidden rounded-[2px]">
+						{#if cluster.event.operational}
+							<span
+								class="grid size-full place-items-center border border-activity/60 bg-activity/10 text-activity"
+							>
+								<TriangleAlertIcon class="size-5" />
+							</span>
+						{:else if cluster.event.thumbnail_url}
+							{#if paperFrame}
+								<span class="block size-full bg-video"></span>
+							{:else}
+								<img
+									src={cluster.event.thumbnail_url}
+									alt=""
+									loading="lazy"
+									decoding="async"
+									class="size-full object-cover"
+								/>
+							{/if}
 						{:else}
-							<img
-								src={cluster.event.thumbnail_url}
-								alt=""
-								loading="lazy"
-								decoding="async"
-								class="h-[53px] w-[94px] shrink-0 rounded-[2px] object-cover"
-							/>
+							<span
+								class="grid size-full place-items-center border border-dashed border-hairline-strong font-mono text-2xs tracking-caps text-text-faint"
+							>
+								NO JPEG
+							</span>
 						{/if}
-					{:else}
-						<span
-							class="grid h-[53px] w-[94px] shrink-0 place-items-center rounded-[2px] border border-dashed border-hairline-strong text-text-faint"
-						>
-							<ScanSearchIcon class="size-5" />
-						</span>
-					{/if}
+						{#if cluster.count > 1}
+							<span
+								class="absolute right-1 bottom-1 rounded-xs bg-black/80 px-1 py-0.5 font-mono text-2xs leading-none font-semibold text-white tabular-nums"
+							>
+								+{cluster.count - 1}
+							</span>
+						{/if}
+					</span>
 					<span class="min-w-0 flex-1 self-center">
-						<span class="block font-mono text-2xs text-text-muted">
+						<span class="block font-mono text-2xs text-text-muted tabular-nums">
 							{formatTime(cluster.event.start_time_ms)}
 						</span>
 						<span class="block truncate text-xs font-medium text-foreground">
@@ -793,13 +827,6 @@
 								: `${cluster.event.source}${cluster.event.confidence === null ? '' : ` · ${cluster.event.confidence.toFixed(2)}`}`}
 						</span>
 					</span>
-					{#if cluster.count > 1}
-						<span
-							class="absolute top-1 right-1 rounded-sm bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white"
-						>
-							+{cluster.count - 1}
-						</span>
-					{/if}
 				</button>
 			{/each}
 
@@ -839,7 +866,7 @@
 					onkeydown={scrollFromKeyboard}
 				>
 					<span
-						class="w-11 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-[9px] font-semibold text-white"
+						class="w-12 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-2xs font-semibold text-white tabular-nums"
 					>
 						{formatTime(displayedPlayheadMs)}
 					</span>

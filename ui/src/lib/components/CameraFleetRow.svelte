@@ -201,7 +201,7 @@
 		<div class="flex justify-end pr-2">
 			{#if presentation.state !== 'healthy' && presentation.state !== 'starting'}
 				<a
-					href={resolve('/system-health')}
+					href={resolve('/system-health/camera/[cameraId]', { cameraId: camera.id })}
 					class="inline-flex h-6 items-center rounded-sm border border-hairline-strong px-2 text-2xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 				>
 					Diagnose

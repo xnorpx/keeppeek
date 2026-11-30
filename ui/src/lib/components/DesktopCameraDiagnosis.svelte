@@ -245,7 +245,9 @@
 						</button>
 					</li>
 					<li
-						class="grid min-h-[114px] gap-3 bg-activity/5 px-5 py-4 sm:grid-cols-[24px_minmax(0,1fr)_auto] sm:items-start"
+						class="grid min-h-[114px] gap-3 px-5 py-4 sm:grid-cols-[24px_minmax(0,1fr)_auto] sm:items-start {evidence.canSuggestTcp
+							? 'bg-activity/5'
+							: ''}"
 					>
 						<span
 							class="grid size-6 place-items-center rounded-full border border-hairline-strong bg-raised font-mono text-2xs"

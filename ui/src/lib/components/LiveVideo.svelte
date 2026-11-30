@@ -976,7 +976,7 @@
 					>
 						{#if diagnosticsLabel}
 							<span class="size-1.5 shrink-0 rounded-full {diagnosticsStatusClass}"></span>
-							<span class="max-w-20 truncate text-xs font-medium lg:max-w-36"
+							<span class="max-w-32 truncate text-xs font-medium lg:max-w-44"
 								>{diagnosticsLabel}</span
 							>
 							<span class="h-3.5 w-px shrink-0 {digitalZoom ? 'bg-hairline-strong' : 'bg-white/20'}"
@@ -992,30 +992,32 @@
 						align={compactPopover ? 'end' : 'start'}
 						sideOffset={6}
 						collisionPadding={8}
-						class="z-50 max-h-[min(70vh,calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
+						class="z-50 flex max-h-[min(70vh,calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-hairline-strong bg-popover text-left text-[11px] text-popover-foreground shadow-2xl dark:border-white/15 dark:bg-zinc-950/97 dark:text-white dark:backdrop-blur-md"
 						aria-label={diagnosticsAccessibleLabel}
 						trapFocus={false}
 						onEscapeKeydown={handleDiagnosticsEscape}
 					>
-						<div data-web-rtc-diagnostics={cameraId}>
+						<div data-web-rtc-diagnostics={cameraId} class="flex min-h-0 flex-1 flex-col">
 							<div
-								class="mb-2 flex items-center justify-between gap-3 border-b border-white/10 pb-2"
+								class="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-3 py-2.5 dark:border-white/10"
 							>
 								<div class="flex items-center gap-2">
 									<span
 										class="size-1.5 rounded-full {status === 'live'
-											? 'bg-emerald-400'
-											: 'bg-amber-400'}"
+											? 'bg-emerald-500 dark:bg-emerald-400'
+											: 'bg-amber-500 dark:bg-amber-400'}"
 									></span>
-									<span class="font-semibold text-white"
+									<span class="font-semibold text-foreground dark:text-white"
 										>{diagnosticsLabel ? 'Camera info' : 'WebRTC'}</span
 									>
 								</div>
-								<span class="font-mono text-[10px] text-white/45">#{sessionId ?? '—'}</span>
+								<span class="font-mono text-2xs text-text-faint tabular-nums dark:text-white/45"
+									>#{sessionId ?? '—'}</span
+								>
 							</div>
 
 							<dl
-								class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dt]:whitespace-nowrap"
+								class="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 overflow-y-auto px-3 py-2.5 pb-4 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dd]:tabular-nums [&>dt]:whitespace-nowrap [&>dt]:text-text-faint dark:[&>dt]:text-white/45"
 							>
 								{#if diagnosticsRecording}
 									<dt class="text-white/45">Recording</dt>

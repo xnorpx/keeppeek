@@ -80,7 +80,7 @@
 		<div class="max-w-2xl">
 			<p class="font-mono text-2xs tracking-caps text-primary-soft">APPEARANCE · SYSTEM · LOGS</p>
 			<h2 id="appearance-system-heading" class="mt-1 text-xl font-semibold">
-				The last three settings sections
+				Appearance, system & logs
 			</h2>
 			<p class="mt-1 text-sm leading-6 text-text-muted">
 				Theme is a browser preference. Runtime identity comes from server health. Restart and logs
@@ -111,7 +111,7 @@
 					{#each themeOptions as option (option.value)}
 						<button
 							type="button"
-							class="h-9 border-r border-hairline text-xs last:border-r-0 {appearance.preference ===
+							class="h-9 border-r border-hairline text-xs last:border-r-0 max-md:min-h-11 {appearance.preference ===
 							option.value
 								? 'bg-primary font-semibold text-on-primary'
 								: 'bg-raised text-text-muted'}"
@@ -166,7 +166,10 @@
 			</p>
 		</article>
 
-		<article class="space-y-4 border-b border-hairline p-5 lg:border-r lg:border-b-0">
+		<article
+			id="system"
+			class="scroll-mt-4 space-y-4 border-b border-hairline p-5 lg:border-r lg:border-b-0"
+		>
 			<h3 class="flex items-center gap-2 text-base font-semibold">
 				<ActivityIcon class="size-4" /> System & updates
 			</h3>
@@ -244,7 +247,7 @@
 			<div>
 				<button
 					type="button"
-					class="h-8 w-full rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed"
+					class="h-8 w-full rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed max-md:min-h-11"
 					disabled>Update check unavailable</button
 				>
 			</div>
@@ -259,7 +262,7 @@
 					</div>
 					<button
 						type="button"
-						class="inline-flex h-8 shrink-0 items-center gap-2 rounded-sm border border-live/60 px-3 text-xs font-medium text-live-text disabled:opacity-45"
+						class="inline-flex h-8 shrink-0 items-center gap-2 rounded-sm border border-live/60 px-3 text-xs font-medium text-live-text disabled:opacity-45 max-md:min-h-11"
 						disabled={restarting}
 						onclick={onrestart}
 					>
@@ -275,13 +278,13 @@
 				</div>
 				<button
 					type="button"
-					class="h-8 rounded-sm border border-hairline px-3 text-xs text-text-faint disabled:cursor-not-allowed"
+					class="h-8 rounded-sm border border-hairline px-3 text-xs text-text-faint disabled:cursor-not-allowed max-md:min-h-11"
 					disabled>Erase unavailable</button
 				>
 			</div>
 		</article>
 
-		<article class="space-y-4 p-5">
+		<article id="logs" class="scroll-mt-4 space-y-4 p-5">
 			<h3 class="flex items-center gap-2 text-base font-semibold">
 				<FileTextIcon class="size-4" /> Logs & diagnostics
 			</h3>
@@ -295,13 +298,13 @@
 			<div class="grid grid-cols-2 gap-2">
 				<a
 					href={resolve('/settings/logs')}
-					class="inline-flex h-8 items-center justify-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary"
+					class="inline-flex h-8 items-center justify-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary max-md:min-h-11"
 				>
 					<FileTextIcon class="size-3.5" /> Open logs
 				</a>
 				<a
 					href={resolve('/system-health')}
-					class="inline-flex h-8 items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
+					class="inline-flex h-8 items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium max-md:min-h-11"
 				>
 					<ActivityIcon class="size-3.5" /> Open health
 				</a>
@@ -318,7 +321,7 @@
 			</div>
 			<button
 				type="button"
-				class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed disabled:opacity-50"
+				class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
 				disabled={!ondownloaddiagnostics || downloadingDiagnostics}
 				onclick={() => void ondownloaddiagnostics?.()}
 			>

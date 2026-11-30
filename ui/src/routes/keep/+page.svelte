@@ -1068,12 +1068,16 @@
 
 	async function loadTimelineViewport(viewport: TimelineViewport): Promise<void> {
 		if (!cameraId || !selectedDate || mode !== 'timeline') return;
+		// Bucket live-tail upper bound to 15s windows so idle ticks stay inside coverage cache.
+		const maximumMs = isLiveDate
+			? Math.ceil(Date.now() / 15_000) * 15_000
+			: dayStartMs + 86_400_000;
 		await timelineRepository
 			.loadWindow({
 				...viewport,
 				sourceIds: [cameraId],
 				minimumMs: dayStartMs,
-				maximumMs: isLiveDate ? Date.now() : dayStartMs + 86_400_000
+				maximumMs
 			})
 			.catch(() => undefined);
 		if (recordingDatesPending) {
@@ -1882,7 +1886,7 @@
 	function scheduleSecondaryLoads(): void {
 		if (secondaryLoadsReady) return;
 		if (secondaryLoadsTimer !== null) window.clearTimeout(secondaryLoadsTimer);
-		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 400);
+		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 200);
 	}
 
 	function releaseSecondaryLoads(): void {
@@ -3455,23 +3459,22 @@
 						</div>
 					</div>
 
-					{#if availableStreams.size > 0}
-						<div data-keep-quality-control class="grid min-w-0 gap-1">
-							<label for="recorded-quality" class="text-xs font-medium text-muted-foreground">
-								Quality
-							</label>
-							<select
-								id="recorded-quality"
-								value={recordedPreference(playbackPreferences, cameraId)}
-								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
-								onchange={handleRecordedQualityChange}
-							>
-								{#each recordedQualityOptions as option (option.value)}
-									<option value={option.value}>{option.label}</option>
-								{/each}
-							</select>
-						</div>
-					{/if}
+					<div data-keep-quality-control class="grid min-w-0 gap-1">
+						<label for="recorded-quality" class="text-xs font-medium text-muted-foreground">
+							Quality
+						</label>
+						<select
+							id="recorded-quality"
+							value={recordedPreference(playbackPreferences, cameraId)}
+							disabled={availableStreams.size === 0}
+							class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 md:h-9"
+							onchange={handleRecordedQualityChange}
+						>
+							{#each recordedQualityOptions as option (option.value)}
+								<option value={option.value}>{option.label}</option>
+							{/each}
+						</select>
+					</div>
 
 					<Button
 						data-keep-refresh
@@ -3505,7 +3508,7 @@
 				{@render playbackMessages()}
 			{/if}
 			{#if loading && segments.length === 0 && selected === null}
-				<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+				<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
 					<Skeleton class="aspect-video w-full rounded-md" />
 					<Skeleton class="h-[34rem] w-full rounded-md" />
 				</div>
@@ -3560,7 +3563,7 @@
 			{:else}
 				<div
 					data-keep-timeline-layout
-					class="grid h-full min-h-0 items-start gap-4 overflow-hidden lg:grid-cols-[minmax(0,1fr)_18rem]"
+					class="grid h-full min-h-0 items-start gap-4 overflow-hidden lg:grid-cols-[minmax(0,1fr)_22rem]"
 				>
 					<section
 						bind:this={recordedPlayer}
@@ -3588,127 +3591,132 @@
 						class="flex min-h-0 min-w-0 flex-col gap-3 lg:h-full"
 						aria-label="Recorded video player"
 					>
-						{@render archiveNotice()}
-						<div
-							data-keep-media-frame
-							inert={mobilePortrait && emptyPlaybackNotice}
-							class="relative aspect-video overflow-hidden rounded-md bg-black ring-1 ring-black/10 lg:aspect-auto lg:min-h-0 lg:flex-1"
-						>
-							{#if selected && playbackUrl}
-								<FocusedMediaViewport
-									mediaKey={`${cameraId}:${selected.url}`}
-									aspectRatio={decodedVideoHeight > 0
-										? decodedVideoWidth / decodedVideoHeight
-										: 16 / 9}
-									controlsPosition="top-left"
-								>
-									{#key storedPlayback?.id ?? selected.url}
-										<!-- svelte-ignore a11y_media_has_caption (security camera recordings do not include caption tracks) -->
-										<video
-											bind:this={video}
-											bind:videoWidth={decodedVideoWidth}
-											bind:videoHeight={decodedVideoHeight}
-											bind:volume={playbackVolume}
-											tabindex="-1"
-											playsinline
-											muted={scrubbing || playbackMuted}
-											preload="auto"
-											src={playbackUrl}
-											class="size-full object-contain {cameraSwitchAnimating
-												? cameraSwitchDirection === 1
-													? 'camera-switch-enter-next'
-													: 'camera-switch-enter-previous'
-												: ''}"
-											onloadedmetadata={applyPendingSeek}
-											ondurationchange={applyPendingSeek}
-											onprogress={alignVideoToBufferedStart}
-											onloadeddata={handlePlayerLoadedData}
-											oncanplay={() => {
-												if (videoHasDecodedFrame()) handlePlayerLoadedData();
-											}}
-											onseeked={clearStillPreview}
-											ontimeupdate={updatePlayhead}
-											onended={handleEnded}
-											onplay={handlePlay}
-											onpause={handlePause}
-											onratechange={updatePlaybackRate}
-											onvolumechange={updateMutedPreference}
-											onerror={handlePlayerError}
-										></video>
-										{#if storedPlayback?.canStepExactly}
+						<div class="keep-media-stage relative flex min-h-0 flex-1 flex-col">
+							{@render archiveNotice()}
+							<div
+								data-keep-media-frame
+								inert={mobilePortrait && emptyPlaybackNotice}
+								class="relative aspect-video overflow-hidden rounded-md bg-black ring-1 ring-black/10 lg:aspect-auto lg:min-h-0 lg:flex-1"
+							>
+								{#if selected && playbackUrl}
+									<FocusedMediaViewport
+										mediaKey={`${cameraId}:${selected.url}`}
+										aspectRatio={decodedVideoHeight > 0
+											? decodedVideoWidth / decodedVideoHeight
+											: 16 / 9}
+										controlsPosition="top-left"
+										floatingToolbar
+									>
+										{#key storedPlayback?.id ?? selected.url}
+											<!-- svelte-ignore a11y_media_has_caption (security camera recordings do not include caption tracks) -->
+											<video
+												bind:this={video}
+												bind:videoWidth={decodedVideoWidth}
+												bind:videoHeight={decodedVideoHeight}
+												bind:volume={playbackVolume}
+												tabindex="-1"
+												playsinline
+												muted={scrubbing || playbackMuted}
+												preload="auto"
+												src={playbackUrl}
+												class="size-full object-contain {cameraSwitchAnimating
+													? cameraSwitchDirection === 1
+														? 'camera-switch-enter-next'
+														: 'camera-switch-enter-previous'
+													: ''}"
+												onloadedmetadata={applyPendingSeek}
+												ondurationchange={applyPendingSeek}
+												onprogress={alignVideoToBufferedStart}
+												onloadeddata={handlePlayerLoadedData}
+												oncanplay={() => {
+													if (videoHasDecodedFrame()) handlePlayerLoadedData();
+												}}
+												onseeked={clearStillPreview}
+												ontimeupdate={updatePlayhead}
+												onended={handleEnded}
+												onplay={handlePlay}
+												onpause={handlePause}
+												onratechange={updatePlaybackRate}
+												onvolumechange={updateMutedPreference}
+												onerror={handlePlayerError}
+											></video>
+											{#if storedPlayback?.canStepExactly}
+												<canvas
+													bind:this={frameCanvas}
+													hidden={!selectedPicture || frames.revealingPicture}
+													aria-label="Selected recorded picture"
+													class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+												></canvas>
+											{/if}
+										{/key}
+										{#if stillPreviewBitmap}
 											<canvas
-												bind:this={frameCanvas}
-												hidden={!selectedPicture || frames.revealingPicture}
-												aria-label="Selected recorded picture"
+												bind:this={scrubPreviewCanvas}
+												data-keep-scrub-preview
+												aria-hidden="true"
 												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
 											></canvas>
+										{:else if stillPreviewUrl}
+											<img
+												src={stillPreviewUrl}
+												alt=""
+												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+											/>
 										{/if}
-									{/key}
-									{#if stillPreviewBitmap}
-										<canvas
-											bind:this={scrubPreviewCanvas}
-											data-keep-scrub-preview
-											aria-hidden="true"
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										></canvas>
-									{:else if stillPreviewUrl}
-										<img
-											src={stillPreviewUrl}
-											alt=""
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										/>
-									{/if}
-									{#if cameraSwitchFrameUrl}
-										<img
-											src={cameraSwitchFrameUrl}
-											alt=""
-											data-camera-switch-frame
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										/>
-									{/if}
-								</FocusedMediaViewport>
-								<span
-									data-camera-name
-									class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
-								>
-									{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
-								</span>
-								{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
-									<div
-										data-keep-startup-overlay
-										class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45 px-4 text-center text-xs font-medium text-white"
+										{#if cameraSwitchFrameUrl}
+											<img
+												src={cameraSwitchFrameUrl}
+												alt=""
+												data-camera-switch-frame
+												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+											/>
+										{/if}
+									</FocusedMediaViewport>
+									<span
+										data-camera-name
+										class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
 									>
-										Loading first frame…
+										{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
+									</span>
+									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
+										<div
+											data-keep-startup-overlay
+											class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45 px-4 text-center text-xs font-medium text-white"
+										>
+											Loading first frame…
+										</div>
+									{/if}
+								{:else if selected}
+									<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
+										Loading recording…
+									</div>
+								{:else if playbackExplicitlyClosed}
+									<div
+										class="flex aspect-video items-center justify-center p-4 text-center text-sm text-text-muted"
+									>
+										Playback closed. Select footage on the timeline to open it again.
+									</div>
+								{:else if playbackStartupPhase === 'opening'}
+									<div
+										class="flex aspect-video items-center justify-center text-sm text-text-muted"
+									>
+										Loading recording…
+									</div>
+								{:else}
+									<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
+										No recordings for this date and stream.
 									</div>
 								{/if}
-							{:else if selected}
-								<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
-									Loading recording…
-								</div>
-							{:else if playbackExplicitlyClosed}
-								<div
-									class="flex aspect-video items-center justify-center p-4 text-center text-sm text-text-muted"
-								>
-									Playback closed. Select footage on the timeline to open it again.
-								</div>
-							{:else if playbackStartupPhase === 'opening'}
-								<div class="flex aspect-video items-center justify-center text-sm text-text-muted">
-									Loading recording…
-								</div>
-							{:else}
-								<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
-									No recordings for this date and stream.
-								</div>
-							{/if}
-							{#if coldSeekTimestampMs !== null && coldSeekElapsedMs >= 400}
-								<ColdSeekState
-									timestampLabel={formatTime(coldSeekTimestampMs)}
-									elapsedMs={coldSeekElapsedMs}
-									detail="The current frame stays until the requested recording arrives"
-									overlay
-									class="absolute inset-0 z-30"
-								/>
-							{/if}
+								{#if coldSeekTimestampMs !== null && coldSeekElapsedMs >= 400}
+									<ColdSeekState
+										timestampLabel={formatTime(coldSeekTimestampMs)}
+										elapsedMs={coldSeekElapsedMs}
+										detail="The current frame stays until the requested recording arrives"
+										overlay
+										class="absolute inset-0 z-30"
+									/>
+								{/if}
+							</div>
 						</div>
 
 						{@render playbackMessages()}
@@ -3868,21 +3876,31 @@
 			flex: 1 1 0%;
 			overflow-y: auto;
 		}
-		[data-recording-empty-notice='true'] {
+		.keep-media-stage {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr);
 		}
-		[data-recording-empty-notice='true'] > [data-keep-media-frame],
-		[data-recording-empty-notice='true'] > :global([data-stored-playback-notice]) {
+		.keep-media-stage > [data-keep-media-frame],
+		.keep-media-stage > :global([data-stored-playback-notice]) {
 			grid-row: 1;
 			grid-column: 1;
 		}
-		[data-recording-empty-notice='true'] > [data-keep-media-frame] {
+		.keep-media-stage > [data-keep-media-frame] {
 			z-index: 0;
 		}
-		[data-recording-empty-notice='true'] > :global([data-stored-playback-notice]) {
-			z-index: 1;
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			z-index: 25;
 		}
+	}
+
+	.keep-media-stage > :global(section[data-stored-playback-notice]) {
+		position: absolute;
+		inset: 0;
+		z-index: 25;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		overflow-y: auto;
 	}
 
 	[data-keep-player]:fullscreen {
@@ -3893,7 +3911,8 @@
 		background: var(--background);
 	}
 
-	[data-keep-player]:fullscreen > [data-keep-media-frame] {
+	[data-keep-player]:fullscreen .keep-media-stage,
+	[data-keep-player]:fullscreen .keep-media-stage > [data-keep-media-frame] {
 		min-height: 0;
 		flex: 1;
 		aspect-ratio: auto;

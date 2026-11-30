@@ -330,7 +330,11 @@
 						>
 							<span class={day.inMonth ? '' : 'opacity-35'}>{day.day}</span>
 							{#if day.available}
-								<span class="absolute mt-6 size-1 rounded-full bg-availability"></span>
+								<span
+									class="absolute mt-6 size-1 rounded-full {day.date === selectedDate
+										? 'bg-on-primary'
+										: 'bg-availability'}"
+								></span>
 							{/if}
 						</button>
 					{/each}

@@ -718,14 +718,14 @@
 		>
 			<aside
 				data-shell-rail
-				class="hidden min-h-svh w-16 flex-col items-center gap-2.5 border-r border-sidebar-border bg-ground py-4 text-sidebar-foreground md:flex"
+				class="hidden min-h-svh w-16 flex-col items-center gap-2.5 border-r border-sidebar-border bg-sidebar py-4 text-sidebar-foreground md:flex"
 				aria-label="Desktop navigation"
 			>
 				<a
 					href={resolve('/')}
 					data-shell-rail-link="0"
 					tabindex={railFocusIndex === 0 ? 0 : -1}
-					class="grid h-[30px] w-[34px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-[10px] font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+					class="grid size-[30px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-2xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
 					aria-label="Dashboard"
 					onclick={returnToDashboard}
 					aria-current={dashboardActive ? 'page' : undefined}
@@ -752,8 +752,8 @@
 										tabindex={railFocusIndex === railIndex ? 0 : -1}
 										aria-label={item.label}
 										aria-current={active ? 'page' : undefined}
-										class="relative grid size-11 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {active
-											? 'bg-sidebar-accent text-sidebar-accent-foreground'
+										class="relative grid size-11 place-items-center text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {active
+											? 'bg-primary/12 text-primary-soft dark:bg-sidebar-accent dark:text-sidebar-accent-foreground'
 											: ''}"
 										onfocus={() => (railFocusIndex = railIndex)}
 										onkeydown={(event) => moveRailFocus(event, railIndex)}
@@ -778,8 +778,8 @@
 										tabindex={railFocusIndex === navigation.length + 1 ? 0 : -1}
 										aria-label="Settings"
 										aria-current={settingsActive ? 'page' : undefined}
-										class="relative grid size-11 place-items-center text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {settingsActive
-											? 'bg-sidebar-accent text-sidebar-accent-foreground'
+										class="relative grid size-11 place-items-center text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {settingsActive
+											? 'bg-primary/12 text-primary-soft dark:bg-sidebar-accent dark:text-sidebar-accent-foreground'
 											: ''}"
 										onfocus={() => (railFocusIndex = navigation.length + 1)}
 										onkeydown={(event) => moveRailFocus(event, navigation.length + 1)}
@@ -805,7 +805,7 @@
 											{...props}
 											data-shell-status-indicator={indicator.id}
 											aria-label={indicator.label}
-											class="flex h-5 min-w-11 items-center justify-center gap-1 font-mono text-[9px] leading-none text-sidebar-foreground/70"
+											class="flex h-5 min-w-11 items-center justify-center gap-1 font-mono text-2xs leading-none text-sidebar-foreground/75 tabular-nums"
 										>
 											<span class="size-1.5 shrink-0 rounded-full {indicator.tone}"></span>
 											<span>{indicator.value}</span>
@@ -888,7 +888,7 @@
 							{/if}
 						</a>
 						<span
-							class="ml-auto flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground sm:gap-2"
+							class="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground sm:gap-2"
 						>
 							<span class="size-1.5 shrink-0 rounded-full bg-healthy"></span>
 							<span class="truncate">

@@ -1263,6 +1263,22 @@
 			closeFocus();
 			return;
 		}
+		if (
+			focusedCameraId === null &&
+			!hasOpenFocusOverlay() &&
+			!wallSaving &&
+			event.key >= '1' &&
+			event.key <= '9' &&
+			layoutRegistry !== null &&
+			!layoutSaving
+		) {
+			const layout = layoutRegistry.layouts[Number(event.key) - 1];
+			if (layout) {
+				event.preventDefault();
+				void selectDashboard(layout.id);
+				return;
+			}
+		}
 		moveGridFocus(event);
 		const target = event.target;
 		if (!(target instanceof HTMLElement)) return;
@@ -1526,7 +1542,7 @@
 									{#each qualityOptions as option (option.value)}
 										<button
 											type="button"
-											class="min-h-11 min-w-11 rounded px-2.5 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
+											class="min-h-11 min-w-9 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
 											option.value
 												? 'bg-primary text-on-primary'
 												: 'text-text-muted hover:bg-raised hover:text-foreground'}"
@@ -1820,8 +1836,8 @@
 
 	.wall-tile-slot {
 		width: 100%;
-		min-height: 10rem;
-		aspect-ratio: var(--peek-wall-ratio);
+		min-height: 0;
+		aspect-ratio: var(--peek-wall-ratio, 16 / 9);
 	}
 
 	.peek-view-content {
@@ -1852,8 +1868,15 @@
 		flex: 1 1 auto;
 		flex-wrap: wrap;
 		align-items: center;
-		justify-content: center;
-		gap: 0.375rem;
+		justify-content: flex-start;
+		gap: 0.25rem;
+	}
+
+	@media (min-width: 48rem) {
+		.focus-controls {
+			justify-content: center;
+			gap: 0.375rem;
+		}
 	}
 
 	.focus-mode-options > span,

@@ -170,7 +170,7 @@
 
 	const anywhereShortcuts = [
 		{ keys: ['⌘K'], label: 'Find a camera or setting' },
-		{ keys: ['G', 'P/K/E/C/H/S'], label: 'Go to a destination' },
+		{ keys: ['G', 'D/V/K/E/C/H/S'], label: 'Go to a destination' },
 		{ keys: ['?'], label: 'Open keyboard shortcuts' },
 		{ keys: ['Esc'], label: 'Close the top-most dialog' }
 	];
@@ -178,7 +178,8 @@
 		pathname === '/'
 			? [
 					{ keys: ['←', '→', '↑', '↓'], label: 'Move selection across the camera grid' },
-					{ keys: ['Space', 'F', 'Enter'], label: 'Open the selected camera in Focus' }
+					{ keys: ['Space', 'F', 'Enter'], label: 'Open the selected camera in Focus' },
+					{ keys: ['1–9'], label: 'Switch Peek dashboard layout' }
 				]
 			: pathname.startsWith('/viewer')
 				? [

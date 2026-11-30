@@ -84,7 +84,10 @@
 	let mobileViewport = $state(false);
 	let mobileMode = $state<MobileCameraMode>('live');
 	let catalogLookupSequence = 0;
-	let cameraId = $derived(page.url.searchParams.get('camera')?.trim() ?? '');
+	let activeSection = $state('overview');
+	let cameraId = $derived(
+		page.url.searchParams.get('camera')?.trim() || page.url.searchParams.get('id')?.trim() || ''
+	);
 	let camera = $derived(details?.camera ?? null);
 	let liveHealth = $derived(serverHealth ?? details?.health ?? null);
 	let effectiveConfiguration = $derived(
@@ -229,6 +232,38 @@
 			media.removeEventListener('change', update);
 			releasePeer();
 		};
+	});
+
+	$effect(() => {
+		if (loading || !details || mobileViewport) return;
+		const sectionIds = [
+			'overview',
+			'configuration',
+			'privacy',
+			'connection',
+			'events',
+			'streams',
+			'audio',
+			'advanced'
+		];
+		const targets = sectionIds
+			.map((id) => document.getElementById(id))
+			.filter((el): el is HTMLElement => el !== null);
+		if (targets.length === 0) return;
+
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (entry.isIntersecting) {
+						activeSection = entry.target.id;
+						break;
+					}
+				}
+			},
+			{ rootMargin: '-20% 0px -65% 0px', threshold: 0 }
+		);
+		for (const el of targets) observer.observe(el);
+		return () => observer.disconnect();
 	});
 
 	$effect(() => {
@@ -877,18 +912,22 @@
 		{:else}
 			<div class="grid gap-4 lg:grid-cols-[10rem_minmax(0,1fr)]" data-desktop-camera-page>
 				<aside class="hidden lg:block">
-					<nav
-						class="sticky top-4 space-y-1 border-l border-hairline py-1"
-						aria-label="Camera sections"
-					>
-						{#each [['overview', 'Overview'], ['configuration', 'Configuration'], ['privacy', 'Privacy'], ['connection', 'Connection'], ['events', 'Events'], ['streams', 'Streams'], ['audio', 'Audio'], ['advanced', 'Advanced']] as [id, label] (id)}
-							<a
-								href={`#${id}`}
-								class="block border-l-2 border-transparent px-3 py-2 text-xs text-text-muted hover:border-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-								>{label}</a
-							>
-						{/each}
-					</nav>
+					<div class="sticky top-4 space-y-2">
+						<p class="px-3 font-mono text-2xs tracking-caps text-text-faint">ON THIS PAGE</p>
+						<nav class="space-y-1 border-l border-hairline py-1" aria-label="Camera sections">
+							{#each [['overview', 'Overview'], ['configuration', 'Configuration'], ['privacy', 'Privacy'], ['connection', 'Connection'], ['events', 'Events'], ['streams', 'Streams'], ['audio', 'Audio'], ['advanced', 'Advanced']] as [id, label] (id)}
+								<a
+									href={`#${id}`}
+									aria-current={activeSection === id ? 'location' : undefined}
+									class="block border-l-2 px-3 py-2 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {activeSection ===
+									id
+										? 'border-primary font-medium text-foreground'
+										: 'border-transparent text-text-muted hover:border-hairline-strong hover:text-foreground'}"
+									>{label}</a
+								>
+							{/each}
+						</nav>
+					</div>
 				</aside>
 				<div class="min-w-0 space-y-4">
 					<CameraOverview
@@ -992,14 +1031,14 @@
 						<dd class="flex min-w-0 justify-end gap-1">
 							{#if editingManufacturer}
 								<input
-									class="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-right text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+									class="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-right text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
 									aria-label="Manufacturer"
 									bind:value={manufacturerDraft}
 									onkeydown={handleManufacturerKeydown}
 								/>
 								<button
 									type="button"
-									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
 									title="Save manufacturer"
 									aria-label="Save manufacturer"
 									disabled={updatingManufacturer}
@@ -1009,7 +1048,7 @@
 								</button>
 								<button
 									type="button"
-									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
 									title="Cancel manufacturer edit"
 									aria-label="Cancel manufacturer edit"
 									disabled={updatingManufacturer}
@@ -1021,7 +1060,7 @@
 								<span class="min-w-0 truncate">{camera.manufacturer ?? 'Unknown'}</span>
 								<button
 									type="button"
-									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
 									title="Edit manufacturer"
 									aria-label="Edit manufacturer"
 									onclick={editManufacturer}
@@ -1030,7 +1069,7 @@
 								</button>
 								<button
 									type="button"
-									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="grid size-7 shrink-0 place-items-center rounded-md border hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
 									title="Use camera-reported manufacturer"
 									aria-label="Use camera-reported manufacturer"
 									disabled={updatingManufacturer}
@@ -1063,7 +1102,7 @@
 						<h2 class="text-sm font-semibold">Connection</h2>
 						<button
 							type="button"
-							class="h-8 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+							class="h-8 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
 							disabled={testingConnection}
 							onclick={() => void testConnection()}
 						>

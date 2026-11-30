@@ -73,7 +73,15 @@
 		onrefresh,
 		oncalibrate
 	}: Props = $props();
+	const compactDateFormatter = new Intl.DateTimeFormat(undefined, {
+		day: 'numeric',
+		month: 'short',
+		timeZone: 'UTC'
+	});
 	let camera = $derived(cameras.find((candidate) => candidate.id === cameraId));
+	let compactDateLabel = $derived(
+		date ? compactDateFormatter.format(new Date(`${date}T12:00:00Z`)) : 'Date'
+	);
 </script>
 
 {#if compact}
@@ -94,9 +102,7 @@
 			aria-label={`Recorded day, ${date ? formatDate(date) : 'none available'}`}
 			onclick={() => onpanel('camera-date')}
 		>
-			<CalendarIcon class="size-4" /><span class="font-mono text-xs"
-				>{date ? date.slice(5) : 'Date'}</span
-			>
+			<CalendarIcon class="size-4" /><span class="font-mono text-xs">{compactDateLabel}</span>
 		</Button>
 		<Button
 			variant="ghost"

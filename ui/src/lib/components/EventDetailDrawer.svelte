@@ -49,13 +49,14 @@
 		workflowIdentity = null,
 		onworkflowchanged
 	}: Props = $props();
-	const eventTimeFormatter = new Intl.DateTimeFormat(undefined, {
+	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
 		year: 'numeric',
 		month: 'short',
 		day: 'numeric',
 		hour: '2-digit',
 		minute: '2-digit',
 		second: '2-digit',
+		hour12: false,
 		timeZone: 'UTC',
 		timeZoneName: 'short'
 	});
@@ -230,11 +231,11 @@
 		<dl
 			class={paperFrame
 				? 'flex h-[31px] shrink-0 gap-5 text-xs'
-				: 'grid grid-cols-1 gap-3 text-xs sm:grid-cols-3'}
+				: 'grid grid-cols-1 gap-3 text-xs sm:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)]'}
 		>
 			<div>
 				<dt class="font-mono text-[10px] tracking-caps text-text-faint">WHEN</dt>
-				<dd class="font-mono">
+				<dd class="font-mono whitespace-nowrap tabular-nums">
 					<time datetime={new Date(record.event.start_time_ms).toISOString()}>
 						{paperFrame
 							? paperTimestamp()
@@ -299,6 +300,7 @@
 			<CopyMomentLink getLink={() => new URL(keepHref(), window.location.origin).href} />
 			{#if sharingController}
 				<GuestShareExportButton
+					inline
 					controller={sharingController}
 					range={{
 						client: sharingController,

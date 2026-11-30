@@ -123,14 +123,17 @@
 	<Popover.Root bind:open>
 		<Popover.Trigger
 			class="group/wall-settings relative flex size-11 {placement === 'floating'
-				? 'items-start'
-				: 'items-center'} justify-center text-white/90 focus-visible:outline-none"
+				? 'items-start text-white/90'
+				: 'items-center text-foreground dark:text-white/90'} justify-center focus-visible:outline-none"
 			aria-label="Wall display settings"
 			title="Wall display settings"
 		>
 			<span
 				data-wall-settings-frame
-				class="grid size-8 place-items-center rounded-sm bg-video/70 shadow-md ring-1 ring-white/10 backdrop-blur-md group-hover/wall-settings:bg-video/90 group-focus-visible/wall-settings:ring-2 group-focus-visible/wall-settings:ring-primary"
+				class="grid size-8 place-items-center rounded-sm shadow-md ring-1 backdrop-blur-md group-focus-visible/wall-settings:ring-2 group-focus-visible/wall-settings:ring-primary {placement ===
+				'floating'
+					? 'bg-video/70 ring-white/10 group-hover/wall-settings:bg-video/90'
+					: 'bg-raised/95 ring-hairline-strong group-hover/wall-settings:bg-accent dark:bg-video/70 dark:ring-white/10 dark:group-hover/wall-settings:bg-video/90'}"
 			>
 				<Settings2Icon class="size-3.5" />
 			</span>
@@ -147,8 +150,8 @@
 				collisionPadding={{ top: 12, right: 12, bottom: 84, left: 12 }}
 				class="z-50 flex max-h-[min(calc(100dvh-10rem),var(--bits-popover-content-available-height))] w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-hidden rounded-md border border-hairline-strong bg-popover p-4 text-sm text-popover-foreground shadow-xl lg:max-h-[min(calc(100dvh-6rem),var(--bits-popover-content-available-height))]"
 			>
-				<h2 class="text-base font-semibold">Wall display</h2>
-				{#if dashboardName}<p class="truncate text-xs text-muted-foreground">
+				<h2 class="shrink-0 text-base font-semibold">Wall display</h2>
+				{#if dashboardName}<p class="shrink-0 truncate text-xs text-muted-foreground">
 						{dashboardName}
 					</p>{/if}
 				<form onsubmit={save} class="flex min-h-0 flex-1 flex-col gap-3">

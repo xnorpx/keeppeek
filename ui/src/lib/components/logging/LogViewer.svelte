@@ -111,15 +111,15 @@
 	function levelClass(level: LogLevel): string {
 		switch (level) {
 			case 'error':
-				return 'text-red-300 bg-red-500/10 border-red-500/25';
+				return 'text-live-text bg-live/10 border-live/30';
 			case 'warn':
-				return 'text-amber-300 bg-amber-500/10 border-amber-500/25';
+				return 'text-activity bg-activity/10 border-activity/30';
 			case 'info':
-				return 'text-cyan-300 bg-cyan-500/10 border-cyan-500/25';
+				return 'text-sky-700 bg-sky-500/10 border-sky-600/25 dark:text-cyan-300 dark:border-cyan-500/25';
 			case 'debug':
-				return 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25';
+				return 'text-healthy bg-healthy/10 border-healthy/30';
 			default:
-				return 'text-white/70 bg-white/5 border-white/10';
+				return 'text-text-muted bg-raised border-hairline';
 		}
 	}
 
@@ -246,23 +246,25 @@
 
 	<div
 		bind:this={viewport}
-		class="h-[clamp(22rem,62vh,48rem)] overflow-auto border-y border-white/10 bg-[#0b0d0f] text-white"
+		class="h-[clamp(22rem,62vh,48rem)] overflow-auto border-y border-hairline bg-surface text-foreground dark:bg-[#0b0d0f]"
 		role="log"
 		aria-label="Log entries"
 		aria-live={paused ? 'off' : 'polite'}
 	>
 		{#if visibleEntries.length === 0}
-			<div class="grid h-full min-h-48 place-items-center px-4 text-sm text-white/70">
+			<div
+				class="grid h-full min-h-48 place-items-center px-4 text-sm text-text-muted dark:text-white/70"
+			>
 				No logs match the current filters.
 			</div>
 		{:else}
 			<div class={wrap ? 'min-w-0' : 'min-w-[52rem]'}>
 				{#each visibleEntries as entry (`${entry.target}-${entry.sequence}`)}
 					<div
-						class="grid grid-cols-[7.5rem_4.5rem_minmax(11rem,17rem)_1fr] border-b border-white/5 text-xs hover:bg-white/[0.035]"
+						class="grid grid-cols-[7.5rem_4.5rem_minmax(11rem,17rem)_1fr] border-b border-hairline/70 text-xs hover:bg-raised/60"
 					>
 						<time
-							class="px-3 py-2 font-mono text-[11px] text-white/65 tabular-nums"
+							class="px-3 py-2 font-mono text-[11px] text-text-muted tabular-nums"
 							datetime={new Date(entry.timestamp_ms).toISOString()}
 							title={new Date(entry.timestamp_ms).toLocaleString()}
 						>
@@ -270,7 +272,7 @@
 						</time>
 						<div class="px-2 py-1.5">
 							<span
-								class="inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase {levelClass(
+								class="inline-flex rounded border px-1.5 py-0.5 font-mono text-2xs uppercase {levelClass(
 									entry.level
 								)}"
 							>
@@ -278,7 +280,7 @@
 							</span>
 						</div>
 						<div
-							class="truncate px-2 py-2 font-mono text-[11px] text-white/65"
+							class="truncate px-2 py-2 font-mono text-[11px] text-text-muted"
 							title={entry.target}
 						>
 							{entry.target}
@@ -290,8 +292,9 @@
 								{entry.message}
 							</p>
 							{#if hasDetails(entry)}
-								<details class="mt-1 text-[11px] text-white/65">
-									<summary class="w-fit cursor-pointer select-none hover:text-white/70"
+								<details class="mt-1 text-[11px] text-text-muted">
+									<summary
+										class="w-fit cursor-pointer select-none hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
 										>Details</summary
 									>
 									<pre class="mt-1 overflow-x-auto font-mono break-words whitespace-pre-wrap"

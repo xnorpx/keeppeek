@@ -406,6 +406,7 @@ struct LegacyRecording {
     cleanup_pending: bool,
     needs_keyframe_backfill: bool,
     needs_finalization_refresh: bool,
+    needs_file_metadata_refresh: bool,
 }
 
 #[cfg(test)]
@@ -1904,6 +1905,29 @@ impl RecordingCatalogHandle {
     }
 }
 
+fn run_passive_wal_checkpoint(connection: &turso::Connection, context: &str) {
+    let result = pollster::block_on(async {
+        let mut rows = connection
+            .query("PRAGMA wal_checkpoint(PASSIVE)", ())
+            .await?;
+        while rows.next().await?.is_some() {}
+        anyhow::Ok(())
+    });
+    if let Err(error) = result {
+        tracing::debug!(%error, context, "recording catalog WAL checkpoint failed");
+    }
+}
+
+fn maybe_checkpoint_wal(connection: &turso::Connection, last_checkpoint: &mut std::time::Instant) {
+    // ponytail: Passive checkpoints bound WAL replay cost on restart without blocking active readers.
+    const WAL_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+    if last_checkpoint.elapsed() < WAL_CHECKPOINT_INTERVAL {
+        return;
+    }
+    *last_checkpoint = std::time::Instant::now();
+    run_passive_wal_checkpoint(connection, "periodic");
+}
+
 fn run_catalog(
     connection: turso::Connection,
     rx: Receiver<Command>,
@@ -1913,6 +1937,7 @@ fn run_catalog(
     semantic_available: &AtomicBool,
 ) {
     let intent_epoch = maintenance::jobs::Epoch::new();
+    let mut last_checkpoint = std::time::Instant::now();
     while let Ok(command) = rx.recv() {
         match command {
             Command::Archive {
@@ -2580,8 +2605,12 @@ fn run_catalog(
                     maximum_bytes,
                 ));
             }
-            Command::Shutdown => break,
+            Command::Shutdown => {
+                run_passive_wal_checkpoint(&connection, "shutdown");
+                break;
+            }
         }
+        maybe_checkpoint_wal(&connection, &mut last_checkpoint);
     }
 }
 
@@ -2757,7 +2786,12 @@ async fn legacy_recordings_without_keyframes(
                                                  AND k.fragment_sequence = f.sequence
                                                 WHERE f.recording_id = r.id AND k.recording_id IS NULL
                                         ),
-                                        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL
+                                        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
+                                        r.finalized_at_ms IS NULL
+                                            OR r.ended_at_ms IS NULL
+                                            OR r.file_bytes IS NULL
+                                            OR r.file_bytes <= 0
+                                            OR r.file_identity IS NULL
              FROM recording_files AS r
              WHERE NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
                AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id=r.id)
@@ -2777,6 +2811,7 @@ async fn legacy_recordings_without_keyframes(
             cleanup_pending: row.get::<i64>(3)? != 0,
             needs_keyframe_backfill: row.get::<i64>(4)? != 0,
             needs_finalization_refresh: row.get::<i64>(5)? != 0,
+            needs_file_metadata_refresh: row.get::<i64>(6)? != 0,
         });
     }
     Ok(recordings)
@@ -2873,9 +2908,16 @@ async fn backfill_recording_file_sizes(
     connection: &turso::Connection,
     recordings: &[LegacyRecording],
 ) -> anyhow::Result<()> {
+    let mut pending = recordings
+        .iter()
+        .filter(|recording| recording.finalized && recording.needs_file_metadata_refresh)
+        .peekable();
+    if pending.peek().is_none() {
+        return Ok(());
+    }
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        for recording in recordings.iter().filter(|recording| recording.finalized) {
+        for recording in pending {
             let Ok(metadata) = std::fs::metadata(&recording.path) else {
                 continue;
             };

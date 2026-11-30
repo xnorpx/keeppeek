@@ -1024,28 +1024,30 @@
 						<p>{operationError}</p>
 					</div>
 				{/if}
-				<div class="flex items-start gap-2 text-xs leading-5 text-text-faint">
-					<InfoIcon class="mt-0.5 size-3.5 shrink-0" />
-					<p>
-						Range and options remain editable. Job creation requires the advertised media-export
-						capability.
-					</p>
-				</div>
+				{#if !exportSupported}
+					<div class="flex items-start gap-2 text-xs leading-5 text-text-faint">
+						<InfoIcon class="mt-0.5 size-3.5 shrink-0" />
+						<p>
+							Range and options remain editable. Job creation requires the advertised media-export
+							capability.
+						</p>
+					</div>
+				{/if}
+				{#if range && segment && capabilities.supports(capabilityActions.shareRecordingRange.capability)}
+					<GuestShareExportButton
+						controller={controlClient}
+						range={{
+							client: controlClient,
+							target: {
+								sourceId,
+								streamId: segment.stream,
+								startMs: range.startMs,
+								endMs: range.endMs
+							}
+						}}
+					/>
+				{/if}
 			</div>
-		{/if}
-		{#if range && segment && capabilities.supports(capabilityActions.shareRecordingRange.capability)}
-			<GuestShareExportButton
-				controller={controlClient}
-				range={{
-					client: controlClient,
-					target: {
-						sourceId,
-						streamId: segment.stream,
-						startMs: range.startMs,
-						endMs: range.endMs
-					}
-				}}
-			/>
 		{/if}
 	{:else}
 		<div class="grid min-h-56 place-items-center p-5 text-center">

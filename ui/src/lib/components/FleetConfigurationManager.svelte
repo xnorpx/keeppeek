@@ -601,6 +601,7 @@
 				bind:ref={closeButton}
 				variant="ghost"
 				size="icon"
+				class="max-md:min-h-11 max-md:min-w-11"
 				aria-label="Close configuration"
 				onclick={requestClose}
 				disabled={busy}
@@ -788,14 +789,14 @@
 								class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-text-faint"
 							/><span class="sr-only">Search configuration</span><Input
 								type="search"
-								class="pl-8"
+								class="pl-8 max-md:min-h-11"
 								placeholder="Settings, cameras, capabilities, sources"
 								bind:value={search}
 							/></label
 						>
 					</div>
 					<div
-						class="grid gap-px overflow-hidden border-y border-hairline bg-hairline lg:grid-cols-5 sm:grid-cols-2"
+						class="grid grid-cols-1 gap-px overflow-hidden border-y border-hairline bg-hairline md:grid-cols-5 sm:grid-cols-2"
 					>
 						<div class="bg-background p-3">
 							<p class="font-mono text-2xs tracking-caps text-text-faint">BACKEND</p>
