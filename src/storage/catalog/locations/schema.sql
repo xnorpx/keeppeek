@@ -46,7 +46,7 @@ CREATE INDEX IF NOT EXISTS storage_volume_object_page
 CREATE INDEX IF NOT EXISTS storage_volume_allocations_reserved
     ON storage_volume_allocations(kind, operation) WHERE state = 'reserved';
 CREATE INDEX IF NOT EXISTS storage_active_recording_paths
-    ON storage_volume_allocations(kind, destination_path COLLATE NOCASE)
+    ON storage_volume_allocations(destination_path COLLATE NOCASE)
     WHERE kind = 'recording' AND state != 'cancelled';
 CREATE INDEX IF NOT EXISTS storage_volume_maintenance_path
     ON recording_maintenance_claims(replace(path, char(92), '/') COLLATE NOCASE) WHERE active = 1;

@@ -49,6 +49,8 @@ use read_cache::CatalogReadCache;
 
 const COMMAND_CAPACITY: usize = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITER_CACHE_SIZE_KIB: std::num::NonZeroU32 = std::num::NonZeroU32::new(32_768).unwrap();
+const READER_CACHE_SIZE_KIB: std::num::NonZeroU32 = std::num::NonZeroU32::new(16_384).unwrap();
 const MAX_SEARCH_PAGE_TOKEN_BYTES: usize = 4_096;
 const MAX_EVENT_ATTACHMENTS: usize = 32;
 const MAX_ATTACHMENT_ID_BYTES: usize = 64;
@@ -707,6 +709,26 @@ enum SearchCommand {
     Shutdown,
 }
 
+async fn configure_page_cache(
+    connection: &turso::Connection,
+    cache_size_kib: std::num::NonZeroU32,
+) -> anyhow::Result<()> {
+    connection
+        .execute_batch(&format!("PRAGMA cache_size = -{cache_size_kib}"))
+        .await?;
+    Ok(())
+}
+
+fn connect_configured(
+    database: &turso::Database,
+    cache_size_kib: std::num::NonZeroU32,
+) -> anyhow::Result<turso::Connection> {
+    let connection = database.connect()?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    pollster::block_on(configure_page_cache(&connection, cache_size_kib))?;
+    Ok(connection)
+}
+
 impl RecordingCatalog {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         Self::open_inner(path, None)
@@ -730,10 +752,8 @@ impl RecordingCatalog {
     ) -> anyhow::Result<Self> {
         let (database, lease) = Self::bootstrap_database(path, expected)?;
         let lease = Arc::new(lease);
-        let connection = database.connect()?;
-        let search_connection = database.connect()?;
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        search_connection.busy_timeout(BUSY_TIMEOUT)?;
+        let connection = connect_configured(&database, WRITER_CACHE_SIZE_KIB)?;
+        let search_connection = connect_configured(&database, READER_CACHE_SIZE_KIB)?;
         let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
         // ponytail: Authority lease verifies durability with FULL; WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
@@ -10447,6 +10467,51 @@ pub(crate) mod tests {
     }
 
     // Trailing removed:
+
+    #[test]
+    fn configure_page_cache_sets_negative_kib_budget() {
+        pollster::block_on(async {
+            let database = turso::Builder::new_local(":memory:").build().await.unwrap();
+            let connection = database.connect().unwrap();
+            configure_page_cache(&connection, WRITER_CACHE_SIZE_KIB)
+                .await
+                .unwrap();
+            let mut rows = connection.query("PRAGMA cache_size", ()).await.unwrap();
+            let actual = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+            assert_eq!(actual, -i64::from(WRITER_CACHE_SIZE_KIB.get()));
+        });
+    }
+
+    #[test]
+    fn open_catalog_configures_writer_reader_and_retention_page_caches() {
+        let root = test_dir("turso-open-page-cache");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        catalog.shutdown();
+
+        pollster::block_on(async {
+            let (database, lease) = RecordingCatalog::bootstrap_database(&db_path, None).unwrap();
+            let writer = connect_configured(&database, WRITER_CACHE_SIZE_KIB).unwrap();
+            let reader = connect_configured(&database, READER_CACHE_SIZE_KIB).unwrap();
+            let mut w_rows = writer.query("PRAGMA cache_size", ()).await.unwrap();
+            assert_eq!(
+                w_rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                -i64::from(WRITER_CACHE_SIZE_KIB.get())
+            );
+            let mut r_rows = reader.query("PRAGMA cache_size", ()).await.unwrap();
+            assert_eq!(
+                r_rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                -i64::from(READER_CACHE_SIZE_KIB.get())
+            );
+            drop((w_rows, r_rows, writer, reader));
+            let retention = retention::connect(&database, Arc::new(lease)).unwrap();
+            assert_eq!(
+                retention.page_cache_kib().unwrap(),
+                -i64::from(READER_CACHE_SIZE_KIB.get())
+            );
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     pub(super) async fn query_count(connection: &turso::Connection, sql: &str) -> i64 {
         connection
