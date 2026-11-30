@@ -18,6 +18,7 @@ impl super::RecordingCatalogHandle {
 
 pub(super) enum LegacyBytesScan {
     Total(u64),
+    Negative,
     Overflow,
 }
 
@@ -26,13 +27,53 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
     match bytes::read_unowned(connection).await? {
         bytes::UnownedTotal::Available(total) => return Ok(total),
         bytes::UnownedTotal::Unavailable => {
-            let total = compute_legacy_bytes_uncached(connection).await?;
-            bytes::store_unowned(connection, total).await?;
-            return Ok(total);
+            if !connection.is_autocommit()? {
+                let total = compute_legacy_bytes_uncached(connection).await?;
+                bytes::store_unowned(connection, total).await?;
+                return Ok(total);
+            }
+            return heal_and_read_unowned(connection).await;
         }
         bytes::UnownedTotal::Missing => {}
     }
     compute_legacy_bytes_uncached(connection).await
+}
+
+async fn heal_and_read_unowned(connection: &turso::Connection) -> anyhow::Result<u64> {
+    // Acquire an immediate write lock before scanning so triggers cannot race the stored baseline.
+    if connection.execute_batch("BEGIN IMMEDIATE").await.is_err() {
+        return compute_legacy_bytes_uncached(connection).await;
+    }
+    let result: anyhow::Result<(u64, bool)> = async {
+        if let bytes::UnownedTotal::Available(total) = bytes::read_unowned(connection).await? {
+            return Ok((total, false));
+        }
+        let total = compute_legacy_bytes_uncached(connection).await?;
+        Ok((total, bytes::store_unowned(connection, total).await.is_ok()))
+    }
+    .await;
+    match result {
+        Ok((total, true)) => {
+            if connection.execute_batch("COMMIT").await.is_err()
+                && !connection.is_autocommit().unwrap_or(true)
+            {
+                let _ = connection.execute_batch("ROLLBACK").await;
+            }
+            Ok(total)
+        }
+        Ok((total, false)) => {
+            if !connection.is_autocommit().unwrap_or(true) {
+                let _ = connection.execute_batch("ROLLBACK").await;
+            }
+            Ok(total)
+        }
+        Err(error) => {
+            if !connection.is_autocommit().unwrap_or(true) {
+                let _ = connection.execute_batch("ROLLBACK").await;
+            }
+            Err(error)
+        }
+    }
 }
 
 async fn compute_legacy_bytes_uncached(connection: &turso::Connection) -> anyhow::Result<u64> {
@@ -43,6 +84,7 @@ async fn compute_legacy_bytes_uncached(connection: &turso::Connection) -> anyhow
     }
     match scan_legacy_bytes(connection).await? {
         LegacyBytesScan::Total(total) => Ok(total),
+        LegacyBytesScan::Negative => Err(anyhow::anyhow!("negative legacy recording bytes")),
         LegacyBytesScan::Overflow => Err(anyhow::anyhow!("legacy recording byte total overflow")),
     }
 }
@@ -121,7 +163,7 @@ async fn sum_unowned_point_lookups(
         drop(matched);
         if !owned {
             if file_bytes < 0 {
-                return Ok(LegacyBytesScan::Overflow);
+                return Ok(LegacyBytesScan::Negative);
             }
             let Some(next) = total.checked_add(file_bytes) else {
                 return Ok(LegacyBytesScan::Overflow);
@@ -166,7 +208,7 @@ async fn sum_unowned_with_path_set(
         let normalized = path.replace('\\', "/").to_ascii_lowercase();
         if !paths.contains(&normalized) {
             if file_bytes < 0 {
-                return Ok(LegacyBytesScan::Overflow);
+                return Ok(LegacyBytesScan::Negative);
             }
             let Some(next) = total.checked_add(file_bytes) else {
                 return Ok(LegacyBytesScan::Overflow);

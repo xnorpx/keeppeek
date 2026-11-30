@@ -3,8 +3,6 @@
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
 
-use super::LegacyBytesScan;
-
 const UNOWNED_TRIGGERS_SQL: &str = "
 DROP TRIGGER IF EXISTS recording_unowned_byte_total_insert;
 CREATE TRIGGER recording_unowned_byte_total_insert
@@ -23,7 +21,7 @@ END;
 DROP TRIGGER IF EXISTS recording_unowned_byte_total_update_bytes;
 CREATE TRIGGER recording_unowned_byte_total_update_bytes
 AFTER UPDATE OF file_bytes ON recording_files
-WHEN NEW.id=OLD.id AND NEW.path=OLD.path AND NOT (
+WHEN NEW.id IS OLD.id AND NEW.path IS OLD.path AND NOT (
     EXISTS(SELECT 1 FROM storage_volume_allocations WHERE kind='recording' AND object_id=NEW.id AND state!='cancelled')
     OR EXISTS(SELECT 1 FROM storage_volume_allocations WHERE kind='recording' AND destination_path=replace(NEW.path,char(92),'/') COLLATE NOCASE AND state!='cancelled')
 )
@@ -67,7 +65,7 @@ CREATE TRIGGER recording_unowned_byte_total_alloc_insert
 AFTER INSERT ON storage_volume_allocations
 WHEN NEW.kind='recording' AND NEW.state!='cancelled' AND (
     EXISTS(SELECT 1 FROM recording_files WHERE id=NEW.object_id)
-    OR EXISTS(SELECT 1 FROM recording_files WHERE replace(path,char(92),'/') COLLATE NOCASE=NEW.destination_path)
+    OR EXISTS(SELECT 1 FROM recording_files WHERE replace(path,char(92),'/') COLLATE NOCASE=replace(NEW.destination_path,char(92),'/'))
 )
 BEGIN
     UPDATE recording_unowned_byte_total SET total_bytes=NULL WHERE singleton=1;
@@ -81,7 +79,7 @@ WHEN OLD.kind='recording' AND OLD.state!='cancelled' AND NEW.kind='recording' AN
 BEGIN
     UPDATE recording_unowned_byte_total SET total_bytes=CASE
         WHEN total_bytes IS NULL THEN NULL
-        WHEN EXISTS(SELECT 1 FROM recording_files WHERE replace(path,char(92),'/') COLLATE NOCASE=OLD.destination_path AND id IS NOT OLD.object_id) THEN NULL
+        WHEN EXISTS(SELECT 1 FROM recording_files WHERE replace(path,char(92),'/') COLLATE NOCASE=replace(OLD.destination_path,char(92),'/') AND id IS NOT OLD.object_id) THEN NULL
         WHEN NOT EXISTS(SELECT 1 FROM recording_files WHERE id=OLD.object_id) THEN total_bytes
         WHEN EXISTS(SELECT 1 FROM storage_volume_allocations WHERE kind='recording' AND object_id=OLD.object_id AND state!='cancelled') THEN total_bytes
         WHEN EXISTS(SELECT 1 FROM storage_volume_allocations a JOIN recording_files r ON r.id=OLD.object_id WHERE a.kind='recording' AND a.state!='cancelled' AND a.destination_path=replace(r.path,char(92),'/') COLLATE NOCASE) THEN total_bytes
@@ -252,13 +250,10 @@ async fn initialize_unowned_total(
         return Ok(());
     }
     let named = super::has_active_recording_allocations(connection).await?;
-    let unowned = if !named && legacy_total.is_some() {
+    let unowned = if !named {
         legacy_total
     } else {
-        match super::scan_legacy_bytes(connection).await? {
-            LegacyBytesScan::Total(total) => i64::try_from(total).ok(),
-            LegacyBytesScan::Overflow => None,
-        }
+        bootstrap_unowned(connection).await?
     };
     if unowned.is_none() {
         tracing::warn!("unowned recording byte total unavailable; legacy accounting uses scan");
@@ -271,6 +266,103 @@ async fn initialize_unowned_total(
         )
         .await?;
     Ok(())
+}
+
+async fn bootstrap_unowned(connection: &turso::Connection) -> Result<Option<i64>> {
+    const STARTUP_ROW_LIMIT: usize = 1_000_000;
+    const STARTUP_BUDGET: Duration = Duration::from_secs(2);
+    let began = Instant::now();
+    let mut rows = connection
+        .query(
+            "SELECT r.path, r.file_bytes FROM recording_files AS r
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM storage_volume_allocations AS a
+                 WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled'
+             )",
+            (),
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    for _ in 0..STARTUP_ROW_LIMIT {
+        let Some(row) = rows.next().await? else {
+            drop(rows);
+            return sum_bootstrap_unowned(connection, candidates, began, STARTUP_BUDGET).await;
+        };
+        if began.elapsed() >= STARTUP_BUDGET {
+            return Ok(None);
+        }
+        let Some(bytes) = row.get::<i64>(1).ok().filter(|bytes| *bytes >= 0) else {
+            return Ok(None);
+        };
+        let Ok(path) = row.get::<String>(0) else {
+            return Ok(None);
+        };
+        candidates.push((path, bytes));
+    }
+    Ok(None)
+}
+
+async fn sum_bootstrap_unowned(
+    connection: &turso::Connection,
+    candidates: Vec<(String, i64)>,
+    began: Instant,
+    budget: Duration,
+) -> Result<Option<i64>> {
+    if candidates.is_empty() {
+        return Ok(Some(0));
+    }
+    if candidates.len() <= 8 {
+        let mut total = 0_i64;
+        for (path, file_bytes) in candidates {
+            if began.elapsed() >= budget {
+                return Ok(None);
+            }
+            let normalized = path.replace('\\', "/");
+            let mut matched = connection
+                .query(
+                    "SELECT 1 FROM storage_volume_allocations
+                     WHERE kind='recording' AND destination_path=?1 COLLATE NOCASE AND state!='cancelled' LIMIT 1",
+                    [normalized],
+                )
+                .await?;
+            let owned = matched.next().await?.is_some();
+            drop(matched);
+            if !owned {
+                let Some(next) = total.checked_add(file_bytes) else {
+                    return Ok(None);
+                };
+                total = next;
+            }
+        }
+        return Ok(Some(total));
+    }
+    let mut paths = std::collections::HashSet::new();
+    let mut alloc_rows = connection
+        .query(
+            "SELECT destination_path FROM storage_volume_allocations
+             WHERE kind='recording' AND state!='cancelled'",
+            (),
+        )
+        .await?;
+    for _ in 0..1_000_000 {
+        let Some(row) = alloc_rows.next().await? else {
+            drop(alloc_rows);
+            let mut total = Some(0_i64);
+            for (path, file_bytes) in candidates {
+                if !paths.contains(&path.replace('\\', "/").to_ascii_lowercase()) {
+                    total = total.and_then(|acc| acc.checked_add(file_bytes));
+                }
+            }
+            return Ok(total);
+        };
+        if began.elapsed() >= budget {
+            return Ok(None);
+        }
+        if let Some(path) = row.get::<Option<String>>(0)? {
+            paths.insert(path.replace('\\', "/").to_ascii_lowercase());
+        }
+    }
+    Ok(None)
 }
 
 async fn bootstrap(connection: &turso::Connection) -> Result<Option<i64>> {
