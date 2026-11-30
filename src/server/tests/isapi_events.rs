@@ -184,10 +184,12 @@ fn native_event_capabilities_preserve_observed_isapi_multi_image_support() {
     let mut camera = state.camera_entries().remove(0).info;
     camera.is_reolink = false;
     camera.capabilities.events = true;
-    state
-        .health
-        .events
-        .record_kind("127.0.0.1".parse().unwrap(), "license_plate");
+    let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    state.health.events.update_vendor(ip, "vendor", |evidence| {
+        evidence.state = "subscribed";
+        evidence.notifications = 1;
+    });
+    state.health.events.record_kind(ip, "license_plate");
     let types = native_events::reported_types(&camera, &state.health.events);
     assert_eq!(types.len(), 1);
     assert_eq!(types[0].event_type, "license_plate");

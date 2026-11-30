@@ -15,7 +15,8 @@ use crate::{
     runtime::{FacadeSender, RouterMessage},
 };
 use ::isapi::management::{
-    EventTrigger, Motion, Preset, PtzCapabilities, Rule, RuleKind, Stream, Time, TimeMode,
+    EventTrigger, Motion, MotionGrid, Preset, PtzCapabilities, Rule, RuleKind, Stream, Time,
+    TimeMode,
 };
 use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
 use schema::{
@@ -1413,6 +1414,16 @@ fn isapi_doc_field(doc: &::isapi::Document, path: &[&str]) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+fn isapi_motion_grid_json(grid: MotionGrid) -> Value {
+    json!({
+        "rows": grid.rows(),
+        "columns": grid.columns(),
+        "active_cells": grid.active_cells(),
+        "total_cells": grid.total_cells(),
+        "coverage_percent": (grid.coverage_percent() * 10.0).round() / 10.0,
+    })
+}
+
 fn read_isapi_motion(
     client: &mut ::isapi::blocking::Client,
     channel: u32,
@@ -1447,20 +1458,11 @@ fn read_isapi_motion(
     if motion.is_none() && trigger.is_none() && rules.is_empty() {
         return None;
     }
-    let grid = motion.as_ref().and_then(Motion::grid).map(|g| {
-        json!({
-            "rows": g.rows(),
-            "columns": g.columns(),
-            "active_cells": g.active_cells(),
-            "total_cells": g.total_cells(),
-            "coverage_percent": (g.coverage_percent() * 10.0).round() / 10.0,
-        })
-    });
     Some(json!({
         "enabled": motion.as_ref().map(Motion::enabled),
         "sensitivity": motion.as_ref().and_then(Motion::sensitivity),
         "target_types": motion.as_ref().and_then(Motion::target_types),
-        "grid": grid,
+        "grid": motion.as_ref().and_then(Motion::grid).map(isapi_motion_grid_json),
         "notify_surveillance_center": trigger.as_ref().map(EventTrigger::notifies_center),
         "rules": Value::Object(rules),
         "ranges": { "sensitivity": [0, ISAPI_SENSITIVITY_MAX] },
@@ -1678,10 +1680,25 @@ fn plan_isapi_motion(
     plan: &mut IsapiPlan,
     deadline: Instant,
 ) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "enabled",
+            "sensitivity",
+            "target_types",
+            "full_grid",
+            "notify_surveillance_center",
+            "rules",
+        ],
+        "motion",
+    )?;
     let enabled = optional_bool(obj, "enabled")?;
     let sensitivity = optional_u32_range(obj, "sensitivity", 0, ISAPI_SENSITIVITY_MAX)?;
     let target_types = optional_target_types(obj)?;
     let full_grid = optional_bool(obj, "full_grid")?;
+    if full_grid == Some(false) {
+        return Err(invalid("motion.full_grid can only be set to true"));
+    }
     let notify_center = optional_bool(obj, "notify_surveillance_center")?;
     if notify_center == Some(false) {
         return Err(invalid(
@@ -1726,11 +1743,13 @@ fn plan_isapi_motion(
         let mut trigger = client
             .query_until(&query, deadline)
             .map_err(|_| unavailable("ISAPI VMD event trigger query failed"))?;
-        let _ = trigger
+        let changed = trigger
             .ensure_notify_center()
             .map_err(|_| invalid("failed to update VMD event trigger notification"))?;
         after["notify_surveillance_center"] = Value::Bool(true);
-        plan.event_trigger = Some(trigger);
+        if changed {
+            plan.event_trigger = Some(trigger);
+        }
     }
     if let Some(rules_obj) = rules_obj {
         plan_isapi_rules(client, channel, rules_obj, &mut after, plan, deadline)?;
@@ -1772,14 +1791,8 @@ fn apply_motion_mutations(
         motion
             .set_full_grid()
             .map_err(|_| invalid("camera motion config does not expose a writable grid map"))?;
-        if let Some(g) = motion.grid() {
-            after["grid"] = json!({
-                "rows": g.rows(),
-                "columns": g.columns(),
-                "active_cells": g.active_cells(),
-                "total_cells": g.total_cells(),
-                "coverage_percent": (g.coverage_percent() * 10.0).round() / 10.0,
-            });
+        if let Some(grid) = motion.grid() {
+            after["grid"] = isapi_motion_grid_json(grid);
         }
     }
     Ok(())
@@ -1902,54 +1915,7 @@ fn apply_isapi_plan(
             "ISAPI stream write failed",
         )?;
     }
-    if let Some(motion) = &plan.motion {
-        reboot_required |= run_isapi_command(
-            client,
-            motion.update(channel).map_err(|_| {
-                PartialWriteError::at_section(
-                    applied.clone(),
-                    "motion",
-                    invalid("ISAPI motion update failed"),
-                )
-            })?,
-            deadline,
-            &mut applied,
-            "motion",
-            "ISAPI motion write failed",
-        )?;
-    }
-    if let Some(trigger) = &plan.event_trigger {
-        reboot_required |= run_isapi_command(
-            client,
-            trigger.update().map_err(|_| {
-                PartialWriteError::at_section(
-                    applied.clone(),
-                    "motion",
-                    invalid("ISAPI event trigger update failed"),
-                )
-            })?,
-            deadline,
-            &mut applied,
-            "motion",
-            "ISAPI event trigger write failed",
-        )?;
-    }
-    for (_, rule) in &plan.rules {
-        reboot_required |= run_isapi_command(
-            client,
-            rule.update(channel).map_err(|_| {
-                PartialWriteError::at_section(
-                    applied.clone(),
-                    "motion",
-                    invalid("ISAPI rule update failed"),
-                )
-            })?,
-            deadline,
-            &mut applied,
-            "motion",
-            "ISAPI rule write failed",
-        )?;
-    }
+    reboot_required |= apply_isapi_motion_plan(client, channel, plan, deadline, &mut applied)?;
     if let Some(time) = &plan.time {
         reboot_required |= run_isapi_command(
             client,
@@ -1980,6 +1946,65 @@ fn apply_isapi_plan(
             &mut applied,
             "ptz",
             "ISAPI preset write failed",
+        )?;
+    }
+    Ok(reboot_required)
+}
+
+fn apply_isapi_motion_plan(
+    client: &mut ::isapi::blocking::Client,
+    channel: u32,
+    plan: &IsapiPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<bool, PartialWriteError> {
+    let mut reboot_required = false;
+    if let Some(motion) = &plan.motion {
+        reboot_required |= run_isapi_command(
+            client,
+            motion.update(channel).map_err(|_| {
+                PartialWriteError::at_section(
+                    applied.clone(),
+                    "motion",
+                    invalid("ISAPI motion update failed"),
+                )
+            })?,
+            deadline,
+            applied,
+            "motion",
+            "ISAPI motion write failed",
+        )?;
+    }
+    if let Some(trigger) = &plan.event_trigger {
+        reboot_required |= run_isapi_command(
+            client,
+            trigger.update(channel).map_err(|_| {
+                PartialWriteError::at_section(
+                    applied.clone(),
+                    "motion",
+                    invalid("ISAPI event trigger update failed"),
+                )
+            })?,
+            deadline,
+            applied,
+            "motion",
+            "ISAPI event trigger write failed",
+        )?;
+    }
+    for (_, rule) in &plan.rules {
+        reboot_required |= run_isapi_command(
+            client,
+            rule.update(channel).map_err(|_| {
+                PartialWriteError::at_section(
+                    applied.clone(),
+                    "motion",
+                    invalid("ISAPI rule update failed"),
+                )
+            })?,
+            deadline,
+            applied,
+            "motion",
+            "ISAPI rule write failed",
         )?;
     }
     Ok(reboot_required)
@@ -3791,5 +3816,49 @@ mod tests {
         assert!(!trigger.notifies_center());
         assert!(trigger.ensure_notify_center().unwrap());
         assert!(trigger.notifies_center());
+        assert!(!trigger.ensure_notify_center().unwrap());
+    }
+
+    #[test]
+    fn mcp_device_isapi_rejects_unknown_motion_keys_and_full_grid_false_and_reads_encoder() {
+        let (_fake, state, router_tx, camera_id) = hikvision_fixture();
+        let admin = admin_principal();
+
+        let read = get_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        let streams = read["settings"]["encoder"]["streams"].as_array().unwrap();
+        assert!(!streams.is_empty());
+        assert_eq!(streams[0]["codec"], "H.264");
+        assert_eq!(streams[0]["width"], 320);
+        assert_eq!(streams[0]["height"], 180);
+
+        for bad_motion in [
+            json!({ "target_type": ["human"] }),
+            json!({ "full_grid": false }),
+            json!({ "notify_surveillance_center": false }),
+            json!({ "enabled": true, "extra_bogus": 1 }),
+        ] {
+            let err = update_camera_device_settings(
+                &state,
+                &router_tx,
+                &admin,
+                &camera_id,
+                &json!({ "dry_run": true, "settings": { "motion": bad_motion } }),
+                McpDeviceWritePolicy {
+                    allow_camera_device_writes: true,
+                },
+                false,
+                future_deadline(),
+            )
+            .unwrap_err();
+            assert_eq!(err._http_status, 400);
+        }
     }
 }

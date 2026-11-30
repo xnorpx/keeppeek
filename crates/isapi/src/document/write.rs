@@ -77,39 +77,7 @@ impl Document {
             Content::Xml(root) => {
                 let mut cursor = root;
                 for name in path {
-                    let indices: Vec<_> = cursor
-                        .content
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, item)| match item {
-                            XmlContent::Element(child)
-                                if child.namespace == cursor.namespace
-                                    && child.name.rsplit(':').next() == Some(*name) =>
-                            {
-                                Some(index)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    if indices.len() > 1 {
-                        return Err(Error::new(Kind::Protocol));
-                    }
-                    let index = if let Some(index) = indices.first() {
-                        *index
-                    } else {
-                        let qualified = cursor.name.rsplit_once(':').map_or_else(
-                            || (*name).to_owned(),
-                            |(prefix, _)| format!("{prefix}:{name}"),
-                        );
-                        cursor.content.push(XmlContent::Element(Element {
-                            name: qualified,
-                            namespace: cursor.namespace.clone(),
-                            namespaces: Default::default(),
-                            attributes: Default::default(),
-                            content: Vec::new(),
-                        }));
-                        cursor.content.len() - 1
-                    };
+                    let index = find_or_push_child(cursor, name)?;
                     let XmlContent::Element(child) = &mut cursor.content[index] else {
                         unreachable!("selected XML child is an element")
                     };

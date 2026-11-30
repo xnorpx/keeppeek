@@ -99,7 +99,6 @@ impl Rule {
 #[derive(Clone, Debug)]
 pub struct EventTrigger {
     document: Document,
-    channel: u32,
     notifies_center: bool,
 }
 
@@ -109,18 +108,13 @@ impl EventTrigger {
     /// # Errors
     /// Rejects channel zero.
     pub fn vmd(channel: u32) -> Result<Query<Self>, Error> {
-        let channel = nonzero(channel)?;
-        let parse = match channel {
-            1 => |document| Self::parse(1, document),
-            2 => |document| Self::parse(2, document),
-            3 => |document| Self::parse(3, document),
-            4 => |document| Self::parse(4, document),
-            _ => return Err(Error::new(Kind::InvalidInput)),
-        };
-        Query::new(format!("/ISAPI/Event/triggers/VMD-{channel}"), parse)
+        Query::new(
+            format!("/ISAPI/Event/triggers/VMD-{}", nonzero(channel)?),
+            Self::parse,
+        )
     }
 
-    fn parse(channel: u32, document: Document) -> Result<Self, Error> {
+    fn parse(document: Document) -> Result<Self, Error> {
         let root = document.root("EventTrigger")?;
         let notifications =
             root.list("EventTriggerNotificationList", "EventTriggerNotification")?;
@@ -136,7 +130,6 @@ impl EventTrigger {
         }
         Ok(Self {
             document,
-            channel,
             notifies_center,
         })
     }
@@ -170,14 +163,14 @@ impl EventTrigger {
         Ok(true)
     }
 
-    /// Builds a replacement request; it does not transmit the change.
+    /// Builds a replacement request for the selected input channel; it does not transmit the change.
     ///
     /// # Errors
-    /// Rejects oversized bodies.
-    pub fn update(&self) -> Result<Request, Error> {
+    /// Rejects channel zero and oversized bodies.
+    pub fn update(&self, channel: u32) -> Result<Request, Error> {
         replacement(
             &self.document,
-            format!("/ISAPI/Event/triggers/VMD-{}", self.channel),
+            Self::vmd(channel)?.request.resource().to_owned(),
         )
     }
 }

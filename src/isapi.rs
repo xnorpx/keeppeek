@@ -239,8 +239,13 @@ impl Worker {
         .unzip();
         self.snapshots = snap_tx;
         self.report("starting");
+        let (unsupported, terminal_state) = self.run_loop();
+        self.finish_snapshots(snap_handle);
+        self.finalize_worker(unsupported, terminal_state)
+    }
+
+    fn run_loop(&mut self) -> (bool, Option<&'static str>) {
         let mut backoff = RECONNECT_MIN;
-        let mut unsupported = false;
         while !self.shutdown.is_cancelled() {
             let before = self.counts.notifications;
             let result = self.observe();
@@ -251,17 +256,29 @@ impl Worker {
             if self.shutdown.is_cancelled() {
                 break;
             }
-            let (stop, is_unsupported) =
+            let (stop, is_unsupported, metrics_state) =
                 self.record_worker_failure(result.err(), before, &mut backoff);
             if stop {
-                unsupported = is_unsupported;
-                break;
+                return (is_unsupported, Some(metrics_state));
             }
             if self.shutdown.wait_timeout(backoff) {
                 break;
             }
             backoff = (backoff * 2).min(RECONNECT_MAX);
         }
+        (false, None)
+    }
+
+    fn finish_snapshots(&mut self, snap_handle: Option<JoinHandle<()>>) {
+        self.snapshots = None;
+        if let Some(handle) = snap_handle
+            && handle.join().is_err()
+        {
+            tracing::warn!(camera_ip = %self.camera.ip, "ISAPI snapshot worker panicked");
+        }
+    }
+
+    fn finalize_worker(&mut self, unsupported: bool, terminal_state: Option<&'static str>) -> bool {
         if !self.pending.is_empty() {
             self.counts.dropped = self
                 .counts
@@ -273,20 +290,16 @@ impl Worker {
                 "ISAPI worker stopped before retained transitions could be delivered"
             );
         }
-        self.snapshots = None;
-        if let Some(handle) = snap_handle
-            && handle.join().is_err()
-        {
-            tracing::warn!(camera_ip = %self.camera.ip, "ISAPI snapshot worker panicked");
-        }
-        let fallback_onvif =
-            unsupported && self.pending.is_empty() && !self.shutdown.is_cancelled();
+        let fallback_onvif = self.camera.events.mode == crate::cameras::events::EventMode::Auto
+            && unsupported
+            && self.pending.is_empty()
+            && !self.shutdown.is_cancelled();
         if fallback_onvif {
             if let Some(events) = &self.events {
                 events.clear_vendor(self.camera.ip);
             }
         } else {
-            self.report("stopped");
+            self.report_with_state("stopped", terminal_state.unwrap_or("stopped"));
         }
         fallback_onvif
     }
@@ -296,19 +309,31 @@ impl Worker {
         result_err: Option<anyhow::Error>,
         before: u64,
         backoff: &mut Duration,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, &'static str) {
         self.counts.failures = self.counts.failures.saturating_add(1);
         let error = result_err.unwrap_or_else(|| anyhow::anyhow!("ISAPI event connection closed"));
         let isapi_err = error.downcast_ref::<::isapi::Error>();
+        let auth_failed = isapi_err.is_some_and(|error| {
+            error.is_authentication() || matches!(error.http_status(), Some(401 | 403))
+        });
+        let unsupported =
+            isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405)));
         let permanent = error
             .downcast_ref::<DeliveryError>()
             .is_some_and(|error| matches!(error, DeliveryError::Closed))
-            || isapi_err.is_some_and(|error| {
-                error.is_authentication()
-                    || error.is_invalid_input()
-                    || matches!(error.http_status(), Some(401 | 403 | 404 | 405))
-            });
-        self.report("disconnected");
+            || isapi_err.is_some_and(::isapi::Error::is_invalid_input)
+            || auth_failed
+            || unsupported;
+        let metrics_state = if auth_failed {
+            "authentication-failed"
+        } else if unsupported {
+            "unsupported"
+        } else if permanent {
+            "stopped"
+        } else {
+            "reconnecting"
+        };
+        self.report_with_state("disconnected", metrics_state);
         tracing::warn!(
             camera_ip = %self.camera.ip,
             %error,
@@ -320,14 +345,12 @@ impl Worker {
             "ISAPI event subscription failed"
         );
         if permanent {
-            let unsupported =
-                isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405)));
-            return (true, unsupported);
+            return (true, unsupported, metrics_state);
         }
         if self.counts.notifications > before {
             *backoff = RECONNECT_MIN;
         }
-        (false, false)
+        (false, false, metrics_state)
     }
 
     fn observe(&mut self) -> anyhow::Result<()> {
@@ -483,7 +506,7 @@ impl Worker {
                         && snap_tx.try_send(job).is_err()
                         && let Some(events) = &self.events
                     {
-                        events.update_vendor(self.camera.ip, "isapi-alertstream", |evidence| {
+                        events.update_vendor(self.camera.ip, "vendor", |evidence| {
                             evidence.snapshot_failures =
                                 evidence.snapshot_failures.saturating_add(1);
                         });
@@ -510,8 +533,14 @@ impl Worker {
         let Some(events) = &self.events else {
             return;
         };
-        events.update_vendor(self.camera.ip, "isapi-alertstream", |evidence| {
-            evidence.state = state;
+        let metrics_state = match state {
+            "starting" => "starting",
+            "connected" | "receiving" => "subscribed",
+            "disconnected" => "reconnecting",
+            other => other,
+        };
+        events.update_vendor(self.camera.ip, "vendor", |evidence| {
+            evidence.state = metrics_state;
             evidence.notifications = self.counts.notifications;
             evidence.reconnects = self.counts.connections.saturating_sub(1);
             evidence.delivery_stalls = self.counts.delivery_stalls;
@@ -521,9 +550,13 @@ impl Worker {
     }
 
     fn report(&self, state: &'static str) {
-        self.sync_events_state(state);
+        self.report_with_state(state, state);
+    }
+
+    fn report_with_state(&self, log_state: &'static str, metrics_state: &'static str) {
+        self.sync_events_state(metrics_state);
         tracing::debug!(name: "camera.isapi.status", camera_ip = %self.camera.ip,
-			channel = self.route.channel, state,
+			channel = self.route.channel, state = log_state,
 			connections = self.counts.connections, notifications = self.counts.notifications,
 			heartbeats = self.counts.heartbeats, ignored = self.counts.ignored,
 			image_parts = self.counts.images, failures = self.counts.failures,
