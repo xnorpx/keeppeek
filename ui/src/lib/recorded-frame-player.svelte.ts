@@ -127,7 +127,7 @@ function presentWhileDecoding(
 	return new Promise((resolve) => {
 		let done = false;
 		let frame = 0;
-		let retried = false;
+		let retries = 0;
 		const startedAt = performance.now();
 		const muted = video.muted;
 		const rate = video.playbackRate;
@@ -158,12 +158,12 @@ function presentWhileDecoding(
 			const remainingMs = startedAt + budgetMs - performance.now();
 			const neededMs = (targetUs - startUs) / (1_000 * prerollRate) + 400;
 			if (
-				!retried &&
+				retries < 2 &&
 				!video.seeking &&
-				presentedUs > targetUs + 150_000 &&
+				presentedUs > targetUs + 20_000 &&
 				remainingMs > neededMs
 			) {
-				retried = true;
+				retries += 1;
 				video.pause();
 				video.addEventListener('seeked', start, { once: true });
 				try {
@@ -365,7 +365,9 @@ export class RecordedFramePlayer {
 					us >= 0 &&
 					(!Number.isFinite(video.duration) || us <= video.duration * 1_000_000)
 			);
-		const seekDeadline = positions.length > 1 ? deadline - 2_500 : deadline;
+		// Reserve at least 4.5 s for slow preroll decoding and bounded overshoot retries.
+		const seekDeadline =
+			positions.length > 1 ? Math.min(deadline - 4_500, performance.now() + 1_500) : deadline;
 		for (const position of positions) {
 			const remaining = seekDeadline - performance.now();
 			if (remaining <= 0 || !current() || !video.paused) break;
@@ -435,7 +437,7 @@ export class RecordedFramePlayer {
 		this.notice = '';
 		const current = () =>
 			!controller.signal.aborted && ownsPicture() && cursor.url === url && video.currentSrc === url;
-		const deadline = performance.now() + 5_000;
+		const deadline = performance.now() + 7_000;
 		try {
 			const displayed = await this.findPausedPicture(
 				video,

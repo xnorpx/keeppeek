@@ -121,7 +121,7 @@ function witnessHandoff(surface: Element) {
 						region.querySelector('video')?.dataset.presentationHistory
 				)
 			);
-		}, 8_000);
+		}, 10_000);
 		observer.observe(region, {
 			subtree: true,
 			childList: true,
