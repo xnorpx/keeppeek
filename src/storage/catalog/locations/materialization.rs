@@ -1,4 +1,5 @@
-use super::{Reply, bump_revision_cached, to_i64, to_u64};
+use super::super::{execute_cached, query_optional_row_cached};
+use super::{Reply, bump_revision, to_i64, to_u64};
 
 /// Synchronized bytes already reflected in physical free-space observations.
 #[derive(Clone)]
@@ -31,39 +32,22 @@ pub(super) async fn migrate(connection: &turso::Connection) -> anyhow::Result<()
 
 pub(super) async fn checkpoint(
     connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
     materialized: &Materialization,
 ) -> anyhow::Result<Reply> {
-    super::moves::ensure_writable_cached(connection, stmt_cache, &materialized.operation).await?;
-    super::images::retirement::ensure_writable_cached(
-        connection,
-        stmt_cache,
-        &materialized.operation,
-    )
-    .await?;
+    super::moves::ensure_writable(connection, &materialized.operation).await?;
+    super::images::retirement::ensure_writable(connection, &materialized.operation).await?;
     if materialized.bytes == 0 {
-        super::export_cleanup::ensure_identity_capture_cached(
-            connection,
-            stmt_cache,
-            &materialized.operation,
-        )
-        .await?;
+        super::export_cleanup::ensure_identity_capture(connection, &materialized.operation).await?;
     } else {
-        super::export_cleanup::ensure_active_operation_cached(
-            connection,
-            stmt_cache,
-            &materialized.operation,
-        )
-        .await?;
+        super::export_cleanup::ensure_active_operation(connection, &materialized.operation).await?;
     }
-    let row = stmt_cache
-        .query_optional_row(
-            connection,
-            "SELECT bytes, materialized_bytes, file_identity, state FROM storage_volume_allocations WHERE operation = ?1",
-            [materialized.operation.as_str()],
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
+    let row = query_optional_row_cached(
+        connection,
+        "SELECT bytes, materialized_bytes, file_identity, state FROM storage_volume_allocations WHERE operation = ?1",
+        [materialized.operation.as_str()],
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
     let reserved = to_u64(row.get::<i64>(0)?, "reserved bytes")?;
     let previous = to_u64(row.get::<i64>(1)?, "materialized bytes")?;
     let identity = row.get::<Option<String>>(2)?;
@@ -82,18 +66,17 @@ pub(super) async fn checkpoint(
         "allocation file identity changed"
     );
     if previous != materialized.bytes || identity.is_none() {
-        stmt_cache
-            .execute(
-                connection,
-                "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1",
-                turso::params![
-                    materialized.operation.clone(),
-                    to_i64(materialized.bytes, "materialized bytes")?,
-                    materialized.file_identity.clone(),
-                ],
-            )
-            .await?;
-        bump_revision_cached(connection, stmt_cache).await?;
+        execute_cached(
+            connection,
+            "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1",
+            turso::params![
+                materialized.operation.clone(),
+                to_i64(materialized.bytes, "materialized bytes")?,
+                materialized.file_identity.clone(),
+            ],
+        )
+        .await?;
+        bump_revision(connection).await?;
     }
     Ok(Reply::Reserved {
         operation: materialized.operation.clone(),

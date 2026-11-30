@@ -140,7 +140,9 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
         FOREIGN KEY(destination_operation) REFERENCES storage_volume_allocations(operation)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS storage_volume_move_object ON storage_volume_moves(kind,object_id)
-        WHERE phase NOT IN ('complete','cancelled');").await?;
+        WHERE phase NOT IN ('complete','cancelled');
+    CREATE INDEX IF NOT EXISTS storage_volume_move_source_operation
+        ON storage_volume_moves(source_operation,phase);").await?;
     super::super::ensure_column(
         connection,
         "storage_volume_moves",
@@ -251,18 +253,16 @@ async fn admit_job(connection: &turso::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) async fn ensure_writable_cached(
+pub(super) async fn ensure_writable(
     connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
     operation: &str,
 ) -> anyhow::Result<()> {
-    let row = stmt_cache
-        .query_optional_row(
-            connection,
-            "SELECT 1 FROM storage_volume_moves WHERE destination_operation = ?1 AND (phase != 'reserved' OR cancellation_requested = 1)",
-            [operation],
-        )
-        .await?;
+    let row = super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_volume_moves WHERE destination_operation = ?1 AND (phase != 'reserved' OR cancellation_requested = 1)",
+        [operation],
+    )
+    .await?;
     anyhow::ensure!(row.is_none(), "verified move copies cannot be changed");
     Ok(())
 }

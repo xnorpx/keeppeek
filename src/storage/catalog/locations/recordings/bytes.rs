@@ -445,15 +445,11 @@ pub(super) async fn read(connection: &turso::Connection) -> Result<Option<u64>> 
         .transpose()
 }
 
-const READ_UNOWNED_SQL: &str =
+pub(in crate::storage::catalog) const READ_UNOWNED_SQL: &str =
     "SELECT total_bytes FROM recording_unowned_byte_total WHERE singleton=1";
 
-pub(super) async fn read_unowned_cached(
-    connection: &turso::Connection,
-    stmt_cache: &mut super::super::super::StatementCache,
-) -> Result<UnownedTotal> {
-    let row = match stmt_cache
-        .query_optional_row(connection, READ_UNOWNED_SQL, ())
+pub(super) async fn read_unowned(connection: &turso::Connection) -> Result<UnownedTotal> {
+    let row = match super::super::super::query_optional_row_cached(connection, READ_UNOWNED_SQL, ())
         .await
     {
         Ok(row) => row,

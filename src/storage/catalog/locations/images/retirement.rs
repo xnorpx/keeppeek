@@ -223,28 +223,16 @@ pub(in crate::storage::catalog) async fn ensure_not_retiring(
     Ok(())
 }
 
-const ENSURE_WRITABLE_SQL: &str = "SELECT 1 FROM storage_image_retirements WHERE operation=?1";
-
 pub(in crate::storage::catalog::locations) async fn ensure_writable(
     connection: &turso::Connection,
     operation: &str,
 ) -> anyhow::Result<()> {
-    let mut rows = connection.query(ENSURE_WRITABLE_SQL, [operation]).await?;
-    anyhow::ensure!(
-        rows.next().await?.is_none(),
-        "image retirement owns this allocation"
-    );
-    Ok(())
-}
-
-pub(in crate::storage::catalog::locations) async fn ensure_writable_cached(
-    connection: &turso::Connection,
-    stmt_cache: &mut super::super::super::StatementCache,
-    operation: &str,
-) -> anyhow::Result<()> {
-    let row = stmt_cache
-        .query_optional_row(connection, ENSURE_WRITABLE_SQL, [operation])
-        .await?;
+    let row = super::super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_image_retirements WHERE operation=?1",
+        [operation],
+    )
+    .await?;
     anyhow::ensure!(row.is_none(), "image retirement owns this allocation");
     Ok(())
 }

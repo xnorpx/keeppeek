@@ -201,8 +201,6 @@ pub(super) async fn retire(connection: &turso::Connection, id: &str) -> anyhow::
     Ok(Reply::Bound)
 }
 
-const ENSURE_ACTIVE_SQL: &str = "SELECT 1 FROM storage_export_cleanup WHERE object_id=?1";
-
 pub(super) async fn ensure_active(
     connection: &turso::Connection,
     object: &Object,
@@ -210,61 +208,42 @@ pub(super) async fn ensure_active(
     if object.kind != Kind::Export {
         return Ok(());
     }
-    let mut rows = connection
-        .query(ENSURE_ACTIVE_SQL, [object.id.as_str()])
-        .await?;
-    anyhow::ensure!(
-        rows.next().await?.is_none(),
-        "export retirement owns this object"
-    );
-    Ok(())
-}
-
-pub(super) async fn ensure_active_cached(
-    connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
-    object: &Object,
-) -> anyhow::Result<()> {
-    if object.kind != Kind::Export {
-        return Ok(());
-    }
-    let row = stmt_cache
-        .query_optional_row(connection, ENSURE_ACTIVE_SQL, [object.id.as_str()])
-        .await?;
+    let row = super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_export_cleanup WHERE object_id=?1",
+        [object.id.as_str()],
+    )
+    .await?;
     anyhow::ensure!(row.is_none(), "export retirement owns this object");
     Ok(())
 }
 
-pub(super) async fn ensure_active_operation_cached(
+pub(super) async fn ensure_active_operation(
     connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
     operation: &str,
 ) -> anyhow::Result<()> {
     // An admitted move must finish before cleanup can inspect its final allocation.
-    let row = stmt_cache
-        .query_optional_row(
-            connection,
-            "SELECT 1 FROM storage_volume_allocations a JOIN storage_export_cleanup e ON e.object_id=a.object_id WHERE a.operation=?1 AND a.kind='export' AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)",
-            [operation],
-        )
-        .await?;
+    let row = super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_volume_allocations a JOIN storage_export_cleanup e ON e.object_id=a.object_id WHERE a.operation=?1 AND a.kind='export' AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)",
+        [operation],
+    )
+    .await?;
     anyhow::ensure!(row.is_none(), "export retirement owns this allocation");
     Ok(())
 }
 
-pub(super) async fn ensure_identity_capture_cached(
+pub(super) async fn ensure_identity_capture(
     connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
     operation: &str,
 ) -> anyhow::Result<()> {
     // Cancellation may race file creation. Preserve its identity while the worker lease is held.
-    let row = stmt_cache
-        .query_optional_row(
-            connection,
-            "SELECT 1 FROM storage_volume_allocations a JOIN storage_export_cleanup e ON e.object_id=a.object_id WHERE a.operation=?1 AND a.kind='export' AND e.evidence IS NOT NULL",
-            [operation],
-        )
-        .await?;
+    let row = super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_volume_allocations a JOIN storage_export_cleanup e ON e.object_id=a.object_id WHERE a.operation=?1 AND a.kind='export' AND e.evidence IS NOT NULL",
+        [operation],
+    )
+    .await?;
     anyhow::ensure!(row.is_none(), "export cleanup evidence is already captured");
     Ok(())
 }

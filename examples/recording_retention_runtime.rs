@@ -359,7 +359,6 @@ fn prepare_seed(connection: &turso::Connection) -> Result<()> {
     // Seed before runtime hooks and indexes so reopening measures native index construction.
     pollster::block_on(connection.execute_batch(
         "BEGIN IMMEDIATE;
-        DROP INDEX IF EXISTS recording_retention_pending_files;
         DROP INDEX IF EXISTS recording_retention_pending_generation;
         DROP INDEX IF EXISTS recording_retention_camera_files;
         DROP INDEX IF EXISTS recording_retention_legacy_claims;

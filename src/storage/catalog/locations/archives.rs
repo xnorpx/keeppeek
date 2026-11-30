@@ -109,13 +109,7 @@ pub(super) async fn reserve(
     Ok(reply)
 }
 
-pub(super) async fn pending(
-    connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
-    page: &moves::Page,
-) -> anyhow::Result<Vec<String>> {
-    // ponytail: Both kinds of work share one bounded scan and one local worker.
-    let mut rows = stmt_cache.query(connection, "SELECT id FROM (
+pub(in crate::storage::catalog) const PENDING_MOVES_SQL: &str = "SELECT id FROM (
         SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
         UNION ALL
         SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation
@@ -140,8 +134,19 @@ pub(super) async fn pending(
             WHERE i.active=0 AND a.state='published'
             AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation=r.operation WHERE retired.object_id=i.object_id AND retired.kind='thumbnail')
             AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id=i.object_id AND current.active=1)
-        ) WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2",
-        turso::params![page.after.clone(), i64::from(page.limit)]).await?;
+        ) WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2";
+
+pub(super) async fn pending(
+    connection: &turso::Connection,
+    page: &moves::Page,
+) -> anyhow::Result<Vec<String>> {
+    // ponytail: Both kinds of work share one bounded scan and one local worker.
+    let mut rows = super::super::query_cached(
+        connection,
+        PENDING_MOVES_SQL,
+        turso::params![page.after.clone(), i64::from(page.limit)],
+    )
+    .await?;
     let mut ids = Vec::with_capacity(usize::from(page.limit));
     while let Some(row) = rows.next().await? {
         ids.push(row.get::<String>(0)?);

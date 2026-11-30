@@ -2,6 +2,8 @@
 
 use super::{Kind, Location, Object, Publication, Reply, bump_revision, to_u64};
 mod bytes;
+#[cfg(test)]
+pub(in crate::storage::catalog) use bytes::READ_UNOWNED_SQL;
 
 #[cfg(test)]
 #[path = "recordings/bytes_tests.rs"]
@@ -22,29 +24,19 @@ pub(super) enum LegacyBytesScan {
     Overflow,
 }
 
-#[cfg(test)]
-pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Result<u64> {
-    let mut stmt_cache = super::super::StatementCache::new();
-    legacy_bytes_cached(connection, &mut stmt_cache).await
-}
-
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn legacy_bytes_read_only(
     connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
 ) -> anyhow::Result<Option<u64>> {
-    match bytes::read_unowned_cached(connection, stmt_cache).await? {
+    match bytes::read_unowned(connection).await? {
         bytes::UnownedTotal::Available(total) => Ok(Some(total)),
         bytes::UnownedTotal::Unavailable | bytes::UnownedTotal::Missing => Ok(None),
     }
 }
 
 #[tracing::instrument(level = "trace", skip_all)]
-pub(super) async fn legacy_bytes_cached(
-    connection: &turso::Connection,
-    stmt_cache: &mut super::super::StatementCache,
-) -> anyhow::Result<u64> {
-    match bytes::read_unowned_cached(connection, stmt_cache).await? {
+pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Result<u64> {
+    match bytes::read_unowned(connection).await? {
         bytes::UnownedTotal::Available(total) => return Ok(total),
         bytes::UnownedTotal::Unavailable => {
             if !connection.is_autocommit()? {

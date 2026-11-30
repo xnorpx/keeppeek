@@ -3,23 +3,77 @@ use crate::storage::catalog::{RecordingCatalog, tests::test_dir};
 
 #[test]
 fn volume_location_distinguishes_a_lost_acknowledgement_from_an_unavailable_catalog() {
-    let (write_tx, _write_rx) = mpsc::sync_channel(1);
-    let (search_tx, search_rx) = mpsc::sync_channel(1);
-    let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
+    let (write_tx, write_rx) = mpsc::sync_channel(1);
+    let (search_tx, _search_rx) = mpsc::sync_channel(1);
+    let (location_read_tx, location_read_rx) = mpsc::sync_channel(1);
+    let handle = RecordingCatalogHandle::test_handle_with_location_reader(
+        write_tx,
+        search_tx,
+        location_read_tx.clone(),
+    );
+    location_read_tx
+        .try_send(crate::storage::catalog::LocationReadCommand::Shutdown)
+        .unwrap();
+    assert!(
+        handle
+            .volume_location(Request::Revision)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
+    let _ = location_read_rx.recv().unwrap();
+
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let crate::storage::catalog::SearchCommand::VolumeLocation { reply, .. } =
-                search_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            let crate::storage::catalog::LocationReadCommand::Execute { reply, .. } =
+                location_read_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
             else {
-                panic!("expected volume location search request");
+                panic!("expected location read request");
             };
             drop(reply);
         });
-        let error = handle.volume_location(Request::Revision).unwrap_err();
-        assert!(error.is::<UnconfirmedOutcome>());
+        assert!(
+            handle
+                .volume_location(Request::Revision)
+                .unwrap_err()
+                .is::<UnconfirmedOutcome>()
+        );
     });
-    let unavailable = handle.volume_location(Request::Revision).unwrap_err();
-    assert!(!unavailable.is::<UnconfirmedOutcome>());
+    assert!(
+        !handle
+            .volume_location(Request::Revision)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
+
+    let drain = Request::SetDraining {
+        volume: "v1".into(),
+        generation: 1,
+        draining: true,
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let crate::storage::catalog::Command::VolumeLocation { reply, .. } =
+                write_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            else {
+                panic!("expected mutating volume location request");
+            };
+            drop(reply);
+        });
+        assert!(
+            handle
+                .volume_location(drain.clone())
+                .unwrap_err()
+                .is::<UnconfirmedOutcome>()
+        );
+    });
+    assert!(
+        !handle
+            .volume_location(drain)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
 }
 
 #[test]
@@ -104,15 +158,20 @@ fn read_only_retry_enforces_attempt_deadline_and_error_boundaries() {
 
     let run_case = |outcomes: &[Option<anyhow::Result<Reply>>], deadline: Option<Instant>| {
         let (write_tx, _write_rx) = mpsc::sync_channel(1);
-        let (search_tx, search_rx) = mpsc::sync_channel(1);
-        let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
+        let (search_tx, _search_rx) = mpsc::sync_channel(1);
+        let (location_read_tx, location_read_rx) = mpsc::sync_channel(1);
+        let handle = RecordingCatalogHandle::test_handle_with_location_reader(
+            write_tx,
+            search_tx,
+            location_read_tx,
+        );
         let attempts = AtomicUsize::new(0);
         let attempts_ref = &attempts;
         let result = std::thread::scope(|scope| {
             scope.spawn(move || {
-                while let Ok(crate::storage::catalog::SearchCommand::VolumeLocation {
+                while let Ok(crate::storage::catalog::LocationReadCommand::Execute {
                     reply, ..
-                }) = search_rx.recv()
+                }) = location_read_rx.recv()
                 {
                     let index = attempts_ref.fetch_add(1, Ordering::AcqRel);
                     match outcomes.get(index) {

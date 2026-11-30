@@ -96,29 +96,28 @@ AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a
         AND NOT EXISTS (SELECT 1 FROM storage_recording_retirements r WHERE r.recording_id=NEW.recording_id AND r.acknowledged=0)
         AND NOT EXISTS (SELECT 1 FROM storage_recording_recovery r WHERE r.recording_id=NEW.recording_id AND r.complete=0))
 BEGIN SELECT RAISE(ABORT, 'volume ownership requires volume maintenance'); END;
--- ponytail: Scope cleanup_pending ownership checks to updates of cleanup_pending, path, or id so finalization skips them.
 DROP TRIGGER IF EXISTS storage_volume_recording_cleanup_fence;
-CREATE TRIGGER storage_volume_recording_cleanup_fence
-BEFORE UPDATE OF cleanup_pending, path, id ON recording_files
-WHEN (NEW.cleanup_pending != OLD.cleanup_pending OR NEW.cleanup_pending = 1)
-AND (
-    EXISTS (SELECT 1 FROM storage_volume_allocations
-        WHERE kind = 'recording' AND object_id = OLD.id AND state != 'cancelled')
-    OR EXISTS (SELECT 1 FROM storage_volume_allocations
-        WHERE destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE
-          AND kind = 'recording' AND state != 'cancelled')
-    OR EXISTS (SELECT 1 FROM storage_volume_allocations
-        WHERE destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE
-          AND kind = 'recording' AND state != 'cancelled')
-)
-BEGIN SELECT RAISE(ABORT, 'volume ownership requires a location transition'); END;
 DROP TRIGGER IF EXISTS storage_volume_recording_update_fence;
 CREATE TRIGGER storage_volume_recording_update_fence
-BEFORE UPDATE OF path, id, finalized, file_bytes, file_identity ON recording_files
-WHEN (NEW.path != OLD.path OR NEW.id != OLD.id OR NEW.finalized != OLD.finalized
-    OR NEW.file_bytes != OLD.file_bytes OR NEW.file_identity IS NOT OLD.file_identity)
-AND EXISTS (SELECT 1 FROM storage_volume_allocations
-    WHERE kind = 'recording' AND object_id = OLD.id AND state = 'published')
+BEFORE UPDATE ON recording_files
+WHEN (
+    (NEW.cleanup_pending != OLD.cleanup_pending OR NEW.cleanup_pending = 1)
+    AND (
+        EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE kind = 'recording' AND object_id = OLD.id AND state != 'cancelled')
+        OR EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE destination_path = replace(OLD.path, char(92), '/') COLLATE NOCASE
+              AND kind = 'recording' AND state != 'cancelled')
+        OR EXISTS (SELECT 1 FROM storage_volume_allocations
+            WHERE destination_path = replace(NEW.path, char(92), '/') COLLATE NOCASE
+              AND kind = 'recording' AND state != 'cancelled')
+    )
+) OR (
+    (NEW.path != OLD.path OR NEW.id != OLD.id OR NEW.finalized != OLD.finalized
+        OR NEW.file_bytes != OLD.file_bytes OR NEW.file_identity IS NOT OLD.file_identity)
+    AND EXISTS (SELECT 1 FROM storage_volume_allocations
+        WHERE kind = 'recording' AND object_id = OLD.id AND state = 'published')
+)
 BEGIN SELECT RAISE(ABORT, 'volume ownership requires a location transition'); END;
 DROP TRIGGER IF EXISTS storage_volume_recording_delete_fence;
 CREATE TRIGGER storage_volume_recording_delete_fence
