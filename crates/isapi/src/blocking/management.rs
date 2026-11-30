@@ -53,12 +53,21 @@ impl Client {
     /// # Errors
     /// Rejects stream zero, device failures, wrong media types and invalid JPEG framing.
     pub fn snapshot(&mut self, stream: u32) -> Result<Vec<u8>, Error> {
+        self.snapshot_until(stream, Instant::now() + REQUEST_TIMEOUT)
+    }
+
+    /// Fetches an original JPEG snapshot for a streaming channel bounded by `deadline`.
+    ///
+    /// # Errors
+    /// Rejects stream zero, device failures, wrong media types and invalid JPEG framing.
+    pub fn snapshot_until(&mut self, stream: u32, deadline: Instant) -> Result<Vec<u8>, Error> {
         if stream == 0 {
             return Err(Error::new(Kind::InvalidInput));
         }
-        let part = self.exchange(
+        let part = self.exchange_until(
             &Request::get(format!("/ISAPI/Streaming/channels/{stream}/picture"))?,
             1024 * 1024,
+            deadline,
         )?;
         if part.kind() != PartKind::Jpeg
             || !part.body().starts_with(&[0xff, 0xd8])
@@ -68,10 +77,6 @@ impl Client {
             return Err(Error::new(Kind::Protocol));
         }
         Ok(part.into_body())
-    }
-
-    fn exchange(&mut self, request: &Request, limit: usize) -> Result<Part, Error> {
-        self.exchange_until(request, limit, Instant::now() + REQUEST_TIMEOUT)
     }
 
     fn exchange_until(

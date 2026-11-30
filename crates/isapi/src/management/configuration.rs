@@ -144,12 +144,51 @@ impl Time {
     }
 }
 
+/// Active-cell summary decoded from an ISAPI Motion 2.0 detection grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionGrid {
+    rows: u32,
+    columns: u32,
+    active_cells: u32,
+    total_cells: u32,
+}
+
+impl MotionGrid {
+    /// Returns the grid row count (`rowGranularity`).
+    pub const fn rows(&self) -> u32 {
+        self.rows
+    }
+    /// Returns the grid column count (`columnGranularity`).
+    pub const fn columns(&self) -> u32 {
+        self.columns
+    }
+    /// Returns the number of active detection cells across all rows.
+    pub const fn active_cells(&self) -> u32 {
+        self.active_cells
+    }
+    /// Returns total cells (`rows * columns`).
+    pub const fn total_cells(&self) -> u32 {
+        self.total_cells
+    }
+    /// Returns percentage of active detection cells in `[0.0, 100.0]`.
+    pub fn coverage_percent(&self) -> f64 {
+        if self.total_cells == 0 {
+            return 0.0;
+        }
+        (f64::from(self.active_cells) / f64::from(self.total_cells)) * 100.0
+    }
+}
+
 /// A motion configuration that preserves masks, schedules and vendor extensions.
 #[derive(Clone, Debug)]
 pub struct Motion {
     document: Document,
     enabled: bool,
+    has_layout: bool,
+    sensitivity_in_layout: bool,
     sensitivity: Option<u32>,
+    target_types: Option<Vec<String>>,
+    grid: Option<MotionGrid>,
 }
 
 impl Motion {
@@ -168,13 +207,27 @@ impl Motion {
     }
     fn parse(document: Document) -> Result<Self, Error> {
         let root = document.root("MotionDetection")?;
-        let sensitivity = number(root, "sensitivityLevel")?;
+        let layout = root.child("MotionDetectionLayout")?;
+        let layout_sensitivity = layout
+            .map(|node| number(node, "sensitivityLevel"))
+            .transpose()?
+            .flatten();
+        let top_sensitivity = number(root, "sensitivityLevel")?;
+        let sensitivity_in_layout =
+            layout_sensitivity.is_some() || (layout.is_some() && top_sensitivity.is_none());
+        let sensitivity = layout_sensitivity.or(top_sensitivity);
         if sensitivity.is_some_and(|value| value > 100) {
             return Err(Error::new(Kind::Protocol));
         }
+        let target_types = parse_motion_targets(layout)?;
+        let grid = parse_motion_grid(root, layout)?;
         Ok(Self {
             enabled: boolean(root, "enabled")?,
+            has_layout: layout.is_some(),
+            sensitivity_in_layout,
             sensitivity,
+            target_types,
+            grid,
             document,
         })
     }
@@ -185,6 +238,14 @@ impl Motion {
     /// Returns the sensitivity, if this model reports one.
     pub const fn sensitivity(&self) -> Option<u32> {
         self.sensitivity
+    }
+    /// Returns the Motion 2.0 target-type filter (`human`, `vehicle`), if present.
+    pub fn target_types(&self) -> Option<&[String]> {
+        self.target_types.as_deref()
+    }
+    /// Returns the decoded Motion 2.0 grid dimensions and active cell coverage.
+    pub const fn grid(&self) -> Option<MotionGrid> {
+        self.grid
     }
     /// Changes only the enabled state in the retained configuration.
     ///
@@ -204,9 +265,66 @@ impl Motion {
         if sensitivity > 100 {
             return Err(Error::new(Kind::InvalidInput));
         }
+        let path: &[&str] = if self.sensitivity_in_layout {
+            &["MotionDetectionLayout", "sensitivityLevel"]
+        } else {
+            &["sensitivityLevel"]
+        };
         self.document
-            .set("MotionDetection", &["sensitivityLevel"], sensitivity.into())?;
+            .set("MotionDetection", path, sensitivity.into())?;
         self.sensitivity = Some(sensitivity);
+        Ok(())
+    }
+    /// Updates Motion 2.0 `targetType` filter tokens (or clears it with an empty slice).
+    ///
+    /// # Errors
+    /// Rejects cameras without `MotionDetectionLayout` or invalid target names.
+    pub fn set_target_types(&mut self, targets: &[&str]) -> Result<(), Error> {
+        if !self.has_layout || targets.len() > 8 {
+            return Err(Error::new(Kind::InvalidInput));
+        }
+        let mut normalized = Vec::with_capacity(targets.len());
+        for raw in targets {
+            if raw.is_empty()
+                || raw.len() > 32
+                || !raw.bytes().all(|byte| byte.is_ascii_lowercase())
+            {
+                return Err(Error::new(Kind::InvalidInput));
+            }
+            if !normalized.iter().any(|existing: &String| existing == raw) {
+                normalized.push((*raw).to_owned());
+            }
+        }
+        let joined = normalized.join(",");
+        self.document.set(
+            "MotionDetection",
+            &["MotionDetectionLayout", "targetType"],
+            joined.into(),
+        )?;
+        self.target_types = Some(normalized);
+        Ok(())
+    }
+    /// Enables every cell across the Motion 2.0 detection grid.
+    ///
+    /// # Errors
+    /// Rejects cameras without a parsed Motion 2.0 grid layout.
+    pub fn set_full_grid(&mut self) -> Result<(), Error> {
+        let Some(grid) = self.grid else {
+            return Err(Error::new(Kind::InvalidInput));
+        };
+        if !self.has_layout || grid.rows == 0 || grid.columns == 0 {
+            return Err(Error::new(Kind::InvalidInput));
+        }
+        let hex = encode_full_grid_hex(grid.rows, grid.columns);
+        self.document.set(
+            "MotionDetection",
+            &["MotionDetectionLayout", "layout", "gridMap"],
+            hex.into(),
+        )?;
+        self.grid = Some(MotionGrid {
+            active_cells: grid.total_cells,
+            ..grid
+        });
         Ok(())
     }
     /// Builds an explicit replacement for the selected input channel.
@@ -223,6 +341,101 @@ impl Motion {
     pub const fn document(&self) -> &Document {
         &self.document
     }
+}
+
+fn parse_motion_targets(
+    layout: Option<crate::document::Node<'_>>,
+) -> Result<Option<Vec<String>>, Error> {
+    let Some(node) = layout else {
+        return Ok(None);
+    };
+    let Some(raw) = node.field("targetType")? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    ))
+}
+
+fn parse_motion_grid(
+    root: crate::document::Node<'_>,
+    layout: Option<crate::document::Node<'_>>,
+) -> Result<Option<MotionGrid>, Error> {
+    let (Some(layout_node), Some(grid_node)) = (layout, root.child("Grid")?) else {
+        return Ok(None);
+    };
+    let (Some(rows), Some(columns)) = (
+        number(grid_node, "rowGranularity")?,
+        number(grid_node, "columnGranularity")?,
+    ) else {
+        return Ok(None);
+    };
+    if !(1..=64).contains(&rows) || !(1..=64).contains(&columns) {
+        return Err(Error::new(Kind::Protocol));
+    }
+    let Some(inner) = layout_node.child("layout")? else {
+        return Ok(None);
+    };
+    let total_cells = rows * columns;
+    let active_cells = match inner.field("gridMap")? {
+        Some(raw) if !raw.trim().is_empty() => count_grid_active_cells(raw.trim(), rows, columns)?,
+        _ => 0,
+    };
+    Ok(Some(MotionGrid {
+        rows,
+        columns,
+        active_cells,
+        total_cells,
+    }))
+}
+
+fn count_grid_active_cells(hex: &str, rows: u32, columns: u32) -> Result<u32, Error> {
+    let row_bytes = (columns as usize).div_ceil(8);
+    let expected_hex_len = (rows as usize)
+        .checked_mul(row_bytes)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .ok_or_else(|| Error::new(Kind::Protocol))?;
+    if hex.len() != expected_hex_len || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Error::new(Kind::Protocol));
+    }
+    let rem = columns % 8;
+    let tail_mask = if rem == 0 {
+        0xffu8
+    } else {
+        0xffu8 << (8 - rem)
+    };
+    let mut active = 0u32;
+    let bytes = hex.as_bytes();
+    for row in 0..rows as usize {
+        for col_byte in 0..row_bytes {
+            let offset = (row * row_bytes + col_byte) * 2;
+            let pair = std::str::from_utf8(&bytes[offset..offset + 2])
+                .map_err(|_| Error::new(Kind::Protocol))?;
+            let value = u8::from_str_radix(pair, 16).map_err(|_| Error::new(Kind::Protocol))?;
+            let masked = if col_byte + 1 == row_bytes {
+                value & tail_mask
+            } else {
+                value
+            };
+            active += masked.count_ones();
+        }
+    }
+    Ok(active)
+}
+
+fn encode_full_grid_hex(rows: u32, columns: u32) -> String {
+    let full_bytes = (columns / 8) as usize;
+    let rem = columns % 8;
+    let mut row_hex = "ff".repeat(full_bytes);
+    if rem != 0 {
+        use std::fmt::Write;
+        let _ = write!(row_hex, "{:02x}", 0xffu8 << (8 - rem));
+    }
+    row_hex.repeat(rows as usize)
 }
 
 /// A streaming channel with retained encoder and transport extensions.

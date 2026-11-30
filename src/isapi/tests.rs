@@ -1,4 +1,4 @@
-use super::{Route, spawn};
+use super::{Route, spawn_with_context};
 use crate::cameras::{
     Camera, CameraCapabilities, CameraConfig, CameraPorts, DeviceInfo, MediaProfile,
 };
@@ -75,9 +75,10 @@ fn worker_reconnects_coalesces_events_and_stops_without_waiting_for_camera_data(
         .unwrap();
     let mut camera = camera();
     camera.config.http_port = Some(server.address().port());
+    camera.config.events.snapshots = false;
     let shutdown = Shutdown::new();
     let (sender, receiver) = mpsc::sync_channel(16);
-    let worker = spawn(&camera, sender, None, shutdown.clone())
+    let worker = spawn_with_context(&camera, sender, None, None, None, shutdown.clone(), || {})
         .unwrap()
         .unwrap();
     let first = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -119,6 +120,9 @@ fn saturated_event_queue_is_bounded_and_counted() {
         camera: camera.config,
         tx: sender,
         storage: None,
+        events: None,
+        privacy: None,
+        snapshots: None,
         shutdown: Shutdown::new(),
         counts: super::Counts::default(),
         pending: std::collections::VecDeque::new(),
@@ -153,6 +157,9 @@ fn delayed_clear_is_delivered_in_order_after_queue_pressure_recovers() {
         camera: camera.config,
         tx: sender,
         storage: None,
+        events: None,
+        privacy: None,
+        snapshots: None,
         shutdown: Shutdown::new(),
         counts: super::Counts::default(),
         pending: std::collections::VecDeque::new(),
@@ -186,9 +193,10 @@ fn invalid_credentials_stop_the_worker_without_a_reconnect_loop() {
         .unwrap();
     let mut camera = camera();
     camera.config.http_port = Some(server.address().port());
+    camera.config.events.snapshots = false;
     let shutdown = Shutdown::new();
     let (sender, _receiver) = mpsc::sync_channel(16);
-    let worker = spawn(&camera, sender, None, shutdown.clone())
+    let worker = spawn_with_context(&camera, sender, None, None, None, shutdown.clone(), || {})
         .unwrap()
         .unwrap();
     server.wait_for_requests(2, Duration::from_secs(3)).unwrap();
@@ -202,5 +210,256 @@ fn invalid_credentials_stop_the_worker_without_a_reconnect_loop() {
     assert!(
         stopped,
         "invalid credentials must not be retried by the worker"
+    );
+}
+
+#[test]
+fn worker_reports_live_evidence_and_attaches_fallback_snapshot_for_xml_only_events() {
+    use crate::camera_events::Registry;
+    use crate::privacy::PrivacyRegistry;
+    use std::sync::Arc;
+
+    let xml_only_vmd = EventPart::new(
+        "application/xml",
+        b"<EventNotificationAlert><eventType>VMD</eventType><eventState>active</eventState><channelID>1</channelID></EventNotificationAlert>",
+    );
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .alert_streams([Reply::alert([xml_only_vmd], false).hold_open()])
+        .start()
+        .unwrap();
+    let mut camera = camera();
+    camera.config.http_port = Some(server.address().port());
+    camera.config.record_generic_motion_events = true;
+    camera.config.events.snapshots = true;
+    let events = Registry::default();
+    let privacy = Arc::new(PrivacyRegistry::default());
+    let shutdown = Shutdown::new();
+    let (sender, receiver) = mpsc::sync_channel(16);
+    let worker = super::spawn_with_context(
+        &camera,
+        sender,
+        None,
+        Some(events.clone()),
+        Some(privacy),
+        shutdown.clone(),
+        || {},
+    )
+    .unwrap()
+    .unwrap();
+
+    let first = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let KeepPeekEvent::TimelineEventStarted { event } = first else {
+        panic!("expected XML-only VMD TimelineEventStarted");
+    };
+    assert_eq!(event.kind, "motion");
+    assert!(event.thumbnail_filename.is_none());
+
+    let thumb = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let KeepPeekEvent::TimelineEventThumbnail {
+        camera_id,
+        event_id,
+        jpeg,
+    } = thumb
+    else {
+        panic!("expected TimelineEventThumbnail for XML-only VMD event");
+    };
+    assert_eq!(camera_id, "127.0.0.1");
+    assert_eq!(event_id, event.id);
+    assert!(crate::storage::events::jpeg_dimensions(&jpeg).is_ok());
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let evidence = loop {
+        if let Some(ev) = events.snapshot(camera.config.ip)
+            && ev.snapshots >= 1
+            && ev.notifications >= 1
+            && ev.kinds.iter().any(|k| k == "motion")
+        {
+            break ev;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for ISAPI Registry evidence"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(evidence.mode, "vendor");
+    assert_eq!(evidence.state, "subscribed");
+    assert_eq!(evidence.snapshots, 1);
+    assert_eq!(evidence.snapshot_failures, 0);
+
+    shutdown.cancel();
+    worker.join().unwrap();
+}
+
+#[test]
+fn vendor_mode_unsupported_preserves_vendor_evidence_instead_of_clearing_it() {
+    use crate::camera_events::Registry;
+    use crate::cameras::events::EventMode;
+
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .alert_streams([Reply::http(
+            404,
+            "application/xml",
+            "<ResponseStatus><statusCode>4</statusCode><subStatusCode>notSupport</subStatusCode></ResponseStatus>",
+        )])
+        .start()
+        .unwrap();
+    let mut camera = camera();
+    camera.config.http_port = Some(server.address().port());
+    camera.config.events.mode = EventMode::Vendor;
+    camera.config.events.snapshots = false;
+    let events = Registry::default();
+    let shutdown = Shutdown::new();
+    let (sender, _receiver) = mpsc::sync_channel(16);
+    let worker = super::spawn_with_context(
+        &camera,
+        sender,
+        None,
+        Some(events.clone()),
+        None,
+        shutdown.clone(),
+        || panic!("EventMode::Vendor must never invoke ONVIF fallback"),
+    )
+    .unwrap()
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(worker.is_finished());
+    worker.join().unwrap();
+    let evidence = events.snapshot(camera.config.ip).unwrap();
+    assert_eq!(evidence.mode, "vendor");
+    assert_eq!(evidence.state, "unsupported");
+    shutdown.cancel();
+}
+
+#[test]
+fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_fallback() {
+    use crate::camera_events::Registry;
+    use crate::privacy::{PrivacyRegistry, PrivacySchedule, PrivacyWindow};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    // 1) Pre-fetch privacy block skips HTTP snapshot and does not count snapshot_failures.
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .start()
+        .unwrap();
+    let origin = server.origin();
+    let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let events = Registry::default();
+    let privacy = Arc::new(PrivacyRegistry::default());
+    privacy
+        .replace_schedules(BTreeMap::from([(
+            "127.0.0.1".to_owned(),
+            PrivacySchedule {
+                enabled: true,
+                timezone: "UTC".to_owned(),
+                windows: vec![
+                    PrivacyWindow {
+                        weekdays: (1..=7).collect(),
+                        start: "00:00".to_owned(),
+                        end: "12:00".to_owned(),
+                    },
+                    PrivacyWindow {
+                        weekdays: (1..=7).collect(),
+                        start: "12:00".to_owned(),
+                        end: "00:00".to_owned(),
+                    },
+                ],
+                temporary_override: None,
+                keep_camera_connected: true,
+            },
+        )]))
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(4);
+    let shutdown = Shutdown::new();
+    let config = super::snapshot::SnapshotWorkerConfig {
+        origin: origin.clone(),
+        username: "operator".to_owned(),
+        password: "test-secret".to_owned(),
+        channel: 1,
+        ip,
+        tx: tx.clone(),
+        events: Some(events.clone()),
+        privacy: Some(privacy),
+        shutdown: shutdown.clone(),
+    };
+    let mut client = ::isapi::blocking::Client::new(
+        &origin,
+        ::isapi::Credentials::new("operator", "test-secret"),
+    )
+    .unwrap();
+    super::snapshot::process_job(
+        &mut client,
+        &config,
+        super::snapshot::SnapshotJob {
+            camera_id: "127.0.0.1".to_owned(),
+            event_id: "ev-prefetch".to_owned(),
+        },
+    );
+    assert!(rx.try_recv().is_err());
+    assert!(server.requests().is_empty());
+    assert!(events.snapshot(ip).is_none());
+
+    // 2) In-flight privacy alias change drops delivery without incrementing snapshot_failures.
+    let open_privacy = Arc::new(PrivacyRegistry::default());
+    open_privacy.set_alias("127.0.0.1".to_owned(), "front".to_owned());
+    let permit = open_privacy.media_permit("127.0.0.1".into()).unwrap();
+    open_privacy.set_alias("127.0.0.1".to_owned(), "other".to_owned());
+    let suppressed_config = super::snapshot::SnapshotWorkerConfig {
+        origin,
+        username: "operator".to_owned(),
+        password: "test-secret".to_owned(),
+        channel: 1,
+        ip,
+        tx,
+        events: Some(events.clone()),
+        privacy: Some(open_privacy),
+        shutdown,
+    };
+    super::snapshot::deliver_with_permit(
+        &suppressed_config,
+        Some(permit),
+        super::snapshot::SnapshotJob {
+            camera_id: "127.0.0.1".to_owned(),
+            event_id: "ev-inflight".to_owned(),
+        },
+        vec![0xff, 0xd8, 0xff, 0xd9],
+    );
+    assert!(rx.try_recv().is_err());
+    assert!(events.snapshot(ip).is_none());
+
+    // 3) Substream (102) 404 falls back to mainstream (101) valid JPEG.
+    let fallback_server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .replies([Reply::http(404, "application/xml", "<ResponseStatus><statusCode>4</statusCode><subStatusCode>notFound</subStatusCode></ResponseStatus>")])
+        .start()
+        .unwrap();
+    let mut fallback_client = ::isapi::blocking::Client::new(
+        fallback_server.origin(),
+        ::isapi::Credentials::new("operator", "test-secret"),
+    )
+    .unwrap();
+    let jpeg = super::snapshot::fetch_valid_jpeg(&mut fallback_client, 1).unwrap();
+    assert!(crate::storage::events::jpeg_dimensions(&jpeg).is_ok());
+    let targets: Vec<_> = fallback_server
+        .requests()
+        .iter()
+        .map(|req| req.target().to_owned())
+        .collect();
+    assert!(
+        targets
+            .iter()
+            .any(|t| t == "/ISAPI/Streaming/channels/102/picture")
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|t| t == "/ISAPI/Streaming/channels/101/picture")
     );
 }

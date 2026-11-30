@@ -174,3 +174,150 @@ fn ptz_capabilities_use_reported_spaces_and_preset_capacity() {
     );
     assert!(query.parse("application/xml", b"<PTZChanelCap><ContinuousPanTiltSpace/><maxPresetNum>-1</maxPresetNum></PTZChanelCap>").is_err());
 }
+
+#[test]
+fn motion_detection_2_0_layout_grid_targets_and_vmd_trigger_roundtrip() {
+    use isapi::management::EventTrigger;
+
+    let annke_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<MotionDetection version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+<enabled>true</enabled>
+<enableHighlight>true</enableHighlight>
+<samplingInterval>2</samplingInterval>
+<regionType>grid</regionType>
+<Grid><rowGranularity>15</rowGranularity><columnGranularity>22</columnGranularity></Grid>
+<MotionDetectionLayout version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+<sensitivityLevel>60</sensitivityLevel>
+<layout><gridMap>fffffcfffffcf8007cf0007ce0000cc00004800000000000000000000000000000000000000000000000000000</gridMap></layout>
+<targetType>human</targetType>
+</MotionDetectionLayout>
+</MotionDetection>"#;
+
+    let query = Motion::query(1).unwrap();
+    let mut motion = query.parse("application/xml", annke_xml).unwrap();
+    assert!(motion.enabled());
+    assert_eq!(motion.sensitivity(), Some(60));
+    assert_eq!(motion.target_types(), Some(&["human".to_owned()][..]));
+    let grid = motion.grid().unwrap();
+    assert_eq!(grid.rows(), 15);
+    assert_eq!(grid.columns(), 22);
+    assert_eq!(grid.total_cells(), 330);
+    assert_eq!(grid.active_cells(), 72);
+
+    motion.set_sensitivity(80).unwrap();
+    motion.set_target_types(&[]).unwrap();
+    motion.set_full_grid().unwrap();
+    assert!(motion.set_target_types(&["INVALID"]).is_err());
+
+    let request = motion.update(1).unwrap();
+    let body = std::str::from_utf8(request.body()).unwrap();
+    assert!(body.contains("<enableHighlight>true</enableHighlight>"));
+    assert!(body.contains("<samplingInterval>2</samplingInterval>"));
+    assert!(body.contains(&"fffffc".repeat(15)));
+
+    let reparsed = query.parse("application/xml", request.body()).unwrap();
+    assert_eq!(reparsed.sensitivity(), Some(80));
+    assert_eq!(reparsed.target_types(), Some(&[][..]));
+    assert_eq!(reparsed.grid().unwrap().active_cells(), 330);
+
+    let trigger_with_center = br#"<?xml version="1.0" encoding="UTF-8"?>
+<EventTrigger version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+<id>VMD-1</id>
+<EventTriggerNotificationList>
+<EventTriggerNotification><id>center</id><notificationMethod>center</notificationMethod><notificationRecurrence>beginning</notificationRecurrence></EventTriggerNotification>
+</EventTriggerNotificationList>
+</EventTrigger>"#;
+    let trigger_query = EventTrigger::vmd(1).unwrap();
+    let mut has_center = trigger_query
+        .parse("application/xml", trigger_with_center)
+        .unwrap();
+    assert!(has_center.notifies_center());
+    assert!(!has_center.ensure_notify_center().unwrap());
+
+    let trigger_without_center = br#"<?xml version="1.0" encoding="UTF-8"?>
+<EventTrigger version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+<id>VMD-1</id>
+<EventTriggerNotificationList>
+<EventTriggerNotification><id>record-1</id><notificationMethod>record</notificationMethod><notificationRecurrence>beginning</notificationRecurrence></EventTriggerNotification>
+</EventTriggerNotificationList>
+</EventTrigger>"#;
+    let mut missing_center = trigger_query
+        .parse("application/xml", trigger_without_center)
+        .unwrap();
+    assert!(!missing_center.notifies_center());
+    assert!(missing_center.ensure_notify_center().unwrap());
+    let trigger_req = missing_center.update(1).unwrap();
+    assert_eq!(trigger_req.resource(), "/ISAPI/Event/triggers/VMD-1");
+    let trigger_reparsed = trigger_query
+        .parse("application/xml", trigger_req.body())
+        .unwrap();
+    assert!(trigger_reparsed.notifies_center());
+    let reparsed_body = std::str::from_utf8(trigger_req.body()).unwrap();
+    assert!(reparsed_body.contains("record-1"));
+}
+
+#[test]
+fn motion_grid_and_event_trigger_edge_cases() {
+    use isapi::management::EventTrigger;
+
+    // Channel bounds: reject 0, allow NVR channel >= 5, and create missing notification list.
+    assert!(EventTrigger::vmd(0).is_err());
+    let ch8 = EventTrigger::vmd(8).unwrap();
+    assert_eq!(ch8.request().resource(), "/ISAPI/Event/triggers/VMD-8");
+    let mut no_container = ch8
+        .parse(
+            "application/xml",
+            b"<EventTrigger version=\"2.0\" xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><id>VMD-8</id></EventTrigger>",
+        )
+        .unwrap();
+    assert!(!no_container.notifies_center());
+    assert!(no_container.ensure_notify_center().unwrap());
+    let update_req = no_container.update(8).unwrap();
+    assert_eq!(update_req.resource(), "/ISAPI/Event/triggers/VMD-8");
+    assert!(no_container.update(0).is_err());
+    assert!(
+        ch8.parse("application/xml", update_req.body())
+            .unwrap()
+            .notifies_center()
+    );
+
+    // Byte-aligned grid (8x16) and masking of unused low bits when columns % 8 != 0 (1x1 -> 0x80 vs 0x7f).
+    let query = Motion::query(1).unwrap();
+    let aligned = query
+        .parse(
+            "application/xml",
+            br#"<MotionDetection xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+                <enabled>true</enabled>
+                <Grid><rowGranularity>2</rowGranularity><columnGranularity>16</columnGranularity></Grid>
+                <MotionDetectionLayout><layout><gridMap>ffff0001</gridMap></layout></MotionDetectionLayout>
+            </MotionDetection>"#,
+        )
+        .unwrap();
+    let grid = aligned.grid().unwrap();
+    assert_eq!(grid.active_cells(), 17);
+    assert_eq!(grid.total_cells(), 32);
+
+    // For 1 row x 2 columns, only top 2 MSBs (0xc0) count; trailing low 6 bits (0x3f) are ignored.
+    let masked = query
+        .parse(
+            "application/xml",
+            br#"<MotionDetection xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+                <enabled>true</enabled>
+                <Grid><rowGranularity>1</rowGranularity><columnGranularity>2</columnGranularity></Grid>
+                <MotionDetectionLayout><layout><gridMap>ff</gridMap></layout></MotionDetectionLayout>
+            </MotionDetection>"#,
+        )
+        .unwrap();
+    assert_eq!(masked.grid().unwrap().active_cells(), 2);
+    assert_eq!(masked.grid().unwrap().total_cells(), 2);
+
+    // Reject malformed hex, wrong length, and out-of-bounds dimensions (> 64).
+    for bad in [
+        b"<MotionDetection xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><enabled>true</enabled><Grid><rowGranularity>1</rowGranularity><columnGranularity>8</columnGranularity></Grid><MotionDetectionLayout><layout><gridMap>zz</gridMap></layout></MotionDetectionLayout></MotionDetection>".as_slice(),
+        b"<MotionDetection xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><enabled>true</enabled><Grid><rowGranularity>2</rowGranularity><columnGranularity>8</columnGranularity></Grid><MotionDetectionLayout><layout><gridMap>ff</gridMap></layout></MotionDetectionLayout></MotionDetection>".as_slice(),
+        b"<MotionDetection xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><enabled>true</enabled><Grid><rowGranularity>65</rowGranularity><columnGranularity>8</columnGranularity></Grid><MotionDetectionLayout><layout><gridMap/></layout></MotionDetectionLayout></MotionDetection>".as_slice(),
+        b"<MotionDetection xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><enabled>true</enabled><Grid><rowGranularity>1</rowGranularity><columnGranularity>65</columnGranularity></Grid><MotionDetectionLayout><layout><gridMap/></layout></MotionDetectionLayout></MotionDetection>".as_slice(),
+    ] {
+        assert!(query.parse("application/xml", bad).is_err());
+    }
+}

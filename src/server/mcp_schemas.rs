@@ -621,7 +621,10 @@ fn update_camera_device_settings_schema() -> Value {
                     "encoder": { "type": "object" },
                     "imaging": { "type": "object" },
                     "lighting": { "type": "object" },
-                    "motion": { "type": "object" },
+                    "motion": {
+                        "type": "object",
+                        "description": "Motion detection settings (enabled, sensitivity, and on ISAPI Motion 2.0: target_types, full_grid, notify_surveillance_center, rules)."
+                    },
                     "osd": { "type": "object" },
                     "time": { "type": "object" },
                     "ptz": { "type": "object" }

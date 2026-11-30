@@ -178,3 +178,28 @@ fn distinct_analytics_objects_have_independent_lifecycles_and_retained_evidence(
     assert_eq!(id, &first.id);
     assert_eq!(tracker.disconnect().len(), 1);
 }
+
+#[test]
+fn annke_motion_detection_and_shelteralarm_event_types_map_cleanly() {
+    let mut t = tracker(true);
+    let now = Instant::now();
+    let motion = t
+        .apply(&event("motionDetection", "active", ""), now, 1000)
+        .unwrap();
+    let [KeepPeekEvent::TimelineEventStarted { event: m }] = motion.changes.as_slice() else {
+        panic!("expected motion interval start");
+    };
+    assert_eq!(m.kind, "motion");
+
+    let shelter = t
+        .apply(
+            &event("Shelteralarm", "active", ""),
+            now + Duration::from_secs(1),
+            2000,
+        )
+        .unwrap();
+    let [KeepPeekEvent::TimelineEventStarted { event: s }] = shelter.changes.as_slice() else {
+        panic!("expected tamper interval start");
+    };
+    assert_eq!(s.kind, "tamper");
+}

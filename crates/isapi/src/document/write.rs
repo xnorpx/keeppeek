@@ -77,39 +77,7 @@ impl Document {
             Content::Xml(root) => {
                 let mut cursor = root;
                 for name in path {
-                    let indices: Vec<_> = cursor
-                        .content
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, item)| match item {
-                            XmlContent::Element(child)
-                                if child.namespace == cursor.namespace
-                                    && child.name.rsplit(':').next() == Some(*name) =>
-                            {
-                                Some(index)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    if indices.len() > 1 {
-                        return Err(Error::new(Kind::Protocol));
-                    }
-                    let index = if let Some(index) = indices.first() {
-                        *index
-                    } else {
-                        let qualified = cursor.name.rsplit_once(':').map_or_else(
-                            || (*name).to_owned(),
-                            |(prefix, _)| format!("{prefix}:{name}"),
-                        );
-                        cursor.content.push(XmlContent::Element(Element {
-                            name: qualified,
-                            namespace: cursor.namespace.clone(),
-                            namespaces: Default::default(),
-                            attributes: Default::default(),
-                            content: Vec::new(),
-                        }));
-                        cursor.content.len() - 1
-                    };
+                    let index = find_or_push_child(cursor, name)?;
                     let XmlContent::Element(child) = &mut cursor.content[index] else {
                         unreachable!("selected XML child is an element")
                     };
@@ -120,6 +88,92 @@ impl Document {
         }
         Ok(())
     }
+
+    pub(crate) fn append_xml_record(
+        &mut self,
+        root_name: &str,
+        container: &str,
+        item: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(), Error> {
+        if !valid_xml_name(container)
+            || !valid_xml_name(item)
+            || fields.len() > 16
+            || fields
+                .iter()
+                .any(|(name, value)| !valid_xml_name(name) || value.len() > 4096)
+        {
+            return Err(Error::new(Kind::InvalidInput));
+        }
+        self.root(root_name)?;
+        let Content::Xml(root) = &mut self.content else {
+            return Err(Error::new(Kind::InvalidInput));
+        };
+        let list_index = find_or_push_child(root, container)?;
+        let XmlContent::Element(list_elem) = &mut root.content[list_index] else {
+            unreachable!("selected XML container is an element")
+        };
+        let mut record = Element {
+            name: qualify_name(list_elem, item),
+            namespace: list_elem.namespace.clone(),
+            namespaces: Default::default(),
+            attributes: Default::default(),
+            content: Vec::with_capacity(fields.len()),
+        };
+        for (name, value) in fields {
+            record.content.push(XmlContent::Element(Element {
+                name: qualify_name(&record, name),
+                namespace: record.namespace.clone(),
+                namespaces: Default::default(),
+                attributes: Default::default(),
+                content: vec![XmlContent::Text((*value).to_owned())],
+            }));
+        }
+        list_elem.content.push(XmlContent::Element(record));
+        Ok(())
+    }
+}
+
+fn valid_xml_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn qualify_name(parent: &Element, local: &str) -> String {
+    parent.name.rsplit_once(':').map_or_else(
+        || local.to_owned(),
+        |(prefix, _)| format!("{prefix}:{local}"),
+    )
+}
+
+fn find_or_push_child(parent: &mut Element, name: &str) -> Result<usize, Error> {
+    let indices: Vec<_> = parent
+        .content
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            XmlContent::Element(child)
+                if child.namespace == parent.namespace
+                    && child.name.rsplit(':').next() == Some(name) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        })
+        .collect();
+    if indices.len() > 1 {
+        return Err(Error::new(Kind::Protocol));
+    }
+    if let Some(&index) = indices.first() {
+        return Ok(index);
+    }
+    parent.content.push(XmlContent::Element(Element {
+        name: qualify_name(parent, name),
+        namespace: parent.namespace.clone(),
+        namespaces: Default::default(),
+        attributes: Default::default(),
+        content: Vec::new(),
+    }));
+    Ok(parent.content.len() - 1)
 }
 
 fn encode_xml(root: &Element) -> Result<Vec<u8>, Error> {

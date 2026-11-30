@@ -94,3 +94,83 @@ impl Rule {
         &self.document
     }
 }
+
+/// An ISAPI per-event trigger configuration (for example `VMD-1`).
+#[derive(Clone, Debug)]
+pub struct EventTrigger {
+    document: Document,
+    notifies_center: bool,
+}
+
+impl EventTrigger {
+    /// Queries the VMD event trigger for a video input channel (`/ISAPI/Event/triggers/VMD-{channel}`).
+    ///
+    /// # Errors
+    /// Rejects channel zero.
+    pub fn vmd(channel: u32) -> Result<Query<Self>, Error> {
+        Query::new(
+            format!("/ISAPI/Event/triggers/VMD-{}", nonzero(channel)?),
+            Self::parse,
+        )
+    }
+
+    fn parse(document: Document) -> Result<Self, Error> {
+        let root = document.root("EventTrigger")?;
+        let notifications =
+            root.list("EventTriggerNotificationList", "EventTriggerNotification")?;
+        let mut notifies_center = false;
+        for entry in notifications {
+            if entry
+                .field("notificationMethod")?
+                .is_some_and(|method| method.eq_ignore_ascii_case("center"))
+            {
+                notifies_center = true;
+                break;
+            }
+        }
+        Ok(Self {
+            document,
+            notifies_center,
+        })
+    }
+
+    /// Returns whether the trigger includes `<notificationMethod>center</notificationMethod>`.
+    pub const fn notifies_center(&self) -> bool {
+        self.notifies_center
+    }
+
+    /// Ensures the trigger delivers alerts to the surveillance center (`center`) notification channel.
+    ///
+    /// Returns `Ok(true)` when modified or `Ok(false)` when already present.
+    ///
+    /// # Errors
+    /// Rejects an invalid retained XML document.
+    pub fn ensure_notify_center(&mut self) -> Result<bool, Error> {
+        if self.notifies_center {
+            return Ok(false);
+        }
+        self.document.append_xml_record(
+            "EventTrigger",
+            "EventTriggerNotificationList",
+            "EventTriggerNotification",
+            &[
+                ("id", "center"),
+                ("notificationMethod", "center"),
+                ("notificationRecurrence", "beginning"),
+            ],
+        )?;
+        self.notifies_center = true;
+        Ok(true)
+    }
+
+    /// Builds a replacement request for the selected input channel; it does not transmit the change.
+    ///
+    /// # Errors
+    /// Rejects channel zero and oversized bodies.
+    pub fn update(&self, channel: u32) -> Result<Request, Error> {
+        replacement(
+            &self.document,
+            Self::vmd(channel)?.request.resource().to_owned(),
+        )
+    }
+}
