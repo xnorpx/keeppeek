@@ -1024,6 +1024,7 @@ impl RtspLoop {
                 _ => tracing::debug!("ignoring unsupported RTSP codec item"),
             }
         };
+        talkback.close(self.camera_ip);
         self.report_source_timing(driver.streams(), session, "session_end");
         result
     }
@@ -1035,11 +1036,19 @@ const TALKBACK_RETRY_MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct HikvisionTalkback {
     route: Option<TalkbackRoute>,
-    session: Option<IsapiTalk>,
+    // Field drop order invariant: drop `speaker` (close upload body) before `session` (`PUT .../close`).
     speaker: Option<IsapiSpeaker>,
+    session: Option<IsapiTalk>,
     failed_route: Option<TalkbackRoute>,
     retry_after: Option<Instant>,
     consecutive_failures: u32,
+}
+
+impl Drop for HikvisionTalkback {
+    fn drop(&mut self) {
+        self.speaker.take();
+        self.session.take();
+    }
 }
 
 impl HikvisionTalkback {
@@ -2295,9 +2304,8 @@ mod tests {
         }
         assert!(fake.audio_uploads_closed_by_peer() >= 2);
 
-        // 3. Shutdown path closes active speaker upload cleanly.
-        talkback.close(rtsp.camera_ip);
-        assert!(talkback.speaker.is_none());
+        // 3. Shutdown/drop path closes active speaker upload before `PUT .../close`.
+        drop(talkback);
         let deadline = Instant::now() + Duration::from_secs(2);
         while (fake.audio_active() || fake.audio_uploads_closed_by_peer() < 3)
             && Instant::now() < deadline
@@ -2306,5 +2314,12 @@ mod tests {
         }
         assert!(!fake.audio_active());
         assert!(fake.audio_uploads_closed_by_peer() >= 3);
+        assert!(
+            fake.requests().iter().any(|req| {
+                req.method() == "PUT"
+                    && req.target() == "/ISAPI/System/TwoWayAudio/channels/2/close"
+            }),
+            "close on discovered channel 2 must be sent on shutdown"
+        );
     }
 }

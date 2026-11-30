@@ -225,4 +225,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn not_activated_probe_leaves_capabilities_unverified_without_panicking() {
+        let body = concat!(
+            r#"<ResponseStatus version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">"#,
+            r#"<requestURL>/ISAPI/System/deviceInfo</requestURL>"#,
+            r#"<statusCode>4</statusCode><statusString>Invalid Operation</statusString>"#,
+            r#"<subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+        );
+        let fake = test_hikvision::FakeHikvision::builder()
+            .digest(false)
+            .replies([
+                test_hikvision::Reply::http(403, "application/xml", body),
+                test_hikvision::Reply::http(403, "application/xml", body),
+                test_hikvision::Reply::http(403, "application/xml", body),
+                test_hikvision::Reply::http(403, "application/xml", body),
+            ])
+            .start()
+            .unwrap();
+        let config: CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nmanufacturer='Hikvision'\nusername='test'\npassword='test'\nhttp_port={}\n",
+            fake.address().port()
+        ))
+        .unwrap();
+        let state = ServerState::empty();
+        state.upsert_camera(crate::server::camera_entry(&config, None));
+        state.probe_hikvision_capabilities(config.ip);
+        let camera = state.camera("127.0.0.1").unwrap();
+        assert!(!camera.info.capabilities.ptz);
+        assert!(!camera.info.capabilities.two_way_audio);
+        assert!(camera.info.model.is_none());
+    }
 }

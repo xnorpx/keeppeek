@@ -92,9 +92,12 @@ impl Route {
             return None;
         }
         let manufacturer = manufacturer.to_ascii_lowercase();
-        let known_brand = ["hikvision", "annke", "hiwatch", "lts"]
+        let known_brand = ["hikvision", "annke", "hiwatch"]
             .iter()
-            .any(|brand| manufacturer.contains(brand));
+            .any(|brand| manufacturer.contains(brand))
+            || manufacturer
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|token| token == "lts");
         let channels = urls
             .into_iter()
             .flatten()

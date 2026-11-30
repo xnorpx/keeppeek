@@ -287,6 +287,24 @@ fn builder_accepts_self_signed_tls_opt_in_and_reports_transport_errors() {
     assert!(err.is_transport(), "expected transport error, got {err}");
     let invalid_origin = Client::new("ftp://127.0.0.1", credentials()).unwrap_err();
     assert!(!invalid_origin.is_transport());
+
+    // Verified TLS mode (allow_self_signed_tls = false) must initialize PlatformVerifier cleanly.
+    let tls_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tls_port = tls_socket.local_addr().unwrap().port();
+    let tls_thread = std::thread::spawn(move || {
+        let _ = tls_socket.accept();
+    });
+    let mut verified_client =
+        Client::builder(format!("https://127.0.0.1:{tls_port}"), credentials())
+            .allow_self_signed_tls(false)
+            .build()
+            .unwrap();
+    let verified_err = verified_client.get("/ISAPI/System/deviceInfo").unwrap_err();
+    assert!(
+        verified_err.is_transport(),
+        "expected transport error, got {verified_err}"
+    );
+    tls_thread.join().unwrap();
 }
 
 #[test]
@@ -300,7 +318,10 @@ fn not_activated_response_is_distinguished_from_generic_auth_or_http_failures() 
     let camera = FakeHikvision::builder()
         .digest(false)
         .replies([Reply::http(401, "application/xml", body)])
-        .alert_streams([Reply::http(403, "application/xml", body)])
+        .alert_streams([
+            Reply::http(403, "application/xml", body),
+            Reply::http(200, "application/xml", body),
+        ])
         .start()
         .unwrap();
     let mut client = Client::new(camera.origin(), credentials()).unwrap();
@@ -310,4 +331,33 @@ fn not_activated_response_is_distinguished_from_generic_auth_or_http_failures() 
     assert!(query_err.is_not_activated(), "got {query_err}");
     let stream_err = client.subscribe().unwrap_err();
     assert!(stream_err.is_not_activated(), "got {stream_err}");
+    let xml_200_stream_err = client.subscribe().unwrap_err();
+    assert!(
+        xml_200_stream_err.is_not_activated(),
+        "got {xml_200_stream_err}"
+    );
+
+    let challenge = format!(
+        "HTTP/1.1 401 Unauthorized\r\n\
+         WWW-Authenticate: Digest realm=\"fake-hikvision\", nonce=\"0123456789abcdef0123456789abcdef\", algorithm=MD5, qop=\"auth\"\r\n\
+         Content-Type: application/xml\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        body.len(),
+        body,
+    );
+    let digest_camera = FakeHikvision::builder()
+        .digest(true)
+        .replies([
+            Reply::raw(challenge.as_bytes().to_vec()),
+            Reply::raw(challenge.into_bytes()),
+        ])
+        .start()
+        .unwrap();
+    let mut digest_client = Client::new(digest_camera.origin(), credentials()).unwrap();
+    let digest_err = digest_client
+        .query(&isapi::management::DeviceInfo::query().unwrap())
+        .unwrap_err();
+    assert!(digest_err.is_not_activated(), "got {digest_err}");
+    assert_eq!(digest_camera.requests().len(), 2);
 }

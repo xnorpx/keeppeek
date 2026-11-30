@@ -76,84 +76,97 @@ pub fn defaults() -> anyhow::Result<BTreeMap<String, Resource>> {
     Ok(resources)
 }
 
+fn route_two_way_audio(path: &str, state: &mut State) -> Option<Reply> {
+    let suffix = path.strip_prefix("/ISAPI/System/TwoWayAudio/channels/")?;
+    if let Some(id_str) = suffix.strip_suffix("/open")
+        && state
+            .resources
+            .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
+    {
+        if state.audio_session.is_some() {
+            return Some(status(409, 2, "deviceBusy"));
+        }
+        let session = state.next_audio_session;
+        state.next_audio_session += 1;
+        state.audio_session = Some((id_str.to_owned(), session));
+        state.audio_output.clear();
+        state.speaker_signal = Default::default();
+        return Some(Reply::http(
+            200,
+            "application/xml",
+            format!("<TwoWayAudioSession><sessionId>{session}</sessionId></TwoWayAudioSession>"),
+        ));
+    }
+    if let Some(id_str) = suffix.strip_suffix("/close")
+        && state
+            .resources
+            .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
+    {
+        if let Some((active_ch, _)) = &state.audio_session {
+            if active_ch != id_str {
+                return Some(status(409, 4, "invalidOperation"));
+            }
+            state.audio_session = None;
+        }
+        return Some(status(200, 1, "ok"));
+    }
+    None
+}
+
+fn route_get(path: &str, state: &mut State) -> anyhow::Result<Reply> {
+    if path == "/ISAPI/Event/notification/alertStream" {
+        return Ok(state.streams.pop_front().unwrap_or_else(|| Reply::raw(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed; boundary=camera\r\nConnection: close\r\n\r\n".to_vec()).hold_open()));
+    }
+    if let Some(resource) = state.resources.get(path) {
+        return Ok(Reply::http(200, resource.media, &resource.body));
+    }
+    if path.ends_with("/capabilities") {
+        return Ok(Reply::http(
+            200,
+            "application/xml",
+            "<Capabilities><enabled opt=\"true,false\"/></Capabilities>",
+        ));
+    }
+    for (prefix, root) in [
+        ("/ISAPI/Streaming/channels", "StreamingChannelList"),
+        (
+            "/ISAPI/Event/notification/httpHosts",
+            "HttpHostNotificationList",
+        ),
+        ("/ISAPI/PTZCtrl/channels/1/presets", "PTZPresetList"),
+        (
+            "/ISAPI/System/TwoWayAudio/channels",
+            "TwoWayAudioChannelList",
+        ),
+    ] {
+        if path == prefix {
+            let mut body =
+                format!("<{root} xmlns=\"http://www.isapi.org/ver20/XMLSchema\">").into_bytes();
+            for (key, value) in &state.resources {
+                if key
+                    .strip_prefix(&format!("{prefix}/"))
+                    .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+                {
+                    append_element(&mut body, &value.body)?;
+                }
+            }
+            body.extend_from_slice(format!("</{root}>").as_bytes());
+            return Ok(Reply::http(200, "application/xml", body));
+        }
+    }
+    Ok(status(404, 4, "notSupport"))
+}
+
 pub fn route(request: &CapturedRequest, state: &mut State) -> anyhow::Result<Reply> {
     let path = request.target().split('?').next().unwrap_or_default();
     if request.method() == "PUT"
         && request.body().is_empty()
-        && let Some(suffix) = path.strip_prefix("/ISAPI/System/TwoWayAudio/channels/")
+        && let Some(reply) = route_two_way_audio(path, state)
     {
-        if let Some(id_str) = suffix.strip_suffix("/open")
-            && state
-                .resources
-                .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
-        {
-            if state.audio_session.is_some() {
-                return Ok(status(409, 2, "deviceBusy"));
-            }
-            let session = state.next_audio_session;
-            state.next_audio_session += 1;
-            state.audio_session = Some(session);
-            state.audio_output.clear();
-            state.speaker_signal = Default::default();
-            return Ok(Reply::http(
-                200,
-                "application/xml",
-                format!(
-                    "<TwoWayAudioSession><sessionId>{session}</sessionId></TwoWayAudioSession>"
-                ),
-            ));
-        }
-        if let Some(id_str) = suffix.strip_suffix("/close")
-            && state
-                .resources
-                .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
-        {
-            state.audio_session = None;
-            return Ok(status(200, 1, "ok"));
-        }
+        return Ok(reply);
     }
     if request.method() == "GET" {
-        if path == "/ISAPI/Event/notification/alertStream" {
-            return Ok(state.streams.pop_front().unwrap_or_else(|| Reply::raw(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed; boundary=camera\r\nConnection: close\r\n\r\n".to_vec()).hold_open()));
-        }
-        if let Some(resource) = state.resources.get(path) {
-            return Ok(Reply::http(200, resource.media, &resource.body));
-        }
-        if path.ends_with("/capabilities") {
-            return Ok(Reply::http(
-                200,
-                "application/xml",
-                "<Capabilities><enabled opt=\"true,false\"/></Capabilities>",
-            ));
-        }
-        for (prefix, root) in [
-            ("/ISAPI/Streaming/channels", "StreamingChannelList"),
-            (
-                "/ISAPI/Event/notification/httpHosts",
-                "HttpHostNotificationList",
-            ),
-            ("/ISAPI/PTZCtrl/channels/1/presets", "PTZPresetList"),
-            (
-                "/ISAPI/System/TwoWayAudio/channels",
-                "TwoWayAudioChannelList",
-            ),
-        ] {
-            if path == prefix {
-                let mut body =
-                    format!("<{root} xmlns=\"http://www.isapi.org/ver20/XMLSchema\">").into_bytes();
-                for (key, value) in &state.resources {
-                    if key
-                        .strip_prefix(&format!("{prefix}/"))
-                        .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
-                    {
-                        append_element(&mut body, &value.body)?;
-                    }
-                }
-                body.extend_from_slice(format!("</{root}>").as_bytes());
-                return Ok(Reply::http(200, "application/xml", body));
-            }
-        }
-        return Ok(status(404, 4, "notSupport"));
+        return route_get(path, state);
     }
     if request.method() == "DELETE" {
         return Ok(if state.resources.remove(path).is_some() {

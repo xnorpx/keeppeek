@@ -24,9 +24,12 @@ pub fn handle(
     };
     let channel_key = format!("/ISAPI/System/TwoWayAudio/channels/{channel_id}");
     let pairs = url::form_urlencoded::parse(query.as_bytes()).collect::<Vec<_>>();
-    let session = shared.state.lock().unwrap().audio_session;
-    let valid = session.is_some_and(|session| {
-        pairs.len() == 1 && pairs[0].0 == "sessionId" && pairs[0].1 == session.to_string()
+    let session = shared.state.lock().unwrap().audio_session.clone();
+    let valid = session.as_ref().is_some_and(|(ch, session_id)| {
+        ch == channel_id
+            && pairs.len() == 1
+            && pairs[0].0 == "sessionId"
+            && pairs[0].1 == session_id.to_string()
     });
     let forbidden = if request.method() == "PUT" {
         "lineOutForbidden"
@@ -56,7 +59,7 @@ pub fn handle(
 
 fn receive(
     socket: &mut TcpStream,
-    session: Option<u64>,
+    session: Option<(String, u64)>,
     channel_key: &str,
     shared: &Shared,
 ) -> anyhow::Result<()> {
@@ -111,7 +114,7 @@ fn receive(
 fn send(
     socket: &mut TcpStream,
     request: &CapturedRequest,
-    session: Option<u64>,
+    session: Option<(String, u64)>,
     shared: &Shared,
 ) -> anyhow::Result<()> {
     if request.header("content-length") != Some("0")

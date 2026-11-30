@@ -491,7 +491,7 @@ struct State {
     resources: BTreeMap<String, resources::Resource>,
     digest_counts: BTreeMap<String, u32>,
     next_socket: u64,
-    audio_session: Option<u64>,
+    audio_session: Option<(String, u64)>,
     next_audio_session: u64,
     audio_output: Vec<u8>,
     speaker_signal: audio::SpeakerSignal,

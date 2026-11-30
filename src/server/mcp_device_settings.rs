@@ -1599,6 +1599,9 @@ fn open_isapi_client(
             Err(err) if err.is_authentication() => {
                 return Err(unavailable("Hikvision ISAPI authentication failed"));
             }
+            Err(err) if err.is_not_activated() => {
+                return Err(unavailable("Hikvision ISAPI camera is not activated"));
+            }
             Err(err) if err.is_transport() && allow_fallback => {
                 tracing::debug!(
                     ip = %camera.configuration.ip,
@@ -1938,13 +1941,15 @@ impl IsapiVideoPatch {
     }
 }
 
-fn plan_isapi_encoder(
-    client: &mut ::isapi::blocking::Client,
-    channel: u32,
+struct IsapiEncoderRequest {
+    explicit_stream_id: Option<u32>,
+    video: IsapiVideoPatch,
+    keyframe_spec: Option<KeyframeSpec>,
+}
+
+fn parse_isapi_encoder_request(
     obj: &Map<String, Value>,
-    plan: &mut IsapiPlan,
-    deadline: Instant,
-) -> Result<(), ControlCommandError> {
+) -> Result<IsapiEncoderRequest, ControlCommandError> {
     reject_unknown_keys(
         obj,
         &[
@@ -1959,34 +1964,48 @@ fn plan_isapi_encoder(
         ],
         "encoder",
     )?;
-    let explicit_stream_id = optional_u32_range(obj, "stream_id", 1, 99_999)?;
-    let video = IsapiVideoPatch {
-        width: optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?,
-        height: optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?,
-        bitrate_kbps: optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?,
-        frame_rate_hundredths: optional_u32_range(
-            obj,
-            "frame_rate_hundredths",
-            1,
-            ISAPI_FRAME_RATE_HUNDREDTHS_MAX,
-        )?,
+    let req = IsapiEncoderRequest {
+        explicit_stream_id: optional_u32_range(obj, "stream_id", 1, 99_999)?,
+        video: IsapiVideoPatch {
+            width: optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?,
+            height: optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?,
+            bitrate_kbps: optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?,
+            frame_rate_hundredths: optional_u32_range(
+                obj,
+                "frame_rate_hundredths",
+                1,
+                ISAPI_FRAME_RATE_HUNDREDTHS_MAX,
+            )?,
+        },
+        keyframe_spec: parse_keyframe_spec(obj, ISAPI_GOV_LENGTH_MAX)?,
     };
-    let keyframe_spec = parse_keyframe_spec(obj, ISAPI_GOV_LENGTH_MAX)?;
-    if video.is_empty() && keyframe_spec.is_none() {
+    if req.video.is_empty() && req.keyframe_spec.is_none() {
         return Err(invalid(
             "encoder update must specify video or keyframe settings",
         ));
     }
-    let single_mode = explicit_stream_id.is_some() || !video.is_empty();
+    Ok(req)
+}
+
+fn plan_isapi_encoder(
+    client: &mut ::isapi::blocking::Client,
+    channel: u32,
+    obj: &Map<String, Value>,
+    plan: &mut IsapiPlan,
+    deadline: Instant,
+) -> Result<(), ControlCommandError> {
+    let req = parse_isapi_encoder_request(obj)?;
+    let single_mode = req.explicit_stream_id.is_some() || !req.video.is_empty();
     let single_id = single_mode.then(|| {
-        explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1))
+        req.explicit_stream_id
+            .unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1))
     });
     let targets = load_isapi_target_streams(client, channel, single_id, deadline)?;
     let (before_items, after_items) = plan_isapi_stream_updates(
         client,
         &targets,
-        &video,
-        keyframe_spec,
+        &req.video,
+        req.keyframe_spec,
         single_mode,
         plan,
         deadline,
@@ -2034,8 +2053,16 @@ fn plan_isapi_stream_updates(
     for current_src in targets {
         let mut current = current_src.clone();
         let gov_range = read_isapi_stream_gov_range(client, current.id(), deadline);
-        if !single_mode && video.is_empty() && is_isapi_non_gop_stream(&current, gov_range) {
-            continue;
+        if keyframe_spec.is_some() && is_isapi_non_gop_stream(&current, gov_range) {
+            if !single_mode && video.is_empty() {
+                continue;
+            }
+            if video.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            return Err(invalid(
+                "ISAPI stream does not support gov_length or keyframe interval",
+            ));
         }
         let range_pair = gov_range.map(|(a, b)| [a, b]);
         before_items.push(isapi_stream_json(&current, range_pair));
@@ -2651,6 +2678,13 @@ fn read_onvif_settings(
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
     let endpoint = resolve_onvif_media_endpoint(camera, deadline)?;
+    read_onvif_snapshot(&endpoint, deadline)
+}
+
+fn read_onvif_snapshot(
+    endpoint: &OnvifMediaEndpoint,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
     let mut supported = Vec::new();
     let mut settings = empty_sections_map();
     let client = endpoint.client(deadline)?;
@@ -2930,7 +2964,7 @@ fn update_onvif_settings(
     }
     apply_onvif_updates(&endpoint, pending_encoders, pending_osd, deadline)?;
     (outcome.verified_settings, outcome.warnings) = collect_verified_sections(
-        read_onvif_settings(camera, deadline),
+        read_onvif_snapshot(&endpoint, deadline),
         &outcome.applied_sections,
     );
     Ok(outcome)
@@ -5398,5 +5432,57 @@ mod tests {
 
         stop.store(true, Ordering::Release);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn mcp_device_isapi_targeted_mjpeg_keyframe_matches_onvif_semantics() {
+        let fake = FakeHikvision::builder()
+            .credentials("operator", SENTINEL_SECRET)
+            .start()
+            .unwrap();
+        fake.set_resource(
+            "/ISAPI/Streaming/channels/103",
+            "<StreamingChannel><id>103</id><Video><videoCodecType>MJPEG</videoCodecType><videoResolutionWidth>640</videoResolutionWidth><videoResolutionHeight>360</videoResolutionHeight><constantBitRate>512</constantBitRate><maxFrameRate>500</maxFrameRate></Video></StreamingChannel>",
+        )
+        .unwrap();
+        let port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "isapi-mjpeg");
+        cfg.manufacturer = Some("Hikvision".to_owned());
+        cfg.http_port = Some(port);
+        let (state, router_tx, camera_id) = build_state(cfg, None);
+        let admin = admin_principal();
+
+        // Keyframe-only update targeting MJPEG reports unsupported rather than fabricating GovLength.
+        let mjpeg_dry = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "stream_id": 103, "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(mjpeg_dry["validated"], false);
+        assert_eq!(mjpeg_dry["unsupported"], json!(["encoder"]));
+
+        // Mixing video fields with gov_length on an MJPEG stream rejects with 400.
+        let mjpeg_bad = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "stream_id": 103, "width": 640, "gov_length": 10 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(mjpeg_bad._http_status, 400);
     }
 }

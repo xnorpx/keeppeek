@@ -867,8 +867,9 @@ fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
     let requests_before_viewer = fake.requests().len();
     let viewer_resp = handler.handle_for_session(viewer_sid, start_req.clone());
     assert!(matches!(
-        viewer_resp.response.result,
-        Some(proto::response::Result::Error(_))
+        &viewer_resp.response.result,
+        Some(proto::response::Result::Error(err))
+            if err.code == proto::ErrorCode::Rejected as i32
     ));
     assert_eq!(fake.requests().len(), requests_before_viewer);
 
@@ -880,8 +881,10 @@ fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
     ));
     let busy_resp = handler.handle_for_session(admin_two_sid, start_req.clone());
     assert!(matches!(
-        busy_resp.response.result,
-        Some(proto::response::Result::Error(_))
+        &busy_resp.response.result,
+        Some(proto::response::Result::Error(err))
+            if err.code == proto::ErrorCode::Rejected as i32
+                && err.message.contains("another session already owns talkback")
     ));
     let non_owner_frame = crate::webrtc::audio::AudioFrame {
         codec: crate::webrtc::audio::AudioCodec::PcmS16Le,

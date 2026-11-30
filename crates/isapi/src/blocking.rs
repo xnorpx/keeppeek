@@ -185,7 +185,13 @@ impl Client {
         if types.next().is_some() {
             return Err(Error::new(Kind::Protocol));
         }
-        let decoder = Decoder::new(content_type)?;
+        let decoder = match Decoder::new(content_type) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                check_not_activated_response(response)?;
+                return Err(error);
+            }
+        };
         Ok(AlertStream {
             reader: Some(response.into_body().into_with_config().reader()),
             decoder,
@@ -257,6 +263,7 @@ impl Client {
                 };
                 let stale = self.session.handle_challenge(challenge)?;
                 if (authorization.is_some() && !stale) || attempt + 1 == AUTH_ATTEMPTS_MAX {
+                    check_not_activated_response(response)?;
                     return Err(Error::new(Kind::Authentication));
                 }
                 continue;
