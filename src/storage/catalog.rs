@@ -5864,7 +5864,9 @@ mod coverage_tests {
         let root = coverage_dir("turso-recording-coverage");
         let catalog_path = root.join("recordings.db");
         let final_path = root.join("final.mp4");
+        let active_path = root.join("active.mp4");
         std::fs::write(&final_path, vec![0; 128]).unwrap();
+        std::fs::write(&active_path, vec![0; 32]).unwrap();
         let catalog = RecordingCatalog::open(&catalog_path).unwrap();
         let handle = catalog.handle();
         handle
@@ -5924,7 +5926,7 @@ mod coverage_tests {
                 logical_stream_id: Some("main".to_owned()),
                 started_at_ms: 1_200,
                 ended_at_ms: None,
-                path: root.join("active.mp4").to_string_lossy().into_owned(),
+                path: active_path.to_string_lossy().into_owned(),
                 init_offset: 0,
                 init_len: 8,
                 finalized: false,
@@ -6018,7 +6020,8 @@ mod coverage_tests {
         drop(handle);
         catalog.shutdown();
 
-        let reopened = RecordingCatalog::open(&catalog_path).unwrap();
+        let mut reopened = RecordingCatalog::open(&catalog_path).unwrap();
+        reopened.wait_for_maintenance();
         assert_eq!(reopened.handle().coverage(1_050..1_250).unwrap(), snapshot);
         reopened.shutdown();
         std::fs::remove_dir_all(root).unwrap();
