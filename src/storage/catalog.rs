@@ -10505,7 +10505,10 @@ pub(crate) mod tests {
             );
             drop((w_rows, r_rows, writer, reader));
             let retention = retention::connect(&database, Arc::new(lease)).unwrap();
-            drop(retention);
+            assert_eq!(
+                retention.page_cache_kib().unwrap(),
+                -i64::from(READER_CACHE_SIZE_KIB.get())
+            );
         });
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -358,7 +358,10 @@ async fn sum_bootstrap_unowned(
         if began.elapsed() >= budget {
             return Ok(None);
         }
-        if let Some(path) = row.get::<Option<String>>(0)? {
+        let Ok(path) = row.get::<Option<String>>(0) else {
+            return Ok(None);
+        };
+        if let Some(path) = path {
             paths.insert(path.replace('\\', "/").to_ascii_lowercase());
         }
     }
@@ -421,12 +424,17 @@ async fn install_triggers(connection: &turso::Connection) -> Result<()> {
 }
 
 pub(super) async fn read(connection: &turso::Connection) -> Result<Option<u64>> {
-    let mut rows = connection
+    let mut rows = match connection
         .query(
             "SELECT total_bytes FROM recording_legacy_byte_total WHERE singleton=1",
             (),
         )
-        .await?;
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) if error.to_string().contains("no such table") => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     let total = rows
         .next()
         .await?

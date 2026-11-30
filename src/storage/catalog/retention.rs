@@ -45,17 +45,28 @@ pub(super) fn connect(
     database: &turso::Database,
     authority: Arc<super::authority::Lease>,
 ) -> Result<Arc<Connection>> {
-    let connection = database.connect()?;
-    connection.busy_timeout(super::BUSY_TIMEOUT)?;
-    pollster::block_on(super::configure_page_cache(
-        &connection,
-        super::READER_CACHE_SIZE_KIB,
-    ))?;
+    let connection = super::connect_configured(database, super::READER_CACHE_SIZE_KIB)?;
     pollster::block_on(connection.execute_batch("PRAGMA foreign_keys = ON"))?;
     Ok(Arc::new(Connection {
         connection: Mutex::new(connection),
         authority,
     }))
+}
+
+#[cfg(test)]
+impl Connection {
+    pub(super) fn page_cache_kib(&self) -> Result<i64> {
+        let conn = self.connection.lock().expect("retention lock poisoned");
+        pollster::block_on(async {
+            let mut rows = conn.query("PRAGMA cache_size", ()).await?;
+            let value = rows
+                .next()
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("cache_size row missing"))?
+                .get::<i64>(0)?;
+            Ok(value)
+        })
+    }
 }
 
 pub(super) async fn initialize(connection: &turso::Connection) -> Result<()> {

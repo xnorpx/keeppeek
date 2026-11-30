@@ -29,7 +29,7 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
         bytes::UnownedTotal::Unavailable => {
             if !connection.is_autocommit()? {
                 let total = compute_legacy_bytes_uncached(connection).await?;
-                bytes::store_unowned(connection, total).await?;
+                let _ = bytes::store_unowned(connection, total).await;
                 return Ok(total);
             }
             return heal_and_read_unowned(connection).await;
@@ -39,10 +39,19 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
     compute_legacy_bytes_uncached(connection).await
 }
 
+async fn read_snapshot_uncached(connection: &turso::Connection) -> anyhow::Result<u64> {
+    if connection.execute_batch("BEGIN").await.is_err() {
+        return compute_legacy_bytes_uncached(connection).await;
+    }
+    let result = compute_legacy_bytes_uncached(connection).await;
+    super::rollback(connection).await?;
+    result
+}
+
 async fn heal_and_read_unowned(connection: &turso::Connection) -> anyhow::Result<u64> {
     // Acquire an immediate write lock before scanning so triggers cannot race the stored baseline.
     if connection.execute_batch("BEGIN IMMEDIATE").await.is_err() {
-        return compute_legacy_bytes_uncached(connection).await;
+        return read_snapshot_uncached(connection).await;
     }
     let result: anyhow::Result<(u64, bool)> = async {
         if let bytes::UnownedTotal::Available(total) = bytes::read_unowned(connection).await? {
@@ -54,23 +63,17 @@ async fn heal_and_read_unowned(connection: &turso::Connection) -> anyhow::Result
     .await;
     match result {
         Ok((total, true)) => {
-            if connection.execute_batch("COMMIT").await.is_err()
-                && !connection.is_autocommit().unwrap_or(true)
-            {
-                let _ = connection.execute_batch("ROLLBACK").await;
+            if connection.execute_batch("COMMIT").await.is_err() {
+                super::rollback(connection).await?;
             }
             Ok(total)
         }
         Ok((total, false)) => {
-            if !connection.is_autocommit().unwrap_or(true) {
-                let _ = connection.execute_batch("ROLLBACK").await;
-            }
+            super::rollback(connection).await?;
             Ok(total)
         }
         Err(error) => {
-            if !connection.is_autocommit().unwrap_or(true) {
-                let _ = connection.execute_batch("ROLLBACK").await;
-            }
+            super::rollback(connection).await?;
             Err(error)
         }
     }
