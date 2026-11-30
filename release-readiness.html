@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5b5a2d89.js";
+            window.path_to_searchindex_js = "searchindex-c9d0630f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-515efa10.js"></script>
@@ -241,7 +241,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Camera compatibility is evidence-based</strong></td><td>Discovery never proves authentication, stable frames, keyframes, or valid MP4s. Validate each stream through a finalized MP4 and independent decode; prefer <code>reo-proto</code>/TCP for Reolink after validation and RTSP/TCP by default for generic ONVIF.</td></tr>
-<tr><td><strong>Browser and webview codec support varies</strong></td><td>KeepPeek stores media without re-encoding, so a recorder can capture a stream a browser (or macOS <code>WKWebView</code>) cannot decode. Retain an H.264 substream for reliable viewing; truthful codec incompatibility is distinct from missing footage. Automatic transcoding remains external.</td></tr>
+<tr><td><strong>Browser and webview codec support varies</strong></td><td>KeepPeek stores media without re-encoding, so a recorder can capture a stream a browser (such as Microsoft Edge/<code>WebView2</code> on Windows for live H.265, or macOS <code>WKWebView</code>) cannot decode. On Windows, live H.265 WebRTC requires Google Chrome; retain an H.264 substream for Edge/universal viewing. Truthful codec incompatibility is distinct from missing footage, and automatic transcoding remains external.</td></tr>
 <tr><td><strong>Config ZIP excludes recording media</strong></td><td>Direct ZIP export/apply covers <code>config.toml</code> and plaintext <code>secrets.toml</code> with restart activation and startup recovery. <code>recordings.db</code>, MP4 files, and thumbnails are a separate backup/recovery responsibility (<a href="./backup-and-restore.html">Backup and restore</a>, <a href="./recording-archive-recovery.html">Archive recovery</a>). No foreign-archive importer, catalog downgrade, or automatic adoption of unknown MP4s exists; index rebuild applies only to eligible existing catalog recordings.</td></tr>
 <tr><td><strong>Restart resets runtime work</strong></td><td>Notification inbox/history/retries/counters, MQTT pending outbox/deduplication, and access sessions/audit/last-use are in-memory only and do not replay after restart (<a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>).</td></tr>
 <tr><td><strong>Maintenance filesystem boundaries</strong></td><td>Manual maintenance is destructive and operates on confirmed whole-recording selections. Windows mutation requires NTFS with persistent ACLs (ReFS is rejected). Structural checks do not certify full decodability or immutability; unknown files are never auto-adopted or auto-deleted (<a href="./recording-maintenance.html">Recording maintenance</a>).</td></tr>

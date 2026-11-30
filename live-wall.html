@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5b5a2d89.js";
+            window.path_to_searchindex_js = "searchindex-c9d0630f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-515efa10.js"></script>
@@ -277,13 +277,13 @@
 </tbody>
 </table>
 </div>
-<p><strong>Effective decoder budget:</strong> KeepPeek estimates browser decoder capacity as <code>floor(hardwareConcurrency / 2)</code> clamped to <code>4</code>–<code>12</code> decoders (<code>4</code> if hardware concurrency is unavailable). The effective ceiling is <code>min(decoderEstimate, streamLimit)</code>. <strong>Wall display settings</strong> displays requested streams/decoders, effective budget, active count, and any over-budget count before you enable <strong>Continuous</strong>. Lower <strong>Stream limit</strong> if the viewing device cannot decode smoothly; a codec unsupported by the browser is never requested.</p>
+<p><strong>Effective decoder budget:</strong> KeepPeek estimates browser decoder capacity as <code>floor(hardwareConcurrency * 2)</code> clamped to <code>4</code>–<code>12</code> decoders (<code>12</code> if hardware concurrency is unavailable). The effective ceiling is <code>min(decoderEstimate, streamLimit)</code>. <strong>Wall display settings</strong> displays requested streams/decoders, effective budget, active count, and any over-budget count before you enable <strong>Continuous</strong>. Lower <strong>Stream limit</strong> if the viewing device cannot decode smoothly; a codec unsupported by the browser is never requested.</p>
 <ul>
 <li><strong>Admission pacing:</strong> Admits up to <code>3</code> cameras per batch with a <code>40 ms</code> delay while additional cameras are queued, releasing replaced subscriptions before requesting replacements.</li>
 <li><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits (the capability snapshot does not expose a numeric server quota). A server-refused tile shows <strong>Server did not admit this stream</strong> while other admitted streams continue. If a subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state rather than retaining unconfirmed media work—lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</li>
 </ul>
 <h2 id="viewer-stream-switching-and-live-video-quality"><a class="header" href="#viewer-stream-switching-and-live-video-quality">Viewer stream switching and live video quality</a></h2>
-<p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. When a requested stream uses a codec the browser cannot decode, or live playback fails to start, Viewer falls back to a compatible stream and shows an explicit notice rather than silently hiding the mismatch.</p>
+<p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. Live H.265 over WebRTC SRTP requires Google Chrome on Windows (H.265 is not supported in Microsoft Edge on Windows). When a requested stream uses a codec the browser cannot decode, or live playback fails to start, Viewer falls back to a compatible stream and shows an explicit notice rather than silently hiding the mismatch.</p>
 <ul>
 <li><strong>Auto quality:</strong> Uses native RTP bandwidth feedback on the shared WebRTC connection, starting with Sub when available. KeepPeek reserves bandwidth for audio and manually selected video streams, then splits the remaining estimate across Auto video subscriptions—adding cameras can lower each Auto camera’s budget.</li>
 <li><strong>Keyframe-gated transitions:</strong> Auto waits for sustained headroom before upgrading and sustained pressure before downgrading. The current picture stays visible until the replacement supplies a compatible keyframe. An alternative missing codec configuration needed to verify compatibility (such as an unverified H.264 profile) is reported as unavailable rather than replacing a working stream.</li>

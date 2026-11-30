@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5b5a2d89.js";
+            window.path_to_searchindex_js = "searchindex-c9d0630f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-515efa10.js"></script>
@@ -297,7 +297,7 @@ Get-AuthenticodeSignature keeppeek-&lt;version&gt;-windows-x86_64-installer.exe
 <li><strong>Strict launcher CSP:</strong> <code>default-src 'self'</code> with no inline scripts, inline styles, <code>eval</code>, or wildcards.</li>
 <li><strong>Single-origin navigation and no popups:</strong> The Rust <code>on_navigation</code> guard permits only the bundled launcher origin (<code>tauri://localhost</code>, <code>http(s)://tauri.localhost</code>) and the verified server origin. Disallowed schemes (<code>file:</code>, <code>javascript:</code>, <code>data:</code>), embedded credentials, third-party origins, and all popup windows (<code>target="_blank"</code>, <code>window.open</code>) are blocked.</li>
 <li><strong>Server-enforced policy:</strong> Local/remote classification, cookies, CSRF tokens, bearer keys, camera grants, and privacy schedules remain enforced exclusively by the KeepPeek server.</li>
-<li><strong>Webview codec behavior:</strong> KeepPeek streams without transcoding. Windows <code>WebView2</code> matches Edge (H.264 standard; HEVC depends on OS video extensions and GPU). macOS <code>WKWebView</code> uses WebKit/VideoToolbox, which can reject non-standard H.264 profiles or high bitrates; retain a compatible H.264 substream. Unsupported codecs remain visibly reported by the UI. Both launcher and server UI preserve keyboard navigation, focus outlines, landmarks, and <code>role="alert"</code> / <code>role="status"</code> announcements.</li>
+<li><strong>Webview codec behavior:</strong> KeepPeek streams without transcoding. Windows <code>WebView2</code> matches Microsoft Edge (<code>H.264</code> live WebRTC is supported; <code>H.265</code> live WebRTC is <strong>not</strong> supported on Edge/<code>WebView2</code> on Windows even with OS HEVC extensions installed—use Google Chrome on Windows for live <code>H.265</code>, or configure an <code>H.264</code> stream). macOS <code>WKWebView</code> uses WebKit/VideoToolbox, which can reject non-standard H.264 profiles or high bitrates; retain a compatible H.264 substream. Unsupported codecs remain visibly reported by the UI. Both launcher and server UI preserve keyboard navigation, focus outlines, landmarks, and <code>role="alert"</code> / <code>role="status"</code> announcements.</li>
 </ul>
 <p>For local builds, signing scripts, automated contract tests, and recorded Windows benchmarks, see the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/desktop-app.md">desktop engineering guide</a>.</p>
 
