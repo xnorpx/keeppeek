@@ -14,11 +14,15 @@ use std::{
 };
 
 const MAX_AGE: Duration = Duration::from_millis(250);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Talkback {
     channel: u8,
     stream_id: Option<u32>,
     subscription_pending: bool,
+    negotiating_since: Option<Instant>,
+    reset_deadline: Option<Instant>,
     route: Option<TalkbackRoute>,
     queued_route: Option<TalkbackRoute>,
     pending: Option<AudioFrame>,
@@ -33,6 +37,8 @@ impl Talkback {
             channel,
             stream_id: None,
             subscription_pending: false,
+            negotiating_since: None,
+            reset_deadline: None,
             route: None,
             queued_route: None,
             pending: None,
@@ -93,6 +99,7 @@ impl Talkback {
             }
             TalkEvent::Configured => {
                 self.ready = self.blocks.is_some();
+                self.negotiating_since = None;
                 tracing::debug!(
                     channel = self.channel,
                     ready = self.ready,
@@ -101,7 +108,10 @@ impl Talkback {
             }
             // Reset is a reply to close(), which already discarded that route's audio.
             // A late reply can arrive after a replacement route has been configured.
-            TalkEvent::Reset | TalkEvent::Ability(_) => {}
+            TalkEvent::Reset => {
+                self.reset_deadline = None;
+            }
+            TalkEvent::Ability(_) => {}
         }
         Ok(())
     }
@@ -110,23 +120,65 @@ impl Talkback {
         self.route.is_some() || self.stream_id.is_some()
     }
 
+    pub(super) const fn is_subscription_pending(&self) -> bool {
+        self.subscription_pending
+    }
+
+    pub(super) fn retire_on_disconnect(&mut self, live: Option<&Publisher>, source: &str) {
+        self.pending = None;
+        self.blocks = None;
+        self.ready = false;
+        self.negotiating_since = None;
+        self.reset_deadline = None;
+        self.subscription_pending = false;
+        self.stream_id = None;
+        if let (Some(route), Some(live)) = (self.route.take(), live) {
+            live.fail_talkback_route(source, &route);
+        }
+    }
+
+    pub(super) fn subscription_rejected(
+        &mut self,
+        session: &mut BcSession,
+        live: Option<&Publisher>,
+        source: &str,
+    ) -> Result<(), reo_proto::BcError> {
+        self.subscription_pending = false;
+        self.fail(session, live, source)
+    }
+
     pub(super) fn fail(
         &mut self,
         session: &mut BcSession,
         live: Option<&Publisher>,
         source: &str,
     ) -> Result<(), reo_proto::BcError> {
+        self.fail_at(session, live, source, Instant::now())
+    }
+
+    fn fail_at(
+        &mut self,
+        session: &mut BcSession,
+        live: Option<&Publisher>,
+        source: &str,
+        now: Instant,
+    ) -> Result<(), reo_proto::BcError> {
         if let (Some(route), Some(live)) = (self.route.as_ref(), live) {
             live.fail_talkback_route(source, route);
         }
-        self.close(session)
+        self.close_at(session, now)
     }
 
-    pub(super) fn close(&mut self, session: &mut BcSession) -> Result<(), reo_proto::BcError> {
+    fn close_at(
+        &mut self,
+        session: &mut BcSession,
+        now: Instant,
+    ) -> Result<(), reo_proto::BcError> {
         self.pending = None;
         self.blocks = None;
         self.ready = false;
         self.route = None;
+        self.negotiating_since = None;
         // Only the pending subscription itself reserves the channel until its ID arrives.
         if let Some(stream_id) = self.stream_id.take() {
             tracing::debug!(
@@ -138,6 +190,7 @@ impl Talkback {
                 channel: self.channel,
             })))?;
             session.handle_input(Input::Command(Command::UnsubscribeStream { stream_id }))?;
+            self.reset_deadline = Some(now + RESET_TIMEOUT);
         }
         Ok(())
     }
@@ -187,32 +240,40 @@ impl Talkback {
         source: &str,
         now: Instant,
     ) -> Result<Option<Instant>, reo_proto::BcError> {
+        if let Some(deadline) = self.reset_deadline {
+            if now >= deadline {
+                // Force transport teardown when the camera fails to acknowledge talkback reset.
+                return Err(reo_proto::BcError::Protocol(
+                    "talkback reset acknowledgement timed out",
+                ));
+            }
+            return Ok(Some(deadline));
+        }
         if self
             .route
             .as_ref()
             .is_some_and(|route| !live.talkback_route_is_current(source, route))
         {
-            self.close(session)?;
+            self.close_at(session, now)?;
+            if let Some(deadline) = self.reset_deadline {
+                return Ok(Some(deadline));
+            }
         }
         if !self.subscription_pending
             && self.route.is_none()
             && let Some((route, frame)) = live.take_routed_talkback_audio(source, None)
         {
-            self.route = Some(route);
-            self.pending = Some(frame);
-            self.sequence = 0;
-            self.ready = false;
-            session.handle_input(Input::Command(Command::SubscribeStream(
-                StreamSubscription {
-                    channel: self.channel,
-                    stream_type: StreamType::Extern,
-                    expected_width: 0,
-                    expected_height: 0,
-                },
-            )))?;
-            self.subscription_pending = true;
+            self.start_route(session, route, frame, now)?;
         }
         if !self.ready {
+            if let Some(started) = self.negotiating_since {
+                let open_deadline = started + OPEN_TIMEOUT;
+                if now >= open_deadline {
+                    self.fail_at(session, Some(live), source, now)?;
+                    return Ok(self.reset_deadline);
+                }
+                return Ok(Some(open_deadline));
+            }
             return Ok(None);
         }
         let (Some(blocks), Some(route)) = (&mut self.blocks, &self.route) else {
@@ -239,6 +300,30 @@ impl Talkback {
         }
         Ok(Some(now + Duration::from_millis(20)))
     }
+
+    fn start_route(
+        &mut self,
+        session: &mut BcSession,
+        route: TalkbackRoute,
+        frame: AudioFrame,
+        now: Instant,
+    ) -> Result<(), reo_proto::BcError> {
+        self.route = Some(route);
+        self.pending = Some(frame);
+        self.sequence = 0;
+        self.ready = false;
+        self.negotiating_since = Some(now);
+        session.handle_input(Input::Command(Command::SubscribeStream(
+            StreamSubscription {
+                channel: self.channel,
+                stream_type: StreamType::Extern,
+                expected_width: 0,
+                expected_height: 0,
+            },
+        )))?;
+        self.subscription_pending = true;
+        Ok(())
+    }
 }
 
 pub(super) fn select_profile(
@@ -246,7 +331,7 @@ pub(super) fn select_profile(
     channel: u8,
 ) -> Result<TalkConfig, reo_proto::BcError> {
     ability.duplex_modes.retain(|mode| {
-        mode.eq_ignore_ascii_case("fullDuplex") || mode.eq_ignore_ascii_case("halfDuplex")
+        reo_proto::talk::is_full_duplex_mode(mode) || reo_proto::talk::is_half_duplex_mode(mode)
     });
     ability.audio_stream_modes.retain(|mode| {
         mode.eq_ignore_ascii_case("speaker") || mode.eq_ignore_ascii_case("followVideoStream")
@@ -508,7 +593,7 @@ mod tests {
             )))
             .unwrap();
         talkback.subscription_pending = true;
-        talkback.close(&mut session).unwrap();
+        talkback.close_at(&mut session, Instant::now()).unwrap();
         assert!(talkback.subscription_pending);
         let stream_id = loop {
             match session.poll_output(&mut transport_output).unwrap() {
@@ -685,5 +770,155 @@ mod tests {
         assert!(output.next_block(late).unwrap().is_none());
         output.push(&packet(&full, now), late);
         assert!(output.samples.is_empty());
+    }
+
+    #[test]
+    fn real_firmware_fdx_follow_video_profile_encodes_1024_sample_blocks() {
+        let mut ability = TalkAbility::default();
+        ability.duplex_modes.push("FDX".try_into().unwrap());
+        ability
+            .audio_stream_modes
+            .push("followVideoStream".try_into().unwrap());
+        ability.audio_profiles.push(TalkAudioProfile {
+            audio_type: "adpcm".try_into().unwrap(),
+            sample_rate: 16_000,
+            sample_precision: 16,
+            length_per_encoder: 1_024,
+            sound_track: "mono".try_into().unwrap(),
+        });
+
+        let config = select_profile(ability, 0).unwrap();
+        assert!(config.is_full_duplex());
+        assert_eq!(config.audio_stream_mode.as_str(), "followVideoStream");
+        let now = Instant::now();
+        let mut blocks = SpeakerBlocks::new(&config);
+        let samples = [250_i16; 512];
+        blocks.push(&packet(&samples, now), now);
+        let encoded = blocks.next_block(now).unwrap().unwrap();
+        assert_eq!(encoded.len(), 4 + 512);
+        blocks.record_send(now);
+        blocks.push(
+            &packet(&samples, now + Duration::from_millis(20)),
+            now + Duration::from_millis(20),
+        );
+        assert!(
+            blocks
+                .next_block(now + Duration::from_millis(63))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            blocks
+                .next_block(now + Duration::from_millis(64))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn opening_timeout_and_missing_reset_ack_enforce_bounds() {
+        use crate::webrtc::{ControlDispatch, ControlRequestHandler, SessionId, WebRtc};
+        use reo_proto::session::{BcSessionConfig, Event, Output};
+        use std::sync::{Arc, Mutex};
+
+        struct Handler(Mutex<Vec<(String, SessionId)>>);
+        impl ControlRequestHandler for Handler {
+            fn handle(&self, _: crate::api::proto::Request) -> ControlDispatch {
+                unreachable!()
+            }
+            fn talkback_source_failed(&self, source_id: &str, owner: SessionId) {
+                self.0.lock().unwrap().push((source_id.to_owned(), owner));
+            }
+        }
+
+        let now = Instant::now();
+        let webrtc = WebRtc::new();
+        let handler = Arc::new(Handler(Mutex::new(Vec::new())));
+        let trait_handler: Arc<dyn ControlRequestHandler> = handler.clone();
+        webrtc.set_control_handler(Arc::downgrade(&trait_handler));
+        let owner = SessionId::from_u64(99);
+        let live = webrtc.live();
+        assert!(live.arm_talkback(owner, &["cam-1".to_owned()]));
+
+        let mut session = BcSession::new(BcSessionConfig::default_client(), now);
+        let mut out = vec![0; reo_proto::DEFAULT_MEDIA_OUTPUT_BUFFER_SIZE];
+        let mut talkback = Talkback::new(0);
+        live.route_test_talkback_audio(owner, packet(&[1, 2], now));
+        let open_dl = talkback
+            .drive(&mut session, &live, "cam-1", now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(open_dl, now + OPEN_TIMEOUT);
+
+        let stream_id = loop {
+            match session.poll_output(&mut out).unwrap() {
+                Output::Event(Event::StreamSubscribed { stream_id, .. }) => break stream_id,
+                Output::TcpSend { .. } => {}
+                _ => panic!("expected external subscription"),
+            }
+        };
+        talkback.subscribed(stream_id, &mut session).unwrap();
+
+        let reset_dl = talkback
+            .drive(&mut session, &live, "cam-1", now + OPEN_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset_dl, now + OPEN_TIMEOUT + RESET_TIMEOUT);
+        assert!(!live.talkback_is_armed("cam-1"));
+        assert_eq!(handler.0.lock().unwrap().len(), 1);
+
+        assert!(matches!(
+            talkback.drive(&mut session, &live, "cam-1", reset_dl),
+            Err(reo_proto::BcError::Protocol(_))
+        ));
+
+        talkback
+            .observe(TalkEvent::Reset, &mut session, Some(&live), "cam-1")
+            .unwrap();
+        assert!(
+            talkback
+                .drive(&mut session, &live, "cam-1", reset_dl)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn retire_on_disconnect_notifies_owner_and_clears_route() {
+        use crate::webrtc::{ControlDispatch, ControlRequestHandler, SessionId, WebRtc};
+        use reo_proto::session::BcSessionConfig;
+        use std::sync::{Arc, Mutex};
+
+        struct Handler(Mutex<Vec<(String, SessionId)>>);
+        impl ControlRequestHandler for Handler {
+            fn handle(&self, _: crate::api::proto::Request) -> ControlDispatch {
+                unreachable!()
+            }
+            fn talkback_source_failed(&self, source_id: &str, owner: SessionId) {
+                self.0.lock().unwrap().push((source_id.to_owned(), owner));
+            }
+        }
+
+        let now = Instant::now();
+        let webrtc = WebRtc::new();
+        let handler = Arc::new(Handler(Mutex::new(Vec::new())));
+        let trait_handler: Arc<dyn ControlRequestHandler> = handler.clone();
+        webrtc.set_control_handler(Arc::downgrade(&trait_handler));
+        let owner = SessionId::from_u64(77);
+        let live = webrtc.live();
+        assert!(live.arm_talkback(owner, &["cam-1".to_owned()]));
+        live.route_test_talkback_audio(owner, packet(&[3, 4], now));
+
+        let mut session = BcSession::new(BcSessionConfig::default_client(), now);
+        let mut talkback = Talkback::new(0);
+        talkback.drive(&mut session, &live, "cam-1", now).unwrap();
+        talkback.retire_on_disconnect(Some(&live), "cam-1");
+
+        assert!(!talkback.has_active_route());
+        assert!(!live.talkback_is_armed("cam-1"));
+        assert_eq!(
+            handler.0.lock().unwrap().as_slice(),
+            &[("cam-1".to_owned(), owner)]
+        );
     }
 }

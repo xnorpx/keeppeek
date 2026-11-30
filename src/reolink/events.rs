@@ -5,6 +5,7 @@ use reo_proto::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::mpsc::{SyncSender, TrySendError},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -18,6 +19,35 @@ use super::{
 
 const PENDING_ENDINGS_MAX: usize = 128;
 const ENDINGS_PER_TICK: usize = 4;
+const DOORBELL_PRESS_DEDUP_WINDOW: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Default)]
+pub(super) struct DoorbellPressState {
+    active: bool,
+    last_press: Option<Instant>,
+}
+
+impl DoorbellPressState {
+    pub(super) fn trigger(&mut self, now: Instant) -> bool {
+        let was_active = self.active;
+        self.active = true;
+        if was_active {
+            return false;
+        }
+        if self
+            .last_press
+            .is_some_and(|last| now.saturating_duration_since(last) < DOORBELL_PRESS_DEDUP_WINDOW)
+        {
+            return false;
+        }
+        self.last_press = Some(now);
+        true
+    }
+
+    pub(super) const fn clear(&mut self) {
+        self.active = false;
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Policy {
@@ -158,55 +188,71 @@ impl ReolinkLoop {
         events: &[AlarmEventData],
         record_motion: bool,
         active: &mut HashMap<String, String>,
+        doorbell_press: &mut DoorbellPressState,
+    ) -> Vec<String> {
+        self.record_alarm_events_at(
+            events,
+            record_motion,
+            active,
+            doorbell_press,
+            Instant::now(),
+            unix_time_ms(),
+        )
+    }
+
+    pub(super) fn record_alarm_events_at(
+        &self,
+        events: &[AlarmEventData],
+        record_motion: bool,
+        active: &mut HashMap<String, String>,
+        doorbell_press: &mut DoorbellPressState,
+        now: Instant,
+        now_ms: i64,
     ) -> Vec<String> {
         let mut started_ids = Vec::with_capacity(4);
         let mut received_alarm = false;
         let mut received_active_alarm = false;
         let mut received_motion_state = false;
+        let mut saw_visitor = false;
         for data in events {
             if data.channel != self.channel {
                 continue;
             }
             received_alarm = true;
-            received_motion_state |= [
-                data.status.as_str(),
-                data.alarm_type.as_str(),
-                data.ai_types.as_str(),
-            ]
-            .into_iter()
-            .filter(|value| !value.is_empty())
-            .any(|value| {
-                !value
-                    .split(',')
-                    .map(str::trim)
-                    .all(|kind| kind.eq_ignore_ascii_case("visitor"))
-            });
+            received_motion_state |= alarm_carries_non_visitor_state(data);
             for kind in alarm_event_kinds(data, record_motion) {
                 received_active_alarm = true;
                 if kind == "doorbell_press" {
-                    let event_id = self.start_alarm_event(kind, active);
-                    let _ = self.tx.send(KeepPeekEvent::TimelineEventEnded {
-                        id: event_id,
-                        end_time_ms: unix_time_ms(),
-                    });
-                    active.remove("doorbell_press");
+                    saw_visitor = true;
+                    if doorbell_press.trigger(now) {
+                        let event_id = self.emit_alarm_started(kind, now_ms);
+                        let _ = self.tx.send(KeepPeekEvent::TimelineEventEnded {
+                            id: event_id.clone(),
+                            end_time_ms: now_ms,
+                        });
+                        started_ids.push(event_id);
+                    }
                     continue;
                 }
                 if active.contains_key(&kind) {
                     continue;
                 }
-                started_ids.push(self.start_alarm_event(kind, active));
+                let event_id = self.emit_alarm_started(kind.clone(), now_ms);
+                active.insert(kind, event_id.clone());
+                started_ids.push(event_id);
             }
         }
+        if received_alarm && !saw_visitor {
+            doorbell_press.clear();
+        }
         if received_alarm && received_motion_state && !received_active_alarm {
-            end_active_motion_events(&self.tx, active, unix_time_ms());
+            end_active_motion_events(&self.tx, active, now_ms);
         }
         started_ids
     }
 
-    fn start_alarm_event(&self, kind: String, active: &mut HashMap<String, String>) -> String {
+    fn emit_alarm_started(&self, kind: String, start_time_ms: i64) -> String {
         let event_id = random_event_id();
-        active.insert(kind.clone(), event_id.clone());
         let icon_key = event_icon(None, &kind).key.to_owned();
         let event = TimelineEvent {
             id: event_id.clone(),
@@ -215,7 +261,7 @@ impl ReolinkLoop {
             stream: None,
             source: EventSource::Camera,
             kind,
-            start_time_ms: unix_time_ms(),
+            start_time_ms,
             end_time_ms: None,
             confidence: None,
             bbox: None,
@@ -234,6 +280,22 @@ impl ReolinkLoop {
         });
         event_id
     }
+}
+
+fn alarm_carries_non_visitor_state(data: &AlarmEventData) -> bool {
+    let fields = [
+        data.status.as_str(),
+        data.alarm_type.as_str(),
+        data.ai_types.as_str(),
+    ];
+    fields.into_iter().all(str::is_empty)
+        || fields.into_iter().filter(|v| !v.is_empty()).any(|value| {
+            !value
+                .split(',')
+                .map(str::trim)
+                .filter(|kind| !kind.is_empty())
+                .all(|kind| super::normalize_alarm_kind(kind) == "doorbell_press")
+        })
 }
 
 #[cfg(test)]
@@ -866,13 +928,14 @@ mod vendor_event_policy {
         let (sent, received) = mpsc::sync_channel(4);
         let camera = camera_loop(sent);
         let mut active = HashMap::new();
+        let mut press = super::DoorbellPressState::default();
         let alarm = reo_proto::alarm::AlarmEventData {
             channel: 2,
             status: "MD".try_into().unwrap(),
             ai_types: "people".try_into().unwrap(),
             ..Default::default()
         };
-        let started = camera.record_alarm_events(&[alarm], false, &mut active);
+        let started = camera.record_alarm_events(&[alarm], false, &mut active, &mut press);
         assert_eq!(started.len(), 1);
         assert!(matches!(received.try_recv().unwrap(),
             KeepPeekEvent::TimelineEventStarted { event }
@@ -882,7 +945,12 @@ mod vendor_event_policy {
             status: "none".try_into().unwrap(),
             ..Default::default()
         };
-        camera.record_alarm_events(std::slice::from_ref(&inactive), false, &mut active);
+        camera.record_alarm_events(
+            std::slice::from_ref(&inactive),
+            false,
+            &mut active,
+            &mut press,
+        );
         assert_eq!(active.len(), 1);
         assert!(matches!(
             received.try_recv(),
@@ -893,15 +961,181 @@ mod vendor_event_policy {
             channel: 2,
             ..inactive
         };
-        camera.record_alarm_events(std::slice::from_ref(&inactive), false, &mut active);
+        camera.record_alarm_events(
+            std::slice::from_ref(&inactive),
+            false,
+            &mut active,
+            &mut press,
+        );
 
         assert!(active.is_empty());
         assert!(matches!(received.try_recv().unwrap(),
             KeepPeekEvent::TimelineEventEnded { id, .. } if id == started[0]));
-        camera.record_alarm_events(&[inactive], false, &mut active);
+        camera.record_alarm_events(&[inactive], false, &mut active, &mut press);
         assert!(matches!(
             received.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+    }
+
+    #[test]
+    fn visitor_press_emits_finite_snapshot_event_deduplicates_and_preserves_ai_state() {
+        let (sent, received) = mpsc::sync_channel(16);
+        let camera = camera_loop(sent);
+        let mut active = HashMap::new();
+        let mut press = super::DoorbellPressState::default();
+        let t0 = Instant::now();
+
+        let person_pkg = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "MD".try_into().unwrap(),
+            ai_types: "people,package".try_into().unwrap(),
+            ..Default::default()
+        };
+        let initial = camera.record_alarm_events_at(
+            std::slice::from_ref(&person_pkg),
+            true,
+            &mut active,
+            &mut press,
+            t0,
+            1_000,
+        );
+        assert_eq!(initial.len(), 3);
+        assert_eq!(active.len(), 3);
+        while received.try_recv().is_ok() {}
+
+        let visitor = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "visitor".try_into().unwrap(),
+            ..Default::default()
+        };
+        let wrong_channel_visitor = reo_proto::alarm::AlarmEventData {
+            channel: 1,
+            status: "visitor".try_into().unwrap(),
+            ..Default::default()
+        };
+        let press_ids = camera.record_alarm_events_at(
+            &[wrong_channel_visitor, visitor.clone()],
+            true,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_millis(100),
+            1_100,
+        );
+        assert_eq!(press_ids.len(), 1);
+        assert_eq!(active.len(), 3);
+        assert!(!active.contains_key("doorbell_press"));
+        assert!(matches!(
+            received.try_recv().unwrap(),
+            KeepPeekEvent::TimelineEventStarted { event }
+                if event.id == press_ids[0] && event.kind == "doorbell_press" && event.start_time_ms == 1_100
+        ));
+        assert!(matches!(
+            received.try_recv().unwrap(),
+            KeepPeekEvent::TimelineEventEnded { id, end_time_ms: 1_100 } if id == press_ids[0]
+        ));
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        // Repeated visitor packet while active must not duplicate.
+        assert!(
+            camera
+                .record_alarm_events_at(
+                    std::slice::from_ref(&visitor),
+                    true,
+                    &mut active,
+                    &mut press,
+                    t0 + Duration::from_secs(1),
+                    2_000,
+                )
+                .is_empty()
+        );
+        // Clear visitor while keeping person+package active, then replay within 5s.
+        assert!(
+            camera
+                .record_alarm_events_at(
+                    std::slice::from_ref(&person_pkg),
+                    true,
+                    &mut active,
+                    &mut press,
+                    t0 + Duration::from_secs(2),
+                    3_000,
+                )
+                .is_empty()
+        );
+        assert_eq!(active.len(), 3);
+        assert!(
+            camera
+                .record_alarm_events_at(
+                    std::slice::from_ref(&visitor),
+                    true,
+                    &mut active,
+                    &mut press,
+                    t0 + Duration::from_secs(3),
+                    4_000,
+                )
+                .is_empty()
+        );
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        // Clear and re-press after the dedup window produces a second distinct press + snapshot.
+        let idle = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "none".try_into().unwrap(),
+            ..Default::default()
+        };
+        camera.record_alarm_events_at(
+            std::slice::from_ref(&idle),
+            true,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_secs(6),
+            7_000,
+        );
+        assert!(active.is_empty());
+        while received.try_recv().is_ok() {}
+        let second = camera.record_alarm_events_at(
+            std::slice::from_ref(&visitor),
+            true,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_secs(7),
+            8_000,
+        );
+        assert_eq!(second.len(), 1);
+        assert_ne!(second[0], press_ids[0]);
+
+        // An all-empty inactive packet also clears active motion/AI without affecting past presses.
+        let mut active_person = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "MD".try_into().unwrap(),
+            ai_types: "people".try_into().unwrap(),
+            ..Default::default()
+        };
+        camera.record_alarm_events_at(
+            std::slice::from_ref(&active_person),
+            false,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_secs(8),
+            9_000,
+        );
+        assert_eq!(active.len(), 1);
+        active_person.status.clear();
+        active_person.ai_types.clear();
+        camera.record_alarm_events_at(
+            std::slice::from_ref(&active_person),
+            false,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_secs(9),
+            10_000,
+        );
+        assert!(active.is_empty());
     }
 }

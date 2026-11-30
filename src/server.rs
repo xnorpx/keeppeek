@@ -8383,6 +8383,13 @@ fn play_camera_audio_asset(
             "camera audio asset not found",
         ));
     }
+    if state.webrtc.live().talkback_is_armed(source_id) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "cannot play doorbell audio while talkback is active on this camera",
+        ));
+    }
     let control = camera.control.as_ref().ok_or_else(|| {
         ControlCommandError::new(
             proto::ErrorCode::UnsupportedRequest,
@@ -8390,18 +8397,20 @@ fn play_camera_audio_asset(
             "camera audio assets are unsupported for this camera",
         )
     })?;
-    let client = logged_in_reolink(control).map_err(|error| {
+    let mut client = logged_in_reolink(control).map_err(|error| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             502,
             format!("camera audio login failed: {error}"),
         )
     })?;
+    let channel = u32::from(crate::reolink::CONFIGURED_CHANNEL);
     let result = if quick_reply {
-        client.quick_reply_play(0, asset_id)
+        client.quick_reply_play(channel, asset_id)
     } else {
-        client.ding_dong_play(asset_id)
+        client.ding_dong_play(channel, asset_id)
     };
+    let _ = client.logout();
     result.map_err(|error| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
@@ -17274,6 +17283,201 @@ mod tests {
 
         stop.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn play_camera_audio_asset_rejects_active_talkback_and_succeeds_after_stop() {
+        let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&commands);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let command = request.get_param("cmd").unwrap_or_default();
+            if command != "Login" {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(command.clone());
+            }
+            let value = match command.as_str() {
+                "Login" => serde_json::json!({ "Token": { "name": "audio-test-token" } }),
+                _ => serde_json::json!({}),
+            };
+            Response::json(&serde_json::json!([{ "cmd": command, "code": 0, "value": value }]))
+        })
+        .unwrap();
+        let address = server.server_addr();
+        let (worker, stop) = server.stoppable();
+
+        let state = media_test_state();
+        {
+            let mut cameras = state
+                .cameras
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cameras[0].info.is_reolink = true;
+            cameras[0].info.capabilities.two_way_audio = true;
+            cameras[0].reolink_talk_permitted = true;
+            cameras[0].reolink_profile_verified = true;
+            cameras[0].info.capabilities.quick_replies = vec![crate::cameras::CameraAudioAsset {
+                asset_id: "1".to_owned(),
+                display_name: "Hello".to_owned(),
+            }];
+            cameras[0].info.capabilities.chimes = vec![crate::cameras::CameraAudioAsset {
+                asset_id: "2".to_owned(),
+                display_name: "Hallway".to_owned(),
+            }];
+            cameras[0].control = Some(CameraControl {
+                ip: address.ip(),
+                username: "operator".to_owned(),
+                password: "secret".to_owned(),
+                http_port: Some(address.port()),
+            });
+        }
+        let owner = SessionId::from_u64(51);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(owner, local_test_session());
+        let handler = test_control_handler(state);
+
+        let unknown = handler.handle_for_session(
+            owner,
+            proto::Request {
+                request_id: 201,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(camera_control_command::Action::PlayQuickReply(
+                            proto::PlayQuickReply {
+                                source_id: "127.0.0.1".to_owned(),
+                                asset_id: "99".to_owned(),
+                            },
+                        )),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            unknown.response.result,
+            Some(control_response::Result::Error(ref error))
+                if error.code == proto::ErrorCode::NotFound as i32
+        ));
+
+        let start = handler.handle_for_session(
+            owner,
+            proto::Request {
+                request_id: 202,
+                command: Some(control_request::Command::TalkbackCommand(
+                    proto::TalkbackCommand {
+                        action: Some(proto::talkback_command::Action::Start(
+                            proto::StartTalkback {
+                                target: Some(proto::TalkbackTarget {
+                                    selection: Some(proto::talkback_target::Selection::SourceId(
+                                        "127.0.0.1".to_owned(),
+                                    )),
+                                }),
+                            },
+                        )),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            start.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+
+        for (request_id, action) in [
+            (
+                203,
+                camera_control_command::Action::PlayQuickReply(proto::PlayQuickReply {
+                    source_id: "127.0.0.1".to_owned(),
+                    asset_id: "1".to_owned(),
+                }),
+            ),
+            (
+                204,
+                camera_control_command::Action::PlayChime(proto::PlayChime {
+                    source_id: "127.0.0.1".to_owned(),
+                    asset_id: "2".to_owned(),
+                }),
+            ),
+        ] {
+            let blocked = handler.handle_for_session(
+                owner,
+                proto::Request {
+                    request_id,
+                    command: Some(control_request::Command::CameraControlCommand(
+                        proto::CameraControlCommand {
+                            action: Some(action),
+                        },
+                    )),
+                },
+            );
+            assert!(matches!(
+                blocked.response.result,
+                Some(control_response::Result::Error(ref error))
+                    if error.code == proto::ErrorCode::Rejected as i32
+            ));
+        }
+        assert!(commands.lock().unwrap().is_empty());
+
+        let stop_talk = handler.handle_for_session(
+            owner,
+            proto::Request {
+                request_id: 205,
+                command: Some(control_request::Command::TalkbackCommand(
+                    proto::TalkbackCommand {
+                        action: Some(proto::talkback_command::Action::Stop(
+                            proto::StopTalkback {},
+                        )),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            stop_talk.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+
+        for (request_id, action) in [
+            (
+                206,
+                camera_control_command::Action::PlayQuickReply(proto::PlayQuickReply {
+                    source_id: "127.0.0.1".to_owned(),
+                    asset_id: "1".to_owned(),
+                }),
+            ),
+            (
+                207,
+                camera_control_command::Action::PlayChime(proto::PlayChime {
+                    source_id: "127.0.0.1".to_owned(),
+                    asset_id: "2".to_owned(),
+                }),
+            ),
+        ] {
+            let ok = handler.handle_for_session(
+                owner,
+                proto::Request {
+                    request_id,
+                    command: Some(control_request::Command::CameraControlCommand(
+                        proto::CameraControlCommand {
+                            action: Some(action),
+                        },
+                    )),
+                },
+            );
+            assert!(matches!(
+                ok.response.result,
+                Some(control_response::Result::Ok(_))
+            ));
+        }
+
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            commands.lock().unwrap().as_slice(),
+            &["QuickReplyPlay", "Logout", "DingDongOpt", "Logout"]
+        );
     }
 
     #[test]

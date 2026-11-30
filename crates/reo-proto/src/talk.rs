@@ -51,6 +51,18 @@ pub struct TalkAbility {
     pub audio_profiles: ArrayVec<TalkAudioProfile, TALK_PROFILE_CAP>,
 }
 
+/// Return whether `mode` identifies a full-duplex talkback link.
+#[must_use]
+pub const fn is_full_duplex_mode(mode: &str) -> bool {
+    mode.eq_ignore_ascii_case("fullDuplex") || mode.eq_ignore_ascii_case("FDX")
+}
+
+/// Return whether `mode` identifies a half-duplex talkback link.
+#[must_use]
+pub const fn is_half_duplex_mode(mode: &str) -> bool {
+    mode.eq_ignore_ascii_case("halfDuplex") || mode.eq_ignore_ascii_case("HDX")
+}
+
 impl TalkAbility {
     /// Select the preferred ADPCM configuration for `channel`.
     ///
@@ -72,7 +84,7 @@ impl TalkAbility {
             .ok_or(BcError::Protocol(
                 "camera does not advertise ADPCM talkback",
             ))?;
-        let duplex = preferred_mode(&self.duplex_modes, "fullDuplex")?;
+        let duplex = preferred_mode_by(&self.duplex_modes, is_full_duplex_mode)?;
         let audio_stream_mode = preferred_mode(&self.audio_stream_modes, "speaker")?;
         Ok(TalkConfig {
             channel,
@@ -94,6 +106,14 @@ pub struct TalkConfig {
     pub audio_stream_mode: ArrayString<TALK_TEXT_CAP>,
     /// Selected ADPCM input profile.
     pub audio_profile: TalkAudioProfile,
+}
+
+impl TalkConfig {
+    /// Return whether the negotiated session uses full-duplex audio.
+    #[must_use]
+    pub fn is_full_duplex(&self) -> bool {
+        is_full_duplex_mode(self.duplex.as_str())
+    }
 }
 
 /// Commands for an established external talkback connection.
@@ -333,6 +353,10 @@ pub(crate) fn command_header(
 }
 
 pub(crate) fn matches_probe_channel(extension: &[u8], channel: u8) -> bool {
+    if extension.is_empty() {
+        // Standalone channel-0 cameras omit the XML extension on ability replies.
+        return channel == 0;
+    }
     let mut matches = false;
     let mut count = 0;
     let parsed = crate::xml::parse_xml(extension, |name, value| {
@@ -397,9 +421,16 @@ fn preferred_mode(
     modes: &ArrayVec<ArrayString<TALK_TEXT_CAP>, TALK_MODE_CAP>,
     preferred: &str,
 ) -> Result<ArrayString<TALK_TEXT_CAP>, BcError> {
+    preferred_mode_by(modes, |mode| mode.eq_ignore_ascii_case(preferred))
+}
+
+fn preferred_mode_by(
+    modes: &ArrayVec<ArrayString<TALK_TEXT_CAP>, TALK_MODE_CAP>,
+    matches: impl Fn(&str) -> bool,
+) -> Result<ArrayString<TALK_TEXT_CAP>, BcError> {
     modes
         .iter()
-        .find(|mode| mode.eq_ignore_ascii_case(preferred))
+        .find(|mode| matches(mode.as_str()))
         .or_else(|| modes.first())
         .cloned()
         .ok_or(BcError::Protocol("camera returned no usable talkback mode"))
@@ -517,5 +548,82 @@ mod tests {
         );
         assert_eq!(&output[12..17], adpcm);
         assert!(output[17..len].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn parses_real_firmware_fdx_ability_and_selects_profile() {
+        let ability = parse_ability(
+            br#"<?xml version="1.0" encoding="UTF-8" ?>
+<body>
+<TalkAbility version="1.1">
+<duplexList>
+<duplex>FDX</duplex>
+</duplexList>
+<audioStreamModeList>
+<audioStreamMode>followVideoStream</audioStreamMode>
+</audioStreamModeList>
+<audioConfigList>
+<audioConfig>
+<priority>0</priority>
+<audioType>adpcm</audioType>
+<sampleRate>16000</sampleRate>
+<samplePrecision>16</samplePrecision>
+<lengthPerEncoder>1024</lengthPerEncoder>
+<soundTrack>mono</soundTrack>
+</audioConfig>
+</audioConfigList>
+</TalkAbility>
+</body>"#,
+        )
+        .unwrap();
+
+        let config = ability.select_adpcm(0).unwrap();
+        assert_eq!(config.duplex.as_str(), "FDX");
+        assert!(config.is_full_duplex());
+        assert_eq!(config.audio_stream_mode.as_str(), "followVideoStream");
+        assert_eq!(config.audio_profile.sample_rate, 16_000);
+        assert_eq!(config.audio_profile.length_per_encoder, 1024);
+    }
+
+    #[test]
+    fn prefers_fdx_over_hdx_and_reports_half_duplex_honestly() {
+        let mixed = parse_ability(
+            br#"<body><TalkAbility version="1.1"><duplexList><duplex>HDX</duplex><duplex>FDX</duplex></duplexList><audioStreamModeList><audioStreamMode>followVideoStream</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>1024</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#,
+        )
+        .unwrap();
+        let selected = mixed.select_adpcm(0).unwrap();
+        assert_eq!(selected.duplex.as_str(), "FDX");
+        assert!(selected.is_full_duplex());
+
+        let half_only = parse_ability(
+            br#"<body><TalkAbility version="1.1"><duplexList><duplex>HDX</duplex></duplexList><audioStreamModeList><audioStreamMode>speaker</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>8000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>320</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#,
+        )
+        .unwrap();
+        let selected_half = half_only.select_adpcm(0).unwrap();
+        assert_eq!(selected_half.duplex.as_str(), "HDX");
+        assert!(!selected_half.is_full_duplex());
+        assert!(is_half_duplex_mode("HDX"));
+        assert!(is_half_duplex_mode("halfDuplex"));
+    }
+
+    #[test]
+    fn adpcm_encoder_preserves_predictor_continuity_and_rejects_odd_or_empty_blocks() {
+        let mut encoder = ImaAdpcmEncoder::default();
+        assert!(matches!(
+            encoder.encode_block(&[], &mut [0; 16]),
+            Err(BcError::Protocol(_))
+        ));
+        assert!(matches!(
+            encoder.encode_block(&[100], &mut [0; 16]),
+            Err(BcError::Protocol(_))
+        ));
+        let mut first = [0_u8; 8];
+        let mut second = [0_u8; 8];
+        encoder
+            .encode_block(&[1000, -1000, 500, -500], &mut first)
+            .unwrap();
+        encoder.encode_block(&[250, -250], &mut second).unwrap();
+        assert_eq!(&first[..4], &[0, 0, 0, 0]);
+        assert_ne!(&second[..3], &[0, 0, 0]);
     }
 }

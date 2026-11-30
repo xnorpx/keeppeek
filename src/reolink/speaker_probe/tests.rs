@@ -192,8 +192,40 @@ fn discovery_falls_back_to_extern_stream_when_direct_query_is_rejected() {
             },
             &mut xml,
         );
+        let (stop_req, _) = take_packet(&mut socket);
+        assert_eq!(stop_req.msg_id, reo_proto::COMMAND_PREVIEW_STOP);
         assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
     });
     assert!(compatible(address, "viewer", &password, CHANNEL).unwrap());
+    camera.join().unwrap();
+}
+
+#[test]
+fn channel_zero_discovery_accepts_real_firmware_fdx_with_empty_extension() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let password = Uuid::new_v4().simple().to_string();
+    let expected_password = password.clone();
+    let camera = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        authenticate(&mut socket, &expected_password);
+        let (request, _) = take_packet(&mut socket);
+        assert_eq!(request.msg_id, COMMAND_TALK_CAPABILITIES);
+        assert_eq!(request.channel_id(), 0);
+        let mut xml = br#"<body><TalkAbility version="1.1"><duplexList><duplex>FDX</duplex></duplexList><audioStreamModeList><audioStreamMode>followVideoStream</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><priority>0</priority><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>1024</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#.to_vec();
+        send_packet(
+            &mut socket,
+            PacketHeader {
+                body_len: xml.len() as u32,
+                status_class: make_status(BC_CLASS_MODERN_EXT, 200),
+                extension: Some(0),
+                ..request
+            },
+            &mut xml,
+        );
+        assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+    });
+    assert!(compatible(address, "viewer", &password, 0).unwrap());
     camera.join().unwrap();
 }
