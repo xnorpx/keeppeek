@@ -285,4 +285,6 @@ fn builder_accepts_self_signed_tls_opt_in_and_reports_transport_errors() {
         .unwrap();
     let err = client.get("/ISAPI/System/deviceInfo").unwrap_err();
     assert!(err.is_transport(), "expected transport error, got {err}");
+    let invalid_origin = Client::new("ftp://127.0.0.1", credentials()).unwrap_err();
+    assert!(!invalid_origin.is_transport());
 }

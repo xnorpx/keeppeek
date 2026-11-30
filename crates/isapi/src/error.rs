@@ -158,3 +158,28 @@ impl From<std::io::Error> for Error {
         Self::new(Kind::Io(kind))
     }
 }
+
+#[cfg(all(test, feature = "ureq"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_transport_matches_only_io_errors() {
+        assert!(Error::new(Kind::Io(std::io::ErrorKind::TimedOut)).is_transport());
+        assert!(Error::new(Kind::Io(std::io::ErrorKind::ConnectionRefused)).is_transport());
+        for kind in [
+            Kind::InvalidInput,
+            Kind::Authentication,
+            Kind::Limit,
+            Kind::Protocol,
+            Kind::DeviceStatus(4),
+            Kind::Cancelled,
+            Kind::HttpStatus(500),
+        ] {
+            assert!(
+                !Error::new(kind).is_transport(),
+                "expected non-transport error for {kind:?}"
+            );
+        }
+    }
+}

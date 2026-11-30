@@ -620,7 +620,7 @@ fn update_camera_device_settings_schema() -> Value {
                 "properties": {
                     "encoder": {
                         "type": "object",
-                        "description": "Encoder stream settings (keyframe_interval: \"lowest\", keyframe_interval_secs, gov_length; plus stream/stream_id and width/height/bitrate_kbps/frame_rate_hundredths on ISAPI/ONVIF)."
+                        "description": "Encoder stream settings (keyframe_interval: \"lowest\", keyframe_interval_secs, gov_length; Reolink adds stream; ISAPI adds stream_id, width, height, bitrate_kbps, frame_rate_hundredths; ONVIF adds token, width, height, quality, bitrate_limit, frame_rate_limit)."
                     },
                     "imaging": { "type": "object" },
                     "lighting": { "type": "object" },

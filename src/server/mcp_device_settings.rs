@@ -632,11 +632,35 @@ fn https_candidate_port(
     explicit_http_port: Option<u16>,
     discovered_https_port: Option<u16>,
 ) -> (Option<u16>, bool) {
+    let discovered = discovered_https_port.filter(|port| *port != 0);
     match explicit_http_port {
         Some(443) => (Some(443), false),
-        None | Some(80) => (Some(discovered_https_port.unwrap_or(443)), true),
-        Some(_) => (discovered_https_port, true),
+        None | Some(80) => (Some(discovered.unwrap_or(443)), true),
+        Some(_) => (discovered, true),
     }
+}
+
+fn collect_verified_sections(
+    after: Result<DeviceSnapshot, ControlCommandError>,
+    sections: &[String],
+) -> (Map<String, Value>, Vec<String>) {
+    let mut verified = Map::new();
+    let mut warnings = Vec::new();
+    match after {
+        Ok(snapshot) => {
+            for section in sections {
+                if let Some(value) = snapshot.settings.get(section).filter(|v| !v.is_null()) {
+                    verified.insert(section.clone(), value.clone());
+                } else {
+                    warnings.push(format!(
+                        "read-back verification did not return updated section '{section}'"
+                    ));
+                }
+            }
+        }
+        Err(_) => warnings.push("post-write read-back verification failed".to_owned()),
+    }
+    (verified, warnings)
 }
 
 fn open_reolink_client(
@@ -678,6 +702,7 @@ fn open_reolink_client(
                 tracing::debug!(ip = %ip, port, "Reolink HTTPS probe failed; falling back to HTTP");
             }
             Err(ReolinkLoginError::Transport(_)) => {
+                let _ = remaining_timeout(deadline)?;
                 return Err(unavailable("Reolink HTTPS connection failed"));
             }
         }
@@ -960,9 +985,17 @@ fn update_reolink_settings(
         )));
     }
     let apply_result = apply_reolink_plan(&client, &plan, deadline);
+    let readback = if apply_result.is_ok() {
+        Some(read_reolink_snapshot(&client, deadline).map(|(snapshot, _)| snapshot))
+    } else {
+        None
+    };
     let _ = client.logout();
     apply_result?;
-    let (verified, warnings) = readback_reolink_verified(camera, &plan.sections, deadline);
+    let (verified, warnings) = match readback {
+        Some(after) => collect_verified_sections(after, &plan.sections),
+        None => (Map::new(), Vec::new()),
+    };
     Ok(UpdateOutcome {
         validated: true,
         diff_before,
@@ -1015,30 +1048,6 @@ fn clear_reolink_section(plan: &mut ReolinkPlan, section: &str) {
         "ptz" => plan.ptz_guard = None,
         _ => {}
     }
-}
-
-fn readback_reolink_verified(
-    camera: &CameraEntry,
-    sections: &[String],
-    deadline: Instant,
-) -> (Map<String, Value>, Vec<String>) {
-    let mut verified = Map::new();
-    let mut warnings = Vec::new();
-    match read_reolink_settings(camera, deadline) {
-        Ok(after) => {
-            for section in sections {
-                if let Some(value) = after.settings.get(section).filter(|v| !v.is_null()) {
-                    verified.insert(section.clone(), value.clone());
-                } else {
-                    warnings.push(format!(
-                        "read-back verification did not return updated section '{section}'"
-                    ));
-                }
-            }
-        }
-        Err(_) => warnings.push("post-write read-back verification failed".to_owned()),
-    }
-    (verified, warnings)
 }
 
 fn validate_reolink_plan(
@@ -1598,6 +1607,7 @@ fn open_isapi_client(
                 );
             }
             Err(err) if err.is_transport() => {
+                let _ = remaining_timeout(deadline)?;
                 return Err(unavailable("Hikvision ISAPI HTTPS connection failed"));
             }
             Err(_) => return Ok((client, route)),
@@ -1619,6 +1629,14 @@ fn read_isapi_settings(
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
     let (mut client, route) = open_isapi_client(camera, deadline)?;
+    read_isapi_snapshot(&mut client, route.channel, deadline)
+}
+
+fn read_isapi_snapshot(
+    client: &mut ::isapi::blocking::Client,
+    channel: u32,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
     let mut supported = Vec::new();
     let mut settings = empty_sections_map();
     let _ = remaining_timeout(deadline)?;
@@ -1628,7 +1646,7 @@ fn read_isapi_settings(
         supported.push("encoder");
         let mut items = Vec::with_capacity(streams.len().min(ISAPI_STREAMS_MAX));
         for stream in streams.iter().take(ISAPI_STREAMS_MAX) {
-            let gov_range = read_isapi_stream_gov_range(&mut client, stream.id(), deadline);
+            let gov_range = read_isapi_stream_gov_range(client, stream.id(), deadline);
             items.push(isapi_stream_json(stream, gov_range.map(|(a, b)| [a, b])));
         }
         settings.insert(
@@ -1646,7 +1664,7 @@ fn read_isapi_settings(
         );
     }
     let _ = remaining_timeout(deadline)?;
-    if let Some(motion) = read_isapi_motion(&mut client, route.channel, deadline) {
+    if let Some(motion) = read_isapi_motion(client, channel, deadline) {
         supported.push("motion");
         settings.insert("motion".to_owned(), motion);
     }
@@ -1658,7 +1676,7 @@ fn read_isapi_settings(
         settings.insert("time".to_owned(), isapi_time_json(&time));
     }
     let _ = remaining_timeout(deadline)?;
-    if let Some(ptz) = read_isapi_ptz(&mut client, route.channel, deadline) {
+    if let Some(ptz) = read_isapi_ptz(client, channel, deadline) {
         supported.push("ptz");
         settings.insert("ptz".to_owned(), ptz);
     }
@@ -1682,7 +1700,8 @@ fn read_isapi_stream_gov_range(
     let field = caps.field(&["Video", "GovLength"]).ok().flatten()?;
     let min = field.minimum().and_then(|v| u32::try_from(v).ok())?;
     let max = field.maximum().and_then(|v| u32::try_from(v).ok())?;
-    (min >= 1 && min <= max).then_some((min, max))
+    (min >= 1 && min <= ISAPI_GOV_LENGTH_MAX && min <= max)
+        .then_some((min, max.min(ISAPI_GOV_LENGTH_MAX)))
 }
 
 fn isapi_stream_json(stream: &Stream, gov_range: Option<[u32; 2]>) -> Value {
@@ -1693,7 +1712,7 @@ fn isapi_stream_json(stream: &Stream, gov_range: Option<[u32; 2]>) -> Value {
         "width": isapi_doc_u32(doc, &["Video", "videoResolutionWidth"]),
         "height": isapi_doc_u32(doc, &["Video", "videoResolutionHeight"]),
         "bitrate_kbps": isapi_doc_u32(doc, &["Video", "constantBitRate"]),
-        "frame_rate_hundredths": isapi_doc_u32(doc, &["Video", "maxFrameRate"]),
+        "frame_rate_hundredths": stream.frame_rate_hundredths().ok().flatten(),
         "gov_length": stream.gov_length().ok().flatten(),
         "key_frame_interval_ms": stream.key_frame_interval_ms().ok().flatten(),
         "gov_length_range": gov_range,
@@ -1864,22 +1883,10 @@ fn update_isapi_settings(
         )));
     }
     let reboot_required = apply_isapi_plan(&mut client, route.channel, &plan, deadline)?;
-    let mut verified_map = Map::new();
-    let mut warnings = Vec::new();
-    match read_isapi_settings(camera, deadline) {
-        Ok(verified) => {
-            for section in &plan.sections {
-                if let Some(value) = verified.settings.get(section).filter(|v| !v.is_null()) {
-                    verified_map.insert(section.clone(), value.clone());
-                } else {
-                    warnings.push(format!(
-                        "read-back verification did not return updated section '{section}'"
-                    ));
-                }
-            }
-        }
-        Err(_) => warnings.push("post-write read-back verification failed".to_owned()),
-    }
+    let (verified_map, warnings) = collect_verified_sections(
+        read_isapi_snapshot(&mut client, route.channel, deadline),
+        &plan.sections,
+    );
     Ok(UpdateOutcome {
         validated: true,
         diff_before: plan.diff_before,
@@ -1915,6 +1922,22 @@ fn build_isapi_plan(
     Ok(plan)
 }
 
+struct IsapiVideoPatch {
+    width: Option<u32>,
+    height: Option<u32>,
+    bitrate_kbps: Option<u32>,
+    frame_rate_hundredths: Option<u32>,
+}
+
+impl IsapiVideoPatch {
+    const fn is_empty(&self) -> bool {
+        self.width.is_none()
+            && self.height.is_none()
+            && self.bitrate_kbps.is_none()
+            && self.frame_rate_hundredths.is_none()
+    }
+}
+
 fn plan_isapi_encoder(
     client: &mut ::isapi::blocking::Client,
     channel: u32,
@@ -1937,43 +1960,33 @@ fn plan_isapi_encoder(
         "encoder",
     )?;
     let explicit_stream_id = optional_u32_range(obj, "stream_id", 1, 99_999)?;
-    let width_req = optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?;
-    let height_req = optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?;
-    let bitrate_req = optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?;
-    let fps_req = optional_u32_range(
-        obj,
-        "frame_rate_hundredths",
-        1,
-        ISAPI_FRAME_RATE_HUNDREDTHS_MAX,
-    )?;
+    let video = IsapiVideoPatch {
+        width: optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?,
+        height: optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?,
+        bitrate_kbps: optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?,
+        frame_rate_hundredths: optional_u32_range(
+            obj,
+            "frame_rate_hundredths",
+            1,
+            ISAPI_FRAME_RATE_HUNDREDTHS_MAX,
+        )?,
+    };
     let keyframe_spec = parse_keyframe_spec(obj, ISAPI_GOV_LENGTH_MAX)?;
-    let has_video_fields =
-        width_req.is_some() || height_req.is_some() || bitrate_req.is_some() || fps_req.is_some();
-    if !has_video_fields && keyframe_spec.is_none() {
+    if video.is_empty() && keyframe_spec.is_none() {
         return Err(invalid(
             "encoder update must specify video or keyframe settings",
         ));
     }
-    let single_mode = explicit_stream_id.is_some() || has_video_fields;
-    let targets = load_isapi_target_streams(
-        client,
-        channel,
-        single_mode.then(|| {
-            explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1))
-        }),
-        deadline,
-    )?;
-    let (before_items, after_items) = plan_isapi_stream_updates(
-        client,
-        &targets,
-        width_req,
-        height_req,
-        bitrate_req,
-        fps_req,
-        keyframe_spec,
-        plan,
-        deadline,
-    )?;
+    let single_mode = explicit_stream_id.is_some() || !video.is_empty();
+    let single_id = single_mode
+        .then(|| explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1)));
+    let targets = load_isapi_target_streams(client, channel, single_id, deadline)?;
+    let (before_items, after_items) =
+        plan_isapi_stream_updates(client, &targets, &video, keyframe_spec, single_mode, plan, deadline)?;
+    if before_items.is_empty() {
+        plan.unsupported.push("encoder".to_owned());
+        return Ok(());
+    }
     let (before, after) = if single_mode {
         (
             before_items.into_iter().next().unwrap_or(Value::Null),
@@ -1991,20 +2004,21 @@ fn plan_isapi_encoder(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+fn is_isapi_non_gop_stream(stream: &Stream, gov_range: Option<(u32, u32)>) -> bool {
+    let is_jpeg = isapi_doc_field(stream.document(), &["Video", "videoCodecType"])
+        .is_some_and(|codec| codec.to_ascii_uppercase().contains("JPEG"));
+    is_jpeg && stream.gov_length().ok().flatten().is_none() && gov_range.is_none()
+}
+
 fn plan_isapi_stream_updates(
     client: &mut ::isapi::blocking::Client,
     targets: &[Stream],
-    width_req: Option<u32>,
-    height_req: Option<u32>,
-    bitrate_req: Option<u32>,
-    fps_req: Option<u32>,
+    video: &IsapiVideoPatch,
     keyframe_spec: Option<KeyframeSpec>,
+    single_mode: bool,
     plan: &mut IsapiPlan,
     deadline: Instant,
 ) -> Result<(Vec<Value>, Vec<Value>), ControlCommandError> {
-    let has_video_fields =
-        width_req.is_some() || height_req.is_some() || bitrate_req.is_some() || fps_req.is_some();
     let (mut before_items, mut after_items) = (
         Vec::with_capacity(targets.len()),
         Vec::with_capacity(targets.len()),
@@ -2012,11 +2026,14 @@ fn plan_isapi_stream_updates(
     for current_src in targets {
         let mut current = current_src.clone();
         let gov_range = read_isapi_stream_gov_range(client, current.id(), deadline);
+        if !single_mode && video.is_empty() && is_isapi_non_gop_stream(&current, gov_range) {
+            continue;
+        }
         let range_pair = gov_range.map(|(a, b)| [a, b]);
         before_items.push(isapi_stream_json(&current, range_pair));
         let original_doc = current.document().clone();
-        if has_video_fields {
-            apply_isapi_video_fields(&mut current, width_req, height_req, bitrate_req, fps_req)?;
+        if !video.is_empty() {
+            apply_isapi_video_fields(&mut current, video)?;
         }
         if let Some(spec) = keyframe_spec {
             let target_gov = compute_isapi_target_gov(
@@ -2061,7 +2078,10 @@ fn load_isapi_target_streams(
         .take(ISAPI_STREAMS_MAX)
         .cloned()
         .collect();
-    if matching.is_empty() {
+    if matching.is_empty()
+        && channel == 1
+        && all_streams.iter().all(|stream| stream.id() < 100)
+    {
         matching = all_streams.into_iter().take(ISAPI_STREAMS_MAX).collect();
     }
     if matching.is_empty() {
@@ -2072,22 +2092,23 @@ fn load_isapi_target_streams(
 
 fn apply_isapi_video_fields(
     current: &mut Stream,
-    width_req: Option<u32>,
-    height_req: Option<u32>,
-    bitrate_req: Option<u32>,
-    fps_req: Option<u32>,
+    video: &IsapiVideoPatch,
 ) -> Result<(), ControlCommandError> {
-    let width = width_req
+    let width = video
+        .width
         .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionWidth"]))
         .ok_or_else(|| invalid("encoder.width is required"))?;
-    let height = height_req
+    let height = video
+        .height
         .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionHeight"]))
         .ok_or_else(|| invalid("encoder.height is required"))?;
-    let bitrate = bitrate_req
+    let bitrate = video
+        .bitrate_kbps
         .or_else(|| isapi_doc_u32(current.document(), &["Video", "constantBitRate"]))
         .ok_or_else(|| invalid("encoder.bitrate_kbps is required"))?;
-    let fps = fps_req
-        .or_else(|| isapi_doc_u32(current.document(), &["Video", "maxFrameRate"]))
+    let fps = video
+        .frame_rate_hundredths
+        .or_else(|| current.frame_rate_hundredths().ok().flatten())
         .ok_or_else(|| invalid("encoder.frame_rate_hundredths is required"))?;
     current
         .set_video(width, height, bitrate, fps)
@@ -2100,24 +2121,21 @@ fn compute_isapi_target_gov(
     gov_range: Option<(u32, u32)>,
 ) -> Result<u32, ControlCommandError> {
     let (min, max) = gov_range.unwrap_or((1, ISAPI_GOV_LENGTH_MAX));
-    match spec {
-        KeyframeSpec::GovLength(gov) if (min..=max).contains(&gov) => Ok(gov),
-        KeyframeSpec::GovLength(_) => Err(invalid(&format!(
-            "encoder.gov_length must be within range {min}..={max}"
-        ))),
-        KeyframeSpec::Lowest | KeyframeSpec::IntervalSecs(_) => {
-            let secs = match spec {
-                KeyframeSpec::Lowest => 1,
-                KeyframeSpec::IntervalSecs(s) => s,
-                KeyframeSpec::GovLength(_) => unreachable!(),
-            };
-            let desired = fps_hundredths.filter(|fps| *fps > 0).map_or(min, |fps| {
-                let rounded = (u64::from(secs) * u64::from(fps) + 50) / 100;
-                u32::try_from(rounded.max(1)).unwrap_or(max)
-            });
-            Ok(desired.clamp(min, max))
+    let secs = match spec {
+        KeyframeSpec::GovLength(gov) if (min..=max).contains(&gov) => return Ok(gov),
+        KeyframeSpec::GovLength(_) => {
+            return Err(invalid(&format!(
+                "encoder.gov_length must be within range {min}..={max}"
+            )));
         }
-    }
+        KeyframeSpec::Lowest => 1,
+        KeyframeSpec::IntervalSecs(s) => s,
+    };
+    let desired = fps_hundredths.filter(|fps| *fps > 0).map_or(min, |fps| {
+        let rounded = (u64::from(secs) * u64::from(fps) + 50) / 100;
+        u32::try_from(rounded.max(1)).unwrap_or(max)
+    });
+    Ok(desired.clamp(min, max))
 }
 
 fn optional_target_types(
@@ -2688,7 +2706,11 @@ fn onvif_encoder_json(
         "quality": config.quality,
         "frame_rate_limit": config.rate_control.as_ref().map(|rc| rc.frame_rate_limit),
         "bitrate_limit": config.rate_control.as_ref().map(|rc| rc.bitrate_limit),
-        "gov_length": config.h264.as_ref().map(|h| h.gov_length),
+        "gov_length": config
+            .h264
+            .as_ref()
+            .map(|h| h.gov_length)
+            .or_else(|| config.mpeg4.as_ref().map(|m| m.gov_length)),
         "options": options,
     })
 }
@@ -2720,236 +2742,47 @@ fn onvif_osd_json(osd: &onvif_xsd::Osdconfiguration) -> Value {
     })
 }
 
-fn update_onvif_settings(
-    camera: &CameraEntry,
-    requested: &Map<String, Value>,
-    dry_run: bool,
-    deadline: Instant,
-) -> Result<UpdateOutcome, PartialWriteError> {
-    let endpoint =
-        resolve_onvif_media_endpoint(camera, deadline).map_err(PartialWriteError::from_error)?;
-    let mut outcome = UpdateOutcome {
-        validated: false,
-        diff_before: Map::new(),
-        diff_after: Map::new(),
-        unsupported: Vec::new(),
-        applied_sections: Vec::new(),
-        verified_settings: Map::new(),
-        warnings: Vec::new(),
-        restart_or_reconnect_expected: false,
-    };
-    let mut pending_encoders = Vec::new();
-    let mut pending_osd = None;
-    for (section, value) in requested {
-        let obj = value.as_object().ok_or_else(|| {
-            PartialWriteError::from_error(invalid(&format!(
-                "section '{section}' must be a JSON object"
-            )))
-        })?;
-        match section.as_str() {
-            "encoder" => {
-                let (before, after, configs) = plan_onvif_encoders(&endpoint, obj, deadline)
-                    .map_err(PartialWriteError::from_error)?;
-                outcome.diff_before.insert("encoder".to_owned(), before);
-                outcome.diff_after.insert("encoder".to_owned(), after);
-                outcome.applied_sections.push("encoder".to_owned());
-                outcome.restart_or_reconnect_expected = !configs.is_empty();
-                pending_encoders = configs;
-            }
-            "osd" => {
-                let (before, osd) = plan_onvif_osd(&endpoint, obj, deadline)
-                    .map_err(PartialWriteError::from_error)?;
-                outcome.diff_before.insert("osd".to_owned(), before);
-                outcome
-                    .diff_after
-                    .insert("osd".to_owned(), onvif_osd_json(&osd));
-                outcome.applied_sections.push("osd".to_owned());
-                pending_osd = Some(osd);
-            }
-            _ => outcome.unsupported.push(section.clone()),
-        }
-    }
-    outcome.validated = !outcome.applied_sections.is_empty();
-    if dry_run {
-        return Ok(outcome);
-    }
-    if !outcome.validated {
-        return Err(PartialWriteError::from_error(ControlCommandError::new(
-            proto::ErrorCode::UnsupportedRequest,
-            501,
-            "none of the requested sections are writable via ONVIF",
-        )));
-    }
-    apply_onvif_updates(&endpoint, pending_encoders, pending_osd, deadline)?;
-    match read_onvif_settings(camera, deadline) {
-        Ok(verified) => {
-            for section in &outcome.applied_sections {
-                if let Some(value) = verified.settings.get(section).filter(|v| !v.is_null()) {
-                    outcome
-                        .verified_settings
-                        .insert(section.clone(), value.clone());
-                } else {
-                    outcome.warnings.push(format!(
-                        "read-back verification did not return updated section '{section}'"
-                    ));
-                }
-            }
-        }
-        Err(_) => outcome
-            .warnings
-            .push("post-write read-back verification failed".to_owned()),
-    }
-    Ok(outcome)
+struct OnvifEncoderRequest {
+    token_filter: Option<String>,
+    quality: Option<f64>,
+    frame_rate_limit: Option<i32>,
+    bitrate_limit: Option<i32>,
+    width: Option<i32>,
+    height: Option<i32>,
+    keyframe_spec: Option<KeyframeSpec>,
 }
 
-fn plan_onvif_encoders(
-    endpoint: &OnvifMediaEndpoint,
+impl OnvifEncoderRequest {
+    const fn has_video_fields(&self) -> bool {
+        self.quality.is_some()
+            || self.frame_rate_limit.is_some()
+            || self.bitrate_limit.is_some()
+            || self.width.is_some()
+            || self.height.is_some()
+    }
+
+    const fn is_keyframe_only_all(&self) -> bool {
+        self.token_filter.is_none()
+            && !self.has_video_fields()
+            && matches!(
+                self.keyframe_spec,
+                Some(KeyframeSpec::Lowest | KeyframeSpec::IntervalSecs(_))
+            )
+    }
+}
+
+enum OnvifEncoderPlan {
+    Applied {
+        before: Value,
+        after: Value,
+        configs: Vec<onvif_xsd::VideoEncoderConfiguration>,
+    },
+    Unsupported,
+}
+
+fn parse_onvif_encoder_request(
     obj: &Map<String, Value>,
-    deadline: Instant,
-) -> Result<(Value, Value, Vec<onvif_xsd::VideoEncoderConfiguration>), ControlCommandError> {
-    let client = endpoint.client(deadline)?;
-    let configs = onvif_media::get_video_encoder_configurations(
-        &client,
-        &onvif_media::GetVideoEncoderConfigurations {},
-    )
-    .map_err(|_| unavailable("ONVIF GetVideoEncoderConfigurations failed"))?
-    .configurations;
-    let token_filter = optional_printable_str(obj, "token", 64)?;
-    let keyframe_only_all = token_filter.is_none()
-        && (obj.contains_key("keyframe_interval") || obj.contains_key("keyframe_interval_secs"))
-        && !obj.contains_key("quality")
-        && !obj.contains_key("frame_rate_limit")
-        && !obj.contains_key("bitrate_limit")
-        && !obj.contains_key("width")
-        && !obj.contains_key("height")
-        && !obj.contains_key("gov_length");
-    let selected: Vec<_> = if keyframe_only_all {
-        configs.into_iter().take(MAX_ONVIF_CONFIGS).collect()
-    } else {
-        vec![
-            configs
-                .into_iter()
-                .find(|cfg| {
-                    token_filter
-                        .as_deref()
-                        .is_none_or(|token| cfg.token.0 == token)
-                })
-                .ok_or_else(|| {
-                    invalid("matching ONVIF video encoder configuration was not found")
-                })?,
-        ]
-    };
-    if selected.is_empty() {
-        return Err(invalid(
-            "matching ONVIF video encoder configuration was not found",
-        ));
-    }
-    let multi = selected.len() > 1;
-    let (mut before_list, mut after_list, mut updated) = (
-        Vec::with_capacity(selected.len()),
-        Vec::with_capacity(selected.len()),
-        Vec::with_capacity(selected.len()),
-    );
-    for mut config in selected {
-        let opt_client = endpoint.client(deadline)?;
-        let options = onvif_media::get_video_encoder_configuration_options(
-            &opt_client,
-            &onvif_media::GetVideoEncoderConfigurationOptions {
-                configuration_token: Some(onvif_xsd::ReferenceToken(config.token.0.clone())),
-                profile_token: None,
-            },
-        )
-        .ok()
-        .map(|resp| resp.options);
-        before_list.push(onvif_encoder_json(
-            &config,
-            options.as_ref().map(onvif_encoder_options_json),
-        ));
-        apply_onvif_encoder_fields(obj, &mut config, options.as_ref())?;
-        after_list.push(onvif_encoder_json(&config, None));
-        updated.push(config);
-    }
-    let (before, after) = if multi {
-        (
-            json!({ "configurations": before_list }),
-            json!({ "configurations": after_list }),
-        )
-    } else {
-        (
-            before_list.into_iter().next().unwrap_or(Value::Null),
-            after_list.into_iter().next().unwrap_or(Value::Null),
-        )
-    };
-    Ok((before, after, updated))
-}
-
-struct OnvifEncodingBounds<'a> {
-    resolutions: &'a [onvif_xsd::VideoResolution],
-    fps_range: Option<(i32, i32)>,
-    gov_range: Option<(i32, i32)>,
-}
-
-fn select_onvif_encoding_bounds<'a>(
-    encoding: &onvif_xsd::VideoEncoding,
-    options: Option<&'a onvif_xsd::VideoEncoderConfigurationOptions>,
-) -> OnvifEncodingBounds<'a> {
-    let Some(opts) = options else {
-        return OnvifEncodingBounds {
-            resolutions: &[],
-            fps_range: None,
-            gov_range: None,
-        };
-    };
-    match encoding {
-        onvif_xsd::VideoEncoding::H264 => opts.h264.as_ref().map_or(
-            OnvifEncodingBounds {
-                resolutions: &[],
-                fps_range: None,
-                gov_range: None,
-            },
-            |h| OnvifEncodingBounds {
-                resolutions: &h.resolutions_available,
-                fps_range: Some((h.frame_rate_range.min, h.frame_rate_range.max)),
-                gov_range: Some((h.gov_length_range.min, h.gov_length_range.max)),
-            },
-        ),
-        onvif_xsd::VideoEncoding::Jpeg => opts.jpeg.as_ref().map_or(
-            OnvifEncodingBounds {
-                resolutions: &[],
-                fps_range: None,
-                gov_range: None,
-            },
-            |j| OnvifEncodingBounds {
-                resolutions: &j.resolutions_available,
-                fps_range: Some((j.frame_rate_range.min, j.frame_rate_range.max)),
-                gov_range: None,
-            },
-        ),
-        onvif_xsd::VideoEncoding::Mpeg4 => opts.mpeg4.as_ref().map_or(
-            OnvifEncodingBounds {
-                resolutions: &[],
-                fps_range: None,
-                gov_range: None,
-            },
-            |m| OnvifEncodingBounds {
-                resolutions: &m.resolutions_available,
-                fps_range: Some((m.frame_rate_range.min, m.frame_rate_range.max)),
-                gov_range: Some((m.gov_length_range.min, m.gov_length_range.max)),
-            },
-        ),
-        onvif_xsd::VideoEncoding::__Unknown__(_) => OnvifEncodingBounds {
-            resolutions: &[],
-            fps_range: None,
-            gov_range: None,
-        },
-    }
-}
-
-fn apply_onvif_encoder_fields(
-    obj: &Map<String, Value>,
-    config: &mut onvif_xsd::VideoEncoderConfiguration,
-    options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>,
-) -> Result<(), ControlCommandError> {
+) -> Result<OnvifEncoderRequest, ControlCommandError> {
     reject_unknown_keys(
         obj,
         &[
@@ -2965,53 +2798,361 @@ fn apply_onvif_encoder_fields(
         ],
         "encoder",
     )?;
+    let req = OnvifEncoderRequest {
+        token_filter: optional_printable_str(obj, "token", 64)?,
+        quality: optional_f64(obj, "quality")?,
+        frame_rate_limit: optional_i32(obj, "frame_rate_limit")?,
+        bitrate_limit: optional_i32(obj, "bitrate_limit")?,
+        width: optional_i32(obj, "width")?,
+        height: optional_i32(obj, "height")?,
+        keyframe_spec: parse_keyframe_spec(obj, u32::try_from(ONVIF_GOV_MAX).unwrap_or(1_000))?,
+    };
+    if !req.has_video_fields() && req.keyframe_spec.is_none() {
+        return Err(invalid(
+            "encoder update must specify video or keyframe settings",
+        ));
+    }
+    Ok(req)
+}
+
+fn prevalidate_onvif_requested(
+    requested: &Map<String, Value>,
+) -> Result<Option<OnvifEncoderRequest>, ControlCommandError> {
+    let mut encoder_req = None;
+    for (section, value) in requested {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
+        if section == "encoder" {
+            encoder_req = Some(parse_onvif_encoder_request(obj)?);
+        } else if section == "osd" {
+            reject_unknown_keys(obj, &["token", "plain_text"], "osd")?;
+        }
+    }
+    Ok(encoder_req)
+}
+
+fn build_onvif_plan(
+    endpoint: &OnvifMediaEndpoint,
+    requested: &Map<String, Value>,
+    prevalidated_encoder: Option<&OnvifEncoderRequest>,
+    outcome: &mut UpdateOutcome,
+    deadline: Instant,
+) -> Result<(Vec<onvif_xsd::VideoEncoderConfiguration>, Option<onvif_xsd::Osdconfiguration>), ControlCommandError> {
+    let mut pending_encoders = Vec::new();
+    let mut pending_osd = None;
+    for (section, value) in requested {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
+        match section.as_str() {
+            "encoder" => {
+                let req = prevalidated_encoder
+                    .ok_or_else(|| invalid("encoder request missing"))?;
+                match plan_onvif_encoders(endpoint, req, deadline)? {
+                    OnvifEncoderPlan::Applied {
+                        before,
+                        after,
+                        configs,
+                    } => {
+                        outcome.diff_before.insert("encoder".to_owned(), before);
+                        outcome.diff_after.insert("encoder".to_owned(), after);
+                        outcome.applied_sections.push("encoder".to_owned());
+                        outcome.restart_or_reconnect_expected = !configs.is_empty();
+                        pending_encoders = configs;
+                    }
+                    OnvifEncoderPlan::Unsupported => outcome.unsupported.push("encoder".to_owned()),
+                }
+            }
+            "osd" => {
+                let (before, osd) = plan_onvif_osd(endpoint, obj, deadline)?;
+                outcome.diff_before.insert("osd".to_owned(), before);
+                outcome
+                    .diff_after
+                    .insert("osd".to_owned(), onvif_osd_json(&osd));
+                outcome.applied_sections.push("osd".to_owned());
+                pending_osd = Some(osd);
+            }
+            _ => outcome.unsupported.push(section.clone()),
+        }
+    }
+    Ok((pending_encoders, pending_osd))
+}
+
+fn update_onvif_settings(
+    camera: &CameraEntry,
+    requested: &Map<String, Value>,
+    dry_run: bool,
+    deadline: Instant,
+) -> Result<UpdateOutcome, PartialWriteError> {
+    let prevalidated_encoder =
+        prevalidate_onvif_requested(requested).map_err(PartialWriteError::from_error)?;
+    let endpoint =
+        resolve_onvif_media_endpoint(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let mut outcome = UpdateOutcome {
+        validated: false,
+        diff_before: Map::new(),
+        diff_after: Map::new(),
+        unsupported: Vec::new(),
+        applied_sections: Vec::new(),
+        verified_settings: Map::new(),
+        warnings: Vec::new(),
+        restart_or_reconnect_expected: false,
+    };
+    let (pending_encoders, pending_osd) = build_onvif_plan(
+        &endpoint,
+        requested,
+        prevalidated_encoder.as_ref(),
+        &mut outcome,
+        deadline,
+    )
+    .map_err(PartialWriteError::from_error)?;
+    outcome.validated = !outcome.applied_sections.is_empty();
+    if dry_run {
+        return Ok(outcome);
+    }
+    if !outcome.validated {
+        return Err(PartialWriteError::from_error(ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "none of the requested sections are writable via ONVIF",
+        )));
+    }
+    apply_onvif_updates(&endpoint, pending_encoders, pending_osd, deadline)?;
+    (outcome.verified_settings, outcome.warnings) =
+        collect_verified_sections(read_onvif_settings(camera, deadline), &outcome.applied_sections);
+    Ok(outcome)
+}
+
+fn plan_onvif_encoders(
+    endpoint: &OnvifMediaEndpoint,
+    req: &OnvifEncoderRequest,
+    deadline: Instant,
+) -> Result<OnvifEncoderPlan, ControlCommandError> {
+    let client = endpoint.client(deadline)?;
+    let configs = onvif_media::get_video_encoder_configurations(
+        &client,
+        &onvif_media::GetVideoEncoderConfigurations {},
+    )
+    .map_err(|_| unavailable("ONVIF GetVideoEncoderConfigurations failed"))?
+    .configurations;
+    let keyframe_only_all = req.is_keyframe_only_all();
+    let selected: Vec<_> = if keyframe_only_all {
+        configs.into_iter().take(MAX_ONVIF_CONFIGS).collect()
+    } else {
+        vec![
+            configs
+                .into_iter()
+                .find(|cfg| {
+                    req.token_filter
+                        .as_deref()
+                        .is_none_or(|token| cfg.token.0 == token)
+                })
+                .ok_or_else(|| {
+                    invalid("matching ONVIF video encoder configuration was not found")
+                })?,
+        ]
+    };
+    if selected.is_empty() {
+        return Err(invalid(
+            "matching ONVIF video encoder configuration was not found",
+        ));
+    }
+    collect_onvif_encoder_updates(endpoint, req, selected, keyframe_only_all, deadline)
+}
+
+fn collect_onvif_encoder_updates(
+    endpoint: &OnvifMediaEndpoint,
+    req: &OnvifEncoderRequest,
+    selected: Vec<onvif_xsd::VideoEncoderConfiguration>,
+    keyframe_only_all: bool,
+    deadline: Instant,
+) -> Result<OnvifEncoderPlan, ControlCommandError> {
+    let (mut before_list, mut after_list, mut updated) = (
+        Vec::with_capacity(selected.len()),
+        Vec::with_capacity(selected.len()),
+        Vec::with_capacity(selected.len()),
+    );
+    for mut config in selected {
+        let supports_gov = config.h264.is_some() || config.mpeg4.is_some();
+        if req.keyframe_spec.is_some() && !supports_gov {
+            if keyframe_only_all {
+                continue;
+            }
+            if !req.has_video_fields() {
+                return Ok(OnvifEncoderPlan::Unsupported);
+            }
+            return Err(invalid(
+                "encoder configuration does not support gov_length or keyframe interval",
+            ));
+        }
+        let opt_client = endpoint.client(deadline)?;
+        let options = onvif_media::get_video_encoder_configuration_options(
+            &opt_client,
+            &onvif_media::GetVideoEncoderConfigurationOptions {
+                configuration_token: Some(onvif_xsd::ReferenceToken(config.token.0.clone())),
+                profile_token: None,
+            },
+        )
+        .ok()
+        .map(|resp| resp.options);
+        before_list.push(onvif_encoder_json(
+            &config,
+            options.as_ref().map(onvif_encoder_options_json),
+        ));
+        let changed = apply_onvif_encoder_request(req, &mut config, options.as_ref())?;
+        after_list.push(onvif_encoder_json(&config, None));
+        if changed {
+            updated.push(config);
+        }
+    }
+    if before_list.is_empty() {
+        return Ok(OnvifEncoderPlan::Unsupported);
+    }
+    let (before, after) = if keyframe_only_all {
+        (
+            json!({ "configurations": before_list }),
+            json!({ "configurations": after_list }),
+        )
+    } else {
+        (
+            before_list.into_iter().next().unwrap_or(Value::Null),
+            after_list.into_iter().next().unwrap_or(Value::Null),
+        )
+    };
+    Ok(OnvifEncoderPlan::Applied {
+        before,
+        after,
+        configs: updated,
+    })
+}
+
+struct OnvifEncodingBounds<'a> {
+    resolutions: &'a [onvif_xsd::VideoResolution],
+    fps_range: Option<(i32, i32)>,
+    gov_range: Option<(i32, i32)>,
+}
+
+fn bounded_i32_range(
+    range: &onvif_xsd::IntRange,
+    floor: i32,
+    ceiling: i32,
+) -> Option<(i32, i32)> {
+    (range.min >= floor && range.min <= range.max && range.min <= ceiling)
+        .then_some((range.min, range.max.min(ceiling)))
+}
+
+fn select_onvif_encoding_bounds<'a>(
+    encoding: &onvif_xsd::VideoEncoding,
+    options: Option<&'a onvif_xsd::VideoEncoderConfigurationOptions>,
+) -> OnvifEncodingBounds<'a> {
+    let empty = OnvifEncodingBounds {
+        resolutions: &[],
+        fps_range: None,
+        gov_range: None,
+    };
+    let Some(opts) = options else {
+        return empty;
+    };
+    match encoding {
+        onvif_xsd::VideoEncoding::H264 => opts.h264.as_ref().map_or(empty, |h| OnvifEncodingBounds {
+            resolutions: &h.resolutions_available,
+            fps_range: bounded_i32_range(&h.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+            gov_range: bounded_i32_range(&h.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
+        }),
+        onvif_xsd::VideoEncoding::Jpeg => opts.jpeg.as_ref().map_or(empty, |j| OnvifEncodingBounds {
+            resolutions: &j.resolutions_available,
+            fps_range: bounded_i32_range(&j.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+            gov_range: None,
+        }),
+        onvif_xsd::VideoEncoding::Mpeg4 => opts.mpeg4.as_ref().map_or(empty, |m| OnvifEncodingBounds {
+            resolutions: &m.resolutions_available,
+            fps_range: bounded_i32_range(&m.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+            gov_range: bounded_i32_range(&m.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
+        }),
+        onvif_xsd::VideoEncoding::__Unknown__(_) => empty,
+    }
+}
+
+fn onvif_quality_bounds(options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>) -> (f64, f64) {
+    options
+        .and_then(|opts| {
+            let min = f64::from(opts.quality_range.min).max(ONVIF_QUALITY_MIN);
+            let max = f64::from(opts.quality_range.max).min(ONVIF_QUALITY_MAX);
+            (min <= max).then_some((min, max))
+        })
+        .unwrap_or((ONVIF_QUALITY_MIN, ONVIF_QUALITY_MAX))
+}
+
+#[cfg(test)]
+fn apply_onvif_encoder_fields(
+    obj: &Map<String, Value>,
+    config: &mut onvif_xsd::VideoEncoderConfiguration,
+    options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>,
+) -> Result<(), ControlCommandError> {
+    let req = parse_onvif_encoder_request(obj)?;
+    apply_onvif_encoder_request(&req, config, options).map(|_| ())
+}
+
+fn apply_onvif_encoder_request(
+    req: &OnvifEncoderRequest,
+    config: &mut onvif_xsd::VideoEncoderConfiguration,
+    options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>,
+) -> Result<bool, ControlCommandError> {
     let bounds = select_onvif_encoding_bounds(&config.encoding, options);
-    if let Some(quality) = optional_f64(obj, "quality")? {
-        let (min, max) = options.map_or((ONVIF_QUALITY_MIN, ONVIF_QUALITY_MAX), |opts| {
-            (
-                f64::from(opts.quality_range.min).max(ONVIF_QUALITY_MIN),
-                f64::from(opts.quality_range.max),
-            )
-        });
+    let mut changed = false;
+    if let Some(quality) = req.quality {
+        let (min, max) = onvif_quality_bounds(options);
         if quality < min || quality > max {
             return Err(invalid(&format!(
                 "encoder.quality must be within range {min}..={max}"
             )));
         }
-        config.quality = quality;
+        if (config.quality - quality).abs() > 1e-6 {
+            config.quality = quality;
+            changed = true;
+        }
     }
-    if let Some(fps) = optional_i32(obj, "frame_rate_limit")? {
+    if let Some(fps) = req.frame_rate_limit {
         let (min, max) = bounds.fps_range.unwrap_or((ONVIF_FPS_MIN, ONVIF_FPS_MAX));
         if fps < min || fps > max {
             return Err(invalid(&format!(
                 "encoder.frame_rate_limit must be within range {min}..={max}"
             )));
         }
+        let had_rc = config.rate_control.is_some();
         let rc = config.rate_control.get_or_insert_with(Default::default);
-        rc.frame_rate_limit = fps;
+        if !had_rc || rc.frame_rate_limit != fps {
+            rc.frame_rate_limit = fps;
+            changed = true;
+        }
     }
-    if let Some(bitrate) = optional_i32(obj, "bitrate_limit")? {
+    if let Some(bitrate) = req.bitrate_limit {
         if !(1..=100_000).contains(&bitrate) {
             return Err(invalid(
                 "encoder.bitrate_limit must be between 1 and 100000",
             ));
         }
+        let had_rc = config.rate_control.is_some();
         let rc = config.rate_control.get_or_insert_with(Default::default);
-        rc.bitrate_limit = bitrate;
+        if !had_rc || rc.bitrate_limit != bitrate {
+            rc.bitrate_limit = bitrate;
+            changed = true;
+        }
     }
-    apply_onvif_resolution_and_gov(obj, config, &bounds)
+    let res_gov_changed = apply_onvif_resolution_and_gov(req, config, &bounds)?;
+    Ok(changed || res_gov_changed)
 }
 
 fn apply_onvif_resolution_and_gov(
-    obj: &Map<String, Value>,
+    req: &OnvifEncoderRequest,
     config: &mut onvif_xsd::VideoEncoderConfiguration,
     bounds: &OnvifEncodingBounds<'_>,
-) -> Result<(), ControlCommandError> {
-    let width = optional_i32(obj, "width")?;
-    let height = optional_i32(obj, "height")?;
-    if width.is_some() || height.is_some() {
-        let next_w = width.unwrap_or(config.resolution.width);
-        let next_h = height.unwrap_or(config.resolution.height);
+) -> Result<bool, ControlCommandError> {
+    let mut changed = false;
+    if req.width.is_some() || req.height.is_some() {
+        let next_w = req.width.unwrap_or(config.resolution.width);
+        let next_h = req.height.unwrap_or(config.resolution.height);
         if !(ONVIF_DIMENSION_MIN..=ONVIF_DIMENSION_MAX).contains(&next_w)
             || !(ONVIF_DIMENSION_MIN..=ONVIF_DIMENSION_MAX).contains(&next_h)
         {
@@ -3029,45 +3170,56 @@ fn apply_onvif_resolution_and_gov(
                 "encoder resolution is not in camera-supported resolutions",
             ));
         }
-        config.resolution.width = next_w;
-        config.resolution.height = next_h;
+        if config.resolution.width != next_w || config.resolution.height != next_h {
+            config.resolution.width = next_w;
+            config.resolution.height = next_h;
+            changed = true;
+        }
     }
-    if let Some(spec) = parse_keyframe_spec(obj, u32::try_from(ONVIF_GOV_MAX).unwrap_or(1_000))? {
+    if let Some(spec) = req.keyframe_spec {
         let (min, max) = bounds.gov_range.unwrap_or((ONVIF_GOV_MIN, ONVIF_GOV_MAX));
-        let gov = match spec {
-            KeyframeSpec::GovLength(g) => {
-                let g_i32 =
-                    i32::try_from(g).map_err(|_| invalid("encoder.gov_length is invalid"))?;
-                if !(min..=max).contains(&g_i32) {
-                    return Err(invalid(&format!(
-                        "encoder.gov_length must be within range {min}..={max}"
-                    )));
-                }
-                g_i32
-            }
-            KeyframeSpec::Lowest | KeyframeSpec::IntervalSecs(_) => {
-                let secs = match spec {
-                    KeyframeSpec::Lowest => 1i32,
-                    KeyframeSpec::IntervalSecs(s) => i32::try_from(s).unwrap_or(i32::MAX),
-                    KeyframeSpec::GovLength(_) => unreachable!(),
-                };
-                let fps = config
-                    .rate_control
-                    .as_ref()
-                    .map(|rc| rc.frame_rate_limit)
-                    .filter(|f| *f > 0);
-                fps.map_or(min, |f| secs.saturating_mul(f).max(1))
-                    .clamp(min, max)
-            }
-        };
-        if let Some(h264) = config.h264.as_mut() {
+        let gov = compute_onvif_target_gov(spec, config, min, max)?;
+        if let Some(h264) = config.h264.as_mut()
+            && h264.gov_length != gov
+        {
             h264.gov_length = gov;
+            changed = true;
         }
-        if let Some(mpeg4) = config.mpeg4.as_mut() {
+        if let Some(mpeg4) = config.mpeg4.as_mut()
+            && mpeg4.gov_length != gov
+        {
             mpeg4.gov_length = gov;
+            changed = true;
         }
     }
-    Ok(())
+    Ok(changed)
+}
+
+fn compute_onvif_target_gov(
+    spec: KeyframeSpec,
+    config: &onvif_xsd::VideoEncoderConfiguration,
+    min: i32,
+    max: i32,
+) -> Result<i32, ControlCommandError> {
+    let secs = match spec {
+        KeyframeSpec::GovLength(g) => {
+            let g_i32 = i32::try_from(g).map_err(|_| invalid("encoder.gov_length is invalid"))?;
+            if !(min..=max).contains(&g_i32) {
+                return Err(invalid(&format!(
+                    "encoder.gov_length must be within range {min}..={max}"
+                )));
+            }
+            return Ok(g_i32);
+        }
+        KeyframeSpec::Lowest => 1i32,
+        KeyframeSpec::IntervalSecs(s) => i32::try_from(s).unwrap_or(i32::MAX),
+    };
+    let fps = config
+        .rate_control
+        .as_ref()
+        .map(|rc| rc.frame_rate_limit)
+        .filter(|f| *f > 0);
+    Ok(fps.map_or(min, |f| secs.saturating_mul(f).max(1)).clamp(min, max))
 }
 
 fn plan_onvif_osd(
@@ -4796,6 +4948,9 @@ mod tests {
             https_candidate_port(Some(80), Some(8443)),
             (Some(8443), true)
         );
+        assert_eq!(https_candidate_port(Some(80), Some(0)), (Some(443), true));
+        assert_eq!(https_candidate_port(None, Some(0)), (Some(443), true));
+        assert_eq!(https_candidate_port(Some(8080), Some(0)), (None, true));
         assert_eq!(https_candidate_port(Some(8080), None), (None, true));
     }
 
@@ -4825,13 +4980,126 @@ mod tests {
             applied["verified_settings"]["encoder"]["configurations"][0]["gov_length"],
             json!(20)
         );
+        assert_eq!(applied["restart_or_reconnect_expected"], true);
 
-        let conflict = update_camera_device_settings(
+        // No-op repeat must skip redundant SOAP writes.
+        let noop = update_camera_device_settings(
             &state,
             &router_tx,
             &admin,
             &camera_id,
-            &json!({ "dry_run": true, "settings": { "encoder": { "gov_length": 30, "keyframe_interval": "lowest" } } }),
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(noop["restart_or_reconnect_expected"], false);
+
+        for bad in [
+            json!({}),
+            json!({ "gov_length": null }),
+            json!({ "bogus": 1 }),
+            json!({ "gov_length": 30, "keyframe_interval": "lowest" }),
+        ] {
+            let err = update_camera_device_settings(
+                &state,
+                &router_tx,
+                &admin,
+                &camera_id,
+                &json!({ "dry_run": true, "settings": { "encoder": bad } }),
+                McpDeviceWritePolicy {
+                    allow_camera_device_writes: true,
+                },
+                false,
+                future_deadline(),
+            )
+            .unwrap_err();
+            assert_eq!(err._http_status, 400);
+        }
+
+        stop.store(true, Ordering::Release);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn mcp_device_isapi_noop_max_cap_mjpeg_skip_and_nvr_channel_isolation() {
+        let (fake, state, router_tx, camera_id) = hikvision_fixture();
+        fake.set_resource(
+            "/ISAPI/Streaming/channels/101",
+            "<StreamingChannel><id>101</id><Video><videoCodecType>H.265</videoCodecType><videoResolutionWidth>1920</videoResolutionWidth><videoResolutionHeight>1080</videoResolutionHeight><constantBitRate>2048</constantBitRate><maxFrameRate>3000</maxFrameRate><keyFrameInterval>1000</keyFrameInterval><GovLength>30</GovLength></Video></StreamingChannel>",
+        )
+        .unwrap();
+        fake.set_resource(
+            "/ISAPI/Streaming/channels/101/capabilities",
+            "<StreamingChannel><id>101</id><Video><GovLength min=\"1\" max=\"1800\">30</GovLength></Video></StreamingChannel>",
+        )
+        .unwrap();
+        fake.set_resource(
+            "/ISAPI/Streaming/channels/102",
+            "<StreamingChannel><id>102</id><Video><videoCodecType>MJPEG</videoCodecType><videoResolutionWidth>640</videoResolutionWidth><videoResolutionHeight>360</videoResolutionHeight><constantBitRate>512</constantBitRate><maxFrameRate>1000</maxFrameRate></Video></StreamingChannel>",
+        )
+        .unwrap();
+        let admin = admin_principal();
+
+        // 1. max=1800 is capped to ISAPI_GOV_LENGTH_MAX=1000 so 60s*30fps clamps to 1000 and succeeds, skipping MJPEG 102.
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval_secs": 60 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        let streams = applied["verified_settings"]["encoder"]["streams"]
+            .as_array()
+            .unwrap();
+        assert_eq!(streams[0]["gov_length"], 1000);
+        assert_eq!(streams[0]["gov_length_range"], json!([1, 1000]));
+
+        // 2. Repeating the exact same setting must issue 0 PUT requests and report restart_or_reconnect_expected=false.
+        let req_count_before_noop = fake.requests().len();
+        let noop = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval_secs": 60 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(noop["restart_or_reconnect_expected"], false);
+        assert!(
+            fake.requests()[req_count_before_noop..]
+                .iter()
+                .all(|req| req.method() != "PUT"),
+            "no-op encoder update must not issue PUT writes"
+        );
+
+        // 3. Offline NVR channel 2 must not fall back to channel 1's 101/102 streams.
+        let http_port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let mut ch2_cfg = base_camera_config(Ipv4Addr::LOCALHOST, "nvr-ch2");
+        ch2_cfg.manufacturer = Some("Hikvision".to_owned());
+        ch2_cfg.http_port = Some(http_port);
+        ch2_cfg.main_rtsp_url = Some("rtsp://127.0.0.1/Streaming/Channels/201".to_owned());
+        let (ch2_state, ch2_router, ch2_id) = build_state(ch2_cfg, None);
+        let ch2_err = update_camera_device_settings(
+            &ch2_state,
+            &ch2_router,
+            &admin,
+            &ch2_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
             McpDeviceWritePolicy {
                 allow_camera_device_writes: true,
             },
@@ -4839,7 +5107,273 @@ mod tests {
             future_deadline(),
         )
         .unwrap_err();
-        assert_eq!(conflict._http_status, 400);
+        assert_eq!(ch2_err._http_status, 503);
+    }
+
+    #[test]
+    fn mcp_device_reolink_clamps_min_and_secs_preserves_single_stream_and_skips_noop() {
+        let fake_state = Arc::new(Mutex::new(FakeReolinkState {
+            bright: 128,
+            ir_state: "Auto".to_owned(),
+            osd_name: "ClampCam".to_owned(),
+            md_enabled: 1,
+            md_sens: 25,
+            enc: Some(json!({
+                "audio": 1,
+                "channel": 0,
+                "mainStream": { "bitRate": 6144, "frameRate": 25, "gop": 6, "size": "3840*2160", "vType": "h265" },
+                "subStream": { "bitRate": 256, "frameRate": 10, "gop": 4, "size": "640*360", "vType": "h264" }
+            })),
+            main_gop_range: Some((3, 8)),
+            sub_gop_range: Some((1, 4)),
+            set_enc_calls: 0,
+        }));
+        let (port, stop, handle) = spawn_fake_reolink_with_state(Arc::clone(&fake_state));
+        let (state, router_tx, camera_id) = reolink_fixture(port);
+        let admin = admin_principal();
+
+        // Single stream "main" with lowest clamps to min=3 and leaves subStream.gop=4 untouched.
+        let main_only = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "stream": "main", "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(main_only["restart_or_reconnect_expected"], true);
+        let streams = main_only["verified_settings"]["encoder"]["streams"]
+            .as_array()
+            .unwrap();
+        assert_eq!(streams[0]["video"]["gov_length"], 3);
+        assert_eq!(streams[1]["video"]["gov_length"], 4);
+        assert_eq!(fake_state.lock().unwrap().set_enc_calls, 1);
+
+        // No-op repeat must not invoke SetEnc.
+        let noop = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "stream": "main", "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(noop["restart_or_reconnect_expected"], false);
+        assert_eq!(fake_state.lock().unwrap().set_enc_calls, 1);
+
+        // keyframe_interval_secs=2 on subStream clamps within [1, 4] -> 2.
+        let sub_secs = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "stream": "sub", "keyframe_interval_secs": 2 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        let streams = sub_secs["verified_settings"]["encoder"]["streams"]
+            .as_array()
+            .unwrap();
+        assert_eq!(streams[0]["video"]["gov_length"], 3);
+        assert_eq!(streams[1]["video"]["gov_length"], 2);
+
+        stop.store(true, Ordering::Release);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn mcp_device_onvif_multi_config_jpeg_and_malformed_bounds_are_safe() {
+        // 1. Malformed GovLengthRange / FrameRateRange (min > max, 0..0) must never panic.
+        let mut h264_cfg = onvif_xsd::VideoEncoderConfiguration {
+            encoding: onvif_xsd::VideoEncoding::H264,
+            resolution: onvif_xsd::VideoResolution {
+                width: 1920,
+                height: 1080,
+            },
+            rate_control: Some(onvif_xsd::VideoRateControl {
+                frame_rate_limit: 20,
+                encoding_interval: 1,
+                bitrate_limit: 4096,
+            }),
+            h264: Some(onvif_xsd::H264Configuration {
+                gov_length: 40,
+                h264_profile: onvif_xsd::H264Profile::Main,
+            }),
+            ..Default::default()
+        };
+        for bad_range in [(100, 10), (0, 0), (-5, 0)] {
+            let opts = onvif_xsd::VideoEncoderConfigurationOptions {
+                quality_range: onvif_xsd::IntRange { min: 1, max: 6 },
+                h264: Some(onvif_xsd::H264Options {
+                    resolutions_available: Vec::new(),
+                    gov_length_range: onvif_xsd::IntRange {
+                        min: bad_range.0,
+                        max: bad_range.1,
+                    },
+                    frame_rate_range: onvif_xsd::IntRange {
+                        min: bad_range.0,
+                        max: bad_range.1,
+                    },
+                    encoding_interval_range: onvif_xsd::IntRange { min: 1, max: 1 },
+                    h264_profiles_supported: Vec::new(),
+                }),
+                ..Default::default()
+            };
+            let req = parse_onvif_encoder_request(
+                json!({ "keyframe_interval": "lowest" }).as_object().unwrap(),
+            )
+            .unwrap();
+            let changed = apply_onvif_encoder_request(&req, &mut h264_cfg, Some(&opts)).unwrap();
+            assert!(changed);
+            assert_eq!(h264_cfg.h264.as_ref().unwrap().gov_length, 20);
+            h264_cfg.h264.as_mut().unwrap().gov_length = 40;
+        }
+
+        // 2. Multi-config ONVIF endpoint with H264 main [min=25, max=120], H264 sub [min=1, max=10], JPEG:
+        //    updates both H264 configs with clamping, skips JPEG, and sends 0 SOAP writes for invalid/empty inputs.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let soap_state = Arc::new(Mutex::new((50i32, 30i32, Vec::<String>::new())));
+        let state_srv = Arc::clone(&soap_state);
+        let handle = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let raw = read_http_request(&mut stream);
+                let inner = if raw.contains("GetServices") {
+                    format!(
+                        r#"<tds:GetServicesResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace><tds:XAddr>http://127.0.0.1:{port}/onvif/media_service</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service></tds:GetServicesResponse>"#
+                    )
+                } else if raw.contains("GetVideoEncoderConfigurationOptions") {
+                    if raw.contains("enc-sub") {
+                        r#"<trt:GetVideoEncoderConfigurationOptionsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"><trt:Options><tt:QualityRange><tt:Min>1</tt:Min><tt:Max>6</tt:Max></tt:QualityRange><tt:H264><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>10</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>5</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange><tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported></tt:H264></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>"#.to_owned()
+                    } else if raw.contains("enc-jpeg") {
+                        r#"<trt:GetVideoEncoderConfigurationOptionsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"><trt:Options><tt:QualityRange><tt:Min>1</tt:Min><tt:Max>6</tt:Max></tt:QualityRange><tt:JPEG><tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>15</tt:Max></tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange></tt:JPEG></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>"#.to_owned()
+                    } else {
+                        r#"<trt:GetVideoEncoderConfigurationOptionsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"><trt:Options><tt:QualityRange><tt:Min>1</tt:Min><tt:Max>6</tt:Max></tt:QualityRange><tt:H264><tt:GovLengthRange><tt:Min>25</tt:Min><tt:Max>120</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>5</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange><tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported></tt:H264></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>"#.to_owned()
+                    }
+                } else if raw.contains("SetVideoEncoderConfiguration") {
+                    let mut guard = state_srv.lock().unwrap();
+                    if let Some(gs) = raw.find("GovLength>")
+                        && let Some(ge) = raw[gs + 10..].find('<')
+                        && let Ok(g) = raw[gs + 10..gs + 10 + ge].trim().parse::<i32>()
+                    {
+                        if raw.contains("enc-main") {
+                            guard.0 = g;
+                            guard.2.push("enc-main".to_owned());
+                        } else if raw.contains("enc-sub") {
+                            guard.1 = g;
+                            guard.2.push("enc-sub".to_owned());
+                        } else if raw.contains("enc-jpeg") {
+                            guard.2.push("enc-jpeg".to_owned());
+                        }
+                    }
+                    r#"<trt:SetVideoEncoderConfigurationResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#.to_owned()
+                } else if raw.contains("GetVideoEncoderConfigurations") {
+                    let (main_g, sub_g, _) = &*state_srv.lock().unwrap();
+                    format!(
+                        r#"<trt:GetVideoEncoderConfigurationsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
+                            <trt:Configurations token="enc-main"><tt:Name>Main</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution><tt:Quality>4</tt:Quality><tt:RateControl><tt:FrameRateLimit>20</tt:FrameRateLimit><tt:EncodingInterval>1</tt:EncodingInterval><tt:BitrateLimit>4096</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>{main_g}</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></trt:Configurations>
+                            <trt:Configurations token="enc-sub"><tt:Name>Sub</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:Quality>4</tt:Quality><tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:EncodingInterval>1</tt:EncodingInterval><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>{sub_g}</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></trt:Configurations>
+                            <trt:Configurations token="enc-jpeg"><tt:Name>Snap</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>JPEG</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:Quality>4</tt:Quality><tt:RateControl><tt:FrameRateLimit>5</tt:FrameRateLimit><tt:EncodingInterval>1</tt:EncodingInterval><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></trt:Configurations>
+                        </trt:GetVideoEncoderConfigurationsResponse>"#
+                    )
+                } else {
+                    r#"<trt:GetOSDsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#.to_owned()
+                };
+                let body = format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>{inner}</s:Body></s:Envelope>"#
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "onvif-multi");
+        cfg.onvif_port = Some(port);
+        let (state, router_tx, camera_id) = build_state(cfg, None);
+        let admin = admin_principal();
+
+        // Multi-config keyframe_interval="lowest" clamps enc-main to min=25 and enc-sub to max=10, skipping enc-jpeg.
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        let configs = applied["verified_settings"]["encoder"]["configurations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(configs[0]["gov_length"], 25);
+        assert_eq!(configs[1]["gov_length"], 10);
+        assert_eq!(
+            soap_state.lock().unwrap().2,
+            vec!["enc-main".to_owned(), "enc-sub".to_owned()]
+        );
+
+        // Targeting JPEG with only keyframe_interval must report unsupported instead of claiming success.
+        let jpeg_dry = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "token": "enc-jpeg", "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(jpeg_dry["validated"], false);
+        assert_eq!(jpeg_dry["unsupported"], json!(["encoder"]));
+
+        // Targeting JPEG with quality + gov_length must reject with 400.
+        let jpeg_bad = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "token": "enc-jpeg", "quality": 4.0, "gov_length": 10 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(jpeg_bad._http_status, 400);
 
         stop.store(true, Ordering::Release);
         let _ = handle.join();

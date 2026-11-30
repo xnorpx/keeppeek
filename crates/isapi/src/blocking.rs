@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use ureq::RequestExt;
 use ureq::http::{Request as HttpRequest, Response};
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{Connector, NativeTlsConnector, TcpConnector};
 
@@ -407,6 +407,7 @@ fn agent_config(idle_connections: usize, allow_self_signed_tls: bool) -> ureq::c
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
                 .disable_verification(allow_self_signed_tls)
                 .build(),
         )

@@ -555,7 +555,7 @@ impl Stream {
         ] {
             document.set("StreamingChannel", &["Video", name], value.into())?;
         }
-        if has_key_frame_interval && let Some(gov_length) = existing_gov {
+        if has_key_frame_interval && let Some(gov_length) = existing_gov.filter(|gov| *gov > 0) {
             let interval_ms = key_frame_interval_for_gov(gov_length, frame_rate_hundredths);
             document.set(
                 "StreamingChannel",

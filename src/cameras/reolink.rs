@@ -189,19 +189,19 @@ struct ApiResponse {
 }
 
 fn http_agent_with_tls(timeout: Duration, allow_self_signed_tls: bool) -> Agent {
-    let mut builder = Agent::config_builder()
+    Agent::config_builder()
+        .proxy(None)
         .http_status_as_error(false)
-        .timeout_global(Some(timeout));
-    if allow_self_signed_tls {
-        builder = builder.tls_config(
+        .timeout_global(Some(timeout))
+        .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
                 .root_certs(RootCerts::PlatformVerifier)
-                .disable_verification(true)
+                .disable_verification(allow_self_signed_tls)
                 .build(),
-        );
-    }
-    builder.build().into()
+        )
+        .build()
+        .into()
 }
 
 fn http_agent(timeout: Duration) -> Agent {
@@ -741,6 +741,7 @@ impl ReolinkClient {
     }
 
     /// Returns `"https"` or `"http"` for the configured client transport scheme.
+    #[cfg(test)]
     pub fn scheme(&self) -> &'static str {
         if self.base_url.starts_with("https://") {
             "https"
@@ -833,12 +834,11 @@ impl ReolinkClient {
         let status = response.status();
         if !status.is_success() {
             tracing::debug!(ip = %self.ip, cmd, status = status.as_u16(), "Reolink HTTP API error status");
-            let err = anyhow::anyhow!("{cmd} camera HTTP status {}", status.as_u16());
-            return Err(if matches!(status.as_u16(), 401 | 403) {
-                ReolinkHttpError::Api(err)
-            } else {
-                ReolinkHttpError::Transport(err)
-            });
+            // TLS/HTTP transport already succeeded once a status line was received.
+            return Err(ReolinkHttpError::Api(anyhow::anyhow!(
+                "{cmd} camera HTTP status {}",
+                status.as_u16()
+            )));
         }
         let bytes = response
             .into_body()
@@ -1035,6 +1035,7 @@ impl ReolinkClient {
             {
                 rsp
             }
+            Err(err @ ReolinkHttpError::Transport(_)) => return Err(err.into_anyhow()),
             _ => self
                 .api_call_action("GetEnc", 0, Some(param))
                 .map_err(ReolinkHttpError::into_anyhow)?,
@@ -2506,14 +2507,21 @@ fn find_reolink_gop_range(
     stream_key: &str,
 ) -> Option<ReolinkGopRange> {
     let entries = ranges?.as_array()?;
+    let other_key = match stream_key {
+        "mainStream" => "subStream",
+        _ => "mainStream",
+    };
     let mut best: Option<(u8, ReolinkGopRange)> = None;
     for entry in entries {
         let Some(range) = entry.get(stream_key).and_then(parse_reolink_gop_range) else {
             continue;
         };
-        let main_score = stream_match_score(entry.get("mainStream"), raw_enc.get("mainStream"));
-        let sub_score = stream_match_score(entry.get("subStream"), raw_enc.get("subStream"));
-        let paired_score = main_score * 4 + sub_score;
+        let target_score = stream_match_score(entry.get(stream_key), raw_enc.get(stream_key));
+        if target_score == 0 {
+            continue;
+        }
+        let other_score = stream_match_score(entry.get(other_key), raw_enc.get(other_key));
+        let paired_score = target_score * 4 + other_score;
         if best.is_none_or(|(best_score, _)| paired_score > best_score) {
             best = Some((paired_score, range));
         }
@@ -2539,7 +2547,7 @@ fn stream_match_score(candidate: Option<&Value>, current: Option<&Value>) -> u8 
         .or_else(|| curr.get("videoType"))
         .and_then(Value::as_str);
     match (cand_codec, curr_codec) {
-        (Some(a), Some(b)) if a == b => 2,
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => 2,
         (Some(_), Some(_)) => 0,
         _ => 1,
     }
@@ -3342,5 +3350,81 @@ mod tests {
         ));
         stop.send(()).unwrap();
         worker.join().unwrap();
+
+        // Verified TLS mode (allow_self_signed_tls = false) must initialize NativeTls without panicking.
+        let tls_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tls_port = tls_socket.local_addr().unwrap().port();
+        let tls_thread = std::thread::spawn(move || {
+            let _ = tls_socket.accept();
+        });
+        let mut verified_client = ReolinkClient::new_https_with_timeout(
+            Ipv4Addr::LOCALHOST.into(),
+            Some(tls_port),
+            Duration::from_secs(1),
+            false,
+        );
+        assert!(matches!(
+            verified_client.login_classified("admin", "pw"),
+            Err(ReolinkLoginError::Transport(_))
+        ));
+        tls_thread.join().unwrap();
+
+        // Non-2xx HTTP status codes (redirects, throttling, server errors) must classify as Rejected, never Transport.
+        for status_code in [302u16, 401, 403, 429, 500] {
+            let srv = rouille::Server::new("127.0.0.1:0", move |_| {
+                rouille::Response::text("err").with_status_code(status_code)
+            })
+            .unwrap();
+            let p = srv.server_addr().port();
+            let (w, s) = srv.stoppable();
+            let mut cli = ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(p));
+            assert!(
+                matches!(cli.login_classified("admin", "pw"), Err(ReolinkLoginError::Rejected(_))),
+                "HTTP status {status_code} must be Rejected, not Transport"
+            );
+            s.send(()).unwrap();
+            w.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn find_reolink_gop_range_requires_target_match_and_ignores_case() {
+        let raw_enc = serde_json::json!({
+            "mainStream": { "size": "3840*2160", "vType": "H265" },
+            "subStream": { "size": "640*360", "vType": "H264" }
+        });
+        let ranges = serde_json::json!([
+            {
+                "mainStream": { "size": "3840*2160", "vType": "h265", "gop": { "min": 1, "max": 8 } },
+                "subStream": { "size": "896*512", "vType": "h264", "gop": { "min": 9, "max": 9 } }
+            },
+            {
+                "mainStream": { "size": "2560*1440", "vType": "h264", "gop": { "min": 5, "max": 5 } },
+                "subStream": { "size": "640*360", "vType": "h264", "gop": { "min": 1, "max": 4 } }
+            }
+        ]);
+        // subStream must require subStream to match rather than letting mainStream override it.
+        assert_eq!(
+            find_reolink_gop_range(Some(&ranges), &raw_enc, "subStream"),
+            Some(ReolinkGopRange { min: 1, max: 4 })
+        );
+        // Mixed-case codec matching works cleanly on mainStream.
+        assert_eq!(
+            find_reolink_gop_range(Some(&ranges), &raw_enc, "mainStream"),
+            Some(ReolinkGopRange { min: 1, max: 8 })
+        );
+        // Completely unmatched target profile must return None instead of entry 0's range.
+        let unmatched = serde_json::json!({
+            "mainStream": { "size": "1920*1080", "vType": "h264" },
+            "subStream": { "size": "320*180", "vType": "h264" }
+        });
+        assert_eq!(
+            find_reolink_gop_range(Some(&ranges), &unmatched, "mainStream"),
+            None
+        );
+        assert_eq!(
+            find_reolink_gop_range(Some(&ranges), &unmatched, "subStream"),
+            None
+        );
     }
 }
