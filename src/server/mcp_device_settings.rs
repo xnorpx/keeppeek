@@ -1673,13 +1673,18 @@ fn optional_target_types(
     Ok(Some(targets))
 }
 
-fn plan_isapi_motion(
-    client: &mut ::isapi::blocking::Client,
-    channel: u32,
+struct IsapiMotionPatch<'a> {
+    enabled: Option<bool>,
+    sensitivity: Option<u32>,
+    target_types: Option<Vec<String>>,
+    full_grid: bool,
+    notify_center: bool,
+    rules: Option<&'a Map<String, Value>>,
+}
+
+fn parse_isapi_motion_patch(
     obj: &Map<String, Value>,
-    plan: &mut IsapiPlan,
-    deadline: Instant,
-) -> Result<(), ControlCommandError> {
+) -> Result<IsapiMotionPatch<'_>, ControlCommandError> {
     reject_unknown_keys(
         obj,
         &[
@@ -1705,40 +1710,59 @@ fn plan_isapi_motion(
             "motion.notify_surveillance_center can only be set to true",
         ));
     }
-    let rules_obj = obj.get("rules").and_then(Value::as_object);
+    let rules = obj
+        .get("rules")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| invalid("motion.rules must be a JSON object"))
+        })
+        .transpose()?;
     if enabled.is_none()
         && sensitivity.is_none()
         && target_types.is_none()
         && full_grid != Some(true)
         && notify_center != Some(true)
-        && rules_obj.is_none()
+        && rules.is_none()
     {
         return Err(invalid(
             "motion update must specify enabled, sensitivity, target_types, full_grid, notify_surveillance_center, or rules",
         ));
     }
+    Ok(IsapiMotionPatch {
+        enabled,
+        sensitivity,
+        target_types,
+        full_grid: full_grid == Some(true),
+        notify_center: notify_center == Some(true),
+        rules,
+    })
+}
+
+fn plan_isapi_motion(
+    client: &mut ::isapi::blocking::Client,
+    channel: u32,
+    obj: &Map<String, Value>,
+    plan: &mut IsapiPlan,
+    deadline: Instant,
+) -> Result<(), ControlCommandError> {
+    let patch = parse_isapi_motion_patch(obj)?;
     let before = read_isapi_motion(client, channel, deadline).unwrap_or(Value::Null);
     let mut after = before.clone();
-    if enabled.is_some()
-        || sensitivity.is_some()
-        || target_types.is_some()
-        || full_grid == Some(true)
+    if patch.enabled.is_some()
+        || patch.sensitivity.is_some()
+        || patch.target_types.is_some()
+        || patch.full_grid
     {
         let query = Motion::query(channel).map_err(|_| invalid("invalid camera channel"))?;
         let mut motion = client
             .query_until(&query, deadline)
             .map_err(|_| unavailable("ISAPI motion query failed"))?;
-        apply_motion_mutations(
-            &mut motion,
-            enabled,
-            sensitivity,
-            target_types.as_deref(),
-            full_grid == Some(true),
-            &mut after,
-        )?;
+        apply_motion_mutations(&mut motion, &patch, &mut after)?;
         plan.motion = Some(motion);
     }
-    if notify_center == Some(true) {
+    if patch.notify_center {
         let query = EventTrigger::vmd(channel).map_err(|_| invalid("invalid camera channel"))?;
         let mut trigger = client
             .query_until(&query, deadline)
@@ -1751,7 +1775,7 @@ fn plan_isapi_motion(
             plan.event_trigger = Some(trigger);
         }
     }
-    if let Some(rules_obj) = rules_obj {
+    if let Some(rules_obj) = patch.rules {
         plan_isapi_rules(client, channel, rules_obj, &mut after, plan, deadline)?;
     }
     plan.diff_before.insert("motion".to_owned(), before);
@@ -1762,32 +1786,29 @@ fn plan_isapi_motion(
 
 fn apply_motion_mutations(
     motion: &mut Motion,
-    enabled: Option<bool>,
-    sensitivity: Option<u32>,
-    target_types: Option<&[String]>,
-    full_grid: bool,
+    patch: &IsapiMotionPatch<'_>,
     after: &mut Value,
 ) -> Result<(), ControlCommandError> {
-    if let Some(enabled) = enabled {
+    if let Some(enabled) = patch.enabled {
         motion
             .set_enabled(enabled)
             .map_err(|_| invalid("invalid motion enabled value"))?;
         after["enabled"] = Value::Bool(enabled);
     }
-    if let Some(sensitivity) = sensitivity {
+    if let Some(sensitivity) = patch.sensitivity {
         motion
             .set_sensitivity(sensitivity)
             .map_err(|_| invalid("motion sensitivity must be between 0 and 100"))?;
         after["sensitivity"] = json!(sensitivity);
     }
-    if let Some(targets) = target_types {
+    if let Some(targets) = &patch.target_types {
         let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
         motion.set_target_types(&refs).map_err(|_| {
             invalid("camera motion config does not support Motion 2.0 target_types")
         })?;
         after["target_types"] = json!(motion.target_types().unwrap_or(&[]));
     }
-    if full_grid {
+    if patch.full_grid {
         motion
             .set_full_grid()
             .map_err(|_| invalid("camera motion config does not expose a writable grid map"))?;
@@ -3787,16 +3808,15 @@ mod tests {
             "sensitivity": 60,
             "target_types": ["human"],
         });
-        let targets = vec!["human".to_owned(), "vehicle".to_owned()];
-        apply_motion_mutations(
-            &mut motion,
-            Some(true),
-            Some(80),
-            Some(&targets),
-            true,
-            &mut after,
-        )
-        .unwrap();
+        let patch = IsapiMotionPatch {
+            enabled: Some(true),
+            sensitivity: Some(80),
+            target_types: Some(vec!["human".to_owned(), "vehicle".to_owned()]),
+            full_grid: true,
+            notify_center: false,
+            rules: None,
+        };
+        apply_motion_mutations(&mut motion, &patch, &mut after).unwrap();
         assert_eq!(after["sensitivity"], 80);
         assert_eq!(after["target_types"], json!(["human", "vehicle"]));
         assert_eq!(after["grid"]["active_cells"], 330);
@@ -3843,6 +3863,7 @@ mod tests {
             json!({ "target_type": ["human"] }),
             json!({ "full_grid": false }),
             json!({ "notify_surveillance_center": false }),
+            json!({ "enabled": true, "rules": "line" }),
             json!({ "enabled": true, "extra_bogus": 1 }),
         ] {
             let err = update_camera_device_settings(
