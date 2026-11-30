@@ -228,7 +228,7 @@
 		}
 		const target = event.currentTarget as HTMLElement;
 		const rect = target.getBoundingClientRect();
-		onSeek(timestampAtLeft(viewportLeftPx + event.clientX - rect.left));
+		onSeek(timestampAtLeft(event.clientX - rect.left));
 	}
 
 	function seekFromKeyboard(event: KeyboardEvent): void {

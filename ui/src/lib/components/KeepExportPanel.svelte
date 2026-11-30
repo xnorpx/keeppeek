@@ -398,7 +398,11 @@
 		return Math.max(segment.start_time_ms, Math.min(segment.end_time_ms, timestampMs));
 	}
 
-	function applyDraftRange(nextStartValue: string, nextEndValue: string): void {
+	function applyDraftRange(
+		nextStartValue: string,
+		nextEndValue: string,
+		commitDraft: boolean
+	): void {
 		if (range === null) return;
 		const parsedStart = timestampFromTime(nextStartValue.trim());
 		const parsedEnd = timestampFromTime(nextEndValue.trim());
@@ -417,8 +421,10 @@
 			return;
 		}
 		rangeError = null;
-		startDraft = null;
-		endDraft = null;
+		if (commitDraft) {
+			startDraft = null;
+			endDraft = null;
+		}
 		range = updateExportRange(range, boundedStart, boundedEnd, bitrateKbps);
 	}
 
@@ -426,14 +432,14 @@
 		const value = (event.currentTarget as HTMLInputElement).value;
 		startDraft = value;
 		if (range === null) return;
-		applyDraftRange(value, endDraft ?? formatTimeInput(range.endMs));
+		applyDraftRange(value, endDraft ?? formatTimeInput(range.endMs), event.type === 'change');
 	}
 
 	function changeEnd(event: Event): void {
 		const value = (event.currentTarget as HTMLInputElement).value;
 		endDraft = value;
 		if (range === null) return;
-		applyDraftRange(startDraft ?? formatTimeInput(range.startMs), value);
+		applyDraftRange(startDraft ?? formatTimeInput(range.startMs), value, event.type === 'change');
 	}
 </script>
 
