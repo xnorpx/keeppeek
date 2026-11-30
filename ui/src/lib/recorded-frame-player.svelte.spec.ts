@@ -406,7 +406,7 @@ test.each(['pause', 'timeout'] as const)(
 			paints[0](performance.now());
 			expect(paints).toHaveLength(2);
 			if (ending === 'pause') player.cancelHandoff();
-			else await vi.advanceTimersByTimeAsync(5_001);
+			else await vi.advanceTimersByTimeAsync(7_001);
 			expect(await result).toBe(false);
 			expect(cancelled).toHaveBeenCalledWith(2);
 			paints[1](performance.now());
