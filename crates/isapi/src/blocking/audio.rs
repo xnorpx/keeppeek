@@ -65,7 +65,10 @@ impl Client {
         let cancelled =
             Arc::new(move || user_cancelled() || session_stopped.load(Ordering::Acquire));
         self.cancelled = Arc::new(|| false);
-        self.agent = make_agent(Control::new(Arc::clone(&self.cancelled), None));
+        self.agent = make_agent(
+            Control::new(Arc::clone(&self.cancelled), None),
+            self.allow_self_signed_tls,
+        );
         Ok(Talk {
             client: self,
             channel: configuration,

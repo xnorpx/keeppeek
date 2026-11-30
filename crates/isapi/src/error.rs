@@ -78,6 +78,12 @@ impl Error {
     pub const fn is_cancelled(&self) -> bool {
         matches!(self.kind, Kind::Cancelled)
     }
+
+    /// Reports a network, TLS, or timeout transport failure rather than an HTTP or device rejection.
+    #[cfg(feature = "ureq")]
+    pub const fn is_transport(&self) -> bool {
+        matches!(self.kind, Kind::Io(_))
+    }
 }
 
 impl fmt::Display for Error {

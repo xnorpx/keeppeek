@@ -46,7 +46,7 @@ impl Talk {
         self.microphone_opened = true;
         let setup = self.deadline.min(Instant::now() + REQUEST_TIMEOUT);
         let control = Control::new(Arc::clone(&self.cancelled), Some(setup));
-        let agent = make_agent(control.clone());
+        let agent = make_agent(control.clone(), self.client.allow_self_signed_tls);
         let response = self.client.open(
             &self.session.receive_request(self.channel.id())?,
             Some(self.deadline),

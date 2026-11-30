@@ -42,6 +42,7 @@ pub struct Client {
     session: Session,
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     idle_timeout: Duration,
+    allow_self_signed_tls: bool,
 }
 
 /// Configures cancellation and notification-progress deadlines for one camera client.
@@ -50,6 +51,7 @@ pub struct ClientBuilder {
     credentials: Credentials,
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     idle_timeout: Duration,
+    allow_self_signed_tls: bool,
 }
 
 impl ClientBuilder {
@@ -62,6 +64,14 @@ impl ClientBuilder {
     /// Sets the maximum wait for a complete notification, including partial-input trickles.
     pub const fn idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = timeout;
+        self
+    }
+
+    /// Opts into accepting self-signed or unverified TLS certificates for LAN camera HTTPS endpoints.
+    ///
+    /// Verified platform TLS remains the default.
+    pub const fn allow_self_signed_tls(mut self, allow: bool) -> Self {
+        self.allow_self_signed_tls = allow;
         self
     }
 
@@ -78,10 +88,11 @@ impl ClientBuilder {
         let control = Control::new(Arc::clone(&self.cancelled), None);
         Ok(Client {
             origin,
-            agent: make_agent(control),
+            agent: make_agent(control, self.allow_self_signed_tls),
             session,
             cancelled: self.cancelled,
             idle_timeout: self.idle_timeout,
+            allow_self_signed_tls: self.allow_self_signed_tls,
         })
     }
 }
@@ -111,6 +122,7 @@ impl Client {
             credentials,
             cancelled: Arc::new(|| false),
             idle_timeout: STREAM_IDLE_TIMEOUT,
+            allow_self_signed_tls: false,
         }
     }
 
@@ -154,7 +166,7 @@ impl Client {
             Arc::clone(&self.cancelled),
             Some(deadline.map_or(setup_deadline, |value| value.min(setup_deadline))),
         );
-        let agent = make_agent(control.clone());
+        let agent = make_agent(control.clone(), self.allow_self_signed_tls);
         let response = self.open(
             &Request::get("/ISAPI/Event/notification/alertStream")?,
             deadline,
@@ -366,15 +378,19 @@ impl AlertStream {
     }
 }
 
-fn make_agent(control: Control) -> ureq::Agent {
+fn make_agent(control: Control, allow_self_signed_tls: bool) -> ureq::Agent {
     let connector =
         ().chain(TcpConnector::default())
             .chain(Interruptible::new(control))
             .chain(NativeTlsConnector::default());
-    ureq::Agent::with_parts(agent_config(1), connector, DefaultResolver::default())
+    ureq::Agent::with_parts(
+        agent_config(1, allow_self_signed_tls),
+        connector,
+        DefaultResolver::default(),
+    )
 }
 
-fn agent_config(idle_connections: usize) -> ureq::config::Config {
+fn agent_config(idle_connections: usize, allow_self_signed_tls: bool) -> ureq::config::Config {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -391,6 +407,7 @@ fn agent_config(idle_connections: usize) -> ureq::config::Config {
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
+                .disable_verification(allow_self_signed_tls)
                 .build(),
         )
         .build()

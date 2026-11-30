@@ -618,7 +618,10 @@ fn update_camera_device_settings_schema() -> Value {
                 "type": "object",
                 "description": "Bounded hardware setting sections (encoder, imaging, lighting, motion, osd, time, ptz). Factory reset, reboot, firmware, credentials, and network changes are prohibited.",
                 "properties": {
-                    "encoder": { "type": "object" },
+                    "encoder": {
+                        "type": "object",
+                        "description": "Encoder stream settings (keyframe_interval: \"lowest\", keyframe_interval_secs, gov_length; plus stream/stream_id and width/height/bitrate_kbps/frame_rate_hundredths on ISAPI/ONVIF)."
+                    },
                     "imaging": { "type": "object" },
                     "lighting": { "type": "object" },
                     "motion": {
