@@ -3379,7 +3379,10 @@ mod tests {
             let (w, s) = srv.stoppable();
             let mut cli = ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(p));
             assert!(
-                matches!(cli.login_classified("admin", "pw"), Err(ReolinkLoginError::Rejected(_))),
+                matches!(
+                    cli.login_classified("admin", "pw"),
+                    Err(ReolinkLoginError::Rejected(_))
+                ),
                 "HTTP status {status_code} must be Rejected, not Transport"
             );
             s.send(()).unwrap();

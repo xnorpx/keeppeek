@@ -1700,7 +1700,7 @@ fn read_isapi_stream_gov_range(
     let field = caps.field(&["Video", "GovLength"]).ok().flatten()?;
     let min = field.minimum().and_then(|v| u32::try_from(v).ok())?;
     let max = field.maximum().and_then(|v| u32::try_from(v).ok())?;
-    (min >= 1 && min <= ISAPI_GOV_LENGTH_MAX && min <= max)
+    ((1..=ISAPI_GOV_LENGTH_MAX).contains(&min) && min <= max)
         .then_some((min, max.min(ISAPI_GOV_LENGTH_MAX)))
 }
 
@@ -1978,11 +1978,19 @@ fn plan_isapi_encoder(
         ));
     }
     let single_mode = explicit_stream_id.is_some() || !video.is_empty();
-    let single_id = single_mode
-        .then(|| explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1)));
+    let single_id = single_mode.then(|| {
+        explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1))
+    });
     let targets = load_isapi_target_streams(client, channel, single_id, deadline)?;
-    let (before_items, after_items) =
-        plan_isapi_stream_updates(client, &targets, &video, keyframe_spec, single_mode, plan, deadline)?;
+    let (before_items, after_items) = plan_isapi_stream_updates(
+        client,
+        &targets,
+        &video,
+        keyframe_spec,
+        single_mode,
+        plan,
+        deadline,
+    )?;
     if before_items.is_empty() {
         plan.unsupported.push("encoder".to_owned());
         return Ok(());
@@ -2078,10 +2086,7 @@ fn load_isapi_target_streams(
         .take(ISAPI_STREAMS_MAX)
         .cloned()
         .collect();
-    if matching.is_empty()
-        && channel == 1
-        && all_streams.iter().all(|stream| stream.id() < 100)
-    {
+    if matching.is_empty() && channel == 1 && all_streams.iter().all(|stream| stream.id() < 100) {
         matching = all_streams.into_iter().take(ISAPI_STREAMS_MAX).collect();
     }
     if matching.is_empty() {
@@ -2838,7 +2843,13 @@ fn build_onvif_plan(
     prevalidated_encoder: Option<&OnvifEncoderRequest>,
     outcome: &mut UpdateOutcome,
     deadline: Instant,
-) -> Result<(Vec<onvif_xsd::VideoEncoderConfiguration>, Option<onvif_xsd::Osdconfiguration>), ControlCommandError> {
+) -> Result<
+    (
+        Vec<onvif_xsd::VideoEncoderConfiguration>,
+        Option<onvif_xsd::Osdconfiguration>,
+    ),
+    ControlCommandError,
+> {
     let mut pending_encoders = Vec::new();
     let mut pending_osd = None;
     for (section, value) in requested {
@@ -2847,8 +2858,7 @@ fn build_onvif_plan(
             .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
         match section.as_str() {
             "encoder" => {
-                let req = prevalidated_encoder
-                    .ok_or_else(|| invalid("encoder request missing"))?;
+                let req = prevalidated_encoder.ok_or_else(|| invalid("encoder request missing"))?;
                 match plan_onvif_encoders(endpoint, req, deadline)? {
                     OnvifEncoderPlan::Applied {
                         before,
@@ -2919,8 +2929,10 @@ fn update_onvif_settings(
         )));
     }
     apply_onvif_updates(&endpoint, pending_encoders, pending_osd, deadline)?;
-    (outcome.verified_settings, outcome.warnings) =
-        collect_verified_sections(read_onvif_settings(camera, deadline), &outcome.applied_sections);
+    (outcome.verified_settings, outcome.warnings) = collect_verified_sections(
+        read_onvif_settings(camera, deadline),
+        &outcome.applied_sections,
+    );
     Ok(outcome)
 }
 
@@ -3033,11 +3045,7 @@ struct OnvifEncodingBounds<'a> {
     gov_range: Option<(i32, i32)>,
 }
 
-fn bounded_i32_range(
-    range: &onvif_xsd::IntRange,
-    floor: i32,
-    ceiling: i32,
-) -> Option<(i32, i32)> {
+fn bounded_i32_range(range: &onvif_xsd::IntRange, floor: i32, ceiling: i32) -> Option<(i32, i32)> {
     (range.min >= floor && range.min <= range.max && range.min <= ceiling)
         .then_some((range.min, range.max.min(ceiling)))
 }
@@ -3055,26 +3063,34 @@ fn select_onvif_encoding_bounds<'a>(
         return empty;
     };
     match encoding {
-        onvif_xsd::VideoEncoding::H264 => opts.h264.as_ref().map_or(empty, |h| OnvifEncodingBounds {
-            resolutions: &h.resolutions_available,
-            fps_range: bounded_i32_range(&h.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
-            gov_range: bounded_i32_range(&h.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
-        }),
-        onvif_xsd::VideoEncoding::Jpeg => opts.jpeg.as_ref().map_or(empty, |j| OnvifEncodingBounds {
-            resolutions: &j.resolutions_available,
-            fps_range: bounded_i32_range(&j.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
-            gov_range: None,
-        }),
-        onvif_xsd::VideoEncoding::Mpeg4 => opts.mpeg4.as_ref().map_or(empty, |m| OnvifEncodingBounds {
-            resolutions: &m.resolutions_available,
-            fps_range: bounded_i32_range(&m.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
-            gov_range: bounded_i32_range(&m.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
-        }),
+        onvif_xsd::VideoEncoding::H264 => {
+            opts.h264.as_ref().map_or(empty, |h| OnvifEncodingBounds {
+                resolutions: &h.resolutions_available,
+                fps_range: bounded_i32_range(&h.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+                gov_range: bounded_i32_range(&h.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
+            })
+        }
+        onvif_xsd::VideoEncoding::Jpeg => {
+            opts.jpeg.as_ref().map_or(empty, |j| OnvifEncodingBounds {
+                resolutions: &j.resolutions_available,
+                fps_range: bounded_i32_range(&j.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+                gov_range: None,
+            })
+        }
+        onvif_xsd::VideoEncoding::Mpeg4 => {
+            opts.mpeg4.as_ref().map_or(empty, |m| OnvifEncodingBounds {
+                resolutions: &m.resolutions_available,
+                fps_range: bounded_i32_range(&m.frame_rate_range, ONVIF_FPS_MIN, ONVIF_FPS_MAX),
+                gov_range: bounded_i32_range(&m.gov_length_range, ONVIF_GOV_MIN, ONVIF_GOV_MAX),
+            })
+        }
         onvif_xsd::VideoEncoding::__Unknown__(_) => empty,
     }
 }
 
-fn onvif_quality_bounds(options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>) -> (f64, f64) {
+fn onvif_quality_bounds(
+    options: Option<&onvif_xsd::VideoEncoderConfigurationOptions>,
+) -> (f64, f64) {
     options
         .and_then(|opts| {
             let min = f64::from(opts.quality_range.min).max(ONVIF_QUALITY_MIN);
@@ -3219,7 +3235,9 @@ fn compute_onvif_target_gov(
         .as_ref()
         .map(|rc| rc.frame_rate_limit)
         .filter(|f| *f > 0);
-    Ok(fps.map_or(min, |f| secs.saturating_mul(f).max(1)).clamp(min, max))
+    Ok(fps
+        .map_or(min, |f| secs.saturating_mul(f).max(1))
+        .clamp(min, max))
 }
 
 fn plan_onvif_osd(
@@ -5234,7 +5252,9 @@ mod tests {
                 ..Default::default()
             };
             let req = parse_onvif_encoder_request(
-                json!({ "keyframe_interval": "lowest" }).as_object().unwrap(),
+                json!({ "keyframe_interval": "lowest" })
+                    .as_object()
+                    .unwrap(),
             )
             .unwrap();
             let changed = apply_onvif_encoder_request(&req, &mut h264_cfg, Some(&opts)).unwrap();
@@ -5300,7 +5320,8 @@ mod tests {
                         </trt:GetVideoEncoderConfigurationsResponse>"#
                     )
                 } else {
-                    r#"<trt:GetOSDsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#.to_owned()
+                    r#"<trt:GetOSDsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#
+                        .to_owned()
                 };
                 let body = format!(
                     r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>{inner}</s:Body></s:Envelope>"#

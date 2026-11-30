@@ -463,3 +463,55 @@ fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_f
             .any(|t| t == "/ISAPI/Streaming/channels/101/picture")
     );
 }
+
+#[test]
+fn lts_oem_route_and_not_activated_worker_stops_without_retries() {
+    use crate::camera_events::Registry;
+    use std::sync::Arc;
+
+    // LTS manufacturer without /Streaming/Channels path still resolves an ISAPI route.
+    let mut lts = camera();
+    lts.config.manufacturer = Some("LTS".to_owned());
+    lts.profiles[0].stream_uri = Some("rtsp://127.0.0.1/main".to_owned());
+    assert_eq!(Route::for_camera(&lts).unwrap().channel, 1);
+
+    let not_activated_body = concat!(
+        r#"<ResponseStatus version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">"#,
+        r#"<requestURL>/ISAPI/Event/notification/alertStream</requestURL>"#,
+        r#"<statusCode>4</statusCode><statusString>Invalid Operation</statusString>"#,
+        r#"<subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+    );
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .alert_streams([Reply::http(403, "application/xml", not_activated_body)])
+        .start()
+        .unwrap();
+    let mut unactivated = camera();
+    unactivated.config.http_port = Some(server.address().port());
+    unactivated.config.events.snapshots = false;
+    let events = Arc::new(Registry::default());
+    let shutdown = Shutdown::new();
+    let (sender, _receiver) = mpsc::sync_channel(16);
+    let worker = spawn_with_context(
+        &unactivated,
+        sender,
+        None,
+        Some((*events).clone()),
+        None,
+        shutdown.clone(),
+        || {},
+    )
+    .unwrap()
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::park_timeout(Duration::from_millis(5));
+    }
+    let stopped = worker.is_finished();
+    shutdown.cancel();
+    worker.join().unwrap();
+    assert!(
+        stopped,
+        "notActivated response must stop worker without retrying"
+    );
+}

@@ -7,17 +7,17 @@ when media uses `reo-proto`. No Hikvision SDK is required.
 
 ## Shared controls
 
-| Meaning                 | Hikvision/Annke ISAPI                                               | Reolink HTTP in KeepPeek                         | `reo-proto` library                                                 |
-| ----------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- |
-| Detector enabled        | `MotionDetection/enabled`                                           | `GetAlarm/Alarm/enable`                          | `GetMotionDetect` / `SetMotionDetect`, `MotionDetectConfig.enabled` |
-| Current motion activity | Active/inactive VMD notifications                                   | `GetMdState`                                     | `AlarmEventList`                                                    |
-| Event subscription      | Persistent alert stream or configured callback                      | Separate from detector configuration             | `StartMotionAlarm`                                                  |
-| Continuous PTZ          | Independent signed pan/tilt/zoom speeds, bounded by reported spaces | Direction plus speed 1..64                       | `PtzCommand::Move` with direction and speed 1..64                   |
-| Stop                    | Zero-speed continuous command                                       | `PtzCtrl` Stop                                   | `PtzCommand::Stop`                                                  |
-| Preset list/recall      | Typed preset list and `goto`                                        | Existing preset list/recall                      | `PresetList` / `PresetGoto`                                         |
-| Preset save/delete      | Available in the ISAPI library                                      | Not connected to shared commands                 | `PresetSave` / `PresetDelete` in the library                        |
-| Device evidence         | Device, PTZ, motion and two-way audio queries                       | Existing ability permissions                     | `GetAbilitySupport` and `GetCapabilityDetails`                      |
-| Speaker audio           | Raw G.711 A-law or mu-law over an owned ISAPI session               | Not connected to the shared HTTP control adapter | Negotiated IMA ADPCM talkback connection                            |
+| Meaning                 | Hikvision/Annke ISAPI                                                 | Reolink HTTP in KeepPeek                         | `reo-proto` library                                                 |
+| ----------------------- | --------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- |
+| Detector enabled        | `MotionDetection/enabled`                                             | `GetAlarm/Alarm/enable`                          | `GetMotionDetect` / `SetMotionDetect`, `MotionDetectConfig.enabled` |
+| Current motion activity | Active/inactive VMD notifications                                     | `GetMdState`                                     | `AlarmEventList`                                                    |
+| Event subscription      | Persistent alert stream or configured callback                        | Separate from detector configuration             | `StartMotionAlarm`                                                  |
+| Continuous PTZ          | Independent signed pan/tilt/zoom speeds, bounded by reported spaces   | Direction plus speed 1..64                       | `PtzCommand::Move` with direction and speed 1..64                   |
+| Stop                    | Zero-speed continuous command                                         | `PtzCtrl` Stop                                   | `PtzCommand::Stop`                                                  |
+| Preset list/recall      | Typed preset list and `goto`                                          | Existing preset list/recall                      | `PresetList` / `PresetGoto`                                         |
+| Preset save/delete      | Available in the ISAPI library                                        | Not connected to shared commands                 | `PresetSave` / `PresetDelete` in the library                        |
+| Device evidence         | Device, PTZ, motion and two-way audio queries                         | Existing ability permissions                     | `GetAbilitySupport` and `GetCapabilityDetails`                      |
+| Speaker audio           | Raw G.711 A-law or mu-law over discovered ISAPI `TwoWayAudio` session | Integrated via Reolink HTTP / Baichuan channel 0 | Negotiated IMA ADPCM talkback connection                            |
 
 The motion switch controls detector configuration, not current activity. An idle
 camera can have detection enabled. Both server adapters read the full alarm
@@ -152,28 +152,28 @@ implied by choosing `backend = "reo-proto"` for media.
 
 ## Application and test coverage
 
-On a powered, direct Reolink camera using native TCP, KeepPeek checks the
-configured channel's CGI talk permission and requests its Baichuan speaker
-profile over a separate, read-only connection. A compatible mono ADPCM profile
-at 8 or 16 kHz makes **Talk** available in the focused live view. Firmware that
-requires an open speaker stream to answer the read-only query leaves **Talk**
-unavailable. The camera's reported quick replies and chimes appear independently
-in the sound menu.
+For both Reolink (`reo-proto` ADPCM) and Hikvision/Annke ISAPI (`G.711` mu-law/A-law)
+cameras, an administrator can explicitly start **Talk** from the focused live view
+after granting browser microphone permission:
 
-An administrator starts **Talk** explicitly and grants browser microphone
-permission. The camera connection then opens the selected talk channel,
-negotiates its profile again, and sends microphone audio to that speaker.
-Stopping talkback releases the microphone. The camera's incoming audio remains
-available to the listener. Physical duplex behavior requires verification on
-the specific camera model, firmware, and topology.
+- On Hikvision/Annke devices, KeepPeek discovers `TwoWayAudio` channels via
+  `/ISAPI/System/TwoWayAudio/channels`, preferring channels explicitly mapped to the
+  camera's video input channel via `<associateVideoInputs>` and requiring an openable
+  8 kHz G.711 codec.
+- The browser microphone tone path is verified end-to-end against `FakeHikvision`
+  in Chromium (`ui/e2e/hikvision-talkback.e2e.ts`), alongside Rust integration tests
+  covering Administrator RBAC enforcement, single-owner busy rejection and microphone
+  isolation, associated channel selection, and upload closure across Stop, session
+  disconnect, owner replacement, and worker shutdown.
+- Physical camera speaker duplex hardware remains conditional on testing a
+  TwoWayAudio-equipped physical device.
 
-The independent `test-hikvision` fixture verifies Digest, motion read-back,
-capability changes, PTZ ownership, original-target cleanup, audio busy/open/close,
-raw speaker bytes, gated full-duplex progress, cancellation, expiry and malformed
-responses. Reolink tests distinguish idle activity from enabled configuration and
-preserve its existing PTZ behavior. These are synthetic integration tests, not
-physical-camera talkback or PTZ certification. No physical camera setting or
-speaker output was changed by this work.
+The independent `test-hikvision` fixture verifies Digest, motion read-back (including
+Motion 2.0 layout, `targetType`, and linkage), capability changes, PTZ ownership,
+original-target cleanup, audio busy/open/close, raw speaker bytes, gated full-duplex
+progress, `notActivated` error handling, cancellation, expiry, and malformed responses.
+Reolink tests distinguish idle activity from enabled configuration and preserve existing
+PTZ behavior.
 
 Source references: [ISAPI guide](isapi.pdf), sections 8.3, 15.10.185-190,
 16.2.245 and 16.2.301-304; [ISAPI crate](../crates/isapi/README.md);

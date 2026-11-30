@@ -78,8 +78,15 @@ pub fn defaults() -> anyhow::Result<BTreeMap<String, Resource>> {
 
 pub fn route(request: &CapturedRequest, state: &mut State) -> anyhow::Result<Reply> {
     let path = request.target().split('?').next().unwrap_or_default();
-    if request.method() == "PUT" && request.body().is_empty() {
-        if path == "/ISAPI/System/TwoWayAudio/channels/1/open" {
+    if request.method() == "PUT"
+        && request.body().is_empty()
+        && let Some(suffix) = path.strip_prefix("/ISAPI/System/TwoWayAudio/channels/")
+    {
+        if let Some(id_str) = suffix.strip_suffix("/open")
+            && state
+                .resources
+                .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
+        {
             if state.audio_session.is_some() {
                 return Ok(status(409, 2, "deviceBusy"));
             }
@@ -96,7 +103,11 @@ pub fn route(request: &CapturedRequest, state: &mut State) -> anyhow::Result<Rep
                 ),
             ));
         }
-        if path == "/ISAPI/System/TwoWayAudio/channels/1/close" {
+        if let Some(id_str) = suffix.strip_suffix("/close")
+            && state
+                .resources
+                .contains_key(&format!("/ISAPI/System/TwoWayAudio/channels/{id_str}"))
+        {
             state.audio_session = None;
             return Ok(status(200, 1, "ok"));
         }

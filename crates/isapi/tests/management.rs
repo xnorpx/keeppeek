@@ -396,4 +396,17 @@ fn stream_gov_length_and_key_frame_interval_roundtrip() {
         .unwrap();
     zero_gov.set_video(1280, 720, 1024, 1000).unwrap();
     assert_eq!(zero_gov.key_frame_interval_ms().unwrap(), Some(2000));
+
+    let not_activated = isapi::management::ResponseStatus::parse(
+        "application/xml",
+        br#"<ResponseStatus xmlns="http://www.isapi.org/ver20/XMLSchema"><statusCode>4</statusCode><subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+    )
+    .unwrap();
+    assert!(not_activated.is_not_activated());
+    assert!(
+        not_activated
+            .ensure_success()
+            .unwrap_err()
+            .is_not_activated()
+    );
 }

@@ -5,6 +5,7 @@ use std::fmt;
 pub enum Kind {
     InvalidInput,
     Authentication,
+    NotActivated,
     Limit,
     Protocol,
     DeviceStatus(u32),
@@ -46,6 +47,11 @@ impl Error {
     /// Reports an invalid or unsupported Digest authentication exchange.
     pub const fn is_authentication(&self) -> bool {
         matches!(self.kind, Kind::Authentication)
+    }
+
+    /// Reports that the camera reported an unactivated state (`notActivated`).
+    pub const fn is_not_activated(&self) -> bool {
+        matches!(self.kind, Kind::NotActivated)
     }
 
     /// Reports a configured size or work limit being exceeded.
@@ -91,6 +97,7 @@ impl fmt::Display for Error {
         formatter.write_str(match self.kind {
             Kind::InvalidInput => "Invalid ISAPI request or configuration",
             Kind::Authentication => "ISAPI Digest authentication failed",
+            Kind::NotActivated => "ISAPI device is not activated",
             Kind::Limit => "ISAPI resource limit exceeded",
             Kind::Protocol => "Malformed or truncated ISAPI protocol data",
             Kind::DeviceStatus(_) => "Camera reported an ISAPI operation failure",
@@ -170,6 +177,7 @@ mod tests {
         for kind in [
             Kind::InvalidInput,
             Kind::Authentication,
+            Kind::NotActivated,
             Kind::Limit,
             Kind::Protocol,
             Kind::DeviceStatus(4),

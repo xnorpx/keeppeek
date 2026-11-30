@@ -101,9 +101,7 @@ impl ServerState {
         });
         camera.info.capabilities.events |= report.motion.is_some();
         camera.info.capabilities.two_way_audio = report.audio.as_ref().is_some_and(|channels| {
-            channels.iter().any(|audio| {
-                audio.id() == channel && associated(audio, channel) && audio.speaker_openable()
-            })
+            crate::isapi::select_talkback_channel(channels, channel).is_some()
         });
         camera.info.capabilities.audio = report.inherited_audio
             || report.audio.as_ref().is_some_and(|channels| {
@@ -131,6 +129,14 @@ fn probe<Output>(
 ) -> Option<Output> {
     match query.and_then(|query| client.query(&query)) {
         Ok(value) => Some(value),
+        Err(error) if error.is_not_activated() => {
+            tracing::warn!(
+                %ip,
+                resource,
+                "ISAPI camera requires device activation before capabilities can be queried"
+            );
+            None
+        }
         Err(error) => {
             tracing::debug!(%ip, %error, resource, "ISAPI capability is not verified");
             None
@@ -185,6 +191,10 @@ mod tests {
             ),
             (
                 "<TwoWayAudioChannel><id>2</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType><associateVideoInputs><enabled>true</enabled><videoInputChannelList><videoInputChannelID>1</videoInputChannelID></videoInputChannelList></associateVideoInputs></TwoWayAudioChannel>",
+                true,
+            ),
+            (
+                "<TwoWayAudioChannel><id>2</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
                 false,
             ),
             (

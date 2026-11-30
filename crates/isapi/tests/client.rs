@@ -288,3 +288,26 @@ fn builder_accepts_self_signed_tls_opt_in_and_reports_transport_errors() {
     let invalid_origin = Client::new("ftp://127.0.0.1", credentials()).unwrap_err();
     assert!(!invalid_origin.is_transport());
 }
+
+#[test]
+fn not_activated_response_is_distinguished_from_generic_auth_or_http_failures() {
+    let body = concat!(
+        r#"<ResponseStatus version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">"#,
+        r#"<requestURL>/ISAPI/System/deviceInfo</requestURL>"#,
+        r#"<statusCode>4</statusCode><statusString>Invalid Operation</statusString>"#,
+        r#"<subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+    );
+    let camera = FakeHikvision::builder()
+        .digest(false)
+        .replies([Reply::http(401, "application/xml", body)])
+        .alert_streams([Reply::http(403, "application/xml", body)])
+        .start()
+        .unwrap();
+    let mut client = Client::new(camera.origin(), credentials()).unwrap();
+    let query_err = client
+        .query(&isapi::management::DeviceInfo::query().unwrap())
+        .unwrap_err();
+    assert!(query_err.is_not_activated(), "got {query_err}");
+    let stream_err = client.subscribe().unwrap_err();
+    assert!(stream_err.is_not_activated(), "got {stream_err}");
+}

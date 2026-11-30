@@ -63,13 +63,19 @@ impl ResponseStatus {
     pub const fn reboot_required(&self) -> bool {
         self.code == 7
     }
+    /// Reports that the camera has not been activated yet (`notActivated`).
+    pub fn is_not_activated(&self) -> bool {
+        self.subcode.eq_ignore_ascii_case("notActivated")
+    }
     /// Converts a device rejection into a payload-safe error.
     ///
     /// # Errors
-    /// Returns the original device code when the operation was rejected.
-    pub const fn ensure_success(&self) -> Result<(), Error> {
+    /// Returns [`Error::is_not_activated`] for unactivated devices or the original device code.
+    pub fn ensure_success(&self) -> Result<(), Error> {
         if self.success() {
             Ok(())
+        } else if self.is_not_activated() {
+            Err(Error::new(Kind::NotActivated))
         } else {
             Err(Error::new(Kind::DeviceStatus(self.code)))
         }
