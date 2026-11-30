@@ -83,9 +83,12 @@
 		effectiveNowMs >= dayStartMs && effectiveNowMs < dayEndMs ? effectiveNowMs : dayEndMs
 	);
 	let timelineDurationMs = $derived(Math.max(1, timelineEndMs - dayStartMs));
-	let timelineWidth = $derived(
+	let trackWidth = $derived(
 		Math.max(viewportExtentPx, (timelineDurationMs / zoomLevel.tickMs) * TICK_EXTENT_PX)
 	);
+	let edgePadPx = $derived(viewportExtentPx > 0 ? viewportExtentPx / 2 : 0);
+	let timelineWidth = $derived(trackWidth + edgePadPx * 2);
+	let isLiveDay = $derived(effectiveNowMs >= dayStartMs && effectiveNowMs < dayEndMs);
 	let renderLeftPx = $derived(Math.max(0, viewportLeftPx - viewportExtentPx));
 	let renderRightPx = $derived(Math.min(timelineWidth, viewportLeftPx + viewportExtentPx * 2));
 	let renderStartMs = $derived(timestampAtLeft(renderLeftPx));
@@ -123,7 +126,7 @@
 		for (const event of visibleEvents.toSorted(
 			(left, right) => left.start_time_ms - right.start_time_ms
 		)) {
-			const left = timestampLeft(event.start_time_ms);
+			const left = eventCardLeft(timestampLeft(event.start_time_ms));
 			const previous = clusters.at(-1);
 			if (previous && left - previous.left < EVENT_CLUSTER_GAP_PX) {
 				previous.count += 1;
@@ -144,14 +147,13 @@
 	});
 
 	function timestampLeft(timestampMs: number): number {
-		return ((timestampMs - dayStartMs) / timelineDurationMs) * timelineWidth;
+		const clamped = Math.max(dayStartMs, Math.min(timelineEndMs, timestampMs));
+		return edgePadPx + ((clamped - dayStartMs) / timelineDurationMs) * trackWidth;
 	}
 
 	function timestampAtLeft(leftPx: number): number {
-		return (
-			dayStartMs +
-			(Math.max(0, Math.min(timelineWidth, leftPx)) / timelineWidth) * timelineDurationMs
-		);
+		const clamped = Math.max(0, Math.min(trackWidth, leftPx - edgePadPx));
+		return dayStartMs + (clamped / Math.max(1, trackWidth)) * timelineDurationMs;
 	}
 
 	function rangeWidth(startMs: number, endMs: number): number {
@@ -165,8 +167,8 @@
 	function eventCardLeft(leftPx: number): number {
 		const halfCardWidth = 44;
 		return Math.max(
-			viewportLeftPx + halfCardWidth,
-			Math.min(viewportLeftPx + viewportExtentPx - halfCardWidth, leftPx)
+			halfCardWidth,
+			Math.min(Math.max(halfCardWidth, timelineWidth - halfCardWidth), leftPx)
 		);
 	}
 
@@ -179,7 +181,7 @@
 		const node = scroller;
 		if (!node) return;
 		node.scrollTo({
-			left: Math.max(0, timestampLeft(timestampMs) - node.clientWidth / 2),
+			left: Math.max(0, Math.min(trackWidth, timestampLeft(timestampMs) - node.clientWidth / 2)),
 			behavior
 		});
 		syncViewport(node);
@@ -341,6 +343,20 @@
 			</span>
 		</div>
 		<div class="flex items-center gap-1">
+			{#if isLiveDay}
+				<button
+					type="button"
+					class="inline-flex min-h-11 items-center gap-1 rounded-sm px-2 font-mono text-[10px] font-semibold text-live hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0"
+					title="Jump to live"
+					onclick={() => {
+						centerTimestamp(timelineEndMs, 'smooth');
+						onSeek(timelineEndMs);
+					}}
+				>
+					<span class="size-1.5 rounded-full bg-live"></span>
+					LIVE
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="grid size-11 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:size-7"
@@ -358,141 +374,143 @@
 		</div>
 	</header>
 
-	<div
-		bind:this={scroller}
-		class="h-[7.5rem] touch-none [scrollbar-width:none] overflow-x-auto overflow-y-hidden overscroll-x-contain [&::-webkit-scrollbar]:hidden"
-		role="slider"
-		tabindex="0"
-		aria-label="Recording timeline scrubber"
-		aria-valuemin={dayStartMs}
-		aria-valuemax={timelineEndMs}
-		aria-valuenow={markerTimestampMs}
-		data-recording-timeline-playhead-ms={markerTimestampMs}
-		aria-valuetext={`${formatTime(markerTimestampMs)} UTC`}
-		onscroll={(event) => syncViewport(event.currentTarget)}
-		onpointerdown={beginDrag}
-		onpointermove={moveDrag}
-		onpointerup={endDrag}
-		onpointercancel={cancelDrag}
-		onkeydown={seekFromKeyboard}
-	>
+	<div class="relative min-w-0">
 		<div
-			class="relative h-full"
-			style:width={`${timelineWidth}px`}
-			onclick={seekFromPointer}
-			role="presentation"
+			bind:this={scroller}
+			class="h-[7.5rem] touch-none [scrollbar-width:none] overflow-x-auto overflow-y-hidden overscroll-x-contain [&::-webkit-scrollbar]:hidden"
+			role="slider"
+			tabindex="0"
+			aria-label="Recording timeline scrubber"
+			aria-valuemin={dayStartMs}
+			aria-valuemax={timelineEndMs}
+			aria-valuenow={markerTimestampMs}
+			data-recording-timeline-playhead-ms={markerTimestampMs}
+			aria-valuetext={`${formatTime(markerTimestampMs)} UTC`}
+			onscroll={(event) => syncViewport(event.currentTarget)}
+			onpointerdown={beginDrag}
+			onpointermove={moveDrag}
+			onpointerup={endDrag}
+			onpointercancel={cancelDrag}
+			onkeydown={seekFromKeyboard}
 		>
-			{#each ticks as tick (tick.timestampMs)}
-				<div
-					class="pointer-events-none absolute top-0 h-8 border-l {tick.major
-						? 'border-border'
-						: 'border-border/40'}"
-					style:left={`${tick.left}px`}
-				>
-					{#if tick.major}
-						<span class="ml-1 font-mono text-[9px] text-muted-foreground">
-							{formatTime(tick.timestampMs)}
-						</span>
-					{/if}
-				</div>
-			{/each}
-			<div class="absolute top-9 right-0 left-0 h-3">
-				{#each availability.gaps as gap (`${gap.startMs}-${gap.endMs}`)}
+			<div
+				class="relative h-full"
+				style:width={`${timelineWidth}px`}
+				onclick={seekFromPointer}
+				role="presentation"
+			>
+				{#each ticks as tick (tick.timestampMs)}
 					<div
-						data-timeline-gap
-						data-start-ms={gap.startMs}
-						data-end-ms={gap.endMs}
-						class="absolute inset-y-0 border-x border-dashed border-hairline-strong bg-ground"
-						style:left={`${timestampLeft(gap.startMs)}px`}
-						style:width={`${rangeWidth(gap.startMs, gap.endMs)}px`}
-					></div>
+						class="pointer-events-none absolute top-0 h-8 border-l {tick.major
+							? 'border-border'
+							: 'border-border/40'}"
+						style:left={`${tick.left}px`}
+					>
+						{#if tick.major}
+							<span class="ml-1 font-mono text-[9px] text-muted-foreground">
+								{formatTime(tick.timestampMs)}
+							</span>
+						{/if}
+					</div>
 				{/each}
-				{#each availability.available as range (`${range.startMs}-${range.endMs}`)}
+				<div class="absolute top-9 right-0 left-0 h-3">
+					{#each availability.gaps as gap (`${gap.startMs}-${gap.endMs}`)}
+						<div
+							data-timeline-gap
+							data-start-ms={gap.startMs}
+							data-end-ms={gap.endMs}
+							class="absolute inset-y-0 border-x border-dashed border-hairline-strong bg-ground"
+							style:left={`${timestampLeft(gap.startMs)}px`}
+							style:width={`${rangeWidth(gap.startMs, gap.endMs)}px`}
+						></div>
+					{/each}
+					{#each availability.available as range (`${range.startMs}-${range.endMs}`)}
+						<button
+							type="button"
+							class="absolute inset-y-0 bg-availability hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {selectedUrl &&
+							range.segmentUrls.includes(selectedUrl)
+								? 'ring-1 ring-primary'
+								: ''}"
+							style:left={`${timestampLeft(range.startMs)}px`}
+							style:width={`${rangeWidth(range.startMs, range.endMs)}px`}
+							title={`Footage ${formatTime(range.startMs)}–${formatTime(range.endMs)}`}
+							onclick={(event) => {
+								event.stopPropagation();
+								onSeek((range.startMs + range.endMs) / 2);
+							}}
+						></button>
+					{/each}
+					{#each operationalIntervals as event (event.id)}
+						<button
+							type="button"
+							data-timeline-operational-event={event.id}
+							class="absolute inset-y-0 z-20 min-w-px border-x {event.operational?.severity ===
+							'critical'
+								? 'border-live bg-live/70'
+								: 'border-activity bg-activity/70'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							style:left={`${timestampLeft(Math.max(event.start_time_ms, renderStartMs))}px`}
+							style:width={`${rangeWidth(Math.max(event.start_time_ms, renderStartMs), Math.min(eventRangeEnd(event), renderEndMs))}px`}
+							title={`${eventLabel(event.kind)} ${formatTime(event.start_time_ms)}–${event.end_time_ms === null ? 'ongoing' : formatTime(event.end_time_ms)}`}
+							onclick={(pointerEvent) => {
+								pointerEvent.stopPropagation();
+								onEventPreview?.(event);
+								onSeek(event.start_time_ms);
+							}}
+						></button>
+					{/each}
+				</div>
+				{#each eventClusters as cluster (cluster.event.id)}
 					<button
 						type="button"
-						class="absolute inset-y-0 bg-availability hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {selectedUrl &&
-						range.segmentUrls.includes(selectedUrl)
-							? 'ring-1 ring-primary'
-							: ''}"
-						style:left={`${timestampLeft(range.startMs)}px`}
-						style:width={`${rangeWidth(range.startMs, range.endMs)}px`}
-						title={`Footage ${formatTime(range.startMs)}–${formatTime(range.endMs)}`}
-						onclick={(event) => {
-							event.stopPropagation();
-							onSeek((range.startMs + range.endMs) / 2);
-						}}
-					></button>
-				{/each}
-				{#each operationalIntervals as event (event.id)}
-					<button
-						type="button"
-						data-timeline-operational-event={event.id}
-						class="absolute inset-y-0 z-20 min-w-px border-x {event.operational?.severity ===
-						'critical'
-							? 'border-live bg-live/70'
-							: 'border-activity bg-activity/70'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-						style:left={`${timestampLeft(Math.max(event.start_time_ms, renderStartMs))}px`}
-						style:width={`${rangeWidth(Math.max(event.start_time_ms, renderStartMs), Math.min(eventRangeEnd(event), renderEndMs))}px`}
-						title={`${eventLabel(event.kind)} ${formatTime(event.start_time_ms)}–${event.end_time_ms === null ? 'ongoing' : formatTime(event.end_time_ms)}`}
+						class="absolute top-14 flex h-11 w-[88px] -translate-x-1/2 items-center gap-1 overflow-hidden rounded-sm border border-hairline bg-surface p-1 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						style:left={`${eventCardLeft(cluster.left)}px`}
+						data-timeline-bookmarked={cluster.event.workflow?.bookmark?.active || undefined}
+						aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
 						onclick={(pointerEvent) => {
 							pointerEvent.stopPropagation();
-							onEventPreview?.(event);
-							onSeek(event.start_time_ms);
+							onEventPreview?.(cluster.event);
+							onSeek(cluster.event.start_time_ms);
 						}}
-					></button>
+					>
+						{#if cluster.event.thumbnail_url}
+							<img
+								src={cluster.event.thumbnail_url}
+								alt=""
+								loading="lazy"
+								decoding="async"
+								class="h-9 w-12 shrink-0 rounded-[2px] object-cover"
+							/>
+						{/if}
+						<span class="min-w-0 flex-1">
+							<span class="block truncate text-[9px] font-medium">
+								{#if cluster.event.workflow?.bookmark?.active}<BookmarkIcon
+										class="mr-1 inline size-3 text-primary"
+										aria-label="Bookmarked event"
+										fill="currentColor"
+									/>{/if}{eventLabel(cluster.event.kind)}
+							</span>
+							<span class="block font-mono text-[8px] text-text-faint">
+								{formatTime(cluster.event.start_time_ms)}
+							</span>
+						</span>
+						{#if cluster.count > 1}
+							<span class="absolute top-0 right-0 bg-black/75 px-1 text-[8px] text-white">
+								+{cluster.count - 1}
+							</span>
+						{/if}
+					</button>
 				{/each}
 			</div>
-			{#each eventClusters as cluster (cluster.event.id)}
-				<button
-					type="button"
-					class="absolute top-14 flex h-11 w-[88px] -translate-x-1/2 items-center gap-1 overflow-hidden rounded-sm border border-hairline bg-surface p-1 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					style:left={`${eventCardLeft(cluster.left)}px`}
-					data-timeline-bookmarked={cluster.event.workflow?.bookmark?.active || undefined}
-					aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
-					onclick={(pointerEvent) => {
-						pointerEvent.stopPropagation();
-						onEventPreview?.(cluster.event);
-						onSeek(cluster.event.start_time_ms);
-					}}
-				>
-					{#if cluster.event.thumbnail_url}
-						<img
-							src={cluster.event.thumbnail_url}
-							alt=""
-							loading="lazy"
-							decoding="async"
-							class="h-9 w-12 shrink-0 rounded-[2px] object-cover"
-						/>
-					{/if}
-					<span class="min-w-0 flex-1">
-						<span class="block truncate text-[9px] font-medium">
-							{#if cluster.event.workflow?.bookmark?.active}<BookmarkIcon
-									class="mr-1 inline size-3 text-primary"
-									aria-label="Bookmarked event"
-									fill="currentColor"
-								/>{/if}{eventLabel(cluster.event.kind)}
-						</span>
-						<span class="block font-mono text-[8px] text-text-faint">
-							{formatTime(cluster.event.start_time_ms)}
-						</span>
-					</span>
-					{#if cluster.count > 1}
-						<span class="absolute top-0 right-0 bg-black/75 px-1 text-[8px] text-white">
-							+{cluster.count - 1}
-						</span>
-					{/if}
-				</button>
-			{/each}
 		</div>
-	</div>
-	<div
-		style:left={exactMarker === null ? '50%' : `${timestampLeft(exactMarker) - viewportLeftPx}px`}
-		class="pointer-events-none absolute top-10 bottom-0 z-30 w-0.5 -translate-x-1/2 bg-red-500"
-	>
-		<span
-			class="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
+		<div
+			style:left={exactMarker === null ? '50%' : `${timestampLeft(exactMarker) - viewportLeftPx}px`}
+			class="pointer-events-none absolute top-9 bottom-0 z-30 w-0.5 -translate-x-1/2 bg-red-500"
 		>
-			{formatTime(markerTimestampMs)}
-		</span>
+			<span
+				class="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-sm bg-red-500 px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
+			>
+				{formatTime(markerTimestampMs)}
+			</span>
+		</div>
 	</div>
 </section>

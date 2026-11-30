@@ -5,7 +5,9 @@
 	import { presentCameraControl } from '$lib/camera-control';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
-	import type { CameraHealth, CameraListItem } from '$lib/types';
+	import type { CameraHealth, CameraListItem, RecordingEvent } from '$lib/types';
+
+	export type MobileRecentEvent = Pick<RecordingEvent, 'id' | 'kind' | 'start_time_ms'>;
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
@@ -28,6 +30,7 @@
 		previewAvailable: boolean;
 		privacyActive?: boolean;
 		catalogUrl?: string | null;
+		recentEvents?: readonly MobileRecentEvent[];
 		commandTransportAvailable: boolean;
 		mode: MobileCameraMode;
 		paperFrame?: boolean;
@@ -48,6 +51,7 @@
 		previewAvailable,
 		privacyActive = false,
 		catalogUrl = null,
+		recentEvents = [],
 		commandTransportAvailable,
 		mode,
 		paperFrame = false,
@@ -293,20 +297,43 @@
 				</div>
 			</div>
 
-			<div class="flex h-[22px] shrink-0 items-center justify-between">
+			<div class="flex min-h-11 shrink-0 items-center justify-between">
 				<h2 class="text-lg leading-5 font-semibold">Recent at this camera</h2>
-				<a href={resolve('/events')} class="text-xs-plus leading-4 text-primary-soft">All events</a>
+				<a
+					href={resolve('/events')}
+					class="inline-flex min-h-11 items-center text-xs-plus leading-4 text-primary-soft"
+					>All events</a
+				>
 			</div>
-			<div
-				class="grid h-[74px] shrink-0 place-items-center rounded-sm border border-hairline bg-surface text-center"
-			>
-				<div>
-					<p class="text-sm leading-4 font-medium">Recent event evidence unavailable</p>
-					<p class="mt-1 text-xs leading-[14px] text-text-muted">
-						Open Events for server-backed results.
-					</p>
+			{#if !paperFrame && recentEvents.length > 0}
+				<div class="space-y-1.5" data-mobile-recent-events>
+					{#each recentEvents.slice(0, 3) as event (event.id)}
+						{@const label = event.kind.replaceAll(/[-_]/g, ' ').trim()}
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a
+							href={`${resolve('/keep')}?camera=${encodeURIComponent(camera.id)}&t=${event.start_time_ms}`}
+							class="flex min-h-11 items-center justify-between gap-3 rounded-sm border border-hairline bg-surface px-3 py-2 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						>
+							<span class="min-w-0 truncate font-medium capitalize">{label || 'Event'}</span>
+							<span class="shrink-0 font-mono text-2xs text-text-faint tabular-nums">
+								{new Date(event.start_time_ms).toISOString().slice(11, 19)} UTC
+							</span>
+						</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					{/each}
 				</div>
-			</div>
+			{:else}
+				<div
+					class="grid h-[74px] shrink-0 place-items-center rounded-sm border border-hairline bg-surface text-center"
+				>
+					<div>
+						<p class="text-sm leading-4 font-medium">Recent event evidence unavailable</p>
+						<p class="mt-1 text-xs leading-[14px] text-text-muted">
+							Open Events for server-backed results.
+						</p>
+					</div>
+				</div>
+			{/if}
 			{#if !paperFrame && details}
 				<div id="mobile-camera-details" class="space-y-4 pt-1">
 					{@render details()}

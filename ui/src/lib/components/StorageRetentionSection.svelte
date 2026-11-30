@@ -134,7 +134,7 @@
 			</div>
 			<button
 				type="button"
-				class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
+				class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium whitespace-nowrap md:h-8 md:min-h-0"
 				onclick={onedit}
 			>
 				<PencilIcon class="size-3.5" /> Change storage

@@ -193,6 +193,7 @@
 	let playbackErrorUnsubscribe: (() => void) | null = null;
 	let playbackArchiveUnsubscribe: (() => void) | null = null;
 	let playbackStartupUnsubscribe: (() => void) | null = null;
+	let playbackFrameClockUnsubscribe: (() => void) | null = null;
 	let cameraProfilesPromise: Promise<CameraListItem[]> | null = null;
 	let playing = $state(false);
 	let playbackRate = $state(1);
@@ -931,6 +932,8 @@
 		preference = recordedPreference(playbackPreferences, cameraId)
 	): RecordedStreamSelection {
 		const availableSet = new Set(availableSegments.map((segment) => segment.stream));
+		const explicitQualityChoice =
+			requestedStream ?? (preference === 'main' || preference === 'sub' ? preference : null);
 		const recordedStreams = recordedStreamsByCamera.get(cameraId);
 		const filteredStreams = recordedStreams
 			? new Set([...availableSet].filter((candidate) => recordedStreams.has(candidate)))
@@ -949,7 +952,7 @@
 		fallbackAttempted = false;
 		playbackFailureHandling = false;
 		selectedFallbackStream = null;
-		playbackNotice = compatibilityFallbackNotice(selection, requestedStream);
+		playbackNotice = compatibilityFallbackNotice(selection, explicitQualityChoice);
 		return selection;
 	}
 
@@ -1704,6 +1707,22 @@
 		playbackErrorUnsubscribe = null;
 		playbackStartupUnsubscribe?.();
 		playbackStartupUnsubscribe = null;
+		playbackFrameClockUnsubscribe?.();
+		playbackFrameClockUnsubscribe = null;
+	}
+
+	function alignVideoToBufferedStart(): void {
+		if (playbackStartupPhase === 'first-frame') return;
+		if (videoHasDecodedFrame()) {
+			handlePlayerLoadedData();
+			return;
+		}
+		if (!video || !selected || video.getAttribute('src') !== playbackUrl) return;
+		if (video.readyState < HTMLMediaElement.HAVE_METADATA || video.buffered.length === 0) return;
+		const bufferedStart = video.buffered.start(0);
+		if (video.currentTime < bufferedStart - 0.001) {
+			video.currentTime = bufferedStart;
+		}
 	}
 
 	function observePlaybackStartup(
@@ -1731,10 +1750,17 @@
 				playbackIntent()
 			);
 		});
+		playbackFrameClockUnsubscribe =
+			playback.onFrameClockUpdate?.(() => {
+				if (version === playbackVersion && playback === storedPlayback) {
+					alignVideoToBufferedStart();
+				}
+			}) ?? null;
 		playbackStartupUnsubscribe = playback.onStartup((event) => {
 			if (version !== playbackVersion || playback !== storedPlayback) return;
 			playbackStartupPhase = event.phase;
 			playbackContentType = event.contentType;
+			if (event.phase === 'first-fragment') alignVideoToBufferedStart();
 			if (startupDeadline) armPlaybackStartupDeadline(version, segment, timestampMs, event.phase);
 		});
 	}
@@ -2017,6 +2043,9 @@
 		}
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
+			if (!playbackNotice) {
+				playbackNotice = `${streamLabel(next)} has no indexed recording on this date. Playing ${streamLabel(selection.selectedStream)} instead.`;
+			}
 			return;
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
@@ -2042,6 +2071,7 @@
 		if (!(target instanceof HTMLSelectElement)) return;
 		const option = recordedQualityOptions.find((candidate) => candidate.value === target.value);
 		if (option) changeRecordedQuality(option.value);
+		target.value = recordedPreference(playbackPreferences, cameraId);
 	}
 
 	function handlePlayerError(event: Event) {
@@ -2929,6 +2959,7 @@
 				storedPlayback?.observe(video.currentTime);
 			}
 		}
+		alignVideoToBufferedStart();
 		if (pendingPlay) {
 			pendingPlay = false;
 			void startReplay();
@@ -3581,7 +3612,7 @@
 											tabindex="-1"
 											playsinline
 											muted={scrubbing || playbackMuted}
-											preload="metadata"
+											preload="auto"
 											src={playbackUrl}
 											class="size-full object-contain {cameraSwitchAnimating
 												? cameraSwitchDirection === 1
@@ -3590,6 +3621,7 @@
 												: ''}"
 											onloadedmetadata={applyPendingSeek}
 											ondurationchange={applyPendingSeek}
+											onprogress={alignVideoToBufferedStart}
 											onloadeddata={handlePlayerLoadedData}
 											oncanplay={() => {
 												if (videoHasDecodedFrame()) handlePlayerLoadedData();

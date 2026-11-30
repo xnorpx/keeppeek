@@ -499,4 +499,48 @@ describe('VerticalTimeline', () => {
 			liveRect.bottom > cardRect.top;
 		expect(intersects).toBe(false);
 	});
+
+	it('merges clusters whose clamped card positions would otherwise overlap near top edge', async () => {
+		const dayStartMs = Date.UTC(2026, 7, 10);
+		const nowMs = dayStartMs + 20 * 60 * 60_000;
+		const { container } = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				events: [
+					{
+						id: 'edge-1',
+						source: 'camera',
+						kind: 'person',
+						start_time_ms: nowMs - 10_000,
+						end_time_ms: null,
+						confidence: 0.9,
+						bbox: null,
+						zone: null,
+						thumbnail_url: null
+					},
+					{
+						id: 'edge-2',
+						source: 'camera',
+						kind: 'vehicle',
+						start_time_ms: nowMs - 140_000,
+						end_time_ms: null,
+						confidence: 0.85,
+						bbox: null,
+						zone: null,
+						thumbnail_url: null
+					}
+				],
+				selectedUrl: null,
+				playheadMs: nowMs - 30_000,
+				dayStartMs,
+				nowMs,
+				onSeek: vi.fn()
+			}
+		});
+
+		const cards = [...container.querySelectorAll<HTMLElement>('[data-timeline-event]')].map((el) =>
+			el.getBoundingClientRect()
+		);
+		expect(cards).toHaveLength(1);
+	});
 });

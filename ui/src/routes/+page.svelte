@@ -1346,7 +1346,7 @@
 							>
 								<span class="shrink-0 text-text-muted">Target</span>
 								<select
-									class="h-8 max-w-44 min-w-0 cursor-pointer rounded-sm bg-raised px-2 font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 lg:h-6"
+									class="h-11 max-w-44 min-w-0 cursor-pointer rounded-sm bg-raised px-2 font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 lg:h-6"
 									aria-label="Broadcast talkback target"
 									bind:value={broadcastTalkbackGroup}
 									disabled={broadcastTalkbackActive}
@@ -1526,7 +1526,7 @@
 									{#each qualityOptions as option (option.value)}
 										<button
 											type="button"
-											class="h-7 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {focusQuality ===
+											class="min-h-11 min-w-11 rounded px-2.5 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
 											option.value
 												? 'bg-primary text-on-primary'
 												: 'text-text-muted hover:bg-raised hover:text-foreground'}"
@@ -1585,7 +1585,7 @@
 								{#if backgroundStreamRate === '1fps'}
 									<button
 										type="button"
-										class="flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-8 lg:min-h-0"
 										aria-label="Increase background FPS"
 										title="Increase background FPS for five minutes"
 										onclick={startBackgroundWarmWindow}

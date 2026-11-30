@@ -749,7 +749,7 @@
 					</section>
 
 					<section aria-labelledby="streams-heading">
-						<div class="mb-2 flex flex-wrap items-end justify-between gap-2">
+						<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
 							<div>
 								<h2 id="streams-heading" class="text-sm font-semibold">Camera streams</h2>
 								<p class="text-[11px] text-muted-foreground">
@@ -946,7 +946,7 @@
 
 					{#if audioStreams.length > 0}
 						<section aria-labelledby="audio-streams-heading">
-							<div class="mb-2 flex flex-wrap items-end justify-between gap-2">
+							<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
 								<div>
 									<h2 id="audio-streams-heading" class="text-sm font-semibold">Audio streams</h2>
 									<p class="text-[11px] text-muted-foreground">

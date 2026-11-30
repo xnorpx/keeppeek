@@ -74,6 +74,7 @@
 		event: RecordingEvent;
 		count: number;
 		top: number;
+		cardTop: number;
 	};
 
 	type Props = {
@@ -125,6 +126,7 @@
 	let followPlayhead = $state(true);
 	let detachedEndMs = $state<number | null>(null);
 	let draggedPlayheadMs = $state<number | null>(null);
+	let hoverTopPx = $state<number | null>(null);
 	let dragPointerId = $state<number | null>(null);
 	let viewportTopPx = $state(0);
 	let viewportExtentPx = $state(0);
@@ -190,8 +192,9 @@
 			(left, right) => right.start_time_ms - left.start_time_ms
 		)) {
 			const top = timestampTop(event.start_time_ms);
+			const cardTop = eventCardTop(top);
 			const previous = clusters.at(-1);
-			if (previous && top - previous.top < EVENT_CLUSTER_GAP) {
+			if (previous && cardTop - previous.cardTop < EVENT_CLUSTER_GAP) {
 				previous.count += 1;
 				const previousBookmarked = previous.event.workflow?.bookmark?.active ?? false;
 				const bookmarked = event.workflow?.bookmark?.active ?? false;
@@ -204,7 +207,7 @@
 					previous.event = event;
 				continue;
 			}
-			clusters.push({ event, count: 1, top });
+			clusters.push({ event, count: 1, top, cardTop });
 		}
 		return clusters;
 	});
@@ -622,8 +625,33 @@
 				style={`height: ${timelineHeight}px`}
 				aria-label="Scroll recording timeline. Use the mouse wheel or arrow keys. Click to seek."
 				onclick={seekFromPointer}
+				onpointermove={(event) => {
+					if (event.pointerType === 'touch' || dragPointerId !== null) {
+						hoverTopPx = null;
+						return;
+					}
+					const top = pointerTimelineTop(event.clientY);
+					hoverTopPx = top === null ? null : Math.max(0, Math.min(timelineHeight, top));
+				}}
+				onpointerleave={() => {
+					hoverTopPx = null;
+				}}
 				onkeydown={scrollFromKeyboard}
 			></button>
+			{#if !paperFrame && hoverTopPx !== null && dragPointerId === null}
+				<div
+					data-timeline-hover
+					class="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+					style:top={`${hoverTopPx}px`}
+				>
+					<span class="h-px w-full bg-foreground/30"></span>
+					<span
+						class="absolute left-1.5 -translate-y-1/2 rounded-sm border border-hairline-strong bg-surface/95 px-1.5 py-0.5 font-mono text-[9px] text-foreground shadow-sm"
+					>
+						{formatTime(timestampAtTop(hoverTopPx))} UTC
+					</span>
+				</div>
+			{/if}
 
 			{#each ticks as tick (tick.timestampMs)}
 				<div
@@ -718,7 +746,7 @@
 					playheadMs <= (cluster.event.end_time_ms ?? cluster.event.start_time_ms)
 						? 'border-primary'
 						: 'border-hairline'}"
-					style={`top: ${eventCardTop(cluster.top)}px`}
+					style={`top: ${cluster.cardTop}px`}
 					aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
 					title={`${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}`}
 					onclick={() => selectEvent(cluster.event)}

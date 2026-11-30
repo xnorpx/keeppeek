@@ -299,25 +299,27 @@
 					<span class="font-mono text-2xs leading-3 text-text-faint">WRITE-ONLY DRAFT</span>
 				</div>
 				<div
-					class="grid h-9 grid-cols-2 gap-2 rounded-sm border border-hairline-strong bg-raised px-2.5"
+					class="grid {actionFixed
+						? 'min-h-11'
+						: 'h-9'} grid-cols-2 gap-2 rounded-sm border border-hairline-strong bg-raised px-2.5"
 				>
-					<label class="flex min-w-0 items-center gap-1.5">
+					<label class="flex h-full min-w-0 items-center gap-1.5">
 						<span class="sr-only">Username</span><LockIcon
 							class="size-3 shrink-0 text-text-faint"
 						/>
 						<input
-							class="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
+							class="h-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
 							value={draft.username}
 							placeholder={draft.defaultUsernameConfigured ? 'Configured default' : 'Username'}
 							autocomplete="username"
 							oninput={(event) => onupdate?.({ username: event.currentTarget.value })}
 						/>
 					</label>
-					<label class="flex min-w-0 items-center border-l border-hairline pl-2">
+					<label class="flex h-full min-w-0 items-center border-l border-hairline pl-2">
 						<span class="sr-only">Password</span>
 						<input
 							type="password"
-							class="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
+							class="h-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
 							value={draft.password}
 							placeholder={draft.defaultPasswordConfigured ? 'Configured default' : 'Password'}
 							autocomplete="new-password"

@@ -9,7 +9,10 @@
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
 	import PrivacyScheduleEditor from '$lib/components/PrivacyScheduleEditor.svelte';
 	import PrivacyStatus from '$lib/components/PrivacyStatus.svelte';
-	import MobileCameraPage, { type MobileCameraMode } from '$lib/components/MobileCameraPage.svelte';
+	import MobileCameraPage, {
+		type MobileCameraMode,
+		type MobileRecentEvent
+	} from '$lib/components/MobileCameraPage.svelte';
 	import { exactCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
 	import { presentPeekRecordingDiagnostics } from '$lib/peek-camera';
 	import { useControlClient } from '$lib/control-context';
@@ -57,6 +60,7 @@
 	let cameraSettings = $state.raw<CameraSettings | null>(null);
 	let configurationSnapshot = $state.raw<ConfigurationSnapshot | null>(null);
 	let serverHealth = $state.raw<CameraHealth | null>(null);
+	let recentEvents = $state.raw<MobileRecentEvent[]>([]);
 	let error = $state<string | null>(null);
 	let configurationError = $state<string | null>(null);
 	let configurationStatus = $state<string | null>(null);
@@ -255,6 +259,7 @@
 		configurationError = null;
 		configurationStatus = null;
 		privacyError = null;
+		recentEvents = [];
 		editingConfiguration = false;
 		editingPrivacy = false;
 		editingManufacturer = false;
@@ -300,6 +305,7 @@
 				settingsResult.error ??
 				(cameraSettings === null ? 'Camera configuration is unavailable for this source.' : null);
 			void loadCatalogReference(nextDetails.camera, id, signal);
+			void loadRecentEvents(id, signal);
 			error = null;
 			return true;
 		} catch (cause) {
@@ -308,6 +314,29 @@
 			return false;
 		} finally {
 			if (!signal?.aborted && id === cameraId) loading = false;
+		}
+	}
+
+	async function loadRecentEvents(id: string, signal?: AbortSignal): Promise<void> {
+		if (typeof controlClient.searchEventMetadata !== 'function') return;
+		try {
+			const endMs = Date.now();
+			const page = await controlClient.searchEventMetadata({
+				sourceIds: [id],
+				streamId: 'main',
+				startMs: endMs - 30 * 86_400_000,
+				endMs,
+				pageSize: 3,
+				signal
+			});
+			if (signal?.aborted || id !== cameraId) return;
+			recentEvents = page.hits.map((hit) => ({
+				id: hit.eventId,
+				kind: hit.eventType,
+				start_time_ms: hit.startMs
+			}));
+		} catch {
+			// Keep the fallback notice when event history is unavailable.
 		}
 	}
 
@@ -829,6 +858,7 @@
 					{previewAvailable}
 					privacyActive={privacyStatus?.active === true}
 					{catalogUrl}
+					{recentEvents}
 					commandTransportAvailable
 					{listenMuted}
 					{talkbackSupported}
@@ -897,7 +927,7 @@
 							</div>
 							<button
 								type="button"
-								class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-h-0"
 								disabled={!cameraSettings}
 								onclick={() => void openConfiguration()}
 							>
@@ -928,7 +958,7 @@
 								</div>
 								<button
 									type="button"
-									class="inline-flex h-8 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+									class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
 									onclick={() => void openPrivacy()}
 								>
 									Edit schedule

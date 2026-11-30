@@ -99,25 +99,39 @@
 		}
 		try {
 			const endMs = Date.now();
-			const page = await controlClient.searchEventMetadata({
-				sourceIds: targetCameras.map((camera) => camera.id),
-				streamId: 'main',
-				startMs: endMs - 30 * 86_400_000,
-				endMs,
-				pageSize: 50,
-				signal
-			});
-			if (signal.aborted) return;
+			const startMs = endMs - 30 * 86_400_000;
 			const newest = new Map<string, { label: string; timestampMs: number }>();
-			for (const hit of page.hits) {
-				const existing = newest.get(hit.sourceId);
-				if (!existing || hit.startMs > existing.timestampMs) {
-					newest.set(hit.sourceId, {
-						label: hit.eventType.replaceAll('_', ' '),
-						timestampMs: hit.startMs
-					});
+			const maxConcurrent = 4;
+			let nextIndex = 0;
+			const worker = async () => {
+				while (nextIndex < targetCameras.length && !signal.aborted) {
+					const camera = targetCameras[nextIndex++];
+					if (!camera) continue;
+					try {
+						const page = await controlClient.searchEventMetadata({
+							sourceIds: [camera.id],
+							streamId: 'main',
+							startMs,
+							endMs,
+							pageSize: 1,
+							signal
+						});
+						const hit = page.hits[0];
+						if (hit) {
+							newest.set(camera.id, {
+								label: hit.eventType.replaceAll('_', ' '),
+								timestampMs: hit.startMs
+							});
+						}
+					} catch {
+						// Ignore individual camera event lookup failures so other cameras still report.
+					}
 				}
-			}
+			};
+			await Promise.all(
+				Array.from({ length: Math.min(maxConcurrent, targetCameras.length) }, () => worker())
+			);
+			if (signal.aborted) return;
 			lastEventsById = newest;
 		} catch {
 			// Preserve the fallback indicator when event history is unavailable.

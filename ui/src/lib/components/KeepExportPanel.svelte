@@ -64,6 +64,9 @@
 	let submitting = $state(false);
 	let downloading = $state(false);
 	let operationError = $state<string | null>(null);
+	let rangeError = $state<string | null>(null);
+	let startDraft = $state<string | null>(null);
+	let endDraft = $state<string | null>(null);
 	let loadedExportKey: string | null = null;
 	let appliedRangeOverride = '';
 	let exportSupported = $derived(capabilities.supports(capabilityActions.createExport.capability));
@@ -95,6 +98,9 @@
 			rangeEndMs ?? currentRange.endMs,
 			bitrateKbps
 		);
+		startDraft = null;
+		endDraft = null;
+		rangeError = null;
 	});
 
 	$effect(() => {
@@ -275,7 +281,16 @@
 	}
 
 	async function createJob(allowPartial = allowPartialDraft, createFresh = false): Promise<void> {
-		if (!range || !segment || !exportSupported || submitting) return;
+		if (
+			!range ||
+			!segment ||
+			!exportSupported ||
+			submitting ||
+			range.durationMs <= 0 ||
+			rangeError
+		) {
+			return;
+		}
 		allowPartialDraft = allowPartial;
 		const matches = exportCandidates(allowPartial);
 		if (matches.exactActive) {
@@ -383,18 +398,42 @@
 		return Math.max(segment.start_time_ms, Math.min(segment.end_time_ms, timestampMs));
 	}
 
-	function changeStart(event: Event): void {
+	function applyDraftRange(nextStartValue: string, nextEndValue: string): void {
 		if (range === null) return;
-		const timestampMs = timestampFromTime((event.currentTarget as HTMLInputElement).value);
-		if (timestampMs === null) return;
-		range = updateExportRange(range, clampToSegment(timestampMs), range.endMs, bitrateKbps);
+		const parsedStart = timestampFromTime(nextStartValue.trim());
+		const parsedEnd = timestampFromTime(nextEndValue.trim());
+		if (parsedStart === null || parsedEnd === null) {
+			rangeError = 'Enter valid 24-hour UTC times (HH:MM or HH:MM:SS).';
+			return;
+		}
+		if (parsedStart >= parsedEnd) {
+			rangeError = 'Start time (FROM) must be before end time (TO) in UTC.';
+			return;
+		}
+		const boundedStart = clampToSegment(parsedStart);
+		const boundedEnd = clampToSegment(parsedEnd);
+		if (boundedStart >= boundedEnd) {
+			rangeError = 'Selected UTC range must be longer than 0 seconds within this recording.';
+			return;
+		}
+		rangeError = null;
+		startDraft = null;
+		endDraft = null;
+		range = updateExportRange(range, boundedStart, boundedEnd, bitrateKbps);
+	}
+
+	function changeStart(event: Event): void {
+		const value = (event.currentTarget as HTMLInputElement).value;
+		startDraft = value;
+		if (range === null) return;
+		applyDraftRange(value, endDraft ?? formatTimeInput(range.endMs));
 	}
 
 	function changeEnd(event: Event): void {
+		const value = (event.currentTarget as HTMLInputElement).value;
+		endDraft = value;
 		if (range === null) return;
-		const timestampMs = timestampFromTime((event.currentTarget as HTMLInputElement).value);
-		if (timestampMs === null) return;
-		range = updateExportRange(range, range.startMs, clampToSegment(timestampMs), bitrateKbps);
+		applyDraftRange(startDraft ?? formatTimeInput(range.startMs), value);
 	}
 </script>
 
@@ -833,13 +872,16 @@
 					>
 						{paperFrame ? 'FROM' : 'FROM (UTC)'}
 						<input
-							type={paperFrame ? 'text' : 'time'}
-							step={paperFrame ? undefined : 0.001}
-							value={formatTimeInput(range.startMs)}
+							type="text"
+							inputmode="numeric"
+							placeholder="HH:MM:SS"
+							value={startDraft ?? formatTimeInput(range.startMs)}
 							readonly={paperFrame}
+							aria-invalid={rangeError || range.durationMs <= 0 ? true : undefined}
 							class="rounded-sm border border-hairline-strong bg-raised px-3 font-mono text-xs tracking-normal text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring {paperFrame
 								? 'h-[34px]'
-								: 'h-10'}"
+								: 'min-h-11 md:h-10 md:min-h-0'}"
+							oninput={changeStart}
 							onchange={changeStart}
 						/>
 					</label>
@@ -850,17 +892,30 @@
 					>
 						{paperFrame ? 'TO' : 'TO (UTC)'}
 						<input
-							type={paperFrame ? 'text' : 'time'}
-							step={paperFrame ? undefined : 0.001}
-							value={formatTimeInput(range.endMs)}
+							type="text"
+							inputmode="numeric"
+							placeholder="HH:MM:SS"
+							value={endDraft ?? formatTimeInput(range.endMs)}
 							readonly={paperFrame}
+							aria-invalid={rangeError || range.durationMs <= 0 ? true : undefined}
 							class="rounded-sm border border-hairline-strong bg-raised px-3 font-mono text-xs tracking-normal text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring {paperFrame
 								? 'h-[34px]'
-								: 'h-10'}"
+								: 'min-h-11 md:h-10 md:min-h-0'}"
+							oninput={changeEnd}
 							onchange={changeEnd}
 						/>
 					</label>
 				</div>
+
+				{#if rangeError || range.durationMs <= 0}
+					<div
+						class="flex items-start gap-2 rounded-sm border border-live/40 bg-live/5 px-3 py-2 text-xs text-live-text"
+						role="alert"
+					>
+						<TriangleAlertIcon class="mt-0.5 size-3.5 shrink-0" />
+						<p>{rangeError ?? 'Selected UTC range must be longer than 0 seconds.'}</p>
+					</div>
+				{/if}
 
 				<dl class="space-y-2 rounded-md bg-raised p-3 text-xs">
 					<div class="flex items-center justify-between gap-3">
@@ -931,8 +986,8 @@
 							<CapabilityGate {...capabilityActions.createExport}>
 								<button
 									type="button"
-									class="inline-flex h-9 items-center rounded-sm border border-hairline-strong bg-raised px-3.5 text-xs font-semibold disabled:opacity-45"
-									disabled={submitting}
+									class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3.5 text-xs font-semibold disabled:opacity-45 md:h-9 md:min-h-0"
+									disabled={submitting || range.durationMs <= 0 || Boolean(rangeError)}
 									onclick={() => void createJob(allowPartialDraft, true)}
 								>
 									{submitting ? 'Creating export' : 'Create fresh export'}
@@ -944,8 +999,8 @@
 					<CapabilityGate {...capabilityActions.createExport} class="w-full justify-center py-2">
 						<button
 							type="button"
-							class="inline-flex h-9 w-full items-center justify-center gap-2 rounded-sm bg-primary px-4 text-sm font-semibold text-on-primary disabled:opacity-45"
-							disabled={submitting}
+							class="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-sm bg-primary px-4 text-sm font-semibold text-on-primary disabled:opacity-45 md:h-9 md:min-h-0"
+							disabled={submitting || range.durationMs <= 0 || Boolean(rangeError)}
 							onclick={() => void createJob()}
 						>
 							<DownloadIcon class="size-4" />

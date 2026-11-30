@@ -735,11 +735,14 @@ impl Snapshot {
                 .frame_step_window(&self.stream, self.anchor_ms, deadline)
                 .map_err(window_failure)?;
             latest.sort_by_key(|f| (f.start_ms, f.sequence));
-            if latest != self.fragments {
+            // Allow append-only live fragments after the captured window; reject earlier inserts or rewrites.
+            if !latest.starts_with(&self.fragments) {
                 return Err(Unavailable::Stale);
             }
         }
-        if witness(&selected.catalog_entry)? != selected.witness
+        if !selected
+            .witness
+            .same_source(&witness(&selected.catalog_entry)?)
             || op.cancelled()
             || Instant::now() >= deadline
         {

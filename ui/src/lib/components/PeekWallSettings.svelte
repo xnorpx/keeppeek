@@ -144,8 +144,8 @@
 				side="bottom"
 				align="end"
 				sideOffset={8}
-				collisionPadding={12}
-				class="z-50 flex max-h-[min(calc(100dvh-6rem),var(--bits-popover-content-available-height))] w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-hidden rounded-md border border-hairline-strong bg-popover p-4 text-sm text-popover-foreground shadow-xl"
+				collisionPadding={{ top: 12, right: 12, bottom: 84, left: 12 }}
+				class="z-50 flex max-h-[min(calc(100dvh-10rem),var(--bits-popover-content-available-height))] w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-4 overflow-hidden rounded-md border border-hairline-strong bg-popover p-4 text-sm text-popover-foreground shadow-xl lg:max-h-[min(calc(100dvh-6rem),var(--bits-popover-content-available-height))]"
 			>
 				<h2 class="text-base font-semibold">Wall display</h2>
 				{#if dashboardName}<p class="truncate text-xs text-muted-foreground">
