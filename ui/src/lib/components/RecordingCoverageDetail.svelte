@@ -73,7 +73,7 @@
 					type="button"
 					role="tab"
 					aria-selected={selectedStream.stream_id === stream.stream_id}
-					class="h-8 shrink-0 rounded-sm px-3 font-mono text-2xs uppercase focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {selectedStream.stream_id ===
+					class="h-11 shrink-0 rounded-sm px-3 font-mono text-2xs uppercase focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 {selectedStream.stream_id ===
 					stream.stream_id
 						? 'bg-primary text-primary-foreground'
 						: 'text-text-muted hover:bg-raised'}"

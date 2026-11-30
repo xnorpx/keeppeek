@@ -116,3 +116,22 @@ test('Board 21 verifies storage, names empty states, and opens camera onboarding
 	await expect(page.getByRole('heading', { name: 'Connect directly' })).toBeVisible();
 	expect(writes).toEqual([]);
 });
+
+test('hides contradictory empty states, duplicate badge, and blank step 3 when cameras exist', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockControlPeer(page, {
+		runtimeConfiguration: { ...config, camera_count: 2 },
+		capabilityIds: ['keeppeek.identity.v1'],
+		health
+	});
+
+	await page.goto('/setup');
+
+	await expect(page.getByRole('heading', { name: '2 cameras configured' })).toBeVisible();
+	await expect(page.getByText(/PROOF OF CONCEPT/)).toHaveCount(1);
+	await expect(page.getByText('NO FOOTAGE YET')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Registry unavailable' })).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: /Remote sign-in/ })).toHaveCount(0);
+});

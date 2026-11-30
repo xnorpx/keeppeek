@@ -150,11 +150,11 @@
 
 	<div
 		data-camera-diagnosis-body
-		class="grid items-start gap-4 p-4 md:p-6 lg:grid-cols-[840px_464px] lg:gap-6"
+		class="grid items-start gap-4 p-4 md:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,420px)] lg:gap-6 xl:grid-cols-[840px_464px]"
 	>
-		<div class="space-y-5">
+		<div class="min-w-0 space-y-5">
 			<section
-				class="overflow-hidden rounded-lg border bg-surface lg:h-[197px] {stateClasses()}"
+				class="overflow-hidden rounded-lg border bg-surface xl:h-[197px] {stateClasses()}"
 				aria-labelledby="diagnosis-heading"
 			>
 				<header class="min-h-[105px] border-b border-hairline px-5 py-[18px]">
@@ -189,7 +189,7 @@
 			</section>
 
 			<section
-				class="overflow-hidden rounded-lg border border-hairline bg-surface lg:h-[457px]"
+				class="overflow-hidden rounded-lg border border-hairline bg-surface xl:h-[457px]"
 				aria-labelledby="steps-heading"
 			>
 				<header
@@ -245,7 +245,9 @@
 						</button>
 					</li>
 					<li
-						class="grid min-h-[114px] gap-3 bg-activity/5 px-5 py-4 sm:grid-cols-[24px_minmax(0,1fr)_auto] sm:items-start"
+						class="grid min-h-[114px] gap-3 px-5 py-4 sm:grid-cols-[24px_minmax(0,1fr)_auto] sm:items-start {evidence.canSuggestTcp
+							? 'bg-activity/5'
+							: ''}"
 					>
 						<span
 							class="grid size-6 place-items-center rounded-full border border-hairline-strong bg-raised font-mono text-2xs"
@@ -306,9 +308,9 @@
 			</section>
 		</div>
 
-		<aside class="space-y-5" aria-label="Diagnosis evidence summary">
+		<aside class="min-w-0 space-y-5" aria-label="Diagnosis evidence summary">
 			<section
-				class="h-[279px] rounded-lg border border-hairline bg-surface p-[18px]"
+				class="min-h-[279px] rounded-lg border border-hairline bg-surface p-[18px] xl:h-[279px]"
 				aria-labelledby="stream-evidence-heading"
 			>
 				<h2 id="stream-evidence-heading" class="flex items-center gap-2 text-base font-semibold">
@@ -343,7 +345,7 @@
 			</section>
 
 			<section
-				class="h-[185px] rounded-lg border border-hairline bg-surface p-[18px]"
+				class="min-h-[185px] rounded-lg border border-hairline bg-surface p-[18px] xl:h-[185px]"
 				aria-labelledby="scope-heading"
 			>
 				<h2 id="scope-heading" class="flex items-center gap-2 text-base font-semibold">
@@ -356,15 +358,19 @@
 						)} currently {evidence.reportingNormally === 1 ? 'is' : 'are'} healthy
 					</p>
 					<p class="flex items-center gap-2">
-						<span class="size-1.5 rounded-full bg-activity"></span>{cameraCountLabel(
-							evidence.otherUnhealthyCameras
-						)} other than this one {evidence.otherUnhealthyCameras === 1 ? 'is' : 'are'} not healthy
+						<span
+							class="size-1.5 rounded-full {evidence.otherUnhealthyCameras === 0
+								? 'bg-healthy'
+								: 'bg-activity'}"
+						></span>{#if evidence.otherUnhealthyCameras === 0}All other cameras are healthy{:else}{cameraCountLabel(
+								evidence.otherUnhealthyCameras
+							)} other than this one {evidence.otherUnhealthyCameras === 1 ? 'is' : 'are'} not healthy{/if}
 					</p>
 				</div>
 			</section>
 
 			<section
-				class="h-[130px] rounded-lg border border-hairline bg-surface p-[18px]"
+				class="min-h-[130px] rounded-lg border border-hairline bg-surface p-[18px] xl:h-[130px]"
 				aria-labelledby="impact-heading"
 			>
 				<p class="font-mono text-2xs tracking-caps text-text-faint">RECORDING IMPACT</p>

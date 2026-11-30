@@ -97,3 +97,42 @@ fn audio_capability_options_do_not_replace_the_configured_codec() {
     );
     assert!(Capabilities::query(Endpoint::Audio(0)).is_err());
 }
+
+#[test]
+fn audio_channel_openable_checks_enabled_direction_and_g711_codec() {
+    let cases = [
+        (
+            "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
+            true,
+            true,
+        ),
+        (
+            "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G711alaw</audioCompressionType></TwoWayAudioChannel>",
+            true,
+            true,
+        ),
+        (
+            "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
+            false,
+            false,
+        ),
+        (
+            "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.726</audioCompressionType></TwoWayAudioChannel>",
+            false,
+            false,
+        ),
+        (
+            "<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.711alaw</audioCompressionType><lineOutForbidden>true</lineOutForbidden></TwoWayAudioChannel>",
+            false,
+            true,
+        ),
+    ];
+    for (body, expected_speaker, expected_mic) in cases {
+        let channel = AudioChannel::query(1)
+            .unwrap()
+            .parse("application/xml", body.as_bytes())
+            .unwrap();
+        assert_eq!(channel.speaker_openable(), expected_speaker, "{body}");
+        assert_eq!(channel.microphone_openable(), expected_mic, "{body}");
+    }
+}

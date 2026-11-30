@@ -283,16 +283,24 @@ test('opens a full-shell focus view with consolidated camera controls and comple
 	if (!mobileMain || !mobileCameraControls || !mobileFocusControls || !mobileFilmstrip) {
 		throw new Error('Mobile Viewer control geometry is unavailable');
 	}
-	expect(mobileFocusControls.y).toBeCloseTo(mobileCameraControls.y, 1);
-	expect(mobileFocusControls.height).toBeCloseTo(mobileCameraControls.height, 1);
+	expect(mobileFocusControls.x).toBeGreaterThanOrEqual(0);
+	expect(mobileFocusControls.x + mobileFocusControls.width).toBeLessThanOrEqual(390);
+	expect(mobileCameraControls.x).toBeGreaterThanOrEqual(0);
+	expect(mobileCameraControls.x + mobileCameraControls.width).toBeLessThanOrEqual(390);
 	const cameraInformation = cameraControls.getByRole('button', {
 		name: 'Front Door camera information'
 	});
-	await cameraInformation.scrollIntoViewIfNeeded();
 	await expect(cameraInformation).toBeInViewport();
-	expect(mobileFilmstrip.y).toBeGreaterThan(mobileFocusControls.y + mobileFocusControls.height);
+	const controlsBottom = Math.max(
+		mobileFocusControls.y + mobileFocusControls.height,
+		mobileCameraControls.y + mobileCameraControls.height
+	);
+	expect(mobileFilmstrip.y).toBeGreaterThan(controlsBottom);
 	expect(mobileFilmstrip.y + mobileFilmstrip.height).toBeLessThanOrEqual(
 		mobileMain.y + mobileMain.height
+	);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true
 	);
 });
 

@@ -1198,6 +1198,7 @@ export interface WebRtcHealth {
 
 export interface WebRtcSessionQueueHealth {
 	session_id: number;
+	session_id_key?: string;
 	track_id: string | null;
 	camera_ip: string;
 	stream: 'main' | 'sub';

@@ -25,9 +25,37 @@ async fn initialize_transaction(connection: &turso::Connection) -> Result<()> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS recording_legacy_byte_total (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         total_bytes INTEGER CHECK(total_bytes IS NULL OR (typeof(total_bytes)='integer' AND total_bytes>=0))
-    );
-    CREATE INDEX IF NOT EXISTS storage_active_recording_allocations ON storage_volume_allocations(kind)
-        WHERE kind='recording' AND state!='cancelled';").await?;
+    );").await?;
+    let mut index_rows = connection
+        .query(
+            "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'storage_active_recording_allocations'",
+            (),
+        )
+        .await?;
+    let rebuild_active_index = index_rows
+        .next()
+        .await?
+        .and_then(|row| row.get::<Option<String>>(0).transpose())
+        .transpose()?
+        .is_some_and(|sql| !sql.contains("object_id"));
+    drop(index_rows);
+    if rebuild_active_index {
+        connection
+            .execute_batch("DROP INDEX storage_active_recording_allocations")
+            .await?;
+    }
+    // ponytail: Include object_id and normalized destination_path so NOT EXISTS probes seek
+    // instead of scanning active recording rows.
+    connection
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS storage_active_recording_allocations
+             ON storage_volume_allocations(kind, object_id)
+             WHERE kind='recording' AND state!='cancelled';
+             CREATE INDEX IF NOT EXISTS storage_active_recording_paths
+             ON storage_volume_allocations(kind, destination_path COLLATE NOCASE)
+             WHERE kind='recording' AND state!='cancelled';",
+        )
+        .await?;
     let mut rows = connection
         .query(
             "SELECT total_bytes FROM recording_legacy_byte_total WHERE singleton=1",

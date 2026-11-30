@@ -47,6 +47,7 @@
 	aspectRatio={imageHeight > 0 ? imageWidth / imageHeight : 16 / 9}
 	enabled={digitalZoom && Boolean(event.thumbnail_url)}
 	controlsPosition="top-left"
+	floatingToolbar
 >
 	{#if event.thumbnail_url}
 		<img

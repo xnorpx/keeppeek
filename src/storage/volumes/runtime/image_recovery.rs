@@ -22,7 +22,7 @@ impl Manager {
             .ok_or_else(|| anyhow::anyhow!("image volume is not configured"))?;
         let root = self.inner.writable_root(index)?;
         let Some(identity) = &owned.file_identity else {
-            root.confirm_absent(&[&owned.relative_key])?;
+            root.reclaim_empty_or_confirm_absent(&owned.relative_key)?;
             self.inner
                 .catalog
                 .volume_location(Request::EmptyImageAbandoned(operation.into()))?;

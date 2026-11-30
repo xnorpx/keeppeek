@@ -825,6 +825,11 @@ test('keeps the highest-cost health issue and diagnosis action first on mobile',
 	await expect(diagnose).toHaveAttribute('href', '/system-health/camera/192.168.137.121');
 	const findings = page.getByRole('heading', { name: 'Open issues' });
 	await expect(findings).toBeInViewport();
+	const priorityBox = await priorityIssue.boundingBox();
+	const findingsBox = await findings.boundingBox();
+	expect(priorityBox).not.toBeNull();
+	expect(findingsBox).not.toBeNull();
+	expect(priorityBox!.y + priorityBox!.height).toBeLessThanOrEqual(findingsBox!.y);
 	const mobileOverview = page.locator('[data-mobile-health-overview]');
 	await expect(mobileOverview).toContainText('North Courtyard offline');
 	await expect(mobileOverview).toContainText('CONFIG');
@@ -832,6 +837,15 @@ test('keeps the highest-cost health issue and diagnosis action first on mobile',
 	await expect(mobileOverview).toContainText('FRESH');
 	await expect(mobileOverview).toContainText('DECODE');
 	await expect(mobileOverview).toContainText('RECORD');
+	const cameraList = mobileOverview.getByRole('region', { name: 'Mobile camera health list' });
+	await expect(cameraList).toContainText('Kitchen Deck');
+	await expect(cameraList).toContainText('North Courtyard');
+	await expect(
+		cameraList.getByRole('link', { name: 'Inspect North Courtyard diagnosis', exact: true })
+	).toHaveAttribute('href', '/system-health/camera/192.168.137.121');
+	await expect(
+		cameraList.getByRole('link', { name: 'Open North Courtyard camera page', exact: true })
+	).toHaveAttribute('href', '/camera?camera=192.168.137.121');
 	expect(
 		await mobileOverview.evaluate((element) => Math.round(element.getBoundingClientRect().width))
 	).toBe(390);

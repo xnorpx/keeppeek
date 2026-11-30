@@ -23,11 +23,11 @@
 
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { onMount } from 'svelte';
 	import { observeGridVisibility, type GridTileVisibility } from '$lib/grid-visibility';
 	import { videoFrameIsVisible } from '$lib/video-visibility';
 	import { videoResolutionMatches } from '$lib/video-resolution';
 	import type { GridTileAdmission } from '$lib/grid-stream-scheduler';
+	import { unsupportedLiveTileMessage } from '$lib/recorded-playback-policy';
 	import {
 		stableNativeRatio,
 		type PeekMediaFit,
@@ -35,9 +35,9 @@
 	} from '$lib/peek-wall-preferences';
 	import type { CameraHealth, CameraListItem } from '$lib/types';
 	import {
-		peekCameraStateColorClass,
 		presentPeekCamera,
-		presentPeekRecordingDiagnostics
+		presentPeekRecordingDiagnostics,
+		peekCameraStateColorClass
 	} from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -120,7 +120,11 @@
 		unavailable: 'Stream unavailable'
 	};
 	let suspensionReason = $derived(
-		admission && admission !== 'admitted' ? admissionLabels[admission] : null
+		admission && admission !== 'admitted'
+			? admission === 'unsupported'
+				? unsupportedLiveTileMessage(camera.profiles)
+				: admissionLabels[admission]
+			: null
 	);
 	let presentation = $derived(presentPeekCamera(camera, health));
 	let privacyActive = $derived(health?.privacy?.active === true);
@@ -232,7 +236,7 @@
 		return () => window.clearInterval(timer);
 	});
 
-	onMount(() => {
+	$effect(() => {
 		if (!tileElement || !onvisibilitychange) return;
 		return observeGridVisibility(tileElement, camera.id, onvisibilitychange);
 	});
@@ -334,6 +338,7 @@
 		<LiveVideo
 			cameraId={camera.id}
 			{stream}
+			audioEnabled={false}
 			{fallbackFrameUrl}
 			{mediaFit}
 			mediaAspectRatio={tileShape ? tileRatio : undefined}
@@ -344,6 +349,7 @@
 				nativeRatio = stableNativeRatio(nativeRatio, width, height);
 			}}
 			showDiagnostics={!compactStatus && !layoutMode}
+			showTalkbackError={false}
 			diagnosticsLabel={!compactStatus && !layoutMode ? label : undefined}
 			diagnosticsStatusClass={stateColor}
 			diagnosticsRecording={recordingDiagnostics}
@@ -446,7 +452,7 @@
 			{#if !layoutMode && !rendersVideo}
 				<span
 					data-peek-camera-label
-					class="mr-8 ml-auto flex min-w-0 items-center gap-2 rounded-sm px-2.5 py-1.5 text-xs font-medium {headerSurface}"
+					class="ml-auto flex min-w-0 items-center gap-2 rounded-sm px-2.5 py-1.5 text-xs font-medium {headerSurface}"
 				>
 					<span class="size-1.5 shrink-0 rounded-full {stateColor}"></span>
 					<span class="truncate">{label}</span>
@@ -551,10 +557,10 @@
 		<a
 			href={cameraHref()}
 			class="absolute top-2.5 right-2.5 z-30 hidden size-7 translate-y-9 place-items-center rounded-sm bg-video/75 text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:grid"
-			title={`Open ${label} camera information`}
+			title={`Open ${label} camera`}
 		>
 			<CameraIcon class="size-3.5" strokeWidth={1.75} />
-			<span class="sr-only">Open camera information</span>
+			<span class="sr-only">Open {label} camera</span>
 		</a>
 	{/if}
 

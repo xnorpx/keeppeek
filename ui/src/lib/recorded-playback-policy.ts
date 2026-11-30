@@ -93,8 +93,16 @@ export function browserSupportsRecordedEncoding(encoding: string): boolean {
 	return false;
 }
 
+export function isEdgeOnWindows(
+	userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent
+): boolean {
+	return /Windows/i.test(userAgent) && /\bEdg\//.test(userAgent);
+}
+
 export function browserSupportsLiveEncoding(encoding: string): boolean {
 	const normalized = encoding.trim().toLowerCase();
+	// Microsoft Edge on Windows lacks stable WebRTC SRTP H.265 receive support and crashes when forced.
+	if (isHevcEncoding(normalized) && isEdgeOnWindows()) return false;
 	const capabilities =
 		typeof RTCRtpReceiver === 'undefined' ? null : RTCRtpReceiver.getCapabilities?.('video');
 	if (!capabilities) return isDefaultEncodingSupported(normalized);
@@ -104,6 +112,48 @@ export function browserSupportsLiveEncoding(encoding: string): boolean {
 		return mimeTypes.has('video/h265') || mimeTypes.has('video/hevc');
 	}
 	return false;
+}
+
+export function unsupportedLiveTileMessage(
+	profiles: readonly Pick<ProfileSummary, 'encoding'>[],
+	userAgent?: string
+): string {
+	const hevcProfile = profiles.some(
+		(profile) => profile.encoding !== null && isHevcEncoding(profile.encoding.trim().toLowerCase())
+	);
+	if (hevcProfile && isEdgeOnWindows(userAgent)) {
+		return 'H.265 is not supported on Edge on Windows; use Chrome';
+	}
+	return 'No browser-compatible stream';
+}
+
+export function focusedLiveCompatibilityNotice(
+	selection: RecordedStreamSelection,
+	preference: RecordedQualityPreference,
+	formatStream: (stream: RecordedStreamId) => string,
+	userAgent?: string
+): string | null {
+	const edgeOnWindows = isEdgeOnWindows(userAgent);
+	if (selection.selectedStream === null) {
+		const rejectedHevc = selection.rejectedStreams.some((candidate) =>
+			isHevcEncoding(candidate.encoding.trim().toLowerCase())
+		);
+		if (edgeOnWindows && rejectedHevc) {
+			return 'H.265 is not supported on Microsoft Edge on Windows. Use Google Chrome on Windows for live H.265 streams.';
+		}
+		return 'No browser-compatible live stream is available.';
+	}
+	const wantsMain = preference === 'auto' || preference === 'high' || preference === 'main';
+	const rejected = selection.rejectedStreams.find(
+		(candidate) =>
+			candidate.stream === preference ||
+			(edgeOnWindows && wantsMain && isHevcEncoding(candidate.encoding.trim().toLowerCase()))
+	);
+	if (!rejected) return null;
+	if (edgeOnWindows && isHevcEncoding(rejected.encoding.trim().toLowerCase())) {
+		return `${formatStream(rejected.stream)} uses ${rejected.encoding}, which is not supported on Edge on Windows (use Chrome on Windows). Showing ${formatStream(selection.selectedStream)} instead.`;
+	}
+	return `${formatStream(rejected.stream)} uses ${rejected.encoding}, which this browser cannot decode. Showing ${formatStream(selection.selectedStream)} instead.`;
 }
 
 function selection(

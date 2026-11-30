@@ -29,6 +29,7 @@ const DEFAULT_MINIMUM_GAP_MS: u64 = 5_000;
 const PAGE_TOKEN_TTL_MS: u64 = 15 * 60 * 1_000;
 const MAX_PAGE_TOKEN_BYTES: usize = 4_096;
 const MAX_SEARCH_CHARS: usize = 128;
+const MAX_SEGMENTS_PER_STREAM: usize = 1_000;
 
 #[derive(Debug, Serialize)]
 pub struct RecordingCoverageResponse {
@@ -235,10 +236,20 @@ struct CoverageQuery {
     minimum_gap_ms: u64,
     minimum_camera_gap_ms: u64,
     page_size: usize,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    max_segments: Option<usize>,
+    #[serde(default = "default_include_buckets")]
+    include_buckets: bool,
     search: String,
     state: Option<String>,
     stream: Option<String>,
     group: Option<String>,
+}
+
+const fn default_include_buckets() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -257,7 +268,21 @@ struct ProjectionContext<'a> {
     health: &'a [CameraHealth],
     storage_paused: bool,
     recording_threshold_ms: u64,
+    active_segment_window_ms: u64,
     privacy: &'a crate::privacy::PrivacyRegistry,
+    include_buckets: bool,
+    max_segments: Option<usize>,
+}
+
+fn active_segment_window_ms(config: &crate::storage::StorageConfig) -> u64 {
+    config
+        .medium_term_duration
+        .saturating_add(config.short_term_duration)
+        .saturating_add(config.flush_interval)
+        .saturating_add(std::time::Duration::from_secs(15))
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
 }
 
 struct GapBuildContext<'a> {
@@ -344,6 +369,38 @@ fn parse_query(
     let minimum_camera_gap_ms = query_u64(request, "minimum_camera_gap_ms")?
         .unwrap_or(0)
         .min(end_ms - start_ms);
+    let camera_id = request
+        .get_param("camera_id")
+        .filter(|value| !value.is_empty());
+    if camera_id
+        .as_deref()
+        .is_some_and(|value| value.chars().count() > MAX_SEARCH_CHARS)
+    {
+        return Err((
+            400,
+            format!("recording coverage camera_id cannot exceed {MAX_SEARCH_CHARS} characters"),
+        ));
+    }
+    let max_segments = query_u64(request, "max_segments")?
+        .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    if max_segments.is_some_and(|value| !(1..=MAX_SEGMENTS_PER_STREAM).contains(&value)) {
+        return Err((
+            400,
+            format!(
+                "recording coverage max_segments must be between 1 and {MAX_SEGMENTS_PER_STREAM}"
+            ),
+        ));
+    }
+    let include_buckets = match request.get_param("include_buckets").as_deref() {
+        None | Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        Some(_) => {
+            return Err((
+                400,
+                "recording coverage include_buckets filter is invalid".to_owned(),
+            ));
+        }
+    };
     let search = request.get_param("search").unwrap_or_default();
     if search.chars().count() > MAX_SEARCH_CHARS {
         return Err((
@@ -393,6 +450,9 @@ fn parse_query(
             minimum_gap_ms,
             minimum_camera_gap_ms,
             page_size,
+            camera_id,
+            max_segments,
+            include_buckets,
             search: search.trim().to_lowercase(),
             state,
             stream,
@@ -408,8 +468,15 @@ fn validate_query(query: &CoverageQuery, generated_at_ms: u64) -> Result<(), (u1
             > i64::try_from(MAX_WINDOW_MS).unwrap_or(i64::MAX)
         || query.page_size == 0
         || query.page_size > MAX_PAGE_SIZE
+        || query
+            .max_segments
+            .is_some_and(|value| value == 0 || value > MAX_SEGMENTS_PER_STREAM)
         || query.minimum_camera_gap_ms
             > u64::try_from(query.end_ms.saturating_sub(query.start_ms)).unwrap_or(u64::MAX)
+        || query
+            .camera_id
+            .as_deref()
+            .is_some_and(|value| value.chars().count() > MAX_SEARCH_CHARS)
         || query.search.chars().count() > MAX_SEARCH_CHARS
         || query
             .group
@@ -517,35 +584,78 @@ fn build_response(
         health: &health.cameras,
         storage_paused: health.storage.safety.recording_state.as_str() == "paused",
         recording_threshold_ms: recording_freshness_threshold_ms(&state.storage_config),
+        active_segment_window_ms: active_segment_window_ms(&state.storage_config),
         privacy: &state.privacy,
+        include_buckets: query.include_buckets,
+        max_segments: query.max_segments,
     };
-    let mut cameras = state
-        .camera_entries()
+    let camera_entries = state.camera_entries();
+    let authorized = camera_entries
         .iter()
         .filter(|camera| access.allows(&camera.info.id))
-        .map(|camera| project_camera(camera, &context))
         .collect::<Vec<_>>();
-    let mut groups = cameras
+    let mut groups = authorized
         .iter()
         .flat_map(|camera| camera.groups.iter().cloned())
         .collect::<Vec<_>>();
     groups.sort_unstable();
     groups.dedup();
-    cameras.retain(|camera| query_matches(camera, &query));
-    cameras.sort_unstable_by(|left, right| left.camera_id.cmp(&right.camera_id));
-    let totals = coverage_totals(&cameras);
-    let findings = recording_findings(&cameras);
+    let mut matching_entries = authorized
+        .into_iter()
+        .filter(|camera| entry_matches_pre_filters(camera, &query, &health.cameras))
+        .collect::<Vec<_>>();
+    matching_entries.sort_unstable_by(|left, right| left.info.id.cmp(&right.info.id));
+
     let after_camera_id = cursor
         .as_ref()
         .map(|cursor| cursor.after_camera_id.as_str())
         .unwrap_or_default();
-    let page_start = cameras.partition_point(|camera| camera.camera_id.as_str() <= after_camera_id);
-    let page_end = page_start
-        .saturating_add(query.page_size)
-        .min(cameras.len());
-    let mut page = cameras.drain(page_start..page_end).collect::<Vec<_>>();
+    let (totals, findings, mut page, has_next_page) = if query.state.is_none()
+        && query.minimum_camera_gap_ms == 0
+    {
+        let page_start =
+            matching_entries.partition_point(|camera| camera.info.id.as_str() <= after_camera_id);
+        let page_end = page_start
+            .saturating_add(query.page_size)
+            .min(matching_entries.len());
+        let has_next_page = page_end < matching_entries.len();
+        let page = matching_entries[page_start..page_end]
+            .iter()
+            .map(|camera| project_camera(camera, &context, true))
+            .collect::<Vec<_>>();
+        let off_page = matching_entries[..page_start]
+            .iter()
+            .chain(&matching_entries[page_end..])
+            .map(|camera| project_camera(camera, &context, false))
+            .collect::<Vec<_>>();
+        let totals = coverage_totals(off_page.iter().chain(page.iter()));
+        let findings = recording_findings(off_page.iter().chain(page.iter()));
+        (totals, findings, page, has_next_page)
+    } else {
+        let mut filtered = matching_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry_index, camera)| {
+                let projected = project_camera(camera, &context, false);
+                query_matches(&projected, &query).then_some((entry_index, projected))
+            })
+            .collect::<Vec<_>>();
+        let totals = coverage_totals(filtered.iter().map(|(_, camera)| camera));
+        let findings = recording_findings(filtered.iter().map(|(_, camera)| camera));
+        let page_start =
+            filtered.partition_point(|(_, camera)| camera.camera_id.as_str() <= after_camera_id);
+        let page_end = page_start
+            .saturating_add(query.page_size)
+            .min(filtered.len());
+        let has_next_page = page_end < filtered.len();
+        let page = filtered
+            .drain(page_start..page_end)
+            .map(|(entry_index, _)| project_camera(matching_entries[entry_index], &context, true))
+            .collect::<Vec<_>>();
+        (totals, findings, page, has_next_page)
+    };
     attach_gap_evidence(state, &mut page, &context);
-    let next_page_token = (page_end < cameras.len().saturating_add(page.len())).then(|| {
+    let next_page_token = has_next_page.then(|| {
         let after_camera_id = page
             .last()
             .map(|camera| camera.camera_id.clone())
@@ -643,12 +753,15 @@ pub fn metric_snapshot(
         health: &health.cameras,
         storage_paused: health.storage.safety.recording_state.as_str() == "paused",
         recording_threshold_ms: recording_freshness_threshold_ms(&state.storage_config),
+        active_segment_window_ms: active_segment_window_ms(&state.storage_config),
         privacy: &state.privacy,
+        include_buckets: true,
+        max_segments: None,
     };
     let cameras = state
         .camera_entries()
         .iter()
-        .map(|camera| project_camera(camera, &context))
+        .map(|camera| project_camera(camera, &context, true))
         .collect();
     Ok(RecordingCoverageMetricSnapshot {
         catalog_available,
@@ -661,6 +774,7 @@ pub fn metric_snapshot(
 fn project_camera(
     camera: &CameraEntry,
     context: &ProjectionContext<'_>,
+    include_detail: bool,
 ) -> CameraRecordingCoverage {
     let health = context
         .health
@@ -686,7 +800,7 @@ fn project_camera(
     stream_ids.dedup();
     let streams = stream_ids
         .iter()
-        .map(|stream_id| project_stream(camera, stream_id, health, context))
+        .map(|stream_id| project_stream(camera, stream_id, health, context, include_detail))
         .collect::<Vec<_>>();
     let recording_requested = streams.iter().any(|stream| stream.recording_requested);
     let privacy_active = context
@@ -748,10 +862,8 @@ fn project_stream(
     stream_id: &str,
     camera_health: Option<&CameraHealth>,
     context: &ProjectionContext<'_>,
+    include_detail: bool,
 ) -> StreamRecordingCoverage {
-    let recording_key = recording_stream_id(camera, stream_id);
-    let catalog = context.catalog.get(&recording_key);
-    let writer = context.writers.get(&recording_key);
     let stream_health = camera_health.and_then(|health| {
         health.streams.iter().find(|stream| {
             normalized_video_stream_id(&stream.ingress.report.kind) == Some(stream_id)
@@ -759,6 +871,9 @@ fn project_stream(
     });
     let recording_requested =
         recording_mode_includes_stream(camera.configuration.recording_mode, stream_id);
+    let recording_key = recording_stream_id(camera, stream_id);
+    let catalog = context.catalog.get(&recording_key);
+    let writer = context.writers.get(&recording_key);
     let writer_state = project_writer_state(
         recording_requested,
         context.storage_paused,
@@ -781,30 +896,32 @@ fn project_stream(
     } else {
         selected_coverage_ms as f64 * 100.0 / window_duration_ms as f64
     };
-    let ranges = catalog.map_or_else(Vec::new, |catalog| {
-        catalog
-            .ranges
-            .iter()
-            .map(|&(start_ms, end_ms)| CoverageRange { start_ms, end_ms })
-            .collect()
-    });
+    let raw_ranges = catalog.map_or(&[][..], |catalog| catalog.ranges.as_slice());
     let range_count = catalog.map_or(0, |catalog| catalog.range_count);
     let bucket_ms = catalog.map_or(0, |catalog| catalog.bucket_ms);
-    let buckets = catalog.map_or_else(Vec::new, |catalog| {
-        catalog
-            .buckets
-            .iter()
-            .map(|bucket| CoverageBucket {
-                start_ms: bucket.start_ms,
-                end_ms: bucket.end_ms,
-                coverage_ms: bucket.coverage_ms,
-            })
-            .collect()
-    });
-    let gap_count = selected_gap_count(catalog, context.window);
-    let largest_gap_ms = selected_largest_gap(catalog, context.window);
-    let detail_truncated = usize::try_from(range_count).map_or(true, |count| count > ranges.len());
-    let gaps = build_gaps(
+    let buckets = project_buckets(catalog, include_detail && context.include_buckets);
+    let active_trailing_covered = recording_requested
+        && active_trailing_segment_covered(
+            writer_state,
+            catalog,
+            context.window,
+            window_duration_ms,
+            context.generated_at_ms,
+            context.active_segment_window_ms,
+        );
+    let gap_count = if recording_requested {
+        selected_gap_count(catalog, context.window, active_trailing_covered)
+    } else {
+        0
+    };
+    let largest_gap_ms = if recording_requested {
+        selected_largest_gap(catalog, context.window, active_trailing_covered)
+    } else {
+        0
+    };
+    let mut detail_truncated =
+        usize::try_from(range_count).map_or(true, |count| count > raw_ranges.len());
+    let mut gaps = build_gaps_from_spans(
         GapBuildContext {
             camera_id: &camera.info.id,
             stream_id,
@@ -814,10 +931,23 @@ fn project_stream(
             detail_truncated,
             deletions: catalog.map_or(&[], |catalog| catalog.deletions.as_slice()),
         },
-        &ranges,
+        raw_ranges.iter().copied(),
+        raw_ranges.len(),
     );
-    let oldest_retained_at_ms = catalog.and_then(|catalog| catalog.oldest_recording_at_ms);
-    let newest_retained_at_ms = catalog.and_then(|catalog| catalog.newest_recording_at_ms);
+    if active_trailing_covered
+        && gaps.last().is_some_and(|gap| {
+            gap.end_ms.is_none() && gap.duration_ms <= context.active_segment_window_ms
+        })
+    {
+        gaps.pop();
+    }
+    let ranges = truncate_stream_detail(
+        raw_ranges,
+        &mut gaps,
+        &mut detail_truncated,
+        include_detail,
+        context.max_segments,
+    );
     StreamRecordingCoverage {
         stream_id: stream_id.to_owned(),
         recording_stream_id: recording_key,
@@ -827,8 +957,8 @@ fn project_stream(
         last_write_at_ms: writer.and_then(|writer| writer.last_progress_at_ms),
         last_finalize_at_ms: catalog.and_then(|catalog| catalog.last_finalized_at_ms),
         last_catalog_commit_at_ms: catalog.and_then(|catalog| catalog.last_catalog_commit_at_ms),
-        oldest_retained_at_ms,
-        newest_retained_at_ms,
+        oldest_retained_at_ms: catalog.and_then(|catalog| catalog.oldest_recording_at_ms),
+        newest_retained_at_ms: catalog.and_then(|catalog| catalog.newest_recording_at_ms),
         effective_retention_ms: catalog.map(|catalog| catalog.retained_coverage_ms),
         recording_bytes: catalog.map_or(0, |catalog| catalog.recording_bytes),
         estimated_bytes_per_day,
@@ -846,12 +976,88 @@ fn project_stream(
     }
 }
 
-fn selected_gap_count(coverage: Option<&CatalogStreamCoverage>, window: CoverageWindow) -> u64 {
+fn project_buckets(
+    catalog: Option<&CatalogStreamCoverage>,
+    include_buckets: bool,
+) -> Vec<CoverageBucket> {
+    if !include_buckets {
+        return Vec::new();
+    }
+    catalog.map_or_else(Vec::new, |catalog| {
+        catalog
+            .buckets
+            .iter()
+            .map(|bucket| CoverageBucket {
+                start_ms: bucket.start_ms,
+                end_ms: bucket.end_ms,
+                coverage_ms: bucket.coverage_ms,
+            })
+            .collect()
+    })
+}
+
+fn truncate_stream_detail(
+    raw_ranges: &[(i64, i64)],
+    gaps: &mut Vec<RecordingGap>,
+    detail_truncated: &mut bool,
+    include_detail: bool,
+    max_segments: Option<usize>,
+) -> Vec<CoverageRange> {
+    if !include_detail {
+        *gaps = gaps.pop().into_iter().collect();
+        return Vec::new();
+    }
+    let mut ranges = raw_ranges
+        .iter()
+        .take(max_segments.unwrap_or(usize::MAX))
+        .map(|&(start_ms, end_ms)| CoverageRange { start_ms, end_ms })
+        .collect::<Vec<_>>();
+    if let Some(limit) = max_segments {
+        if raw_ranges.len() > limit {
+            ranges.truncate(limit);
+            *detail_truncated = true;
+        }
+        if gaps.len() > limit {
+            gaps.truncate(limit);
+            *detail_truncated = true;
+        }
+    }
+    ranges
+}
+
+fn active_trailing_segment_covered(
+    writer_state: WriterState,
+    catalog: Option<&CatalogStreamCoverage>,
+    window: CoverageWindow,
+    window_duration_ms: u64,
+    generated_at_ms: u64,
+    active_segment_window_ms: u64,
+) -> bool {
+    let now_ms = i64::try_from(generated_at_ms).unwrap_or(i64::MAX);
+    if writer_state != WriterState::Progressing || window.end_ms < now_ms.saturating_sub(1_000) {
+        return false;
+    }
+    catalog
+        .and_then(|coverage| coverage.selected_last_end_ms)
+        .map_or_else(
+            || window_duration_ms <= active_segment_window_ms,
+            |last_end_ms| {
+                u64::try_from(window.end_ms.saturating_sub(last_end_ms)).unwrap_or(u64::MAX)
+                    <= active_segment_window_ms
+            },
+        )
+}
+
+fn selected_gap_count(
+    coverage: Option<&CatalogStreamCoverage>,
+    window: CoverageWindow,
+    active_trailing_covered: bool,
+) -> u64 {
     let Some(coverage) = coverage else {
-        return 1;
+        return u64::from(!active_trailing_covered);
     };
     if coverage.range_count == 0 {
-        return 1;
+        return u64::from(!active_trailing_covered);
     }
     coverage
         .range_count
@@ -862,23 +1068,36 @@ fn selected_gap_count(coverage: Option<&CatalogStreamCoverage>, window: Coverage
                 .is_some_and(|start_ms| start_ms > window.start_ms),
         ))
         .saturating_add(u64::from(
-            coverage
-                .selected_last_end_ms
-                .is_some_and(|end_ms| end_ms < window.end_ms),
+            !active_trailing_covered
+                && coverage
+                    .selected_last_end_ms
+                    .is_some_and(|end_ms| end_ms < window.end_ms),
         ))
 }
 
-fn selected_largest_gap(coverage: Option<&CatalogStreamCoverage>, window: CoverageWindow) -> u64 {
+fn selected_largest_gap(
+    coverage: Option<&CatalogStreamCoverage>,
+    window: CoverageWindow,
+    active_trailing_covered: bool,
+) -> u64 {
     let Some(coverage) = coverage else {
-        return u64::try_from(window.end_ms.saturating_sub(window.start_ms)).unwrap_or(u64::MAX);
+        return if active_trailing_covered {
+            0
+        } else {
+            u64::try_from(window.end_ms.saturating_sub(window.start_ms)).unwrap_or(u64::MAX)
+        };
     };
     let leading = coverage
         .selected_first_start_ms
         .unwrap_or(window.end_ms)
         .saturating_sub(window.start_ms);
-    let trailing = window
-        .end_ms
-        .saturating_sub(coverage.selected_last_end_ms.unwrap_or(window.start_ms));
+    let trailing = if active_trailing_covered {
+        0
+    } else {
+        window
+            .end_ms
+            .saturating_sub(coverage.selected_last_end_ms.unwrap_or(window.start_ms))
+    };
     coverage
         .largest_gap_ms
         .max(u64::try_from(leading).unwrap_or(u64::MAX))
@@ -930,32 +1149,44 @@ fn project_writer_state(
     }
 }
 
+#[cfg(test)]
 fn build_gaps(context: GapBuildContext<'_>, ranges: &[CoverageRange]) -> Vec<RecordingGap> {
+    build_gaps_from_spans(
+        context,
+        ranges.iter().map(|range| (range.start_ms, range.end_ms)),
+        ranges.len(),
+    )
+}
+
+fn build_gaps_from_spans(
+    context: GapBuildContext<'_>,
+    mut ranges: impl Iterator<Item = (i64, i64)>,
+    range_count: usize,
+) -> Vec<RecordingGap> {
     if !context.recording_requested {
         return Vec::new();
     }
+    let first_range = ranges.next();
     let detail_start_ms = if context.detail_truncated {
-        ranges
-            .first()
-            .map_or(context.window.end_ms, |range| range.start_ms)
+        first_range.map_or(context.window.end_ms, |(start_ms, _)| start_ms)
     } else {
         context.window.start_ms
     };
-    let mut gaps = Vec::with_capacity(ranges.len().saturating_add(1));
+    let mut gaps = Vec::with_capacity(range_count.saturating_add(1));
     let mut cursor_ms = detail_start_ms;
-    for range in ranges {
-        if range.start_ms > cursor_ms {
+    for (start_ms, end_ms) in first_range.into_iter().chain(ranges) {
+        if start_ms > cursor_ms {
             push_gap(
                 &mut gaps,
                 context.camera_id,
                 context.stream_id,
                 cursor_ms,
-                range.start_ms,
+                start_ms,
                 context.window,
                 context.generated_at_ms,
             );
         }
-        cursor_ms = cursor_ms.max(range.end_ms);
+        cursor_ms = cursor_ms.max(end_ms);
     }
     if cursor_ms < context.window.end_ms {
         push_gap(
@@ -1051,6 +1282,15 @@ fn attach_gap_evidence(
     context: &ProjectionContext<'_>,
 ) {
     for camera in cameras {
+        let needs_evidence = camera.streams.iter().any(|stream| {
+            stream
+                .gaps
+                .iter()
+                .any(|gap| gap.evidence_source != "catalog_deletion_ledger")
+        });
+        if !needs_evidence {
+            continue;
+        }
         let events = state.events.as_ref().map_or_else(Vec::new, |store| {
             store
                 .operational_events_in_range(
@@ -1080,6 +1320,7 @@ fn attach_gap_evidence(
                     stream_health,
                     writer,
                     context.storage_paused,
+                    context.recording_threshold_ms,
                 );
             }
         }
@@ -1093,6 +1334,7 @@ fn classify_gap(
     stream: Option<&StreamHealth>,
     writer: Option<&RecordingStreamHealthSnapshot>,
     storage_paused: bool,
+    recording_threshold_ms: u64,
 ) {
     if gap.evidence_source == "catalog_deletion_ledger" {
         return;
@@ -1143,7 +1385,17 @@ fn classify_gap(
         gap.cause = RecordingGapCause::DecodeFailure;
         gap.explanation = "Recent keyframes are unavailable for decoding".to_owned();
         gap.evidence_source = "canonical_health".to_owned();
-    } else if writer.and_then(|writer| writer.progress_age_ms).is_some() {
+    } else if stream.and_then(|stream| stream.dimensions.recording_progressing) == Some(false)
+        || writer.is_some_and(|writer| {
+            writer
+                .progress_age_ms
+                .is_some_and(|age_ms| age_ms > recording_threshold_ms)
+                || (writer.progress_age_ms.is_none()
+                    && writer
+                        .attempt_age_ms
+                        .is_some_and(|age_ms| age_ms > recording_threshold_ms))
+        })
+    {
         gap.cause = RecordingGapCause::WriterFailure;
         gap.explanation = "The recording writer is not making current progress".to_owned();
         gap.evidence_source = "recording_writer".to_owned();
@@ -1177,7 +1429,50 @@ fn event_gap_cause(event: &OperationalEvent) -> RecordingGapCause {
     }
 }
 
+fn entry_matches_pre_filters(
+    camera: &CameraEntry,
+    query: &CoverageQuery,
+    health: &[CameraHealth],
+) -> bool {
+    let camera_id_matches = query
+        .camera_id
+        .as_deref()
+        .is_none_or(|id| camera.info.id == id);
+    let camera_name = camera.info.name.as_deref().unwrap_or(&camera.info.ip);
+    let search_matches = query.search.is_empty()
+        || camera.info.id.to_lowercase().contains(&query.search)
+        || camera_name.to_lowercase().contains(&query.search);
+    let group_matches = query.group.as_deref().is_none_or(|group| {
+        camera
+            .groups
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(group))
+    });
+    let stream_matches = query.stream.as_deref().is_none_or(|target_stream| {
+        camera
+            .info
+            .profiles
+            .iter()
+            .filter_map(|profile| normalized_video_stream_id(&profile.stream))
+            .any(|stream_id| stream_id == target_stream)
+            || health
+                .iter()
+                .find(|item| item.id == camera.info.id)
+                .is_some_and(|item| {
+                    item.dimensions
+                        .configured_video_stream_ids
+                        .iter()
+                        .any(|stream_id| stream_id == target_stream)
+                })
+    });
+    camera_id_matches && search_matches && group_matches && stream_matches
+}
+
 fn query_matches(camera: &CameraRecordingCoverage, query: &CoverageQuery) -> bool {
+    let camera_id_matches = query
+        .camera_id
+        .as_deref()
+        .is_none_or(|id| camera.camera_id == id);
     let search_matches = query.search.is_empty()
         || camera.camera_id.to_lowercase().contains(&query.search)
         || camera.camera_name.to_lowercase().contains(&query.search);
@@ -1201,15 +1496,20 @@ fn query_matches(camera: &CameraRecordingCoverage, query: &CoverageQuery) -> boo
         || camera.streams.iter().any(|stream| {
             stream.recording_requested && stream.largest_gap_ms >= query.minimum_camera_gap_ms
         });
-    search_matches && state_matches && stream_matches && group_matches && gap_matches
+    camera_id_matches
+        && search_matches
+        && state_matches
+        && stream_matches
+        && group_matches
+        && gap_matches
 }
 
-fn coverage_totals(cameras: &[CameraRecordingCoverage]) -> RecordingCoverageTotals {
-    let mut totals = RecordingCoverageTotals {
-        cameras: cameras.len(),
-        ..RecordingCoverageTotals::default()
-    };
+fn coverage_totals<'a>(
+    cameras: impl IntoIterator<Item = &'a CameraRecordingCoverage>,
+) -> RecordingCoverageTotals {
+    let mut totals = RecordingCoverageTotals::default();
     for camera in cameras {
+        totals.cameras += 1;
         match camera.state {
             RecordingCoverageState::Healthy => totals.healthy += 1,
             RecordingCoverageState::Degraded => totals.degraded += 1,
@@ -1218,18 +1518,22 @@ fn coverage_totals(cameras: &[CameraRecordingCoverage]) -> RecordingCoverageTota
             RecordingCoverageState::Unknown => totals.unknown += 1,
         }
         for stream in &camera.streams {
-            totals.recording_bytes = totals
-                .recording_bytes
-                .saturating_add(stream.recording_bytes);
-            totals.estimated_bytes_per_day = totals
-                .estimated_bytes_per_day
-                .saturating_add(stream.estimated_bytes_per_day);
+            if stream.recording_requested {
+                totals.recording_bytes = totals
+                    .recording_bytes
+                    .saturating_add(stream.recording_bytes);
+                totals.estimated_bytes_per_day = totals
+                    .estimated_bytes_per_day
+                    .saturating_add(stream.estimated_bytes_per_day);
+            }
         }
     }
     totals
 }
 
-fn recording_findings(cameras: &[CameraRecordingCoverage]) -> Vec<RecordingFinding> {
+fn recording_findings<'a>(
+    cameras: impl IntoIterator<Item = &'a CameraRecordingCoverage>,
+) -> Vec<RecordingFinding> {
     let mut findings = Vec::new();
     for camera in cameras {
         for stream in &camera.streams {
@@ -1563,6 +1867,9 @@ mod tests {
             minimum_gap_ms: 1,
             minimum_camera_gap_ms: 0,
             page_size: 25,
+            camera_id: None,
+            max_segments: None,
+            include_buckets: true,
             search: String::new(),
             state: None,
             stream: None,
@@ -1584,6 +1891,9 @@ mod tests {
                 minimum_gap_ms: 1,
                 minimum_camera_gap_ms: 0,
                 page_size: 25,
+                camera_id: None,
+                max_segments: None,
+                include_buckets: true,
                 search: String::new(),
                 state: None,
                 stream: None,
@@ -1599,5 +1909,519 @@ mod tests {
         );
 
         assert!(matches!(parse_query(&request, 1_000), Err((400, _))));
+    }
+
+    #[test]
+    fn pre_filter_by_camera_id_max_segments_and_buckets_runs_before_projection() {
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-coverage-filter-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.long_term_path = Some(dir.join("recordings").to_string_lossy().into_owned());
+        config.storage.medium_term_path =
+            Some(dir.join("recordings").to_string_lossy().into_owned());
+        let storage = crate::storage::StorageConfig::from_toml(&config.storage);
+        let make_camera = |octet: u8, name: &str| crate::cameras::CameraConfig {
+            ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, octet)),
+            name: Some(name.to_owned()),
+            display_name: None,
+            manufacturer: None,
+            username: String::new(),
+            password: String::new(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: crate::cameras::CameraBackend::Auto,
+            transport: crate::cameras::CameraTransport::Tcp,
+            events: Default::default(),
+            record_generic_motion_events: false,
+            recording_mode: crate::cameras::CameraRecordingMode::Main,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+        };
+        let mut camera_configs = HashMap::new();
+        camera_configs.insert("Exterior".to_owned(), vec![make_camera(10, "front")]);
+        camera_configs.insert("Interior".to_owned(), vec![make_camera(101, "front-yard")]);
+        let state = ServerState::new(
+            &config,
+            &camera_configs,
+            &HashMap::new(),
+            &storage,
+            crate::storage::RecordingDemand::new(std::time::Duration::ZERO),
+            crate::webrtc::WebRtc::new(),
+        );
+        let entries = state.camera_entries();
+        let front = entries
+            .iter()
+            .find(|entry| entry.info.id == "192.0.2.10")
+            .unwrap();
+        let side = entries
+            .iter()
+            .find(|entry| entry.info.id == "192.0.2.101")
+            .unwrap();
+
+        let query = CoverageQuery {
+            start_ms: 1_000,
+            end_ms: 2_000,
+            minimum_gap_ms: 1,
+            minimum_camera_gap_ms: 0,
+            page_size: 25,
+            camera_id: Some("192.0.2.10".to_owned()),
+            max_segments: Some(1),
+            include_buckets: false,
+            search: String::new(),
+            state: None,
+            stream: None,
+            group: None,
+        };
+        assert!(entry_matches_pre_filters(front, &query, &[]));
+        assert!(!entry_matches_pre_filters(side, &query, &[]));
+
+        let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+        let request = Request::fake_http(
+            "GET",
+            "/recording-coverage?camera_id=192.0.2.10&max_segments=1&include_buckets=false",
+            Vec::new(),
+            Vec::new(),
+        );
+        let generated_at_ms = unix_time_ms();
+        let (parsed, cursor) = parse_query(&request, generated_at_ms).unwrap();
+        let response = build_response(
+            &router_tx,
+            &state,
+            parsed,
+            cursor,
+            generated_at_ms,
+            &crate::access::CameraAccess::unrestricted(),
+        )
+        .unwrap();
+        assert_eq!(response.cameras.len(), 1);
+        assert_eq!(response.cameras[0].camera_id, "192.0.2.10");
+        assert_eq!(response.groups, vec!["Exterior", "Interior"]);
+        assert_eq!(response.totals.cameras, 1);
+        for stream in &response.cameras[0].streams {
+            assert!(stream.buckets.is_empty());
+            assert!(stream.gaps.len() <= 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_state_with_camera(
+        name: &str,
+        mode: crate::cameras::CameraRecordingMode,
+    ) -> (std::path::PathBuf, ServerState) {
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-coverage-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.long_term_path = Some(dir.join("recordings").to_string_lossy().into_owned());
+        config.storage.medium_term_path =
+            Some(dir.join("recordings").to_string_lossy().into_owned());
+        let storage = crate::storage::StorageConfig::from_toml(&config.storage);
+        let mut camera = crate::cameras::CameraConfig {
+            ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10)),
+            name: Some("front".to_owned()),
+            display_name: None,
+            manufacturer: None,
+            username: String::new(),
+            password: String::new(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: crate::cameras::CameraBackend::Auto,
+            transport: crate::cameras::CameraTransport::Tcp,
+            events: Default::default(),
+            record_generic_motion_events: false,
+            recording_mode: mode,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+        };
+        camera.name = Some("front".to_owned());
+        let mut camera_configs = HashMap::new();
+        camera_configs.insert("Exterior".to_owned(), vec![camera]);
+        let state = ServerState::new(
+            &config,
+            &camera_configs,
+            &HashMap::new(),
+            &storage,
+            crate::storage::RecordingDemand::new(std::time::Duration::ZERO),
+            crate::webrtc::WebRtc::new(),
+        );
+        (dir, state)
+    }
+
+    #[test]
+    fn policy_disabled_main_does_not_copy_sub_metrics_or_double_count_totals() {
+        let (dir, state) =
+            test_state_with_camera("sub-only", crate::cameras::CameraRecordingMode::Sub);
+        let mut entries = state.camera_entries();
+        let mut camera = entries.pop().unwrap();
+        camera.info.profiles = vec![
+            crate::server::ProfileSummary {
+                name: "main".to_owned(),
+                stream: "main".to_owned(),
+                encoding: Some("H264".to_owned()),
+                resolution: Some("1920x1080".to_owned()),
+                framerate: Some(30.0),
+                bitrate_kbps: Some(4_000),
+                gop: None,
+                h264_profile: None,
+                audio: None,
+            },
+            crate::server::ProfileSummary {
+                name: "sub".to_owned(),
+                stream: "sub".to_owned(),
+                encoding: Some("H264".to_owned()),
+                resolution: Some("640x360".to_owned()),
+                framerate: Some(15.0),
+                bitrate_kbps: Some(512),
+                gop: None,
+                h264_profile: None,
+                audio: None,
+            },
+        ];
+        let sub_key = format!("{}/sub", camera.recording_label);
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            sub_key.clone(),
+            CatalogStreamCoverage {
+                stream_id: sub_key.clone(),
+                source_id: Some(camera.info.id.clone()),
+                logical_stream_id: Some("sub".to_owned()),
+                finalized_files: 3,
+                active_files: 1,
+                recording_bytes: 12_345,
+                playable_fragments: 42,
+                fragment_bytes: 10_000,
+                oldest_recording_at_ms: Some(1_000),
+                newest_recording_at_ms: Some(5_000),
+                retained_coverage_ms: 4_000,
+                selected_coverage_ms: 4_000,
+                selected_fragment_bytes: 10_000,
+                selected_first_start_ms: Some(1_000),
+                selected_last_end_ms: Some(5_000),
+                largest_gap_ms: 0,
+                last_finalized_at_ms: Some(5_000),
+                last_catalog_commit_at_ms: Some(5_000),
+                ranges: vec![(1_000, 5_000)],
+                range_count: 1,
+                bucket_ms: 1_000,
+                buckets: Vec::new(),
+                deletions: Vec::new(),
+            },
+        );
+        let mut writers = HashMap::new();
+        writers.insert(
+            sub_key.clone(),
+            RecordingStreamHealthSnapshot {
+                stream_id: sub_key,
+                last_attempt_at_ms: Some(5_000),
+                attempt_age_ms: Some(100),
+                last_progress_at_ms: Some(5_000),
+                progress_age_ms: Some(100),
+                last_failure_at_ms: None,
+                failure_age_ms: None,
+                last_error: None,
+                recorded_duration_ms: 4_000,
+            },
+        );
+        let context = ProjectionContext {
+            window: CoverageWindow {
+                start_ms: 1_000,
+                end_ms: 5_000,
+                minimum_gap_ms: 500,
+            },
+            generated_at_ms: 5_000,
+            catalog: &catalog,
+            writers: &writers,
+            health: &[],
+            storage_paused: false,
+            recording_threshold_ms: 195_000,
+            active_segment_window_ms: 1_995_000,
+            privacy: &state.privacy,
+            include_buckets: false,
+            max_segments: None,
+        };
+
+        let projected = project_camera(&camera, &context, true);
+        let main = projected
+            .streams
+            .iter()
+            .find(|s| s.stream_id == "main")
+            .unwrap();
+        let sub = projected
+            .streams
+            .iter()
+            .find(|s| s.stream_id == "sub")
+            .unwrap();
+        assert_eq!(main.writer_state, WriterState::PolicyDisabled);
+        assert!(!main.recording_requested);
+        assert_eq!(
+            main.recording_stream_id,
+            format!("{}/main", camera.recording_label)
+        );
+        assert_eq!(main.recording_bytes, 0);
+        assert_eq!(main.estimated_bytes_per_day, 0);
+        assert_eq!(main.playable_fragments, 0);
+        assert_eq!(main.selected_coverage_ms, 0);
+        assert_eq!(main.coverage_percent, 0.0);
+        assert_eq!(main.range_count, 0);
+        assert_eq!(main.gap_count, 0);
+        assert_eq!(main.largest_gap_ms, 0);
+        assert!(main.ranges.is_empty());
+        assert!(main.gaps.is_empty());
+
+        assert_eq!(sub.recording_bytes, 12_345);
+        let totals = coverage_totals([&projected]);
+        assert_eq!(totals.recording_bytes, 12_345);
+        assert_eq!(totals.estimated_bytes_per_day, sub.estimated_bytes_per_day);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progressing_active_segment_does_not_emit_open_writer_failure_gap() {
+        let (dir, state) =
+            test_state_with_camera("active-tail", crate::cameras::CameraRecordingMode::Sub);
+        let mut entries = state.camera_entries();
+        let mut camera = entries.pop().unwrap();
+        camera.info.profiles = vec![crate::server::ProfileSummary {
+            name: "sub".to_owned(),
+            stream: "sub".to_owned(),
+            encoding: Some("H264".to_owned()),
+            resolution: Some("640x360".to_owned()),
+            framerate: Some(15.0),
+            bitrate_kbps: Some(512),
+            gop: None,
+            h264_profile: None,
+            audio: None,
+        }];
+        let sub_key = format!("{}/sub", camera.recording_label);
+        let end_ms = 1_000_000_i64;
+        let finalized_end_ms = end_ms - 545_000;
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            sub_key.clone(),
+            CatalogStreamCoverage {
+                stream_id: sub_key.clone(),
+                source_id: Some(camera.info.id.clone()),
+                logical_stream_id: Some("sub".to_owned()),
+                finalized_files: 1,
+                active_files: 1,
+                recording_bytes: 50_000,
+                playable_fragments: 20,
+                fragment_bytes: 50_000,
+                oldest_recording_at_ms: Some(0),
+                newest_recording_at_ms: Some(finalized_end_ms),
+                retained_coverage_ms: finalized_end_ms as u64,
+                selected_coverage_ms: finalized_end_ms as u64,
+                selected_fragment_bytes: 50_000,
+                selected_first_start_ms: Some(0),
+                selected_last_end_ms: Some(finalized_end_ms),
+                largest_gap_ms: 0,
+                last_finalized_at_ms: Some(finalized_end_ms),
+                last_catalog_commit_at_ms: Some(finalized_end_ms),
+                ranges: vec![(0, finalized_end_ms)],
+                range_count: 1,
+                bucket_ms: 60_000,
+                buckets: Vec::new(),
+                deletions: Vec::new(),
+            },
+        );
+        let mut writers = HashMap::new();
+        writers.insert(
+            sub_key.clone(),
+            RecordingStreamHealthSnapshot {
+                stream_id: sub_key,
+                last_attempt_at_ms: Some(end_ms as u64),
+                attempt_age_ms: Some(250),
+                last_progress_at_ms: Some(end_ms as u64),
+                progress_age_ms: Some(250),
+                last_failure_at_ms: None,
+                failure_age_ms: None,
+                last_error: None,
+                recorded_duration_ms: 545_000,
+            },
+        );
+        let context = ProjectionContext {
+            window: CoverageWindow {
+                start_ms: 0,
+                end_ms,
+                minimum_gap_ms: 5_000,
+            },
+            generated_at_ms: end_ms as u64,
+            catalog: &catalog,
+            writers: &writers,
+            health: &[],
+            storage_paused: false,
+            recording_threshold_ms: 195_000,
+            active_segment_window_ms: 1_995_000,
+            privacy: &state.privacy,
+            include_buckets: false,
+            max_segments: None,
+        };
+
+        let healthy = project_camera(&camera, &context, true);
+        let sub = &healthy.streams[0];
+        assert_eq!(healthy.state, RecordingCoverageState::Healthy);
+        assert_eq!(sub.writer_state, WriterState::Progressing);
+        assert!(sub.gaps.is_empty());
+        assert_eq!(sub.gap_count, 0);
+        assert_eq!(sub.largest_gap_ms, 0);
+        assert!(recording_findings([&healthy]).is_empty());
+
+        // Classify_gap directly: progressing writer must not claim WriterFailure even on a large open gap.
+        let mut large_gap = RecordingGap {
+            start_ms: 0,
+            end_ms: None,
+            observed_end_ms: end_ms,
+            duration_ms: 3_600_000,
+            cause: RecordingGapCause::Unknown,
+            explanation: String::new(),
+            evidence_source: "catalog_coverage".to_owned(),
+            operational_event_id: None,
+            before_href: None,
+            after_href: None,
+            health_href: String::new(),
+            logs_href: String::new(),
+        };
+        classify_gap(
+            &mut large_gap,
+            "sub",
+            &[],
+            None,
+            writers.values().next(),
+            false,
+            195_000,
+        );
+        assert_eq!(large_gap.cause, RecordingGapCause::Unknown);
+
+        // Stalled writer (> recording_threshold_ms) MUST classify as WriterFailure.
+        let stalled_writer = RecordingStreamHealthSnapshot {
+            progress_age_ms: Some(250_000),
+            ..writers.values().next().unwrap().clone()
+        };
+        classify_gap(
+            &mut large_gap,
+            "sub",
+            &[],
+            None,
+            Some(&stalled_writer),
+            false,
+            195_000,
+        );
+        assert_eq!(large_gap.cause, RecordingGapCause::WriterFailure);
+
+        // Historical windows must preserve trailing gaps even when today's writer is Progressing.
+        let mut historical_context = context;
+        historical_context.generated_at_ms = (end_ms + 86_400_000) as u64;
+        let historical = project_camera(&camera, &historical_context, true);
+        let historical_sub = &historical.streams[0];
+        assert_eq!(historical_sub.gap_count, 1);
+        assert_eq!(
+            historical_sub.largest_gap_ms,
+            (end_ms - finalized_end_ms) as u64
+        );
+        assert_eq!(historical_sub.gaps.len(), 1);
+        assert_eq!(historical_sub.gaps[0].end_ms, Some(end_ms));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn policy_disabled_camera_keeps_historical_catalog_ranges_with_empty_gaps() {
+        let (dir, state) =
+            test_state_with_camera("disabled-ranges", crate::cameras::CameraRecordingMode::Off);
+        let mut entries = state.camera_entries();
+        let mut camera = entries.pop().unwrap();
+        camera.info.profiles = vec![crate::server::ProfileSummary {
+            name: "sub".to_owned(),
+            stream: "sub".to_owned(),
+            encoding: Some("H264".to_owned()),
+            resolution: Some("640x360".to_owned()),
+            framerate: Some(15.0),
+            bitrate_kbps: Some(512),
+            gop: None,
+            h264_profile: None,
+            audio: None,
+        }];
+        let sub_key = format!("{}/sub", camera.recording_label);
+        let end_ms = 1_000_000_i64;
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            sub_key,
+            CatalogStreamCoverage {
+                stream_id: format!("{}/sub", camera.recording_label),
+                source_id: Some(camera.info.id.clone()),
+                logical_stream_id: Some("sub".to_owned()),
+                finalized_files: 1,
+                active_files: 0,
+                recording_bytes: 50_000,
+                playable_fragments: 20,
+                fragment_bytes: 50_000,
+                oldest_recording_at_ms: Some(100_000),
+                newest_recording_at_ms: Some(400_000),
+                retained_coverage_ms: 300_000,
+                selected_coverage_ms: 300_000,
+                selected_fragment_bytes: 50_000,
+                selected_first_start_ms: Some(100_000),
+                selected_last_end_ms: Some(400_000),
+                largest_gap_ms: 0,
+                last_finalized_at_ms: Some(400_000),
+                last_catalog_commit_at_ms: Some(400_000),
+                ranges: vec![(100_000, 400_000)],
+                range_count: 1,
+                bucket_ms: 60_000,
+                buckets: Vec::new(),
+                deletions: Vec::new(),
+            },
+        );
+        let writers = HashMap::new();
+        let context = ProjectionContext {
+            window: CoverageWindow {
+                start_ms: 0,
+                end_ms,
+                minimum_gap_ms: 5_000,
+            },
+            generated_at_ms: end_ms as u64,
+            catalog: &catalog,
+            writers: &writers,
+            health: &[],
+            storage_paused: false,
+            recording_threshold_ms: 195_000,
+            active_segment_window_ms: 1_995_000,
+            privacy: &state.privacy,
+            include_buckets: false,
+            max_segments: None,
+        };
+
+        let projected = project_camera(&camera, &context, true);
+        let sub = &projected.streams[0];
+        assert_eq!(projected.state, RecordingCoverageState::PausedByPolicy);
+        assert!(!sub.recording_requested);
+        assert_eq!(sub.writer_state, WriterState::PolicyDisabled);
+        assert_eq!(sub.ranges.len(), 1);
+        assert_eq!(
+            (sub.ranges[0].start_ms, sub.ranges[0].end_ms),
+            (100_000, 400_000)
+        );
+        assert_eq!(sub.recording_bytes, 50_000);
+        assert_eq!(sub.playable_fragments, 20);
+        assert_eq!(sub.gap_count, 0);
+        assert_eq!(sub.largest_gap_ms, 0);
+        assert!(sub.gaps.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

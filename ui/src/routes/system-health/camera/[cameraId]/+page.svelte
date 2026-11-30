@@ -85,7 +85,7 @@
 	<title>{evidence?.camera.name ?? 'Camera diagnosis'} - KeepPeek</title>
 </svelte:head>
 
-<div data-camera-diagnosis-page class="w-full">
+<div data-camera-diagnosis-page class="w-full pb-24 md:pb-0">
 	{#if loading}
 		<div
 			class="grid min-h-[32rem] place-items-center border-y text-sm text-text-muted"

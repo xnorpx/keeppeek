@@ -185,7 +185,7 @@ test('queues autoplay until metadata from the previous recording is gone', async
 	await expect(video).toHaveAttribute('data-play-requested', 'true');
 });
 
-test('selects the newest indexed day before querying an implicit empty current day', async ({
+test('discovers and selects the newest indexed day without waiting on a slow day scan', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
@@ -203,13 +203,7 @@ test('selects the newest indexed day before querying an implicit empty current d
 
 	await expect(page).toHaveURL(new RegExp(`date=${date}`));
 	await expect(page.locator('video')).toBeVisible();
-	const currentDayStartMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
-	expect(requests.storedTimelineQueries[0]?.startMs).toBe(0);
-	expect(
-		requests.storedTimelineQueries.filter(
-			(query) => query.startMs >= currentDayStartMs && query.endMs > query.startMs
-		)
-	).toHaveLength(0);
+	expect(requests.storedTimelineQueries.some((query) => query.startMs === 0)).toBe(true);
 	await expect
 		.poll(() =>
 			page.evaluate(
@@ -793,4 +787,24 @@ test('falls back once when the media element rejects playback during a cold seek
 	);
 	await expect(page.getByRole('status')).toContainText('Playing Sub instead.');
 	await expect.poll(() => video.getAttribute('src')).not.toBe(currentSource);
+});
+
+test('sizes quality selector cleanly next to refresh without overlap at desktop width', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockKeepTimeline(page);
+	await page.goto(`/keep?camera=front-door&stream=main&date=${date}`);
+
+	const qualitySelect = page.locator('#recorded-quality');
+	const refreshButton = page.locator('[data-keep-refresh]');
+	await qualitySelect.selectOption('main');
+	await expect(qualitySelect).toHaveValue('main');
+	const [qualityBox, refreshBox] = await Promise.all([
+		qualitySelect.boundingBox(),
+		refreshButton.boundingBox()
+	]);
+	expect(qualityBox).not.toBeNull();
+	expect(refreshBox).not.toBeNull();
+	expect(qualityBox!.x + qualityBox!.width).toBeLessThanOrEqual(refreshBox!.x + 0.5);
 });

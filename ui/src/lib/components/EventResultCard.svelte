@@ -1,11 +1,12 @@
 <script module lang="ts">
-	const eventTimeFormatter = new Intl.DateTimeFormat(undefined, {
+	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
 		year: 'numeric',
 		month: 'short',
 		day: 'numeric',
 		hour: '2-digit',
 		minute: '2-digit',
 		second: '2-digit',
+		hour12: false,
 		timeZone: 'UTC',
 		timeZoneName: 'short'
 	});
@@ -170,13 +171,13 @@
 		>
 			<time
 				datetime={new Date(record.event.start_time_ms).toISOString()}
-				class="block font-mono text-2xs text-text-muted"
+				class="block font-mono text-2xs text-text-muted tabular-nums"
 			>
 				{eventTimeFormatter.format(new Date(record.event.start_time_ms))}
 			</time>
 			<p class="truncate text-sm font-medium">{eventLabel()}</p>
 			<p class="truncate text-xs text-text-muted">{cameraLabel()}</p>
-			<p class="font-mono text-2xs tracking-caps text-text-faint">{sourceLabel()}</p>
+			<p class="font-mono text-2xs tracking-caps text-text-faint uppercase">{sourceLabel()}</p>
 		</div>
 	{/if}
 </button>

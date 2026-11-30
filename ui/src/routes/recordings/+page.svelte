@@ -7,6 +7,7 @@
 		coverageStateLabel,
 		formatBytes,
 		formatDuration,
+		formatFindingMessage,
 		formatPercent,
 		summarizeCamera
 	} from '$lib/recording-coverage';
@@ -174,12 +175,12 @@
 		<div class="min-w-2 flex-1"></div>
 		{#if administrator}<a
 				href={resolve('/recordings/maintenance')}
-				class="inline-flex h-9 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted"
+				class="inline-flex h-11 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted md:h-9"
 				>Maintenance</a
 			>{/if}
 		<a
 			href={resolve('/keep')}
-			class="inline-flex h-9 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="inline-flex h-11 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-9"
 		>
 			<ArchiveIcon class="size-3.5" /> Open Keep
 		</a>
@@ -203,7 +204,7 @@
 				: 'xl:grid-cols-7'}"
 			aria-label="Fleet recording summary"
 		>
-			{#each [['HEALTHY', snapshot.totals.healthy, 'text-healthy', ''], ['DEGRADED', snapshot.totals.degraded, 'text-live-text', ''], ['POLICY PAUSED', snapshot.totals.paused_by_policy, 'text-activity', ''], ...(snapshot.totals.not_configured > 0 ? [['NOT CONFIGURED', snapshot.totals.not_configured, 'text-text-muted', '']] : []), ['UNKNOWN', snapshot.totals.unknown, 'text-text-muted', ''], ['STORED', formatBytes(snapshot.storage.recording_bytes), 'text-foreground', 'hidden md:block'], ['GROWTH / DAY', formatBytes(snapshot.storage.estimated_bytes_per_day), 'text-foreground', 'hidden md:block'], ['PROJECTED', snapshot.storage.projected_retention_days === null ? 'No estimate' : `${snapshot.storage.projected_retention_days.toFixed(1)}d`, 'text-foreground', 'hidden md:block']] as item (item[0])}
+			{#each [['HEALTHY', snapshot.totals.healthy, 'text-healthy', ''], ['DEGRADED', snapshot.totals.degraded, snapshot.totals.degraded > 0 ? 'text-live-text' : 'text-foreground', ''], ['POLICY PAUSED', snapshot.totals.paused_by_policy, snapshot.totals.paused_by_policy > 0 ? 'text-activity' : 'text-foreground', ''], ...(snapshot.totals.not_configured > 0 ? [['NOT CONFIGURED', snapshot.totals.not_configured, 'text-text-muted', '']] : []), ['UNKNOWN', snapshot.totals.unknown, 'text-text-muted', ''], ['STORED', formatBytes(snapshot.storage.recording_bytes), 'text-foreground', ''], ['GROWTH / DAY', formatBytes(snapshot.storage.estimated_bytes_per_day), 'text-foreground', ''], ['PROJECTED', snapshot.storage.projected_retention_days === null ? 'No estimate' : `${snapshot.storage.projected_retention_days.toFixed(1)}d`, 'text-foreground', '']] as item (item[0])}
 				<div
 					data-recording-summary-metric
 					class="min-w-0 border-r border-b border-hairline px-3 py-3 last:border-r-0 md:px-4 {item[3]}"
@@ -226,13 +227,13 @@
 			<span class="sr-only">Search cameras</span>
 			<input
 				type="search"
-				class="h-9 w-full rounded-sm border border-hairline-strong bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring"
+				class="h-11 w-full rounded-sm border border-hairline-strong bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring md:h-9"
 				placeholder="Search cameras"
 				bind:value={search}
 			/>
 		</label>
 		<div
-			class="flex h-9 rounded-sm border border-hairline-strong bg-raised p-0.5"
+			class="flex h-11 rounded-sm border border-hairline-strong bg-raised p-0.5 md:h-9"
 			aria-label="Coverage interval"
 		>
 			{#each rangeOptions as option (option.value)}
@@ -250,7 +251,7 @@
 		<label>
 			<span class="sr-only">Recording state</span>
 			<select
-				class="h-9 rounded-sm border border-hairline-strong bg-raised px-2 text-xs outline-none focus:border-ring"
+				class="h-11 rounded-sm border border-hairline-strong bg-raised px-2 text-xs text-foreground outline-none focus:border-ring md:h-9"
 				bind:value={stateFilter}
 			>
 				<option value="">All states</option>
@@ -264,7 +265,7 @@
 		<label>
 			<span class="sr-only">Recording stream</span>
 			<select
-				class="h-9 rounded-sm border border-hairline-strong bg-raised px-2 text-xs outline-none focus:border-ring"
+				class="h-11 rounded-sm border border-hairline-strong bg-raised px-2 text-xs text-foreground outline-none focus:border-ring md:h-9"
 				bind:value={streamFilter}
 			>
 				<option value="">All streams</option>
@@ -276,7 +277,7 @@
 			<label>
 				<span class="sr-only">Camera group</span>
 				<select
-					class="h-9 rounded-sm border border-hairline-strong bg-raised px-2 text-xs outline-none focus:border-ring"
+					class="h-11 rounded-sm border border-hairline-strong bg-raised px-2 text-xs text-foreground outline-none focus:border-ring md:h-9"
 					bind:value={groupFilter}
 				>
 					<option value="">All groups</option>
@@ -289,7 +290,7 @@
 		<label>
 			<span class="sr-only">Minimum camera gap</span>
 			<select
-				class="h-9 rounded-sm border border-hairline-strong bg-raised px-2 text-xs outline-none focus:border-ring"
+				class="h-11 rounded-sm border border-hairline-strong bg-raised px-2 text-xs text-foreground outline-none focus:border-ring md:h-9"
 				value={minimumCameraGapMs}
 				onchange={(event) => (minimumCameraGapMs = Number(event.currentTarget.value))}
 			>
@@ -311,7 +312,7 @@
 			<span class="min-w-0 flex-1">{error}</span>
 			<button
 				type="button"
-				class="h-8 rounded-sm border border-live/40 px-3 text-xs"
+				class="h-11 rounded-sm border border-live/40 px-3 text-xs md:h-8"
 				onclick={() => (refreshRequest += 1)}>Retry</button
 			>
 		</div>
@@ -325,14 +326,16 @@
 			{#each snapshot.findings.slice(0, 3) as finding (`${finding.camera_id}-${finding.stream_id}-${finding.kind}`)}
 				<a
 					href={finding.playback_href ?? finding.health_href}
-					class="grid min-h-10 grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-3 border-b border-hairline px-4 text-xs last:border-b-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+					class="grid min-h-11 grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-3 border-b border-hairline px-4 text-xs last:border-b-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset md:min-h-10"
 				>
 					<span
 						class="size-2 rounded-full {finding.severity === 'critical'
 							? 'bg-live'
 							: 'bg-activity'}"
 					></span>
-					<span class="truncate"><strong>{finding.camera_name}</strong> · {finding.message}</span>
+					<span class="truncate"
+						><strong>{finding.camera_name}</strong> · {formatFindingMessage(finding.message)}</span
+					>
 					<span class="font-mono text-[10px] text-text-faint uppercase"
 						>{finding.stream_id ?? 'camera'}</span
 					>

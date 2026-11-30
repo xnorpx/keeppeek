@@ -48,7 +48,7 @@ A recording produced on these paths cannot establish original camera B-frame tim
 through its MP4 timestamps alone.
 
 Replaying the twelve VFR pictures through the medium-term recorder preserved all twelve decoded
-picture IDs. Ten of the twelve stored presentation timestamps differed from the input. Reproduce
+picture IDs. Six of the twelve stored presentation timestamps differed from the input. Reproduce
 with `cargo test --locked -p keeppeek --test exact_frame_step -- --nocapture`.
 
 Flat MP4 files written by older versions may carry unsigned version-0 composition offsets where

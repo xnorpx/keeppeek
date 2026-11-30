@@ -48,8 +48,8 @@ async function openSupportedExport(page: Page, options: MockControlPeerOptions =
 
 async function selectTwoMinuteRange(page: Page): Promise<void> {
 	const panel = page.locator('[data-keep-export]');
-	const fromInput = panel.getByRole('textbox', { name: 'FROM', exact: true });
-	const toInput = panel.getByRole('textbox', { name: 'TO', exact: true });
+	const fromInput = panel.getByRole('textbox', { name: 'FROM (UTC)', exact: true });
+	const toInput = panel.getByRole('textbox', { name: 'TO (UTC)', exact: true });
 	await fromInput.fill('06:20:00');
 	await fromInput.press('Tab');
 	await toInput.fill('06:22:00');
@@ -254,8 +254,8 @@ test('preserves an export range while job creation fails closed', async ({ page 
 	);
 	await expect(page.getByText('120.0 MB', { exact: true })).toBeVisible();
 
-	const fromInput = panel.getByRole('textbox', { name: 'FROM', exact: true });
-	const toInput = panel.getByRole('textbox', { name: 'TO', exact: true });
+	const fromInput = panel.getByRole('textbox', { name: 'FROM (UTC)', exact: true });
+	const toInput = panel.getByRole('textbox', { name: 'TO (UTC)', exact: true });
 	await fromInput.fill('06:20:00');
 	await fromInput.press('Tab');
 	await toInput.fill('06:22:00');
@@ -400,7 +400,9 @@ test('trims a partial export to the named gap boundary and preserves the draft',
 
 	await expect(panel).toHaveAttribute('data-export-status', 'draft');
 	await expect(panel).toHaveAttribute('data-export-start-ms', String(missingEndMs));
-	await expect(panel.getByRole('textbox', { name: 'FROM', exact: true })).toHaveValue('06:21:30');
+	await expect(panel.getByRole('textbox', { name: 'FROM (UTC)', exact: true })).toHaveValue(
+		'06:21:30'
+	);
 	expect(controls.exportJobs.filter((request) => request.action === 'create')).toHaveLength(1);
 	expect(noncanonicalRequests).toEqual([]);
 });

@@ -308,7 +308,7 @@
 			<div class={variant === 'mobile' ? 'flex flex-col gap-3' : 'mt-4 flex justify-center gap-2'}>
 				<button
 					type="button"
-					class="inline-flex h-9 items-center justify-center gap-1.5 rounded-sm border border-hairline-strong bg-raised px-3 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+					class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-sm border border-hairline-strong bg-raised px-3 text-xs disabled:cursor-not-allowed disabled:opacity-45 md:h-9 md:min-h-0"
 					aria-label="Zoom out"
 					onpointerdown={(event) => handlePointerDown(event, { pan: 0, tilt: 0, zoom: -1 })}
 					onpointerup={handlePointerEnd}
@@ -319,7 +319,7 @@
 				>
 				<button
 					type="button"
-					class="inline-flex h-9 items-center justify-center gap-1.5 rounded-sm border border-hairline-strong bg-raised px-3 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+					class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-sm border border-hairline-strong bg-raised px-3 text-xs disabled:cursor-not-allowed disabled:opacity-45 md:h-9 md:min-h-0"
 					aria-label="Zoom in"
 					onpointerdown={(event) => handlePointerDown(event, { pan: 0, tilt: 0, zoom: 1 })}
 					onpointerup={handlePointerEnd}

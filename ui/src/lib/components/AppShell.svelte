@@ -502,14 +502,14 @@
 			href: '/events',
 			label: 'Events',
 			icon: ScanLineIcon,
-			paths: ['/events'],
+			paths: ['/events', '/activity'],
 			administrator: false
 		},
 		{
 			href: '/cameras',
 			label: 'Cameras',
 			icon: CameraIcon,
-			paths: ['/cameras'],
+			paths: ['/cameras', '/camera'],
 			administrator: true
 		},
 		{
@@ -586,7 +586,18 @@
 		);
 	}
 
+	const primaryRoutes = new Set([
+		'/',
+		'/viewer',
+		'/keep',
+		'/recordings',
+		'/events',
+		'/cameras',
+		'/system-health'
+	]);
 	let settingsActive = $derived(page.url.pathname.startsWith('/settings'));
+	let settingsPageActive = $derived(page.url.pathname === '/settings');
+	let settingsIndexActive = $derived(settingsPageActive && page.url.hash.length === 0);
 	let dashboardActive = $derived(page.url.pathname === '/');
 	let viewerActive = $derived(page.url.pathname === '/viewer');
 	let liveViewActive = $derived(dashboardActive || viewerActive);
@@ -594,10 +605,7 @@
 		if (verificationWindow || accessState.status !== 'authenticated' || !liveViewActive) return;
 		return livePeer.hold();
 	});
-	let primaryViewActive = $derived(
-		dashboardActive ||
-			allNavigation.some((item) => item.paths.some((pathname) => pathname === page.url.pathname))
-	);
+	let primaryViewActive = $derived(primaryRoutes.has(page.url.pathname));
 	let setupActive = $derived(page.url.pathname === '/setup');
 	let mobileCameraWizardActive = $derived(page.url.pathname === '/cameras/new');
 	let mobileCameraDetailActive = $derived(page.url.pathname === '/camera');
@@ -615,8 +623,12 @@
 				? { label: 'Dashboard' }
 				: settingsActive
 					? { label: 'Settings' }
-					: (navigation.find((item) => matchesRoute(item.paths, page.url.pathname)) ??
-						navigation[0])
+					: page.url.pathname === '/camera'
+						? { label: 'Camera' }
+						: page.url.pathname === '/activity'
+							? { label: 'Activity' }
+							: (navigation.find((item) => matchesRoute(item.paths, page.url.pathname)) ??
+								navigation[0])
 	);
 	const healthNavigation = allNavigation[4];
 	let healthActive = $derived(matchesRoute(healthNavigation.paths, page.url.pathname));
@@ -687,7 +699,7 @@
 	{#if controlClient.externalAuthentication.error}
 		<p
 			role="alert"
-			class="fixed top-0 right-0 z-50 max-w-sm border border-destructive bg-background p-4 text-sm text-destructive"
+			class="fixed top-0 right-0 z-50 max-w-sm border border-destructive bg-background p-4 text-sm text-live-text"
 		>
 			{controlClient.externalAuthentication.error}
 		</p>
@@ -716,7 +728,7 @@
 					href={resolve('/')}
 					data-shell-rail-link="0"
 					tabindex={railFocusIndex === 0 ? 0 : -1}
-					class="grid h-[30px] w-[34px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-[10px] font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+					class="grid size-[30px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-2xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
 					aria-label="Dashboard"
 					onclick={returnToDashboard}
 					aria-current={dashboardActive ? 'page' : undefined}
@@ -737,13 +749,14 @@
 								{#snippet child({ props })}
 									<a
 										href={item.href}
+										data-sveltekit-preload-code="hover"
 										{...props}
 										data-shell-rail-link={railIndex}
 										tabindex={railFocusIndex === railIndex ? 0 : -1}
 										aria-label={item.label}
 										aria-current={active ? 'page' : undefined}
-										class="relative grid size-11 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {active
-											? 'bg-sidebar-accent text-sidebar-accent-foreground'
+										class="relative grid size-11 place-items-center text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {active
+											? 'bg-primary/12 text-primary-soft dark:bg-sidebar-accent dark:text-sidebar-accent-foreground'
 											: ''}"
 										onfocus={() => (railFocusIndex = railIndex)}
 										onkeydown={(event) => moveRailFocus(event, railIndex)}
@@ -768,8 +781,8 @@
 										tabindex={railFocusIndex === navigation.length + 1 ? 0 : -1}
 										aria-label="Settings"
 										aria-current={settingsActive ? 'page' : undefined}
-										class="relative grid size-11 place-items-center text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {settingsActive
-											? 'bg-sidebar-accent text-sidebar-accent-foreground'
+										class="relative grid size-11 place-items-center text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none focus-visible:ring-inset {settingsActive
+											? 'bg-primary/12 text-primary-soft dark:bg-sidebar-accent dark:text-sidebar-accent-foreground'
 											: ''}"
 										onfocus={() => (railFocusIndex = navigation.length + 1)}
 										onkeydown={(event) => moveRailFocus(event, navigation.length + 1)}
@@ -795,7 +808,7 @@
 											{...props}
 											data-shell-status-indicator={indicator.id}
 											aria-label={indicator.label}
-											class="flex h-5 min-w-11 items-center justify-center gap-1 font-mono text-[9px] leading-none text-sidebar-foreground/70"
+											class="flex h-5 min-w-11 items-center justify-center gap-1 font-mono text-2xs leading-none text-sidebar-foreground/75 tabular-nums"
 										>
 											<span class="size-1.5 shrink-0 rounded-full {indicator.tone}"></span>
 											<span>{indicator.value}</span>
@@ -845,45 +858,53 @@
 						: 'pb-[78px]'} md:h-svh md:min-h-0 md:pb-0"
 			>
 				{#if !cameraDiagnosisActive}
-					{#if settingsActive && page.url.hash.length === 0}
+					{#if settingsIndexActive}
 						<MobileSettingsHeader title="More" />
 					{/if}
 					<header
 						data-shell-context
-						class="h-[50px] shrink-0 items-center gap-3 border-b border-border bg-background px-4 md:h-[52px] {settingsActive ||
+						class="h-[50px] shrink-0 items-center gap-1.5 border-b border-border bg-background px-3 md:h-[52px] md:gap-3 sm:gap-2 sm:px-4 {settingsPageActive ||
 						healthOverviewActive ||
 						mobileCameraWizardActive ||
 						mobileCameraDetailActive
 							? 'hidden'
 							: 'flex'} {primaryViewActive ? 'md:hidden' : 'md:flex'}"
 					>
-						<a href={resolve('/')} class="font-semibold md:hidden" aria-label="KeepPeek home">
+						<a
+							href={resolve('/')}
+							class="inline-flex min-h-11 shrink-0 items-center font-semibold md:hidden"
+							aria-label="KeepPeek home"
+						>
 							KeepPeek
 						</a>
 						<span class="hidden text-sm font-semibold md:inline">{currentRoute.label}</span>
 						<a
 							href={resolve('/settings#runtime-profiles')}
-							class="ml-auto min-w-16 rounded-sm border border-border px-2 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							class="ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-sm border border-border px-2.5 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0 md:min-w-16 md:px-2"
 							aria-label="Active camera profile {shellProfileLabel}; {shellDegradedCameras === null
 								? 'application status pending'
 								: `${shellDegradedCameras} cameras degraded`}"
 						>
 							{shellProfileLabel}
 							{#if shellDegradedCameras !== null && shellDegradedCameras > 0}
-								<span class="text-destructive"> · degraded</span>
+								<span class="text-live-text"> · degraded</span>
 							{/if}
 						</a>
-						<span class="ml-auto flex items-center gap-2 font-mono text-xs text-muted-foreground">
-							<span class="size-1.5 rounded-full bg-healthy"></span>
-							{accessState.session?.local ? 'Local' : 'Remote'} · {accessState.session?.role ===
-							'administrator'
-								? 'Administrator'
-								: 'User'}
+						<span
+							class="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground sm:gap-2"
+						>
+							<span class="size-1.5 shrink-0 rounded-full bg-healthy"></span>
+							<span class="truncate">
+								{accessState.session?.local ? 'Local' : 'Remote'} · {accessState.session?.role ===
+								'administrator'
+									? 'Administrator'
+									: 'User'}
+							</span>
 						</span>
 						{#if accessState.session?.local === false}
 							<button
 								type="button"
-								class="grid size-8 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
+								class="grid size-11 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
 								aria-label="Sign out"
 								title="Sign out"
 								onclick={() => void controlClient.signOut()}
@@ -893,7 +914,7 @@
 						{/if}
 						<button
 							type="button"
-							class="grid size-8 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
+							class="grid size-11 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:hidden"
 							aria-label={appearance.effectiveTheme === 'dark'
 								? 'Switch to light theme'
 								: 'Switch to dark theme'}
@@ -919,7 +940,7 @@
 						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-foreground"
 					>
 						<div class="flex min-w-0 items-center gap-2">
-							<ShieldAlertIcon class="size-4 shrink-0 text-amber-500" />
+							<ShieldAlertIcon class="size-4 shrink-0 text-activity" />
 							<span class="leading-5">{mcpLongEnabledIssue.message}</span>
 						</div>
 						<div class="flex flex-wrap items-center gap-2">
@@ -928,7 +949,7 @@
 									type="button"
 									disabled={mcpBannerBusy !== null}
 									onclick={() => void handleMcpBannerAction('disable')}
-									class="text-destructive-foreground inline-flex h-7 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium text-on-destructive hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"
 								>
 									{mcpBannerBusy === 'disable' ? 'Disabling…' : 'Disable MCP'}
 								</button>
@@ -939,7 +960,7 @@
 										? 'Silence this 7-day MCP warning until MCP is disabled'
 										: 'Silencing requires trusted local network access or an interactive OIDC/identity-proxy browser session, not a Bearer access key'}
 									onclick={() => void handleMcpBannerAction('silence')}
-									class="inline-flex h-7 items-center gap-1.5 rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"
 								>
 									<BellOffIcon class="size-3.5" />
 									{mcpBannerBusy === 'silence' ? 'Silencing…' : 'Silence warning'}
@@ -947,13 +968,13 @@
 							{/if}
 							<a
 								href={resolve('/settings#integrations')}
-								class="inline-flex h-7 items-center rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+								class="inline-flex min-h-11 items-center rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-7"
 							>
 								Manage MCP
 							</a>
 						</div>
 						{#if mcpBannerError}
-							<p class="w-full text-xs text-destructive" role="alert">{mcpBannerError}</p>
+							<p class="w-full text-xs text-live-text" role="alert">{mcpBannerError}</p>
 						{/if}
 					</div>
 				{/if}

@@ -252,4 +252,60 @@ describe('HorizontalTimeline', () => {
 		expect(onScrubEnd).toHaveBeenCalledOnce();
 		expect(onSeek).not.toHaveBeenCalled();
 	});
+
+	it('reaches live edge on max scroll, renders LIVE pill, and prevents cluster overlap', async () => {
+		const dayStartMs = Date.UTC(2026, 7, 10);
+		const nowMs = dayStartMs + 12 * 3_600_000;
+		const onSeek = vi.fn();
+		const { container } = await render(HorizontalTimeline, {
+			props: {
+				segments: [],
+				events: [
+					{
+						id: 'e1',
+						source: 'camera',
+						kind: 'person',
+						start_time_ms: nowMs - 10 * 60_000,
+						end_time_ms: null,
+						confidence: 0.9,
+						bbox: null,
+						zone: null,
+						thumbnail_url: null
+					},
+					{
+						id: 'e2',
+						source: 'camera',
+						kind: 'person',
+						start_time_ms: nowMs - 60_000,
+						end_time_ms: null,
+						confidence: 0.9,
+						bbox: null,
+						zone: null,
+						thumbnail_url: null
+					}
+				],
+				selectedUrl: null,
+				playheadMs: nowMs - 30 * 60_000,
+				dayStartMs,
+				nowMs,
+				onSeek
+			}
+		});
+		const scroller = page.getByRole('slider', { name: /recording timeline scrubber/i }).element();
+		Object.assign(scroller.style, { width: '360px', overflowX: 'auto' });
+		scroller.dispatchEvent(new Event('scroll'));
+		scroller.scrollLeft = scroller.scrollWidth - scroller.clientWidth;
+		scroller.dispatchEvent(new Event('scroll'));
+		await expect.element(scroller).toHaveAttribute('aria-valuetext', '12:00 UTC');
+
+		await userEvent.click(page.getByRole('button', { name: /LIVE/ }));
+		expect(onSeek).toHaveBeenCalledWith(nowMs);
+
+		const cards = [...container.querySelectorAll<HTMLElement>('[aria-label*="event at"]')].map(
+			(el) => el.getBoundingClientRect()
+		);
+		for (let i = 1; i < cards.length; i++) {
+			expect(cards[i]!.left).toBeGreaterThanOrEqual(cards[i - 1]!.right - 1);
+		}
+	});
 });

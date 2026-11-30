@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { capabilityActions } from '$lib/capability-actions';
+	import { useCapabilityState } from '$lib/capability-context';
 	import { firstRunStorageEvidence } from '$lib/first-run';
 	import type { StorageWriteProbe } from '$lib/first-run';
 	import type { DiskHealth, SanitizedConfig } from '$lib/types';
@@ -32,6 +33,10 @@
 		onretryprobe,
 		onstart
 	}: Props = $props();
+	const capabilityState = useCapabilityState();
+	let remoteSignInSupported = $derived(
+		capabilityState.supports(capabilityActions.remoteSignIn.capability)
+	);
 	let storageEvidence = $derived(
 		firstRunStorageEvidence(config.storage.medium_term_path, health?.system.disks ?? [], writeProbe)
 	);
@@ -171,14 +176,14 @@
 					<div class="flex flex-wrap gap-2">
 						<button
 							type="button"
-							class="inline-flex h-7 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:opacity-50"
+							class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:opacity-50 md:h-7 md:min-h-0"
 							disabled={probingStorage}
 							onclick={onretryprobe}
 							>{probingStorage ? 'Verifying storage' : 'Verify storage again'}</button
 						>
 						<a
 							href={`${resolve('/settings')}?edit=storage#storage`}
-							class="inline-flex h-7 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
+							class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium md:h-7 md:min-h-0"
 							>Change recording storage</a
 						>
 					</div>
@@ -219,32 +224,34 @@
 			</div>
 		</li>
 
-		<li class="grid grid-cols-[24px_minmax(0,1fr)] {paperFrame ? 'h-[110px] gap-4' : 'gap-3'}">
-			<span
-				class="grid size-6 place-items-center rounded-full bg-primary font-mono text-2xs font-semibold text-on-primary"
-				>3</span
-			>
-			<div
-				class="min-w-0 {paperFrame
-					? 'flex h-[110px] w-[604px] shrink-0 flex-col gap-2'
-					: 'space-y-2'}"
-			>
-				<div class="flex h-5 items-center gap-2">
-					{#if !paperFrame}<KeyRoundIcon class="size-4 text-text-muted" />{/if}
-					<h3 class="text-sm font-semibold {paperFrame ? 'text-base leading-5' : ''}">
-						Remote sign-in (optional{paperFrame ? ' — skip it' : ''})
-					</h3>
+		{#if paperFrame || !remoteSignInSupported}
+			<li class="grid grid-cols-[24px_minmax(0,1fr)] {paperFrame ? 'h-[110px] gap-4' : 'gap-3'}">
+				<span
+					class="grid size-6 place-items-center rounded-full bg-primary font-mono text-2xs font-semibold text-on-primary"
+					>3</span
+				>
+				<div
+					class="min-w-0 {paperFrame
+						? 'flex h-[110px] w-[604px] shrink-0 flex-col gap-2'
+						: 'space-y-2'}"
+				>
+					<div class="flex h-5 items-center gap-2">
+						{#if !paperFrame}<KeyRoundIcon class="size-4 text-text-muted" />{/if}
+						<h3 class="text-sm font-semibold {paperFrame ? 'text-base leading-5' : ''}">
+							Remote sign-in (optional{paperFrame ? ' — skip it' : ''})
+						</h3>
+					</div>
+					<CapabilityGate
+						{...capabilityActions.remoteSignIn}
+						class="w-full justify-start {paperFrame ? 'h-[38px] shrink-0' : ''}"
+					/>
+					<p class="text-xs text-text-faint {paperFrame ? 'h-9 leading-[18px]' : 'leading-5'}">
+						Other LAN devices require the configured Bearer key. This setup screen does not collect
+						or render secret key material.
+					</p>
 				</div>
-				<CapabilityGate
-					{...capabilityActions.remoteSignIn}
-					class="w-full justify-start {paperFrame ? 'h-[38px] shrink-0' : ''}"
-				/>
-				<p class="text-xs text-text-faint {paperFrame ? 'h-9 leading-[18px]' : 'leading-5'}">
-					Other LAN devices require the configured Bearer key. This setup screen does not collect or
-					render secret key material.
-				</p>
-			</div>
-		</li>
+			</li>
+		{/if}
 	</ol>
 
 	<footer
@@ -259,7 +266,7 @@
 			type="button"
 			class="inline-flex items-center gap-2 rounded-sm bg-primary font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-45 {paperFrame
 				? 'h-[38px] w-[174px] justify-center px-5 text-sm'
-				: 'h-9 px-4 text-xs'}"
+				: 'min-h-11 px-4 text-xs md:h-9 md:min-h-0'}"
 			disabled={!storageEvidence.canStartRecorder}
 			title={storageEvidence.detail}
 			onclick={onstart}

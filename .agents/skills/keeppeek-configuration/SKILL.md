@@ -91,7 +91,7 @@ state, and legacy migration inputs.
   restoration. An ordinary layout export must not include unrelated identity
   state, credentials, or resolved secret values.
 - For Rust changes, follow the repository's Pragmatic Rust and TigerStyle rules.
-  For changes under `ui/`, use Bun and run `./check.sh` from the repository root.
+  For local validation after Rust, config, or `ui/` changes, use Bun under `ui/` and run only `./check-fast.sh` (or `.\check-fast.bat` on Windows) from the repository root unless the user explicitly requests the full CI suite.
 - For book or skill changes, run `bun run --cwd ui format:markdown:check` and
   `mdbook build book`. Validate skill frontmatter and relative links.
 

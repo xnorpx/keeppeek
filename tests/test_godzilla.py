@@ -527,6 +527,49 @@ class CliAndLiveRepositoryGateTests(unittest.TestCase):
         violations = godzilla.check_repository(repo_root)
         assert violations == [], violations
 
+    def test_multi_platform_metadata_preserves_deterministic_order_and_aggregates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root_manifest = root / "Cargo.toml"
+            root_manifest.write_text("[package]\nname = 'app'\n", encoding="utf-8")
+
+            def fake_run(_repo: Path, _manifest: Path, target_platform: str):
+                if target_platform == "plat-a":
+                    return (
+                        _make_metadata(
+                            [("app", "app"), ("tokio", "tokio")],
+                            ["app"],
+                            {"app": [("tokio", [None])]},
+                            {"app": str(root_manifest), "tokio": "/cargo/tokio/Cargo.toml"},
+                        ),
+                        None,
+                    )
+                if target_platform == "plat-b":
+                    return (
+                        _make_metadata(
+                            [("app", "app"), ("smol", "smol")],
+                            ["app"],
+                            {"app": [("smol", [None])]},
+                            {"app": str(root_manifest), "smol": "/cargo/smol/Cargo.toml"},
+                        ),
+                        None,
+                    )
+                return None, godzilla.Violation("cargo-metadata-error", target_platform, "boom")
+
+            with patch.object(godzilla, "_run_cargo_metadata", side_effect=fake_run):
+                violations = godzilla.check_cargo_metadata(
+                    root,
+                    platforms=("plat-b", "plat-a", "plat-err"),
+                    standalone_unlocked_manifests=frozenset(),
+                )
+            assert [(v.rule, v.location) for v in violations] == sorted(
+                [
+                    ("banned-cargo-dep", "plat-a:app"),
+                    ("banned-cargo-dep", "plat-b:app"),
+                    ("cargo-metadata-error", "plat-err"),
+                ]
+            ), violations
+
 
 if __name__ == "__main__":
     unittest.main()

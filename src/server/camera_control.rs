@@ -199,11 +199,13 @@ fn hikvision_client(
     )?)
 }
 
-fn motion_enabled(camera: &CameraEntry) -> anyhow::Result<bool> {
+fn motion_enable_state(camera: &CameraEntry) -> anyhow::Result<Option<bool>> {
     if let Some(route) = hikvision_route(camera) {
-        return Ok(hikvision_client(camera, &route)?
-            .query(&::isapi::management::Motion::query(route.channel)?)?
-            .enabled());
+        return Ok(Some(
+            hikvision_client(camera, &route)?
+                .query(&::isapi::management::Motion::query(route.channel)?)?
+                .enabled(),
+        ));
     }
     let control = camera
         .control
@@ -211,7 +213,12 @@ fn motion_enabled(camera: &CameraEntry) -> anyhow::Result<bool> {
         .ok_or_else(|| anyhow::anyhow!("motion detection control is unavailable"))?;
     let mut client = ReolinkClient::new_with_http_port(control.ip, control.http_port);
     client.login(&control.username, &control.password)?;
-    client.motion_enabled(0)
+    client.motion_enable_state(0)
+}
+
+fn motion_enabled(camera: &CameraEntry) -> anyhow::Result<bool> {
+    motion_enable_state(camera)?
+        .ok_or_else(|| anyhow::anyhow!("camera does not expose a boolean motion enable toggle"))
 }
 
 pub(super) fn status(camera: &CameraEntry) -> MotionDetection {
@@ -223,20 +230,33 @@ pub(super) fn status(camera: &CameraEntry) -> MotionDetection {
             error: None,
         };
     }
-    motion_enabled(camera).map_or_else(
-        |_| MotionDetection {
-            supported: camera.info.capabilities.events,
-            controllable: false,
-            enabled: None,
-            error: Some("camera motion configuration could not be read".to_owned()),
-        },
-        |enabled| MotionDetection {
+    match motion_enable_state(camera) {
+        Ok(Some(enabled)) => MotionDetection {
             supported: true,
             controllable: true,
             enabled: Some(enabled),
             error: None,
         },
-    )
+        Ok(None) => MotionDetection {
+            supported: camera.info.capabilities.events,
+            controllable: false,
+            enabled: None,
+            error: None,
+        },
+        Err(error) => {
+            tracing::debug!(
+                camera_id = %camera.info.id,
+                %error,
+                "camera motion detection status read failed",
+            );
+            MotionDetection {
+                supported: camera.info.capabilities.events,
+                controllable: false,
+                enabled: None,
+                error: Some("camera motion configuration could not be read".to_owned()),
+            }
+        }
+    }
 }
 
 pub(super) fn set_motion(

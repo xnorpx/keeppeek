@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { rangePosition, summarizeCamera } from './recording-coverage';
+import {
+	formatFindingMessage,
+	formatTimestamp,
+	rangePosition,
+	summarizeCamera
+} from './recording-coverage';
 import type { CameraRecordingCoverage } from './types';
 
 describe('recording coverage presentation', () => {
@@ -62,5 +67,12 @@ describe('recording coverage presentation', () => {
 		} as CameraRecordingCoverage;
 
 		expect(summarizeCamera(camera).effectiveRetentionMs).toBeNull();
+	});
+
+	it('formats raw millisecond durations and labels timestamps in UTC', () => {
+		expect(formatFindingMessage('Open recording gap: 228226 ms observed')).toBe(
+			'Open recording gap: 3m 48s observed'
+		);
+		expect(formatTimestamp(Date.UTC(2026, 10, 29, 6, 38, 5))).toContain('UTC');
 	});
 });

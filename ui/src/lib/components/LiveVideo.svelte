@@ -18,6 +18,7 @@
 	import InfoIcon from '@lucide/svelte/icons/info';
 	import MicIcon from '@lucide/svelte/icons/mic';
 	import MicOffIcon from '@lucide/svelte/icons/mic-off';
+	import XIcon from '@lucide/svelte/icons/x';
 	import { Popover } from 'bits-ui';
 	import FocusedMediaViewport from './FocusedMediaViewport.svelte';
 
@@ -90,6 +91,7 @@
 		cameraId: string;
 		stream: 'main' | 'sub';
 		quality?: LiveQuality;
+		audioEnabled?: boolean;
 		digitalZoom?: boolean;
 		focusedControls?: Snippet;
 		matchVideoAspectRatio?: boolean;
@@ -98,6 +100,9 @@
 		suspensionReason?: string | null;
 		showFreshness?: boolean;
 		showDiagnostics?: boolean;
+		showQueuedOverlay?: boolean;
+		standbyLabel?: string;
+		showTalkbackError?: boolean;
 		statusOverlay?: Snippet;
 		diagnosticsLabel?: string;
 		diagnosticsStatusClass?: string;
@@ -121,6 +126,7 @@
 		}) => void;
 		onvisibilitychange?: (visibility: GridTileVisibility) => void;
 		onvideosizechange?: (size: { width: number; height: number; stream: 'main' | 'sub' }) => void;
+		onaudioautoplayblocked?: (blocked: boolean) => void;
 		class?: string;
 	};
 
@@ -128,6 +134,7 @@
 		cameraId,
 		stream,
 		quality,
+		audioEnabled = false,
 		digitalZoom = false,
 		focusedControls,
 		matchVideoAspectRatio = false,
@@ -136,6 +143,9 @@
 		suspensionReason = null,
 		showFreshness = false,
 		showDiagnostics = true,
+		showQueuedOverlay = true,
+		standbyLabel,
+		showTalkbackError = true,
 		statusOverlay,
 		diagnosticsLabel,
 		diagnosticsStatusClass = 'bg-white/65',
@@ -147,6 +157,7 @@
 		onframepresented,
 		onvisibilitychange,
 		onvideosizechange,
+		onaudioautoplayblocked,
 		class: className = ''
 	}: Props = $props();
 
@@ -159,6 +170,7 @@
 	let digitalZoomScale = $state(1);
 	let negotiatedCodec = $state<string | null>(null);
 	let diagnosticsOpen = $state(false);
+	let compactPopover = $state(false);
 	let diagnostics = $state.raw<VideoDiagnostics>(EMPTY_DIAGNOSTICS);
 	let previousStatsSample: StatsSample | null = null;
 	let dropBaseline: {
@@ -175,6 +187,7 @@
 	let frozenFrameUrl = $state<string | null>(null);
 	let reportedVideoSize = '';
 	let mounted = false;
+	let audioPlaySequence = 0;
 	// The compositor discards every frame while the tab is hidden; those are not render drops.
 	let renderDropsNeedRebaseline = false;
 	let status = $derived(track?.status ?? 'connecting');
@@ -237,7 +250,34 @@
 	let audioAssets = $derived(livePeer.cameraAudioAssets?.[cameraId]);
 	let failedCommand = $state<{ cameraId: string; message: string }>();
 	let talkbackControls = $derived(livePeer.canUseMicrophone && audioAssets?.twoWayAudio === true);
-	let talkbackActive = $derived(talkbackControls && livePeer.talkbackActive);
+	let talkbackActive = $derived(
+		talkbackControls &&
+			(typeof livePeer.isTalkbackActiveFor === 'function'
+				? livePeer.isTalkbackActiveFor(cameraId)
+				: livePeer.talkbackActive)
+	);
+	let activeTalkbackError = $derived(
+		failedCommand?.cameraId === cameraId
+			? failedCommand.message
+			: showTalkbackError && talkbackControls
+				? livePeer.talkbackError
+				: null
+	);
+	let cameraControlSurfaceClass = $derived(
+		digitalZoom
+			? 'border border-hairline-strong bg-surface/95 text-foreground shadow-sm hover:bg-accent focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50'
+			: 'border border-white/20 bg-video/85 text-white/90 shadow-sm backdrop-blur-sm hover:bg-video hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none disabled:opacity-50'
+	);
+	let cameraControlIconClass = $derived(
+		digitalZoom
+			? 'grid h-full min-h-11 w-[calc(var(--focused-media-control-size,1.75rem)+4px)] min-w-11 shrink-0 place-items-center md:min-h-0 md:min-w-0'
+			: 'grid h-[26px] w-7 place-items-center'
+	);
+
+	function dismissTalkbackError(): void {
+		failedCommand = undefined;
+		livePeer.clearTalkbackError?.();
+	}
 
 	async function runCameraCommand(command: () => Promise<void>): Promise<void> {
 		const target = cameraId;
@@ -272,15 +312,22 @@
 
 	onMount(() => {
 		mounted = true;
+		const compactMedia = window.matchMedia('(max-width: 767px)');
+		const updateCompactPopover = () => {
+			compactPopover = compactMedia.matches;
+		};
+		updateCompactPopover();
+		compactMedia.addEventListener('change', updateCompactPopover);
 		const detach = livePeer.attach(cameraId);
 		return () => {
 			mounted = false;
+			compactMedia.removeEventListener('change', updateCompactPopover);
 			detach();
 			if (frozenFrameUrl) URL.revokeObjectURL(frozenFrameUrl);
 		};
 	});
 
-	onMount(() => {
+	$effect(() => {
 		if (!container || !onvisibilitychange) return;
 		return observeGridVisibility(container, cameraId, onvisibilitychange);
 	});
@@ -302,20 +349,60 @@
 		}
 	});
 
+	function attemptAudioPlay(element: HTMLAudioElement): void {
+		const sequence = ++audioPlaySequence;
+		try {
+			const playResult = element.play();
+			if (playResult && typeof playResult.then === 'function') {
+				void playResult.then(
+					() => {
+						if (mounted && sequence === audioPlaySequence && element === audio) {
+							onaudioautoplayblocked?.(element.paused);
+						}
+					},
+					() => {
+						if (mounted && sequence === audioPlaySequence && element === audio) {
+							onaudioautoplayblocked?.(true);
+						}
+					}
+				);
+			} else {
+				onaudioautoplayblocked?.(element.paused);
+			}
+		} catch {
+			onaudioautoplayblocked?.(true);
+		}
+	}
+
+	function handleContainerPointerDown(): void {
+		void livePeer.resumeAudioPlayback();
+		if (audio && audioEnabled && track?.audioEnabled && audio.srcObject && audio.paused) {
+			attemptAudioPlay(audio);
+		}
+	}
+
 	$effect(() => {
 		if (!audio) return;
-		const stream = track?.audioStream ?? null;
+		const stream = audioEnabled && track?.audioEnabled ? (track.audioStream ?? null) : null;
+		audio.muted = stream === null;
 		if (audio.srcObject !== stream) audio.srcObject = stream;
-		if (stream) void audio.play().catch(() => {});
+		if (stream) {
+			attemptAudioPlay(audio);
+		} else {
+			audioPlaySequence += 1;
+			audio.pause();
+			onaudioautoplayblocked?.(false);
+		}
 	});
 
 	$effect(() => {
 		const element = video;
-		if (!element) return;
+		const stream = track?.subscribed === false ? null : (track?.stream ?? null);
+		if (!element || !stream || typeof element.requestVideoFrameCallback !== 'function') return;
 		let active = true;
-		let handle: number | null = null;
-		if (typeof element.requestVideoFrameCallback === 'function') {
-			handle = element.requestVideoFrameCallback(function onFrame(_now, metadata) {
+		let handle: number | null = element.requestVideoFrameCallback(function onFrame(_now, metadata) {
+			if (!active || element.srcObject !== stream) return;
+			if (element.videoWidth > 0 && element.videoHeight > 0) {
 				presentedFrames = metadata.presentedFrames;
 				presentedFrameReady = true;
 				markFrameActivity();
@@ -325,9 +412,17 @@
 					stream: activeStream,
 					status
 				});
-				if (active) handle = element.requestVideoFrameCallback(onFrame);
-			});
-		}
+			}
+			if (active) handle = element.requestVideoFrameCallback(onFrame);
+		});
+		return () => {
+			active = false;
+			if (handle !== null) element.cancelVideoFrameCallback?.(handle);
+		};
+	});
+
+	$effect(() => {
+		if (!video) return;
 		const monitor = window.setInterval(() => {
 			if (frameActivityActive && performance.now() - lastPresentedFrameAt >= 5_000) {
 				setFrameActivity(false);
@@ -340,8 +435,6 @@
 			}
 		}, 500);
 		return () => {
-			active = false;
-			if (handle !== null) element.cancelVideoFrameCallback?.(handle);
 			window.clearInterval(monitor);
 			setFrameActivity(false);
 		};
@@ -386,7 +479,7 @@
 
 	function reportPresentedFrame(markReady = true) {
 		if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
-		if (markReady) presentedFrameReady = true;
+		if (markReady && track?.subscribed !== false) presentedFrameReady = true;
 		onframepresented?.({
 			width: video.videoWidth,
 			height: video.videoHeight,
@@ -628,8 +721,8 @@
 <div
 	bind:this={container}
 	role="group"
-	onpointerdown={() => void livePeer.resumeAudioPlayback()}
-	class="relative bg-video {className}"
+	onpointerdown={handleContainerPointerDown}
+	class="relative {digitalZoom ? 'bg-ground' : 'bg-video'} {className}"
 	class:media-framed={mediaAspectRatio !== undefined}
 	style={matchVideoAspectRatio && videoAspectRatio !== null
 		? `aspect-ratio: ${videoAspectRatio}`
@@ -642,7 +735,6 @@
 	data-requested-quality={requestedQuality}
 	data-requested-variant={track?.requestedVariantId ?? undefined}
 	data-estimated-bitrate-bps={estimatedBitrateBps}
-	data-decoder="browser"
 	data-codec={negotiatedCodec}
 	data-frame-activity={frameActivityActive ? 'active' : 'idle'}
 >
@@ -658,7 +750,7 @@
 		{/snippet}
 		<div
 			data-live-media-frame
-			class={mediaAspectRatio === undefined ? 'relative size-full' : 'media-frame'}
+			class="{mediaAspectRatio === undefined ? 'relative size-full' : 'media-frame'} bg-video"
 			style:--live-media-ratio={mediaAspectRatio}
 		>
 			<video
@@ -689,17 +781,31 @@
 			></video>
 			<audio
 				bind:this={audio}
+				muted={!audioEnabled || !track?.audioEnabled}
 				autoplay
 				playsinline
+				onplaying={() => onaudioautoplayblocked?.(false)}
+				onpause={() => {
+					if (audioEnabled && track?.audioEnabled && audio?.srcObject) {
+						onaudioautoplayblocked?.(true);
+					}
+				}}
 				class="sr-only"
 				aria-label={`Audio from ${cameraId}`}
 			></audio>
+			{#if !presentedFrameReady}
+				<div
+					data-live-frame-pending
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-0 z-10 bg-video"
+				></div>
+			{/if}
 			{#if fallbackFrameUrl && (!presentedFrameReady || status !== 'live')}
 				<img
 					data-peek-cached-frame
 					src={fallbackFrameUrl}
 					alt=""
-					class="pointer-events-none absolute inset-0 z-20 size-full bg-black"
+					class="pointer-events-none absolute inset-0 z-10 size-full bg-black"
 					style:object-fit={mediaFit}
 				/>
 			{/if}
@@ -707,18 +813,30 @@
 				<img
 					src={frozenFrameUrl}
 					alt=""
-					class="pointer-events-none absolute inset-0 z-10 size-full"
+					class="pointer-events-none absolute inset-0 z-20 size-full bg-black"
 					style:object-fit={mediaFit}
 				/>
 			{/if}
 		</div>
 	</FocusedMediaViewport>
-	{#if failedCommand?.cameraId === cameraId}
-		<p
-			role="status"
-			class="absolute top-10 right-2 z-30 max-w-[calc(100%-1rem)] rounded bg-black/90 p-2 text-xs text-white"
-			>{failedCommand.message}</p
+	{#if activeTalkbackError}
+		<div
+			class="pointer-events-auto absolute right-2 z-40 flex max-w-[calc(100%-1rem)] items-start gap-2 rounded-sm border border-destructive/40 bg-popover/95 px-2.5 py-1.5 text-xs text-destructive shadow-md {digitalZoom
+				? 'top-2'
+				: diagnosticsPosition === 'bottom-right'
+					? 'bottom-12'
+					: 'top-10'}"
 		>
+			<p role="status" class="min-w-0 flex-1">{activeTalkbackError}</p>
+			<button
+				type="button"
+				class="grid size-5 shrink-0 place-items-center rounded-xs hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				aria-label="Dismiss audio alert"
+				onclick={dismissTalkbackError}
+			>
+				<XIcon class="size-3.5" />
+			</button>
+		</div>
 	{/if}
 	{#if statusOverlay || freshnessVisible || mediaFit === 'cover'}
 		<div
@@ -752,7 +870,7 @@
 				<div
 					data-live-video-camera-controls={cameraHref ? '' : undefined}
 					class="z-30 flex items-stretch justify-end {digitalZoom
-						? 'relative mr-2 shrink-0'
+						? 'relative min-h-11 shrink-0 md:min-h-0'
 						: `absolute right-2 max-w-[calc(100%-1rem)] ${diagnosticsPosition === 'bottom-right' ? 'bottom-2' : 'top-2'}`}"
 					style:height={digitalZoom
 						? 'calc(var(--focused-media-control-size, 1.75rem) + 4px)'
@@ -761,14 +879,14 @@
 					{#if talkbackControls}
 						<button
 							type="button"
-							class="grid size-6 place-items-center rounded-sm border border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none disabled:opacity-50"
+							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-sm"
 							aria-label={talkbackActive ? `Stop talkback to ${cameraId}` : `Talk to ${cameraId}`}
 							title={talkbackActive ? 'Stop talkback' : 'Talkback'}
 							disabled={status !== 'live'}
 							onclick={() => void toggleTalkback()}
 						>
 							{#if talkbackActive}
-								<MicOffIcon class="size-3.5 text-amber-300" />
+								<MicOffIcon class="size-3.5 text-amber-400" />
 							{:else}
 								<MicIcon class="size-3.5" />
 							{/if}
@@ -777,17 +895,34 @@
 					{#if (audioAssets?.quickReplies.length ?? 0) > 0 || (audioAssets?.chimes.length ?? 0) > 0}
 						<details class="relative">
 							<summary
-								class="grid size-6 cursor-pointer list-none place-items-center rounded-sm border border-white/15 bg-black/65 text-white/65 hover:bg-black/85 focus-visible:ring-2 focus-visible:ring-white/70"
-								aria-label="Play doorbell sound">♫</summary
+								class="{cameraControlIconClass} {cameraControlSurfaceClass} cursor-pointer list-none rounded-sm"
+								aria-label="Play doorbell sound"
+								onkeydown={(event) => {
+									const details = event.currentTarget.closest('details');
+									if (event.key === 'Escape' && details?.open) {
+										event.preventDefault();
+										event.stopPropagation();
+										details.open = false;
+									}
+								}}>♫</summary
 							>
 							<div
-								class="absolute top-8 right-0 z-40 flex min-w-40 flex-col gap-1 rounded-md border border-white/15 bg-zinc-950/95 p-2 text-left shadow-xl"
+								class="absolute top-full right-0 z-40 mt-1 flex min-w-44 flex-col gap-1 rounded-md border border-hairline-strong bg-popover p-1.5 text-left text-popover-foreground shadow-xl"
 							>
 								{#each audioAssets?.quickReplies ?? [] as asset (asset.id)}
 									<button
 										type="button"
-										class="rounded px-2 py-1 text-left text-xs text-white/80 hover:bg-white/10 disabled:opacity-50"
+										class="min-h-9 rounded px-2 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
 										disabled={livePeer.talkbackActive}
+										onkeydown={(event) => {
+											const details = event.currentTarget.closest('details');
+											if (event.key === 'Escape' && details?.open) {
+												event.preventDefault();
+												event.stopPropagation();
+												details.open = false;
+												details.querySelector('summary')?.focus();
+											}
+										}}
 										onclick={() => void playAudioAsset('quickReply', asset.id)}
 										>{asset.label}</button
 									>
@@ -795,8 +930,17 @@
 								{#each audioAssets?.chimes ?? [] as asset (asset.id)}
 									<button
 										type="button"
-										class="rounded px-2 py-1 text-left text-xs text-white/80 hover:bg-white/10 disabled:opacity-50"
+										class="min-h-9 rounded px-2 py-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
 										disabled={livePeer.talkbackActive}
+										onkeydown={(event) => {
+											const details = event.currentTarget.closest('details');
+											if (event.key === 'Escape' && details?.open) {
+												event.preventDefault();
+												event.stopPropagation();
+												details.open = false;
+												details.querySelector('summary')?.focus();
+											}
+										}}
 										onclick={() => void playAudioAsset('chime', asset.id)}>{asset.label}</button
 									>
 								{/each}
@@ -807,9 +951,7 @@
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
 						<a
 							href={cameraHref}
-							class="grid shrink-0 place-items-center rounded-l-sm border border-r-0 border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none {digitalZoom
-								? 'h-full w-[var(--focused-media-control-size,1.75rem)]'
-								: 'h-[26px] w-7'}"
+							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-l-sm border-r-0"
 							aria-label={`Open ${diagnosticsLabel} camera`}
 							title={`Open ${diagnosticsLabel} camera`}
 						>
@@ -819,22 +961,26 @@
 					{/if}
 					<Popover.Trigger
 						data-peek-camera-label={diagnosticsLabel ?? undefined}
-						class="min-w-0 border border-white/15 bg-black/65 text-white/65 shadow-sm backdrop-blur-sm hover:bg-black/85 hover:text-white focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none {cameraHref &&
-						diagnosticsLabel
+						class="min-w-0 {cameraControlSurfaceClass} {cameraHref && diagnosticsLabel
 							? 'rounded-r-sm'
 							: 'rounded-sm'} {digitalZoom
-							? 'inline-flex h-full min-w-[var(--focused-media-control-size,1.75rem)] items-center gap-2 px-2'
+							? 'inline-flex h-full min-h-11 min-w-11 items-center gap-2 px-2 md:min-h-0 md:min-w-[calc(var(--focused-media-control-size,1.75rem)+4px)]'
 							: diagnosticsLabel
 								? 'inline-flex h-[26px] items-center gap-2 px-2'
 								: 'grid size-6 place-items-center'} {diagnosticsOpen
-							? 'bg-black/90 text-white ring-1 ring-white/35'
+							? digitalZoom
+								? 'bg-accent ring-1 ring-ring'
+								: 'bg-video text-white ring-1 ring-white/40'
 							: ''}"
 						aria-label={diagnosticsAccessibleLabel}
 					>
 						{#if diagnosticsLabel}
 							<span class="size-1.5 shrink-0 rounded-full {diagnosticsStatusClass}"></span>
-							<span class="max-w-36 truncate text-xs font-medium">{diagnosticsLabel}</span>
-							<span class="h-3.5 w-px shrink-0 bg-white/15"></span>
+							<span class="max-w-32 truncate text-xs font-medium lg:max-w-44"
+								>{diagnosticsLabel}</span
+							>
+							<span class="h-3.5 w-px shrink-0 {digitalZoom ? 'bg-hairline-strong' : 'bg-white/20'}"
+							></span>
 						{/if}
 						<InfoIcon class="size-3.5 shrink-0" />
 					</Popover.Trigger>
@@ -842,39 +988,43 @@
 				<Popover.Portal>
 					<Popover.Content
 						role="dialog"
-						side="left"
-						align="start"
+						side={compactPopover ? 'bottom' : 'left'}
+						align={compactPopover ? 'end' : 'start'}
 						sideOffset={6}
 						collisionPadding={8}
-						class="z-50 max-h-[calc(100vh-1rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-white/15 bg-zinc-950/97 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md"
+						class="z-50 flex max-h-[min(70vh,calc(100vh-1rem),var(--bits-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-hairline-strong bg-popover text-left text-[11px] text-popover-foreground shadow-2xl dark:border-white/15 dark:bg-zinc-950/97 dark:text-white dark:backdrop-blur-md"
 						aria-label={diagnosticsAccessibleLabel}
 						trapFocus={false}
 						onEscapeKeydown={handleDiagnosticsEscape}
 					>
-						<div data-web-rtc-diagnostics={cameraId}>
+						<div data-web-rtc-diagnostics={cameraId} class="flex min-h-0 flex-1 flex-col">
 							<div
-								class="mb-2 flex items-center justify-between gap-3 border-b border-white/10 pb-2"
+								class="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-3 py-2.5 dark:border-white/10"
 							>
 								<div class="flex items-center gap-2">
 									<span
 										class="size-1.5 rounded-full {status === 'live'
-											? 'bg-emerald-400'
-											: 'bg-amber-400'}"
+											? 'bg-emerald-500 dark:bg-emerald-400'
+											: 'bg-amber-500 dark:bg-amber-400'}"
 									></span>
-									<span class="font-semibold text-white"
+									<span class="font-semibold text-foreground dark:text-white"
 										>{diagnosticsLabel ? 'Camera info' : 'WebRTC'}</span
 									>
 								</div>
-								<span class="font-mono text-[10px] text-white/45">#{sessionId ?? '—'}</span>
+								<span class="font-mono text-2xs text-text-faint tabular-nums dark:text-white/45"
+									>#{sessionId ?? '—'}</span
+								>
 							</div>
 
-							<dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5">
+							<dl
+								class="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 overflow-y-auto px-3 py-2.5 pb-4 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dd]:tabular-nums [&>dt]:whitespace-nowrap [&>dt]:text-text-muted dark:[&>dt]:text-white/60"
+							>
 								{#if diagnosticsRecording}
-									<dt class="text-white/45">Recording</dt>
+									<dt>Recording</dt>
 									<dd
 										data-web-rtc-recording={cameraId}
 										data-recording-state={diagnosticsRecording.state}
-										class="flex max-w-44 items-center justify-end gap-1.5 text-right font-medium"
+										class="flex max-w-full items-center justify-end gap-1.5 justify-self-end text-right font-medium"
 									>
 										<span
 											class="size-1.5 shrink-0 rounded-full {recordingIndicatorClass(
@@ -883,77 +1033,82 @@
 										></span>
 										<span>{diagnosticsRecording.detail}</span>
 									</dd>
-									<dt class="text-white/45">Camera session</dt>
+									<dt>Camera session</dt>
 									<dd data-camera-session-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.sessionDurationMs)}
 									</dd>
-									<dt class="text-white/45">Main recorded</dt>
+									<dt>Main recorded</dt>
 									<dd data-main-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.mainDurationMs)}
 									</dd>
-									<dt class="text-white/45">Sub recorded</dt>
+									<dt>Sub recorded</dt>
 									<dd data-sub-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.subDurationMs)}
 									</dd>
-									<dt class="text-white/45">Total recorded</dt>
+									<dt>Total recorded</dt>
 									<dd data-total-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.totalDurationMs)}
 									</dd>
-									<div class="col-span-2 my-1 border-t border-white/10"></div>
+									<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 								{/if}
-								<dt class="text-white/45">Requested quality</dt>
+								<dt>Requested quality</dt>
 								<dd class="text-right font-medium capitalize">
 									{track?.requestedVariantId ?? requestedQuality}
 								</dd>
-								<dt class="text-white/45">Active stream</dt>
+								<dt>Active stream</dt>
 								<dd class="font-mono" data-web-rtc-metric="active-stream">{activeVariantLabel}</dd>
-								<dt class="text-white/45">Pending stream</dt>
+								<dt>Pending stream</dt>
 								<dd class="font-mono" data-web-rtc-metric="pending-stream">
 									{pendingVariantLabel}
 								</dd>
-								<dt class="text-white/45">Codec</dt>
+								<dt>Codec</dt>
 								<dd class="font-mono uppercase">{negotiatedCodec?.replace('video/', '') ?? '—'}</dd>
-								<dt class="text-white/45">Resolution</dt>
+								<dt>Resolution</dt>
 								<dd class="font-mono">{resolution}</dd>
 								{#if digitalZoom}
-									<dt class="text-white/45">Digital zoom</dt>
+									<dt>Digital zoom</dt>
 									<dd class="font-mono">{digitalZoomScale.toFixed(1)}x</dd>
 								{/if}
-								<dt class="text-white/45">Stream FPS</dt>
+								<dt>Stream FPS</dt>
 								<dd class="font-mono">
 									{formatFramesPerSecond(diagnostics.streamFramesPerSecond)}
 								</dd>
-								<dt class="text-white/45">Decoded FPS</dt>
+								<dt>Decoded FPS</dt>
 								<dd class="font-mono">{formatFramesPerSecond(diagnostics.framesPerSecond)}</dd>
-								<dt class="text-white/45">Receive bitrate</dt>
+								<dt>Receive bitrate</dt>
 								<dd class="font-mono" data-web-rtc-metric="receive-bitrate">
 									{formatBitrate(diagnostics.receiveBitrateBps)}
 								</dd>
-								<dt class="text-white/45">Session network estimate</dt>
+								<dt>Session network estimate</dt>
 								<dd class="font-mono" data-web-rtc-metric="session-network-estimate">
 									{estimatedBitrateBps === null ? 'Unknown' : formatBitrate(estimatedBitrateBps)}
 								</dd>
-								<dt class="text-white/45">Camera budget</dt>
+								<dt>Camera budget</dt>
 								<dd class="font-mono" data-web-rtc-metric="allocated-bitrate">{cameraBudget}</dd>
-								<dt class="text-white/45">Auto status</dt>
-								<dd class="font-mono text-amber-300" data-web-rtc-metric="quality-reason">
+								<dt>Auto status</dt>
+								<dd
+									class="font-mono text-amber-700 dark:text-amber-300"
+									data-web-rtc-metric="quality-reason"
+								>
 									{liveQualityReason(liveQuality?.selectionReason)}
 								</dd>
 
-								<div class="col-span-2 my-1 border-t border-white/10"></div>
+								<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 
-								<dt class="text-white/45">Packets received</dt>
+								<dt>Packets received</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.packetsReceived)}</dd>
-								<dt class="text-white/45">Packets lost</dt>
-								<dd class="font-mono {diagnostics.packetsLost > 0 ? 'text-amber-300' : ''}">
+								<dt>Packets lost</dt>
+								<dd
+									class="font-mono {diagnostics.packetsLost > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{packetLoss}
 								</dd>
-								<dt class="text-white/45">Jitter</dt>
+								<dt>Jitter</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.jitterMs)}</dd>
 								{#if track?.liveAudio}
-									<dt class="text-white/45"
-										>Live timing{track.liveAudio.preview ? ' preview' : ''}</dt
-									>
+									<dt>Live timing{track.liveAudio.preview ? ' preview' : ''}</dt>
 									<dd class="font-mono"
 										>{track.liveAudio.appliedOffsetMs === 0
 											? '0 ms'
@@ -962,69 +1117,81 @@
 												: `Video +${-track.liveAudio.appliedOffsetMs} ms`}</dd
 									>
 									{#if track.liveAudio.preview}
-										<dt class="text-white/45">Saved audio offset</dt>
+										<dt>Saved audio offset</dt>
 										<dd class="font-mono">{track.liveAudio.configuredOffsetMs} ms</dd>
 									{/if}
-									<dt class="text-white/45">Profile timing queue</dt>
+									<dt>Profile timing queue</dt>
 									<dd class="font-mono"
 										>Audio {track.liveAudio.heldAudioBytes} B · Video {track.liveAudio
 											.heldVideoBytes} B ({track.liveAudio.heldVideoFrames} frames)</dd
 									>
-									<dt class="text-white/45">Profile timing drops</dt>
+									<dt>Profile timing drops</dt>
 									<dd class="font-mono"
 										>{track.liveAudio.capacityDrops.toString()} capacity · {track.liveAudio.expiredDrops.toString()}
 										expired</dd
 									>
 
 									{#if track.audioTiming && track.audioVariantId !== track.activeStream}
-										<dt class="text-white/45">Audio profile</dt>
+										<dt>Audio profile</dt>
 										<dd class="font-mono"
 											>{track.audioVariantId} · {track.audioTiming.appliedOffsetMs} ms</dd
 										>
 									{/if}
 								{/if}
-								<dt class="text-white/45">Jitter buffer</dt>
+								<dt>Jitter buffer</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.jitterBufferMs)}</dd>
-								<dt class="text-white/45">Round trip</dt>
+								<dt>Round trip</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.roundTripTimeMs)}</dd>
-								<dt class="text-white/45">Feedback</dt>
-								<dd class="font-mono">{diagnostics.pliCount} PLI · {diagnostics.nackCount} NACK</dd>
+								<dt>Feedback</dt>
+								<dd class="font-mono">
+									{diagnostics.pliCount} PLI · {diagnostics.nackCount} NACK
+								</dd>
 
-								<div class="col-span-2 my-1 border-t border-white/10"></div>
+								<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 
-								<dt class="text-white/45">Frames decoded</dt>
+								<dt>Frames decoded</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.framesDecoded)}</dd>
-								<dt class="text-white/45">Presented</dt>
+								<dt>Presented</dt>
 								<dd class="font-mono">
 									{diagnostics.presentedFramesPerSecond === null
 										? '—'
 										: `${diagnostics.presentedFramesPerSecond.toFixed(1)} fps`}
 								</dd>
-								<dt class="text-white/45">Keyframes decoded</dt>
+								<dt>Keyframes decoded</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.keyFramesDecoded)}</dd>
-								<dt class="text-white/45">RTC drops</dt>
-								<dd class="font-mono {diagnostics.rtcFramesDropped > 0 ? 'text-amber-300' : ''}">
+								<dt>RTC drops</dt>
+								<dd
+									class="font-mono {diagnostics.rtcFramesDropped > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{compactNumber.format(diagnostics.rtcFramesDropped)}
 								</dd>
-								<dt class="text-white/45">Render drops</dt>
-								<dd class="font-mono {diagnostics.renderFramesDropped > 0 ? 'text-amber-300' : ''}">
+								<dt>Render drops</dt>
+								<dd
+									class="font-mono {diagnostics.renderFramesDropped > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{compactNumber.format(diagnostics.renderFramesDropped)}
 								</dd>
-								<dt class="text-white/45">Decode time</dt>
-								<dd class="font-mono">{formatMilliseconds(diagnostics.averageDecodeTimeMs)}</dd>
-								<dt class="text-white/45">Freezes</dt>
+								<dt>Decode time</dt>
+								<dd class="font-mono">
+									{formatMilliseconds(diagnostics.averageDecodeTimeMs)}
+								</dd>
+								<dt>Freezes</dt>
 								<dd class="font-mono">
 									{diagnostics.freezeCount} · {diagnostics.totalFreezeDurationSeconds.toFixed(1)} s
 								</dd>
-								<dt class="text-white/45">Decoder</dt>
+								<dt>Decoder</dt>
 								<dd
-									class="max-w-40 truncate text-right"
+									class="max-w-full justify-self-end truncate text-right"
 									title={diagnostics.decoderImplementation ?? ''}
 								>
 									{diagnostics.decoderImplementation ??
 										'Browser'}{diagnostics.powerEfficientDecoder === true ? ' · HW' : ''}
 								</dd>
-								<dt class="text-white/45">Connection</dt>
+								<dt>Connection</dt>
 								<dd class="font-mono">{connectionState} · {iceConnectionState}</dd>
 							</dl>
 						</div>
@@ -1033,15 +1200,28 @@
 			</Popover.Root>
 		{/if}
 	{/snippet}
-	{#if !showFreshness && status === 'unavailable'}
-		<div class="absolute inset-0 z-20 grid place-items-center bg-black/35">
+	{#if standbyLabel && !frozenFrameUrl && !fallbackFrameUrl && !presentedFrameReady && (status === 'queued' || status === 'unavailable')}
+		<div
+			data-live-filmstrip-standby={status}
+			class="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-0.5 bg-surface/95 px-2 text-center"
+		>
+			<span class="max-w-full truncate text-[11px] font-medium text-foreground">{standbyLabel}</span
+			>
+			<span class="text-[10px] text-text-muted">
+				{status === 'unavailable' ? 'Unavailable' : 'Standby'}
+			</span>
+		</div>
+	{:else if !showFreshness && status === 'unavailable'}
+		<div class="pointer-events-none absolute inset-0 z-20 grid place-items-center bg-black/35">
 			<span class="rounded-sm bg-black/70 px-2 py-1 text-xs font-medium text-white/70"
 				>Live view unavailable</span
 			>
 		</div>
-	{:else if !showFreshness && status === 'queued'}
+	{:else if !showFreshness && status === 'queued' && showQueuedOverlay && !frozenFrameUrl}
 		<div
-			class="absolute inset-0 z-20 grid place-items-center {fallbackFrameUrl ? '' : 'bg-black/35'}"
+			class="pointer-events-none absolute inset-0 z-20 grid place-items-center {fallbackFrameUrl
+				? ''
+				: 'bg-black/35'}"
 		>
 			<span
 				class="rounded-sm bg-black/70 px-2 py-1 text-xs font-medium {fallbackFrameUrl

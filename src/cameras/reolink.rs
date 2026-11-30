@@ -3,11 +3,19 @@ use super::{
     CameraConfig, CameraPorts, DeviceInfo, DiscoveredCamera, ImagingSettings, IrCutMode,
     MediaProfile, PtzInfo, PtzPreset, VideoConfig, VideoEncoding,
 };
+use reo_proto::{
+    EncryptionMode, LoginParams,
+    alarm::{AlarmCommand, AlertEvent, MotionDetectConfig},
+    session::{
+        BcSession, BcSessionConfig, Command, Event as BcEvent, Input as BcInput, Output as BcOutput,
+    },
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    io::{Read as _, Write as _},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -40,6 +48,7 @@ pub struct Reolink;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReolinkDoorbellCapabilities {
     pub visitor_events: bool,
+    pub audio: bool,
     pub talkback: bool,
     pub quick_replies: bool,
     pub auto_reply: bool,
@@ -606,6 +615,9 @@ pub struct ReolinkClient {
     ip: IpAddr,
     base_url: String,
     token: Option<String>,
+    credentials: Option<(String, String)>,
+    baichuan_port: u16,
+    baichuan_port_configured: bool,
     deadline: Option<Instant>,
 }
 
@@ -637,8 +649,18 @@ impl ReolinkClient {
             ip,
             base_url,
             token: None,
+            credentials: None,
+            baichuan_port: BAICHUAN_PORT,
+            baichuan_port_configured: false,
             deadline: None,
         }
+    }
+
+    #[cfg(test)]
+    const fn with_baichuan_port(mut self, port: u16) -> Self {
+        self.baichuan_port = port;
+        self.baichuan_port_configured = true;
+        self
     }
 
     /// Bounds every subsequent HTTP API call to the remaining budget until `deadline`.
@@ -758,6 +780,7 @@ impl ReolinkClient {
         if self.token.is_none() {
             anyhow::bail!("Login succeeded but no token returned");
         }
+        self.credentials = Some((username.to_owned(), password.to_owned()));
         tracing::debug!("Reolink login OK for {}", self.ip);
         Ok(())
     }
@@ -767,6 +790,7 @@ impl ReolinkClient {
             let _ = self.api_call("Logout", None);
             self.token = None;
         }
+        self.credentials = None;
         Ok(())
     }
 
@@ -996,6 +1020,7 @@ impl ReolinkClient {
                         config.is_object() && reply_channel_matches(config, channel)
                     })
             });
+        let ability = self.get_ability_for_channel(username, channel)?;
         Ok(ReolinkDoorbellCapabilities {
             visitor_events,
             auto_reply,
@@ -1005,9 +1030,8 @@ impl ReolinkClient {
                 .and_then(|cfg| cfg.get("visitorLoudspeaker"))
                 .and_then(Value::as_u64)
                 .map(|value| value != 0),
-            talkback: self
-                .get_ability_for_channel(username, channel)?
-                .two_way_audio,
+            audio: ability.audio || self.enc_reports_audio(channel),
+            talkback: ability.two_way_audio,
             ..self.get_audio_assets(channel)
         })
     }
@@ -1017,12 +1041,22 @@ impl ReolinkClient {
         channel: u32,
         username: &str,
     ) -> ReolinkDoorbellCapabilities {
+        let ability = self.get_ability_for_channel(username, channel).ok();
+        let audio = ability.as_ref().is_some_and(|ability| ability.audio)
+            || self.enc_reports_audio(channel);
         ReolinkDoorbellCapabilities {
-            talkback: self
-                .get_ability_for_channel(username, channel)
-                .is_ok_and(|ability| ability.two_way_audio),
+            audio,
+            talkback: ability.is_some_and(|ability| ability.two_way_audio),
             ..self.get_audio_assets(channel)
         }
+    }
+
+    fn enc_reports_audio(&self, channel: u32) -> bool {
+        self.api_call("GetEnc", Some(serde_json::json!({ "channel": channel })))
+            .ok()
+            .and_then(|value| value.get("Enc").cloned())
+            .and_then(|enc| serde_json::from_value::<RspEnc>(enc).ok())
+            .is_some_and(|enc| enc.audio.unwrap_or(0) > 0)
     }
 
     fn get_audio_assets(&self, channel: u32) -> ReolinkDoorbellCapabilities {
@@ -1173,12 +1207,12 @@ impl ReolinkClient {
 
         Ok(CameraCapabilities {
             ptz: has("ptz") || chn_has("ptz"),
-            audio: chn_has("audioCfg"),
+            audio: chn_has("audioCfg") || has("audioCfg") || chn_has("audio"),
             events: has("alarm") || chn_has("alarm"),
             recording: has("record") || chn_has("recCfg"),
             analytics: chn_has("aiTrack") || chn_has("ai"),
             imaging: chn_has("image"),
-            two_way_audio: chn_has("talkCfg"),
+            two_way_audio: chn_has("talkCfg") || has("talkCfg"),
             quick_replies: Vec::new(),
             chimes: Vec::new(),
         })
@@ -1368,7 +1402,7 @@ impl ReolinkClient {
         Ok(())
     }
 
-    pub fn get_alarm(&self, channel: u32) -> anyhow::Result<Value> {
+    fn get_alarm_raw(&self, channel: u32) -> anyhow::Result<Value> {
         let param = serde_json::json!({
             "Alarm": { "channel": channel, "type": "md" }
         });
@@ -1376,8 +1410,42 @@ impl ReolinkClient {
         Ok(value.get("Alarm").cloned().unwrap_or_default())
     }
 
+    pub fn get_alarm(&self, channel: u32) -> anyhow::Result<Value> {
+        let mut alarm = self.get_alarm_raw(channel)?;
+        compact_motion_alarm(&mut alarm);
+        Ok(alarm)
+    }
+
     pub fn set_alarm(&self, channel: u32, enable: bool) -> anyhow::Result<()> {
-        let mut alarm = self.get_alarm(channel)?;
+        match self.set_alarm_http(channel, enable) {
+            Ok(()) => Ok(()),
+            Err(http_error) => {
+                if let Ok(channel_u8) = u8::try_from(channel)
+                    && self.baichuan_fallback_available()
+                {
+                    let sensitivity = self
+                        .md_alarm_default_sensitivity(channel)
+                        .or_else(|| {
+                            self.baichuan_motion_detect(channel_u8)
+                                .ok()
+                                .flatten()
+                                .map(|cfg| cfg.sensitivity)
+                        })
+                        .unwrap_or(50);
+                    if self
+                        .baichuan_set_motion_detect(channel_u8, enable, sensitivity)
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(http_error)
+            }
+        }
+    }
+
+    fn set_alarm_http(&self, channel: u32, enable: bool) -> anyhow::Result<()> {
+        let mut alarm = self.get_alarm_raw(channel)?;
         let settings = alarm
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("camera did not return motion alarm configuration"))?;
@@ -1389,21 +1457,152 @@ impl ReolinkClient {
         Ok(())
     }
 
-    /// Returns detector enablement rather than the current motion activity.
-    pub fn motion_enabled(&self, channel: u32) -> anyhow::Result<bool> {
-        let alarm = self.get_alarm(channel)?;
-        match alarm.get("enable") {
-            Some(Value::Bool(enabled)) => Ok(*enabled),
-            Some(Value::Number(enabled)) if enabled.as_u64() == Some(0) => Ok(false),
-            Some(Value::Number(enabled)) if enabled.as_u64() == Some(1) => Ok(true),
-            _ => anyhow::bail!("camera did not report a valid motion enable state"),
+    /// Returns detector enablement rather than current motion activity.
+    ///
+    /// Returns `Ok(None)` when the camera responds cleanly to `GetMdAlarm`
+    /// without exposing a top-level boolean enable toggle.
+    pub fn motion_enable_state(&self, channel: u32) -> anyhow::Result<Option<bool>> {
+        let alarm = self.get_alarm_raw(channel);
+        if let Ok(ref value) = alarm
+            && let Some(enabled) = parse_enable_flag(value)
+        {
+            return Ok(Some(enabled));
         }
+        let md_alarm = self.get_md_alarm_raw(channel);
+        if let Ok(ref value) = md_alarm
+            && let Some(enabled) = parse_enable_flag(value)
+        {
+            return Ok(Some(enabled));
+        }
+        if let Ok(channel_u8) = u8::try_from(channel)
+            && self.baichuan_fallback_available()
+        {
+            match self.baichuan_motion_detect(channel_u8) {
+                Ok(Some(cfg)) => return Ok(Some(cfg.enabled)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        ip = %self.ip,
+                        channel,
+                        alarm = ?alarm.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default()).map_err(|e| e.to_string()),
+                        md_alarm = ?md_alarm.as_ref().map(|v| {
+                            let mut copy = v.clone();
+                            compact_motion_alarm(&mut copy);
+                            serde_json::to_string(&copy).unwrap_or_default()
+                        }).map_err(|e| e.to_string()),
+                        %error,
+                        "Reolink Baichuan motion_detect fallback failed",
+                    );
+                }
+            }
+        }
+        if md_alarm.is_ok() {
+            return Ok(None);
+        }
+        anyhow::bail!("camera did not report a valid motion enable state")
     }
 
-    pub fn get_md_alarm(&self, channel: u32) -> anyhow::Result<Value> {
+    /// Returns detector enablement rather than the current motion activity.
+    pub fn motion_enabled(&self, channel: u32) -> anyhow::Result<bool> {
+        self.motion_enable_state(channel)?
+            .ok_or_else(|| anyhow::anyhow!("camera does not expose a boolean motion enable toggle"))
+    }
+
+    fn get_md_alarm_raw(&self, channel: u32) -> anyhow::Result<Value> {
         let param = serde_json::json!({ "channel": channel });
         let value = self.api_call("GetMdAlarm", Some(param))?;
         Ok(value.get("MdAlarm").cloned().unwrap_or_default())
+    }
+
+    pub fn get_md_alarm(&self, channel: u32) -> anyhow::Result<Value> {
+        let mut md_alarm = self.get_md_alarm_raw(channel)?;
+        compact_motion_alarm(&mut md_alarm);
+        Ok(md_alarm)
+    }
+
+    fn md_alarm_default_sensitivity(&self, channel: u32) -> Option<u32> {
+        let md_alarm = self.get_md_alarm_raw(channel).ok()?;
+        md_alarm
+            .get("newSens")
+            .and_then(|sens| sens.get("sensDef"))
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+    }
+
+    const fn baichuan_fallback_available(&self) -> bool {
+        self.credentials.is_some() && (!self.ip.is_loopback() || self.baichuan_port_configured)
+    }
+
+    fn baichuan_motion_detect(&self, channel: u8) -> anyhow::Result<Option<MotionDetectConfig>> {
+        self.baichuan_motion_command(AlarmCommand::GetMotionDetect { channel }, true)
+    }
+
+    fn baichuan_set_motion_detect(
+        &self,
+        channel: u8,
+        enabled: bool,
+        sensitivity: u32,
+    ) -> anyhow::Result<()> {
+        self.baichuan_motion_command(
+            AlarmCommand::SetMotionDetect(MotionDetectConfig {
+                channel,
+                enabled,
+                sensitivity,
+            }),
+            false,
+        )
+        .map(|_| ())
+    }
+
+    fn baichuan_motion_command(
+        &self,
+        command: AlarmCommand,
+        expect_read: bool,
+    ) -> anyhow::Result<Option<MotionDetectConfig>> {
+        const BAICHUAN_MOTION_TIMEOUT: Duration = Duration::from_millis(2_000);
+        // Match reo-proto's default receive capacity because 4K models include >16 KiB motion grids.
+        const BAICHUAN_MOTION_READ_CHUNK_BYTES: usize = 64 * 1024;
+        const BAICHUAN_MOTION_MAX_BYTES: usize = reo_proto::TCP_RECV_BUF_SIZE;
+
+        let Some((username, password)) = self.credentials.as_ref() else {
+            anyhow::bail!("Reolink credentials are unavailable");
+        };
+        if username.len() > reo_proto::USERNAME_CAP || password.len() > reo_proto::PASSWORD_CAP {
+            anyhow::bail!("Reolink credentials exceed Baichuan limit");
+        }
+        let now = Instant::now();
+        let deadline = self.deadline.map_or_else(
+            || now + BAICHUAN_MOTION_TIMEOUT,
+            |limit| limit.min(now + BAICHUAN_MOTION_TIMEOUT),
+        );
+        let remaining = deadline.saturating_duration_since(now);
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "Reolink Baichuan motion request expired"
+        );
+        let addr = SocketAddr::new(self.ip, self.baichuan_port);
+        let mut socket = TcpStream::connect_timeout(&addr, remaining)?;
+        let mut session = BcSession::new(
+            BcSessionConfig {
+                keepalive_channel: 0,
+                ..BcSessionConfig::default_client()
+            },
+            now,
+        );
+        session.handle_input(BcInput::Command(Command::Login(LoginParams::new(
+            username,
+            password,
+            EncryptionMode::BcEncrypt,
+        ))))?;
+        exchange_baichuan_motion(
+            &mut socket,
+            &mut session,
+            command,
+            expect_read,
+            deadline,
+            BAICHUAN_MOTION_READ_CHUNK_BYTES,
+            BAICHUAN_MOTION_MAX_BYTES,
+        )
     }
 
     pub fn set_md_alarm(&self, channel: u32, sensitivity: u32) -> anyhow::Result<()> {
@@ -1878,6 +2077,75 @@ impl ReolinkClient {
     }
 }
 
+fn exchange_baichuan_motion(
+    socket: &mut TcpStream,
+    session: &mut BcSession,
+    command: AlarmCommand,
+    expect_read: bool,
+    deadline: Instant,
+    chunk_bytes: usize,
+    max_bytes: usize,
+) -> anyhow::Result<Option<MotionDetectConfig>> {
+    let mut buffer = vec![0; chunk_bytes];
+    let mut received = 0;
+    let mut requested = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "Reolink Baichuan motion request timed out"
+        );
+        match session.poll_output(&mut buffer)? {
+            BcOutput::TcpSend { data } => {
+                socket.set_write_timeout(Some(remaining))?;
+                socket.write_all(data)?;
+            }
+            BcOutput::Event(BcEvent::LoggedIn(_)) if !requested => {
+                session.handle_input(BcInput::Command(Command::Alarm(command)))?;
+                requested = true;
+            }
+            BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetect(cfg))) if expect_read => {
+                return Ok(Some(cfg));
+            }
+            BcOutput::Event(BcEvent::Alarm(AlertEvent::MotionDetectAck)) if !expect_read => {
+                return Ok(None);
+            }
+            BcOutput::Event(BcEvent::LoginFailed(status)) => {
+                anyhow::bail!("Reolink Baichuan motion login failed (status={status:#x})")
+            }
+            BcOutput::Event(BcEvent::CommandFailed {
+                msg_id,
+                msg_num,
+                status,
+            }) => {
+                anyhow::bail!(
+                    "Reolink Baichuan motion command failed (msg_id={msg_id}, msg_num={msg_num}, status={status:#x})"
+                )
+            }
+            BcOutput::Event(BcEvent::SessionTimeout) => {
+                anyhow::bail!("Reolink Baichuan motion request timed out in session")
+            }
+            BcOutput::Event(_) => {}
+            BcOutput::Timeout(_) => {
+                anyhow::ensure!(
+                    received < max_bytes,
+                    "Reolink Baichuan motion response exceeded buffer bound"
+                );
+                let limit = chunk_bytes.min(max_bytes - received);
+                socket.set_read_timeout(Some(remaining))?;
+                let size = match socket.read(&mut buffer[..limit]) {
+                    Ok(size) => size,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                anyhow::ensure!(size > 0, "Reolink Baichuan motion connection closed");
+                received += size;
+                session.handle_input(BcInput::TcpData(Instant::now(), &buffer[..size]))?;
+            }
+        }
+    }
+}
+
 fn normalize_reolink_sample_rate(rate: u64) -> Option<u32> {
     let rate = u32::try_from(rate).ok()?;
     match rate {
@@ -1993,6 +2261,80 @@ fn reply_channel_matches(value: &Value, channel: u32) -> bool {
             .get(name)
             .is_none_or(|label| label.as_u64() == Some(u64::from(channel)))
     })
+}
+
+fn parse_enable_flag(value: &Value) -> Option<bool> {
+    match value.get("enable") {
+        Some(Value::Bool(enabled)) => Some(*enabled),
+        Some(Value::Number(enabled)) if enabled.as_u64() == Some(0) => Some(false),
+        Some(Value::Number(enabled)) if enabled.as_u64() == Some(1) => Some(true),
+        Some(Value::String(enabled)) => {
+            let trimmed = enabled.trim();
+            if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                Some(true)
+            } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn compact_motion_alarm(value: &mut Value) {
+    const MOTION_SCOPE_COMPACT_THRESHOLD: usize = 256;
+
+    let Some(root) = value.as_object_mut() else {
+        return;
+    };
+    let Some(scope) = root.get_mut("scope").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for key in ["area", "table"] {
+        let Some(entry) = scope.get_mut(key) else {
+            continue;
+        };
+        let Some(raw) = entry.as_str() else {
+            continue;
+        };
+        if raw.len() < MOTION_SCOPE_COMPACT_THRESHOLD {
+            continue;
+        }
+        if raw
+            .bytes()
+            .all(|byte| matches!(byte, b'0' | b'1' | b' ' | b'\n' | b'\r' | b'\t'))
+        {
+            let mut total = 0usize;
+            let mut ones = 0usize;
+            for byte in raw.bytes() {
+                if byte == b'1' {
+                    ones += 1;
+                    total += 1;
+                } else if byte == b'0' {
+                    total += 1;
+                }
+            }
+            let summary = if ones == total {
+                "all_active"
+            } else if ones == 0 {
+                "none_active"
+            } else {
+                "partial"
+            };
+            *entry = serde_json::json!({
+                "summary": summary,
+                "length": total,
+                "active_cells": ones,
+                "inactive_cells": total - ones,
+            });
+        } else {
+            *entry = serde_json::json!({
+                "summary": "omitted",
+                "length": raw.len(),
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2303,5 +2645,357 @@ mod tests {
         let err = client.snap(0).unwrap_err();
         let text = err.to_string();
         assert!(!text.contains("CANARY_REOLINK_SNAP_TOKEN"), "{text}");
+    }
+
+    #[test]
+    fn get_audio_output_capabilities_propagates_audio_from_ability_and_get_enc() {
+        use std::io::Read;
+
+        for (audio_permit, enc_audio, expected_audio) in [(1, 0, true), (0, 1, true), (0, 0, false)]
+        {
+            let server = rouille::Server::new("127.0.0.1:0", move |request| {
+                let command = request.get_param("cmd").unwrap_or_default();
+                let mut body = String::new();
+                request.data().unwrap().read_to_string(&mut body).unwrap();
+                let value = match command.as_str() {
+                    "Login" => serde_json::json!({"Token": {"name": "tok"}}),
+                    "GetAbility" => serde_json::json!({
+                        "Ability": {
+                            "abilityChn": [{
+                                "audioCfg": { "permit": audio_permit },
+                                "talkCfg": { "permit": 0 }
+                            }]
+                        }
+                    }),
+                    "GetEnc" => serde_json::json!({
+                        "Enc": { "channel": 0, "audio": enc_audio }
+                    }),
+                    _ => serde_json::json!({}),
+                };
+                rouille::Response::json(
+                    &serde_json::json!([{"cmd": command, "code": 0, "value": value}]),
+                )
+            })
+            .unwrap();
+            let port = server.server_addr().port();
+            let (worker, stop) = server.stoppable();
+            let mut client =
+                ReolinkClient::new_with_http_port(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(port));
+            client.login("admin", "pw").unwrap();
+            let caps = client.get_audio_output_capabilities(0, "admin");
+            stop.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(caps.audio, expected_audio);
+            assert!(!caps.talkback);
+        }
+    }
+
+    #[test]
+    fn motion_enabled_falls_back_to_baichuan_and_get_md_alarm_compacts_bitmask() {
+        use reo_proto::{
+            COMMAND_LOGIN, COMMAND_MOTION_DETECT_READ, COMMAND_MOTION_DETECT_WRITE, CameraIdentity,
+            PacketHeader,
+            alarm::{AlarmCommand, AlertEvent, MotionDetectConfig},
+            auth, encryption,
+            magic::{
+                BC_CLASS_LEGACY, BC_CLASS_MODERN_EXT, HEADER_LEN_EXTENDED, HEADER_LEN_SHORT,
+                make_status,
+            },
+        };
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let bc_port = listener.local_addr().unwrap().port();
+        let md_enabled = Arc::new(Mutex::new(true));
+        let bc_enabled = Arc::clone(&md_enabled);
+        let bc_thread = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let take = |sock: &mut std::net::TcpStream| {
+                    let mut wire = [0_u8; HEADER_LEN_EXTENDED];
+                    sock.read_exact(&mut wire[..HEADER_LEN_SHORT]).unwrap();
+                    let (_, len) = PacketHeader::parse(&wire).unwrap();
+                    sock.read_exact(&mut wire[HEADER_LEN_SHORT..len]).unwrap();
+                    let (header, _) = PacketHeader::parse(&wire).unwrap();
+                    let mut body = vec![0_u8; header.body_len as usize];
+                    sock.read_exact(&mut body).unwrap();
+                    (header, body)
+                };
+                let send =
+                    |sock: &mut std::net::TcpStream, header: PacketHeader, body: &mut [u8]| {
+                        encryption::bc_xor(body, header.channel_id());
+                        let mut wire = [0_u8; HEADER_LEN_EXTENDED];
+                        let hlen = header.serialize(&mut wire);
+                        sock.write_all(&wire[..hlen]).unwrap();
+                        sock.write_all(body).unwrap();
+                    };
+                let (login, _) = take(&mut sock);
+                assert_eq!(login.msg_id, COMMAND_LOGIN);
+                let mut xml = [0_u8; reo_proto::MAX_XML_BODY];
+                let nlen = auth::build_nonce_response("nonce", EncryptionMode::BcEncrypt, &mut xml)
+                    .unwrap();
+                send(
+                    &mut sock,
+                    PacketHeader {
+                        body_len: nlen as u32,
+                        encryption_offset: 0,
+                        status_class: make_status(BC_CLASS_LEGACY, 0xdd01),
+                        extension: None,
+                        ..login
+                    },
+                    &mut xml[..nlen],
+                );
+                let (login2, _) = take(&mut sock);
+                assert_eq!(login2.msg_id, COMMAND_LOGIN);
+                let clen = auth::build_login_confirmation(1, &CameraIdentity::default(), &mut xml)
+                    .unwrap();
+                send(
+                    &mut sock,
+                    PacketHeader {
+                        body_len: clen as u32,
+                        status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+                        ..login2
+                    },
+                    &mut xml[..clen],
+                );
+                let (cmd, mut body) = take(&mut sock);
+                encryption::bc_xor(&mut body, cmd.channel_id());
+                match cmd.msg_id {
+                    COMMAND_MOTION_DETECT_READ => {
+                        let flag = u8::from(*bc_enabled.lock().unwrap());
+                        let grid = "1".repeat(25_600);
+                        let mut reply = format!(
+                            "<body><MotionDetect version=\"1.1\"><channelId>0</channelId><enable>{flag}</enable><sensitivity>42</sensitivity><scope><cols>160</cols><rows>160</rows><table>{grid}</table></scope></MotionDetect></body>"
+                        )
+                        .into_bytes();
+                        send(
+                            &mut sock,
+                            PacketHeader {
+                                body_len: reply.len() as u32,
+                                status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+                                ..cmd
+                            },
+                            &mut reply,
+                        );
+                    }
+                    COMMAND_MOTION_DETECT_WRITE => {
+                        let text = std::str::from_utf8(&body).unwrap();
+                        assert!(
+                            text.contains("<sensitivity>42</sensitivity>"),
+                            "expected preserved sensitivity in {text}"
+                        );
+                        *bc_enabled.lock().unwrap() = text.contains("<enable>1</enable>");
+                        let mut reply = b"<body/>".to_vec();
+                        send(
+                            &mut sock,
+                            PacketHeader {
+                                body_len: reply.len() as u32,
+                                status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+                                ..cmd
+                            },
+                            &mut reply,
+                        );
+                    }
+                    other => panic!("unexpected cmd {other}"),
+                }
+            }
+        });
+
+        let area = "1".repeat(25_600);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let command = request.get_param("cmd").unwrap_or_default();
+            let mut body = String::new();
+            request.data().unwrap().read_to_string(&mut body).unwrap();
+            match command.as_str() {
+                "Login" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "Login", "code": 0, "value": {"Token": {"name": "tok"}}}
+                ])),
+                "GetAlarm" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "GetAlarm", "code": 1, "error": {"detail": "not support", "rspCode": -9}}
+                ])),
+                "GetMdAlarm" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "GetMdAlarm", "code": 0, "value": {
+                        "MdAlarm": {
+                            "channel": 0,
+                            "newSens": {"sensDef": 42},
+                            "scope": {"cols": 160, "rows": 160, "area": area}
+                        }
+                    }}
+                ])),
+                _ => rouille::Response::json(&serde_json::json!([{"cmd": command, "code": 0, "value": {}}])),
+            }
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let mut client =
+            ReolinkClient::new_with_http_port(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(port))
+                .with_baichuan_port(bc_port);
+        client.login("admin", "pw").unwrap();
+
+        let md_alarm = client.get_md_alarm(0).unwrap();
+        let compacted = serde_json::to_string(&md_alarm).unwrap();
+        assert!(
+            compacted.len() < 300,
+            "expected compacted md_alarm, got len={}",
+            compacted.len()
+        );
+        assert_eq!(md_alarm["scope"]["area"]["length"], 25_600);
+        assert_eq!(md_alarm["scope"]["area"]["active_cells"], 25_600);
+
+        assert!(client.motion_enabled(0).unwrap());
+        client.set_alarm(0, false).unwrap();
+        assert!(!client.motion_enabled(0).unwrap());
+
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+        bc_thread.join().unwrap();
+        let _ = (
+            AlarmCommand::GetMotionDetect { channel: 0 },
+            AlertEvent::MotionDetectAck,
+            MotionDetectConfig {
+                channel: 0,
+                enabled: true,
+                sensitivity: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn motion_enable_state_distinguishes_schedule_only_cameras_from_failures() {
+        use reo_proto::{
+            COMMAND_LOGIN, COMMAND_MOTION_DETECT_READ, CameraIdentity, PacketHeader, auth,
+            encryption,
+            magic::{
+                BC_CLASS_LEGACY, BC_CLASS_MODERN_EXT, HEADER_LEN_EXTENDED, HEADER_LEN_SHORT,
+                make_status,
+            },
+        };
+        use std::io::Read as _;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let bc_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bc_port = bc_listener.local_addr().unwrap().port();
+        let stop_bc = Arc::new(AtomicBool::new(false));
+        let stop_bc_thread = Arc::clone(&stop_bc);
+        let bc_thread = std::thread::spawn(move || {
+            let take = |stream: &mut std::net::TcpStream| -> (PacketHeader, Vec<u8>) {
+                let mut hdr = [0_u8; HEADER_LEN_EXTENDED];
+                stream.read_exact(&mut hdr[..HEADER_LEN_SHORT]).unwrap();
+                let (_, len) = PacketHeader::parse(&hdr).unwrap();
+                stream.read_exact(&mut hdr[HEADER_LEN_SHORT..len]).unwrap();
+                let (header, _) = PacketHeader::parse(&hdr).unwrap();
+                let mut body = vec![0_u8; header.body_len as usize];
+                stream.read_exact(&mut body).unwrap();
+                (header, body)
+            };
+            let send = |stream: &mut std::net::TcpStream, header: PacketHeader, body: &mut [u8]| {
+                encryption::bc_xor(body, header.channel_id());
+                let mut out = [0_u8; HEADER_LEN_EXTENDED];
+                let hlen = header.serialize(&mut out);
+                stream.write_all(&out[..hlen]).unwrap();
+                stream.write_all(body).unwrap();
+            };
+
+            while !stop_bc_thread.load(Ordering::Acquire) {
+                let Ok((mut sock, _)) = bc_listener.accept() else {
+                    break;
+                };
+                if stop_bc_thread.load(Ordering::Acquire) {
+                    break;
+                }
+                sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let (login1, _) = take(&mut sock);
+                assert_eq!(login1.msg_id, COMMAND_LOGIN);
+                let mut xml = [0_u8; reo_proto::MAX_XML_BODY];
+                let nlen = auth::build_nonce_response("nonce", EncryptionMode::BcEncrypt, &mut xml)
+                    .unwrap();
+                send(
+                    &mut sock,
+                    PacketHeader {
+                        body_len: nlen as u32,
+                        encryption_offset: 0,
+                        status_class: make_status(BC_CLASS_LEGACY, 0xdd01),
+                        extension: None,
+                        ..login1
+                    },
+                    &mut xml[..nlen],
+                );
+                let (login2, _) = take(&mut sock);
+                assert_eq!(login2.msg_id, COMMAND_LOGIN);
+                let clen = auth::build_login_confirmation(1, &CameraIdentity::default(), &mut xml)
+                    .unwrap();
+                send(
+                    &mut sock,
+                    PacketHeader {
+                        body_len: clen as u32,
+                        status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+                        ..login2
+                    },
+                    &mut xml[..clen],
+                );
+                let (cmd, _) = take(&mut sock);
+                assert_eq!(cmd.msg_id, COMMAND_MOTION_DETECT_READ);
+                send(
+                    &mut sock,
+                    PacketHeader {
+                        body_len: 0,
+                        status_class: make_status(BC_CLASS_MODERN_EXT, 0x190),
+                        ..cmd
+                    },
+                    &mut [],
+                );
+            }
+        });
+
+        let md_supported = Arc::new(AtomicBool::new(true));
+        let md_supported_srv = Arc::clone(&md_supported);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let command = request.get_param("cmd").unwrap_or_default();
+            match command.as_str() {
+                "Login" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "Login", "code": 0, "value": {"Token": {"name": "tok"}}}
+                ])),
+                "GetAlarm" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "GetAlarm", "code": 1, "error": {"detail": "not support", "rspCode": -9}}
+                ])),
+                "GetMdAlarm" => {
+                    if md_supported_srv.load(Ordering::Acquire) {
+                        rouille::Response::json(&serde_json::json!([
+                            {"cmd": "GetMdAlarm", "code": 0, "value": {
+                                "MdAlarm": {"channel": 0, "useNewSens": 1, "newSens": {"sensDef": 1}}
+                            }}
+                        ]))
+                    } else {
+                        rouille::Response::json(&serde_json::json!([
+                            {"cmd": "GetMdAlarm", "code": 1, "error": {"detail": "not support", "rspCode": -9}}
+                        ]))
+                    }
+                }
+                _ => rouille::Response::json(&serde_json::json!([{"cmd": command, "code": 0, "value": {}}])),
+            }
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let mut client =
+            ReolinkClient::new_with_http_port(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(port))
+                .with_baichuan_port(bc_port);
+        client.login("admin", "pw").unwrap();
+
+        assert_eq!(client.motion_enable_state(0).unwrap(), None);
+        assert!(client.motion_enabled(0).is_err());
+
+        md_supported.store(false, Ordering::Release);
+        assert!(client.motion_enable_state(0).is_err());
+
+        stop_bc.store(true, Ordering::Release);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", bc_port));
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+        bc_thread.join().unwrap();
     }
 }

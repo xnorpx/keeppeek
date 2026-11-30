@@ -81,6 +81,51 @@
 	let administrator = $state(false);
 	let backupAvailable = $derived(administrator && capabilities.supports('keeppeek.backup.v1'));
 	let mobileFocus = $derived(mobileSettingsFocus(page.url.hash, backupAvailable));
+	let activeSection = $state('dashboards');
+	let settingsAnchorSections = $derived.by(() => {
+		const sections: Array<{ id: string; label: string }> = [
+			{ id: 'dashboards', label: 'Dashboards' },
+			{ id: 'runtime-profiles', label: 'Runtime profiles' },
+			{ id: 'storage', label: 'Storage & retention' },
+			{ id: 'event-sources', label: 'Event sources' }
+		];
+		if (backupAvailable) {
+			sections.push({ id: 'backups', label: 'Backup & restore' });
+		}
+		sections.push(
+			{ id: 'groups', label: 'Groups' },
+			{ id: 'access', label: 'Access' },
+			{ id: 'integrations', label: 'Integrations' },
+			{ id: 'notifications', label: 'Notifications' },
+			{ id: 'appearance', label: 'Appearance & time' },
+			{ id: 'system', label: 'System & updates' },
+			{ id: 'logs', label: 'Logs & diagnostics' },
+			{ id: 'server-settings', label: 'Server' }
+		);
+		return sections;
+	});
+
+	$effect(() => {
+		if (loading || !config) return;
+		const targets = settingsAnchorSections
+			.map((section) => document.getElementById(section.id))
+			.filter((el): el is HTMLElement => el !== null);
+		if (targets.length === 0) return;
+
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (entry.isIntersecting) {
+						activeSection = entry.target.id;
+						break;
+					}
+				}
+			},
+			{ rootMargin: '-15% 0px -70% 0px', threshold: 0 }
+		);
+		for (const el of targets) observer.observe(el);
+		return () => observer.disconnect();
+	});
 
 	onMount(() => {
 		if (window.location.hash === '#camera-defaults') {
@@ -191,11 +236,17 @@
 				'integrations',
 				'notifications',
 				'appearance',
-				'usage-reporting'
+				'usage-reporting',
+				'runtime-profiles',
+				'system',
+				'server-settings'
 			].includes(targetId)
 		)
 			return;
-		if (window.matchMedia('(max-width: 767px)').matches && mobileSettingsFocus(targetId)) {
+		if (
+			window.matchMedia('(max-width: 767px)').matches &&
+			mobileSettingsFocus(targetId, backupAvailable)
+		) {
 			document.querySelector('[data-mobile-settings-focus]')?.scrollIntoView({ block: 'start' });
 			return;
 		}
@@ -404,135 +455,160 @@
 	<h1 class="hidden text-2xl font-bold tracking-tight md:block">Settings</h1>
 
 	{#if loading}
-		<div class="max-w-[1310px] space-y-6">
-			{#each [0, 1, 2] as skeleton (skeleton)}
-				<Card.Root>
-					<Card.Header>
-						<Skeleton class="h-5 w-32" />
-					</Card.Header>
-					<Card.Content class="space-y-3 pb-6">
-						<Skeleton class="h-9 w-full" />
-						<Skeleton class="h-14 w-full" />
-					</Card.Content>
-				</Card.Root>
-			{/each}
+		<div
+			class="min-h-[75vh] max-w-[1310px] 2xl:grid 2xl:max-w-[1526px] 2xl:grid-cols-[12rem_minmax(0,1fr)] 2xl:items-start 2xl:gap-6"
+		>
+			<aside class="hidden 2xl:block" aria-hidden="true">
+				<div class="space-y-2 border-l border-hairline py-1 pl-3">
+					<Skeleton class="h-3 w-20" />
+					{#each [0, 1, 2, 3, 4, 5, 6] as item (item)}
+						<Skeleton class="h-7 w-32" />
+					{/each}
+				</div>
+			</aside>
+			<div class="min-w-0 space-y-6">
+				{#each [0, 1, 2] as skeleton (skeleton)}
+					<Card.Root>
+						<Card.Header>
+							<Skeleton class="h-5 w-32" />
+						</Card.Header>
+						<Card.Content class="space-y-3 pb-6">
+							<Skeleton class="h-9 w-full" />
+							<Skeleton class="h-14 w-full" />
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
 		</div>
 	{:else if error}
-		<Card.Root class="max-w-2xl border-destructive">
+		<Card.Root class="max-w-2xl border-live/40">
 			<Card.Header>
 				<Card.Title>Settings unavailable</Card.Title>
 			</Card.Header>
 			<Card.Content class="flex flex-wrap items-center justify-between gap-3 pb-6">
-				<p class="text-sm text-destructive">{error}</p>
-				<Button variant="outline" onclick={() => void loadSettings()}>
+				<p class="text-sm text-live-text">{error}</p>
+				<Button variant="outline" class="max-md:min-h-11" onclick={() => void loadSettings()}>
 					<RefreshCwIcon />
 					Retry
 				</Button>
 			</Card.Content>
 		</Card.Root>
 	{:else if config}
-		<div class="max-w-[1310px] space-y-6">
-			<div class="md:hidden">
-				{#if mobileFocus}
-					<div data-mobile-settings-focus>
-						<MobileSettingsHeader
-							title={mobileFocus.label}
-							backHref={resolve('/settings')}
-							trailing={mobileFocusTrailing(mobileFocus.renderTarget!)}
-						/>
-					</div>
-				{:else}
-					<MobileSettingsIndex {config} {backupAvailable} />
-				{/if}
-			</div>
-
-			{#if restartRequired || statusMessage || restartError}
-				<div
-					class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/45 px-3 py-2 text-sm {mobileFocus
-						? 'max-md:mx-4'
-						: 'max-md:hidden'}"
-					role="status"
-				>
-					<p class={restartError ? 'text-destructive' : 'text-muted-foreground'}>
-						{restartError ??
-							(restarting && (pendingStorageMigration || metadataRestart)
-								? 'Restarting KeepPeek. Existing storage moves before recording resumes.'
-								: (statusMessage ?? 'Saved changes are ready to apply.'))}
-					</p>
-					{#if restartRequired}
-						<Button size="sm" onclick={applyChanges} disabled={restarting}>
-							<RotateCcwIcon class={restarting ? 'animate-spin' : undefined} />
-							{restarting
-								? pendingStorageMigration || metadataRestart
-									? 'Restarting and moving storage'
-									: 'Applying changes'
-								: pendingStorageMigration || metadataRestart
-									? 'Restart and move storage'
-									: 'Apply changes'}
-						</Button>
+		<div
+			class="max-w-[1310px] 2xl:grid 2xl:max-w-[1526px] 2xl:grid-cols-[12rem_minmax(0,1fr)] 2xl:items-start 2xl:gap-6"
+		>
+			<aside class="hidden 2xl:block">
+				<div class="sticky top-4 space-y-2">
+					<p class="px-3 font-mono text-2xs tracking-caps text-text-faint">ON THIS PAGE</p>
+					<nav aria-label="Settings sections" class="space-y-1 border-l border-hairline py-1">
+						{#each settingsAnchorSections as section (section.id)}
+							<a
+								href={`#${section.id}`}
+								aria-current={activeSection === section.id ? 'location' : undefined}
+								onclick={() => (activeSection = section.id)}
+								class="block border-l-2 px-3 py-1.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {activeSection ===
+								section.id
+									? 'border-primary font-medium text-foreground'
+									: 'border-transparent text-text-muted hover:border-hairline-strong hover:text-foreground'}"
+								>{section.label}</a
+							>
+						{/each}
+					</nav>
+				</div>
+			</aside>
+			<div class="min-w-0 space-y-6">
+				<div class="md:hidden">
+					{#if mobileFocus}
+						<div data-mobile-settings-focus>
+							<MobileSettingsHeader
+								title={mobileFocus.label}
+								backHref={resolve('/settings')}
+								trailing={mobileFocusTrailing(mobileFocus.renderTarget!)}
+							/>
+						</div>
+					{:else}
+						<div class="max-md:pb-6">
+							<MobileSettingsIndex {config} {backupAvailable} />
+						</div>
 					{/if}
 				</div>
-			{/if}
 
-			<div class={mobileSectionClass('dashboards')}>
-				<PeekDashboardSettings controller={controlClient} health={serverHealth} />
-			</div>
-
-			<div class={mobileSectionClass('runtime-profiles')}>
-				<RuntimeProfilesSection
-					cameras={configurationSnapshot?.cameras.map((camera) => camera.camera) ?? []}
-					{administrator}
-				/>
-			</div>
-
-			<Card.Root class="hidden md:grid">
-				<Card.Header>
-					<Card.Title>Diagnostics</Card.Title>
-					<Card.Description>Inspect live server and browser logs.</Card.Description>
-					<Card.Action>
-						<Button href={resolve('/settings/logs')} variant="outline" size="sm">
-							<TerminalIcon />
-							View logs
-						</Button>
-					</Card.Action>
-				</Card.Header>
-			</Card.Root>
-
-			<div class={mobileSectionClass('storage')}>
-				<StorageRetentionSection
-					{config}
-					health={serverHealth}
-					healthError={serverHealthError}
-					onedit={() => void openStorageSettings()}
-				/>
-				{#if runtimeEditor === 'storage'}
-					<div class="mt-4">
-						<StorageSettingsEditor
-							preRecordingSupported={capabilities.supports('keeppeek.recording.pre-roll.v1')}
-							{config}
-							health={serverHealth}
-							saving={savingRuntimeSettings}
-							error={runtimeSettingsError}
-							oncancel={closeRuntimeSettings}
-							onsave={saveStorageSettings}
-						/>
+				{#if restartRequired || statusMessage || restartError}
+					<div
+						class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/45 px-3 py-2 text-sm {mobileFocus
+							? 'max-md:mx-4'
+							: 'max-md:hidden'}"
+						role="status"
+					>
+						<p class={restartError ? 'text-live-text' : 'text-muted-foreground'}>
+							{restartError ??
+								(restarting && (pendingStorageMigration || metadataRestart)
+									? 'Restarting KeepPeek. Existing storage moves before recording resumes.'
+									: (statusMessage ?? 'Saved changes are ready to apply.'))}
+						</p>
+						{#if restartRequired}
+							<Button size="sm" onclick={applyChanges} disabled={restarting}>
+								<RotateCcwIcon class={restarting ? 'animate-spin' : undefined} />
+								{restarting
+									? pendingStorageMigration || metadataRestart
+										? 'Restarting and moving storage'
+										: 'Applying changes'
+									: pendingStorageMigration || metadataRestart
+										? 'Restart and move storage'
+										: 'Apply changes'}
+							</Button>
+						{/if}
 					</div>
 				{/if}
-				{#if administrator}
-					<NamedVolumesSection
-						onpendingchange={(pending) => (metadataRestart = pending)}
-						{config}
-						controller={controlClient}
-						disabled={savingRuntimeSettings || runtimeEditor !== null}
-						onsaved={(result) => {
-							config = result.config;
-							pendingRestart ||= result.restart_required;
-						}}
+
+				<div class={mobileSectionClass('dashboards')}>
+					<PeekDashboardSettings controller={controlClient} health={serverHealth} />
+				</div>
+
+				<div class={mobileSectionClass('runtime-profiles')}>
+					<RuntimeProfilesSection
+						cameras={configurationSnapshot?.cameras.map((camera) => camera.camera) ?? []}
+						{administrator}
 					/>
-					{#if capabilities.supports('keeppeek.local-archive.v1')}
-						<ArchiveSection
+				</div>
+
+				<Card.Root class="hidden md:grid">
+					<Card.Header>
+						<Card.Title>Diagnostics</Card.Title>
+						<Card.Description>Inspect live server and browser logs.</Card.Description>
+						<Card.Action>
+							<Button href={resolve('/settings/logs')} variant="outline" size="sm">
+								<TerminalIcon />
+								View logs
+							</Button>
+						</Card.Action>
+					</Card.Header>
+				</Card.Root>
+
+				<div class={mobileSectionClass('storage')}>
+					<StorageRetentionSection
+						{config}
+						health={serverHealth}
+						healthError={serverHealthError}
+						onedit={() => void openStorageSettings()}
+					/>
+					{#if runtimeEditor === 'storage'}
+						<div class="mt-4">
+							<StorageSettingsEditor
+								preRecordingSupported={capabilities.supports('keeppeek.recording.pre-roll.v1')}
+								{config}
+								health={serverHealth}
+								saving={savingRuntimeSettings}
+								error={runtimeSettingsError}
+								oncancel={closeRuntimeSettings}
+								onsave={saveStorageSettings}
+							/>
+						</div>
+					{/if}
+					{#if administrator}
+						<NamedVolumesSection
+							onpendingchange={(pending) => (metadataRestart = pending)}
 							{config}
-							retentionAvailable={capabilities.supports('keeppeek.local-archive-retention.v1')}
 							controller={controlClient}
 							disabled={savingRuntimeSettings || runtimeEditor !== null}
 							onsaved={(result) => {
@@ -540,158 +616,182 @@
 								pendingRestart ||= result.restart_required;
 							}}
 						/>
+						{#if capabilities.supports('keeppeek.local-archive.v1')}
+							<ArchiveSection
+								{config}
+								retentionAvailable={capabilities.supports('keeppeek.local-archive-retention.v1')}
+								controller={controlClient}
+								disabled={savingRuntimeSettings || runtimeEditor !== null}
+								onsaved={(result) => {
+									config = result.config;
+									pendingRestart ||= result.restart_required;
+								}}
+							/>
+						{/if}
 					{/if}
-				{/if}
-			</div>
+				</div>
 
-			<div class={mobileSectionClass('event-sources')}>
-				<EventSourcesSection health={serverHealth} healthError={serverHealthError} />
-			</div>
+				<div class={mobileSectionClass('event-sources')}>
+					<EventSourcesSection health={serverHealth} healthError={serverHealthError} />
+				</div>
 
-			<div class={mobileSectionClass('backups')}>
-				<BackupRestoreSection controller={controlClient} onrestart={restartRecorder} />
-			</div>
+				<div class={mobileSectionClass('backups')}>
+					<BackupRestoreSection controller={controlClient} onrestart={restartRecorder} />
+				</div>
 
-			<div class={mobileSectionClass('groups')}>
-				<GroupsSection />
-			</div>
+				<div class={mobileSectionClass('groups')}>
+					<GroupsSection />
+				</div>
 
-			<div class={mobileSectionClass('access')}>
-				<AccessSection
-					controller={controlClient}
-					onrevealaccesskey={() => controlClient.revealAccessKey()}
-					onrotateaccesskey={() => controlClient.rotateAccessKey()}
-				/>
-				{#if administrator && capabilities.supports(capabilityActions.manageGuestLinks.capability)}
-					<GuestSharingSection controller={controlClient} />
-				{/if}
-			</div>
-
-			{#if mobileFocus?.id === 'access'}
-				<MobileSettingsActionBar
-					action="New token"
-					capability="keeppeek.identity.v1"
-					onaction={beginMobileAccessCredential}
-				/>
-			{/if}
-
-			<div class={mobileSectionClass('integrations')}>
-				<IntegrationsSection {administrator} />
-			</div>
-
-			<div class={mobileSectionClass('notifications')}>
-				<NotificationsSection />
-			</div>
-
-			<div class={mobileSectionClass('appearance')}>
-				<AppearanceSystemSection
-					health={serverHealth}
-					healthError={serverHealthError}
-					{catalogInfo}
-					{restarting}
-					{downloadingDiagnostics}
-					{diagnosticsError}
-					onrestart={() => void restartRecorder()}
-					ondownloaddiagnostics={exportDiagnostics}
-				/>
-				{#if administrator && capabilities.supports(usageReportingCapability)}
-					<div class="mt-6">
-						<UsageReportingSettings controller={controlClient.usageReporting} />
-					</div>
-				{/if}
-			</div>
-
-			<form
-				id="runtime-settings-form"
-				class="scroll-mt-4 space-y-4 {runtimeEditor === 'server' ? 'block' : 'hidden md:block'}"
-				onsubmit={saveRuntimeSettings}
-			>
-				<fieldset disabled={savingRuntimeSettings} class="contents">
-					<div class="max-w-2xl">
-						<Card.Root id="server-settings">
-							<Card.Header>
-								<Card.Title>Server</Card.Title>
-								{#if runtimeEditor !== 'server'}
-									<Card.Action>
-										<Button variant="outline" size="sm" onclick={() => void openServerSettings()}>
-											<PencilIcon />
-											Edit server
-										</Button>
-									</Card.Action>
-								{/if}
-							</Card.Header>
-							<Card.Content class="pb-6">
-								{#if runtimeEditor === 'server'}
-									<div class="grid gap-4">
-										<label class="grid gap-1.5 text-sm font-medium" for="server-host">
-											Host
-											<Input
-												id="server-host"
-												bind:value={runtimeSettingsForm.host}
-												autocomplete="off"
-											/>
-										</label>
-										<label class="grid gap-1.5 text-sm font-medium" for="server-port">
-											Port
-											<Input
-												id="server-port"
-												bind:value={runtimeSettingsForm.port}
-												inputmode="numeric"
-												autocomplete="off"
-											/>
-										</label>
-									</div>
-								{:else}
-									<dl class="space-y-3 text-sm">
-										<div class="flex justify-between gap-4">
-											<dt class="text-muted-foreground">Host</dt>
-											<dd class="text-right">{config.host}</dd>
-										</div>
-										<Separator />
-										<div class="flex justify-between gap-4">
-											<dt class="text-muted-foreground">Port</dt>
-											<dd>{config.port}</dd>
-										</div>
-										<Separator />
-										<div class="flex justify-between gap-4">
-											<dt class="text-muted-foreground">Running cameras</dt>
-											<dd>{config.camera_count}</dd>
-										</div>
-									</dl>
-								{/if}
-							</Card.Content>
-						</Card.Root>
-					</div>
-				</fieldset>
-				{#if runtimeEditor === 'server'}
-					{#if savingRuntimeSettings}
-						<SettingsApplyingState
-							fieldLabel="Server port"
-							confirmedValue={String(config?.port ?? '')}
-							actionLabel="Applying server settings"
-							lockLabel="Fields locked until server responds"
-							detail="Confirmed values remain visible and fields stay locked until the server responds."
-							class="rounded-sm border border-activity/45"
-						/>
+				<div
+					class="{mobileSectionClass('access')} {mobileFocus?.id === 'access'
+						? 'max-md:pb-20'
+						: ''}"
+				>
+					<AccessSection
+						controller={controlClient}
+						onrevealaccesskey={() => controlClient.revealAccessKey()}
+						onrotateaccesskey={() => controlClient.rotateAccessKey()}
+					/>
+					{#if administrator && capabilities.supports(capabilityActions.manageGuestLinks.capability)}
+						<GuestSharingSection controller={controlClient} />
 					{/if}
-					{#if runtimeSettingsError}
-						<p class="text-sm text-destructive" role="alert">{runtimeSettingsError}</p>
-					{/if}
-					<div class="flex justify-end gap-2">
-						<Button
-							variant="outline"
-							onclick={closeRuntimeSettings}
-							disabled={savingRuntimeSettings}>Cancel</Button
-						>
-						<Button type="submit" disabled={savingRuntimeSettings}>
-							{#if !savingRuntimeSettings}<SaveIcon />{:else}<RefreshCwIcon
-									class="animate-spin"
-								/>{/if}
-							{savingRuntimeSettings ? 'Saving' : 'Save server settings'}
-						</Button>
-					</div>
+				</div>
+
+				{#if mobileFocus?.id === 'access'}
+					<MobileSettingsActionBar
+						action="New token"
+						capability="keeppeek.identity.v1"
+						onaction={beginMobileAccessCredential}
+					/>
 				{/if}
-			</form>
+
+				<div class={mobileSectionClass('integrations')}>
+					<IntegrationsSection {administrator} />
+				</div>
+
+				<div class={mobileSectionClass('notifications')}>
+					<NotificationsSection />
+				</div>
+
+				<div class={mobileSectionClass('appearance')}>
+					<AppearanceSystemSection
+						health={serverHealth}
+						healthError={serverHealthError}
+						{catalogInfo}
+						{restarting}
+						{downloadingDiagnostics}
+						{diagnosticsError}
+						onrestart={() => void restartRecorder()}
+						ondownloaddiagnostics={exportDiagnostics}
+					/>
+					{#if administrator && capabilities.supports(usageReportingCapability)}
+						<div class="mt-6">
+							<UsageReportingSettings controller={controlClient.usageReporting} />
+						</div>
+					{/if}
+				</div>
+
+				<form
+					id="runtime-settings-form"
+					class="scroll-mt-4 space-y-4 {runtimeEditor === 'server'
+						? 'block max-md:mx-4 max-md:pb-6'
+						: `${mobileSectionClass('server-settings')} max-md:pb-6`}"
+					onsubmit={saveRuntimeSettings}
+				>
+					<fieldset disabled={savingRuntimeSettings} class="contents">
+						<div class="max-w-2xl">
+							<Card.Root id="server-settings">
+								<Card.Header>
+									<Card.Title>Server</Card.Title>
+									{#if runtimeEditor !== 'server'}
+										<Card.Action>
+											<Button
+												variant="outline"
+												size="sm"
+												class="max-md:min-h-11"
+												onclick={() => void openServerSettings()}
+											>
+												<PencilIcon />
+												Edit server
+											</Button>
+										</Card.Action>
+									{/if}
+								</Card.Header>
+								<Card.Content class="pb-6">
+									{#if runtimeEditor === 'server'}
+										<div class="grid gap-4">
+											<label class="grid gap-1.5 text-sm font-medium" for="server-host">
+												Host
+												<Input
+													id="server-host"
+													bind:value={runtimeSettingsForm.host}
+													autocomplete="off"
+												/>
+											</label>
+											<label class="grid gap-1.5 text-sm font-medium" for="server-port">
+												Port
+												<Input
+													id="server-port"
+													bind:value={runtimeSettingsForm.port}
+													inputmode="numeric"
+													autocomplete="off"
+												/>
+											</label>
+										</div>
+									{:else}
+										<dl class="space-y-3 text-sm">
+											<div class="flex justify-between gap-4">
+												<dt class="text-muted-foreground">Host</dt>
+												<dd class="text-right">{config.host}</dd>
+											</div>
+											<Separator />
+											<div class="flex justify-between gap-4">
+												<dt class="text-muted-foreground">Port</dt>
+												<dd>{config.port}</dd>
+											</div>
+											<Separator />
+											<div class="flex justify-between gap-4">
+												<dt class="text-muted-foreground">Running cameras</dt>
+												<dd>{config.camera_count}</dd>
+											</div>
+										</dl>
+									{/if}
+								</Card.Content>
+							</Card.Root>
+						</div>
+					</fieldset>
+					{#if runtimeEditor === 'server'}
+						{#if savingRuntimeSettings}
+							<SettingsApplyingState
+								fieldLabel="Server port"
+								confirmedValue={String(config?.port ?? '')}
+								actionLabel="Applying server settings"
+								lockLabel="Fields locked until server responds"
+								detail="Confirmed values remain visible and fields stay locked until the server responds."
+								class="rounded-sm border border-activity/45"
+							/>
+						{/if}
+						{#if runtimeSettingsError}
+							<p class="text-sm text-live-text" role="alert">{runtimeSettingsError}</p>
+						{/if}
+						<div class="flex flex-wrap justify-end gap-2">
+							<Button
+								variant="outline"
+								class="max-md:min-h-11"
+								onclick={closeRuntimeSettings}
+								disabled={savingRuntimeSettings}>Cancel</Button
+							>
+							<Button type="submit" class="max-md:min-h-11" disabled={savingRuntimeSettings}>
+								{#if !savingRuntimeSettings}<SaveIcon />{:else}<RefreshCwIcon
+										class="animate-spin"
+									/>{/if}
+								{savingRuntimeSettings ? 'Saving' : 'Save server settings'}
+							</Button>
+						</div>
+					{/if}
+				</form>
+			</div>
 		</div>
 	{/if}
 </div>

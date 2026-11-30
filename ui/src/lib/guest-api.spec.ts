@@ -4,7 +4,8 @@ import {
 	getGuestSession,
 	endGuestSession,
 	guestMediaUrl,
-	guestDownloadUrl
+	guestDownloadUrl,
+	hasUnexpectedGuestQuery
 } from './guest-api';
 
 const session = '76c391c5-4a31-4d58-8510-59c62fa0cf29';
@@ -120,5 +121,23 @@ describe('Isolated guest HTTP client', () => {
 		await expect(getGuestSession('bad')).rejects.toThrow();
 		expect(() => guestMediaUrl('bad')).toThrow();
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('classifies 503 and 400 responses and detects unsupported query params', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async (_url: string, init?: RequestInit) =>
+					new Response(JSON.stringify({ code: init?.method === 'POST' ? 503 : 400 }), {
+						status: init?.method === 'POST' ? 503 : 400
+					})
+			)
+		);
+		await expect(exchangeGuestSession(token)).resolves.toEqual({ status: 'service_unavailable' });
+		await expect(getGuestSession()).resolves.toEqual({ status: 'invalid_link' });
+		expect(hasUnexpectedGuestQuery('?token=invalid')).toBe(true);
+		expect(hasUnexpectedGuestQuery('?foo=bar', '/share')).toBe(true);
+		expect(hasUnexpectedGuestQuery('?vitest=1', '/__vitest_test__/')).toBe(false);
+		expect(hasUnexpectedGuestQuery('')).toBe(false);
 	});
 });

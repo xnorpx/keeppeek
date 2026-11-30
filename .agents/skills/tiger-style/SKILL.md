@@ -20,8 +20,8 @@ Before applying this skill:
   applicable `M-*` rule is required.
 - For Svelte, SvelteKit, or frontend TypeScript work under `ui/`, read and follow the
   [Pragmatic Svelte 5 Guidelines](../../../.github/instructions/svelte5_pragmatic_guidelines.md).
-  Every applicable Svelte `M-*` rule is required. Use Bun under `ui/` and finish UI changes by
-  running `./check.sh` from the repository root.
+  Every applicable Svelte `M-*` rule is required. Use Bun under `ui/` and finish changes by
+  running `./check-fast.sh` (or `.\check-fast.bat` on Windows) from the repository root. Do not run full `./check.sh` or `.\check.bat` locally unless explicitly requested by the user.
 - Preserve the protected `api/` contract and all narrower repository instructions.
 
 This workflow adapts

@@ -4,7 +4,7 @@ export const MIN_TIMELAPSE_OUTPUT_FPS = 1;
 export const MAX_TIMELAPSE_OUTPUT_FPS = 30;
 export const MAX_TIMELAPSE_OUTPUT_WIDTH = 1_920;
 export const MAX_TIMELAPSE_OUTPUT_HEIGHT = 1_080;
-export const MAX_CONCURRENT_THUMBNAIL_FETCHES = 2;
+export const MAX_CONCURRENT_THUMBNAIL_FETCHES = 1;
 export const MAX_THUMBNAIL_CACHE_BYTES = 64 * 1024 * 1024;
 
 export type TimelapsePreset = 'last_15m' | 'last_hour' | 'custom';

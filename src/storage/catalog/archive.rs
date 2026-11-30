@@ -203,6 +203,21 @@ pub enum Request {
     },
 }
 
+impl Request {
+    pub(super) const fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Get(_)
+                | Self::FindExport(_)
+                | Self::GetOwnerExport { .. }
+                | Self::ListOwnerExports { .. }
+                | Self::List { .. }
+                | Self::Pending { .. }
+                | Self::Candidates { .. }
+        )
+    }
+}
+
 #[derive(Debug)]
 pub enum Reply {
     Done,

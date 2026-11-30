@@ -184,4 +184,36 @@ describe('reliable AAC presentation', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('drops pushed frames and silences scheduled nodes while muted', async () => {
+		vi.useFakeTimers();
+		const { start, stop, disconnect } = installAacPlaybackClock();
+		const player = new AacAudioPlayback(new AudioContext());
+		try {
+			await player.configure('aac', new Uint8Array([0x12, 0x10]), 48_000, 1);
+			pushTimestamp(player, 1, 0);
+			pushTimestamp(player, 2, 20);
+			await vi.advanceTimersByTimeAsync(90);
+			expect(start).toHaveBeenCalledTimes(2);
+
+			player.setMuted(true);
+			expect(stop).toHaveBeenCalledTimes(2);
+			expect(disconnect).toHaveBeenCalledTimes(2);
+
+			pushTimestamp(player, 3, 40);
+			pushTimestamp(player, 4, 60);
+			await vi.advanceTimersByTimeAsync(120);
+			expect(start).toHaveBeenCalledTimes(2);
+
+			player.setMuted(false);
+			pushTimestamp(player, 5, 80);
+			pushTimestamp(player, 6, 100);
+			await vi.advanceTimersByTimeAsync(90);
+			expect(start).toHaveBeenCalledTimes(4);
+		} finally {
+			player.close();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
 });

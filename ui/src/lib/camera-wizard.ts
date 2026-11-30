@@ -303,14 +303,31 @@ function recordingModeLabel(mode: CameraRecordingMode): string {
 	return 'recording off';
 }
 
+const hostnamePattern =
+	/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+
 function validateAddress(value: string): void {
-	const octets = value.split('.');
-	if (
-		octets.length !== 4 ||
-		octets.some((octet) => !/^\d+$/.test(octet) || Number(octet) < 0 || Number(octet) > 255)
-	) {
-		throw new Error('Enter a valid IPv4 camera address.');
+	if (!value) throw new Error('Enter a camera address.');
+	if (/^[\d.]+$/.test(value)) {
+		const octets = value.split('.');
+		if (
+			octets.length !== 4 ||
+			octets.some((octet) => !/^\d+$/.test(octet) || Number(octet) < 0 || Number(octet) > 255)
+		) {
+			throw new Error('Enter a valid IPv4 camera address.');
+		}
+		return;
 	}
+	if (value.startsWith('[') && value.endsWith(']')) {
+		try {
+			const parsed = new URL(`rtsp://${value}`);
+			if (parsed.hostname) return;
+		} catch {
+			// Fall through to unified error message below.
+		}
+	}
+	if (value.length <= 253 && hostnamePattern.test(value)) return;
+	throw new Error('Enter a valid camera IPv4 address or hostname.');
 }
 
 function parsePort(value: string, label: string): number | null {

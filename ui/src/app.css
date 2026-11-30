@@ -63,12 +63,16 @@
 	--color-primary-soft: var(--light-primary-text);
 	--color-live-text: var(--light-live-text);
 	--color-activity: var(--light-activity);
+	--color-activity-text: var(--light-activity-text);
 	--color-healthy: var(--light-healthy);
+	--color-healthy-text: var(--light-healthy-text);
 	--color-availability: var(--light-availability);
 }
 
 .dark {
 	color-scheme: dark;
+	--color-activity-text: var(--color-activity);
+	--color-healthy-text: var(--color-healthy);
 	--background: var(--color-ground);
 	--foreground: var(--color-text);
 	--card: var(--color-surface);
@@ -117,6 +121,8 @@
 	--color-accent: var(--accent);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-destructive: var(--destructive);
+	--color-on-destructive: #ffffff;
+	--color-destructive-foreground: #ffffff;
 	--color-border: var(--border);
 	--color-input: var(--input);
 	--color-ring: var(--ring);
@@ -166,4 +172,22 @@
 .workspace-surface,
 .live-surface {
 	background-color: var(--background);
+}
+
+/* Use accessible text tokens for status text while keeping bg/border tokens saturated. */
+.text-destructive {
+	color: var(--color-live-text);
+}
+
+.text-activity {
+	color: var(--color-activity-text);
+}
+
+.text-healthy {
+	color: var(--color-healthy-text);
+}
+
+/* Keep the 78px mobile navigation bar while giving each link a 44px minimum vertical hit target. */
+[data-shell-mobile-nav] {
+	padding-bottom: 23px;
 }

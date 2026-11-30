@@ -53,10 +53,20 @@ export class AacAudioPlayback {
 	#nextStart = 0;
 	#expectedTimestampUs?: number;
 	#fallbackTimestampUs = 0;
+	#muted = false;
 	#closed = false;
 
 	constructor(context: AudioContext) {
 		this.#context = context;
+	}
+
+	setMuted(muted: boolean): void {
+		if (this.#muted === muted) return;
+		this.#muted = muted;
+		if (muted) {
+			this.#jitter.clear();
+			this.#clearScheduled();
+		}
 	}
 
 	async configure(
@@ -84,7 +94,7 @@ export class AacAudioPlayback {
 	}
 
 	push(frame: AudioDataFrame): void {
-		if (this.#closed || !this.#decoder) return;
+		if (this.#closed || this.#muted || !this.#decoder) return;
 		this.#jitter.push(frame, (ready) => {
 			const timestampUs = ready.timestamp
 				? Number(ready.timestamp.seconds) * 1_000_000 + ready.timestamp.nanos / 1_000
@@ -128,7 +138,7 @@ export class AacAudioPlayback {
 	}
 
 	#render(audioData: AudioData): void {
-		if (this.#closed || this.#context.state !== 'running') {
+		if (this.#closed || this.#muted || this.#context.state !== 'running') {
 			audioData.close();
 			this.#clearScheduled();
 			return;

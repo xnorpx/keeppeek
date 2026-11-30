@@ -243,14 +243,18 @@
 			<Button
 				variant="ghost"
 				size="icon-sm"
+				class="max-md:min-h-11 max-md:min-w-11"
 				aria-label="Reload permissions"
 				title="Reload permissions"
 				disabled={loading || saving || !available}
 				onclick={() => void load()}><RefreshCwIcon class="size-4" /></Button
 			>
-			<Button variant="ghost" size="sm" disabled={saving} onclick={onclose}>Cancel</Button>
+			<Button variant="ghost" size="sm" class="max-md:min-h-11" disabled={saving} onclick={onclose}
+				>Cancel</Button
+			>
 			<Button
 				size="sm"
+				class="max-md:min-h-11"
 				disabled={!draft || loading || saving || !available}
 				onclick={() => void save()}
 				><SaveIcon class="size-3.5" />{saving ? 'Saving...' : 'Save access'}</Button

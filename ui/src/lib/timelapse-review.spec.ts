@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	MAX_CONCURRENT_THUMBNAIL_FETCHES,
 	MAX_TIMELAPSE_RANGE_MS,
 	TimelapseThumbnailCache,
 	TimelapseThumbnailQueue,
@@ -113,6 +114,47 @@ describe('timelapse-review', () => {
 		expect(queue.activeCount).toBe(0);
 		expect(queue.pendingCount).toBe(0);
 		expect(revoked).toEqual(['blob:tok-0', 'blob:tok-1']);
+	});
+
+	it('serializes default thumbnail fetches to one concurrent request', async () => {
+		expect(MAX_CONCURRENT_THUMBNAIL_FETCHES).toBe(1);
+		let active = 0;
+		let maxActive = 0;
+		const resolvers: Array<() => void> = [];
+		const updates: string[] = [];
+
+		const queue = new TimelapseThumbnailQueue(
+			new TimelapseThumbnailCache(12, () => {}),
+			(item) =>
+				new Promise((resolve) => {
+					active += 1;
+					maxActive = Math.max(maxActive, active);
+					resolvers.push(() => {
+						active -= 1;
+						resolve({ url: `blob:${item.tokenKey}`, bytes: 100 });
+					});
+				}),
+			(key, state) => {
+				if (state.url) {
+					updates.push(key);
+				}
+			}
+		);
+
+		for (let i = 0; i < 4; i += 1) {
+			queue.request(sample(i));
+		}
+		expect(maxActive).toBe(1);
+		expect(queue.activeCount).toBe(1);
+		expect(queue.pendingCount).toBe(3);
+
+		for (let i = 0; i < 4; i += 1) {
+			resolvers[i]!();
+			await Promise.resolve();
+			await Promise.resolve();
+		}
+		expect(maxActive).toBe(1);
+		expect(updates).toEqual(['tok-0', 'tok-1', 'tok-2', 'tok-3']);
 	});
 
 	it('provides explicit labels for every gap classification', () => {

@@ -1,17 +1,25 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { presentCameraControl } from '$lib/camera-control';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
-	import type { CameraHealth, CameraListItem } from '$lib/types';
+	import type { CameraHealth, CameraListItem, RecordingEvent } from '$lib/types';
+
+	export type MobileRecentEvent = Pick<RecordingEvent, 'id' | 'kind' | 'start_time_ms'>;
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import MicIcon from '@lucide/svelte/icons/mic';
+	import MicOffIcon from '@lucide/svelte/icons/mic-off';
+	import MoonIcon from '@lucide/svelte/icons/moon';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import SettingsIcon from '@lucide/svelte/icons/settings-2';
 	import SlidersIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import SunIcon from '@lucide/svelte/icons/sun';
 	import SpeakerIcon from '@lucide/svelte/icons/volume-2';
+	import VolumeXIcon from '@lucide/svelte/icons/volume-x';
 
 	export type MobileCameraMode = 'live' | 'ptz' | 'settings';
 
@@ -22,10 +30,18 @@
 		previewAvailable: boolean;
 		privacyActive?: boolean;
 		catalogUrl?: string | null;
+		recentEvents?: readonly MobileRecentEvent[];
 		commandTransportAvailable: boolean;
 		mode: MobileCameraMode;
 		paperFrame?: boolean;
+		listenMuted?: boolean;
+		talkbackSupported?: boolean;
+		talkbackActive?: boolean;
+		talkbackError?: string | null;
+		ontoggletalkback?: () => Promise<void> | void;
+		ontogglelisten?: () => void;
 		onmode?: (mode: MobileCameraMode) => void;
+		details?: Snippet;
 	};
 
 	let {
@@ -35,16 +51,42 @@
 		previewAvailable,
 		privacyActive = false,
 		catalogUrl = null,
+		recentEvents = [],
 		commandTransportAvailable,
 		mode,
 		paperFrame = false,
-		onmode
+		listenMuted = false,
+		talkbackSupported = false,
+		talkbackActive = false,
+		talkbackError = null,
+		ontoggletalkback,
+		ontogglelisten,
+		onmode,
+		details
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
 	let control = $derived(presentCameraControl(camera, commandTransportAvailable));
 	let videoStream = $derived(
 		health?.streams.find((candidate) => candidate.type.includes(stream)) ??
 			health?.streams[0] ??
 			null
+	);
+	let listenAvailable = $derived(
+		!paperFrame &&
+			previewAvailable &&
+			!privacyActive &&
+			(camera.capabilities?.audio === true ||
+				(health?.streams.some((candidate) => candidate.type.includes('audio')) ?? false))
+	);
+	let talkAvailable = $derived(
+		!paperFrame && previewAvailable && !privacyActive && talkbackSupported
+	);
+	let talkActionError = $state<string | null>(null);
+	let activeCodecLabel = $derived(
+		(videoStream?.codec ?? profile(stream)?.encoding)?.toUpperCase() ?? null
+	);
+	let activeResolutionLabel = $derived(
+		videoStream?.resolution ?? profile(stream)?.resolution ?? null
 	);
 
 	function profile(streamId: 'main' | 'sub') {
@@ -52,11 +94,18 @@
 	}
 
 	function videoLabel(): string {
-		const current = profile(stream);
 		return (
-			[current?.resolution, current?.encoding?.toUpperCase()].filter(Boolean).join(' · ') ||
-			'Format unavailable'
+			[activeResolutionLabel, activeCodecLabel].filter(Boolean).join(' · ') || 'Format unavailable'
 		);
+	}
+
+	async function triggerTalk(): Promise<void> {
+		talkActionError = null;
+		try {
+			await ontoggletalkback?.();
+		} catch (cause) {
+			talkActionError = cause instanceof Error ? cause.message : 'Talkback could not start.';
+		}
 	}
 
 	function formatBitrate(kbps: number | undefined): string {
@@ -80,11 +129,13 @@
 	<header
 		class="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-hairline px-4"
 	>
-		<div class="flex min-w-0 items-center gap-3">
+		<div class="flex min-w-0 items-center gap-2">
 			{#if mode === 'live'}
 				<a
 					href={resolve('/')}
-					class="grid size-[18px] shrink-0 place-items-center"
+					class="grid shrink-0 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+						? 'size-[18px]'
+						: '-ml-2 size-11'}"
 					aria-label="Return to Peek"
 				>
 					<ChevronLeftIcon class="size-[18px]" strokeWidth={2} />
@@ -92,7 +143,9 @@
 			{:else}
 				<button
 					type="button"
-					class="grid size-[18px] shrink-0 place-items-center"
+					class="grid shrink-0 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+						? 'size-[18px]'
+						: '-ml-2 size-11'}"
 					aria-label="Back to camera live view"
 					onclick={() => onmode?.('live')}
 				>
@@ -118,34 +171,74 @@
 				{/if}
 			</div>
 		</div>
-		{#if mode === 'live'}
-			{#if catalogUrl}
-				<a
-					href={catalogUrl}
-					target="_blank"
-					rel="noopener noreferrer"
-					class="grid size-8 shrink-0 place-items-center rounded-sm border border-hairline text-text-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					title="Open CCTV Database"
-					aria-label={`Open ${[camera.manufacturer, camera.model].filter(Boolean).join(' ') || 'camera'} on CCTV Database`}
+		<div class="flex shrink-0 items-center gap-1">
+			{#if !paperFrame && appearance}
+				<button
+					type="button"
+					class="grid size-11 shrink-0 place-items-center rounded-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					aria-label={appearance.effectiveTheme === 'dark'
+						? 'Switch to light theme'
+						: 'Switch to dark theme'}
+					title={appearance.effectiveTheme === 'dark'
+						? 'Switch to light theme'
+						: 'Switch to dark theme'}
+					onclick={() => appearance.toggleEffectiveTheme()}
 				>
-					<ExternalLinkIcon class="size-[18px]" />
-				</a>
-			{:else}
-				<EllipsisIcon class="size-[18px] text-text-faint" />
+					{#if appearance.effectiveTheme === 'dark'}
+						<SunIcon class="size-4" strokeWidth={1.75} />
+					{:else}
+						<MoonIcon class="size-4" strokeWidth={1.75} />
+					{/if}
+				</button>
 			{/if}
-		{:else if mode === 'ptz'}
-			<span
-				class="rounded-full border border-hairline px-2.5 py-1 font-mono text-2xs leading-3 text-text-faint"
-			>
-				{Math.round(videoStream?.fps ?? profile(stream)?.framerate ?? 0)} FPS
-			</span>
-		{:else}
-			<span class="font-mono text-2xs leading-3 text-text-faint">NO BULK SAVE API</span>
-		{/if}
+			{#if mode === 'live'}
+				{#if catalogUrl}
+					<a
+						href={catalogUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="grid shrink-0 place-items-center rounded-sm border border-hairline text-text-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+							? 'size-8'
+							: 'size-11'}"
+						title="Open CCTV Database"
+						aria-label={`Open ${[camera.manufacturer, camera.model].filter(Boolean).join(' ') || 'camera'} on CCTV Database`}
+					>
+						<ExternalLinkIcon class="size-[18px]" />
+					</a>
+				{:else if paperFrame}
+					<EllipsisIcon class="size-[18px] text-text-faint" />
+				{:else}
+					<button
+						type="button"
+						class="-mr-2 grid size-11 shrink-0 place-items-center rounded-sm text-text-faint hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						aria-label="Jump to camera details"
+						title="Camera details"
+						onclick={() =>
+							document
+								.getElementById('mobile-camera-details')
+								?.scrollIntoView({ behavior: 'smooth' })}
+					>
+						<EllipsisIcon class="size-[18px]" />
+					</button>
+				{/if}
+			{:else if mode === 'ptz'}
+				<span
+					class="rounded-full border border-hairline px-2.5 py-1 font-mono text-2xs leading-3 text-text-faint"
+				>
+					{Math.round(videoStream?.fps ?? profile(stream)?.framerate ?? 0)} FPS
+				</span>
+			{:else}
+				<span class="font-mono text-2xs leading-3 text-text-faint">NO BULK SAVE API</span>
+			{/if}
+		</div>
 	</header>
 
 	{#if mode === 'live'}
-		<div class="flex h-[652px] shrink-0 flex-col gap-[14px] p-[15px]">
+		<div
+			class="flex flex-col gap-[14px] p-[15px] {paperFrame
+				? 'h-[652px] shrink-0'
+				: 'min-h-0 flex-1 pb-6'}"
+		>
 			<div class="relative h-[252px] shrink-0 overflow-hidden rounded-sm bg-video">
 				{#if privacyActive}
 					<div class="grid size-full place-items-center px-6 text-center">
@@ -160,6 +253,7 @@
 						cameraId={camera.id}
 						{stream}
 						quality="auto"
+						audioEnabled={!listenMuted}
 						class="size-full overflow-hidden"
 					/>
 				{:else}
@@ -171,69 +265,109 @@
 					</div>
 				{/if}
 				<div
-					class="pointer-events-none absolute inset-x-2.5 top-2.5 flex items-center justify-between font-mono text-2xs leading-3 text-white/70"
+					class="pointer-events-none absolute inset-x-2 bottom-2 flex items-center gap-1.5 font-mono text-2xs leading-3 text-white/85"
 				>
-					<span class="rounded-sm bg-video/80 px-2 py-1">● LIVE</span><span>{videoLabel()}</span>
-				</div>
-				<div
-					class="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center justify-between font-mono text-2xs leading-3 text-white/60"
-				>
-					<span>LIVE</span><span>{formatBitrate(videoStream?.kbps)}</span>
+					<span class="shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5">● LIVE</span>
+					<span class="min-w-0 truncate rounded-sm bg-video/85 px-1.5 py-0.5">{videoLabel()}</span>
+					<span class="ml-auto shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5 text-white/75"
+						>{formatBitrate(videoStream?.kbps)}</span
+					>
 				</div>
 			</div>
 
 			<div
-				class="flex h-[53px] shrink-0 gap-px overflow-hidden rounded-sm border border-hairline bg-hairline"
+				class="grid h-[53px] shrink-0 grid-cols-3 gap-px overflow-hidden rounded-sm border border-hairline bg-hairline"
 			>
-				<div class="flex w-[119px] flex-col gap-[3px] bg-surface p-2.5">
+				<div class="flex min-w-0 flex-col gap-[3px] bg-surface p-2.5">
 					<span class="font-mono text-2xs leading-3 text-text-faint">QUALITY</span><span
-						class="text-xs-plus leading-4"
-						>{profile('main')?.encoding?.toUpperCase() ?? 'Unknown'}</span
+						class="truncate text-xs-plus leading-4"
+						>{activeCodecLabel ?? profile('main')?.encoding?.toUpperCase() ?? 'Unknown'}</span
 					>
 				</div>
-				<div class="flex w-[119px] flex-col gap-[3px] bg-surface p-2.5">
+				<div class="flex min-w-0 flex-col gap-[3px] bg-surface p-2.5">
 					<span class="font-mono text-2xs leading-3 text-text-faint">RECORDING</span><span
-						class="text-xs-plus leading-4 text-healthy">Server managed</span
+						class="truncate text-xs-plus leading-4 text-healthy">Server managed</span
 					>
 				</div>
-				<div class="flex w-[118px] flex-col gap-[3px] bg-surface p-2.5">
+				<div class="flex min-w-0 flex-col gap-[3px] bg-surface p-2.5">
 					<span class="font-mono text-2xs leading-3 text-text-faint">PTZ</span><span
-						class="text-xs-plus leading-4">{control.showPtz ? 'Available' : 'Unavailable'}</span
+						class="truncate text-xs-plus leading-4"
+						>{control.showPtz ? 'Available' : 'Unavailable'}</span
 					>
 				</div>
 			</div>
 
-			<div class="flex h-[22px] shrink-0 items-center justify-between">
+			<div class="flex min-h-11 shrink-0 items-center justify-between">
 				<h2 class="text-lg leading-5 font-semibold">Recent at this camera</h2>
-				<a href={resolve('/events')} class="text-xs-plus leading-4 text-primary-soft">All events</a>
+				<a
+					href={resolve('/events')}
+					class="inline-flex min-h-11 items-center text-xs-plus leading-4 text-primary-soft"
+					>All events</a
+				>
 			</div>
-			<div
-				class="grid h-[74px] shrink-0 place-items-center rounded-sm border border-hairline bg-surface text-center"
-			>
-				<div>
-					<p class="text-sm leading-4 font-medium">Recent event evidence unavailable</p>
-					<p class="mt-1 text-xs leading-[14px] text-text-muted">
-						Open Events for server-backed results.
-					</p>
+			{#if !paperFrame && recentEvents.length > 0}
+				<div class="space-y-1.5" data-mobile-recent-events>
+					{#each recentEvents.slice(0, 3) as event (event.id)}
+						{@const label = event.kind.replaceAll(/[-_]/g, ' ').trim()}
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a
+							href={`${resolve('/keep')}?camera=${encodeURIComponent(camera.id)}&t=${event.start_time_ms}`}
+							class="flex min-h-11 items-center justify-between gap-3 rounded-sm border border-hairline bg-surface px-3 py-2 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						>
+							<span class="min-w-0 truncate font-medium capitalize">{label || 'Event'}</span>
+							<span class="shrink-0 font-mono text-2xs text-text-faint tabular-nums">
+								{new Date(event.start_time_ms).toISOString().slice(11, 19)} UTC
+							</span>
+						</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					{/each}
 				</div>
-			</div>
+			{:else}
+				<div
+					class="grid h-[74px] shrink-0 place-items-center rounded-sm border border-hairline bg-surface text-center"
+				>
+					<div>
+						<p class="text-sm leading-4 font-medium">Recent event evidence unavailable</p>
+						<p class="mt-1 text-xs leading-[14px] text-text-muted">
+							Open Events for server-backed results.
+						</p>
+					</div>
+				</div>
+			{/if}
+			{#if !paperFrame && details}
+				<div id="mobile-camera-details" class="space-y-4 pt-1">
+					{@render details()}
+				</div>
+			{/if}
 		</div>
 
+		{#if talkActionError ?? talkbackError}
+			<p
+				role="alert"
+				class="mx-3 mb-2 rounded-sm border border-destructive/40 bg-popover/95 px-3 py-2 text-xs text-destructive"
+			>
+				{talkActionError ?? talkbackError}
+			</p>
+		{/if}
+
 		<footer
-			class="flex h-[76px] shrink-0 items-start justify-center gap-1 border-t border-hairline bg-surface pt-2.5"
+			class="flex shrink-0 items-start justify-center gap-1 border-t border-hairline bg-surface pt-2.5 {paperFrame
+				? 'h-[76px]'
+				: 'sticky bottom-0 z-20 min-h-[76px] pb-[max(0.625rem,env(safe-area-inset-bottom))]'}"
 		>
-			{#each [{ mode: 'ptz' as const, label: 'PTZ', icon: SlidersIcon, enabled: control.showPtz }, { mode: null, label: 'Talk', icon: MicIcon, enabled: false }, { mode: null, label: 'Listen', icon: SpeakerIcon, enabled: false }, { mode: 'settings' as const, label: 'Settings', icon: SettingsIcon, enabled: true }] as action (action.label)}
+			{#each [{ id: 'ptz', label: 'PTZ', icon: SlidersIcon, enabled: control.showPtz, active: control.showPtz, title: control.showPtz ? 'PTZ controls' : 'PTZ control unavailable', onclick: () => onmode?.('ptz') }, { id: 'talk', label: talkbackActive ? 'Stop talk' : 'Talk', icon: talkbackActive ? MicOffIcon : MicIcon, enabled: talkAvailable, active: talkbackActive, title: talkAvailable ? (talkbackActive ? 'Stop talkback' : 'Talkback') : 'Talk control unavailable', onclick: () => void triggerTalk() }, { id: 'listen', label: 'Listen', icon: listenAvailable && listenMuted ? VolumeXIcon : SpeakerIcon, enabled: listenAvailable, active: listenAvailable && !listenMuted, title: listenAvailable ? (listenMuted ? 'Unmute camera audio' : 'Mute camera audio') : 'Listen control unavailable', onclick: () => ontogglelisten?.() }, { id: 'settings', label: 'Settings', icon: SettingsIcon, enabled: true, active: false, title: 'Settings', onclick: () => onmode?.('settings') }] as action (action.id)}
 				<button
 					type="button"
-					class="flex h-[50px] w-[83px] flex-col items-center gap-1 text-xs leading-[14px] {action.enabled
-						? 'text-text-faint'
+					class="flex h-[50px] w-[83px] flex-col items-center gap-1 text-xs leading-[14px] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {action.enabled
+						? 'text-text-faint hover:text-foreground'
 						: 'text-text-faint/40'}"
 					disabled={!action.enabled}
-					title={action.enabled ? action.label : `${action.label} control unavailable`}
-					onclick={() => action.mode && onmode?.(action.mode)}
+					aria-pressed={action.id === 'talk' || action.id === 'listen' ? action.active : undefined}
+					title={action.title}
+					onclick={action.onclick}
 				>
 					<span
-						class="grid size-8 place-items-center rounded-sm {action.mode === 'ptz'
+						class="grid size-8 place-items-center rounded-sm {action.enabled && action.active
 							? 'bg-primary text-on-primary'
 							: 'border border-hairline-strong bg-raised'}"><action.icon class="size-4" /></span
 					>
@@ -257,6 +391,7 @@
 						cameraId={camera.id}
 						{stream}
 						quality="auto"
+						audioEnabled={!listenMuted}
 						class="size-full overflow-hidden"
 					/>
 				{:else}

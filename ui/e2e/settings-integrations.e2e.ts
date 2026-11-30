@@ -116,6 +116,9 @@ test('Board 17 configures and observes the MQTT 5 event forwarder', async ({ pag
 
 	await expect(section).toContainText(/connected · MQTT 5 · 2 QUEUED/i);
 	await expect(section.getByText('mqtt://broker.home:1883', { exact: true })).toBeVisible();
+	const activeQos = section.getByText('1', { exact: true }).last();
+	await expect(activeQos).toHaveCSS('color', 'rgb(255, 247, 243)');
+	await expect(activeQos).toHaveCSS('background-color', 'rgb(183, 65, 14)');
 	await page.getByRole('button', { name: 'Edit broker' }).click();
 	await expect(page.getByLabel('Broker URL')).toHaveValue('mqtt://broker.home:1883');
 	await page.getByLabel('Password', { exact: true }).fill('replacement-secret');

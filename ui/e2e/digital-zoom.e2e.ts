@@ -79,6 +79,9 @@ test('focused zoom stays top-left outside the picture and clear of other control
 			.poll(() =>
 				focus.evaluate((element) => {
 					const stage = element.querySelector('[data-peek-focus-stage]')!.getBoundingClientRect();
+					const toolbar = element
+						.querySelector('[data-focused-media-toolbar]')!
+						.getBoundingClientRect();
 					const zoom = element
 						.querySelector('[data-digital-zoom-controls]')!
 						.getBoundingClientRect();
@@ -95,18 +98,26 @@ test('focused zoom stays top-left outside the picture and clear of other control
 						zoom.right > bounds.left &&
 						zoom.top < bounds.bottom &&
 						zoom.bottom > bounds.top;
+					const desktopRow = window.innerWidth >= 768;
 					return {
 						topLeft:
 							zoom.top >= stage.top && zoom.top - stage.top <= 12 && zoom.left - stage.left <= 12,
-						outsidePicture: zoom.bottom <= media.top,
+						outsidePicture: toolbar.bottom <= media.top + 1,
 						mediaVisible: media.width > 0 && media.height > 0,
-						clearOfControls: !overlaps(quality) && !overlaps(information),
-						sameRow:
-							Math.abs(zoom.top - qualityGroup.top) < 1 && Math.abs(zoom.top - information.top) < 1,
-						sameHeight:
-							zoom.height === 32 &&
-							zoom.height === qualityGroup.height &&
-							zoom.height === information.height
+						clearOfControls: desktopRow ? !overlaps(quality) && !overlaps(information) : true,
+						withinViewport:
+							zoom.left >= 0 &&
+							information.right <= window.innerWidth &&
+							qualityGroup.right <= window.innerWidth,
+						sameRow: desktopRow
+							? Math.abs(zoom.top - qualityGroup.top) < 1 &&
+								Math.abs(zoom.top - information.top) < 1
+							: true,
+						expectedHeight: desktopRow
+							? zoom.height === 32 &&
+								zoom.height === qualityGroup.height &&
+								zoom.height === information.height
+							: zoom.height >= 44 && qualityGroup.height >= 44 && information.height >= 44
 					};
 				})
 			)
@@ -115,12 +126,19 @@ test('focused zoom stays top-left outside the picture and clear of other control
 				outsidePicture: true,
 				mediaVisible: true,
 				clearOfControls: true,
+				withinViewport: true,
 				sameRow: true,
-				sameHeight: true
+				expectedHeight: true
 			});
 		await expect(
 			focus.getByRole('button', { name: 'Reset digital zoom', exact: true })
 		).toBeInViewport();
+		await expect(
+			focus.getByRole('button', { name: 'Front Door camera information' })
+		).toBeInViewport();
+		await expect
+			.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+			.toBe(true);
 		await page.screenshot({ path: testInfo.outputPath(`digital-zoom-top-left-${size.width}.png`) });
 	}
 });
@@ -274,7 +292,7 @@ test('real recorded pixels remain decoded through zoom, pause, seek, and viewpor
 
 test.describe('touch live toolbar', () => {
 	test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-	test('keeps one aligned row with full-size touch targets and scrollable access to every control', async ({
+	test('wraps cleanly with full-size touch targets and immediate visibility without horizontal overflow', async ({
 		page
 	}) => {
 		await mockMixedHealth(page);
@@ -286,21 +304,22 @@ test.describe('touch live toolbar', () => {
 		const target = await zoomIn.boundingBox();
 		expect(target!.width).toBeGreaterThanOrEqual(44);
 		expect(target!.height).toBeGreaterThanOrEqual(44);
-		const heights = await focus.evaluate((element) =>
+		const bounds = await focus.evaluate((element) =>
 			[
 				'[data-digital-zoom-controls]',
 				'.focus-quality-options',
 				'[data-live-video-camera-controls]'
 			].map((selector) => {
-				const bounds = element.querySelector(selector)!.getBoundingClientRect();
-				return { top: bounds.top, height: bounds.height };
+				const rect = element.querySelector(selector)!.getBoundingClientRect();
+				return { left: rect.left, right: rect.right, top: rect.top, height: rect.height };
 			})
 		);
-		expect(heights[0].height).toBe(48);
-		expect(heights[1]).toEqual(heights[0]);
-		expect(heights[2]).toEqual(heights[0]);
+		for (const rect of bounds) {
+			expect(rect.height).toBe(48);
+			expect(rect.left).toBeGreaterThanOrEqual(0);
+			expect(rect.right).toBeLessThanOrEqual(390);
+		}
 		const information = focus.getByRole('button', { name: 'Front Door camera information' });
-		await information.scrollIntoViewIfNeeded();
 		await expect(information).toBeInViewport();
 		await focus.getByRole('button', { name: 'Reset digital zoom', exact: true }).tap();
 		await expectScale(focus, 1);

@@ -102,4 +102,46 @@ describe('Peek wall tile presentation', () => {
 		expect(container.textContent).not.toContain('CONNECTING');
 		expect(container.textContent).not.toContain('Queued');
 	});
+
+	it('dynamically connects and disconnects visibility observers as onvisibilitychange toggles', async () => {
+		const disconnects: Array<ReturnType<typeof vi.fn>> = [];
+		const observedNodes: Element[] = [];
+		function TrackingObserver(this: {
+			disconnect: ReturnType<typeof vi.fn>;
+			observe: (node: Element) => void;
+			unobserve: ReturnType<typeof vi.fn>;
+			takeRecords: () => IntersectionObserverEntry[];
+		}) {
+			this.disconnect = vi.fn();
+			this.observe = vi.fn((node: Element) => {
+				observedNodes.push(node);
+			});
+			this.unobserve = vi.fn();
+			this.takeRecords = () => [];
+			disconnects.push(this.disconnect);
+		}
+		vi.stubGlobal('IntersectionObserver', TrackingObserver);
+		try {
+			const onvisibility = vi.fn();
+			const { rerender, unmount } = await render(PeekCameraTile, {
+				camera,
+				stream: 'sub',
+				onfocus: () => {}
+			});
+			expect(observedNodes).toHaveLength(0);
+
+			await rerender({ onvisibilitychange: onvisibility });
+			expect(observedNodes.length).toBeGreaterThan(0);
+			const activeObservers = disconnects.length;
+			expect(activeObservers).toBeGreaterThan(0);
+
+			await rerender({ onvisibilitychange: undefined });
+			for (const disconnect of disconnects.slice(0, activeObservers)) {
+				expect(disconnect).toHaveBeenCalledTimes(1);
+			}
+			await unmount();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

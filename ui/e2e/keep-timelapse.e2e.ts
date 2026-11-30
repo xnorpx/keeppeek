@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { keepModeDate, keepModeDayStartMs, mockKeepModes } from './fixtures/keep-modes';
+import {
+	keepModeCameras,
+	keepModeDate,
+	keepModeDayStartMs,
+	mockKeepModes
+} from './fixtures/keep-modes';
+import { mockControlPeer } from './fixtures/control-peer';
 
 const timelapseCaps = [
 	'keeppeek.media-export.v1',
@@ -161,4 +167,52 @@ test('Timelapse layout stays accessible and usable on mobile viewport', async ({
 	await expect(page.locator('[data-timelapse-review]')).toBeVisible({ timeout: 45_000 });
 	await expect(page.locator('[data-timelapse-preset="last_hour"]')).toBeVisible();
 	await expect(page.locator('[data-timelapse-export-panel]')).toBeVisible();
+});
+
+test('Timelapse waits for sub-only stream selection before issuing planTimelapse', async ({
+	page
+}) => {
+	test.setTimeout(60_000);
+	const cameras = keepModeCameras(1);
+	const requestedStreams: string[] = [];
+	const startMs = keepModeDayStartMs + 6 * 60 * 60_000;
+	await mockControlPeer(page, {
+		cameras,
+		capabilityIds: timelapseCaps,
+		storedRanges: [
+			{
+				sourceId: 'front-door',
+				streamId: 'sub',
+				startMs,
+				endMs: startMs + 10 * 60_000
+			}
+		],
+		timelapsePlan: (req) => {
+			requestedStreams.push(req.streamId);
+			return {
+				samples: [
+					{
+						index: 0,
+						requestedMs: startMs,
+						actualMs: startMs + 1_000
+					}
+				],
+				gaps: []
+			};
+		},
+		health: {
+			status: 'healthy',
+			cameras: cameras.map((camera) => ({
+				id: camera.id,
+				state: 'healthy',
+				configured_profiles: camera.profiles
+			}))
+		}
+	});
+
+	await page.goto(`/keep?camera=front-door&date=${keepModeDate}&mode=timelapse`);
+	await expect(page.locator('[data-timelapse-review]')).toBeVisible({ timeout: 45_000 });
+	await expect(page.locator('[data-timelapse-sample-card]')).toHaveCount(1);
+	expect(requestedStreams).toEqual(['sub']);
+	await expect(page.getByRole('alert')).toHaveCount(0);
 });

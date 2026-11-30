@@ -261,7 +261,7 @@
 	<header class="flex min-h-14 flex-wrap items-center gap-3 border-b border-hairline px-4 py-3">
 		<a
 			href={resolve('/recordings')}
-			class="grid size-10 place-items-center rounded-sm border border-hairline"
+			class="grid size-11 place-items-center rounded-sm border border-hairline md:size-10"
 			aria-label="Back to recording integrity"
 			title="Back to recording integrity"><ArrowLeftIcon class="size-4" /></a
 		>
@@ -304,7 +304,7 @@
 				>
 					<label class="grid gap-1 text-xs text-text-muted"
 						>Camera<select
-							class="h-10 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground"
+							class="h-11 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground md:h-10"
 							bind:value={sourceId}
 							disabled={busy || !supported}
 							>{#each cameras as camera (camera.id)}<option value={camera.id}
@@ -314,7 +314,7 @@
 					>
 					<label class="grid gap-1 text-xs text-text-muted"
 						>Stream<select
-							class="h-10 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground"
+							class="h-11 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground md:h-10"
 							bind:value={streamId}
 							disabled={busy || !supported}
 							><option value="sub">Sub</option><option value="main">Main</option></select
@@ -322,7 +322,7 @@
 					>
 					<label class="grid gap-1 text-xs text-text-muted"
 						>Reason<select
-							class="h-10 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground"
+							class="h-11 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground md:h-10"
 							bind:value={reason}
 							disabled={busy || !supported}
 							><option value={RecordingDeletionReason.OPERATOR}>Operator cleanup</option><option
@@ -332,7 +332,7 @@
 					>
 					<label class="grid gap-1 text-xs text-text-muted"
 						>Start (UTC)<input
-							class="h-10 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground"
+							class="h-11 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground md:h-10"
 							type="datetime-local"
 							required
 							bind:value={start}
@@ -341,7 +341,7 @@
 					>
 					<label class="grid gap-1 text-xs text-text-muted"
 						>End (UTC)<input
-							class="h-10 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground"
+							class="h-11 min-w-0 rounded-sm border border-hairline-strong bg-ground px-2 text-sm text-foreground md:h-10"
 							type="datetime-local"
 							required
 							bind:value={end}
@@ -350,7 +350,7 @@
 					>
 					<button
 						type="submit"
-						class="flex h-10 items-center justify-center gap-2 self-end rounded-sm border border-destructive px-4 text-sm text-destructive disabled:opacity-40"
+						class="flex h-11 items-center justify-center gap-2 self-end rounded-sm border border-destructive px-4 text-sm text-destructive disabled:opacity-40 md:h-10"
 						disabled={busy || !supported || !sourceId}
 						><TrashIcon class="size-4" />Preview deletion</button
 					>
@@ -365,7 +365,7 @@
 							>
 							<div class="flex-1"></div>
 							{#if job.jobId}<button
-									class="grid size-10 place-items-center rounded-sm border border-hairline"
+									class="grid size-11 place-items-center rounded-sm border border-hairline md:size-10"
 									type="button"
 									disabled={busy}
 									onclick={() => void perform(() => client.get(job!.jobId))}
@@ -373,20 +373,20 @@
 									title="Refresh job"><RefreshIcon class="size-4" /></button
 								>{/if}
 							<button
-								class="grid size-10 place-items-center rounded-sm border border-hairline"
+								class="grid size-11 place-items-center rounded-sm border border-hairline md:size-10"
 								type="button"
 								onclick={download}
 								aria-label="Download report"
 								title="Download report"><DownloadIcon class="size-4" /></button
 							>
 							{#if running || job.status === RecordingDeletionStatus.PREPARED}<button
-									class="h-10 rounded-sm border border-hairline px-3 text-xs"
+									class="h-11 rounded-sm border border-hairline px-3 text-xs md:h-10"
 									type="button"
 									disabled={busy}
 									onclick={() => void perform(() => client.cancel(job!.jobId))}>Cancel job</button
 								>{/if}
 							{#if job.jobId && (job.failedCount > 0 || job.status === RecordingDeletionStatus.FAILED)}<button
-									class="h-10 rounded-sm border border-destructive px-3 text-xs text-destructive"
+									class="h-11 rounded-sm border border-destructive px-3 text-xs text-destructive md:h-10"
 									type="button"
 									disabled={busy}
 									onclick={() => void perform(() => client.retry(job!.jobId))}
@@ -415,7 +415,7 @@
 					</ul>
 					{#if nextJobId}<button
 							type="button"
-							class="h-10 rounded-sm border border-hairline px-3 text-xs"
+							class="h-11 rounded-sm border border-hairline px-3 text-xs md:h-10"
 							disabled={busy}
 							onclick={() => void nextHistory()}>Next jobs</button
 						>{/if}
@@ -457,7 +457,7 @@
 				{job.objects.length === 1 ? 'recording' : 'recordings'} permanently?
 			</h2>
 			<button
-				class="ml-auto grid size-10 shrink-0 place-items-center"
+				class="ml-auto grid size-11 shrink-0 place-items-center md:size-10"
 				type="button"
 				onclick={dismissPreview}
 				aria-label="Close preview"><XIcon class="size-4" /></button
@@ -518,7 +518,7 @@
 					type="button"
 					onclick={dismissPreview}>Keep recordings</button
 				><button
-					class="text-destructive-foreground flex h-11 items-center justify-center gap-2 rounded-sm bg-destructive px-4 text-sm disabled:opacity-40"
+					class="flex h-11 items-center justify-center gap-2 rounded-sm bg-destructive px-4 text-sm font-medium text-white disabled:opacity-40"
 					type="button"
 					disabled={busy ||
 						!confirmationReady ||

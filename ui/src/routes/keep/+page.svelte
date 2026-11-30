@@ -91,8 +91,9 @@
 		second: '2-digit',
 		timeZone: 'UTC'
 	});
-	const initialRecordingWindowMs = 5 * 60_000;
-	const maximumRecordingWindowMs = 6 * 60 * 60_000;
+	const initialRecordingWindowMs = 30 * 60_000;
+	const exactMomentWindowMs = 5 * 60_000;
+	const maximumRecordingWindowMs = 86_400_000;
 	const cameraSwitchDurationMs = 180;
 	const startupPhaseTimeoutMs = 3_000;
 	const recordedQualityOptions: ReadonlyArray<{
@@ -192,6 +193,7 @@
 	let playbackErrorUnsubscribe: (() => void) | null = null;
 	let playbackArchiveUnsubscribe: (() => void) | null = null;
 	let playbackStartupUnsubscribe: (() => void) | null = null;
+	let playbackFrameClockUnsubscribe: (() => void) | null = null;
 	let cameraProfilesPromise: Promise<CameraListItem[]> | null = null;
 	let playing = $state(false);
 	let playbackRate = $state(1);
@@ -207,6 +209,9 @@
 	const exportKey = $derived(exportSelectionKey(cameraId, selected, exportSeedEvent));
 	let exportReturnHref = $state<string | null>(null);
 	let configuredFrameRates = $state.raw<ReadonlyMap<string, number>>(new Map());
+	let recordedStreamsByCamera = $state.raw<ReadonlyMap<string, ReadonlySet<RecordedStreamId>>>(
+		new Map()
+	);
 	let coldSeekTimestampMs: number | null = $state(null);
 	let coldSeekElapsedMs = $state(0);
 	let coldSeekStartedAt = 0;
@@ -608,9 +613,23 @@
 			mode = route.mode;
 			exportReturnHref = route.returnHref;
 			exportSeedEvent = null;
-			cameraProfilesPromise = controlClient.getCameras();
+			const cachedCameras = controlClient.peekCachedCameras?.() ?? [];
+			const rawCamerasPromise = controlClient.getCameras();
 			const healthPromise = loadConfiguredFrameRates(version);
-			const nextCameras = await cameraProfilesPromise;
+			const canUseCachedCameras =
+				cachedCameras.length > 0 &&
+				(!route.cameraId || cachedCameras.some((camera) => camera.id === route.cameraId));
+			cameraProfilesPromise = canUseCachedCameras
+				? rawCamerasPromise.catch(() => cachedCameras)
+				: rawCamerasPromise;
+			if (canUseCachedCameras) {
+				void cameraProfilesPromise
+					.then((fresh) => {
+						if (version === routeVersion && fresh.length > 0) cameras = fresh;
+					})
+					.catch(() => undefined);
+			}
+			const nextCameras = canUseCachedCameras ? cachedCameras : await cameraProfilesPromise;
 			if (version !== routeVersion) return;
 			cameras = nextCameras;
 			cameraId = route.cameraId || cameras[0]?.id || '';
@@ -664,17 +683,37 @@
 				)
 			)
 		);
+		const recordedMap = new Map<string, ReadonlySet<RecordedStreamId>>();
+		for (const camera of health?.cameras ?? []) {
+			const dimensions = camera.dimensions;
+			if (!dimensions || dimensions.recording_video_stream_ids.length === 0) continue;
+			const recorded = new Set<RecordedStreamId>();
+			if (
+				dimensions.recorded_main_duration_ms > 0 ||
+				dimensions.recording_video_stream_ids.some((id) => id === 'main' || id.endsWith('/main'))
+			) {
+				recorded.add('main');
+			}
+			if (
+				dimensions.recorded_sub_duration_ms > 0 ||
+				dimensions.recording_video_stream_ids.some((id) => id === 'sub' || id.endsWith('/sub'))
+			) {
+				recorded.add('sub');
+			}
+			if (recorded.size > 0) recordedMap.set(camera.id, recorded);
+		}
+		recordedStreamsByCamera = recordedMap;
 	}
 
 	async function loadRouteRecordings(route: KeepRoute, version: number): Promise<void> {
 		if (!cameraId) return;
-		let date = route.date ?? new Date().toISOString().slice(0, 10);
-		if (route.date === null && route.timestampMs === null) {
-			const nextDates = await controlClient.getRecordingDates(cameraId).catch(() => []);
-			if (version !== routeVersion) return;
-			dates = nextDates;
-			date = nextDates[0] ?? date;
-		}
+		const targetSourceId = cameraId;
+		const today = new Date().toISOString().slice(0, 10);
+		const date = route.date ?? today;
+		const discoverLatest = route.date === null && route.timestampMs === null;
+		const datesPromise = discoverLatest
+			? controlClient.getRecordingDates(targetSourceId).catch((): string[] => [])
+			: null;
 		if (version !== routeVersion) return;
 		const exactStream =
 			route.streamPreference === 'main' || route.streamPreference === 'sub'
@@ -689,7 +728,26 @@
 				exactMoment: route.timestampMs !== null
 			}
 		);
-		if (version === routeVersion && route.date !== null) scheduleRecordingDateDiscovery();
+		if (version !== routeVersion || targetSourceId !== cameraId) return;
+		if (datesPromise) {
+			const nextDates = await datesPromise;
+			if (version !== routeVersion || targetSourceId !== cameraId) return;
+			dates =
+				segments.length > 0 && !nextDates.includes(date)
+					? [...nextDates, date].toSorted().toReversed()
+					: nextDates;
+			if (segments.length === 0 && nextDates[0] && nextDates[0] !== date) {
+				await loadRecordings(
+					nextDates[0],
+					undefined,
+					playbackPreferences.media.playing,
+					exactStream,
+					{ exactMoment: false }
+				);
+			}
+		} else if (route.date !== null) {
+			scheduleRecordingDateDiscovery();
+		}
 	}
 
 	async function loadRouteEvent(route: KeepRoute, version: number): Promise<void> {
@@ -773,6 +831,7 @@
 			});
 			if (version !== loadVersion || controller.signal.aborted) return;
 			emitKeepFirstSegment();
+			releaseSecondaryLoads();
 			updateUrl();
 		} catch (cause) {
 			if (version !== loadVersion) return;
@@ -803,7 +862,18 @@
 			exactMoment: boolean;
 		}
 	): Promise<void> {
-		const selection = chooseRecordedStream(available, requestedStream);
+		const covering =
+			timestampMs !== undefined && exactMoment
+				? available.filter(
+						(segment) => timestampMs >= segment.start_time_ms && timestampMs < segment.end_time_ms
+					)
+				: [];
+		const coveringMatchesRequested =
+			requestedStream === null || covering.some((segment) => segment.stream === requestedStream);
+		const selection = chooseRecordedStream(
+			covering.length > 0 && coveringMatchesRequested ? covering : available,
+			requestedStream
+		);
 		if (selection.selectedStream === null) {
 			await selectSegment(null);
 			playerError = unsupportedRecordedPlaybackMessage(selection);
@@ -863,8 +933,15 @@
 		requestedStream: RecordedStreamId | null,
 		preference = recordedPreference(playbackPreferences, cameraId)
 	): RecordedStreamSelection {
+		const availableSet = new Set(availableSegments.map((segment) => segment.stream));
+		const explicitQualityChoice =
+			requestedStream ?? (preference === 'main' || preference === 'sub' ? preference : null);
+		const recordedStreams = recordedStreamsByCamera.get(cameraId);
+		const filteredStreams = recordedStreams
+			? new Set([...availableSet].filter((candidate) => recordedStreams.has(candidate)))
+			: availableSet;
 		const selection = selectRecordedStream(selectedCamera, {
-			availableStreams: new Set(availableSegments.map((segment) => segment.stream)),
+			availableStreams: filteredStreams.size > 0 ? filteredStreams : availableSet,
 			requestedStream,
 			preference,
 			isEncodingSupported: browserSupportsRecordedEncoding
@@ -877,7 +954,7 @@
 		fallbackAttempted = false;
 		playbackFailureHandling = false;
 		selectedFallbackStream = null;
-		playbackNotice = compatibilityFallbackNotice(selection, requestedStream);
+		playbackNotice = compatibilityFallbackNotice(selection, explicitQualityChoice);
 		return selection;
 	}
 
@@ -924,7 +1001,8 @@
 		const edgeMs =
 			targetTimestampMs ?? (date === currentDay ? Math.min(Date.now(), dayEnd) : dayEnd);
 		let cursorMs = edgeMs;
-		let durationMs = initialRecordingWindowMs;
+		let durationMs =
+			targetTimestampMs !== undefined ? exactMomentWindowMs : initialRecordingWindowMs;
 		let accumulated: RecordingSegment[] = [];
 		let coverage: TimelineInterval[] = [];
 		let searchComplete = false;
@@ -957,7 +1035,7 @@
 				startMs === dayStart;
 			if (!searchComplete) {
 				if (targetTimestampMs === undefined) cursorMs = startMs;
-				durationMs = Math.min(durationMs * 2, maximumRecordingWindowMs);
+				durationMs = maximumRecordingWindowMs;
 			}
 		} while (!searchComplete);
 		return { segments: accumulated, coverage };
@@ -992,12 +1070,16 @@
 
 	async function loadTimelineViewport(viewport: TimelineViewport): Promise<void> {
 		if (!cameraId || !selectedDate || mode !== 'timeline') return;
+		// Bucket live-tail upper bound to 15s windows so idle ticks stay inside coverage cache.
+		const maximumMs = isLiveDate
+			? Math.ceil(Date.now() / 15_000) * 15_000
+			: dayStartMs + 86_400_000;
 		await timelineRepository
 			.loadWindow({
 				...viewport,
 				sourceIds: [cameraId],
 				minimumMs: dayStartMs,
-				maximumMs: isLiveDate ? Date.now() : dayStartMs + 86_400_000
+				maximumMs
 			})
 			.catch(() => undefined);
 		if (recordingDatesPending) {
@@ -1580,9 +1662,21 @@
 		releaseSecondaryLoads();
 	}
 
+	function videoHasDecodedFrame(): boolean {
+		return (
+			playbackUrl !== null &&
+			video !== null &&
+			video.currentSrc === playbackUrl &&
+			video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+			video.videoWidth > 0 &&
+			video.videoHeight > 0
+		);
+	}
+
 	function handlePlayerLoadedData(): void {
 		clearPlaybackStartupTimer();
 		playbackStartupPhase = 'first-frame';
+		playerError = null;
 		const shouldAnimate = cameraSwitchPending;
 		clearStillPreview();
 		if (!shouldAnimate) return;
@@ -1619,6 +1713,22 @@
 		playbackErrorUnsubscribe = null;
 		playbackStartupUnsubscribe?.();
 		playbackStartupUnsubscribe = null;
+		playbackFrameClockUnsubscribe?.();
+		playbackFrameClockUnsubscribe = null;
+	}
+
+	function alignVideoToBufferedStart(): void {
+		if (playbackStartupPhase === 'first-frame') return;
+		if (videoHasDecodedFrame()) {
+			handlePlayerLoadedData();
+			return;
+		}
+		if (!video || !selected || video.getAttribute('src') !== playbackUrl) return;
+		if (video.readyState < HTMLMediaElement.HAVE_METADATA || video.buffered.length === 0) return;
+		const bufferedStart = video.buffered.start(0);
+		if (video.currentTime < bufferedStart - 0.001) {
+			video.currentTime = bufferedStart;
+		}
 	}
 
 	function observePlaybackStartup(
@@ -1646,10 +1756,17 @@
 				playbackIntent()
 			);
 		});
+		playbackFrameClockUnsubscribe =
+			playback.onFrameClockUpdate?.(() => {
+				if (version === playbackVersion && playback === storedPlayback) {
+					alignVideoToBufferedStart();
+				}
+			}) ?? null;
 		playbackStartupUnsubscribe = playback.onStartup((event) => {
 			if (version !== playbackVersion || playback !== storedPlayback) return;
 			playbackStartupPhase = event.phase;
 			playbackContentType = event.contentType;
+			if (event.phase === 'first-fragment') alignVideoToBufferedStart();
 			if (startupDeadline) armPlaybackStartupDeadline(version, segment, timestampMs, event.phase);
 		});
 	}
@@ -1667,17 +1784,22 @@
 				: phase === 'initialization'
 					? 'first media fragment'
 					: 'first decoded frame';
+		const timeoutMs = phase === 'first-fragment' ? 5_000 : startupPhaseTimeoutMs;
 		playbackStartupTimer = setTimeout(() => {
 			playbackStartupTimer = null;
 			if (version !== playbackVersion || playbackStartupPhase === 'first-frame') return;
+			if (videoHasDecodedFrame()) {
+				handlePlayerLoadedData();
+				return;
+			}
 			void handlePlaybackFailure(
-				`No ${expected} arrived within ${startupPhaseTimeoutMs / 1_000} seconds.`,
+				`No ${expected} arrived within ${timeoutMs / 1_000} seconds.`,
 				version,
 				selected ?? segment,
 				playheadMs ?? timestampMs,
 				playbackIntent()
 			);
-		}, startupPhaseTimeoutMs);
+		}, timeoutMs);
 	}
 
 	async function handlePlaybackFailure(
@@ -1706,6 +1828,7 @@
 				selectedFallbackStream = fallbackStream;
 				selectedPlaybackVariant = fallbackStream;
 				stream = fallbackStream;
+				playerError = null;
 				playbackNotice = `${safePlaybackFailure(message, failedSegment.stream)} Playing ${streamLabel(fallbackStream)} instead.`;
 				playbackFailureHandling = false;
 				await selectSegment(target.segment, target.offsetSeconds, play);
@@ -1713,8 +1836,15 @@
 				return;
 			}
 		}
+		if (videoHasDecodedFrame()) {
+			handlePlayerLoadedData();
+			playbackFailureHandling = false;
+			return;
+		}
 		cameraSwitchPending = false;
 		cameraSwitchAnimating = false;
+		playbackNotice = null;
+		pauseFailedPlaybackSource();
 		playerError = terminalPlaybackFailure(message, failedSegment.stream);
 		releaseSecondaryLoads();
 		playbackFailureHandling = false;
@@ -1758,7 +1888,7 @@
 	function scheduleSecondaryLoads(): void {
 		if (secondaryLoadsReady) return;
 		if (secondaryLoadsTimer !== null) window.clearTimeout(secondaryLoadsTimer);
-		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 5_000);
+		secondaryLoadsTimer = window.setTimeout(releaseSecondaryLoads, 200);
 	}
 
 	function releaseSecondaryLoads(): void {
@@ -1823,11 +1953,11 @@
 	): void {
 		if (nextCameraId === cameraId) return;
 		selectedWorkflowEvent = null;
-		const play = mode === 'export' ? false : playbackIntent();
+		const play = mode === 'timeline' ? playbackIntent() : false;
 		exportSeedEvent = null;
 		exportRangeStartMs = null;
 		exportRangeEndMs = null;
-		if (mode === 'export') {
+		if (mode !== 'timeline') {
 			cameraSwitchVersion += 1;
 			void selectSegment(null);
 		} else beginCameraSwitch(direction);
@@ -1860,10 +1990,10 @@
 		if (nextMode === mode) return;
 		cancelFrameResume();
 		const scrubTarget =
-			nextMode === 'export' && scrubbing && playheadMs !== null
+			nextMode !== 'timeline' && scrubbing && playheadMs !== null
 				? recordingTarget(orderedSegments, playheadMs)
 				: null;
-		if (nextMode === 'export') {
+		if (nextMode !== 'timeline') {
 			shuttleDirection = 0;
 			scrubVersion += 1;
 			scrubTargetMs = null;
@@ -1880,7 +2010,10 @@
 			void selectSegment(scrubTarget.segment, scrubTarget.offsetSeconds);
 		} else if (recoveringPlayback) {
 			if (nextMode === 'timeline') void resumeStoredPlayback();
-		} else if (nextMode === 'export' || (nextMode === 'timeline' && selected && !storedPlayback)) {
+		} else if (
+			nextMode !== 'timeline' ||
+			(nextMode === 'timeline' && selected && !storedPlayback)
+		) {
 			const target = retryPlaybackTarget;
 			if (target?.cameraId === cameraId && target.segment.date === selectedDate) {
 				const offset =
@@ -1916,6 +2049,9 @@
 		}
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
+			if (!playbackNotice) {
+				playbackNotice = `${streamLabel(next)} has no indexed recording on this date. Playing ${streamLabel(selection.selectedStream)} instead.`;
+			}
 			return;
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
@@ -1941,6 +2077,7 @@
 		if (!(target instanceof HTMLSelectElement)) return;
 		const option = recordedQualityOptions.find((candidate) => candidate.value === target.value);
 		if (option) changeRecordedQuality(option.value);
+		target.value = recordedPreference(playbackPreferences, cameraId);
 	}
 
 	function handlePlayerError(event: Event) {
@@ -1999,7 +2136,7 @@
 		segment: RecordingSegment,
 		timestampMs: number
 	): Promise<void> {
-		// Keep the chosen stream and draft while Export has no mounted video.
+		// Keep the chosen stream and playhead while non-timeline views have no mounted video.
 		cameraSwitchPending = false;
 		cameraSwitchAnimating = false;
 		clearCameraSwitchFrame();
@@ -2055,7 +2192,7 @@
 			exportRangeStartMs = null;
 			exportRangeEndMs = null;
 		}
-		if (mode === 'export') {
+		if (mode !== 'timeline') {
 			await selectExportSegment(segment, requestedTimestampMs);
 			return;
 		}
@@ -2068,7 +2205,6 @@
 		const previousPlayback = storedPlayback;
 		if (previousPlayback) {
 			pauseVideoForTransition();
-			previousPlayback.setPlaying(false);
 			coldSeekTimestampMs = requestedTimestampMs;
 			coldSeekElapsedMs = 0;
 			coldSeekStartedAt = performance.now();
@@ -2079,8 +2215,18 @@
 		try {
 			if (reusablePlayback && previousPlayback) {
 				await reuseStoredSegment(previousPlayback, segment, requestedTimestampMs, version);
-			} else
-				await openStoredSegment(segment, requestedTimestampMs, play, version, previousPlayback);
+			} else {
+				let previous = previousPlayback;
+				if (previous) {
+					previous.setPlaying(false);
+					if (previous.sourceId === cameraId && previous.streamId !== segment.stream) {
+						await closeStoredPlayback();
+						if (version !== playbackVersion) return;
+						previous = null;
+					}
+				}
+				await openStoredSegment(segment, requestedTimestampMs, play, version, previous);
+			}
 		} finally {
 			if (playbackSourceCommitVersion === version) playbackSourceCommitVersion = null;
 		}
@@ -2311,7 +2457,7 @@
 		if (!target) return;
 		// Let an authority change unmount this page before opening another cursor.
 		await tick();
-		if (target !== interruptedPlayback || reconnectPending || mode === 'export') return;
+		if (target !== interruptedPlayback || reconnectPending || mode !== 'timeline') return;
 		interruptedPlayback = null;
 		if (target.version !== playbackVersion || target.camera !== cameraId) return;
 		rememberPlaybackTarget(
@@ -2472,8 +2618,8 @@
 		const sourceId = cameraId;
 		const streamId = stream;
 		const date = selectedDate;
-		const startMs = Math.max(dayStartMs, timestampMs - initialRecordingWindowMs);
-		const endMs = Math.min(dayStartMs + 86_400_000, timestampMs + initialRecordingWindowMs);
+		const startMs = Math.max(dayStartMs, timestampMs - exactMomentWindowMs);
+		const endMs = Math.min(dayStartMs + 86_400_000, timestampMs + exactMomentWindowMs);
 		try {
 			const [response] = await controlClient.getRecordingsInRange(
 				[sourceId],
@@ -2676,7 +2822,7 @@
 			});
 			return;
 		}
-		if (nextPlaying && frames.busy) frames.clear();
+		if (nextPlaying && (frames.busy || frames.notice)) frames.clear();
 		playing = nextPlaying;
 		rememberPlayIntent(nextPlaying);
 		if (playbackSourceCommitVersion === playbackVersion) {
@@ -2819,6 +2965,7 @@
 				storedPlayback?.observe(video.currentTime);
 			}
 		}
+		alignVideoToBufferedStart();
 		if (pendingPlay) {
 			pendingPlay = false;
 			void startReplay();
@@ -2886,6 +3033,12 @@
 			playbackSourceCommitVersion === playbackVersion
 		)
 			return;
+		if (
+			videoHasDecodedFrame() &&
+			(playbackStartupPhase !== 'first-frame' || playerError !== null)
+		) {
+			handlePlayerLoadedData();
+		}
 		playing = true;
 		rememberPlayIntent(true);
 		shuttleDirection = 1;
@@ -3200,10 +3353,11 @@
 			</div>
 
 			{#if cameras.length > 1 && cameraId && playheadMs !== null}
-				<label class="inline-flex min-h-11 items-center gap-2 text-sm"
+				<label class="inline-flex min-h-11 shrink-0 items-center gap-2 text-sm whitespace-nowrap"
 					>Compare with
 					<select
 						value=""
+						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
 						onchange={(event) => {
 							const id = event.currentTarget.value;
 							event.currentTarget.value = '';
@@ -3286,7 +3440,7 @@
 								<select
 									value={selectedDate}
 									disabled={dates.length === 0}
-									class="min-w-0 flex-1 appearance-none bg-transparent pr-4 text-sm outline-none"
+									class="min-w-0 flex-1 appearance-none bg-background pr-4 text-sm text-foreground outline-none"
 									onchange={(event) => changeDate(event.currentTarget.value)}
 								>
 									{#each dates as date (date)}
@@ -3315,7 +3469,7 @@
 							<select
 								id="recorded-quality"
 								value={recordedPreference(playbackPreferences, cameraId)}
-								class="h-11 rounded-md border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
+								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
 								onchange={handleRecordedQualityChange}
 							>
 								{#each recordedQualityOptions as option (option.value)}
@@ -3382,13 +3536,19 @@
 					onselect={selectSwimlane}
 				/>
 			{:else if mode === 'timelapse'}
-				<TimelapseReview
-					sourceId={cameraId}
-					sourceName={selectedCamera?.name ?? cameraId}
-					streamId={selected?.stream === 'sub' ? 'sub' : 'main'}
-					anchorMs={playheadMs}
-					onseek={openTimestamp}
-				/>
+				{#if loading && selected === null}
+					<div class="rounded-md border border-hairline bg-surface p-4 text-xs text-text-muted">
+						Loading recorded stream…
+					</div>
+				{:else}
+					<TimelapseReview
+						sourceId={cameraId}
+						sourceName={selectedCamera?.name ?? cameraId}
+						streamId={selected?.stream ?? stream}
+						anchorMs={playheadMs}
+						onseek={openTimestamp}
+					/>
+				{/if}
 			{:else if mode === 'export'}
 				<div class="space-y-3">
 					{#key exportKey}
@@ -3434,115 +3594,132 @@
 						class="flex min-h-0 min-w-0 flex-col gap-3 lg:h-full"
 						aria-label="Recorded video player"
 					>
-						{@render archiveNotice()}
-						<div
-							data-keep-media-frame
-							inert={mobilePortrait && emptyPlaybackNotice}
-							class="relative aspect-video overflow-hidden rounded-md bg-black ring-1 ring-black/10 lg:aspect-auto lg:min-h-0 lg:flex-1"
-						>
-							{#if selected && playbackUrl}
-								<FocusedMediaViewport
-									mediaKey={`${cameraId}:${selected.url}`}
-									aspectRatio={decodedVideoHeight > 0
-										? decodedVideoWidth / decodedVideoHeight
-										: 16 / 9}
-									controlsPosition="top-left"
-								>
-									{#key storedPlayback?.id ?? selected.url}
-										<!-- svelte-ignore a11y_media_has_caption (security camera recordings do not include caption tracks) -->
-										<video
-											bind:this={video}
-											bind:videoWidth={decodedVideoWidth}
-											bind:videoHeight={decodedVideoHeight}
-											bind:volume={playbackVolume}
-											tabindex="-1"
-											playsinline
-											muted={scrubbing || playbackMuted}
-											preload="metadata"
-											src={playbackUrl}
-											class="size-full object-contain {cameraSwitchAnimating
-												? cameraSwitchDirection === 1
-													? 'camera-switch-enter-next'
-													: 'camera-switch-enter-previous'
-												: ''}"
-											onloadedmetadata={applyPendingSeek}
-											ondurationchange={applyPendingSeek}
-											onloadeddata={handlePlayerLoadedData}
-											onseeked={clearStillPreview}
-											ontimeupdate={updatePlayhead}
-											onended={handleEnded}
-											onplay={handlePlay}
-											onpause={handlePause}
-											onratechange={updatePlaybackRate}
-											onvolumechange={updateMutedPreference}
-											onerror={handlePlayerError}
-										></video>
-										{#if storedPlayback?.canStepExactly}
+						<div class="keep-media-stage relative flex min-h-0 flex-1 flex-col">
+							{@render archiveNotice()}
+							<div
+								data-keep-media-frame
+								inert={mobilePortrait && emptyPlaybackNotice}
+								class="relative aspect-video overflow-hidden rounded-md bg-black ring-1 ring-black/10 lg:aspect-auto lg:min-h-0 lg:flex-1"
+							>
+								{#if selected && playbackUrl}
+									<FocusedMediaViewport
+										mediaKey={`${cameraId}:${selected.url}`}
+										aspectRatio={decodedVideoHeight > 0
+											? decodedVideoWidth / decodedVideoHeight
+											: 16 / 9}
+										controlsPosition="top-left"
+										floatingToolbar
+									>
+										{#key storedPlayback?.id ?? selected.url}
+											<!-- svelte-ignore a11y_media_has_caption (security camera recordings do not include caption tracks) -->
+											<video
+												bind:this={video}
+												bind:videoWidth={decodedVideoWidth}
+												bind:videoHeight={decodedVideoHeight}
+												bind:volume={playbackVolume}
+												tabindex="-1"
+												playsinline
+												muted={scrubbing || playbackMuted}
+												preload="auto"
+												src={playbackUrl}
+												class="size-full object-contain {cameraSwitchAnimating
+													? cameraSwitchDirection === 1
+														? 'camera-switch-enter-next'
+														: 'camera-switch-enter-previous'
+													: ''}"
+												onloadedmetadata={applyPendingSeek}
+												ondurationchange={applyPendingSeek}
+												onprogress={alignVideoToBufferedStart}
+												onloadeddata={handlePlayerLoadedData}
+												oncanplay={() => {
+													if (videoHasDecodedFrame()) handlePlayerLoadedData();
+												}}
+												onseeked={clearStillPreview}
+												ontimeupdate={updatePlayhead}
+												onended={handleEnded}
+												onplay={handlePlay}
+												onpause={handlePause}
+												onratechange={updatePlaybackRate}
+												onvolumechange={updateMutedPreference}
+												onerror={handlePlayerError}
+											></video>
+											{#if storedPlayback?.canStepExactly}
+												<canvas
+													bind:this={frameCanvas}
+													hidden={!selectedPicture || frames.revealingPicture}
+													aria-label="Selected recorded picture"
+													class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+												></canvas>
+											{/if}
+										{/key}
+										{#if stillPreviewBitmap}
 											<canvas
-												bind:this={frameCanvas}
-												hidden={!selectedPicture || frames.revealingPicture}
-												aria-label="Selected recorded picture"
+												bind:this={scrubPreviewCanvas}
+												data-keep-scrub-preview
+												aria-hidden="true"
 												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
 											></canvas>
+										{:else if stillPreviewUrl}
+											<img
+												src={stillPreviewUrl}
+												alt=""
+												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+											/>
 										{/if}
-									{/key}
-									{#if stillPreviewBitmap}
-										<canvas
-											bind:this={scrubPreviewCanvas}
-											data-keep-scrub-preview
-											aria-hidden="true"
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										></canvas>
-									{:else if stillPreviewUrl}
-										<img
-											src={stillPreviewUrl}
-											alt=""
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										/>
+										{#if cameraSwitchFrameUrl}
+											<img
+												src={cameraSwitchFrameUrl}
+												alt=""
+												data-camera-switch-frame
+												class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
+											/>
+										{/if}
+									</FocusedMediaViewport>
+									<span
+										data-camera-name
+										class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+									>
+										{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
+									</span>
+									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
+										<div
+											data-keep-startup-overlay
+											class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45 px-4 text-center text-xs font-medium text-white"
+										>
+											Loading first frame…
+										</div>
 									{/if}
-									{#if cameraSwitchFrameUrl}
-										<img
-											src={cameraSwitchFrameUrl}
-											alt=""
-											data-camera-switch-frame
-											class="pointer-events-none absolute inset-0 z-10 size-full bg-black object-contain"
-										/>
-									{/if}
-								</FocusedMediaViewport>
-								<span
-									data-camera-name
-									class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
-								>
-									{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
-								</span>
-							{:else if selected}
-								<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
-									Loading recording…
-								</div>
-							{:else if playbackExplicitlyClosed}
-								<div
-									class="flex aspect-video items-center justify-center p-4 text-center text-sm text-text-muted"
-								>
-									Playback closed. Select footage on the timeline to open it again.
-								</div>
-							{:else if playbackStartupPhase === 'opening'}
-								<div class="flex aspect-video items-center justify-center text-sm text-text-muted">
-									Loading recording…
-								</div>
-							{:else}
-								<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
-									No recordings for this date and stream.
-								</div>
-							{/if}
-							{#if coldSeekTimestampMs !== null && coldSeekElapsedMs >= 400}
-								<ColdSeekState
-									timestampLabel={formatTime(coldSeekTimestampMs)}
-									elapsedMs={coldSeekElapsedMs}
-									detail="The current frame stays until the requested recording arrives"
-									overlay
-									class="absolute inset-0 z-30"
-								/>
-							{/if}
+								{:else if selected}
+									<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
+										Loading recording…
+									</div>
+								{:else if playbackExplicitlyClosed}
+									<div
+										class="flex aspect-video items-center justify-center p-4 text-center text-sm text-text-muted"
+									>
+										Playback closed. Select footage on the timeline to open it again.
+									</div>
+								{:else if playbackStartupPhase === 'opening'}
+									<div
+										class="flex aspect-video items-center justify-center text-sm text-text-muted"
+									>
+										Loading recording…
+									</div>
+								{:else}
+									<div class="flex aspect-video items-center justify-center text-sm text-zinc-400">
+										No recordings for this date and stream.
+									</div>
+								{/if}
+								{#if coldSeekTimestampMs !== null && coldSeekElapsedMs >= 400}
+									<ColdSeekState
+										timestampLabel={formatTime(coldSeekTimestampMs)}
+										elapsedMs={coldSeekElapsedMs}
+										detail="The current frame stays until the requested recording arrives"
+										overlay
+										class="absolute inset-0 z-30"
+									/>
+								{/if}
+							</div>
 						</div>
 
 						{@render playbackMessages()}
@@ -3573,9 +3750,14 @@
 							volume={playbackVolume}
 							rate={playbackRate}
 							positionSeconds={selected && playheadMs !== null
-								? (playheadMs - selected.start_time_ms) / 1_000
+								? Math.max(0, (playheadMs - selected.start_time_ms) / 1_000)
 								: 0}
-							durationSeconds={(selected?.duration_ms ?? 0) / 1_000}
+							durationSeconds={selected
+								? Math.max(
+										selected.duration_ms,
+										playheadMs !== null ? playheadMs - selected.start_time_ms : 0
+									) / 1_000
+								: 0}
 							disabled={!video || scrubbing}
 							fullscreenTarget={recordedPlayer}
 							ontoggleplay={toggleTransport}
@@ -3593,8 +3775,8 @@
 						/>
 						{#if recordedAudio && !mobilePortrait}
 							<Button
-								variant="ghost"
-								class="min-h-11 justify-start text-xs"
+								variant="outline"
+								class="min-h-11 self-start text-xs"
 								disabled={scrubbing || audioPreviewBusy}
 								onclick={openRecordedAudioPreview}
 								>Recorded audio preview{recordedAudio.preview ? ' · Active' : ''}</Button
@@ -3669,6 +3851,7 @@
 		.keep-view {
 			display: flex;
 			flex-direction: column;
+			padding-bottom: 0.25rem;
 		}
 		.keep-command-bar {
 			flex-shrink: 0;
@@ -3676,31 +3859,70 @@
 		.keep-view-content {
 			flex: 1;
 		}
+		.keep-view-content:has(> [data-keep-timeline-layout]) {
+			overflow-y: hidden;
+		}
 		[data-keep-timeline-layout] {
 			display: flex;
-			height: auto;
+			height: 100%;
+			min-height: 0;
 			flex-direction: column;
 			gap: 0.5rem;
-			overflow: visible;
+			overflow: hidden;
 		}
 		[data-keep-timeline-layout] > :global(*) {
 			width: 100%;
 			flex-shrink: 0;
 		}
-		[data-recording-empty-notice='true'] {
+		[data-keep-timeline-layout] > [data-keep-player] {
+			min-height: 0;
+			flex: 1 1 0%;
+			overflow-y: auto;
+		}
+		.keep-media-stage {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr);
 		}
-		[data-recording-empty-notice='true'] > [data-keep-media-frame],
-		[data-recording-empty-notice='true'] > :global([data-stored-playback-notice]) {
+		.keep-media-stage > [data-keep-media-frame],
+		.keep-media-stage > :global([data-stored-playback-notice]) {
 			grid-row: 1;
 			grid-column: 1;
 		}
-		[data-recording-empty-notice='true'] > [data-keep-media-frame] {
+		.keep-media-stage > [data-keep-media-frame] {
 			z-index: 0;
 		}
-		[data-recording-empty-notice='true'] > :global([data-stored-playback-notice]) {
-			z-index: 1;
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			z-index: 25;
+		}
+	}
+
+	@media (min-width: 64rem) {
+		.keep-media-stage > :global(section[data-stored-playback-notice]) {
+			position: absolute;
+			inset: 0;
+			z-index: 25;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			overflow-y: auto;
+		}
+	}
+
+	@media (max-width: 63.999rem) {
+		.keep-media-stage {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.keep-media-stage > [data-keep-media-frame],
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			grid-row: 1;
+			grid-column: 1;
+		}
+		.keep-media-stage > [data-keep-media-frame] {
+			z-index: 0;
+		}
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			z-index: 25;
 		}
 	}
 
@@ -3712,7 +3934,8 @@
 		background: var(--background);
 	}
 
-	[data-keep-player]:fullscreen > [data-keep-media-frame] {
+	[data-keep-player]:fullscreen .keep-media-stage,
+	[data-keep-player]:fullscreen .keep-media-stage > [data-keep-media-frame] {
 		min-height: 0;
 		flex: 1;
 		aspect-ratio: auto;
@@ -3765,11 +3988,11 @@
 		}
 
 		.keep-command-secondary :global([data-camera-switcher]) {
-			width: clamp(8rem, 15vw, 13rem);
+			width: clamp(8.5rem, calc(24vw - 5.5rem), 17.5rem);
 		}
 
 		.keep-command-secondary [data-keep-date-control] {
-			width: clamp(6rem, 12vw, 9rem);
+			width: clamp(7.5rem, calc(22vw - 5.5rem), 15.5rem);
 		}
 
 		.keep-command-secondary [data-keep-date-control] > div {
@@ -3799,13 +4022,36 @@
 		}
 
 		.keep-command-secondary [data-keep-quality-control] {
-			width: 4rem;
+			width: auto;
+			min-width: 7rem;
 		}
 
 		.keep-view-content {
 			min-width: 0;
 			min-height: 0;
 			overflow-y: hidden;
+		}
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls]) {
+		background: rgb(14 17 20 / 0.68);
+		color: #f8fafc;
+		border: 1px solid rgb(255 255 255 / 0.16);
+		backdrop-filter: blur(6px);
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls] button) {
+		color: #f8fafc;
+	}
+
+	[data-keep-media-frame] :global([data-digital-zoom-controls] .text-text-muted) {
+		color: #e2e8f0;
+	}
+
+	@media (max-width: 47.999rem) {
+		[data-keep-media-frame] :global([data-digital-zoom-controls]) {
+			margin: 0.375rem;
+			padding: 0.125rem 0.25rem;
 		}
 	}
 

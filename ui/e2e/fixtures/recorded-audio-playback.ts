@@ -7,9 +7,13 @@ export function recordedAudioBackendRoute(origin: string, backend: string) {
 			url.pathname === '/create' ||
 			['/api/', '/auth/', '/config/'].some((prefix) => url.pathname.startsWith(prefix));
 		if (url.origin === origin && applicationRequest) {
-			await route.fulfill({
-				response: await route.fetch({ url: `${backend}${url.pathname}${url.search}` })
-			});
+			try {
+				await route.fulfill({
+					response: await route.fetch({ url: `${backend}${url.pathname}${url.search}` })
+				});
+			} catch {
+				await route.abort('connectionreset').catch(() => undefined);
+			}
 		} else await route.continue();
 	};
 }

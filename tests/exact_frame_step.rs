@@ -59,7 +59,7 @@ fn replay_vfr_b_pictures_through_the_recorder_and_measure_presentation_timing() 
         }
     }
     assert_eq!(
-        changed, 10,
+        changed, 6,
         "update the provenance qualification if the recorder preserves more timestamps"
     );
     let ids = decoded_picture_ids::decoded_picture_ids(&path);

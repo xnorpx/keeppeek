@@ -11,12 +11,13 @@
 	type Props = {
 		exportJobId?: string;
 		range?: RangePreparation;
+		inline?: boolean;
 		controller: {
 			sharing: Pick<SharingControlClient, 'getPolicy' | 'previewExport' | 'create'>;
 			onAccessState: ControlClient['onAccessState'];
 		};
 	};
-	let { exportJobId, range, controller }: Props = $props();
+	let { exportJobId, range, inline = false, controller }: Props = $props();
 	let targetKey = $derived(range ? JSON.stringify(range.target) : exportJobId);
 	let identity = $state<string | null>(null);
 	let openFor = $state<string | null>(null);
@@ -39,7 +40,7 @@
 {#if identity && targetKey}
 	<Button
 		variant="outline"
-		class="min-h-11 w-full"
+		class={inline ? 'min-h-11 shrink-0 md:h-9 md:min-h-0' : 'min-h-11 w-full'}
 		onclick={() => {
 			openFor = targetKey ?? null;
 		}}

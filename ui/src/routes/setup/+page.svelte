@@ -88,13 +88,6 @@
 				Storage and time stay local. Remote readiness requires a retrieved Administrator credential.
 			</p>
 		</div>
-		{#if health}
-			<span
-				class="rounded-full border border-activity/50 bg-activity/10 px-3 py-1 font-mono text-2xs tracking-caps"
-			>
-				PROOF OF CONCEPT · {health.version}
-			</span>
-		{/if}
 	</header>
 
 	{#if loading}
@@ -119,7 +112,7 @@
 				</div>
 				<button
 					type="button"
-					class="inline-flex h-9 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-4 text-xs font-medium"
+					class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-4 text-xs font-medium md:h-9 md:min-h-0"
 					onclick={() => void loadEvidence()}
 				>
 					<RefreshCwIcon class="size-3.5" /> Retry

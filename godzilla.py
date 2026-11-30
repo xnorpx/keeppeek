@@ -9,11 +9,13 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent
 CARGO_METADATA_TIMEOUT_SECONDS = 60
@@ -538,6 +540,29 @@ def _run_cargo_metadata(
     return metadata, None
 
 
+def _run_cargo_metadata_for_platforms(
+    repo_root: Path,
+    manifest_path: Path,
+    platforms: tuple[str, ...],
+) -> list[tuple[str, dict[str, Any] | None, Violation | None]]:
+    if len(platforms) <= 1:
+        return [
+            (platform, *_run_cargo_metadata(repo_root, manifest_path, platform))
+            for platform in platforms
+        ]
+    with ThreadPoolExecutor(max_workers=len(platforms)) as executor:
+        results = list(
+            executor.map(
+                lambda platform: _run_cargo_metadata(repo_root, manifest_path, platform),
+                platforms,
+            )
+        )
+    return [
+        (platform, metadata, error)
+        for platform, (metadata, error) in zip(platforms, results, strict=True)
+    ]
+
+
 def _check_standalone_manifests(
     repo_root: Path,
     root_manifest: Path,
@@ -555,8 +580,9 @@ def _check_standalone_manifests(
         if manifest_path.resolve() in covered_manifests or manifest_path == root_manifest:
             continue
         if (manifest_path.parent / "Cargo.lock").is_file():
-            for platform in platforms:
-                metadata, error = _run_cargo_metadata(repo_root, manifest_path, platform)
+            for platform, metadata, error in _run_cargo_metadata_for_platforms(
+                repo_root, manifest_path, platforms
+            ):
                 if error is not None:
                     violations.append(error)
                     continue
@@ -598,8 +624,9 @@ def check_cargo_metadata(
     covered_manifests: set[Path] = set()
     root_succeeded = False
 
-    for platform in platforms:
-        metadata, error = _run_cargo_metadata(repo_root, root_manifest, platform)
+    for platform, metadata, error in _run_cargo_metadata_for_platforms(
+        repo_root, root_manifest, platforms
+    ):
         if error is not None:
             violations.append(error)
             continue

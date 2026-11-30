@@ -601,6 +601,7 @@
 				bind:ref={closeButton}
 				variant="ghost"
 				size="icon"
+				class="max-md:min-h-11 max-md:min-w-11"
 				aria-label="Close configuration"
 				onclick={requestClose}
 				disabled={busy}
@@ -610,7 +611,7 @@
 		</header>
 
 		<div
-			class="flex min-w-0 items-center gap-2 overflow-x-auto border-b border-hairline px-3 py-2 md:px-5"
+			class="flex min-w-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 md:px-5"
 			role="tablist"
 			aria-label="Configuration views"
 		>
@@ -622,7 +623,7 @@
 					aria-selected={activeTab === tab}
 					aria-controls="configuration-panel"
 					tabindex={activeTab === tab ? 0 : -1}
-					class="h-8 shrink-0 rounded-sm px-3 text-xs font-semibold capitalize focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {activeTab ===
+					class="h-11 shrink-0 rounded-sm px-3 text-xs font-semibold capitalize focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 {activeTab ===
 					tab
 						? 'bg-primary text-on-primary'
 						: 'text-text-muted hover:bg-raised hover:text-foreground'}"
@@ -636,10 +637,10 @@
 					{tab}
 				</button>
 			{/each}
-			<div class="min-w-2 flex-1"></div>
 			<Button
 				variant="ghost"
 				size="sm"
+				class="ml-auto h-11 shrink-0 md:h-8"
 				onclick={() => void refreshSnapshot()}
 				disabled={loading || busy}
 			>
@@ -788,14 +789,14 @@
 								class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-text-faint"
 							/><span class="sr-only">Search configuration</span><Input
 								type="search"
-								class="pl-8"
+								class="pl-8 max-md:min-h-11"
 								placeholder="Settings, cameras, capabilities, sources"
 								bind:value={search}
 							/></label
 						>
 					</div>
 					<div
-						class="grid gap-px overflow-hidden border-y border-hairline bg-hairline lg:grid-cols-5 sm:grid-cols-2"
+						class="grid grid-cols-1 gap-px overflow-hidden border-y border-hairline bg-hairline md:grid-cols-5"
 					>
 						<div class="bg-background p-3">
 							<p class="font-mono text-2xs tracking-caps text-text-faint">BACKEND</p>

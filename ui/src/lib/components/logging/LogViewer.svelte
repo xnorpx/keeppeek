@@ -3,6 +3,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import type { BrowserLogEntry, LogLevel, ServerLogEntry } from '$lib/types';
+	import CheckIcon from '@lucide/svelte/icons/check';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import PauseIcon from '@lucide/svelte/icons/pause';
 	import PlayIcon from '@lucide/svelte/icons/play';
@@ -110,15 +111,15 @@
 	function levelClass(level: LogLevel): string {
 		switch (level) {
 			case 'error':
-				return 'text-red-300 bg-red-500/10 border-red-500/25';
+				return 'text-live-text bg-live/10 border-live/30';
 			case 'warn':
-				return 'text-amber-300 bg-amber-500/10 border-amber-500/25';
+				return 'text-activity bg-activity/10 border-activity/30';
 			case 'info':
-				return 'text-cyan-300 bg-cyan-500/10 border-cyan-500/25';
+				return 'text-sky-700 bg-sky-500/10 border-sky-600/25 dark:text-cyan-300 dark:border-cyan-500/25';
 			case 'debug':
-				return 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25';
+				return 'text-healthy bg-healthy/10 border-healthy/30';
 			default:
-				return 'text-white/45 bg-white/5 border-white/10';
+				return 'text-text-muted bg-raised border-hairline';
 		}
 	}
 
@@ -129,31 +130,56 @@
 
 <div class="space-y-3">
 	<div class="flex flex-wrap items-end gap-2">
-		<fieldset class="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3">
+		<fieldset
+			class="flex min-h-11 w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-1 md:min-h-9 md:w-auto md:py-0"
+		>
 			<legend class="sr-only">Log levels</legend>
 			{#each levelOptions as level (level.value)}
-				<label class="flex items-center gap-1.5 text-xs font-medium capitalize">
+				<label
+					class="relative flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 px-1 text-xs font-medium capitalize md:min-h-0 md:min-w-0 md:px-0"
+				>
 					<input
 						type="checkbox"
-						class="size-3.5 accent-primary"
+						class="peer max-md:absolute max-md:inset-0 max-md:size-full max-md:cursor-pointer max-md:appearance-none max-md:opacity-0 md:size-3.5 md:accent-primary"
 						bind:checked={levels[level.value]}
 					/>
+					<span
+						aria-hidden="true"
+						class="pointer-events-none grid size-4 shrink-0 place-items-center rounded-xs border border-hairline-strong peer-focus-visible:ring-2 peer-focus-visible:ring-ring md:hidden {levels[
+							level.value
+						]
+							? 'border-primary bg-primary text-on-primary'
+							: 'bg-raised'}"
+					>
+						{#if levels[level.value]}<CheckIcon class="size-3" strokeWidth={3} />{/if}
+					</span>
 					{level.label}
 				</label>
 			{/each}
 		</fieldset>
 		<label class="grid min-w-36 flex-1 gap-1 text-xs font-medium" for="log-target-filter">
 			<span class="sr-only">Target filter</span>
-			<Input id="log-target-filter" bind:value={targetFilter} placeholder="Target" />
+			<Input
+				id="log-target-filter"
+				class="max-md:h-11"
+				bind:value={targetFilter}
+				placeholder="Target"
+			/>
 		</label>
 		<label class="grid min-w-44 flex-[1.5] gap-1 text-xs font-medium" for="log-text-filter">
 			<span class="sr-only">Text filter</span>
-			<Input id="log-text-filter" bind:value={textFilter} placeholder="Search messages" />
+			<Input
+				id="log-text-filter"
+				class="max-md:h-11"
+				bind:value={textFilter}
+				placeholder="Search messages"
+			/>
 		</label>
 		<div class="flex items-center gap-1">
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={togglePaused}
 				aria-label={paused ? `Resume${unread ? ` (${unread} unread)` : ''}` : 'Pause'}
 				title={paused ? 'Resume log updates' : 'Pause log updates'}
@@ -163,6 +189,7 @@
 			<Button
 				variant={follow ? 'secondary' : 'outline'}
 				size="icon"
+				class="max-md:size-11"
 				onclick={() => (follow = !follow)}
 				aria-label="Follow latest logs"
 				aria-pressed={follow}
@@ -173,6 +200,7 @@
 			<Button
 				variant={wrap ? 'secondary' : 'outline'}
 				size="icon"
+				class="max-md:size-11"
 				onclick={() => (wrap = !wrap)}
 				aria-label="Wrap log lines"
 				aria-pressed={wrap}
@@ -183,6 +211,7 @@
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={clearView}
 				aria-label="Clear log view"
 				title="Clear log view"
@@ -192,6 +221,7 @@
 			<Button
 				variant="outline"
 				size="icon"
+				class="max-md:size-11"
 				onclick={ondownload}
 				disabled={downloading}
 				aria-label="Download bug report"
@@ -211,28 +241,30 @@
 		{/if}
 		<span>{visibleEntries.length} shown</span>
 		{#if paused}<span>{unread} unread</span>{/if}
-		{#if skipped > 0}<span class="text-amber-400">{skipped} skipped</span>{/if}
+		{#if skipped > 0}<span class="font-medium text-activity">{skipped} skipped</span>{/if}
 	</div>
 
 	<div
 		bind:this={viewport}
-		class="h-[clamp(22rem,62vh,48rem)] overflow-auto border-y border-white/10 bg-[#0b0d0f] text-white"
+		class="h-[clamp(22rem,62vh,48rem)] overflow-auto border-y border-hairline bg-surface text-foreground dark:bg-[#0b0d0f]"
 		role="log"
 		aria-label="Log entries"
 		aria-live={paused ? 'off' : 'polite'}
 	>
 		{#if visibleEntries.length === 0}
-			<div class="grid h-full min-h-48 place-items-center px-4 text-sm text-white/40">
+			<div
+				class="grid h-full min-h-48 place-items-center px-4 text-sm text-text-muted dark:text-white/70"
+			>
 				No logs match the current filters.
 			</div>
 		{:else}
 			<div class={wrap ? 'min-w-0' : 'min-w-[52rem]'}>
 				{#each visibleEntries as entry (`${entry.target}-${entry.sequence}`)}
 					<div
-						class="grid grid-cols-[7.5rem_4.5rem_minmax(11rem,17rem)_1fr] border-b border-white/5 text-xs hover:bg-white/[0.035]"
+						class="grid grid-cols-[7.5rem_4.5rem_minmax(11rem,17rem)_1fr] border-b border-hairline/70 text-xs hover:bg-raised/60"
 					>
 						<time
-							class="px-3 py-2 font-mono text-[11px] text-white/45 tabular-nums"
+							class="px-3 py-2 font-mono text-[11px] text-text-muted tabular-nums"
 							datetime={new Date(entry.timestamp_ms).toISOString()}
 							title={new Date(entry.timestamp_ms).toLocaleString()}
 						>
@@ -240,7 +272,7 @@
 						</time>
 						<div class="px-2 py-1.5">
 							<span
-								class="inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase {levelClass(
+								class="inline-flex rounded border px-1.5 py-0.5 font-mono text-2xs uppercase {levelClass(
 									entry.level
 								)}"
 							>
@@ -248,7 +280,7 @@
 							</span>
 						</div>
 						<div
-							class="truncate px-2 py-2 font-mono text-[11px] text-white/50"
+							class="truncate px-2 py-2 font-mono text-[11px] text-text-muted"
 							title={entry.target}
 						>
 							{entry.target}
@@ -260,8 +292,9 @@
 								{entry.message}
 							</p>
 							{#if hasDetails(entry)}
-								<details class="mt-1 text-[11px] text-white/45">
-									<summary class="w-fit cursor-pointer select-none hover:text-white/70"
+								<details class="mt-1 text-[11px] text-text-muted">
+									<summary
+										class="w-fit cursor-pointer select-none hover:text-foreground max-md:inline-flex max-md:min-h-11 max-md:items-center"
 										>Details</summary
 									>
 									<pre class="mt-1 overflow-x-auto font-mono break-words whitespace-pre-wrap"

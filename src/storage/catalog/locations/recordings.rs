@@ -9,7 +9,7 @@ mod bytes_tests;
 
 impl super::RecordingCatalogHandle {
     pub(crate) fn legacy_recording_bytes(&self) -> anyhow::Result<u64> {
-        match self.volume_location(super::Request::LegacyRecordingBytes)? {
+        match self.volume_location_read_only_retried(super::Request::LegacyRecordingBytes, None)? {
             Reply::Bytes(bytes) => Ok(bytes),
             _ => unreachable!("legacy byte count reply"),
         }
@@ -18,6 +18,8 @@ impl super::RecordingCatalogHandle {
 
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Result<u64> {
+    const MAX_LEGACY_SCAN_ROWS: usize = 1_000_000;
+    const PATH_POINT_LOOKUP_LIMIT: usize = 8;
     let mut owners = connection
         .query(
             "SELECT 1 FROM storage_volume_allocations
@@ -31,13 +33,90 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
     if !named && let Some(total) = bytes::read(connection).await? {
         return Ok(total);
     }
-    let mut rows = connection.query("SELECT COALESCE(SUM(file_bytes),0) FROM recording_files r
-        WHERE NOT EXISTS(SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state!='cancelled'
-            AND (a.object_id=r.id OR a.destination_path=replace(r.path,char(92),'/') COLLATE NOCASE))", ()).await?;
-    to_u64(
-        rows.next().await?.expect("sum row").get(0)?,
-        "legacy recording bytes",
-    )
+    // ponytail: Let Turso filter object_id ownership via its proven indexed NOT EXISTS plan first;
+    // check destination_path aliases only for rows without a matching object_id.
+    let mut rows = connection
+        .query(
+            "SELECT r.path, r.file_bytes
+             FROM recording_files AS r
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM storage_volume_allocations AS a
+                 WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled'
+             )",
+            (),
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    for _ in 0..MAX_LEGACY_SCAN_ROWS {
+        let Some(row) = rows.next().await? else {
+            break;
+        };
+        candidates.push((row.get::<String>(0)?, row.get::<i64>(1)?));
+    }
+    anyhow::ensure!(
+        rows.next().await?.is_none(),
+        "recording file scan exceeded row bound"
+    );
+    drop(rows);
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+
+    let mut total = 0_i64;
+    if candidates.len() <= PATH_POINT_LOOKUP_LIMIT {
+        for (path, file_bytes) in candidates {
+            let normalized = path.replace('\\', "/");
+            let mut matched = connection
+                .query(
+                    "SELECT 1 FROM storage_volume_allocations
+                     WHERE kind = 'recording'
+                       AND destination_path = ?1 COLLATE NOCASE
+                       AND state != 'cancelled'
+                     LIMIT 1",
+                    [normalized],
+                )
+                .await?;
+            let owned = matched.next().await?.is_some();
+            drop(matched);
+            if !owned {
+                total = total
+                    .checked_add(file_bytes)
+                    .ok_or_else(|| anyhow::anyhow!("legacy recording byte total overflow"))?;
+            }
+        }
+        return to_u64(total, "legacy recording bytes");
+    }
+
+    let mut paths = std::collections::HashSet::new();
+    let mut alloc_rows = connection
+        .query(
+            "SELECT destination_path FROM storage_volume_allocations
+             WHERE kind = 'recording' AND state != 'cancelled'",
+            (),
+        )
+        .await?;
+    for _ in 0..MAX_LEGACY_SCAN_ROWS {
+        let Some(row) = alloc_rows.next().await? else {
+            break;
+        };
+        if let Some(path) = row.get::<Option<String>>(0)? {
+            paths.insert(path.replace('\\', "/").to_ascii_lowercase());
+        }
+    }
+    anyhow::ensure!(
+        alloc_rows.next().await?.is_none(),
+        "recording allocation scan exceeded row bound"
+    );
+    drop(alloc_rows);
+    for (path, file_bytes) in candidates {
+        let normalized = path.replace('\\', "/").to_ascii_lowercase();
+        if !paths.contains(&normalized) {
+            total = total
+                .checked_add(file_bytes)
+                .ok_or_else(|| anyhow::anyhow!("legacy recording byte total overflow"))?;
+        }
+    }
+    to_u64(total, "legacy recording bytes")
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -39,10 +39,13 @@ mod event_write;
 pub mod locations;
 pub mod maintenance;
 mod native_close;
+mod read_cache;
 pub(crate) mod readers;
 pub(crate) mod relocation;
 pub mod retention;
 pub mod workflow;
+
+use read_cache::CatalogReadCache;
 
 const COMMAND_CAPACITY: usize = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -379,6 +382,7 @@ pub(crate) struct CatalogStreamCoverage {
 pub struct RecordingCatalogHandle {
     legacy_cleanup: Arc<Mutex<()>>,
     readers: Arc<readers::Registry>,
+    read_cache: Arc<CatalogReadCache>,
     tx: SyncSender<Command>,
     search_tx: SyncSender<SearchCommand>,
     retention: std::sync::Weak<retention::Connection>,
@@ -402,6 +406,7 @@ struct LegacyRecording {
     cleanup_pending: bool,
     needs_keyframe_backfill: bool,
     needs_finalization_refresh: bool,
+    needs_file_metadata_refresh: bool,
 }
 
 #[cfg(test)]
@@ -566,9 +571,6 @@ enum Command {
         end_ms: i64,
         reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
     },
-    OpenOperationalEvents {
-        reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
-    },
     LinkEventKeyframe {
         link: CatalogEventKeyframeLink,
         reply: SyncSender<anyhow::Result<()>>,
@@ -630,9 +632,6 @@ enum Command {
         model_version: Option<String>,
         reply: SyncSender<anyhow::Result<u64>>,
     },
-    Stats {
-        reply: SyncSender<anyhow::Result<CatalogStats>>,
-    },
     Analytics(analytics::WriteCommand),
     #[cfg(test)]
     Snapshot {
@@ -646,6 +645,9 @@ enum Command {
 enum SearchCommand {
     Maintenance(maintenance::ReadRequest),
     Analytics(analytics::ReadCommand),
+    Stats {
+        reply: SyncSender<anyhow::Result<CatalogStats>>,
+    },
     Bookmarks {
         query: workflow::BookmarkQuery,
         reply: SyncSender<anyhow::Result<workflow::BookmarkPage>>,
@@ -672,6 +674,22 @@ enum SearchCommand {
         end_ms: i64,
         bucket_ms: u64,
         reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
+    },
+    TimelineRanges {
+        stream_id: String,
+        start_ms: i64,
+        end_ms: i64,
+        reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
+    },
+    BucketedTimelineRanges {
+        stream_id: String,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: u64,
+        reply: SyncSender<anyhow::Result<Vec<(i64, i64)>>>,
+    },
+    OpenOperationalEvents {
+        reply: SyncSender<anyhow::Result<Vec<OperationalEvent>>>,
     },
     Coverage {
         start_ms: i64,
@@ -717,10 +735,13 @@ impl RecordingCatalog {
         connection.busy_timeout(BUSY_TIMEOUT)?;
         search_connection.busy_timeout(BUSY_TIMEOUT)?;
         let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
+        // ponytail: Authority lease verifies durability with FULL; WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
+        pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
 
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (search_tx, search_rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let readers = Arc::new(readers::Registry::new(&lease));
+        let read_cache = Arc::new(CatalogReadCache::new());
         let maintenance_shutdown = Arc::new(AtomicBool::new(false));
         let semantic_available = Arc::new(AtomicBool::new(semantic_ok));
         let retention_connection = retention::connect(&database, Arc::clone(&lease))?;
@@ -729,23 +750,38 @@ impl RecordingCatalog {
             tx,
             search_tx,
             readers: Arc::clone(&readers),
+            read_cache: Arc::clone(&read_cache),
             retention: Arc::downgrade(&retention_connection),
             retention_shutdown: maintenance_shutdown.clone(),
             semantic_available: Arc::clone(&semantic_available),
         };
         let writer_lease = lease.clone();
         let writer_semantic = Arc::clone(&semantic_available);
+        let writer_cache = Arc::clone(&read_cache);
         let thread = std::thread::Builder::new()
             .name("recording-catalog".to_owned())
             .spawn(move || {
-                run_catalog(connection, rx, readers, &writer_lease, &writer_semantic);
+                run_catalog(
+                    connection,
+                    rx,
+                    readers,
+                    &writer_cache,
+                    &writer_lease,
+                    &writer_semantic,
+                );
             })?;
         let search_semantic = Arc::clone(&semantic_available);
+        let search_cache = Arc::clone(&read_cache);
         let search_thread = std::thread::Builder::new()
             .name("recording-catalog-search".to_owned())
             .spawn(move || {
                 let _lease = lease;
-                run_search_catalog(search_connection, search_rx, &search_semantic);
+                run_search_catalog(
+                    search_connection,
+                    search_rx,
+                    &search_cache,
+                    &search_semantic,
+                );
             })?;
         let maintenance = (!legacy_recordings.is_empty())
             .then(|| {
@@ -824,6 +860,7 @@ impl RecordingCatalog {
 
     fn shutdown_inner(&mut self) {
         self.maintenance_shutdown.store(true, Ordering::Release);
+        self.handle.read_cache.mark_closed();
         self.retention_connection.take();
         self.wait_for_maintenance();
         let _ = self.handle.search_tx.send(SearchCommand::Shutdown);
@@ -943,6 +980,7 @@ impl RecordingCatalogHandle {
         Self {
             legacy_cleanup: Arc::default(),
             readers: Arc::new(readers::Registry::default()),
+            read_cache: Arc::new(CatalogReadCache::new()),
             tx,
             search_tx,
             retention: std::sync::Weak::new(),
@@ -1168,6 +1206,66 @@ impl RecordingCatalogHandle {
             .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
     }
 
+    pub(crate) fn timeline_ranges_in_range(
+        &self,
+        stream_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> anyhow::Result<Vec<(i64, i64)>> {
+        if start_ms >= end_ms {
+            anyhow::bail!("timeline range query start must be before end");
+        }
+        if let Some(cached) = self.read_cache.timeline_ranges(stream_id, start_ms, end_ms) {
+            return Ok(cached);
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        self.search_tx
+            .send(SearchCommand::TimelineRanges {
+                stream_id: stream_id.to_owned(),
+                start_ms,
+                end_ms,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    pub(crate) fn bucketed_timeline_ranges_in_range(
+        &self,
+        stream_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: u64,
+    ) -> anyhow::Result<Vec<(i64, i64)>> {
+        if start_ms >= end_ms || bucket_ms == 0 {
+            anyhow::bail!("availability range and bucket must be positive");
+        }
+        let bucket_i64 = to_i64(bucket_ms, "availability bucket")?;
+        if bucket_i64 >= DAY_MS {
+            return self.availability_ranges_in_range(stream_id, start_ms, end_ms, bucket_ms);
+        }
+        if let Some(cached) = self.read_cache.timeline_ranges(stream_id, start_ms, end_ms) {
+            return Ok(read_cache::bucketize_ranges(
+                &cached, start_ms, end_ms, bucket_i64,
+            ));
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        self.search_tx
+            .send(SearchCommand::BucketedTimelineRanges {
+                stream_id: stream_id.to_owned(),
+                start_ms,
+                end_ms,
+                bucket_ms,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
     pub(crate) fn availability_ranges_in_range(
         &self,
         stream_id: &str,
@@ -1177,6 +1275,13 @@ impl RecordingCatalogHandle {
     ) -> anyhow::Result<Vec<(i64, i64)>> {
         if start_ms >= end_ms || bucket_ms == 0 {
             anyhow::bail!("availability range and bucket must be positive");
+        }
+        if bucket_ms == DAY_MS as u64
+            && let Some(cached) = self
+                .read_cache
+                .day_availability_ranges(stream_id, start_ms, end_ms)
+        {
+            return Ok(cached);
         }
         let (reply, response) = mpsc::sync_channel(1);
         self.search_tx
@@ -1438,9 +1543,12 @@ impl RecordingCatalogHandle {
     }
 
     pub(crate) fn open_operational_events(&self) -> anyhow::Result<Vec<OperationalEvent>> {
+        if let Some(cached) = self.read_cache.cached_open_operational_events() {
+            return Ok(cached);
+        }
         let (reply, response) = mpsc::sync_channel(1);
-        self.tx
-            .send(Command::OpenOperationalEvents { reply })
+        self.search_tx
+            .send(SearchCommand::OpenOperationalEvents { reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -1763,9 +1871,14 @@ impl RecordingCatalogHandle {
     }
 
     pub fn stats(&self) -> anyhow::Result<CatalogStats> {
+        if let Some(cached) = self.read_cache.cached_stats() {
+            return Ok(cached);
+        }
         let (reply, response) = mpsc::sync_channel(1);
-        self.tx
-            .send(Command::Stats { reply })
+        // Route catalog stats through the dedicated read/search worker so
+        // full-catalog aggregates never stall recording writes or volume-mover.
+        self.search_tx
+            .send(SearchCommand::Stats { reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -1792,14 +1905,39 @@ impl RecordingCatalogHandle {
     }
 }
 
+fn run_passive_wal_checkpoint(connection: &turso::Connection, context: &str) {
+    let result = pollster::block_on(async {
+        let mut rows = connection
+            .query("PRAGMA wal_checkpoint(PASSIVE)", ())
+            .await?;
+        while rows.next().await?.is_some() {}
+        anyhow::Ok(())
+    });
+    if let Err(error) = result {
+        tracing::debug!(%error, context, "recording catalog WAL checkpoint failed");
+    }
+}
+
+fn maybe_checkpoint_wal(connection: &turso::Connection, last_checkpoint: &mut std::time::Instant) {
+    // ponytail: Passive checkpoints bound WAL replay cost on restart without blocking active readers.
+    const WAL_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+    if last_checkpoint.elapsed() < WAL_CHECKPOINT_INTERVAL {
+        return;
+    }
+    *last_checkpoint = std::time::Instant::now();
+    run_passive_wal_checkpoint(connection, "periodic");
+}
+
 fn run_catalog(
     connection: turso::Connection,
     rx: Receiver<Command>,
     readers: Arc<readers::Registry>,
+    read_cache: &CatalogReadCache,
     lease: &authority::Lease,
     semantic_available: &AtomicBool,
 ) {
     let intent_epoch = maintenance::jobs::Epoch::new();
+    let mut last_checkpoint = std::time::Instant::now();
     while let Ok(command) = rx.recv() {
         match command {
             Command::Archive {
@@ -1807,8 +1945,12 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
+                let mutating = !request.is_read_only();
                 let result =
                     pollster::block_on(archive::execute(&connection, &readers, request, deadline));
+                if result.is_ok() && mutating {
+                    read_cache.invalidate_all();
+                }
                 let fatal = result
                     .as_ref()
                     .is_err_and(|error| error.is::<locations::FatalTransaction>());
@@ -1817,6 +1959,7 @@ fn run_catalog(
                     tracing::error!(
                         "archive catalog transaction state is unknown; stopping writer"
                     );
+                    read_cache.invalidate_all();
                     break;
                 }
             }
@@ -1841,6 +1984,14 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
+                let invalidate_all = matches!(
+                    &request,
+                    locations::Request::AdvanceMove(_)
+                        | locations::Request::CompleteArchive { .. }
+                        | locations::Request::RecordingRetention(_)
+                        | locations::Request::RecordingRecovery(_)
+                );
+                let finalized_recording = matches!(&request, locations::Request::Finalize(_));
                 let result = pollster::block_on(async {
                     if let locations::Request::RecordingRecovery(
                         locations::recording_recovery::Action::Begin(pending, _),
@@ -1856,6 +2007,23 @@ fn run_catalog(
                     }
                     locations::execute(&connection, request, deadline).await
                 });
+                if let Ok(ref loc_reply) = result {
+                    if invalidate_all {
+                        read_cache.invalidate_all();
+                    } else if finalized_recording {
+                        if let locations::Reply::Location(Some(loc)) = loc_reply
+                            && loc.object.kind == locations::Kind::Recording
+                        {
+                            pollster::block_on(refresh_finalized_recording_cache(
+                                &connection,
+                                read_cache,
+                                &loc.object.id,
+                            ));
+                        } else {
+                            read_cache.invalidate_all();
+                        }
+                    }
+                }
                 let fatal = result
                     .as_ref()
                     .is_err_and(|error| error.is::<locations::FatalTransaction>());
@@ -1864,6 +2032,7 @@ fn run_catalog(
                     tracing::error!(
                         "volume catalog transaction state is unknown; stopping catalog writer"
                     );
+                    read_cache.invalidate_all();
                     break;
                 }
             }
@@ -1872,12 +2041,16 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(maintenance::jobs::recovery::recover(
+                let result = pollster::block_on(maintenance::jobs::recovery::recover(
                     &connection,
                     &intent_epoch,
                     &archive,
                     deadline,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ReindexRecording {
                 expected,
@@ -1887,7 +2060,7 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(readers::ensure_idle(&readers).and_then(|()| {
+                let result = readers::ensure_idle(&readers).and_then(|()| {
                     pollster::block_on(maintenance::reconciliation::reindex::apply(
                         &connection,
                         &expected,
@@ -1896,7 +2069,11 @@ fn run_catalog(
                         evidence,
                         deadline,
                     ))
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ReconcileMissing {
                 expected,
@@ -1904,14 +2081,18 @@ fn run_catalog(
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(readers::ensure_idle(&readers).and_then(|()| {
+                let result = readers::ensure_idle(&readers).and_then(|()| {
                     pollster::block_on(maintenance::reconciliation::remove_missing(
                         &connection,
                         &expected,
                         revision,
                         deadline,
                     ))
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::DeletionWork {
                 actor,
@@ -1928,6 +2109,9 @@ fn run_catalog(
                     action,
                     deadline,
                 ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
                 let _ = reply.send(result);
             }
             Command::ClaimRecordings {
@@ -1942,17 +2126,25 @@ fn run_catalog(
                     maintenance::jobs::claims::reserve(&connection, &actor, &id, named, deadline)
                         .await
                 });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
                 let _ = reply.send(result);
             }
             Command::DeletionIntent { request, reply } => {
-                let _ = reply.send(pollster::block_on(maintenance::jobs::execute(
+                let result = pollster::block_on(maintenance::jobs::execute(
                     &connection,
                     &intent_epoch,
                     request,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::UpsertRecording { recording, reply } => {
-                let _ = reply.send(pollster::block_on(async {
+                let snapshot = recording.clone();
+                let result = pollster::block_on(async {
                     readers::ensure_path_change_idle(
                         &connection,
                         &readers,
@@ -1961,34 +2153,106 @@ fn run_catalog(
                     )
                     .await?;
                     upsert_recording(&connection, recording).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.on_upsert_recording(&snapshot);
+                }
+                let _ = reply.send(result);
             }
             Command::InsertFragment { fragment, reply } => {
-                let _ = reply.send(pollster::block_on(insert_fragment(&connection, fragment)));
+                let span = (
+                    fragment.start_ms,
+                    fragment
+                        .start_ms
+                        .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
+                    fragment.byte_len,
+                );
+                let fence = read_cache.begin_fragment_stats_write();
+                let result = pollster::block_on(insert_fragment_and_record(&connection, fragment));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(
+                            fence,
+                            stream_id.as_deref(),
+                            &[span],
+                            finalized,
+                        );
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        read_cache.abort_fragment_stats_write();
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::InsertFragmentWithKeyframe {
                 fragment,
                 keyframe,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_fragment_with_keyframe(
+                let span = (
+                    fragment.start_ms,
+                    fragment
+                        .start_ms
+                        .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX)),
+                    fragment.byte_len,
+                );
+                let fence = read_cache.begin_fragment_stats_write();
+                let result = pollster::block_on(insert_fragment_with_keyframe(
                     &connection,
                     fragment,
                     keyframe,
-                )));
+                ));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(
+                            fence,
+                            stream_id.as_deref(),
+                            &[span],
+                            finalized,
+                        );
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        read_cache.abort_fragment_stats_write();
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::InsertFragmentsWithKeyframes { items, reply } => {
-                let _ = reply.send(pollster::block_on(insert_fragments_with_keyframes(
-                    &connection,
-                    items,
-                )));
+                let spans: Vec<(i64, i64, u64)> = items
+                    .iter()
+                    .map(|(fragment, _)| {
+                        (
+                            fragment.start_ms,
+                            fragment.start_ms.saturating_add(
+                                i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX),
+                            ),
+                            fragment.byte_len,
+                        )
+                    })
+                    .collect();
+                let fence = read_cache.begin_fragment_stats_write();
+                let result =
+                    pollster::block_on(insert_fragments_with_keyframes(&connection, items));
+                match result {
+                    Ok((stream_id, finalized)) => {
+                        read_cache.record_fragments(fence, stream_id.as_deref(), &spans, finalized);
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        read_cache.abort_fragment_stats_write();
+                        let _ = reply.send(Err(error));
+                    }
+                }
             }
             Command::Relocation { request, reply } => {
-                let _ = reply.send(pollster::block_on(relocation::dispatch(
-                    &connection,
-                    &readers,
-                    request,
-                )));
+                let result =
+                    pollster::block_on(relocation::dispatch(&connection, &readers, request));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::FinalizedRelocation {
                 source,
@@ -2024,11 +2288,15 @@ fn run_catalog(
                 finalized,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_path_change_idle(&connection, &readers, &recording_id, &path)
                         .await?;
                     update_recording_path(&connection, &recording_id, &path, finalized).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::FragmentsInRange {
                 stream_id,
@@ -2061,28 +2329,29 @@ fn run_catalog(
                 publication,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_event(
-                    &connection,
-                    event,
-                    publication,
-                )));
+                let result = pollster::block_on(insert_event(&connection, event, publication));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::CloseEvent {
                 id,
                 end_time_ms,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(close_event(
-                    &connection,
-                    &id,
-                    end_time_ms,
-                )));
+                let result = pollster::block_on(close_event(&connection, &id, end_time_ms));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::CloseNativeEvents { endings, reply } => {
-                let _ = reply.send(pollster::block_on(close_native_events(
-                    &connection,
-                    &endings,
-                )));
+                let result = pollster::block_on(close_native_events(&connection, &endings));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::AttachEventThumbnail {
                 id,
@@ -2090,24 +2359,36 @@ fn run_catalog(
                 byte_len,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(attach_event_thumbnail(
+                let result = pollster::block_on(attach_event_thumbnail(
                     &connection,
                     &id,
                     &thumbnail_filename,
                     byte_len,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::DetachEventThumbnail { id, reply } => {
-                let _ = reply.send(pollster::block_on(detach_event_thumbnail(&connection, &id)));
+                let result = pollster::block_on(detach_event_thumbnail(&connection, &id));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::DetachEventThumbnailFile {
                 thumbnail_filename,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(detach_event_thumbnail_file(
+                let result = pollster::block_on(detach_event_thumbnail_file(
                     &connection,
                     &thumbnail_filename,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::EventThumbnailFilenames { reply } => {
                 let _ = reply.send(pollster::block_on(event_thumbnail_filenames(&connection)));
@@ -2138,10 +2419,11 @@ fn run_catalog(
                 )));
             }
             Command::UpsertOperationalEvent { event, reply } => {
-                let _ = reply.send(pollster::block_on(upsert_operational_event(
-                    &connection,
-                    event,
-                )));
+                let result = pollster::block_on(upsert_operational_event(&connection, event));
+                if result.is_ok() {
+                    read_cache.invalidate_open_operational_events();
+                }
+                let _ = reply.send(result);
             }
             Command::OperationalEventsInRange {
                 camera_id,
@@ -2155,9 +2437,6 @@ fn run_catalog(
                     start_ms,
                     end_ms,
                 )));
-            }
-            Command::OpenOperationalEvents { reply } => {
-                let _ = reply.send(pollster::block_on(open_operational_events(&connection)));
             }
             Command::LinkEventKeyframe { link, reply } => {
                 let _ = reply.send(pollster::block_on(link_event_keyframe(&connection, link)));
@@ -2178,11 +2457,15 @@ fn run_catalog(
                 keyframes,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(insert_backfilled_keyframes(
+                let result = pollster::block_on(insert_backfilled_keyframes(
                     &connection,
                     &recording_id,
                     keyframes,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::BackfillRecordingIdentity {
                 recording_stream_id,
@@ -2190,22 +2473,30 @@ fn run_catalog(
                 logical_stream_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(backfill_recording_identity(
+                let result = pollster::block_on(backfill_recording_identity(
                     &connection,
                     &recording_stream_id,
                     &source_id,
                     &logical_stream_id,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::DeleteRecording {
                 recording_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_recording_idle(&connection, &readers, &recording_id, "")
                         .await?;
                     delete_recording(&connection, &recording_id).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::ClaimCleanupCandidate { filter, reply } => {
                 let claim = claim_cleanup_candidate(&connection, &readers, &filter);
@@ -2219,31 +2510,40 @@ fn run_catalog(
                 reason,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(async {
+                let result = pollster::block_on(async {
                     readers::ensure_recording_idle(&connection, &readers, &recording_id, "")
                         .await?;
                     complete_cleanup(&connection, &recording_id, reason).await
-                }));
+                });
+                if result.is_ok() {
+                    read_cache.invalidate_all();
+                }
+                let _ = reply.send(result);
             }
             Command::CancelCleanup {
                 recording_id,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(cancel_cleanup(
-                    &connection,
-                    &recording_id,
-                )));
+                let result = pollster::block_on(cancel_cleanup(&connection, &recording_id));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::SetRecordingProtected {
                 recording_id,
                 protected,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(set_recording_protected(
+                let result = pollster::block_on(set_recording_protected(
                     &connection,
                     &recording_id,
                     protected,
-                )));
+                ));
+                if result.is_ok() {
+                    read_cache.invalidate_stats();
+                }
+                let _ = reply.send(result);
             }
             Command::ReplaceEventSearchTerms {
                 event_id,
@@ -2290,9 +2590,6 @@ fn run_catalog(
                 };
                 let _ = reply.send(outcome);
             }
-            Command::Stats { reply } => {
-                let _ = reply.send(pollster::block_on(catalog_stats(&connection)));
-            }
             Command::Analytics(command) => {
                 pollster::block_on(analytics::execute_write(&connection, command));
             }
@@ -2310,14 +2607,17 @@ fn run_catalog(
             }
             Command::Shutdown => break,
         }
+        maybe_checkpoint_wal(&connection, &mut last_checkpoint);
     }
 }
 
 fn run_search_catalog(
     connection: turso::Connection,
     rx: Receiver<SearchCommand>,
+    read_cache: &CatalogReadCache,
     semantic_available: &AtomicBool,
 ) {
+    pollster::block_on(warm_read_cache(&connection, read_cache));
     while let Ok(command) = rx.recv() {
         match command {
             SearchCommand::Maintenance(request) => maintenance::read(&connection, request),
@@ -2364,13 +2664,70 @@ fn run_search_catalog(
                 bucket_ms,
                 reply,
             } => {
-                let _ = reply.send(pollster::block_on(availability_ranges_in_range(
+                let result = if bucket_ms == DAY_MS as u64 {
+                    pollster::block_on(day_availability_with_cache(
+                        &connection,
+                        read_cache,
+                        &stream_id,
+                        start_ms,
+                        end_ms,
+                    ))
+                } else {
+                    pollster::block_on(availability_ranges_in_range(
+                        &connection,
+                        &stream_id,
+                        start_ms,
+                        end_ms,
+                        bucket_ms,
+                    ))
+                };
+                let _ = reply.send(result);
+            }
+            SearchCommand::TimelineRanges {
+                stream_id,
+                start_ms,
+                end_ms,
+                reply,
+            } => {
+                let _ = reply.send(pollster::block_on(timeline_ranges_with_cache(
                     &connection,
+                    read_cache,
                     &stream_id,
                     start_ms,
                     end_ms,
-                    bucket_ms,
                 )));
+            }
+            SearchCommand::BucketedTimelineRanges {
+                stream_id,
+                start_ms,
+                end_ms,
+                bucket_ms,
+                reply,
+            } => {
+                let bucket_i64 = match to_i64(bucket_ms, "availability bucket") {
+                    Ok(bucket) => bucket,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
+                };
+                let result = pollster::block_on(timeline_ranges_with_cache(
+                    &connection,
+                    read_cache,
+                    &stream_id,
+                    start_ms,
+                    end_ms,
+                ))
+                .map(|ranges| read_cache::bucketize_ranges(&ranges, start_ms, end_ms, bucket_i64));
+                let _ = reply.send(result);
+            }
+            SearchCommand::OpenOperationalEvents { reply } => {
+                let generation = read_cache.operational_events_generation();
+                let result = pollster::block_on(open_operational_events(&connection));
+                if let Ok(ref events) = result {
+                    read_cache.store_open_operational_events(generation, events.clone());
+                }
+                let _ = reply.send(result);
             }
             SearchCommand::Coverage {
                 start_ms,
@@ -2399,6 +2756,14 @@ fn run_search_catalog(
                     tolerance_ms,
                 )));
             }
+            SearchCommand::Stats { reply } => {
+                let generation = read_cache.stats_generation();
+                let result = pollster::block_on(catalog_stats(&connection));
+                if let Ok(ref stats) = result {
+                    read_cache.store_stats(generation, stats.clone());
+                }
+                let _ = reply.send(result);
+            }
             SearchCommand::Shutdown => break,
         }
     }
@@ -2418,7 +2783,12 @@ async fn legacy_recordings_without_keyframes(
                                                  AND k.fragment_sequence = f.sequence
                                                 WHERE f.recording_id = r.id AND k.recording_id IS NULL
                                         ),
-                                        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL
+                                        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
+                                        r.finalized_at_ms IS NULL
+                                            OR r.ended_at_ms IS NULL
+                                            OR r.file_bytes IS NULL
+                                            OR r.file_bytes <= 0
+                                            OR r.file_identity IS NULL
              FROM recording_files AS r
              WHERE NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
                AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id=r.id)
@@ -2438,6 +2808,7 @@ async fn legacy_recordings_without_keyframes(
             cleanup_pending: row.get::<i64>(3)? != 0,
             needs_keyframe_backfill: row.get::<i64>(4)? != 0,
             needs_finalization_refresh: row.get::<i64>(5)? != 0,
+            needs_file_metadata_refresh: row.get::<i64>(6)? != 0,
         });
     }
     Ok(recordings)
@@ -2534,9 +2905,16 @@ async fn backfill_recording_file_sizes(
     connection: &turso::Connection,
     recordings: &[LegacyRecording],
 ) -> anyhow::Result<()> {
+    let mut pending = recordings
+        .iter()
+        .filter(|recording| recording.finalized && recording.needs_file_metadata_refresh)
+        .peekable();
+    if pending.peek().is_none() {
+        return Ok(());
+    }
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        for recording in recordings.iter().filter(|recording| recording.finalized) {
+        for recording in pending {
             let Ok(metadata) = std::fs::metadata(&recording.path) else {
                 continue;
             };
@@ -2889,8 +3267,9 @@ async fn find_cleanup_candidate(
                    AND NOT EXISTS (SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=recording_files.source_id)
                    AND NOT EXISTS (SELECT 1 FROM recording_retention_decisions d
                                    WHERE d.recording_id=recording_files.id AND d.deadline_ms>?1)
-                   AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state!='cancelled'
-                       AND (a.object_id=recording_files.id OR a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE))
+                   -- ponytail: Split id vs path checks so Turso seeks object_id and destination_path indexes instead of scanning every active allocation.
+                   AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
+                   AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
                    AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims
                                    WHERE recording_id = recording_files.id AND active = 1)
                    AND NOT EXISTS (SELECT 1 FROM archive_replicas a
@@ -2928,8 +3307,8 @@ async fn pending_cleanup_candidate(
              WHERE finalized = 1 AND protected = 0 AND cleanup_pending = 1
                AND NOT EXISTS (SELECT 1 FROM archive_replicas a
                                WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
-               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state!='cancelled'
-                   AND (a.object_id=recording_files.id OR a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE))
+               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
+               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
              ORDER BY started_at_ms, id
              LIMIT 1",
             (),
@@ -3857,73 +4236,155 @@ async fn insert_fragment(
     Ok(())
 }
 
+async fn insert_fragment_and_record(
+    connection: &turso::Connection,
+    fragment: CatalogFragment,
+) -> anyhow::Result<(Option<String>, bool)> {
+    let recording_id = fragment.recording_id.clone();
+    insert_fragment(connection, fragment).await?;
+    let mut rows = connection
+        .query(
+            "SELECT stream_id, finalized FROM recording_files WHERE id = ?1",
+            [recording_id.as_str()],
+        )
+        .await?;
+    let meta = match rows.next().await? {
+        Some(row) => (Some(row.get::<String>(0)?), row.get::<i64>(1)? != 0),
+        None => (None, false),
+    };
+    Ok(meta)
+}
+
+async fn refresh_finalized_recording_cache(
+    connection: &turso::Connection,
+    read_cache: &CatalogReadCache,
+    recording_id: &str,
+) {
+    let Ok(mut rows) = connection
+        .query(
+            "SELECT stream_id, started_at_ms, ended_at_ms FROM recording_files WHERE id = ?1",
+            [recording_id],
+        )
+        .await
+    else {
+        read_cache.invalidate_all();
+        return;
+    };
+    match rows.next().await {
+        Ok(Some(row)) => {
+            if let (Ok(stream_id), Ok(started_at_ms), Ok(ended_at_ms)) = (
+                row.get::<String>(0),
+                row.get::<i64>(1),
+                row.get::<Option<i64>>(2),
+            ) {
+                read_cache.on_finalize_recording(
+                    &stream_id,
+                    recording_id,
+                    started_at_ms,
+                    ended_at_ms,
+                );
+                return;
+            }
+            read_cache.invalidate_all();
+        }
+        _ => read_cache.invalidate_all(),
+    }
+}
+
 async fn insert_fragment_with_keyframe(
     connection: &turso::Connection,
     fragment: CatalogFragment,
     keyframe: CatalogKeyframe,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Option<String>, bool)> {
     insert_fragments_with_keyframes(connection, vec![(fragment, keyframe)]).await
 }
 
 async fn insert_fragments_with_keyframes(
     connection: &turso::Connection,
     items: Vec<(CatalogFragment, CatalogKeyframe)>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Option<String>, bool)> {
     let Some((first, _)) = items.first() else {
-        return Ok(());
+        return Ok((None, false));
     };
     let recording_id = first.recording_id.clone();
     connection.execute_batch("BEGIN IMMEDIATE").await?;
-    let result = async {
-        for (fragment, keyframe) in items {
-            insert_fragment(connection, fragment).await?;
-            connection
-                .execute(
-                    "INSERT INTO recording_keyframes (
-                         recording_id, fragment_sequence, byte_offset, byte_len
-                     ) VALUES (?1, ?2, ?3, ?4)",
-                    turso::params![
-                        keyframe.recording_id.clone(),
-                        to_i64(keyframe.fragment_sequence, "keyframe fragment sequence")?,
-                        to_i64(keyframe.byte_offset, "keyframe byte offset")?,
-                        to_i64(keyframe.byte_len, "keyframe byte length")?,
-                    ],
-                )
-                .await?;
-            reconcile_events_for_fragment(
-                connection,
-                &keyframe.recording_id,
-                keyframe.fragment_sequence,
-            )
-            .await?;
-        }
-        let mut rows = connection
-            .query(
-                "SELECT finalized FROM recording_files WHERE id = ?1",
-                turso::params![recording_id.clone()],
-            )
-            .await?;
-        let finalized = rows
-            .next()
-            .await?
-            .map(|row| row.get::<i64>(0))
-            .transpose()?
-            .is_some_and(|value| value != 0);
-        drop(rows);
-        if finalized {
-            rebuild_recording_coverage(connection, &recording_id).await?;
-            bump_catalog_revision(connection).await?;
-        }
-        anyhow::Ok(())
-    }
-    .await;
+    let result = insert_batch_items(connection, &recording_id, items).await;
     match result {
-        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+        Ok(meta) => {
+            connection.execute_batch("COMMIT").await?;
+            Ok(meta)
+        }
         Err(error) => {
             let _ = connection.execute_batch("ROLLBACK").await;
             Err(error)
         }
     }
+}
+
+async fn insert_batch_items(
+    connection: &turso::Connection,
+    recording_id: &str,
+    items: Vec<(CatalogFragment, CatalogKeyframe)>,
+) -> anyhow::Result<(Option<String>, bool)> {
+    for (fragment, keyframe) in &items {
+        anyhow::ensure!(
+            fragment.recording_id == recording_id && keyframe.recording_id == recording_id,
+            "fragment batch contains mismatched recording id"
+        );
+    }
+    let mut file_rows = connection
+        .query(
+            "SELECT stream_id, source_id, logical_stream_id, finalized FROM recording_files WHERE id = ?1",
+            turso::params![recording_id],
+        )
+        .await?;
+    let (stream_id, event_identity, finalized) = match file_rows.next().await? {
+        Some(row) => {
+            let stream_id = row.get::<String>(0)?;
+            let source_id = row.get::<Option<String>>(1)?;
+            let logical_stream_id = row.get::<Option<String>>(2)?;
+            let finalized = row.get::<i64>(3)? != 0;
+            (Some(stream_id), source_id.zip(logical_stream_id), finalized)
+        }
+        None => (None, None, false),
+    };
+    drop(file_rows);
+    for (fragment, keyframe) in items {
+        let sequence = fragment.sequence;
+        let start_ms = fragment.start_ms;
+        let duration_ms = to_i64(fragment.duration_ms, "fragment duration")?;
+        insert_fragment(connection, fragment).await?;
+        connection
+            .execute(
+                "INSERT INTO recording_keyframes (
+                     recording_id, fragment_sequence, byte_offset, byte_len
+                 ) VALUES (?1, ?2, ?3, ?4)",
+                turso::params![
+                    keyframe.recording_id.clone(),
+                    to_i64(keyframe.fragment_sequence, "keyframe fragment sequence")?,
+                    to_i64(keyframe.byte_offset, "keyframe byte offset")?,
+                    to_i64(keyframe.byte_len, "keyframe byte length")?,
+                ],
+            )
+            .await?;
+        if let Some((source_id, stream_id)) = &event_identity {
+            reconcile_events_for_window(
+                connection,
+                source_id,
+                stream_id,
+                recording_id,
+                sequence,
+                start_ms,
+                duration_ms,
+            )
+            .await?;
+        }
+    }
+    if finalized {
+        rebuild_recording_coverage(connection, recording_id).await?;
+        bump_catalog_revision(connection).await?;
+    }
+    Ok((stream_id, finalized))
 }
 
 async fn update_recording_path(
@@ -4068,6 +4529,126 @@ impl std::fmt::Display for FragmentWindowLimit {
 
 impl std::error::Error for FragmentWindowLimit {}
 
+const MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS: usize = 32;
+const FRAGMENT_MEDIA_COLUMNS: &str =
+    "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id";
+
+fn catalog_media_fragment_from_row(row: &turso::Row) -> anyhow::Result<CatalogMediaFragment> {
+    Ok(CatalogMediaFragment {
+        recording_id: row.get(0)?,
+        recording_started_at_ms: row.get(1)?,
+        path: row.get(2)?,
+        init_offset: to_u64(row.get(3)?, "initialization offset")?,
+        init_len: to_u64(row.get(4)?, "initialization length")?,
+        sequence: to_u64(row.get(5)?, "fragment sequence")?,
+        start_ms: row.get(6)?,
+        duration_ms: to_u64(row.get(7)?, "fragment duration")?,
+        byte_offset: to_u64(row.get(8)?, "fragment byte offset")?,
+        byte_len: to_u64(row.get(9)?, "fragment byte length")?,
+        archive: None,
+    })
+}
+
+async fn populate_fragment_archives(
+    connection: &turso::Connection,
+    fragments: &mut [CatalogMediaFragment],
+) -> anyhow::Result<()> {
+    let mut archives: BTreeMap<String, Option<archive_playback::ArchiveRead>> = BTreeMap::new();
+    for fragment in fragments {
+        let archive = if let Some(cached) = archives.get(&fragment.recording_id) {
+            cached.clone()
+        } else {
+            let archive = archive_playback::read(connection, &fragment.recording_id).await?;
+            archives.insert(fragment.recording_id.clone(), archive.clone());
+            archive
+        };
+        fragment.archive = archive;
+    }
+    Ok(())
+}
+
+async fn query_media_fragments(
+    connection: &turso::Connection,
+    sql: &str,
+    params: impl turso::IntoParams,
+) -> anyhow::Result<Vec<CatalogMediaFragment>> {
+    let mut rows = connection.query(sql, params).await?;
+    let mut fragments = Vec::new();
+    while let Some(row) = rows.next().await? {
+        fragments.push(catalog_media_fragment_from_row(&row)?);
+    }
+    Ok(fragments)
+}
+
+/// Fetches the bounded fragment neighborhood around `anchor_ms` for exact frame stepping
+/// so dense GOPs across the full span do not trip the range-level 32-fragment ceiling.
+pub(super) async fn frame_step_fragments_in_window(
+    connection: &turso::Connection,
+    stream_id: &str,
+    start_ms: i64,
+    anchor_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<CatalogMediaFragment>> {
+    let covering_limit = i64::try_from(MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS + 1)?;
+    let covering_sql = format!(
+        "{FRAGMENT_MEDIA_COLUMNS}
+         WHERE r.stream_id = ?1
+           AND r.started_at_ms <= ?2
+           AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2
+           AND f.start_ms + f.duration_ms > ?2
+         ORDER BY f.start_ms, f.sequence LIMIT ?4"
+    );
+    let covering = query_media_fragments(
+        connection,
+        &covering_sql,
+        (stream_id, anchor_ms, end_ms, covering_limit),
+    )
+    .await?;
+    if covering.len() > MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS {
+        return Err(FragmentWindowLimit.into());
+    }
+
+    let previous_sql = format!(
+        "{FRAGMENT_MEDIA_COLUMNS}
+         WHERE r.stream_id = ?1
+           AND r.started_at_ms <= ?2
+           AND COALESCE(r.ended_at_ms, ?3) > ?4
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2
+           AND f.start_ms + f.duration_ms <= ?2
+           AND f.start_ms + f.duration_ms > ?4
+         ORDER BY f.start_ms + f.duration_ms DESC, f.start_ms DESC, f.sequence DESC LIMIT 1"
+    );
+    let mut fragments = query_media_fragments(
+        connection,
+        &previous_sql,
+        (stream_id, anchor_ms, end_ms, start_ms),
+    )
+    .await?;
+    fragments.extend(covering);
+
+    let next_sql = format!(
+        "{FRAGMENT_MEDIA_COLUMNS}
+         WHERE r.stream_id = ?1
+           AND r.started_at_ms < ?3
+           AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms > ?2
+           AND f.start_ms < ?3
+         ORDER BY f.start_ms ASC, f.sequence ASC LIMIT 1"
+    );
+    fragments.extend(
+        query_media_fragments(connection, &next_sql, (stream_id, anchor_ms, end_ms)).await?,
+    );
+    populate_fragment_archives(connection, &mut fragments).await?;
+    Ok(fragments)
+}
+
 pub(super) async fn media_fragments_in_range_with_limit(
     connection: &turso::Connection,
     stream_id: &str,
@@ -4080,53 +4661,28 @@ pub(super) async fn media_fragments_in_range_with_limit(
         "invalid bounded fragment limit"
     );
     let row_limit = maximum.map_or(-1, |maximum| i64::from(maximum) + 1);
+    let sql = format!(
+        "{FRAGMENT_MEDIA_COLUMNS}
+         WHERE r.stream_id = ?1
+           AND r.started_at_ms < ?3
+           AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms < ?3
+           AND f.start_ms + f.duration_ms > ?2
+         ORDER BY f.start_ms, f.sequence LIMIT ?4"
+    );
     let mut rows = connection
-        .query(
-            "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
-                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             WHERE r.stream_id = ?1
-               AND r.started_at_ms < ?3
-               AND COALESCE(r.ended_at_ms, ?3) > ?2
-               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3
-               AND f.start_ms + f.duration_ms > ?2
-             ORDER BY f.start_ms, f.sequence LIMIT ?4",
-            (stream_id, start_ms, end_ms, row_limit),
-        )
+        .query(&sql, (stream_id, start_ms, end_ms, row_limit))
         .await?;
     let mut fragments = Vec::new();
     while let Some(row) = rows.next().await? {
-        fragments.push(CatalogMediaFragment {
-            recording_id: row.get(0)?,
-            recording_started_at_ms: row.get(1)?,
-            path: row.get(2)?,
-            init_offset: to_u64(row.get(3)?, "initialization offset")?,
-            init_len: to_u64(row.get(4)?, "initialization length")?,
-            sequence: to_u64(row.get(5)?, "fragment sequence")?,
-            start_ms: row.get(6)?,
-            duration_ms: to_u64(row.get(7)?, "fragment duration")?,
-            byte_offset: to_u64(row.get(8)?, "fragment byte offset")?,
-            byte_len: to_u64(row.get(9)?, "fragment byte length")?,
-            archive: None,
-        });
+        fragments.push(catalog_media_fragment_from_row(&row)?);
         if maximum.is_some_and(|maximum| fragments.len() > maximum as usize) {
             return Err(FragmentWindowLimit.into());
         }
     }
     drop(rows);
-    let mut archives: BTreeMap<String, Option<archive_playback::ArchiveRead>> = BTreeMap::new();
-    for fragment in &mut fragments {
-        let archive = if let Some(cached) = archives.get(&fragment.recording_id) {
-            cached.clone()
-        } else {
-            let archive = archive_playback::read(connection, &fragment.recording_id).await?;
-            archives.insert(fragment.recording_id.clone(), archive.clone());
-            archive
-        };
-        fragment.archive = archive;
-    }
+    populate_fragment_archives(connection, &mut fragments).await?;
     Ok(fragments)
 }
 
@@ -4435,6 +4991,368 @@ async fn availability_ranges_in_range(
     let mut ranges = Vec::new();
     while let Some(row) = rows.next().await? {
         ranges.push((row.get(0)?, row.get(1)?));
+    }
+    Ok(ranges)
+}
+
+async fn warm_read_cache(connection: &turso::Connection, cache: &CatalogReadCache) {
+    let timeline_epoch = cache.timeline_epoch();
+    if let Ok(Some(streams)) = load_all_stream_timelines(connection).await {
+        cache.store_warm_timelines(timeline_epoch, streams);
+    }
+    let stats_gen = cache.stats_generation();
+    if let Ok(stats) = catalog_stats(connection).await {
+        cache.store_stats(stats_gen, stats);
+    }
+    let op_gen = cache.operational_events_generation();
+    if let Ok(events) = open_operational_events(connection).await {
+        cache.store_open_operational_events(op_gen, events);
+    }
+}
+
+async fn timeline_ranges_with_cache(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    if let Some(cached) = cache.timeline_ranges(stream_id, start_ms, end_ms) {
+        return Ok(cached);
+    }
+    if cache.can_cache_stream(stream_id)
+        && let Some(timeline) = load_and_store_stream_timeline(connection, cache, stream_id).await?
+    {
+        return Ok(read_cache::slice_ranges(&timeline.ranges, start_ms, end_ms));
+    }
+    query_ranged_timeline_fallback(connection, stream_id, start_ms, end_ms).await
+}
+
+async fn day_availability_with_cache(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    if let Some(cached) = cache.day_availability_ranges(stream_id, start_ms, end_ms) {
+        return Ok(cached);
+    }
+    if cache.can_cache_stream(stream_id)
+        && let Some(timeline) = load_and_store_stream_timeline(connection, cache, stream_id).await?
+    {
+        return Ok(read_cache::compute_day_buckets(
+            &timeline.finalized_day_buckets,
+            &timeline.open_file_spans,
+            start_ms,
+            end_ms,
+        ));
+    }
+    availability_ranges_in_range(
+        connection,
+        stream_id,
+        start_ms,
+        end_ms,
+        u64::try_from(DAY_MS).unwrap_or(86_400_000),
+    )
+    .await
+}
+
+async fn load_and_store_stream_timeline(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+    stream_id: &str,
+) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
+    let epoch_before = cache.timeline_epoch();
+    let Some(timeline) = load_stream_timeline(connection, stream_id).await? else {
+        return Ok(None);
+    };
+    cache.store_stream_timeline(epoch_before, stream_id.to_owned(), timeline.clone());
+    Ok(Some(timeline))
+}
+
+async fn load_all_stream_timelines(
+    connection: &turso::Connection,
+) -> anyhow::Result<Option<std::collections::HashMap<String, read_cache::CachedStreamTimeline>>> {
+    let mut streams = std::collections::HashMap::new();
+    let mut oversized = std::collections::HashSet::new();
+    if !load_all_coverage_ranges(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    if !load_all_pending_fragments(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    if !load_all_file_spans(connection, &mut streams, &mut oversized).await? {
+        return Ok(None);
+    }
+    for entry in streams.values_mut() {
+        entry.day_buckets_ready = true;
+    }
+    Ok(Some(streams))
+}
+
+async fn load_all_coverage_ranges(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.finalized = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY r.stream_id, c.start_ms, c.end_ms",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_all_pending_fragments(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY r.stream_id, f.start_ms, f.sequence",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_all_file_spans(
+    connection: &turso::Connection,
+    streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
+    oversized: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.stream_id, r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+             FROM recording_files AS r
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM recording_maintenance_claims
+                 WHERE recording_id = r.id AND active = 1
+             )",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let stream_id: String = row.get(0)?;
+        if oversized.contains(&stream_id) {
+            continue;
+        }
+        if !streams.contains_key(&stream_id) && streams.len() >= read_cache::READ_CACHE_MAX_STREAMS
+        {
+            return Ok(false);
+        }
+        let entry = streams.entry(stream_id.clone()).or_default();
+        read_cache::record_file_span(
+            entry,
+            row.get(1)?,
+            row.get::<i64>(2)? != 0,
+            row.get(3)?,
+            row.get(4)?,
+        );
+        if !read_cache::stream_within_bounds(entry) {
+            streams.remove(&stream_id);
+            oversized.insert(stream_id);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_timeline(
+    connection: &turso::Connection,
+    stream_id: &str,
+) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
+    let mut entry = read_cache::CachedStreamTimeline::default();
+    if !load_stream_coverage_ranges(connection, stream_id, &mut entry.ranges).await? {
+        return Ok(None);
+    }
+    if !load_stream_pending_fragments(connection, stream_id, &mut entry.ranges).await? {
+        return Ok(None);
+    }
+    if !load_stream_file_spans(connection, stream_id, &mut entry).await? {
+        return Ok(None);
+    }
+    entry.day_buckets_ready = true;
+    Ok(Some(entry))
+}
+
+async fn load_stream_coverage_ranges(
+    connection: &turso::Connection,
+    stream_id: &str,
+    ranges: &mut Vec<(i64, i64)>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.stream_id = ?1
+               AND r.finalized = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY c.start_ms, c.end_ms",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
+        if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_pending_fragments(
+    connection: &turso::Connection,
+    stream_id: &str,
+    ranges: &mut Vec<(i64, i64)>,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE r.stream_id = ?1
+               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY f.start_ms, f.sequence",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
+        if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn load_stream_file_spans(
+    connection: &turso::Connection,
+    stream_id: &str,
+    entry: &mut read_cache::CachedStreamTimeline,
+) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+             FROM recording_files AS r
+             WHERE r.stream_id = ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )",
+            [stream_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        read_cache::record_file_span(
+            entry,
+            row.get(0)?,
+            row.get::<i64>(1)? != 0,
+            row.get(2)?,
+            row.get(3)?,
+        );
+        if !read_cache::stream_within_bounds(entry) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn query_ranged_timeline_fallback(
+    connection: &turso::Connection,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<(i64, i64)>> {
+    let mut ranges = Vec::new();
+    let mut coverage_rows = connection
+        .query(
+            "SELECT c.start_ms, c.end_ms
+             FROM recording_coverage_ranges AS c
+             JOIN recording_files AS r ON r.id = c.recording_id
+             WHERE r.stream_id = ?1
+               AND r.finalized = 1
+               AND c.start_ms < ?3
+               AND c.end_ms > ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY c.start_ms, c.end_ms",
+            (stream_id, start_ms, end_ms),
+        )
+        .await?;
+    while let Some(row) = coverage_rows.next().await? {
+        let clamped_start = row.get::<i64>(0)?.max(start_ms);
+        let clamped_end = row.get::<i64>(1)?.min(end_ms);
+        read_cache::insert_coalesced_range(&mut ranges, clamped_start, clamped_end);
+    }
+    drop(coverage_rows);
+
+    let mut pending_rows = connection
+        .query(
+            "SELECT f.start_ms, f.start_ms + f.duration_ms
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE r.stream_id = ?1
+               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND r.started_at_ms < ?3
+               AND COALESCE(r.ended_at_ms, ?3) > ?2
+               AND f.start_ms < ?3
+               AND f.start_ms + f.duration_ms > ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY f.start_ms, f.sequence",
+            (stream_id, start_ms, end_ms),
+        )
+        .await?;
+    while let Some(row) = pending_rows.next().await? {
+        let clamped_start = row.get::<i64>(0)?.max(start_ms);
+        let clamped_end = row.get::<i64>(1)?.min(end_ms);
+        read_cache::insert_coalesced_range(&mut ranges, clamped_start, clamped_end);
     }
     Ok(ranges)
 }
@@ -4946,7 +5864,9 @@ mod coverage_tests {
         let root = coverage_dir("turso-recording-coverage");
         let catalog_path = root.join("recordings.db");
         let final_path = root.join("final.mp4");
+        let active_path = root.join("active.mp4");
         std::fs::write(&final_path, vec![0; 128]).unwrap();
+        std::fs::write(&active_path, vec![0; 32]).unwrap();
         let catalog = RecordingCatalog::open(&catalog_path).unwrap();
         let handle = catalog.handle();
         handle
@@ -5006,7 +5926,7 @@ mod coverage_tests {
                 logical_stream_id: Some("main".to_owned()),
                 started_at_ms: 1_200,
                 ended_at_ms: None,
-                path: root.join("active.mp4").to_string_lossy().into_owned(),
+                path: active_path.to_string_lossy().into_owned(),
                 init_offset: 0,
                 init_len: 8,
                 finalized: false,
@@ -5100,7 +6020,8 @@ mod coverage_tests {
         drop(handle);
         catalog.shutdown();
 
-        let reopened = RecordingCatalog::open(&catalog_path).unwrap();
+        let mut reopened = RecordingCatalog::open(&catalog_path).unwrap();
+        reopened.wait_for_maintenance();
         assert_eq!(reopened.handle().coverage(1_050..1_250).unwrap(), snapshot);
         reopened.shutdown();
         std::fs::remove_dir_all(root).unwrap();
@@ -5382,6 +6303,28 @@ async fn reconcile_events_for_fragment(
     };
     let start_ms = fragment.get::<i64>(2)?;
     let duration_ms = fragment.get::<i64>(3)?;
+    drop(fragment_rows);
+    reconcile_events_for_window(
+        connection,
+        &source_id,
+        &stream_id,
+        recording_id,
+        fragment_sequence,
+        start_ms,
+        duration_ms,
+    )
+    .await
+}
+
+async fn reconcile_events_for_window(
+    connection: &turso::Connection,
+    source_id: &str,
+    stream_id: &str,
+    recording_id: &str,
+    fragment_sequence: u64,
+    start_ms: i64,
+    duration_ms: i64,
+) -> anyhow::Result<()> {
     let mut events = connection
         .query(
             "SELECT id
@@ -5390,7 +6333,7 @@ async fn reconcile_events_for_fragment(
                AND (stream IS NULL OR stream = ?2)
                AND start_time_ms >= ?3
                AND start_time_ms < ?3 + ?4",
-            turso::params![source_id, stream_id.clone(), start_ms, duration_ms],
+            turso::params![source_id, stream_id, start_ms, duration_ms],
         )
         .await?;
     while let Some(event) = events.next().await? {
@@ -5404,7 +6347,7 @@ async fn reconcile_events_for_fragment(
                      fragment_sequence = excluded.fragment_sequence",
                 turso::params![
                     event.get::<String>(0)?,
-                    stream_id.clone(),
+                    stream_id,
                     recording_id,
                     to_i64(fragment_sequence, "fragment sequence")?,
                 ],
@@ -7324,27 +8267,54 @@ async fn resolve_scrub_keyframe(
 }
 
 async fn catalog_stats(connection: &turso::Connection) -> anyhow::Result<CatalogStats> {
+    // ponytail: Fold 12 full scans into four single-pass aggregate derived tables.
     let mut rows = connection
         .query(
             "SELECT
-                 (SELECT COUNT(*) FROM recording_files),
-                 (SELECT COUNT(*) FROM recording_files WHERE finalized = 1),
-                 (SELECT COUNT(*) FROM recording_files WHERE finalized = 0),
-                 (SELECT COUNT(*) FROM recording_files WHERE protected = 1),
-                 (SELECT COALESCE(SUM(file_bytes), 0)
-                  FROM (
-                      SELECT MAX(file_bytes) AS file_bytes
-                      FROM recording_files
-                      WHERE finalized = 1
-                      GROUP BY COALESCE(file_identity, 'path:' || path)
-                  )),
-                 (SELECT COUNT(*) FROM recording_fragments),
-                 (SELECT COALESCE(SUM(byte_len), 0) FROM recording_fragments),
-                 (SELECT COUNT(*) FROM recording_events),
-                 (SELECT COUNT(*) FROM recording_events WHERE end_time_ms IS NULL),
-                 (SELECT COUNT(*) FROM recording_events WHERE thumbnail_filename IS NOT NULL),
-                 (SELECT MIN(start_ms) FROM recording_fragments),
-                 (SELECT MAX(start_ms + duration_ms) FROM recording_fragments)",
+                 files.recording_files,
+                 files.finalized_files,
+                 files.active_files,
+                 files.protected_files,
+                 bytes.recording_bytes,
+                 frags.fragments,
+                 frags.fragment_bytes,
+                 events.events,
+                 events.open_events,
+                 events.event_thumbnails,
+                 frags.oldest_recording_at_ms,
+                 frags.newest_recording_at_ms
+             FROM (
+                 SELECT
+                     COUNT(*) AS recording_files,
+                     COALESCE(SUM(CASE WHEN finalized = 1 THEN 1 ELSE 0 END), 0) AS finalized_files,
+                     COALESCE(SUM(CASE WHEN finalized = 0 THEN 1 ELSE 0 END), 0) AS active_files,
+                     COALESCE(SUM(CASE WHEN protected = 1 THEN 1 ELSE 0 END), 0) AS protected_files
+                 FROM recording_files
+             ) files
+             CROSS JOIN (
+                 SELECT COALESCE(SUM(file_bytes), 0) AS recording_bytes
+                 FROM (
+                     SELECT MAX(file_bytes) AS file_bytes
+                     FROM recording_files
+                     WHERE finalized = 1
+                     GROUP BY COALESCE(file_identity, 'path:' || path)
+                 )
+             ) bytes
+             CROSS JOIN (
+                 SELECT
+                     COUNT(*) AS fragments,
+                     COALESCE(SUM(byte_len), 0) AS fragment_bytes,
+                     MIN(start_ms) AS oldest_recording_at_ms,
+                     MAX(start_ms + duration_ms) AS newest_recording_at_ms
+                 FROM recording_fragments
+             ) frags
+             CROSS JOIN (
+                 SELECT
+                     COUNT(*) AS events,
+                     COALESCE(SUM(CASE WHEN end_time_ms IS NULL THEN 1 ELSE 0 END), 0) AS open_events,
+                     COALESCE(SUM(CASE WHEN thumbnail_filename IS NOT NULL THEN 1 ELSE 0 END), 0) AS event_thumbnails
+                 FROM recording_events
+             ) events",
             turso::params![],
         )
         .await?;
@@ -9161,6 +10131,322 @@ pub(crate) mod tests {
         drop(writer.into_writer());
         (initialization, fragments)
     }
+
+    #[test]
+    fn startup_and_cleanup_queries_across_named_allocations_use_indexed_lookups() {
+        let root = std::env::temp_dir().join(format!("kp-index-perf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        catalog.shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            conn.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+            conn.execute(
+                "INSERT INTO storage_volume_bindings(id,generation,root,filesystem,root_identity,writable,minimum_free_bytes)
+                 VALUES('v1',1,'/tmp/v1','ntfs','fs1',1,0)",
+                (),
+            )
+            .await
+            .unwrap();
+
+            for chunk_start in (0..2_000_i64).step_by(50) {
+                let mut rf_vals = Vec::with_capacity(50);
+                let mut alloc_vals = Vec::with_capacity(50);
+                let mut cov_vals = Vec::with_capacity(50);
+                for i in chunk_start..(chunk_start + 50) {
+                    let id = format!("rec-{i:05}");
+                    let start = i * 1000;
+                    let end = start + 900;
+                    let p = format!("/tmp/v1/f{i:05}.mp4");
+                    rf_vals.push(format!(
+                        "('{id}','s1',{start},{end},'{p}',0,100,1,{end},1000)"
+                    ));
+                    alloc_vals.push(format!(
+                        "('op-{i:05}','recording','{id}','v1',1,'f{i:05}.mp4','{p}',1000,1000,'published')"
+                    ));
+                    cov_vals.push(format!("('{id}','s1',1,1000,900,1)"));
+                }
+                conn.execute_batch(&format!(
+                    "INSERT INTO recording_files(id,stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes) VALUES {};
+                     INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state) VALUES {};
+                     INSERT INTO recording_coverage_files(recording_id,stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES {};",
+                    rf_vals.join(","),
+                    alloc_vals.join(","),
+                    cov_vals.join(","),
+                ))
+                .await
+                .unwrap();
+            }
+            // Simulate a pre-fix catalog that carried the legacy `(kind)`-only partial index.
+            conn.execute_batch(
+                "DROP INDEX storage_active_recording_allocations;
+                 CREATE INDEX storage_active_recording_allocations ON storage_volume_allocations(kind)
+                     WHERE kind='recording' AND state!='cancelled';
+                 COMMIT;",
+            )
+            .await
+            .unwrap();
+        });
+        drop(conn);
+        drop(lease);
+
+        let reopen_started = std::time::Instant::now();
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        let reopen_elapsed = reopen_started.elapsed();
+        assert!(
+            reopen_elapsed < std::time::Duration::from_secs(2),
+            "reopening catalog across 2000 named allocations took {reopen_elapsed:?}"
+        );
+        reopened.shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            let query_started = std::time::Instant::now();
+            let legacy = legacy_recordings_without_keyframes(&conn).await.unwrap();
+            assert!(legacy.is_empty());
+            assert!(
+                find_cleanup_candidate(&conn, &CleanupFilter::default())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(pending_cleanup_candidate(&conn).await.unwrap().is_none());
+            let query_elapsed = query_started.elapsed();
+            assert!(
+                query_elapsed < std::time::Duration::from_secs(2),
+                "startup/cleanup queries across 2000 named allocations took {query_elapsed:?}"
+            );
+
+            async fn explain(conn: &turso::Connection, sql: &str) -> Vec<String> {
+                let mut plan_rows = conn.query(sql, ()).await.unwrap();
+                let mut plans = Vec::new();
+                while let Some(row) = plan_rows.next().await.unwrap() {
+                    plans.push(row.get::<String>(3).unwrap_or_default());
+                }
+                plans
+            }
+            let keyframe_plans = explain(
+                &conn,
+                "EXPLAIN QUERY PLAN
+                 SELECT r.id FROM recording_files AS r
+                 WHERE NOT EXISTS (SELECT 1 FROM storage_volume_allocations WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled')",
+            )
+            .await;
+            assert!(
+                keyframe_plans
+                    .iter()
+                    .any(|detail| detail.contains("object_id=?")),
+                "legacy keyframe query plan must seek by object_id: {keyframe_plans:?}"
+            );
+
+            let legacy_plans = explain(
+                &conn,
+                "EXPLAIN QUERY PLAN
+                 SELECT r.path, r.file_bytes
+                 FROM recording_files AS r
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM storage_volume_allocations AS a
+                     WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled'
+                 )",
+            )
+            .await;
+            assert!(
+                legacy_plans
+                    .iter()
+                    .any(|detail| detail.contains("object_id=?")),
+                "legacy_bytes query plan must seek object_id: {legacy_plans:?}"
+            );
+
+            let pending_move_plans = explain(
+                &conn,
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM (
+                     SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
+                     UNION ALL
+                     SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation
+                         WHERE q.done = 0 AND a.state = 'published'
+                     UNION ALL
+                     SELECT operation FROM storage_image_retirements WHERE acknowledged=0
+                     UNION ALL
+                     SELECT operation FROM storage_recording_retirements WHERE acknowledged=0
+                     UNION ALL
+                     SELECT operation FROM storage_recording_recovery WHERE mode='abandon' AND acknowledged=0
+                     UNION ALL
+                     SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state='reserved'
+                         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
+                     UNION ALL
+                     SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='thumbnail' AND a.state='reserved'
+                         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
+                         AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation=a.operation)
+                     UNION
+                     SELECT object_id FROM storage_export_cleanup WHERE acknowledged=0
+                     UNION
+                     SELECT i.object_id FROM storage_event_images i JOIN storage_volume_allocations a ON a.object_id=i.object_id AND a.kind='thumbnail'
+                         WHERE i.active=0 AND a.state='published'
+                         AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation=r.operation WHERE retired.object_id=i.object_id AND retired.kind='thumbnail')
+                         AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id=i.object_id AND current.active=1)
+                 ) WHERE id > 'op-00000' ORDER BY id LIMIT 64",
+            )
+            .await;
+            assert!(
+                !pending_move_plans.iter().any(|detail| {
+                    detail.contains("SCAN a")
+                        || detail.contains("SCAN i")
+                        || detail.contains("SCAN storage_volume_allocations")
+                        || detail.contains("SCAN storage_event_images")
+                }),
+                "PendingMoves query plan must use partial indexes on allocations and event images: {pending_move_plans:?}"
+            );
+        });
+        drop(conn);
+        drop(lease);
+
+        let checked = RecordingCatalog::open(&db_path).unwrap();
+        let handle = checked.handle();
+        let legacy_started = std::time::Instant::now();
+        assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
+        let locations::Reply::PendingMoves(pending_moves) = handle
+            .volume_location_read_only_retried(
+                locations::Request::PendingMoves(locations::moves::Page {
+                    after: None,
+                    limit: 64,
+                    include_terminal: false,
+                }),
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected PendingMoves reply");
+        };
+        assert!(pending_moves.is_empty());
+        assert!(
+            legacy_started.elapsed() < std::time::Duration::from_secs(2),
+            "legacy_recording_bytes and PendingMoves across 2000 allocations took {:?}",
+            legacy_started.elapsed()
+        );
+        drop(handle);
+        checked.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn catalog_stats_aggregates_files_fragments_and_events_across_concurrent_readers() {
+        let root = test_dir("turso-catalog-stats-aggregates");
+        let recording_a = root.join("a.mp4");
+        let recording_b = root.join("b.mp4");
+        let recording_c = root.join("c.mp4");
+        std::fs::write(&recording_a, vec![0; 120]).unwrap();
+        std::fs::hard_link(&recording_a, &recording_b).unwrap();
+        std::fs::write(&recording_c, vec![0; 80]).unwrap();
+
+        let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        assert_eq!(
+            handle.stats().unwrap(),
+            CatalogStats {
+                recording_files: 0,
+                finalized_files: 0,
+                active_files: 0,
+                protected_files: 0,
+                recording_bytes: 0,
+                fragments: 0,
+                fragment_bytes: 0,
+                events: 0,
+                open_events: 0,
+                event_thumbnails: 0,
+                oldest_recording_at_ms: None,
+                newest_recording_at_ms: None,
+            }
+        );
+
+        for (id, path, finalized) in [
+            ("rec-a", &recording_a, true),
+            ("rec-b", &recording_b, true),
+            ("rec-c", &recording_c, false),
+        ] {
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: id.to_owned(),
+                    stream_id: "front-door/main".to_owned(),
+                    source_id: Some("front-door".to_owned()),
+                    logical_stream_id: Some("main".to_owned()),
+                    started_at_ms: 1_000,
+                    ended_at_ms: finalized.then_some(5_000),
+                    path: path.to_string_lossy().into_owned(),
+                    init_offset: 0,
+                    init_len: 16,
+                    finalized: false,
+                })
+                .unwrap();
+            if finalized {
+                handle.update_recording_path(id, path, true).unwrap();
+            }
+        }
+        handle.set_recording_protected("rec-a", true).unwrap();
+        handle
+            .insert_fragment(CatalogFragment {
+                recording_id: "rec-a".to_owned(),
+                sequence: 1,
+                start_ms: 1_000,
+                duration_ms: 2_000,
+                byte_offset: 16,
+                byte_len: 400,
+                random_access: true,
+            })
+            .unwrap();
+        handle
+            .insert_fragment(CatalogFragment {
+                recording_id: "rec-c".to_owned(),
+                sequence: 2,
+                start_ms: 3_000,
+                duration_ms: 4_000,
+                byte_offset: 16,
+                byte_len: 600,
+                random_access: true,
+            })
+            .unwrap();
+
+        let mut open_event = test_event("evt-open", 1_500);
+        open_event.end_time_ms = None;
+        open_event.thumbnail_filename = Some("thumb.jpg".to_owned());
+        handle.insert_event(open_event).unwrap();
+        handle
+            .insert_event(test_event("evt-closed", 2_500))
+            .unwrap();
+
+        let expected = CatalogStats {
+            recording_files: 3,
+            finalized_files: 2,
+            active_files: 1,
+            protected_files: 1,
+            recording_bytes: 120,
+            fragments: 2,
+            fragment_bytes: 1_000,
+            events: 2,
+            open_events: 1,
+            event_thumbnails: 1,
+            oldest_recording_at_ms: Some(1_000),
+            newest_recording_at_ms: Some(7_000),
+        };
+        std::thread::scope(|scope| {
+            let reader_a = handle.clone();
+            let reader_b = handle.clone();
+            let worker_a = scope.spawn(move || reader_a.stats().unwrap());
+            let worker_b = scope.spawn(move || reader_b.stats().unwrap());
+            assert_eq!(worker_a.join().unwrap(), expected);
+            assert_eq!(worker_b.join().unwrap(), expected);
+        });
+
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Trailing removed:
 
     pub(super) async fn query_count(connection: &turso::Connection, sql: &str) -> i64 {
         connection

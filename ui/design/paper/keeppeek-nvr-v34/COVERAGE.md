@@ -56,13 +56,13 @@
 | `cameras.waiting.discovery`      | `visual-harness/.loki/reference/chrome.desktop/cameras.waiting.discovery.png`      | Approved `ba812d715a40c7430e8ea7ef431655aaf40b7a549ed973dad3883e6270d1beb2` |
 | `cameras.waiting.fleet-skeleton` | `visual-harness/.loki/reference/chrome.desktop/cameras.waiting.fleet-skeleton.png` | Approved `90f92f4835cdf61566f085539f3edd2583c49a40c28946c45ab735aa98f3b194` |
 | `events.empty.no-results`        | `visual-harness/.loki/reference/chrome.desktop/events.empty.no-results.png`        | Approved `a58881eb304c9f78e10d675547c68b16f4383754019192a4a162815038931189` |
-| `keep.desktop.calendar`          | `visual-harness/.loki/reference/chrome.desktop/keep.desktop.calendar.png`          | Approved `e192953cc22df1ef212112ae3a2293db3acaeb387f316d1f867655ad42cced40` |
+| `keep.desktop.calendar`          | `visual-harness/.loki/reference/chrome.desktop/keep.desktop.calendar.png`          | Approved `da533a94e5bd08893e99e0d5b471d6a7ff2a39078d777c1005db53a8946f6101` |
 | `keep.desktop.export-lifecycle`  | `visual-harness/.loki/reference/chrome.desktop/keep.desktop.export-lifecycle.png`  | Approved `3e015bb135de79a85a3b661b11ceb073ff23e9a7c824dd42aeb2c4bc58b4290a` |
 | `keep.waiting.cold-seek`         | `visual-harness/.loki/reference/chrome.desktop/keep.waiting.cold-seek.png`         | Approved `85bcb594d11464d3f0c0a06fb525a85a8c2ce84c604288f794b3f7a20e13550b` |
 | `peek.desktop.focus-history`     | `visual-harness/.loki/reference/chrome.desktop/peek.desktop.focus-history.png`     | Approved `d9df5deffcf00880c0ead49aa5b8056c525ab3042c4cefb38528697d09a9f5c3` |
 | `peek.desktop.history-keep`      | `visual-harness/.loki/reference/chrome.desktop/peek.desktop.history-keep.png`      | Approved `353243f1de4363cf3d9d8f29d4d8f8d8eaa761b6e84d19f781d3df05df39648f` |
 | `peek.waiting.first-keyframe`    | `visual-harness/.loki/reference/chrome.desktop/peek.waiting.first-keyframe.png`    | Approved `b41263a3034f5e4943a67825053acae19b6bc13d086ae187215ad70e51595e7f` |
-| `settings.mobile.administration` | `visual-harness/.loki/reference/chrome.mobile/settings.mobile.administration.png`  | Approved `2c9e0df9ee843765bf7e2ddecffbab59186934c701b447c9aa77a4954d4f85dc` |
+| `settings.mobile.administration` | `visual-harness/.loki/reference/chrome.mobile/settings.mobile.administration.png`  | Approved `ddafff1026f7fad6c4e8f8c4d9653d12ba928e17dc8ddd49ef6e78090ba972f3` |
 | `settings.waiting.applying`      | `visual-harness/.loki/reference/chrome.desktop/settings.waiting.applying.png`      | Approved `21053c2823fc72bd151e5dab22cbd8c49372e495f3b8ffb89907a4e4b3fa6509` |
 
 ## Deliberate Capability Gates

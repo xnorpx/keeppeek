@@ -152,7 +152,7 @@ Recordings use fragmented ISO MP4 (`.mp4.active` while recording, finalized to `
 
 ### Keep video codecs out of the core service
 
-KeepPeek is codec-aware (parsing H.264/H.265 framing, configuration, and keyframes) without bundling video decoders or encoders. Excluding codec packs avoids jurisdiction-dependent patent/licensing entanglement, large native attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (`Chrome`/`Chromium`, Windows `WebView2`, macOS `WKWebView`) and selects a compatible stream; keep an H.264 substream for universal playback, or attach an independent transcoder that publishes a compatible variant through the gateway. Optional silent MP4 timelapse export is capability-gated on a host-installed external `ffmpeg` binary rather than bundled codecs.
+KeepPeek is codec-aware (parsing H.264/H.265 framing, configuration, and keyframes) without bundling video decoders or encoders. Excluding codec packs avoids jurisdiction-dependent patent/licensing entanglement, large native attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (`Chrome`/`Chromium` — required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC — plus macOS `WKWebView`) and selects a compatible stream; keep an H.264 substream for universal playback, or attach an independent transcoder that publishes a compatible variant through the gateway. Optional silent MP4 timelapse export is capability-gated on a host-installed external `ffmpeg` binary rather than bundled codecs.
 
 ### Core stack, footprint, and cross-platform packaging
 

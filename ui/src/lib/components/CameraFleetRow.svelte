@@ -11,6 +11,7 @@
 		selected: boolean;
 		tabindex: number;
 		paperFrame?: boolean;
+		lastEvent?: { label: string; timestampMs: number } | null;
 		onselect: (selected: boolean) => void;
 		onfocus: () => void;
 		onkeydown: (event: KeyboardEvent) => void;
@@ -22,6 +23,7 @@
 		selected,
 		tabindex,
 		paperFrame = false,
+		lastEvent = null,
 		onselect,
 		onfocus,
 		onkeydown
@@ -59,6 +61,14 @@
 		if (presentation.recordingState === 'degraded') return 'bg-activity';
 		return 'bg-text-faint';
 	}
+
+	function formatLastEventTimestamp(timestampMs: number): string {
+		const ageMs = Math.max(0, Date.now() - timestampMs);
+		if (ageMs < 60_000) return 'just now';
+		if (ageMs < 3_600_000) return `${Math.floor(ageMs / 60_000)}m ago`;
+		if (ageMs < 86_400_000) return `${Math.floor(ageMs / 3_600_000)}h ago`;
+		return `${new Date(timestampMs).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+	}
 </script>
 
 <div
@@ -86,16 +96,16 @@
 			<a
 				data-fleet-focus={camera.id}
 				href={cameraHref}
-				class="block truncate text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="flex min-h-11 flex-col justify-center rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 				{tabindex}
 				{onfocus}
 				{onkeydown}
 			>
-				{label}
+				<span class="truncate text-sm font-medium">{label}</span>
+				<span class="truncate font-mono text-2xs {stateTextColor()}">
+					{presentation.state === 'healthy' ? detail : presentation.statusDetail}
+				</span>
 			</a>
-			<p class="truncate font-mono text-2xs {stateTextColor()}">
-				{presentation.state === 'healthy' ? detail : presentation.statusDetail}
-			</p>
 		</div>
 		<a
 			href={cameraHref}
@@ -108,7 +118,7 @@
 	<div
 		class="hidden h-full items-center md:grid {paperFrame
 			? 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_80px]'
-			: 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_60px]'}"
+			: 'grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px]'}"
 	>
 		<div>
 			<input
@@ -145,10 +155,14 @@
 				{presentation.transportDetail}
 			</p>
 		</div>
-		<div class="flex min-w-0 gap-1.5 overflow-hidden pr-4">
+		<div
+			class="flex min-w-0 pr-3 {paperFrame
+				? 'gap-1.5 overflow-hidden pr-4'
+				: 'flex-wrap items-center gap-1'}"
+		>
 			{#each presentation.streams as stream (stream)}
 				<span
-					class="shrink-0 rounded-xs border border-hairline bg-raised px-1.5 py-0.5 font-mono text-[10px] text-text-muted"
+					class="shrink-0 rounded-xs border border-hairline bg-raised px-1.5 py-0.5 font-mono text-[10px] leading-tight text-text-muted"
 				>
 					{stream}
 				</span>
@@ -170,14 +184,24 @@
 		<span class="font-mono text-[13px] {presentation.gbPerDay ? '' : 'text-text-faint'}">
 			{presentation.gbPerDay ?? '—'}
 		</span>
-		<div>
-			<p class="font-mono text-2xs text-text-faint">—</p>
-			<p class="text-2xs text-text-faint">Not reported</p>
+		<div class="min-w-0 pr-2">
+			{#if lastEvent}
+				<p
+					class="truncate font-mono text-2xs"
+					title={`${lastEvent.label} · ${new Date(lastEvent.timestampMs).toISOString()}`}
+				>
+					{formatLastEventTimestamp(lastEvent.timestampMs)}
+				</p>
+				<p class="truncate text-2xs text-text-faint capitalize">{lastEvent.label}</p>
+			{:else}
+				<p class="font-mono text-2xs text-text-faint">—</p>
+				<p class="text-2xs text-text-faint">Not reported</p>
+			{/if}
 		</div>
 		<div class="flex justify-end pr-2">
 			{#if presentation.state !== 'healthy' && presentation.state !== 'starting'}
 				<a
-					href={resolve('/system-health')}
+					href={resolve('/system-health/camera/[cameraId]', { cameraId: camera.id })}
 					class="inline-flex h-6 items-center rounded-sm border border-hairline-strong px-2 text-2xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 				>
 					Diagnose

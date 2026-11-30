@@ -5758,6 +5758,129 @@ fn collect_authorized_camera_scope(
     Ok((authorized_cameras, camera_groups))
 }
 
+fn normalize_camera_query_text(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn camera_name_matches_query(name: &str, normalized_query: &str) -> bool {
+    let normalized_name = normalize_camera_query_text(name);
+    if normalized_name == normalized_query {
+        return true;
+    }
+    let name_words: Vec<&str> = normalized_name.split_whitespace().collect();
+    let query_words: Vec<&str> = normalized_query.split_whitespace().collect();
+    if name_words.is_empty() || query_words.is_empty() {
+        return false;
+    }
+    if query_words.len() >= 2 && query_words.len() <= name_words.len() {
+        // Match full-phrase or multi-token word prefixes in order (e.g. "front ga" -> "Front Gate").
+        let mut cursor = 0usize;
+        for token in query_words {
+            if token.len() < 2 {
+                return false;
+            }
+            let Some(offset) = name_words[cursor..]
+                .iter()
+                .position(|word| word.starts_with(token))
+            else {
+                return false;
+            };
+            cursor += offset + 1;
+        }
+        return true;
+    }
+    // Single-token matches only trigger unambiguously on full-word single-word camera names (e.g. "deck").
+    query_words.len() == 1
+        && normalized_query.len() >= 3
+        && name_words.len() == 1
+        && name_words[0] == normalized_query
+}
+
+fn matching_camera_source_ids(
+    state: &ServerState,
+    allowed_sources: &[String],
+    normalized_text: &str,
+) -> Vec<String> {
+    if normalized_text.len() < 2 {
+        return Vec::new();
+    }
+    let mut matched = Vec::new();
+    for source_id in allowed_sources {
+        let Some(camera) = state.camera(source_id) else {
+            continue;
+        };
+        let matches_name = camera
+            .info
+            .name
+            .as_deref()
+            .is_some_and(|name| camera_name_matches_query(name, normalized_text));
+        if matches_name
+            || normalize_camera_query_text(&camera.info.id) == normalized_text
+            || normalize_camera_query_text(&camera.info.ip) == normalized_text
+        {
+            matched.push(camera.info.id);
+        }
+    }
+    matched.sort_unstable();
+    matched.dedup();
+    matched
+}
+
+fn expand_camera_name_text_predicates(
+    state: &ServerState,
+    authorized_cameras: &[String],
+    expression: crate::storage::search::expression::Expression<
+        crate::storage::search::predicate::Predicate,
+    >,
+) -> crate::storage::search::expression::Expression<crate::storage::search::predicate::Predicate> {
+    use crate::storage::search::{
+        expression::Expression,
+        predicate::{LabelField, Predicate},
+    };
+    match expression {
+        Expression::Predicate(Predicate::Text {
+            field: None,
+            prefix,
+        }) => {
+            let normalized = normalize_camera_query_text(&prefix);
+            let matched = matching_camera_source_ids(state, authorized_cameras, &normalized);
+            let text_leaf = Expression::Predicate(Predicate::Text {
+                field: None,
+                prefix,
+            });
+            if matched.is_empty() {
+                text_leaf
+            } else {
+                Expression::Or(vec![
+                    Expression::Predicate(Predicate::Label(LabelField::Camera, matched)),
+                    text_leaf,
+                ])
+            }
+        }
+        Expression::Predicate(other) => Expression::Predicate(other),
+        Expression::Not(child) => Expression::Not(Box::new(expand_camera_name_text_predicates(
+            state,
+            authorized_cameras,
+            *child,
+        ))),
+        Expression::And(children) => Expression::And(
+            children
+                .into_iter()
+                .map(|child| expand_camera_name_text_predicates(state, authorized_cameras, child))
+                .collect(),
+        ),
+        Expression::Or(children) => Expression::Or(
+            children
+                .into_iter()
+                .map(|child| expand_camera_name_text_predicates(state, authorized_cameras, child))
+                .collect(),
+        ),
+    }
+}
+
 fn execute_advanced_event_query(
     state: &ServerState,
     search: &EventSearch,
@@ -5782,19 +5905,18 @@ fn execute_advanced_event_query(
     .map_err(|error| {
         ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.message())
     })?;
-    let canonical_hash = crate::storage::search::predicate::canonical_hash(
-        advanced.expression_version,
-        &validated_expr,
-    );
     let normalized_summary =
         crate::storage::search::predicate::summarize_expression(&validated_expr);
     let semantic = event_search_proto::parse_semantic_ranking(advanced.semantic.as_ref())?;
     let (authorized_cameras, camera_groups) =
         collect_authorized_camera_scope(state, access, source_id, stream_id)?;
+    let expression = expand_camera_name_text_predicates(state, &authorized_cameras, validated_expr);
+    let canonical_hash =
+        crate::storage::search::predicate::canonical_hash(advanced.expression_version, &expression);
     search
         .search_advanced(crate::storage::EventAdvancedSearchQuery {
             expression_version: advanced.expression_version,
-            expression: validated_expr,
+            expression,
             canonical_hash,
             normalized_summary,
             authorized_cameras,
@@ -5950,10 +6072,29 @@ fn query_events(
                     diagnostics: None,
                 }
             } else {
+                // ponytail: Route camera display-name free-text queries to matching source_ids
+                // instead of scanning non-matching cameras; union with cross-camera text hits
+                // would require a multi-source cursor in storage/catalog.rs.
+                let matched_sources = metadata
+                    .text
+                    .as_deref()
+                    .map(|raw| {
+                        matching_camera_source_ids(
+                            state,
+                            &source_ids,
+                            &normalize_camera_query_text(raw),
+                        )
+                    })
+                    .unwrap_or_default();
+                let (effective_sources, effective_text) = if matched_sources.is_empty() {
+                    (source_ids, metadata.text)
+                } else {
+                    (matched_sources, None)
+                };
                 search
                     .search_metadata(EventMetadataQuery {
                         event_ids: metadata.event_ids,
-                        source_ids,
+                        source_ids: effective_sources,
                         event_types: metadata.event_types,
                         origins,
                         zones: metadata.zones,
@@ -5961,7 +6102,7 @@ fn query_events(
                         minimum_confidence: metadata.minimum_confidence,
                         confidence_bands,
                         image,
-                        text: metadata.text,
+                        text: effective_text,
                         stream_id: request.stream_id.clone(),
                         start_time_ms: start_ms,
                         end_time_ms: end_ms,
@@ -5985,21 +6126,62 @@ fn query_events(
                 ));
             }
             let field = text.field.map(storage_event_search_field).transpose()?;
-            search
-                .search_text(EventTextSearchQuery {
-                    query: query_text.to_owned(),
-                    field,
-                    source_id: request.source_id.clone(),
-                    stream_id: request.stream_id.clone(),
-                    start_time_ms: start_ms,
-                    end_time_ms: end_ms,
-                    preview_before_ms,
-                    preview_after_ms,
-                    page_size,
-                    page_token,
-                    workflow,
-                })
-                .map_err(|error| event_search_error("search event metadata", error))?
+            let matched_sources = if field.is_none() {
+                let (authorized_cameras, _) = collect_authorized_camera_scope(
+                    state,
+                    access,
+                    request.source_id.as_deref(),
+                    &request.stream_id,
+                )?;
+                matching_camera_source_ids(
+                    state,
+                    &authorized_cameras,
+                    &normalize_camera_query_text(query_text),
+                )
+            } else {
+                Vec::new()
+            };
+            if !matched_sources.is_empty() {
+                search
+                    .search_metadata(EventMetadataQuery {
+                        event_ids: Vec::new(),
+                        source_ids: matched_sources,
+                        event_types: Vec::new(),
+                        origins: Vec::new(),
+                        zones: Vec::new(),
+                        include_missing_zone: false,
+                        minimum_confidence: None,
+                        confidence_bands: Vec::new(),
+                        image: EventImageFilter::Any,
+                        text: None,
+                        stream_id: request.stream_id.clone(),
+                        start_time_ms: start_ms,
+                        end_time_ms: end_ms,
+                        preview_before_ms,
+                        preview_after_ms,
+                        page_size,
+                        page_token,
+                        include_preview_keyframes: false,
+                        workflow,
+                    })
+                    .map_err(|error| event_search_error("search event metadata", error))?
+            } else {
+                search
+                    .search_text(EventTextSearchQuery {
+                        query: query_text.to_owned(),
+                        field,
+                        source_id: request.source_id.clone(),
+                        stream_id: request.stream_id.clone(),
+                        start_time_ms: start_ms,
+                        end_time_ms: end_ms,
+                        preview_before_ms,
+                        preview_after_ms,
+                        page_size,
+                        page_token,
+                        workflow,
+                    })
+                    .map_err(|error| event_search_error("search event metadata", error))?
+            }
         }
         Some(proto::query_events::Search::Semantic(semantic)) => search
             .search_semantic(EventSemanticSearchQuery {
@@ -7382,7 +7564,9 @@ fn query_stored_media_timeline(
                 } else {
                     let queried = if bucket_ms > 0 {
                         catalog
-                            .availability_ranges_in_range(&stream_id, start_ms, end_ms, bucket_ms)
+                            .bucketed_timeline_ranges_in_range(
+                                &stream_id, start_ms, end_ms, bucket_ms,
+                            )
                             .map_err(|error| {
                                 ControlCommandError::new(
                                     proto::ErrorCode::Internal,
@@ -7392,7 +7576,7 @@ fn query_stored_media_timeline(
                             })?
                     } else {
                         catalog
-                            .media_fragments_in_range(&stream_id, start_ms, end_ms)
+                            .timeline_ranges_in_range(&stream_id, start_ms, end_ms)
                             .map_err(|error| {
                                 ControlCommandError::new(
                                     proto::ErrorCode::Internal,
@@ -7400,14 +7584,6 @@ fn query_stored_media_timeline(
                                     format!("unable to query recording availability: {error}"),
                                 )
                             })?
-                            .into_iter()
-                            .map(|fragment| {
-                                let end = fragment.start_ms.saturating_add(
-                                    i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX),
-                                );
-                                (fragment.start_ms.max(start_ms), end.min(end_ms))
-                            })
-                            .collect()
                     };
                     physical_ranges.insert(stream_id, queried.clone());
                     queried
@@ -8482,10 +8658,11 @@ fn profile_summaries(profiles: &[MediaProfile]) -> Vec<ProfileSummary> {
             framerate: profile.video.as_ref().map(|video| video.framerate),
             bitrate_kbps: profile.video.as_ref().and_then(|video| video.bitrate_kbps),
             gop: profile.video.as_ref().and_then(|video| video.gov_length),
-            h264_profile: profile
-                .video
-                .as_ref()
-                .and_then(|video| video.h264_profile.clone()),
+            h264_profile: profile.video.as_ref().and_then(|video| {
+                (video.encoding == crate::cameras::VideoEncoding::H264)
+                    .then(|| video.h264_profile.clone())
+                    .flatten()
+            }),
             audio: profile.audio.as_ref().map(|audio| AudioProfileSummary {
                 encoding: audio.encoding.to_string(),
                 sample_rate: audio.sample_rate,
@@ -9833,17 +10010,21 @@ impl ServerState {
     fn camera_info(&self, camera: &CameraEntry) -> CameraInfo {
         let mut info = camera.info.clone();
         info.capabilities.two_way_audio = camera.speaker_available();
-        if let Ok(ip) = info.ip.parse()
-            && let Some(evidence) = self.health.events.snapshot(ip)
-        {
-            info.capabilities.events |=
-                evidence.pull_capable || evidence.metadata_available || !evidence.kinds.is_empty();
-            info.capabilities.analytics |= evidence.kinds.iter().any(|kind| {
-                !matches!(
-                    kind.as_str(),
-                    "motion" | "tamper" | "digital_input" | "audio_detected" | "video_loss"
-                )
-            });
+        if let Ok(ip) = info.ip.parse() {
+            if !self.webrtc.live_audio_sources(ip).is_empty() {
+                info.capabilities.audio = true;
+            }
+            if let Some(evidence) = self.health.events.snapshot(ip) {
+                info.capabilities.events |= evidence.pull_capable
+                    || evidence.metadata_available
+                    || !evidence.kinds.is_empty();
+                info.capabilities.analytics |= evidence.kinds.iter().any(|kind| {
+                    !matches!(
+                        kind.as_str(),
+                        "motion" | "tamper" | "digital_input" | "audio_detected" | "video_loss"
+                    )
+                });
+            }
         }
         if camera.configuration.events.mode == crate::cameras::events::EventMode::Disabled
             || !self.health.events.enabled(camera.configuration.ip)
@@ -9933,6 +10114,37 @@ impl ServerState {
                 break;
             }
         }
+    }
+
+    fn apply_reolink_profiles(&self, previous: &CameraEntry, profiles: &[MediaProfile]) {
+        let mut summaries = profile_summaries(profiles);
+        let mut cameras = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = cameras
+            .iter_mut()
+            .find(|camera| camera.info.id == previous.info.id)
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision)
+            || summaries.is_empty()
+        {
+            return;
+        }
+        for summary in &mut summaries {
+            if summary.audio.is_none()
+                && let Some(existing) = camera
+                    .info
+                    .profiles
+                    .iter()
+                    .find(|existing| existing.stream == summary.stream)
+            {
+                summary.audio.clone_from(&existing.audio);
+            }
+        }
+        camera.info.profiles = summaries;
     }
 
     pub fn with_camera_config_path(mut self, config_path: PathBuf) -> Self {
@@ -11367,9 +11579,21 @@ fn authenticate_api_bearer(
                 classification.reason,
             );
             let response = if failure == AuthenticationFailure::RateLimited {
+                tracing::warn!(
+                    url = %request.url(),
+                    client = %classification.effective_address,
+                    reason = failure.as_str(),
+                    "HTTP API request rate-limited with 429",
+                );
                 api_status(429, "remote authentication is temporarily rate limited")
                     .with_additional_header("Retry-After", "60")
             } else {
+                tracing::warn!(
+                    url = %request.url(),
+                    client = %classification.effective_address,
+                    reason = failure.as_str(),
+                    "HTTP API authentication failed with 401",
+                );
                 api_status(401, "Bearer access key is required or invalid")
             };
             return Err(response);
@@ -11584,6 +11808,11 @@ fn register_api_session(
     if !authentication::active(state, &identity.principal, now_at, now_ms) {
         drop(owners);
         state.webrtc.close_api_session(session_id);
+        tracing::warn!(
+            session_id = %session_id,
+            principal_id = %identity.principal.id(),
+            "POST /create rejected with 401: authentication expired during session creation",
+        );
         return Err(api_status(
             401,
             "authentication expired during session creation",
@@ -11607,6 +11836,12 @@ fn register_api_session(
     {
         drop(owners);
         state.webrtc.close_api_session(session_id);
+        tracing::warn!(
+            session_id = %session_id,
+            previous_session_id = %previous,
+            principal_id = %identity.principal.id(),
+            "POST /create rejected with 401: previous session cannot be resumed",
+        );
         return Err(api_status(401, "the previous session cannot be resumed"));
     }
     owners.insert(session_id, record);
@@ -11915,6 +12150,10 @@ fn log_stream(
             Instant::now(),
             i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
         ) {
+            tracing::warn!(
+                principal_id = %identity.principal.id(),
+                "GET /logs rejected with 401: authentication expired during stream creation",
+            );
             return api_status(401, "authentication expired during stream creation");
         }
         streams.push(HttpStreamCancellation {
@@ -12372,9 +12611,54 @@ fn project_camera_snapshot(
             .router_status
             .map(|status| format!("{:?}", status.lifecycle).to_lowercase()),
         last_error,
-        configured_profiles: camera.info.profiles.clone(),
+        configured_profiles: effective_configured_profiles(&camera.info.profiles, &video_streams),
         streams: projected_streams,
     }
+}
+
+fn effective_configured_profiles(
+    configured: &[ProfileSummary],
+    video_streams: &[&StreamHealth],
+) -> Vec<ProfileSummary> {
+    configured
+        .iter()
+        .cloned()
+        .map(|mut profile| {
+            if let Some(observed) = video_streams.iter().find(|stream| {
+                normalized_video_stream_id(&stream.ingress.report.kind)
+                    == Some(profile.stream.as_str())
+            }) {
+                if let Some(codec) = observed
+                    .ingress
+                    .report
+                    .codec
+                    .as_deref()
+                    .filter(|codec| !codec.trim().is_empty())
+                {
+                    profile.encoding = Some(codec.to_owned());
+                    if !codec.eq_ignore_ascii_case("h264") {
+                        profile.h264_profile = None;
+                    }
+                }
+                if let Some(resolution) = observed
+                    .ingress
+                    .report
+                    .resolution
+                    .as_deref()
+                    .filter(|resolution| !resolution.trim().is_empty())
+                {
+                    profile.resolution = Some(resolution.to_owned());
+                }
+                if profile.framerate.is_none_or(|fps| fps <= 0.0)
+                    && observed.ingress.report.expected_fps.is_finite()
+                    && observed.ingress.report.expected_fps > 0.0
+                {
+                    profile.framerate = Some(observed.ingress.report.expected_fps);
+                }
+            }
+            profile
+        })
+        .collect()
 }
 
 fn server_health_status(issues: &[HealthIssue]) -> &'static str {
@@ -25043,6 +25327,345 @@ mod tests {
         state.upsert_camera(camera_entry(&config, None));
         state.apply_camera_metadata(&previous, &probe);
         assert!(state.camera("192.0.2.81").unwrap().info.model.is_none());
+    }
+
+    fn test_camera_config(
+        ip: &str,
+        display_name: Option<&str>,
+        backend: CameraBackend,
+    ) -> CameraConfig {
+        CameraConfig {
+            events: Default::default(),
+            ip: ip.parse().unwrap(),
+            name: None,
+            display_name: display_name.map(ToOwned::to_owned),
+            manufacturer: None,
+            username: "admin".to_owned(),
+            password: "secret".to_owned(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend,
+            transport: CameraTransport::Tcp,
+            record_generic_motion_events: false,
+            recording_mode: Default::default(),
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+        }
+    }
+
+    #[test]
+    fn configured_profiles_reflect_observed_live_h265_codec_over_stale_onvif_h264() {
+        let config = Config::default();
+        let storage = StorageConfig::default();
+        let camera = test_camera_config("192.0.2.121", None, CameraBackend::ReoProto);
+        let state = ServerState::new(
+            &config,
+            &HashMap::from([("cameras".to_owned(), vec![camera])]),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        );
+        let entry = state.camera("192.0.2.121").unwrap();
+        let stale_onvif = crate::cameras::ProbedOnvifCamera {
+            onvif_port: 8000,
+            event_service: None,
+            device: crate::cameras::DeviceInfo::default(),
+            profiles: vec![crate::cameras::MediaProfile {
+                token: "Profile000".to_owned(),
+                name: "Profile000_MainStream".to_owned(),
+                stream_uri: None,
+                snapshot_uri: None,
+                video: Some(crate::cameras::VideoConfig {
+                    encoding: crate::cameras::VideoEncoding::H264,
+                    width: 3840,
+                    height: 2160,
+                    framerate: 25.0,
+                    bitrate_kbps: Some(8192),
+                    quality: None,
+                    gov_length: Some(25),
+                    h264_profile: Some("Main".to_owned()),
+                }),
+                audio: None,
+            }],
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+        };
+        state.apply_camera_metadata(&entry, &stale_onvif);
+        let refreshed = state.camera("192.0.2.121").unwrap();
+        assert_eq!(refreshed.info.profiles[0].encoding.as_deref(), Some("h264"));
+
+        let stream = crate::stats::StreamHealthReport {
+            report: crate::stats::StreamReport {
+                kind: "video_main".to_owned(),
+                session_duration_ms: 1_000,
+                codec: Some("h265".to_owned()),
+                resolution: Some("3840x2160".to_owned()),
+                fps: 25.0,
+                expected_fps: 25.0,
+                kf_fps: 1.0,
+                kbps: 8_000.0,
+                max_frame_kb: 200.0,
+                gap_min_ms: 39.0,
+                gap_avg_ms: 40.0,
+                gap_max_ms: 45.0,
+                jitter_samples: 10,
+                jitter_p50_ms: 40.0,
+                jitter_p99_ms: 44.0,
+                frames: Some(25),
+                bytes: Some(1_000_000),
+                keyframes: Some(1),
+                reconnects: Some(0),
+                drops: Some(0),
+                errors: Some(0),
+            },
+            updated_at_ms: 1_000,
+            report_age_ms: 10,
+            frame_updated_at_ms: Some(1_000),
+            frame_age_ms: Some(10),
+            keyframe_updated_at_ms: Some(1_000),
+            keyframe_age_ms: Some(10),
+            recent_reconnects: 0,
+            recent_drops: 0,
+            recent_errors: 0,
+        };
+        let context = CameraProjectionContext {
+            router_status: None,
+            recording_health: &HashMap::new(),
+            battery_wake: None,
+            storage_config: &storage,
+            uptime_seconds: 10,
+        };
+        let info = state.camera_info(&refreshed);
+        let health = project_camera_snapshot(&refreshed, info, vec![stream], &context);
+        assert_eq!(
+            health.configured_profiles[0].encoding.as_deref(),
+            Some("h265")
+        );
+        assert_eq!(health.configured_profiles[0].h264_profile, None);
+
+        state.apply_reolink_profiles(
+            &refreshed,
+            &[crate::cameras::MediaProfile {
+                token: "0_main".to_owned(),
+                name: "mainStream".to_owned(),
+                stream_uri: None,
+                snapshot_uri: None,
+                video: Some(crate::cameras::VideoConfig {
+                    encoding: crate::cameras::VideoEncoding::H265,
+                    width: 3840,
+                    height: 2160,
+                    framerate: 25.0,
+                    bitrate_kbps: Some(8192),
+                    quality: None,
+                    gov_length: Some(1),
+                    h264_profile: Some("High".to_owned()),
+                }),
+                audio: None,
+            }],
+        );
+        let updated = state.camera("192.0.2.121").unwrap();
+        assert_eq!(updated.info.profiles[0].encoding.as_deref(), Some("h265"));
+        assert_eq!(updated.info.profiles[0].h264_profile, None);
+    }
+
+    #[test]
+    fn free_text_event_search_matches_configured_camera_display_names() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-camera-name-search-{}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        for (id, camera_id, start_time_ms) in [
+            ("ev-front", "192.0.2.10", 1_000_000_i64),
+            ("ev-back", "192.0.2.20", 1_000_500_i64),
+        ] {
+            handle
+                .insert_event(TimelineEvent {
+                    id: id.to_owned(),
+                    revision: 1,
+                    camera_id: camera_id.to_owned(),
+                    stream: Some("main".to_owned()),
+                    source: EventSource::KeepPeek,
+                    kind: "person".to_owned(),
+                    start_time_ms,
+                    end_time_ms: Some(start_time_ms + 100),
+                    confidence: Some(0.95),
+                    bbox: None,
+                    bbox_attachment_id: None,
+                    zone: None,
+                    text: None,
+                    payload: None,
+                    attachments: Vec::new(),
+                    canonical_attachment_id: None,
+                    icon_key: "person".to_owned(),
+                    rejected_icon_key: None,
+                    thumbnail_filename: None,
+                })
+                .unwrap();
+        }
+        let thumbnail_root = directory.join("event-thumbnails");
+        std::fs::create_dir_all(&thumbnail_root).unwrap();
+        let event_store = EventStore::new(handle.clone(), &thumbnail_root, 0).unwrap();
+
+        let front = test_camera_config("192.0.2.10", Some("Front Gate"), CameraBackend::Auto);
+        let back = test_camera_config("192.0.2.20", Some("Backyard"), CameraBackend::Auto);
+
+        let config = Config::default();
+        let storage = StorageConfig::default();
+        let mut state = ServerState::new(
+            &config,
+            &HashMap::from([("cameras".to_owned(), vec![front, back])]),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        );
+        state.catalog = Some(handle);
+        state.events = Some(event_store);
+
+        let access = crate::access::CameraAccess::unrestricted();
+        let run_query = |query_id: &str, search: proto::query_events::Search| -> Vec<String> {
+            let (_, messages) = query_events(
+                &state,
+                proto::QueryEvents {
+                    query_id: query_id.to_owned(),
+                    search: Some(search),
+                    stream_id: "main".to_owned(),
+                    start_time: Some(millis_timestamp(999_000)),
+                    end_time: Some(millis_timestamp(1_002_000)),
+                    page_size: 10,
+                    channel: proto::DataChannelKind::ReliableData as i32,
+                    ..Default::default()
+                },
+                &access,
+                None,
+                event_search::EventSearchQueryPrincipal {
+                    is_admin: true,
+                    policy_revision: 0,
+                    workflow_actor: None,
+                },
+                None,
+            )
+            .unwrap();
+            messages
+                .into_iter()
+                .filter_map(|message| {
+                    let Some(proto::message::Message::EventSearch(search_message)) =
+                        message.message.message
+                    else {
+                        return None;
+                    };
+                    let Some(proto::event_search_message::Message::Result(result)) =
+                        search_message.message
+                    else {
+                        return None;
+                    };
+                    result.hit.map(|hit| hit.event_id)
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            run_query(
+                "meta-front-gate",
+                proto::query_events::Search::Metadata(proto::EventMetadataSearch {
+                    source_ids: vec!["192.0.2.10".to_owned(), "192.0.2.20".to_owned()],
+                    text: Some("Front Gate".to_owned()),
+                    ..Default::default()
+                }),
+            ),
+            vec!["ev-front".to_owned()]
+        );
+        assert!(
+            run_query(
+                "meta-back-only",
+                proto::query_events::Search::Metadata(proto::EventMetadataSearch {
+                    source_ids: vec!["192.0.2.20".to_owned()],
+                    text: Some("Front Gate".to_owned()),
+                    ..Default::default()
+                }),
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            run_query(
+                "text-front-gate",
+                proto::query_events::Search::Text(proto::EventTextSearch {
+                    query: "front gate".to_owned(),
+                    field: None,
+                }),
+            ),
+            vec!["ev-front".to_owned()]
+        );
+        assert_eq!(
+            run_query(
+                "adv-front-gate",
+                proto::query_events::Search::Advanced(proto::EventAdvancedSearch {
+                    expression_version: 1,
+                    expression: Some(proto::EventSearchExpression {
+                        node: Some(proto::event_search_expression::Node::Predicate(
+                            proto::EventSearchPredicate {
+                                kind: Some(proto::event_search_predicate::Kind::Text(
+                                    proto::EventTextPredicate {
+                                        prefix: "Front Gate".to_owned(),
+                                        field: None,
+                                    },
+                                )),
+                            },
+                        )),
+                    }),
+                    semantic: None,
+                    include_preview_keyframes: false,
+                }),
+            ),
+            vec!["ev-front".to_owned()]
+        );
+        // Short/substring/IP fragments ("1", "192", "at") must never hijack cross-camera text search.
+        for non_camera_query in ["1", "192", "at", "or"] {
+            assert!(
+                matching_camera_source_ids(
+                    &state,
+                    &["192.0.2.10".to_owned(), "192.0.2.20".to_owned()],
+                    &normalize_camera_query_text(non_camera_query),
+                )
+                .is_empty(),
+                "expected query '{non_camera_query}' not to hijack camera matching"
+            );
+            assert!(
+                run_query(
+                    &format!("meta-no-hijack-{non_camera_query}"),
+                    proto::query_events::Search::Metadata(proto::EventMetadataSearch {
+                        source_ids: vec!["192.0.2.10".to_owned(), "192.0.2.20".to_owned()],
+                        text: Some(non_camera_query.to_owned()),
+                        ..Default::default()
+                    }),
+                )
+                .is_empty(),
+                "metadata text search '{non_camera_query}' should not match untagged events"
+            );
+            assert!(
+                run_query(
+                    &format!("text-no-hijack-{non_camera_query}"),
+                    proto::query_events::Search::Text(proto::EventTextSearch {
+                        query: non_camera_query.to_owned(),
+                        field: None,
+                    }),
+                )
+                .is_empty(),
+                "free-text search '{non_camera_query}' should not match untagged events"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

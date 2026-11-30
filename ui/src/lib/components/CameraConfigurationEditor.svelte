@@ -172,7 +172,7 @@
 					{camera.ip} · Blank username and password fields keep the current secret.
 				</p>
 			</div>
-			<Button type="button" variant="ghost" size="sm" onclick={oncancel}>
+			<Button type="button" variant="ghost" size="sm" class="max-md:min-h-11" onclick={oncancel}>
 				<XIcon /> Close
 			</Button>
 		</header>
@@ -331,8 +331,14 @@
 		</p>
 	{/if}
 	<footer class="mt-4 flex flex-wrap justify-end gap-2 border-t border-hairline px-4 py-4">
-		<Button type="button" variant="outline" onclick={oncancel} disabled={saving}>Cancel</Button>
-		<Button type="submit" disabled={saving}>
+		<Button
+			type="button"
+			variant="outline"
+			class="max-md:min-h-11"
+			onclick={oncancel}
+			disabled={saving}>Cancel</Button
+		>
+		<Button type="submit" class="max-md:min-h-11" disabled={saving}>
 			{#if saving}<RefreshCwIcon class="animate-spin" />{:else}<SaveIcon />{/if}
 			{saving ? 'Saving camera settings' : 'Save camera settings'}
 		</Button>

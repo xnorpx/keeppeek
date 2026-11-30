@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RecordingEvent, RecordingSegment } from './types';
 import {
+	MAX_SWIMLANE_CAMERAS,
 	classifyExportCandidates,
 	createEventExportRange,
 	createExportRange,
@@ -213,5 +214,8 @@ describe('Keep modes', () => {
 		expect(window.endMs).toBe(hour + 45 * 60_000);
 		expect(window.lanes).toHaveLength(8);
 		expect(window.lanes[0].availability.available).toHaveLength(1);
+
+		const expanded = createSwimlaneWindow(inputs, hour + 37 * 60_000, MAX_SWIMLANE_CAMERAS);
+		expect(expanded.lanes).toHaveLength(10);
 	});
 });

@@ -163,6 +163,59 @@ fn read_only_retry_enforces_attempt_deadline_and_error_boundaries() {
 }
 
 #[test]
+fn idempotent_retry_replays_reserve_on_unconfirmed_outcome() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = test_dir("idempotent-retry");
+    let (write_tx, write_rx) = mpsc::sync_channel(1);
+    let (search_tx, _search_rx) = mpsc::sync_channel(1);
+    let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
+    let attempts = AtomicUsize::new(0);
+    let attempts_ref = &attempts;
+    let request = Request::Reserve(reserve("op-1", "primary", 1, 64));
+    let expected = Reply::Reserved {
+        operation: "op-1".into(),
+        bytes: 64,
+    };
+    let result = std::thread::scope(|scope| {
+        let reply_expected = expected.clone();
+        scope.spawn(move || {
+            while let Ok(Command::VolumeLocation { reply, .. }) = write_rx.recv() {
+                let index = attempts_ref.fetch_add(1, Ordering::AcqRel);
+                match index {
+                    0 | 1 => drop(reply),
+                    _ => {
+                        let _ = reply.send(Ok(reply_expected.clone()));
+                    }
+                }
+            }
+        });
+        let outcome = handle.volume_location_idempotent_retried(request, None);
+        drop(handle);
+        outcome
+    });
+    assert_eq!(result.unwrap(), expected);
+    assert_eq!(attempts.load(Ordering::Acquire), 3);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[should_panic(expected = "idempotent location request")]
+fn idempotent_retry_rejects_non_idempotent_request() {
+    let (write_tx, _write_rx) = mpsc::sync_channel(1);
+    let (search_tx, _search_rx) = mpsc::sync_channel(1);
+    let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
+    let _ = handle.volume_location_idempotent_retried(
+        Request::SetDraining {
+            volume: "primary".into(),
+            generation: 1,
+            draining: true,
+        },
+        None,
+    );
+}
+
+#[test]
 #[should_panic(expected = "read-only location request")]
 fn read_only_retry_rejects_mutating_request() {
     let (write_tx, _write_rx) = mpsc::sync_channel(1);

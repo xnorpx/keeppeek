@@ -11,6 +11,7 @@
 		stream: 'main' | 'sub';
 		previewAvailable: boolean;
 		privacyActive?: boolean;
+		listenMuted?: boolean;
 		commandTransportAvailable?: boolean;
 		paperFrame?: boolean;
 	};
@@ -21,6 +22,7 @@
 		stream,
 		previewAvailable,
 		privacyActive = false,
+		listenMuted = false,
 		commandTransportAvailable = false,
 		paperFrame = false
 	}: Props = $props();
@@ -57,9 +59,10 @@
 >
 	{#if !paperFrame}
 		<header class="flex min-h-12 items-center gap-2 border-b border-hairline px-4">
-			<RadioIcon class="size-4 text-primary-soft" />
-			<h2 id="overview-heading" class="text-sm font-semibold">Live preview</h2>
-			<span class="ml-auto font-mono text-2xs tracking-caps text-text-faint"
+			<RadioIcon class="size-4 shrink-0 text-primary-soft" />
+			<h2 id="overview-heading" class="shrink-0 text-sm font-semibold">Live preview</h2>
+			<span class="min-w-0 truncate text-xs text-text-muted">· {label}</span>
+			<span class="ml-auto shrink-0 font-mono text-2xs tracking-caps text-text-faint"
 				>{stream.toUpperCase()}</span
 			>
 		</header>
@@ -67,7 +70,9 @@
 	<div
 		class={paperFrame
 			? 'flex h-[394px] w-[1130px] gap-5'
-			: 'grid lg:grid-cols-[minmax(0,1fr)_18rem]'}
+			: control.showPtz && !privacyActive
+				? 'grid lg:grid-cols-[minmax(0,1fr)_18rem]'
+				: 'grid grid-cols-1'}
 	>
 		<div
 			class="relative min-w-0 bg-video {paperFrame
@@ -115,7 +120,13 @@
 					</div>
 				</div>
 			{:else if previewAvailable}
-				<LiveVideo cameraId={camera.id} {stream} quality="auto" class="size-full overflow-hidden" />
+				<LiveVideo
+					cameraId={camera.id}
+					{stream}
+					quality="auto"
+					audioEnabled={!listenMuted}
+					class="size-full overflow-hidden"
+				/>
 			{:else}
 				<div class="absolute inset-0 grid place-items-center px-6 text-center">
 					<div class="space-y-2">
@@ -124,12 +135,6 @@
 						<p class="text-xs text-text-muted">{previewStatus}</p>
 					</div>
 				</div>
-			{/if}
-			{#if !paperFrame}
-				<span
-					class="pointer-events-none absolute top-3 left-3 rounded-sm bg-video/80 px-2 py-1 text-xs font-medium text-white"
-					>{label}</span
-				>
 			{/if}
 		</div>
 
