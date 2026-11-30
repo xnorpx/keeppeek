@@ -1,9 +1,24 @@
 use std::{io, thread, time::Duration};
 
 const CAMERA_DATABASE_DOWNLOAD_ATTEMPTS: usize = 3;
+const CAMERA_DATABASE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Downloads the camera database archive with the default build-time global timeout.
 pub fn download_camera_database_archive(url: &str) -> io::Result<Vec<u8>> {
+    download_camera_database_archive_with_timeout(url, CAMERA_DATABASE_DOWNLOAD_TIMEOUT)
+}
+
+/// Downloads the camera database archive with a bounded global request timeout per attempt.
+pub fn download_camera_database_archive_with_timeout(
+    url: &str,
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
+    assert!(
+        !timeout.is_zero(),
+        "camera database download timeout must be nonzero"
+    );
     let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
