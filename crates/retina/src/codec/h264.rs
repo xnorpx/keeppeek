@@ -156,13 +156,13 @@ struct FuA {
 
 #[derive(Debug)]
 enum FuANalState {
-    /// Waiting for the next NAL header byte after an Annex B separator.
+    /// Wait for the next NAL header byte after an Annex B separator.
     Start,
 
-    /// Accumulating payload bytes of the current NAL.
+    /// Accumulate payload bytes of the current NAL.
     Mid(CurFuANal),
 
-    /// Discarding stray bytes after `00 00 00` until a separator or end of FU-A.
+    /// Discard stray bytes after `00 00 00` until a separator or the end of the FU-A stream.
     Discard { zeros: u8, discarded_bytes: usize },
 }
 
@@ -183,14 +183,16 @@ struct CurFuANal {
     pieces_bytes: usize,
 }
 
-/// Maximum stray bytes discarded after `00 00 00` before failing the packet.
+/// Cap discarded stray bytes after `00 00 00` before failing the packet.
+/// Observed Tapo trailers are 4 stray bytes (`21 0c ff 80`), so 64 leaves margin without hiding
+/// general stream corruption.
 const STRAY_BYTES_AFTER_ZEROS_MAX: usize = 64;
 
-/// Discards stray bytes after `00 00 00` until an Annex B start code or end of `data`.
+/// Discards stray bytes after `00 00 00` until an Annex B start code or the end of `data`.
 ///
-/// Returns `Ok(true)` when a start code (`00 00 01`) is consumed and `data` starts at the
-/// next NAL header. Returns `Ok(false)` when `data` ends without a start code. Returns an
-/// error if more than `STRAY_BYTES_AFTER_ZEROS_MAX` bytes are discarded.
+/// Returns `Ok(true)` after consuming a start code (`00 00 01`) so `data` starts at the next NAL
+/// header. Returns `Ok(false)` when `data` ends without a start code. Returns an error when
+/// discarded stray bytes exceed `STRAY_BYTES_AFTER_ZEROS_MAX`.
 fn discard_until_separator(
     data: &mut Bytes,
     zeros: &mut u8,
@@ -749,7 +751,7 @@ impl Depacketizer {
         Ok(())
     }
 
-    /// Completes the active FU-A NAL at `cur_pos` after discarding trailing zeros and the delimiter byte.
+    /// Completes the active FU-A NAL at `cur_pos` without trailing zeros or the delimiter byte.
     fn finish_fu_a_nal(
         &mut self,
         mut c: CurFuANal,
@@ -804,7 +806,7 @@ impl Depacketizer {
                 }));
             } else {
                 if cur_pos < c.trailing_zeros {
-                    // Insert zeros that belonged to the previous chunk before discarding them.
+                    // Emit held-back zeros from the previous chunk before resetting the counter.
                     let prev_chunk_zeros = c.trailing_zeros - cur_pos;
                     c.pieces_bytes += prev_chunk_zeros;
                     self.pieces
@@ -861,31 +863,26 @@ impl Depacketizer {
                     return Ok(());
                 }
             };
-            match boundary {
-                FuANalBoundary::Separator(cur_pos) => {
-                    let FuANalState::Mid(c) = std::mem::replace(nal_state, FuANalState::Start)
-                    else {
-                        unreachable!("nal_state must be Mid at separator boundary");
-                    };
-                    self.finish_fu_a_nal(c, &mut data, cur_pos)?;
-                }
+            let (next_state, cur_pos) = match boundary {
+                FuANalBoundary::Separator(cur_pos) => (FuANalState::Start, cur_pos),
                 FuANalBoundary::StrayAfterZeros {
                     cur_pos,
                     stray_byte,
                 } => {
-                    let FuANalState::Mid(c) = std::mem::replace(
-                        nal_state,
+                    self.note_stray_bytes_after_zeros(stray_byte);
+                    (
                         FuANalState::Discard {
                             zeros: 0,
                             discarded_bytes: 1,
                         },
-                    ) else {
-                        unreachable!("nal_state must be Mid at stray-byte boundary");
-                    };
-                    self.note_stray_bytes_after_zeros(stray_byte);
-                    self.finish_fu_a_nal(c, &mut data, cur_pos)?;
+                        cur_pos,
+                    )
                 }
-            }
+            };
+            let FuANalState::Mid(c) = std::mem::replace(nal_state, next_state) else {
+                unreachable!("nal_state must be Mid at NAL boundary");
+            };
+            self.finish_fu_a_nal(c, &mut data, cur_pos)?;
         }
     }
 
@@ -1227,6 +1224,40 @@ struct InternalParameters {
 }
 
 impl InternalParameters {
+    fn collect_sprop_nal(
+        nal: Bytes,
+        sps_nal: &mut Option<Bytes>,
+        pps_nal: &mut Option<Bytes>,
+    ) -> Result<(), String> {
+        let hex = crate::hex::LimitedHex::new(&nal, 256);
+
+        let Some(&header) = nal.first() else {
+            return Ok(()); // shouldn't happen by `process_annex_b` guarantee but whatever.
+        };
+        let header = h264_reader::nal::NalHeader::new(header)
+            .map_err(|_| format!("bad sprop-parameter-sets: bad header in NAL: {hex}"))?;
+        match header.nal_unit_type() {
+            UnitType::SeqParameterSet => {
+                if sps_nal.is_some() {
+                    return Err("multiple SPSs are currently unsupported".into());
+                }
+                *sps_nal = Some(nal);
+            }
+            UnitType::PicParameterSet => {
+                if pps_nal.is_some() {
+                    return Err("multiple PPSs are currently unsupported".into());
+                }
+                *pps_nal = Some(nal);
+            }
+            _ => {
+                return Err(format!(
+                    "bad sprop-parameter-sets: unexpected non-SPS/PPS NAL: {hex}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Parses metadata from the `format-specific-params` of a SDP `fmtp` media attribute.
     fn parse_format_specific_params(format_specific_params: &str) -> Result<Self, String> {
         let mut sprop_parameter_sets = None;
@@ -1240,37 +1271,6 @@ impl InternalParameters {
 
         let mut sps_nal = None;
         let mut pps_nal = None;
-
-        let mut nal_fn = |nal: Bytes| -> Result<(), String> {
-            let hex = crate::hex::LimitedHex::new(&nal, 256);
-
-            let Some(&header) = nal.first() else {
-                return Ok(()); // shouldn't happen by `process_annex_b` guarantee but whatever.
-            };
-            let header = h264_reader::nal::NalHeader::new(header)
-                .map_err(|_| format!("bad sprop-parameter-sets: bad header in NAL: {hex}"))?;
-            match header.nal_unit_type() {
-                UnitType::SeqParameterSet => {
-                    if sps_nal.is_some() {
-                        return Err("multiple SPSs are currently unsupported".into());
-                    }
-                    sps_nal = Some(nal);
-                }
-                UnitType::PicParameterSet => {
-                    if pps_nal.is_some() {
-                        return Err("multiple PPSs are currently unsupported".into());
-                    }
-                    pps_nal = Some(nal);
-                }
-                _ => {
-                    return Err(format!(
-                        "bad sprop-parameter-sets: unexpected non-SPS/PPS NAL: {hex}"
-                    ));
-                }
-            }
-            Ok(())
-        };
-
         let mut seen_stray_bytes_after_zeros = false;
         for part in sprop_parameter_sets.split(',') {
             // Each part is supposed to be a single NAL. But some cameras at least have an Annex B
@@ -1284,6 +1284,7 @@ impl InternalParameters {
                 .map_err(|_| {
                     format!("bad sprop-parameter-sets: invalid base64 encoding in NAL: {part}")
                 })?;
+            let mut nal_fn = |nal| Self::collect_sprop_nal(nal, &mut sps_nal, &mut pps_nal);
             if let Some(stray_byte) = process_annex_b(Bytes::from(part), &mut nal_fn)?
                 && !seen_stray_bytes_after_zeros
             {
@@ -3051,9 +3052,12 @@ mod tests {
             nals,
             [Bytes::from_static(&[1]), Bytes::from_static(&[2, 3, 4])]
         );
+    }
 
-        // Leading 00 00 00 + stray bytes followed by separator emits no empty NAL.
-        nals.clear();
+    #[test]
+    fn annex_b_parsing_drops_leading_stray_bytes_without_empty_nal() {
+        init_logging();
+        let mut nals = vec![];
         assert_eq!(
             process_annex_b(
                 Bytes::from_static(&[0, 0, 0, 0x21, 0x0c, 0, 0, 1, 2, 3, 4]),
@@ -3215,6 +3219,21 @@ mod tests {
             panic!("no frame");
         };
         assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+    }
+
+    #[test]
+    fn tapo_sprop_parameter_sets_drops_stray_bytes() {
+        init_logging();
+        let mut sps_with_trailer = ANNEX_B_NALS[..20].to_vec();
+        sps_with_trailer.extend_from_slice(&TAPO_TRAILER);
+        let pps = &ANNEX_B_NALS[24..28];
+        let fmtp = format!(
+            "packetization-mode=1;profile-level-id=640033;sprop-parameter-sets={},{}",
+            base64::engine::general_purpose::STANDARD.encode(&sps_with_trailer),
+            base64::engine::general_purpose::STANDARD.encode(pps),
+        );
+        let d = super::Depacketizer::new(90_000, Some(&fmtp)).unwrap();
+        assert!(d.parameters().is_some());
     }
 
     #[test]
