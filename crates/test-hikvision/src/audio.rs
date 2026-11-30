@@ -15,13 +15,21 @@ pub fn handle(
     let Some((path, query)) = request.target().split_once('?') else {
         return Ok(false);
     };
-    if path != "/ISAPI/System/TwoWayAudio/channels/1/audioData" {
+    let Some(channel_id) = path
+        .strip_prefix("/ISAPI/System/TwoWayAudio/channels/")
+        .and_then(|rest| rest.strip_suffix("/audioData"))
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+    else {
         return Ok(false);
-    }
+    };
+    let channel_key = format!("/ISAPI/System/TwoWayAudio/channels/{channel_id}");
     let pairs = url::form_urlencoded::parse(query.as_bytes()).collect::<Vec<_>>();
-    let session = shared.state.lock().unwrap().audio_session;
-    let valid = session.is_some_and(|session| {
-        pairs.len() == 1 && pairs[0].0 == "sessionId" && pairs[0].1 == session.to_string()
+    let session = shared.state.lock().unwrap().audio_session.clone();
+    let valid = session.as_ref().is_some_and(|(ch, session_id)| {
+        ch == channel_id
+            && pairs.len() == 1
+            && pairs[0].0 == "sessionId"
+            && pairs[0].1 == session_id.to_string()
     });
     let forbidden = if request.method() == "PUT" {
         "lineOutForbidden"
@@ -30,7 +38,9 @@ pub fn handle(
     };
     let disabled = {
         let state = shared.state.lock().unwrap();
-        let resource = &state.resources["/ISAPI/System/TwoWayAudio/channels/1"];
+        let Some(resource) = state.resources.get(&channel_key) else {
+            return Ok(false);
+        };
         super::resources::xml_field(&resource.body, forbidden)?.as_deref() == Some("true")
     };
     if !valid || disabled || !matches!(request.method(), "PUT" | "GET") {
@@ -40,17 +50,22 @@ pub fn handle(
         return Ok(true);
     }
     if request.method() == "GET" {
-        receive(socket, session, shared)?;
+        receive(socket, session, &channel_key, shared)?;
     } else {
         send(socket, request, session, shared)?;
     }
     Ok(true)
 }
 
-fn receive(socket: &mut TcpStream, session: Option<u64>, shared: &Shared) -> anyhow::Result<()> {
+fn receive(
+    socket: &mut TcpStream,
+    session: Option<(String, u64)>,
+    channel_key: &str,
+    shared: &Shared,
+) -> anyhow::Result<()> {
     let (bytes, codec) = {
         let state = shared.state.lock().unwrap();
-        let body = &state.resources["/ISAPI/System/TwoWayAudio/channels/1"].body;
+        let body = &state.resources[channel_key].body;
         let codec = super::resources::xml_field(body, "audioInboundCompressionType")?
             .or(super::resources::xml_field(body, "audioCompressionType")?);
         (state.audio_input.clone(), codec)
@@ -99,7 +114,7 @@ fn receive(socket: &mut TcpStream, session: Option<u64>, shared: &Shared) -> any
 fn send(
     socket: &mut TcpStream,
     request: &CapturedRequest,
-    session: Option<u64>,
+    session: Option<(String, u64)>,
     shared: &Shared,
 ) -> anyhow::Result<()> {
     if request.header("content-length") != Some("0")

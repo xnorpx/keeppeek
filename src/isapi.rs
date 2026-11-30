@@ -94,7 +94,10 @@ impl Route {
         let manufacturer = manufacturer.to_ascii_lowercase();
         let known_brand = ["hikvision", "annke", "hiwatch"]
             .iter()
-            .any(|brand| manufacturer.contains(brand));
+            .any(|brand| manufacturer.contains(brand))
+            || manufacturer
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|token| token == "lts");
         let channels = urls
             .into_iter()
             .flatten()
@@ -126,6 +129,27 @@ fn stream_channel(uri: &str) -> Option<u32> {
         .or_else(|| path.strip_prefix("isapi/streaming/channels/"))?;
     let stream: u32 = suffix.parse().ok()?;
     ((stream / 100 > 0) && matches!(stream % 100, 1 | 2)).then_some(stream / 100)
+}
+
+/// Selects the openable two-way audio speaker channel associated with `video_channel`.
+///
+/// Prefers an explicit `<associateVideoInputs>` mapping when present, falling back to
+/// `audio.id() == video_channel` only when no explicit video input association is reported.
+pub fn select_talkback_channel(
+    channels: &[::isapi::management::AudioChannel],
+    video_channel: u32,
+) -> Option<u32> {
+    channels
+        .iter()
+        .find(|audio| audio.speaker_openable() && audio.video_inputs().contains(&video_channel))
+        .or_else(|| {
+            channels.iter().find(|audio| {
+                audio.speaker_openable()
+                    && audio.video_inputs().is_empty()
+                    && audio.id() == video_channel
+            })
+        })
+        .map(::isapi::management::AudioChannel::id)
 }
 
 pub fn spawn_with_context(
@@ -313,18 +337,23 @@ impl Worker {
         self.counts.failures = self.counts.failures.saturating_add(1);
         let error = result_err.unwrap_or_else(|| anyhow::anyhow!("ISAPI event connection closed"));
         let isapi_err = error.downcast_ref::<::isapi::Error>();
-        let auth_failed = isapi_err.is_some_and(|error| {
-            error.is_authentication() || matches!(error.http_status(), Some(401 | 403))
-        });
-        let unsupported =
-            isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405)));
+        let not_activated = isapi_err.is_some_and(::isapi::Error::is_not_activated);
+        let auth_failed = !not_activated
+            && isapi_err.is_some_and(|error| {
+                error.is_authentication() || matches!(error.http_status(), Some(401 | 403))
+            });
+        let unsupported = !not_activated
+            && isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405)));
         let permanent = error
             .downcast_ref::<DeliveryError>()
             .is_some_and(|error| matches!(error, DeliveryError::Closed))
             || isapi_err.is_some_and(::isapi::Error::is_invalid_input)
+            || not_activated
             || auth_failed
             || unsupported;
-        let metrics_state = if auth_failed {
+        let metrics_state = if not_activated {
+            "not-activated"
+        } else if auth_failed {
             "authentication-failed"
         } else if unsupported {
             "unsupported"
@@ -334,16 +363,23 @@ impl Worker {
             "reconnecting"
         };
         self.report_with_state("disconnected", metrics_state);
-        tracing::warn!(
-            camera_ip = %self.camera.ip,
-            %error,
-            permanent,
-            http_status = ?isapi_err.and_then(::isapi::Error::http_status),
-            device_status = ?isapi_err.and_then(::isapi::Error::device_status),
-            is_auth = isapi_err.is_some_and(::isapi::Error::is_authentication),
-            retry_seconds = backoff.as_secs(),
-            "ISAPI event subscription failed"
-        );
+        if not_activated {
+            tracing::warn!(
+                camera_ip = %self.camera.ip,
+                "ISAPI camera is not activated; activate the device before enabling ISAPI events"
+            );
+        } else {
+            tracing::warn!(
+                camera_ip = %self.camera.ip,
+                %error,
+                permanent,
+                http_status = ?isapi_err.and_then(::isapi::Error::http_status),
+                device_status = ?isapi_err.and_then(::isapi::Error::device_status),
+                is_auth = isapi_err.is_some_and(::isapi::Error::is_authentication),
+                retry_seconds = backoff.as_secs(),
+                "ISAPI event subscription failed"
+            );
+        }
         if permanent {
             return (true, unsupported, metrics_state);
         }

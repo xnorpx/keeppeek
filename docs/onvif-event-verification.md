@@ -1,10 +1,10 @@
 # Native event acceptance evidence
 
-This record maps the implementation to issue [#96](https://github.com/xnorpx/keeppeek/issues/96)
-and the associated [ISAPI work](hikvision-isapi.md), published together in
-[draft PR #221](https://github.com/xnorpx/keeppeek/pull/221). This is implementation
-and test evidence, not physical-camera certification. The protected `api/`
-contracts are unchanged relative to the integrated upstream main branch.
+This record maps the initial implementation to issue
+[#96](https://github.com/xnorpx/keeppeek/issues/96) and the associated
+[ISAPI work](hikvision-isapi.md), originally opened in PR #221 and subsequently
+integrated and extended across merged PRs #221, #259, #363, #475, and #477 on
+`main`. The protected `api/` contracts remain unchanged.
 
 ## PR integration and CI
 
@@ -30,11 +30,9 @@ regression and all callback tests pass. Linux also exposed a metadata relay
 teardown case; `d69edb1` explicitly shuts down relay-owned sockets. The unchanged
 idle/playing wire tests and test-camera Clippy pass locally.
 
-Final cross-platform status and logs are linked from
-[PR #221 checks](https://github.com/xnorpx/keeppeek/pull/221/checks). A passing local
-gate does not substitute for a successful CI run on the final PR head. The
-hardware matrix and browser talkback limitations below remain open regardless
-of the CI result.
+Final cross-platform status and logs were verified in CI across merged PRs #221,
+#259, #363, #475, and #477. For live physical hardware findings and remaining
+unowned-hardware boundaries, see [Hikvision ISAPI integration notes](hikvision-isapi.md).
 
 ## Local gate
 
@@ -144,19 +142,12 @@ progress, then stop the process and verify cleanup. No detector settings or audi
 output need to be changed for these checks. Multiple independently configured
 logical entries at one IP are not introduced by this implementation.
 
-## Combined PR boundary
+## Combined PR integration notes
 
-The same working tree contains owned Rust ISAPI event parsing/transport, analytics,
-image correlation, callbacks, management, fake-device coverage, shared motion/PTZ
-controls, and protocol-level audio. Its prior full-gate evidence is recorded in
-the [control alignment tracker](../tasks/camera-control-alignment.md); the passing
-combined gate above supersedes that local checkpoint.
-
-Browser microphone routing remains unimplemented because the protected API has no
-camera speaker-session destination. Generic ONVIF push remains conditional on a
-demonstrated firmware need. No new inference service or model is provisioned.
-The code is committed and pushed on `feat/isapi-onvif-events` in draft PR #221.
-No issue closure, merge to main, physical camera write, or release deployment
-has been performed.
-Final-head CI and the hardware matrix must be attached before treating either
-broad issue as fully complete.
+The repository now includes the owned Rust ISAPI event parsing/transport,
+analytics, image correlation, callbacks, management (including `GovLength` /
+self-signed HTTPS probing and `notActivated` handling), fake-device coverage,
+shared motion/PTZ controls, and integrated browser-to-ISAPI Talk audio routing
+verified in Chromium (`ui/e2e/hikvision-talkback.e2e.ts`) and Rust tests. See
+[Hikvision ISAPI integration notes](hikvision-isapi.md) for the live physical
+camera validation ledger and remaining unowned-hardware boundaries.

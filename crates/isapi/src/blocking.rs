@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use ureq::RequestExt;
 use ureq::http::{Request as HttpRequest, Response};
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{Connector, NativeTlsConnector, TcpConnector};
 
@@ -173,7 +173,9 @@ impl Client {
             &agent,
         )?;
         if !response.status().is_success() {
-            return Err(Error::new(Kind::HttpStatus(response.status().as_u16())));
+            let status = response.status().as_u16();
+            check_not_activated_response(response)?;
+            return Err(Error::new(Kind::HttpStatus(status)));
         }
         let mut types = response.headers().get_all("content-type").iter();
         let content_type = types
@@ -183,7 +185,13 @@ impl Client {
         if types.next().is_some() {
             return Err(Error::new(Kind::Protocol));
         }
-        let decoder = Decoder::new(content_type)?;
+        let decoder = match Decoder::new(content_type) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                check_not_activated_response(response)?;
+                return Err(error);
+            }
+        };
         Ok(AlertStream {
             reader: Some(response.into_body().into_with_config().reader()),
             decoder,
@@ -207,7 +215,9 @@ impl Client {
             &self.agent.clone(),
         )?;
         if !response.status().is_success() {
-            return Err(Error::new(Kind::HttpStatus(response.status().as_u16())));
+            let status = response.status().as_u16();
+            check_not_activated_response(response)?;
+            return Err(Error::new(Kind::HttpStatus(status)));
         }
         let mut body = Vec::with_capacity(TRANSPORT_BUFFER_SIZE_BYTES);
         response
@@ -237,7 +247,7 @@ impl Client {
             let response = self.send(request, authorization.as_ref(), deadline, agent)?;
             let status = response.status().as_u16();
             if status == 401 {
-                let challenge = response
+                let Some(challenge) = response
                     .headers()
                     .get_all("www-authenticate")
                     .iter()
@@ -247,9 +257,13 @@ impl Client {
                             .split_once(' ')
                             .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("Digest"))
                     })
-                    .ok_or_else(|| Error::new(Kind::Authentication))?;
+                else {
+                    check_not_activated_response(response)?;
+                    return Err(Error::new(Kind::Authentication));
+                };
                 let stale = self.session.handle_challenge(challenge)?;
                 if (authorization.is_some() && !stale) || attempt + 1 == AUTH_ATTEMPTS_MAX {
+                    check_not_activated_response(response)?;
                     return Err(Error::new(Kind::Authentication));
                 }
                 continue;
@@ -407,10 +421,34 @@ fn agent_config(idle_connections: usize, allow_self_signed_tls: bool) -> ureq::c
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
                 .disable_verification(allow_self_signed_tls)
                 .build(),
         )
         .build()
+}
+
+fn check_not_activated_response(response: Response<ureq::Body>) -> Result<(), Error> {
+    let media = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let mut body = Vec::new();
+    let _ = response
+        .into_body()
+        .into_with_config()
+        .reader()
+        .take(XML_SIZE_BYTES_MAX as u64 + 1)
+        .read_to_end(&mut body);
+    if body.len() <= XML_SIZE_BYTES_MAX
+        && let Ok(status) = crate::management::ResponseStatus::parse(&media, &body)
+        && status.is_not_activated()
+    {
+        return Err(Error::new(Kind::NotActivated));
+    }
+    Ok(())
 }
 
 impl fmt::Debug for AlertStream {

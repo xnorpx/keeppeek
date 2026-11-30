@@ -804,3 +804,133 @@ fn hikvision_configured_route_does_not_invent_device_capabilities() {
     assert!(!entry.info.capabilities.ptz);
     assert!(!entry.info.capabilities.two_way_audio);
 }
+
+#[test]
+fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
+    let fake = test_hikvision::FakeHikvision::builder().start().unwrap();
+    let config: CameraConfig = toml::from_str(&format!(
+        "ip='127.0.0.1'\nmanufacturer='Annke'\nusername='test'\npassword='test'\nhttp_port={}\n",
+        fake.address().port()
+    ))
+    .unwrap();
+    let state = ServerState::empty();
+    state.upsert_camera(camera_entry(&config, None));
+    state.probe_hikvision_capabilities(config.ip);
+    assert!(
+        state
+            .camera("127.0.0.1")
+            .unwrap()
+            .info
+            .capabilities
+            .two_way_audio
+    );
+
+    let viewer = state
+        .access_manager
+        .create_credential("Viewer", None, AccessRole::User, None, 1_000)
+        .unwrap();
+    let admin_one = state
+        .access_manager
+        .create_credential("AdminOne", None, AccessRole::Administrator, None, 1_000)
+        .unwrap();
+    let admin_two = state
+        .access_manager
+        .create_credential("AdminTwo", None, AccessRole::Administrator, None, 1_000)
+        .unwrap();
+
+    let viewer_sid = SessionId::from_u64(501);
+    let admin_one_sid = SessionId::from_u64(502);
+    let admin_two_sid = SessionId::from_u64(503);
+    bind_credential_test_session(&state, viewer_sid, viewer.access_key);
+    bind_credential_test_session(&state, admin_one_sid, admin_one.access_key);
+    bind_credential_test_session(&state, admin_two_sid, admin_two.access_key);
+
+    let handler = test_control_handler(state.clone());
+    let start_req = proto::Request {
+        request_id: 1,
+        command: Some(proto::request::Command::TalkbackCommand(
+            proto::TalkbackCommand {
+                action: Some(proto::talkback_command::Action::Start(
+                    proto::StartTalkback {
+                        target: Some(proto::TalkbackTarget {
+                            selection: Some(proto::talkback_target::Selection::SourceId(
+                                "127.0.0.1".to_owned(),
+                            )),
+                        }),
+                    },
+                )),
+            },
+        )),
+    };
+
+    // 1. Ordinary viewer cannot start Hikvision talkback (0 ISAPI audio requests).
+    let requests_before_viewer = fake.requests().len();
+    let viewer_resp = handler.handle_for_session(viewer_sid, start_req.clone());
+    assert!(matches!(
+        &viewer_resp.response.result,
+        Some(proto::response::Result::Error(err))
+            if err.code == proto::ErrorCode::Rejected as i32
+    ));
+    assert_eq!(fake.requests().len(), requests_before_viewer);
+
+    // 2. Admin 1 acquires talkback; busy Admin 2 gets rejected and its audio is isolated.
+    let admin1_resp = handler.handle_for_session(admin_one_sid, start_req.clone());
+    assert!(matches!(
+        admin1_resp.response.result,
+        Some(proto::response::Result::Ok(_))
+    ));
+    let busy_resp = handler.handle_for_session(admin_two_sid, start_req.clone());
+    assert!(matches!(
+        &busy_resp.response.result,
+        Some(proto::response::Result::Error(err))
+            if err.code == proto::ErrorCode::Rejected as i32
+                && err.message.contains("another session already owns talkback")
+    ));
+    let non_owner_frame = crate::webrtc::audio::AudioFrame {
+        codec: crate::webrtc::audio::AudioCodec::PcmS16Le,
+        sample_rate_hz: 8_000,
+        channel_count: 1,
+        duration: Some(Duration::from_millis(20)),
+        timestamp: None,
+        received_at: Instant::now(),
+        data: bytes::Bytes::from(vec![0x55; 320]),
+    };
+    state
+        .webrtc
+        .live()
+        .route_test_talkback_audio(admin_two_sid, non_owner_frame);
+    assert!(
+        state
+            .webrtc
+            .live()
+            .take_routed_talkback_audio("127.0.0.1", None)
+            .is_none(),
+        "non-owner microphone audio must never reach Hikvision talkback"
+    );
+
+    // 3. Disconnecting Admin 1 clears ownership so Admin 2 can acquire and stop.
+    state
+        .talkback
+        .stop_for_session(admin_one_sid, &state.webrtc);
+    let admin2_resp = handler.handle_for_session(admin_two_sid, start_req);
+    assert!(matches!(
+        admin2_resp.response.result,
+        Some(proto::response::Result::Ok(_))
+    ));
+    let stop_req = proto::Request {
+        request_id: 2,
+        command: Some(proto::request::Command::TalkbackCommand(
+            proto::TalkbackCommand {
+                action: Some(proto::talkback_command::Action::Stop(
+                    proto::StopTalkback {},
+                )),
+            },
+        )),
+    };
+    let stop_resp = handler.handle_for_session(admin_two_sid, stop_req);
+    assert!(matches!(
+        stop_resp.response.result,
+        Some(proto::response::Result::Ok(_))
+    ));
+    assert!(!state.webrtc.live().talkback_is_armed("127.0.0.1"));
+}

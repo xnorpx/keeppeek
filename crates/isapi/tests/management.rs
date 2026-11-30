@@ -372,4 +372,41 @@ fn stream_gov_length_and_key_frame_interval_roundtrip() {
     no_kfi.set_gov_length(15).unwrap();
     assert_eq!(no_kfi.gov_length().unwrap(), Some(15));
     assert_eq!(no_kfi.key_frame_interval_ms().unwrap(), None);
+
+    // set_video keeps keyFrameInterval synchronized when GovLength > 0, and leaves it untouched when 0.
+    let mut video_sync = query.parse("application/xml", annke_xml).unwrap();
+    video_sync.set_video(1920, 1080, 4096, 1000).unwrap();
+    assert_eq!(video_sync.gov_length().unwrap(), Some(50));
+    assert_eq!(video_sync.key_frame_interval_ms().unwrap(), Some(5000));
+
+    let zero_gov_xml = br#"<StreamingChannel xmlns="http://www.isapi.org/ver20/XMLSchema">
+        <id>103</id>
+        <Video>
+            <videoResolutionWidth>1280</videoResolutionWidth>
+            <videoResolutionHeight>720</videoResolutionHeight>
+            <constantBitRate>1024</constantBitRate>
+            <maxFrameRate>1500</maxFrameRate>
+            <keyFrameInterval>2000</keyFrameInterval>
+            <GovLength>0</GovLength>
+        </Video>
+    </StreamingChannel>"#;
+    let mut zero_gov = Stream::query(103)
+        .unwrap()
+        .parse("application/xml", zero_gov_xml)
+        .unwrap();
+    zero_gov.set_video(1280, 720, 1024, 1000).unwrap();
+    assert_eq!(zero_gov.key_frame_interval_ms().unwrap(), Some(2000));
+
+    let not_activated = isapi::management::ResponseStatus::parse(
+        "application/xml",
+        br#"<ResponseStatus xmlns="http://www.isapi.org/ver20/XMLSchema"><statusCode>4</statusCode><subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+    )
+    .unwrap();
+    assert!(not_activated.is_not_activated());
+    assert!(
+        not_activated
+            .ensure_success()
+            .unwrap_err()
+            .is_not_activated()
+    );
 }

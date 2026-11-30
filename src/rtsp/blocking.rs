@@ -1024,6 +1024,7 @@ impl RtspLoop {
                 _ => tracing::debug!("ignoring unsupported RTSP codec item"),
             }
         };
+        talkback.close(self.camera_ip);
         self.report_source_timing(driver.streams(), session, "session_end");
         result
     }
@@ -1035,11 +1036,19 @@ const TALKBACK_RETRY_MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct HikvisionTalkback {
     route: Option<TalkbackRoute>,
-    session: Option<IsapiTalk>,
+    // Field drop order invariant: drop `speaker` (close upload body) before `session` (`PUT .../close`).
     speaker: Option<IsapiSpeaker>,
+    session: Option<IsapiTalk>,
     failed_route: Option<TalkbackRoute>,
     retry_after: Option<Instant>,
     consecutive_failures: u32,
+}
+
+impl Drop for HikvisionTalkback {
+    fn drop(&mut self) {
+        self.speaker.take();
+        self.session.take();
+    }
 }
 
 impl HikvisionTalkback {
@@ -1147,12 +1156,12 @@ impl RtspLoop {
         session: &mut Option<IsapiTalk>,
         speaker: &mut Option<IsapiSpeaker>,
     ) -> bool {
-        let Some(channel) = self.talkback_channel else {
+        let Some(video_channel) = self.talkback_channel else {
             return false;
         };
         let origin = format!("http://{}:{}", self.camera_ip, self.http_port);
         let credentials = IsapiCredentials::new(self.username.clone(), self.password.clone());
-        let client = match IsapiClient::builder(origin, credentials)
+        let mut client = match IsapiClient::builder(origin, credentials)
             .cancelled({
                 let shutdown = self.shutdown.clone();
                 move || shutdown.is_cancelled()
@@ -1165,10 +1174,28 @@ impl RtspLoop {
                 return false;
             }
         };
-        let mut audio = match client.open_audio(channel, Duration::from_secs(300)) {
+        let audio_channel = match ::isapi::management::AudioChannel::list()
+            .and_then(|query| client.query(&query))
+        {
+            Ok(channels) => {
+                let Some(selected) =
+                    crate::isapi::select_talkback_channel(&channels, video_channel)
+                else {
+                    tracing::debug!(
+                        ip = %self.camera_ip,
+                        video_channel,
+                        "no openable Hikvision TwoWayAudioChannel associated with video channel"
+                    );
+                    return false;
+                };
+                selected
+            }
+            Err(_) => video_channel,
+        };
+        let mut audio = match client.open_audio(audio_channel, Duration::from_secs(300)) {
             Ok(audio) => audio,
             Err(error) => {
-                tracing::warn!(ip = %self.camera_ip, %error, "unable to open Hikvision talkback audio");
+                tracing::warn!(ip = %self.camera_ip, audio_channel, %error, "unable to open Hikvision talkback audio");
                 return false;
             }
         };
@@ -1176,7 +1203,7 @@ impl RtspLoop {
             Ok(opened) => {
                 tracing::debug!(
                     ip = %self.camera_ip,
-                    channel,
+                    audio_channel,
                     codec = ?opened.codec(),
                     "opened Hikvision talkback speaker"
                 );
@@ -1185,7 +1212,7 @@ impl RtspLoop {
                 true
             }
             Err(error) => {
-                tracing::warn!(ip = %self.camera_ip, %error, "Hikvision speaker is unavailable");
+                tracing::warn!(ip = %self.camera_ip, audio_channel, %error, "Hikvision speaker is unavailable");
                 false
             }
         }
@@ -2208,5 +2235,91 @@ mod tests {
         assert!(!publisher.talkback_is_armed(&source_id));
         assert!(talkback.speaker.is_none());
         assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
+    }
+
+    #[test]
+    fn hikvision_talkback_discovers_associated_channel_and_closes_on_all_stop_paths() {
+        use crate::webrtc::{SessionId, WebRtc};
+
+        let fake = test_hikvision::FakeHikvision::builder()
+            .observe_upload_closure(true)
+            .start()
+            .unwrap();
+        // Disable channel 1 so talkback must discover associated channel 2 via AudioChannel::list.
+        fake.set_resource(
+            "/ISAPI/System/TwoWayAudio/channels/1",
+            "<TwoWayAudioChannel><id>1</id><enabled>false</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>",
+        )
+        .unwrap();
+        fake.set_resource(
+            "/ISAPI/System/TwoWayAudio/channels/2",
+            "<TwoWayAudioChannel><id>2</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType><associateVideoInputs><enabled>true</enabled><videoInputChannelList><videoInputChannelID>1</videoInputChannelID></videoInputChannelList></associateVideoInputs></TwoWayAudioChannel>",
+        )
+        .unwrap();
+
+        let webrtc = WebRtc::new();
+        let publisher = webrtc.live();
+        let source_id = "127.0.0.1".to_owned();
+        let rtsp = test_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::HikvisionTalkback::default();
+        let start = Instant::now();
+
+        // 1. Acquire via owner1 and verify channel 2 open/audioData + Stop closes peer upload.
+        let owner1 = SessionId::from_u64(101);
+        assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner1, test_pcm_frame());
+        talkback.drive(&rtsp, start);
+        assert!(fake.wait_for_audio_bytes(160, Duration::from_secs(2)));
+        assert!(fake.audio_active());
+        assert!(
+            fake.requests()
+                .iter()
+                .any(|req| req.target() == "/ISAPI/System/TwoWayAudio/channels/2/open")
+        );
+
+        publisher.disarm_talkback(owner1);
+        talkback.drive(&rtsp, start + Duration::from_millis(20));
+        assert!(talkback.speaker.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.audio_uploads_closed_by_peer() < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fake.audio_uploads_closed_by_peer() >= 1);
+
+        // 2. Re-arm owner1, switch ownership to owner2 -> old session closes before owner2 sends, then shutdown closes.
+        assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner1, test_pcm_frame());
+        talkback.drive(&rtsp, start + Duration::from_millis(40));
+        assert!(fake.wait_for_audio_bytes(160, Duration::from_secs(2)));
+
+        publisher.disarm_talkback(owner1);
+        let owner2 = SessionId::from_u64(102);
+        assert!(publisher.arm_talkback(owner2, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner2, test_pcm_frame());
+        talkback.drive(&rtsp, start + Duration::from_millis(60));
+        assert!(talkback.speaker.is_some());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.audio_uploads_closed_by_peer() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fake.audio_uploads_closed_by_peer() >= 2);
+
+        // 3. Shutdown/drop path closes active speaker upload before `PUT .../close`.
+        drop(talkback);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (fake.audio_active() || fake.audio_uploads_closed_by_peer() < 3)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!fake.audio_active());
+        assert!(fake.audio_uploads_closed_by_peer() >= 3);
+        assert!(
+            fake.requests().iter().any(|req| {
+                req.method() == "PUT"
+                    && req.target() == "/ISAPI/System/TwoWayAudio/channels/2/close"
+            }),
+            "close on discovered channel 2 must be sent on shutdown"
+        );
     }
 }

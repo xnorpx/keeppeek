@@ -463,3 +463,84 @@ fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_f
             .any(|t| t == "/ISAPI/Streaming/channels/101/picture")
     );
 }
+
+#[test]
+fn lts_oem_route_and_not_activated_worker_stops_without_retries() {
+    use crate::camera_events::Registry;
+
+    // LTS manufacturer without /Streaming/Channels path still resolves an ISAPI route, while unrelated substring matches do not.
+    for (brand, expected_some) in [
+        ("LTS", true),
+        ("LTS Security", true),
+        ("Defaults", false),
+        ("Volts", false),
+        ("Results", false),
+    ] {
+        let mut cam = camera();
+        cam.config.manufacturer = Some(brand.to_owned());
+        cam.profiles[0].stream_uri = Some("rtsp://127.0.0.1/main".to_owned());
+        assert_eq!(
+            Route::for_camera(&cam).map(|route| route.channel),
+            expected_some.then_some(1),
+            "manufacturer {brand}"
+        );
+    }
+
+    let not_activated_body = concat!(
+        r#"<ResponseStatus version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">"#,
+        r#"<requestURL>/ISAPI/Event/notification/alertStream</requestURL>"#,
+        r#"<statusCode>4</statusCode><statusString>Invalid Operation</statusString>"#,
+        r#"<subStatusCode>notActivated</subStatusCode></ResponseStatus>"#,
+    );
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .alert_streams([Reply::http(403, "application/xml", not_activated_body)])
+        .start()
+        .unwrap();
+    let mut unactivated = camera();
+    unactivated.config.http_port = Some(server.address().port());
+    unactivated.config.events.snapshots = false;
+    let events = Registry::default();
+    let shutdown = Shutdown::new();
+    let (sender, _receiver) = mpsc::sync_channel(16);
+    let fallback_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fallback_flag = std::sync::Arc::clone(&fallback_called);
+    let worker = spawn_with_context(
+        &unactivated,
+        sender,
+        None,
+        Some(events.clone()),
+        None,
+        shutdown.clone(),
+        move || fallback_flag.store(true, std::sync::atomic::Ordering::Release),
+    )
+    .unwrap()
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::park_timeout(Duration::from_millis(5));
+    }
+    let stopped = worker.is_finished();
+    shutdown.cancel();
+    worker.join().unwrap();
+    assert!(
+        stopped,
+        "notActivated response must stop worker without retrying"
+    );
+    assert_eq!(
+        events.snapshot(unactivated.config.ip).unwrap().state,
+        "not-activated"
+    );
+    assert!(
+        !fallback_called.load(std::sync::atomic::Ordering::Acquire),
+        "notActivated must not fall back to generic ONVIF events"
+    );
+    let auth_stream_attempts = server
+        .requests()
+        .into_iter()
+        .filter(|req| {
+            req.target() == "/ISAPI/Event/notification/alertStream" && req.authenticated()
+        })
+        .count();
+    assert_eq!(auth_stream_attempts, 1);
+}
