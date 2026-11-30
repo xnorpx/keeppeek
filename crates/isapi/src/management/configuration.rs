@@ -496,6 +496,36 @@ impl Stream {
     pub const fn document(&self) -> &Document {
         &self.document
     }
+    /// Returns the reported GOP length in frames (`Video/GovLength`), if present.
+    ///
+    /// # Errors
+    /// Rejects non-numeric `GovLength` elements.
+    pub fn gov_length(&self) -> Result<Option<u32>, Error> {
+        let Some(video) = self.document.root("StreamingChannel")?.child("Video")? else {
+            return Ok(None);
+        };
+        number(video, "GovLength")
+    }
+    /// Returns the reported keyframe interval in milliseconds (`Video/keyFrameInterval`), if present.
+    ///
+    /// # Errors
+    /// Rejects non-numeric `keyFrameInterval` elements.
+    pub fn key_frame_interval_ms(&self) -> Result<Option<u32>, Error> {
+        let Some(video) = self.document.root("StreamingChannel")?.child("Video")? else {
+            return Ok(None);
+        };
+        number(video, "keyFrameInterval")
+    }
+    /// Returns the configured maximum frame rate in hundredths of a frame per second, if present.
+    ///
+    /// # Errors
+    /// Rejects non-numeric `maxFrameRate` elements.
+    pub fn frame_rate_hundredths(&self) -> Result<Option<u32>, Error> {
+        let Some(video) = self.document.root("StreamingChannel")?.child("Video")? else {
+            return Ok(None);
+        };
+        number(video, "maxFrameRate")
+    }
     /// Sets validated encoder dimensions, bitrate and frame rate while preserving extensions.
     ///
     /// # Errors
@@ -514,6 +544,8 @@ impl Stream {
         {
             return Err(Error::new(Kind::InvalidInput));
         }
+        let existing_gov = self.gov_length()?;
+        let has_key_frame_interval = self.key_frame_interval_ms()?.is_some();
         let mut document = self.document.clone();
         for (name, value) in [
             ("videoResolutionWidth", width),
@@ -522,6 +554,44 @@ impl Stream {
             ("maxFrameRate", frame_rate_hundredths),
         ] {
             document.set("StreamingChannel", &["Video", name], value.into())?;
+        }
+        if has_key_frame_interval && let Some(gov_length) = existing_gov {
+            let interval_ms = key_frame_interval_for_gov(gov_length, frame_rate_hundredths);
+            document.set(
+                "StreamingChannel",
+                &["Video", "keyFrameInterval"],
+                interval_ms.into(),
+            )?;
+        }
+        self.document = document;
+        Ok(())
+    }
+    /// Sets the validated GOP length in frames (`Video/GovLength`) while preserving extensions.
+    ///
+    /// When `Video/keyFrameInterval` and a non-zero `Video/maxFrameRate` already exist in the
+    /// retained document, `keyFrameInterval` (in milliseconds) is updated consistently.
+    ///
+    /// # Errors
+    /// Rejects GOP lengths outside 1..=1000.
+    pub fn set_gov_length(&mut self, gov_length: u32) -> Result<(), Error> {
+        if !(1..=1000).contains(&gov_length) {
+            return Err(Error::new(Kind::InvalidInput));
+        }
+        let has_key_frame_interval = self.key_frame_interval_ms()?.is_some();
+        let fps_hundredths = self.frame_rate_hundredths()?;
+        let mut document = self.document.clone();
+        document.set(
+            "StreamingChannel",
+            &["Video", "GovLength"],
+            gov_length.into(),
+        )?;
+        if has_key_frame_interval && let Some(fps) = fps_hundredths.filter(|value| *value > 0) {
+            let interval_ms = key_frame_interval_for_gov(gov_length, fps);
+            document.set(
+                "StreamingChannel",
+                &["Video", "keyFrameInterval"],
+                interval_ms.into(),
+            )?;
         }
         self.document = document;
         Ok(())
@@ -536,4 +606,9 @@ impl Stream {
             Self::query(self.id)?.request.resource().to_owned(),
         )
     }
+}
+
+fn key_frame_interval_for_gov(gov_length: u32, frame_rate_hundredths: u32) -> u32 {
+    let ms = (u64::from(gov_length) * 100_000) / u64::from(frame_rate_hundredths.max(1));
+    u32::try_from(ms.clamp(1, u64::from(u32::MAX))).unwrap_or(u32::MAX)
 }

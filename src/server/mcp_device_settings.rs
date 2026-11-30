@@ -11,12 +11,16 @@ use super::{
 use crate::{
     access::{AccessRole, ClientClassificationReason},
     api::proto,
-    cameras::{CameraBackend, IrCutMode, validate_pinned_onvif_endpoint},
+    cameras::{
+        CameraBackend, IrCutMode,
+        reolink::{ReolinkEncState, ReolinkGopRange, ReolinkLoginError},
+        validate_pinned_onvif_endpoint,
+    },
     runtime::{FacadeSender, RouterMessage},
 };
 use ::isapi::management::{
-    EventTrigger, Motion, MotionGrid, Preset, PtzCapabilities, Rule, RuleKind, Stream, Time,
-    TimeMode,
+    Capabilities, Endpoint, EventTrigger, Motion, MotionGrid, Preset, PtzCapabilities, Rule,
+    RuleKind, Stream, Time, TimeMode,
 };
 use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
 use schema::{
@@ -38,15 +42,21 @@ const MAX_SETTINGS_KEYS: usize = 128;
 const MAX_ONVIF_CONFIGS: usize = 8;
 const MAX_ONVIF_OSDS: usize = 16;
 const MAX_OSD_CHARS: usize = 64;
+const KEYFRAME_INTERVAL_SECS_MIN: u32 = 1;
+const KEYFRAME_INTERVAL_SECS_MAX: u32 = 60;
 const REOLINK_OSD_CHARS_MAX: usize = 32;
 const REOLINK_IMAGE_VALUE_MAX: u32 = 255;
 const REOLINK_MD_SENSITIVITY_MAX: u32 = 50;
 const REOLINK_AI_SENSITIVITY_MAX: u32 = 100;
+const REOLINK_GOP_MAX: u32 = 1_000;
 const ISAPI_SENSITIVITY_MAX: u32 = 100;
 const ISAPI_DIMENSION_MAX: u32 = 8_192;
 const ISAPI_BITRATE_KBPS_MAX: u32 = 100_000;
 const ISAPI_FRAME_RATE_HUNDREDTHS_MAX: u32 = 12_000;
+const ISAPI_GOV_LENGTH_MAX: u32 = 1_000;
+const ISAPI_STREAMS_MAX: usize = 8;
 const ISAPI_PRESET_ID_MAX: u32 = 300;
+const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const ONVIF_QUALITY_MIN: f64 = 0.0;
 const ONVIF_QUALITY_MAX: f64 = 100.0;
 const ONVIF_FPS_MIN: i32 = 1;
@@ -586,15 +596,59 @@ fn execute_protocol_update(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyframeSpec {
+    Lowest,
+    IntervalSecs(u32),
+    GovLength(u32),
+}
+
+fn parse_keyframe_spec(
+    obj: &Map<String, Value>,
+    max_gov: u32,
+) -> Result<Option<KeyframeSpec>, ControlCommandError> {
+    let gov = optional_u32_range(obj, "gov_length", 1, max_gov)?;
+    let secs = optional_u32_range(
+        obj,
+        "keyframe_interval_secs",
+        KEYFRAME_INTERVAL_SECS_MIN,
+        KEYFRAME_INTERVAL_SECS_MAX,
+    )?;
+    let preset = optional_enum_str(obj, "keyframe_interval", &["lowest"])?;
+    let count =
+        usize::from(gov.is_some()) + usize::from(secs.is_some()) + usize::from(preset.is_some());
+    if count > 1 {
+        return Err(invalid(
+            "encoder.gov_length, encoder.keyframe_interval_secs, and encoder.keyframe_interval are mutually exclusive",
+        ));
+    }
+    Ok(gov
+        .map(KeyframeSpec::GovLength)
+        .or_else(|| secs.map(KeyframeSpec::IntervalSecs))
+        .or_else(|| preset.map(|_| KeyframeSpec::Lowest)))
+}
+
+fn https_candidate_port(
+    explicit_http_port: Option<u16>,
+    discovered_https_port: Option<u16>,
+) -> (Option<u16>, bool) {
+    match explicit_http_port {
+        Some(443) => (Some(443), false),
+        None | Some(80) => (Some(discovered_https_port.unwrap_or(443)), true),
+        Some(_) => (discovered_https_port, true),
+    }
+}
+
 fn open_reolink_client(
     camera: &CameraEntry,
     deadline: Instant,
 ) -> Result<ReolinkClient, ControlCommandError> {
-    let _ = remaining_timeout(deadline)?;
-    let (ip, http_port, username, password) = camera.control.as_ref().map_or_else(
+    let remaining = remaining_timeout(deadline)?;
+    let (ip, explicit_port, http_port, username, password) = camera.control.as_ref().map_or_else(
         || {
             (
                 camera.configuration.ip,
+                camera.configuration.http_port,
                 camera.configuration.http_port.or(camera.info.ports.http),
                 camera.configuration.username.as_str(),
                 camera.configuration.password.as_str(),
@@ -603,12 +657,31 @@ fn open_reolink_client(
         |control| {
             (
                 control.ip,
-                control.http_port,
+                camera.configuration.http_port.or(control.http_port),
+                control.http_port.or(camera.info.ports.http),
                 control.username.as_str(),
                 control.password.as_str(),
             )
         },
     );
+    let (https_port, allow_fallback) = https_candidate_port(explicit_port, camera.info.ports.https);
+    if let Some(port) = https_port {
+        let probe_deadline = deadline.min(Instant::now() + HTTPS_PROBE_TIMEOUT);
+        let mut https = ReolinkClient::new_https_with_timeout(ip, Some(port), remaining, true)
+            .with_deadline(probe_deadline);
+        match https.login_classified(username, password) {
+            Ok(()) => return Ok(https.with_deadline(deadline)),
+            Err(ReolinkLoginError::Rejected(_)) => {
+                return Err(unavailable("Reolink camera authentication failed"));
+            }
+            Err(ReolinkLoginError::Transport(_)) if allow_fallback => {
+                tracing::debug!(ip = %ip, port, "Reolink HTTPS probe failed; falling back to HTTP");
+            }
+            Err(ReolinkLoginError::Transport(_)) => {
+                return Err(unavailable("Reolink HTTPS connection failed"));
+            }
+        }
+    }
     let remaining = remaining_timeout(deadline)?;
     let mut client = ReolinkClient::new_with_http_port_and_timeout(ip, http_port, remaining)
         .with_deadline(deadline);
@@ -623,35 +696,47 @@ fn read_reolink_settings(
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
     let mut client = open_reolink_client(camera, deadline)?;
+    let (snapshot, _) = read_reolink_snapshot(&client, deadline)?;
+    let _ = client.logout();
+    Ok(snapshot)
+}
+
+fn read_reolink_snapshot(
+    client: &ReolinkClient,
+    deadline: Instant,
+) -> Result<(DeviceSnapshot, Option<ReolinkEncState>), ControlCommandError> {
     let mut supported = Vec::new();
     let mut settings = empty_sections_map();
     let _ = remaining_timeout(deadline)?;
-    if let Some(encoder) = read_reolink_encoder(&client) {
+    let enc_state = client.get_enc_state(0).ok();
+    if let Some(encoder) = read_reolink_encoder(client, enc_state.as_ref()) {
         supported.push("encoder");
         settings.insert("encoder".to_owned(), encoder);
     }
     let _ = remaining_timeout(deadline)?;
-    if let Some(imaging) = read_reolink_imaging(&client) {
+    if let Some(imaging) = read_reolink_imaging(client) {
         supported.push("imaging");
         settings.insert("imaging".to_owned(), imaging);
     }
     let _ = remaining_timeout(deadline)?;
-    if let Some(lighting) = read_reolink_lighting(&client) {
+    if let Some(lighting) = read_reolink_lighting(client) {
         supported.push("lighting");
         settings.insert("lighting".to_owned(), lighting);
     }
     let _ = remaining_timeout(deadline)?;
-    if let Some(motion) = read_reolink_motion(&client) {
+    if let Some(motion) = read_reolink_motion(client) {
         supported.push("motion");
         settings.insert("motion".to_owned(), motion);
     }
-    read_reolink_tail_sections(&client, deadline, &mut supported, &mut settings)?;
-    let _ = client.logout();
-    Ok(DeviceSnapshot {
-        protocol: CameraProtocol::Reolink,
-        supported_sections: supported,
-        settings,
-    })
+    read_reolink_tail_sections(client, deadline, &mut supported, &mut settings)?;
+    Ok((
+        DeviceSnapshot {
+            protocol: CameraProtocol::Reolink,
+            supported_sections: supported,
+            settings,
+        },
+        enc_state,
+    ))
 }
 
 fn read_reolink_tail_sections(
@@ -684,22 +769,40 @@ fn read_reolink_tail_sections(
     Ok(())
 }
 
-fn read_reolink_encoder(client: &ReolinkClient) -> Option<Value> {
-    let profiles = client.get_enc(0).ok();
+fn read_reolink_encoder(
+    client: &ReolinkClient,
+    enc_state: Option<&ReolinkEncState>,
+) -> Option<Value> {
+    let profiles = enc_state
+        .and_then(|state| ReolinkClient::profiles_from_enc(0, &state.raw_enc).ok())
+        .or_else(|| client.get_enc(0).ok());
     let audio = client.get_audio_cfg(0).ok();
     if profiles.is_none() && audio.is_none() {
         return None;
     }
-    let streams = profiles.unwrap_or_default().into_iter().map(|profile| {
-        json!({
-            "name": profile.name,
-            "video": profile.video,
-            "audio": profile.audio,
+    let streams = profiles
+        .unwrap_or_default()
+        .into_iter()
+        .map(|profile| {
+            json!({
+                "name": profile.name,
+                "video": profile.video,
+                "audio": profile.audio,
+            })
         })
+        .collect::<Vec<_>>();
+    let ranges = json!({
+        "mainStream": enc_state
+            .and_then(|state| state.main_gop_range)
+            .map(|range| json!({ "gov_length": [range.min, range.max] })),
+        "subStream": enc_state
+            .and_then(|state| state.sub_gop_range)
+            .map(|range| json!({ "gov_length": [range.min, range.max] })),
     });
     Some(json!({
-        "streams": streams.collect::<Vec<_>>(),
+        "streams": streams,
         "audio": audio,
+        "ranges": ranges,
     }))
 }
 
@@ -777,8 +880,23 @@ struct ReolinkIspUpdate {
     back_light: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum ReolinkStreamTarget {
+    Main,
+    Sub,
+    All,
+}
+
+#[derive(Clone, Copy)]
+struct ReolinkEncoderRequest {
+    stream: ReolinkStreamTarget,
+    spec: KeyframeSpec,
+}
+
 #[derive(Default)]
 struct ReolinkPlan {
+    encoder_request: Option<ReolinkEncoderRequest>,
+    encoder_payload: Option<Value>,
     imaging_image: Option<ReolinkImageUpdate>,
     imaging_isp: Option<ReolinkIspUpdate>,
     ir_mode: Option<IrCutMode>,
@@ -802,7 +920,10 @@ fn update_reolink_settings(
     deadline: Instant,
 ) -> Result<UpdateOutcome, PartialWriteError> {
     let mut plan = validate_reolink_plan(requested).map_err(PartialWriteError::from_error)?;
-    let before = read_reolink_settings(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let mut client =
+        open_reolink_client(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let (before, enc_state) =
+        read_reolink_snapshot(&client, deadline).map_err(PartialWriteError::from_error)?;
     filter_reolink_unsupported_sections(&mut plan, &before.supported_sections);
     let mut diff_before = Map::new();
     for section in &plan.sections {
@@ -810,7 +931,15 @@ fn update_reolink_settings(
             diff_before.insert(section.clone(), value.clone());
         }
     }
+    if let Some(req) = plan.encoder_request.take()
+        && plan.sections.iter().any(|section| section == "encoder")
+    {
+        prepare_reolink_encoder_plan(enc_state.as_ref(), req, &mut plan, &mut diff_before)
+            .map_err(PartialWriteError::from_error)?;
+    }
+    let restart_expected = plan.encoder_payload.is_some();
     if dry_run {
+        let _ = client.logout();
         return Ok(UpdateOutcome {
             validated: !plan.sections.is_empty(),
             diff_before,
@@ -819,20 +948,20 @@ fn update_reolink_settings(
             applied_sections: plan.sections,
             verified_settings: Map::new(),
             warnings: Vec::new(),
-            restart_or_reconnect_expected: false,
+            restart_or_reconnect_expected: restart_expected,
         });
     }
     if plan.sections.is_empty() {
+        let _ = client.logout();
         return Err(PartialWriteError::from_error(ControlCommandError::new(
             proto::ErrorCode::UnsupportedRequest,
             501,
             "none of the requested sections are writable on this Reolink camera",
         )));
     }
-    let mut client =
-        open_reolink_client(camera, deadline).map_err(PartialWriteError::from_error)?;
-    apply_reolink_plan(&client, &plan, deadline)?;
+    let apply_result = apply_reolink_plan(&client, &plan, deadline);
     let _ = client.logout();
+    apply_result?;
     let (verified, warnings) = readback_reolink_verified(camera, &plan.sections, deadline);
     Ok(UpdateOutcome {
         validated: true,
@@ -842,7 +971,7 @@ fn update_reolink_settings(
         applied_sections: plan.sections,
         verified_settings: verified,
         warnings,
-        restart_or_reconnect_expected: false,
+        restart_or_reconnect_expected: restart_expected,
     })
 }
 
@@ -863,6 +992,10 @@ fn filter_reolink_unsupported_sections(plan: &mut ReolinkPlan, supported: &[&'st
 
 fn clear_reolink_section(plan: &mut ReolinkPlan, section: &str) {
     match section {
+        "encoder" => {
+            plan.encoder_request = None;
+            plan.encoder_payload = None;
+        }
         "imaging" => {
             plan.imaging_image = None;
             plan.imaging_isp = None;
@@ -917,17 +1050,125 @@ fn validate_reolink_plan(
             .as_object()
             .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
         match section.as_str() {
+            "encoder" => parse_reolink_encoder_update(obj, &mut plan)?,
             "imaging" => parse_reolink_imaging_update(obj, &mut plan)?,
             "lighting" => parse_reolink_lighting_update(obj, &mut plan)?,
             "motion" => parse_reolink_motion_update(obj, &mut plan)?,
             "osd" => parse_reolink_osd_update(obj, &mut plan)?,
             "time" => parse_reolink_time_update(obj, &mut plan)?,
             "ptz" => parse_reolink_ptz_update(obj, &mut plan)?,
-            "encoder" => plan.unsupported.push("encoder".to_owned()),
             _ => plan.unsupported.push(section.clone()),
         }
     }
     Ok(plan)
+}
+
+fn parse_reolink_encoder_update(
+    obj: &Map<String, Value>,
+    plan: &mut ReolinkPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "stream",
+            "gov_length",
+            "keyframe_interval_secs",
+            "keyframe_interval",
+        ],
+        "encoder",
+    )?;
+    let stream = match optional_enum_str(obj, "stream", &["main", "sub", "all"])?.as_deref() {
+        Some("main") => ReolinkStreamTarget::Main,
+        Some("sub") => ReolinkStreamTarget::Sub,
+        None | Some("all") => ReolinkStreamTarget::All,
+        Some(_) => unreachable!("validated stream enum"),
+    };
+    let spec = parse_keyframe_spec(obj, REOLINK_GOP_MAX)?.ok_or_else(|| {
+        invalid(
+            "encoder update must specify keyframe_interval, keyframe_interval_secs, or gov_length",
+        )
+    })?;
+    plan.encoder_request = Some(ReolinkEncoderRequest { stream, spec });
+    plan.sections.push("encoder".to_owned());
+    Ok(())
+}
+
+fn prepare_reolink_encoder_plan(
+    enc_state: Option<&ReolinkEncState>,
+    req: ReolinkEncoderRequest,
+    plan: &mut ReolinkPlan,
+    diff_before: &mut Map<String, Value>,
+) -> Result<(), ControlCommandError> {
+    let Some(state) = enc_state else {
+        drop_unsupported_reolink_encoder(plan, diff_before);
+        return Ok(());
+    };
+    let mut next_enc = state.raw_enc.clone();
+    let targets = match req.stream {
+        ReolinkStreamTarget::Main => vec![("mainStream", state.main_gop_range)],
+        ReolinkStreamTarget::Sub => vec![("subStream", state.sub_gop_range)],
+        ReolinkStreamTarget::All => vec![
+            ("mainStream", state.main_gop_range),
+            ("subStream", state.sub_gop_range),
+        ],
+    };
+    let (mut before_streams, mut after_streams, mut updated_any) = (Map::new(), Map::new(), false);
+    for (key, gop_range) in targets {
+        let Some(stream_obj) = next_enc.get_mut(key).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let current_gop = stream_obj.get("gop").and_then(Value::as_u64);
+        if current_gop.is_none() && gop_range.is_none() {
+            continue;
+        }
+        updated_any = true;
+        let target_gop = resolve_reolink_target_gop(key, req.spec, gop_range)?;
+        let range_json = gop_range.map(|r| json!([r.min, r.max]));
+        before_streams.insert(
+            key.to_owned(),
+            json!({ "gov_length": current_gop, "gov_length_range": range_json }),
+        );
+        after_streams.insert(
+            key.to_owned(),
+            json!({ "gov_length": target_gop, "gov_length_range": range_json }),
+        );
+        stream_obj.insert("gop".to_owned(), json!(target_gop));
+    }
+    if !updated_any {
+        drop_unsupported_reolink_encoder(plan, diff_before);
+        return Ok(());
+    }
+    diff_before.insert("encoder".to_owned(), json!({ "streams": before_streams }));
+    plan.diff_after
+        .insert("encoder".to_owned(), json!({ "streams": after_streams }));
+    if next_enc != state.raw_enc {
+        plan.encoder_payload = Some(next_enc);
+    }
+    Ok(())
+}
+
+fn resolve_reolink_target_gop(
+    stream_name: &str,
+    spec: KeyframeSpec,
+    range: Option<ReolinkGopRange>,
+) -> Result<u32, ControlCommandError> {
+    let (min, max) = range.map_or((1, KEYFRAME_INTERVAL_SECS_MAX), |r| (r.min, r.max));
+    match spec {
+        KeyframeSpec::Lowest => Ok(1u32.clamp(min, max)),
+        KeyframeSpec::IntervalSecs(secs) => Ok(secs.clamp(min, max)),
+        KeyframeSpec::GovLength(gov) if (min..=max).contains(&gov) => Ok(gov),
+        KeyframeSpec::GovLength(_) => Err(invalid(&format!(
+            "encoder.gov_length for {stream_name} must be within range {min}..={max}"
+        ))),
+    }
+}
+
+fn drop_unsupported_reolink_encoder(plan: &mut ReolinkPlan, diff_before: &mut Map<String, Value>) {
+    plan.sections.retain(|section| section != "encoder");
+    diff_before.remove("encoder");
+    plan.diff_after.remove("encoder");
+    clear_reolink_section(plan, "encoder");
+    plan.unsupported.push("encoder".to_owned());
 }
 
 fn parse_reolink_imaging_update(
@@ -1120,6 +1361,18 @@ fn apply_reolink_plan(
     deadline: Instant,
 ) -> Result<(), PartialWriteError> {
     let mut applied = Vec::new();
+    if let Some(enc) = &plan.encoder_payload {
+        let _ = remaining_timeout(deadline)
+            .map_err(|err| PartialWriteError::at_section(applied.clone(), "encoder", err))?;
+        client.set_enc_raw(enc.clone()).map_err(|_| {
+            PartialWriteError::at_section(
+                applied.clone(),
+                "encoder",
+                unavailable("Reolink SetEnc failed"),
+            )
+        })?;
+        record_applied_section(&mut applied, "encoder");
+    }
     if let Some(img) = &plan.imaging_image {
         let _ = remaining_timeout(deadline)
             .map_err(|err| PartialWriteError::at_section(applied.clone(), "imaging", err))?;
@@ -1315,6 +1568,41 @@ fn open_isapi_client(
         camera.info.manufacturer.as_deref(),
     )
     .ok_or_else(|| unavailable("Hikvision ISAPI route is unavailable for this camera"))?;
+    let (https_port, allow_fallback) =
+        https_candidate_port(camera.configuration.http_port, camera.info.ports.https);
+    if let Some(port) = https_port {
+        let origin = format!("https://{}", SocketAddr::new(camera.configuration.ip, port));
+        let mut client = ::isapi::blocking::Client::builder(
+            &origin,
+            ::isapi::Credentials::new(
+                camera.configuration.username.clone(),
+                camera.configuration.password.clone(),
+            ),
+        )
+        .allow_self_signed_tls(true)
+        .build()
+        .map_err(|_| unavailable("Hikvision ISAPI HTTPS client could not be initialized"))?;
+        let probe_deadline = deadline.min(Instant::now() + HTTPS_PROBE_TIMEOUT);
+        match ::isapi::management::DeviceInfo::query()
+            .and_then(|query| client.query_until(&query, probe_deadline))
+        {
+            Ok(_) => return Ok((client, route)),
+            Err(err) if err.is_authentication() => {
+                return Err(unavailable("Hikvision ISAPI authentication failed"));
+            }
+            Err(err) if err.is_transport() && allow_fallback => {
+                tracing::debug!(
+                    ip = %camera.configuration.ip,
+                    port,
+                    "ISAPI HTTPS probe failed; falling back to HTTP"
+                );
+            }
+            Err(err) if err.is_transport() => {
+                return Err(unavailable("Hikvision ISAPI HTTPS connection failed"));
+            }
+            Err(_) => return Ok((client, route)),
+        }
+    }
     let client = ::isapi::blocking::Client::new(
         &route.origin,
         ::isapi::Credentials::new(
@@ -1338,7 +1626,11 @@ fn read_isapi_settings(
         && let Ok(streams) = client.query_until(&query, deadline)
     {
         supported.push("encoder");
-        let items = streams.iter().map(isapi_stream_json).collect::<Vec<_>>();
+        let mut items = Vec::with_capacity(streams.len().min(ISAPI_STREAMS_MAX));
+        for stream in streams.iter().take(ISAPI_STREAMS_MAX) {
+            let gov_range = read_isapi_stream_gov_range(&mut client, stream.id(), deadline);
+            items.push(isapi_stream_json(stream, gov_range.map(|(a, b)| [a, b])));
+        }
         settings.insert(
             "encoder".to_owned(),
             json!({
@@ -1348,6 +1640,7 @@ fn read_isapi_settings(
                     "height": [1, ISAPI_DIMENSION_MAX],
                     "bitrate_kbps": [1, ISAPI_BITRATE_KBPS_MAX],
                     "frame_rate_hundredths": [1, ISAPI_FRAME_RATE_HUNDREDTHS_MAX],
+                    "gov_length": [1, ISAPI_GOV_LENGTH_MAX],
                 },
             }),
         );
@@ -1376,7 +1669,23 @@ fn read_isapi_settings(
     })
 }
 
-fn isapi_stream_json(stream: &Stream) -> Value {
+fn read_isapi_stream_gov_range(
+    client: &mut ::isapi::blocking::Client,
+    stream_id: u32,
+    deadline: Instant,
+) -> Option<(u32, u32)> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let query = Capabilities::query(Endpoint::Stream(stream_id)).ok()?;
+    let caps = client.query_until(&query, deadline).ok()?;
+    let field = caps.field(&["Video", "GovLength"]).ok().flatten()?;
+    let min = field.minimum().and_then(|v| u32::try_from(v).ok())?;
+    let max = field.maximum().and_then(|v| u32::try_from(v).ok())?;
+    (min >= 1 && min <= max).then_some((min, max))
+}
+
+fn isapi_stream_json(stream: &Stream, gov_range: Option<[u32; 2]>) -> Value {
     let doc = stream.document();
     json!({
         "id": stream.id(),
@@ -1385,6 +1694,9 @@ fn isapi_stream_json(stream: &Stream) -> Value {
         "height": isapi_doc_u32(doc, &["Video", "videoResolutionHeight"]),
         "bitrate_kbps": isapi_doc_u32(doc, &["Video", "constantBitRate"]),
         "frame_rate_hundredths": isapi_doc_u32(doc, &["Video", "maxFrameRate"]),
+        "gov_length": stream.gov_length().ok().flatten(),
+        "key_frame_interval_ms": stream.key_frame_interval_ms().ok().flatten(),
+        "gov_length_range": gov_range,
     })
 }
 
@@ -1509,7 +1821,7 @@ fn read_isapi_ptz(
 
 #[derive(Default)]
 struct IsapiPlan {
-    stream: Option<(u32, Stream)>,
+    streams: Vec<Stream>,
     motion: Option<Motion>,
     event_trigger: Option<EventTrigger>,
     rules: Vec<(RuleKind, Rule)>,
@@ -1610,40 +1922,202 @@ fn plan_isapi_encoder(
     plan: &mut IsapiPlan,
     deadline: Instant,
 ) -> Result<(), ControlCommandError> {
-    let default_stream = channel.saturating_mul(100).saturating_add(1);
-    let stream_id = optional_u32_range(obj, "stream_id", 1, 99_999)?.unwrap_or(default_stream);
-    let query = Stream::query(stream_id).map_err(|_| invalid("encoder.stream_id is invalid"))?;
-    let mut current = client
-        .query_until(&query, deadline)
-        .map_err(|_| unavailable("ISAPI stream query failed"))?;
-    let before = isapi_stream_json(&current);
-    let width = optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?
-        .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionWidth"]))
-        .ok_or_else(|| invalid("encoder.width is required"))?;
-    let height = optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?
-        .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionHeight"]))
-        .ok_or_else(|| invalid("encoder.height is required"))?;
-    let bitrate = optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?
-        .or_else(|| isapi_doc_u32(current.document(), &["Video", "constantBitRate"]))
-        .ok_or_else(|| invalid("encoder.bitrate_kbps is required"))?;
-    let fps = optional_u32_range(
+    reject_unknown_keys(
+        obj,
+        &[
+            "stream_id",
+            "width",
+            "height",
+            "bitrate_kbps",
+            "frame_rate_hundredths",
+            "gov_length",
+            "keyframe_interval_secs",
+            "keyframe_interval",
+        ],
+        "encoder",
+    )?;
+    let explicit_stream_id = optional_u32_range(obj, "stream_id", 1, 99_999)?;
+    let width_req = optional_u32_range(obj, "width", 1, ISAPI_DIMENSION_MAX)?;
+    let height_req = optional_u32_range(obj, "height", 1, ISAPI_DIMENSION_MAX)?;
+    let bitrate_req = optional_u32_range(obj, "bitrate_kbps", 1, ISAPI_BITRATE_KBPS_MAX)?;
+    let fps_req = optional_u32_range(
         obj,
         "frame_rate_hundredths",
         1,
         ISAPI_FRAME_RATE_HUNDREDTHS_MAX,
-    )?
-    .or_else(|| isapi_doc_u32(current.document(), &["Video", "maxFrameRate"]))
-    .ok_or_else(|| invalid("encoder.frame_rate_hundredths is required"))?;
+    )?;
+    let keyframe_spec = parse_keyframe_spec(obj, ISAPI_GOV_LENGTH_MAX)?;
+    let has_video_fields =
+        width_req.is_some() || height_req.is_some() || bitrate_req.is_some() || fps_req.is_some();
+    if !has_video_fields && keyframe_spec.is_none() {
+        return Err(invalid(
+            "encoder update must specify video or keyframe settings",
+        ));
+    }
+    let single_mode = explicit_stream_id.is_some() || has_video_fields;
+    let targets = load_isapi_target_streams(
+        client,
+        channel,
+        single_mode.then(|| {
+            explicit_stream_id.unwrap_or_else(|| channel.saturating_mul(100).saturating_add(1))
+        }),
+        deadline,
+    )?;
+    let (before_items, after_items) = plan_isapi_stream_updates(
+        client,
+        &targets,
+        width_req,
+        height_req,
+        bitrate_req,
+        fps_req,
+        keyframe_spec,
+        plan,
+        deadline,
+    )?;
+    let (before, after) = if single_mode {
+        (
+            before_items.into_iter().next().unwrap_or(Value::Null),
+            after_items.into_iter().next().unwrap_or(Value::Null),
+        )
+    } else {
+        (
+            json!({ "streams": before_items }),
+            json!({ "streams": after_items }),
+        )
+    };
+    plan.diff_before.insert("encoder".to_owned(), before);
+    plan.diff_after.insert("encoder".to_owned(), after);
+    plan.sections.push("encoder".to_owned());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_isapi_stream_updates(
+    client: &mut ::isapi::blocking::Client,
+    targets: &[Stream],
+    width_req: Option<u32>,
+    height_req: Option<u32>,
+    bitrate_req: Option<u32>,
+    fps_req: Option<u32>,
+    keyframe_spec: Option<KeyframeSpec>,
+    plan: &mut IsapiPlan,
+    deadline: Instant,
+) -> Result<(Vec<Value>, Vec<Value>), ControlCommandError> {
+    let has_video_fields =
+        width_req.is_some() || height_req.is_some() || bitrate_req.is_some() || fps_req.is_some();
+    let (mut before_items, mut after_items) = (
+        Vec::with_capacity(targets.len()),
+        Vec::with_capacity(targets.len()),
+    );
+    for current_src in targets {
+        let mut current = current_src.clone();
+        let gov_range = read_isapi_stream_gov_range(client, current.id(), deadline);
+        let range_pair = gov_range.map(|(a, b)| [a, b]);
+        before_items.push(isapi_stream_json(&current, range_pair));
+        let original_doc = current.document().clone();
+        if has_video_fields {
+            apply_isapi_video_fields(&mut current, width_req, height_req, bitrate_req, fps_req)?;
+        }
+        if let Some(spec) = keyframe_spec {
+            let target_gov = compute_isapi_target_gov(
+                spec,
+                current.frame_rate_hundredths().ok().flatten(),
+                gov_range,
+            )?;
+            current
+                .set_gov_length(target_gov)
+                .map_err(|_| invalid("encoder.gov_length is out of ISAPI range"))?;
+        }
+        after_items.push(isapi_stream_json(&current, range_pair));
+        if current.document() != &original_doc {
+            plan.restart_expected = true;
+            plan.streams.push(current);
+        }
+    }
+    Ok((before_items, after_items))
+}
+
+fn load_isapi_target_streams(
+    client: &mut ::isapi::blocking::Client,
+    channel: u32,
+    single_stream_id: Option<u32>,
+    deadline: Instant,
+) -> Result<Vec<Stream>, ControlCommandError> {
+    if let Some(stream_id) = single_stream_id {
+        let query =
+            Stream::query(stream_id).map_err(|_| invalid("encoder.stream_id is invalid"))?;
+        let current = client
+            .query_until(&query, deadline)
+            .map_err(|_| unavailable("ISAPI stream query failed"))?;
+        return Ok(vec![current]);
+    }
+    let list_query = Stream::list().map_err(|_| invalid("ISAPI stream list query is invalid"))?;
+    let all_streams = client
+        .query_until(&list_query, deadline)
+        .map_err(|_| unavailable("ISAPI stream list query failed"))?;
+    let mut matching: Vec<Stream> = all_streams
+        .iter()
+        .filter(|stream| stream.id() / 100 == channel)
+        .take(ISAPI_STREAMS_MAX)
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        matching = all_streams.into_iter().take(ISAPI_STREAMS_MAX).collect();
+    }
+    if matching.is_empty() {
+        return Err(unavailable("no ISAPI streaming channels reported"));
+    }
+    Ok(matching)
+}
+
+fn apply_isapi_video_fields(
+    current: &mut Stream,
+    width_req: Option<u32>,
+    height_req: Option<u32>,
+    bitrate_req: Option<u32>,
+    fps_req: Option<u32>,
+) -> Result<(), ControlCommandError> {
+    let width = width_req
+        .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionWidth"]))
+        .ok_or_else(|| invalid("encoder.width is required"))?;
+    let height = height_req
+        .or_else(|| isapi_doc_u32(current.document(), &["Video", "videoResolutionHeight"]))
+        .ok_or_else(|| invalid("encoder.height is required"))?;
+    let bitrate = bitrate_req
+        .or_else(|| isapi_doc_u32(current.document(), &["Video", "constantBitRate"]))
+        .ok_or_else(|| invalid("encoder.bitrate_kbps is required"))?;
+    let fps = fps_req
+        .or_else(|| isapi_doc_u32(current.document(), &["Video", "maxFrameRate"]))
+        .ok_or_else(|| invalid("encoder.frame_rate_hundredths is required"))?;
     current
         .set_video(width, height, bitrate, fps)
-        .map_err(|_| invalid("encoder parameters are out of ISAPI range"))?;
-    plan.diff_before.insert("encoder".to_owned(), before);
-    plan.diff_after
-        .insert("encoder".to_owned(), isapi_stream_json(&current));
-    plan.stream = Some((stream_id, current));
-    plan.sections.push("encoder".to_owned());
-    plan.restart_expected = true;
-    Ok(())
+        .map_err(|_| invalid("encoder parameters are out of ISAPI range"))
+}
+
+fn compute_isapi_target_gov(
+    spec: KeyframeSpec,
+    fps_hundredths: Option<u32>,
+    gov_range: Option<(u32, u32)>,
+) -> Result<u32, ControlCommandError> {
+    let (min, max) = gov_range.unwrap_or((1, ISAPI_GOV_LENGTH_MAX));
+    match spec {
+        KeyframeSpec::GovLength(gov) if (min..=max).contains(&gov) => Ok(gov),
+        KeyframeSpec::GovLength(_) => Err(invalid(&format!(
+            "encoder.gov_length must be within range {min}..={max}"
+        ))),
+        KeyframeSpec::Lowest | KeyframeSpec::IntervalSecs(_) => {
+            let secs = match spec {
+                KeyframeSpec::Lowest => 1,
+                KeyframeSpec::IntervalSecs(s) => s,
+                KeyframeSpec::GovLength(_) => unreachable!(),
+            };
+            let desired = fps_hundredths.filter(|fps| *fps > 0).map_or(min, |fps| {
+                let rounded = (u64::from(secs) * u64::from(fps) + 50) / 100;
+                u32::try_from(rounded.max(1)).unwrap_or(max)
+            });
+            Ok(desired.clamp(min, max))
+        }
+    }
 }
 
 fn optional_target_types(
@@ -1920,7 +2394,7 @@ fn apply_isapi_plan(
 ) -> Result<bool, PartialWriteError> {
     let mut applied = Vec::new();
     let mut reboot_required = false;
-    if let Some((_, stream)) = &plan.stream {
+    for stream in &plan.streams {
         reboot_required |= run_isapi_command(
             client,
             stream.update().map_err(|_| {
@@ -2264,7 +2738,7 @@ fn update_onvif_settings(
         warnings: Vec::new(),
         restart_or_reconnect_expected: false,
     };
-    let mut pending_encoder = None;
+    let mut pending_encoders = Vec::new();
     let mut pending_osd = None;
     for (section, value) in requested {
         let obj = value.as_object().ok_or_else(|| {
@@ -2274,15 +2748,13 @@ fn update_onvif_settings(
         })?;
         match section.as_str() {
             "encoder" => {
-                let (before, config) = plan_onvif_encoder(&endpoint, obj, deadline)
+                let (before, after, configs) = plan_onvif_encoders(&endpoint, obj, deadline)
                     .map_err(PartialWriteError::from_error)?;
                 outcome.diff_before.insert("encoder".to_owned(), before);
-                outcome
-                    .diff_after
-                    .insert("encoder".to_owned(), onvif_encoder_json(&config, None));
+                outcome.diff_after.insert("encoder".to_owned(), after);
                 outcome.applied_sections.push("encoder".to_owned());
-                outcome.restart_or_reconnect_expected = true;
-                pending_encoder = Some(config);
+                outcome.restart_or_reconnect_expected = !configs.is_empty();
+                pending_encoders = configs;
             }
             "osd" => {
                 let (before, osd) = plan_onvif_osd(&endpoint, obj, deadline)
@@ -2308,7 +2780,7 @@ fn update_onvif_settings(
             "none of the requested sections are writable via ONVIF",
         )));
     }
-    apply_onvif_updates(&endpoint, pending_encoder, pending_osd, deadline)?;
+    apply_onvif_updates(&endpoint, pending_encoders, pending_osd, deadline)?;
     match read_onvif_settings(camera, deadline) {
         Ok(verified) => {
             for section in &outcome.applied_sections {
@@ -2330,11 +2802,11 @@ fn update_onvif_settings(
     Ok(outcome)
 }
 
-fn plan_onvif_encoder(
+fn plan_onvif_encoders(
     endpoint: &OnvifMediaEndpoint,
     obj: &Map<String, Value>,
     deadline: Instant,
-) -> Result<(Value, onvif_xsd::VideoEncoderConfiguration), ControlCommandError> {
+) -> Result<(Value, Value, Vec<onvif_xsd::VideoEncoderConfiguration>), ControlCommandError> {
     let client = endpoint.client(deadline)?;
     let configs = onvif_media::get_video_encoder_configurations(
         &client,
@@ -2343,27 +2815,72 @@ fn plan_onvif_encoder(
     .map_err(|_| unavailable("ONVIF GetVideoEncoderConfigurations failed"))?
     .configurations;
     let token_filter = optional_printable_str(obj, "token", 64)?;
-    let mut config = configs
-        .into_iter()
-        .find(|cfg| {
-            token_filter
-                .as_deref()
-                .is_none_or(|token| cfg.token.0 == token)
-        })
-        .ok_or_else(|| invalid("matching ONVIF video encoder configuration was not found"))?;
-    let opt_client = endpoint.client(deadline)?;
-    let options = onvif_media::get_video_encoder_configuration_options(
-        &opt_client,
-        &onvif_media::GetVideoEncoderConfigurationOptions {
-            configuration_token: Some(onvif_xsd::ReferenceToken(config.token.0.clone())),
-            profile_token: None,
-        },
-    )
-    .ok()
-    .map(|resp| resp.options);
-    let before = onvif_encoder_json(&config, options.as_ref().map(onvif_encoder_options_json));
-    apply_onvif_encoder_fields(obj, &mut config, options.as_ref())?;
-    Ok((before, config))
+    let keyframe_only_all = token_filter.is_none()
+        && (obj.contains_key("keyframe_interval") || obj.contains_key("keyframe_interval_secs"))
+        && !obj.contains_key("quality")
+        && !obj.contains_key("frame_rate_limit")
+        && !obj.contains_key("bitrate_limit")
+        && !obj.contains_key("width")
+        && !obj.contains_key("height")
+        && !obj.contains_key("gov_length");
+    let selected: Vec<_> = if keyframe_only_all {
+        configs.into_iter().take(MAX_ONVIF_CONFIGS).collect()
+    } else {
+        vec![
+            configs
+                .into_iter()
+                .find(|cfg| {
+                    token_filter
+                        .as_deref()
+                        .is_none_or(|token| cfg.token.0 == token)
+                })
+                .ok_or_else(|| {
+                    invalid("matching ONVIF video encoder configuration was not found")
+                })?,
+        ]
+    };
+    if selected.is_empty() {
+        return Err(invalid(
+            "matching ONVIF video encoder configuration was not found",
+        ));
+    }
+    let multi = selected.len() > 1;
+    let (mut before_list, mut after_list, mut updated) = (
+        Vec::with_capacity(selected.len()),
+        Vec::with_capacity(selected.len()),
+        Vec::with_capacity(selected.len()),
+    );
+    for mut config in selected {
+        let opt_client = endpoint.client(deadline)?;
+        let options = onvif_media::get_video_encoder_configuration_options(
+            &opt_client,
+            &onvif_media::GetVideoEncoderConfigurationOptions {
+                configuration_token: Some(onvif_xsd::ReferenceToken(config.token.0.clone())),
+                profile_token: None,
+            },
+        )
+        .ok()
+        .map(|resp| resp.options);
+        before_list.push(onvif_encoder_json(
+            &config,
+            options.as_ref().map(onvif_encoder_options_json),
+        ));
+        apply_onvif_encoder_fields(obj, &mut config, options.as_ref())?;
+        after_list.push(onvif_encoder_json(&config, None));
+        updated.push(config);
+    }
+    let (before, after) = if multi {
+        (
+            json!({ "configurations": before_list }),
+            json!({ "configurations": after_list }),
+        )
+    } else {
+        (
+            before_list.into_iter().next().unwrap_or(Value::Null),
+            after_list.into_iter().next().unwrap_or(Value::Null),
+        )
+    };
+    Ok((before, after, updated))
 }
 
 struct OnvifEncodingBounds<'a> {
@@ -2443,6 +2960,8 @@ fn apply_onvif_encoder_fields(
             "width",
             "height",
             "gov_length",
+            "keyframe_interval_secs",
+            "keyframe_interval",
         ],
         "encoder",
     )?;
@@ -2513,15 +3032,39 @@ fn apply_onvif_resolution_and_gov(
         config.resolution.width = next_w;
         config.resolution.height = next_h;
     }
-    if let Some(gov) = optional_i32(obj, "gov_length")? {
+    if let Some(spec) = parse_keyframe_spec(obj, u32::try_from(ONVIF_GOV_MAX).unwrap_or(1_000))? {
         let (min, max) = bounds.gov_range.unwrap_or((ONVIF_GOV_MIN, ONVIF_GOV_MAX));
-        if gov < min || gov > max {
-            return Err(invalid(&format!(
-                "encoder.gov_length must be within range {min}..={max}"
-            )));
-        }
+        let gov = match spec {
+            KeyframeSpec::GovLength(g) => {
+                let g_i32 =
+                    i32::try_from(g).map_err(|_| invalid("encoder.gov_length is invalid"))?;
+                if !(min..=max).contains(&g_i32) {
+                    return Err(invalid(&format!(
+                        "encoder.gov_length must be within range {min}..={max}"
+                    )));
+                }
+                g_i32
+            }
+            KeyframeSpec::Lowest | KeyframeSpec::IntervalSecs(_) => {
+                let secs = match spec {
+                    KeyframeSpec::Lowest => 1i32,
+                    KeyframeSpec::IntervalSecs(s) => i32::try_from(s).unwrap_or(i32::MAX),
+                    KeyframeSpec::GovLength(_) => unreachable!(),
+                };
+                let fps = config
+                    .rate_control
+                    .as_ref()
+                    .map(|rc| rc.frame_rate_limit)
+                    .filter(|f| *f > 0);
+                fps.map_or(min, |f| secs.saturating_mul(f).max(1))
+                    .clamp(min, max)
+            }
+        };
         if let Some(h264) = config.h264.as_mut() {
             h264.gov_length = gov;
+        }
+        if let Some(mpeg4) = config.mpeg4.as_mut() {
+            mpeg4.gov_length = gov;
         }
     }
     Ok(())
@@ -2558,12 +3101,12 @@ fn plan_onvif_osd(
 
 fn apply_onvif_updates(
     endpoint: &OnvifMediaEndpoint,
-    encoder: Option<onvif_xsd::VideoEncoderConfiguration>,
+    encoders: Vec<onvif_xsd::VideoEncoderConfiguration>,
     osd: Option<onvif_xsd::Osdconfiguration>,
     deadline: Instant,
 ) -> Result<(), PartialWriteError> {
     let mut applied = Vec::new();
-    if let Some(configuration) = encoder {
+    for configuration in encoders {
         let client = endpoint
             .client(deadline)
             .map_err(|err| PartialWriteError::at_section(applied.clone(), "encoder", err))?;
@@ -3008,21 +3551,58 @@ mod tests {
         osd_name: String,
         md_enabled: u32,
         md_sens: u32,
+        enc: Option<Value>,
+        main_gop_range: Option<(u32, u32)>,
+        sub_gop_range: Option<(u32, u32)>,
+        set_enc_calls: usize,
     }
 
     fn spawn_fake_reolink() -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = stop.clone();
         let state = Arc::new(Mutex::new(FakeReolinkState {
             bright: 128,
             ir_state: "Auto".to_owned(),
             osd_name: "FrontCam".to_owned(),
             md_enabled: 1,
             md_sens: 25,
+            enc: Some(json!({
+                "audio": 1,
+                "channel": 0,
+                "mainStream": {
+                    "bitRate": 6144,
+                    "frameRate": 25,
+                    "gop": 2,
+                    "height": 2160,
+                    "profile": "High",
+                    "size": "3840*2160",
+                    "vType": "h265",
+                    "width": 3840
+                },
+                "subStream": {
+                    "bitRate": 256,
+                    "frameRate": 10,
+                    "gop": 4,
+                    "height": 360,
+                    "profile": "High",
+                    "size": "640*360",
+                    "vType": "h264",
+                    "width": 640
+                }
+            })),
+            main_gop_range: Some((1, 2)),
+            sub_gop_range: Some((1, 4)),
+            set_enc_calls: 0,
         }));
+        spawn_fake_reolink_with_state(state)
+    }
+
+    fn spawn_fake_reolink_with_state(
+        state: Arc<Mutex<FakeReolinkState>>,
+    ) -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
         let handle = thread::spawn(move || {
             while !stop_flag.load(Ordering::Acquire) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -3081,11 +3661,41 @@ mod tests {
         let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
         let parsed: Value = serde_json::from_str(body).unwrap_or_default();
         let cmd = parsed[0]["cmd"].as_str().unwrap_or("");
+        let action = parsed[0]["action"].as_u64().unwrap_or(0);
         let param = &parsed[0]["param"];
         let mut st = state.lock().unwrap();
+        if cmd == "GetEnc" && action == 1 {
+            let mut range_entry = Map::new();
+            if let Some((min, max)) = st.main_gop_range {
+                range_entry.insert(
+                    "mainStream".to_owned(),
+                    json!({ "size": "3840*2160", "vType": "h265", "gop": { "min": min, "max": max } }),
+                );
+            }
+            if let Some((min, max)) = st.sub_gop_range {
+                range_entry.insert(
+                    "subStream".to_owned(),
+                    json!({ "size": "640*360", "vType": "h264", "gop": { "min": min, "max": max } }),
+                );
+            }
+            return json!([{
+                "cmd": "GetEnc",
+                "code": 0,
+                "value": { "Enc": st.enc.clone().unwrap_or_else(|| json!({})) },
+                "range": { "Enc": [Value::Object(range_entry)] },
+            }]);
+        }
         let value = match cmd {
             "Login" => json!({ "Token": { "name": "tok-123", "leaseTime": 3600 } }),
             "Logout" => json!({ "rspCode": 200 }),
+            "GetEnc" => json!({ "Enc": st.enc.clone().unwrap_or_else(|| json!({})) }),
+            "SetEnc" => {
+                st.set_enc_calls += 1;
+                if let Some(enc) = param.get("Enc").filter(|v| v.is_object()) {
+                    st.enc = Some(enc.clone());
+                }
+                json!({ "rspCode": 200 })
+            }
             "GetImage" => {
                 json!({ "Image": { "bright": st.bright, "contrast": 128, "saturation": 128, "sharpen": 128 } })
             }
@@ -3227,7 +3837,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
-        let fps = Arc::new(Mutex::new(20i32));
+        let state = Arc::new(Mutex::new((20i32, 30i32)));
         let handle = thread::spawn(move || {
             while !stop_flag.load(Ordering::Acquire) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -3237,7 +3847,7 @@ mod tests {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let req = read_http_request(&mut stream);
-                let body = handle_fake_onvif_soap(&req, port, &fps);
+                let body = handle_fake_onvif_soap(&req, port, &state);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -3249,7 +3859,7 @@ mod tests {
         (port, stop, handle)
     }
 
-    fn handle_fake_onvif_soap(raw: &str, port: u16, fps: &Mutex<i32>) -> String {
+    fn handle_fake_onvif_soap(raw: &str, port: u16, state: &Mutex<(i32, i32)>) -> String {
         let inner = if raw.contains("GetServices") {
             format!(
                 r#"<tds:GetServicesResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
@@ -3275,16 +3885,23 @@ mod tests {
             </trt:GetVideoEncoderConfigurationOptionsResponse>"#
                 .to_owned()
         } else if raw.contains("SetVideoEncoderConfiguration") {
+            let mut guard = state.lock().unwrap();
             if let Some(start) = raw.find("FrameRateLimit>")
                 && let Some(end) = raw[start + 15..].find('<')
                 && let Ok(parsed) = raw[start + 15..start + 15 + end].trim().parse::<i32>()
             {
-                *fps.lock().unwrap() = parsed;
+                guard.0 = parsed;
+            }
+            if let Some(start) = raw.find("GovLength>")
+                && let Some(end) = raw[start + 10..].find('<')
+                && let Ok(parsed) = raw[start + 10..start + 10 + end].trim().parse::<i32>()
+            {
+                guard.1 = parsed;
             }
             r#"<trt:SetVideoEncoderConfigurationResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>"#
                 .to_owned()
         } else if raw.contains("GetVideoEncoderConfigurations") {
-            let current_fps = *fps.lock().unwrap();
+            let (current_fps, current_gov) = *state.lock().unwrap();
             format!(
                 r#"<trt:GetVideoEncoderConfigurationsResponse xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
                     <trt:Configurations token="enc-main">
@@ -3298,7 +3915,7 @@ mod tests {
                             <tt:EncodingInterval>1</tt:EncodingInterval>
                             <tt:BitrateLimit>4096</tt:BitrateLimit>
                         </tt:RateControl>
-                        <tt:H264><tt:GovLength>30</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264>
+                        <tt:H264><tt:GovLength>{current_gov}</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264>
                         <tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast>
                         <tt:SessionTimeout>PT60S</tt:SessionTimeout>
                     </trt:Configurations>
@@ -3660,6 +4277,10 @@ mod tests {
             osd_name: "FrontCam".to_owned(),
             md_enabled: 1,
             md_sens: 25,
+            enc: None,
+            main_gop_range: None,
+            sub_gop_range: None,
+            set_enc_calls: 0,
         }));
         let handle = thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
@@ -3780,7 +4401,7 @@ mod tests {
                 </StreamingChannelList>"#,
             )
             .unwrap();
-        let encoded = isapi_stream_json(&streams[0]);
+        let encoded = isapi_stream_json(&streams[0], None);
         assert_eq!(encoded["id"], 101);
         assert_eq!(encoded["codec"], "H.265");
         assert_eq!(encoded["width"], 3840);
@@ -3881,5 +4502,346 @@ mod tests {
             .unwrap_err();
             assert_eq!(err._http_status, 400);
         }
+    }
+
+    #[test]
+    fn mcp_device_isapi_keyframe_interval_lowest_clamping_and_multi_stream_update() {
+        let (fake, state, router_tx, camera_id) = hikvision_fixture();
+        for (stream, fps, kfi, gov, min_gov) in [
+            (101u32, 2000u32, 2500u32, 50u32, 1u32),
+            (102u32, 1500u32, 3333u32, 50u32, 25u32),
+        ] {
+            fake.set_resource(
+                &format!("/ISAPI/Streaming/channels/{stream}"),
+                format!(
+                    "<StreamingChannel><id>{stream}</id><Video><videoCodecType>H.265</videoCodecType><videoResolutionWidth>1280</videoResolutionWidth><videoResolutionHeight>720</videoResolutionHeight><constantBitRate>2048</constantBitRate><maxFrameRate>{fps}</maxFrameRate><keyFrameInterval>{kfi}</keyFrameInterval><GovLength>{gov}</GovLength></Video></StreamingChannel>"
+                ),
+            )
+            .unwrap();
+            fake.set_resource(
+                &format!("/ISAPI/Streaming/channels/{stream}/capabilities"),
+                format!(
+                    "<StreamingChannel xmlns=\"http://www.std-cgi.com/ver20/XMLSchema\"><id>{stream}</id><Video><GovLength min=\"{min_gov}\" max=\"400\">{gov}</GovLength></Video></StreamingChannel>"
+                ),
+            )
+            .unwrap();
+        }
+        let admin = admin_principal();
+        let read = get_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        let streams = read["settings"]["encoder"]["streams"].as_array().unwrap();
+        assert_eq!(streams[0]["gov_length"], 50);
+        assert_eq!(streams[0]["gov_length_range"], json!([1, 400]));
+        assert_eq!(streams[1]["gov_length_range"], json!([25, 400]));
+
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(applied["applied"], true);
+        let verified_streams = applied["verified_settings"]["encoder"]["streams"]
+            .as_array()
+            .unwrap();
+        // 101 at 20fps clamps 20 within 1..=400; 102 at 15fps clamps up to capability min=25.
+        assert_eq!(verified_streams[0]["gov_length"], 20);
+        assert_eq!(verified_streams[0]["key_frame_interval_ms"], 1000);
+        assert_eq!(verified_streams[1]["gov_length"], 25);
+        assert_eq!(verified_streams[1]["key_frame_interval_ms"], 1666);
+
+        for bad_encoder in [
+            json!({ "gov_length": 5, "keyframe_interval": "lowest" }),
+            json!({ "stream_id": 102, "gov_length": 10 }),
+            json!({}),
+        ] {
+            let err = update_camera_device_settings(
+                &state,
+                &router_tx,
+                &admin,
+                &camera_id,
+                &json!({ "dry_run": true, "settings": { "encoder": bad_encoder } }),
+                McpDeviceWritePolicy {
+                    allow_camera_device_writes: true,
+                },
+                false,
+                future_deadline(),
+            )
+            .unwrap_err();
+            assert_eq!(err._http_status, 400);
+        }
+    }
+
+    #[test]
+    fn mcp_device_reolink_encoder_keyframe_lowest_preserves_fields_and_handles_legacy() {
+        let (port, stop, handle) = spawn_fake_reolink();
+        let (state, router_tx, camera_id) = reolink_fixture(port);
+        let admin = admin_principal();
+
+        let read = get_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            read["settings"]["encoder"]["ranges"]["mainStream"]["gov_length"],
+            json!([1, 2])
+        );
+        assert_eq!(
+            read["settings"]["encoder"]["ranges"]["subStream"]["gov_length"],
+            json!([1, 4])
+        );
+
+        // Bounds check: subStream max=4 rejects gov_length=8.
+        let oob = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "stream": "sub", "gov_length": 8 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(oob._http_status, 400);
+
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(applied["applied"], true);
+        let streams = applied["verified_settings"]["encoder"]["streams"]
+            .as_array()
+            .unwrap();
+        assert_eq!(streams[0]["video"]["gov_length"], 1);
+        assert_eq!(streams[0]["video"]["bitrate_kbps"], 6144);
+        assert_eq!(streams[1]["video"]["gov_length"], 1);
+        assert_eq!(streams[1]["video"]["bitrate_kbps"], 256);
+
+        stop.store(true, Ordering::Release);
+        let _ = handle.join();
+
+        // Legacy camera without gop or gop ranges skips SetEnc cleanly as unsupported.
+        let legacy_state = Arc::new(Mutex::new(FakeReolinkState {
+            bright: 128,
+            ir_state: "Auto".to_owned(),
+            osd_name: "LegacyCam".to_owned(),
+            md_enabled: 1,
+            md_sens: 25,
+            enc: Some(json!({
+                "audio": 0,
+                "channel": 0,
+                "mainStream": { "bitRate": 6144, "frameRate": 15, "size": "2560*1440" },
+                "subStream": { "bitRate": 384, "frameRate": 15, "size": "640*360" }
+            })),
+            main_gop_range: None,
+            sub_gop_range: None,
+            set_enc_calls: 0,
+        }));
+        let (lport, lstop, lhandle) = spawn_fake_reolink_with_state(Arc::clone(&legacy_state));
+        let (lstate, lrouter, lcam) = reolink_fixture(lport);
+        let dry = update_camera_device_settings(
+            &lstate,
+            &lrouter,
+            &admin,
+            &lcam,
+            &json!({ "dry_run": true, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(dry["validated"], false);
+        assert_eq!(dry["unsupported"], json!(["encoder"]));
+        let apply_err = update_camera_device_settings(
+            &lstate,
+            &lrouter,
+            &admin,
+            &lcam,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(apply_err._http_status, 501);
+        assert_eq!(legacy_state.lock().unwrap().set_enc_calls, 0);
+        lstop.store(true, Ordering::Release);
+        let _ = lhandle.join();
+    }
+
+    #[test]
+    fn mcp_device_https_first_falls_back_to_http_and_explicit_443_never_downgrades() {
+        let admin = admin_principal();
+        let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_https_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        // Reolink HTTPS probe fails transport -> falls back to HTTP working server.
+        let (reo_port, reo_stop, reo_handle) = spawn_fake_reolink();
+        let mut reo_cfg = base_camera_config(Ipv4Addr::LOCALHOST, "reo-fallback");
+        reo_cfg.http_port = Some(reo_port);
+        let reo_runtime = Camera {
+            config: reo_cfg.clone(),
+            device: DeviceInfo::default(),
+            reported_manufacturer: Some("Reolink".to_owned()),
+            hostname: None,
+            mac_address: None,
+            ports: CameraPorts {
+                http: Some(reo_port),
+                https: Some(dead_https_port),
+                ..Default::default()
+            },
+            capabilities: CameraCapabilities::default(),
+            event_service: None,
+            profiles: Vec::new(),
+            is_reolink: true,
+            ptz: None,
+            imaging: None,
+        };
+        let (reo_state, reo_router, reo_id) = build_state(reo_cfg, Some(reo_runtime));
+        let reo_read = get_camera_device_settings(
+            &reo_state,
+            &reo_router,
+            &admin,
+            &reo_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(reo_read["protocol"], "reolink");
+        reo_stop.store(true, Ordering::Release);
+        let _ = reo_handle.join();
+
+        // ISAPI HTTPS probe fails transport -> falls back to HTTP FakeHikvision.
+        let fake = FakeHikvision::builder()
+            .credentials("operator", SENTINEL_SECRET)
+            .start()
+            .unwrap();
+        let http_port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let mut hik_cfg = base_camera_config(Ipv4Addr::LOCALHOST, "hik-fallback");
+        hik_cfg.manufacturer = Some("Annke".to_owned());
+        hik_cfg.http_port = Some(http_port);
+        let hik_runtime = Camera {
+            config: hik_cfg.clone(),
+            device: DeviceInfo::default(),
+            reported_manufacturer: Some("Annke".to_owned()),
+            hostname: None,
+            mac_address: None,
+            ports: CameraPorts {
+                http: Some(http_port),
+                https: Some(dead_https_port),
+                ..Default::default()
+            },
+            capabilities: CameraCapabilities::default(),
+            event_service: None,
+            profiles: Vec::new(),
+            is_reolink: false,
+            ptz: None,
+            imaging: None,
+        };
+        let (hik_state, hik_router, hik_id) = build_state(hik_cfg, Some(hik_runtime));
+        let hik_read = get_camera_device_settings(
+            &hik_state,
+            &hik_router,
+            &admin,
+            &hik_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(hik_read["protocol"], "isapi");
+
+        // Explicit port 443 disables HTTP downgrade.
+        assert_eq!(
+            https_candidate_port(Some(443), Some(8443)),
+            (Some(443), false)
+        );
+        assert_eq!(https_candidate_port(None, None), (Some(443), true));
+        assert_eq!(
+            https_candidate_port(Some(80), Some(8443)),
+            (Some(8443), true)
+        );
+        assert_eq!(https_candidate_port(Some(8080), None), (None, true));
+    }
+
+    #[test]
+    fn mcp_device_onvif_keyframe_interval_lowest_computes_fps_gov_and_rejects_conflicts() {
+        let (port, stop, handle) = spawn_fake_onvif();
+        let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "onvif-keyframe");
+        cfg.onvif_port = Some(port);
+        let (state, router_tx, camera_id) = build_state(cfg, None);
+        let admin = admin_principal();
+
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "encoder": { "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        // Fake ONVIF fixture runs at 20 fps with GovLengthRange [15, 120] -> gov_length = 20.
+        assert_eq!(
+            applied["verified_settings"]["encoder"]["configurations"][0]["gov_length"],
+            json!(20)
+        );
+
+        let conflict = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": true, "settings": { "encoder": { "gov_length": 30, "keyframe_interval": "lowest" } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(conflict._http_status, 400);
+
+        stop.store(true, Ordering::Release);
+        let _ = handle.join();
     }
 }

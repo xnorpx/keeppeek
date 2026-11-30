@@ -273,3 +273,16 @@ fn caller_deadline_bounds_continuous_stream_reads() {
     assert!(result.unwrap_err().is_timeout());
     assert!(before.elapsed() < Duration::from_millis(500));
 }
+
+#[test]
+fn builder_accepts_self_signed_tls_opt_in_and_reports_transport_errors() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut client = Client::builder(format!("https://127.0.0.1:{port}"), credentials())
+        .allow_self_signed_tls(true)
+        .build()
+        .unwrap();
+    let err = client.get("/ISAPI/System/deviceInfo").unwrap_err();
+    assert!(err.is_transport(), "expected transport error, got {err}");
+}

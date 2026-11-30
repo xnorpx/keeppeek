@@ -20,7 +20,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use ureq::Agent;
+use ureq::{
+    Agent,
+    tls::{RootCerts, TlsConfig, TlsProvider},
+};
 use url::Url;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -185,12 +188,24 @@ struct ApiResponse {
     value: Option<DevInfoValue>,
 }
 
-fn http_agent(timeout: Duration) -> Agent {
-    Agent::config_builder()
+fn http_agent_with_tls(timeout: Duration, allow_self_signed_tls: bool) -> Agent {
+    let mut builder = Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(timeout))
-        .build()
-        .into()
+        .timeout_global(Some(timeout));
+    if allow_self_signed_tls {
+        builder = builder.tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .disable_verification(true)
+                .build(),
+        );
+    }
+    builder.build().into()
+}
+
+fn http_agent(timeout: Duration) -> Agent {
+    http_agent_with_tls(timeout, false)
 }
 
 fn discover_http(
@@ -490,13 +505,59 @@ impl PtzOp {
     }
 }
 
+enum ReolinkHttpError {
+    Transport(anyhow::Error),
+    Api(anyhow::Error),
+}
+
+impl ReolinkHttpError {
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Transport(err) | Self::Api(err) => err,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ApiRsp {
     cmd: Option<String>,
     code: Option<i32>,
     value: Option<Value>,
+    range: Option<Value>,
     error: Option<RspError>,
 }
+
+/// Advertised inclusive GOP range (seconds) for one Reolink stream profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReolinkGopRange {
+    pub min: u32,
+    pub max: u32,
+}
+
+/// Raw Reolink `GetEnc` payload and per-stream GOP capability bounds.
+#[derive(Clone, Debug)]
+pub struct ReolinkEncState {
+    pub raw_enc: Value,
+    pub main_gop_range: Option<ReolinkGopRange>,
+    pub sub_gop_range: Option<ReolinkGopRange>,
+}
+
+/// Classifies `ReolinkClient::login_classified` failures without leaking secrets.
+#[derive(Debug)]
+pub enum ReolinkLoginError {
+    Transport(anyhow::Error),
+    Rejected(anyhow::Error),
+}
+
+impl std::fmt::Display for ReolinkLoginError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(err) | Self::Rejected(err) => err.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ReolinkLoginError {}
 
 #[derive(Deserialize)]
 struct RspError {
@@ -635,15 +696,38 @@ impl ReolinkClient {
         port: Option<u16>,
         timeout: Duration,
     ) -> Self {
-        let client = http_agent(timeout);
+        Self::build_client(ip, "http", 80, port, timeout, false)
+    }
+
+    /// Creates a Reolink API client targeting `https` (eliding `:443` by default).
+    pub fn new_https_with_timeout(
+        ip: IpAddr,
+        port: Option<u16>,
+        timeout: Duration,
+        allow_self_signed_tls: bool,
+    ) -> Self {
+        Self::build_client(ip, "https", 443, port, timeout, allow_self_signed_tls)
+    }
+
+    fn build_client(
+        ip: IpAddr,
+        scheme: &'static str,
+        default_port: u16,
+        port: Option<u16>,
+        timeout: Duration,
+        allow_self_signed_tls: bool,
+    ) -> Self {
+        let client = http_agent_with_tls(timeout, allow_self_signed_tls);
         let host = match ip {
             IpAddr::V4(ip) => ip.to_string(),
             IpAddr::V6(ip) => format!("[{ip}]"),
         };
-        let authority = port
-            .filter(|port| *port != 80)
-            .map_or_else(|| host.clone(), |port| format!("{host}:{port}"));
-        let base_url = format!("http://{authority}/cgi-bin/api.cgi");
+        let authority = if let Some(port) = port.filter(|port| *port != default_port) {
+            format!("{host}:{port}")
+        } else {
+            host
+        };
+        let base_url = format!("{scheme}://{authority}/cgi-bin/api.cgi");
         Self {
             client,
             ip,
@@ -653,6 +737,15 @@ impl ReolinkClient {
             baichuan_port: BAICHUAN_PORT,
             baichuan_port_configured: false,
             deadline: None,
+        }
+    }
+
+    /// Returns `"https"` or `"http"` for the configured client transport scheme.
+    pub fn scheme(&self) -> &'static str {
+        if self.base_url.starts_with("https://") {
+            "https"
+        } else {
+            "http"
         }
     }
 
@@ -670,29 +763,50 @@ impl ReolinkClient {
     }
 
     fn api_call(&self, cmd: &str, param: Option<Value>) -> anyhow::Result<Value> {
-        let mut url = Url::parse(&self.base_url)
-            .map_err(|_| anyhow::anyhow!("{cmd} camera address is invalid"))?;
+        let rsp = self
+            .api_call_action(cmd, 0, param)
+            .map_err(ReolinkHttpError::into_anyhow)?;
+        rsp.value
+            .ok_or_else(|| anyhow::anyhow!("no value in {cmd} response"))
+    }
+
+    fn api_call_action(
+        &self,
+        cmd: &str,
+        action: u8,
+        param: Option<Value>,
+    ) -> Result<ApiRsp, ReolinkHttpError> {
+        let mut url = Url::parse(&self.base_url).map_err(|_| {
+            ReolinkHttpError::Api(anyhow::anyhow!("{cmd} camera address is invalid"))
+        })?;
         url.query_pairs_mut().append_pair("cmd", cmd);
         if let Some(token) = &self.token {
             url.query_pairs_mut().append_pair("token", token);
         }
         let body = serde_json::json!([{
             "cmd": cmd,
-            "action": 0,
+            "action": action,
             "param": param.unwrap_or_else(|| Value::Object(Default::default())),
         }]);
-        let bytes = self.execute_api_http(cmd, &url, &body)?;
+        let bytes = self.execute_api_http_classified(cmd, &url, &body)?;
         self.decode_api_response(cmd, &bytes)
+            .map_err(ReolinkHttpError::Api)
     }
 
-    fn execute_api_http(&self, cmd: &str, url: &Url, body: &Value) -> anyhow::Result<Vec<u8>> {
+    fn execute_api_http_classified(
+        &self,
+        cmd: &str,
+        url: &Url,
+        body: &Value,
+    ) -> Result<Vec<u8>, ReolinkHttpError> {
         let mut config = self.client.post(url.as_str()).config().max_redirects(0);
         if let Some(deadline) = self.deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            anyhow::ensure!(
-                !remaining.is_zero(),
-                "{cmd} camera request exceeded deadline"
-            );
+            if remaining.is_zero() {
+                return Err(ReolinkHttpError::Transport(anyhow::anyhow!(
+                    "{cmd} camera request exceeded deadline"
+                )));
+            }
             config = config.timeout_global(Some(remaining));
         }
         if tracing::enabled!(tracing::Level::TRACE) {
@@ -714,26 +828,35 @@ impl ReolinkClient {
                     reason = classify_ureq_error(&error),
                     "Reolink HTTP API transport failed"
                 );
-                anyhow::anyhow!("{cmd} camera request failed")
+                ReolinkHttpError::Transport(anyhow::anyhow!("{cmd} camera request failed"))
             })?;
         let status = response.status();
         if !status.is_success() {
             tracing::debug!(ip = %self.ip, cmd, status = status.as_u16(), "Reolink HTTP API error status");
-            anyhow::bail!("{cmd} camera HTTP status {}", status.as_u16());
+            let err = anyhow::anyhow!("{cmd} camera HTTP status {}", status.as_u16());
+            return Err(if matches!(status.as_u16(), 401 | 403) {
+                ReolinkHttpError::Api(err)
+            } else {
+                ReolinkHttpError::Transport(err)
+            });
         }
         let bytes = response
             .into_body()
             .into_with_config()
             .limit(CGI_RESPONSE_BYTES_MAX)
             .read_to_vec()
-            .map_err(|_| anyhow::anyhow!("{cmd} camera response is unavailable or too large"))?;
+            .map_err(|_| {
+                ReolinkHttpError::Transport(anyhow::anyhow!(
+                    "{cmd} camera response is unavailable or too large"
+                ))
+            })?;
         if tracing::enabled!(tracing::Level::TRACE) {
             tracing::trace!(ip = %self.ip, cmd, bytes = bytes.len(), "Reolink HTTP API response");
         }
         Ok(bytes)
     }
 
-    fn decode_api_response(&self, cmd: &str, bytes: &[u8]) -> anyhow::Result<Value> {
+    fn decode_api_response(&self, cmd: &str, bytes: &[u8]) -> anyhow::Result<ApiRsp> {
         let [rsp]: [ApiRsp; 1] = serde_json::from_slice(bytes).map_err(|error| {
             anyhow::anyhow!(
                 "{cmd} camera response is invalid at line {} column {}",
@@ -745,7 +868,7 @@ impl ReolinkClient {
             rsp.cmd.as_deref() == Some(cmd),
             "{cmd} camera response does not name the requested command"
         );
-        if let Some(code) = rsp.error.and_then(|error| error.rsp_code)
+        if let Some(code) = rsp.error.as_ref().and_then(|error| error.rsp_code)
             && code != 0
         {
             tracing::debug!(ip = %self.ip, cmd, rsp_code = code, "Reolink HTTP API camera error");
@@ -757,28 +880,47 @@ impl ReolinkClient {
             tracing::debug!(ip = %self.ip, cmd, code, "Reolink HTTP API non-zero code");
             anyhow::bail!("{cmd} failed with code {code}");
         }
-        rsp.value
-            .ok_or_else(|| anyhow::anyhow!("no value in {cmd} response"))
+        Ok(rsp)
     }
 
     pub fn login(&mut self, username: &str, password: &str) -> anyhow::Result<()> {
+        self.login_classified(username, password)
+            .map_err(|err| match err {
+                ReolinkLoginError::Transport(e) | ReolinkLoginError::Rejected(e) => e,
+            })
+    }
+
+    /// Authenticates against the Reolink CGI API while distinguishing transport failures from auth rejections.
+    pub fn login_classified(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> Result<(), ReolinkLoginError> {
         let param = serde_json::json!({
             "User": {
                 "userName": username,
                 "password": password,
             }
         });
-        let value = self.api_call("Login", Some(param))?;
-
+        let rsp = self
+            .api_call_action("Login", 0, Some(param))
+            .map_err(|err| match err {
+                ReolinkHttpError::Transport(e) => ReolinkLoginError::Transport(e),
+                ReolinkHttpError::Api(e) => ReolinkLoginError::Rejected(e),
+            })?;
+        let value = rsp.value.ok_or_else(|| {
+            ReolinkLoginError::Rejected(anyhow::anyhow!("no value in Login response"))
+        })?;
         let token = value
             .get("Token")
             .and_then(|t| t.get("name"))
             .and_then(|n| n.as_str())
-            .map(|s| s.to_string());
-
+            .map(str::to_owned);
         self.token = token;
         if self.token.is_none() {
-            anyhow::bail!("Login succeeded but no token returned");
+            return Err(ReolinkLoginError::Rejected(anyhow::anyhow!(
+                "Login succeeded but no token returned"
+            )));
         }
         self.credentials = Some((username.to_owned(), password.to_owned()));
         tracing::debug!("Reolink login OK for {}", self.ip);
@@ -840,64 +982,85 @@ impl ReolinkClient {
     pub fn get_enc(&self, channel: u32) -> anyhow::Result<Vec<MediaProfile>> {
         let param = serde_json::json!({ "channel": channel });
         let value = self.api_call("GetEnc", Some(param))?;
-        let enc: RspEnc = serde_json::from_value(value.get("Enc").cloned().unwrap_or_default())?;
+        Self::profiles_from_enc(channel, value.get("Enc").unwrap_or(&Value::Null))
+    }
 
+    /// Parses media profiles from a Reolink `Enc` JSON object.
+    pub fn profiles_from_enc(channel: u32, enc_value: &Value) -> anyhow::Result<Vec<MediaProfile>> {
+        let enc: RspEnc = serde_json::from_value(enc_value.clone())?;
         let has_audio = enc.audio.unwrap_or(0) > 0;
         let mut profiles = Vec::new();
-
-        if let Some(main) = enc.main_stream {
-            let (w, h) = parse_resolution(&main);
-            let encoding = parse_video_encoding(main.video_type.as_deref());
+        for (suffix, name, stream, with_audio) in [
+            ("main", "mainStream", enc.main_stream, has_audio),
+            ("sub", "subStream", enc.sub_stream, false),
+        ] {
+            let Some(stream) = stream else { continue };
+            let (w, h) = parse_resolution(&stream);
+            let encoding = parse_video_encoding(stream.video_type.as_deref());
             profiles.push(MediaProfile {
-                token: format!("{channel}_main"),
-                name: "mainStream".to_string(),
+                token: format!("{channel}_{suffix}"),
+                name: name.to_owned(),
                 stream_uri: None,
                 snapshot_uri: None,
                 video: Some(VideoConfig {
                     encoding,
                     width: w,
                     height: h,
-                    framerate: main.frame_rate.unwrap_or(0) as f64,
-                    bitrate_kbps: main.bit_rate,
+                    framerate: stream.frame_rate.unwrap_or(0) as f64,
+                    bitrate_kbps: stream.bit_rate,
                     quality: None,
-                    gov_length: main.gop,
-                    h264_profile: main.profile,
+                    gov_length: stream.gop,
+                    h264_profile: stream.profile,
                 }),
-                audio: if has_audio {
-                    Some(AudioConfig {
-                        encoding: AudioEncoding::AAC,
-                        sample_rate: None,
-                        bitrate_kbps: None,
-                    })
-                } else {
-                    None
-                },
+                audio: with_audio.then_some(AudioConfig {
+                    encoding: AudioEncoding::AAC,
+                    sample_rate: None,
+                    bitrate_kbps: None,
+                }),
             });
         }
-
-        if let Some(sub) = enc.sub_stream {
-            let (w, h) = parse_resolution(&sub);
-            let encoding = parse_video_encoding(sub.video_type.as_deref());
-            profiles.push(MediaProfile {
-                token: format!("{channel}_sub"),
-                name: "subStream".to_string(),
-                stream_uri: None,
-                snapshot_uri: None,
-                video: Some(VideoConfig {
-                    encoding,
-                    width: w,
-                    height: h,
-                    framerate: sub.frame_rate.unwrap_or(0) as f64,
-                    bitrate_kbps: sub.bit_rate,
-                    quality: None,
-                    gov_length: sub.gop,
-                    h264_profile: sub.profile,
-                }),
-                audio: None,
-            });
-        }
-
         Ok(profiles)
+    }
+
+    /// Reads the raw Reolink `Enc` configuration and advertised per-stream GOP bounds.
+    pub fn get_enc_state(&self, channel: u32) -> anyhow::Result<ReolinkEncState> {
+        let param = serde_json::json!({ "channel": channel });
+        let rsp = match self.api_call_action("GetEnc", 1, Some(param.clone())) {
+            Ok(rsp)
+                if rsp
+                    .value
+                    .as_ref()
+                    .and_then(|v| v.get("Enc"))
+                    .is_some_and(Value::is_object) =>
+            {
+                rsp
+            }
+            _ => self
+                .api_call_action("GetEnc", 0, Some(param))
+                .map_err(ReolinkHttpError::into_anyhow)?,
+        };
+        let raw_enc = rsp
+            .value
+            .as_ref()
+            .and_then(|v| v.get("Enc"))
+            .filter(|v| v.is_object())
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no Enc object in GetEnc response"))?;
+        let ranges = rsp.range.as_ref().and_then(|r| r.get("Enc"));
+        let main_gop_range = find_reolink_gop_range(ranges, &raw_enc, "mainStream");
+        let sub_gop_range = find_reolink_gop_range(ranges, &raw_enc, "subStream");
+        Ok(ReolinkEncState {
+            raw_enc,
+            main_gop_range,
+            sub_gop_range,
+        })
+    }
+
+    /// Writes a full Reolink `Enc` payload via `SetEnc`.
+    pub fn set_enc_raw(&self, enc: Value) -> anyhow::Result<()> {
+        anyhow::ensure!(enc.is_object(), "Reolink SetEnc payload must be an object");
+        self.api_call("SetEnc", Some(serde_json::json!({ "Enc": enc })))?;
+        Ok(())
     }
 
     fn get_enc_with_retry(&self, channel: u32) -> anyhow::Result<Vec<MediaProfile>> {
@@ -2337,6 +2500,58 @@ fn compact_motion_alarm(value: &mut Value) {
     }
 }
 
+fn find_reolink_gop_range(
+    ranges: Option<&Value>,
+    raw_enc: &Value,
+    stream_key: &str,
+) -> Option<ReolinkGopRange> {
+    let entries = ranges?.as_array()?;
+    let mut best: Option<(u8, ReolinkGopRange)> = None;
+    for entry in entries {
+        let Some(range) = entry.get(stream_key).and_then(parse_reolink_gop_range) else {
+            continue;
+        };
+        let main_score = stream_match_score(entry.get("mainStream"), raw_enc.get("mainStream"));
+        let sub_score = stream_match_score(entry.get("subStream"), raw_enc.get("subStream"));
+        let paired_score = main_score * 4 + sub_score;
+        if best.is_none_or(|(best_score, _)| paired_score > best_score) {
+            best = Some((paired_score, range));
+        }
+    }
+    best.map(|(_, range)| range)
+}
+
+fn stream_match_score(candidate: Option<&Value>, current: Option<&Value>) -> u8 {
+    let (Some(cand), Some(curr)) = (candidate, current) else {
+        return 0;
+    };
+    let size_matches = cand.get("size").and_then(Value::as_str).is_some()
+        && cand.get("size").and_then(Value::as_str) == curr.get("size").and_then(Value::as_str);
+    if !size_matches {
+        return 0;
+    }
+    let cand_codec = cand
+        .get("vType")
+        .or_else(|| cand.get("videoType"))
+        .and_then(Value::as_str);
+    let curr_codec = curr
+        .get("vType")
+        .or_else(|| curr.get("videoType"))
+        .and_then(Value::as_str);
+    match (cand_codec, curr_codec) {
+        (Some(a), Some(b)) if a == b => 2,
+        (Some(_), Some(_)) => 0,
+        _ => 1,
+    }
+}
+
+fn parse_reolink_gop_range(stream: &Value) -> Option<ReolinkGopRange> {
+    let gop = stream.get("gop")?;
+    let min = u32::try_from(gop.get("min")?.as_u64()?).ok()?;
+    let max = u32::try_from(gop.get("max")?.as_u64()?).ok()?;
+    (min >= 1 && min <= max).then_some(ReolinkGopRange { min, max })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2997,5 +3212,135 @@ mod tests {
         stop.send(()).unwrap();
         worker.join().unwrap();
         bc_thread.join().unwrap();
+    }
+
+    #[test]
+    fn enc_state_matches_range_falls_back_to_action_zero_and_writes_set_enc() {
+        use std::sync::{Arc, Mutex};
+        let enc_state = Arc::new(Mutex::new(serde_json::json!({
+            "audio": 1,
+            "channel": 0,
+            "mainStream": {
+                "bitRate": 6144, "frameRate": 25, "gop": 2,
+                "height": 2160, "profile": "High", "size": "3840*2160", "vType": "h265", "width": 3840
+            },
+            "subStream": {
+                "bitRate": 256, "frameRate": 10, "gop": 4,
+                "height": 360, "profile": "High", "size": "640*360", "vType": "h264", "width": 640
+            }
+        })));
+        let enc_srv = Arc::clone(&enc_state);
+        let action_one_ok = Arc::new(AtomicBool::new(true));
+        let action_one_srv = Arc::clone(&action_one_ok);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let mut body = String::new();
+            request.data().unwrap().read_to_string(&mut body).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let cmd = parsed[0]["cmd"].as_str().unwrap_or("");
+            let action = parsed[0]["action"].as_u64().unwrap_or(0);
+            match cmd {
+                "Login" => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "Login", "code": 0, "value": {"Token": {"name": "tok"}}}
+                ])),
+                "GetEnc" if action == 1 && action_one_srv.load(Ordering::Acquire) => {
+                    rouille::Response::json(&serde_json::json!([{
+                        "cmd": "GetEnc",
+                        "code": 0,
+                        "value": { "Enc": enc_srv.lock().unwrap().clone() },
+                        "range": {
+                            "Enc": [
+                                {
+                                    "mainStream": { "size": "2560*1440", "vType": "h264", "gop": { "min": 2, "max": 8 } },
+                                    "subStream": { "size": "640*360", "vType": "h264", "gop": { "min": 2, "max": 8 } }
+                                },
+                                {
+                                    "mainStream": { "size": "3840*2160", "vType": "h265", "gop": { "min": 1, "max": 2 } },
+                                    "subStream": { "size": "640*360", "vType": "h264", "gop": { "min": 1, "max": 4 } }
+                                }
+                            ]
+                        }
+                    }]))
+                }
+                "GetEnc" if action == 1 => rouille::Response::json(&serde_json::json!([
+                    {"cmd": "GetEnc", "code": 1, "error": {"rspCode": -9}}
+                ])),
+                "GetEnc" => rouille::Response::json(&serde_json::json!([{
+                    "cmd": "GetEnc", "code": 0, "value": { "Enc": enc_srv.lock().unwrap().clone() }
+                }])),
+                "SetEnc" => {
+                    *enc_srv.lock().unwrap() = parsed[0]["param"]["Enc"].clone();
+                    rouille::Response::json(&serde_json::json!([{"cmd": "SetEnc", "code": 0, "value": {"rspCode": 200}}]))
+                }
+                _ => rouille::Response::json(&serde_json::json!([{"cmd": cmd, "code": 0, "value": {}}])),
+            }
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let mut client = ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(port));
+        assert_eq!(client.scheme(), "http");
+        client.login("admin", "pw").unwrap();
+
+        let state = client.get_enc_state(0).unwrap();
+        assert_eq!(
+            state.main_gop_range,
+            Some(ReolinkGopRange { min: 1, max: 2 })
+        );
+        assert_eq!(
+            state.sub_gop_range,
+            Some(ReolinkGopRange { min: 1, max: 4 })
+        );
+
+        let mut updated = state.raw_enc;
+        updated["mainStream"]["gop"] = serde_json::json!(1);
+        updated["subStream"]["gop"] = serde_json::json!(1);
+        client.set_enc_raw(updated).unwrap();
+
+        // Fallback to action=0 when firmware rejects action=1.
+        action_one_ok.store(false, Ordering::Release);
+        let fallback = client.get_enc_state(0).unwrap();
+        assert_eq!(fallback.raw_enc["mainStream"]["gop"], 1);
+        assert_eq!(fallback.raw_enc["subStream"]["gop"], 1);
+        assert_eq!(fallback.main_gop_range, None);
+
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn login_classified_distinguishes_transport_from_auth_rejection() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let mut https_client = ReolinkClient::new_https_with_timeout(
+            Ipv4Addr::LOCALHOST.into(),
+            Some(dead_port),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(https_client.scheme(), "https");
+        assert!(matches!(
+            https_client.login_classified("admin", "pw"),
+            Err(ReolinkLoginError::Transport(_))
+        ));
+
+        let server = rouille::Server::new("127.0.0.1:0", |_| {
+            rouille::Response::json(&serde_json::json!([{
+                "cmd": "Login",
+                "code": 1,
+                "error": {"rspCode": -4}
+            }]))
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let mut http_client =
+            ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(port));
+        assert!(matches!(
+            http_client.login_classified("admin", "wrong"),
+            Err(ReolinkLoginError::Rejected(_))
+        ));
+        stop.send(()).unwrap();
+        worker.join().unwrap();
     }
 }

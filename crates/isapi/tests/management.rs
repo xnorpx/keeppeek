@@ -321,3 +321,55 @@ fn motion_grid_and_event_trigger_edge_cases() {
         assert!(query.parse("application/xml", bad).is_err());
     }
 }
+
+#[test]
+fn stream_gov_length_and_key_frame_interval_roundtrip() {
+    let query = Stream::query(101).unwrap();
+    let annke_xml =
+        br#"<StreamingChannel version="2.0" xmlns="http://www.std-cgi.com/ver20/XMLSchema">
+        <id>101</id>
+        <Video>
+            <videoCodecType>H.265</videoCodecType>
+            <videoResolutionWidth>4096</videoResolutionWidth>
+            <videoResolutionHeight>1860</videoResolutionHeight>
+            <constantBitRate>12288</constantBitRate>
+            <maxFrameRate>2000</maxFrameRate>
+            <keyFrameInterval>2500</keyFrameInterval>
+            <GovLength>50</GovLength>
+            <SVC><enabled>false</enabled></SVC>
+            <H265Profile>Main</H265Profile>
+            <SmartCodec><enabled>false</enabled></SmartCodec>
+        </Video>
+    </StreamingChannel>"#;
+    let mut stream = query.parse("application/xml", annke_xml).unwrap();
+    assert_eq!(stream.gov_length().unwrap(), Some(50));
+    assert_eq!(stream.key_frame_interval_ms().unwrap(), Some(2500));
+    assert_eq!(stream.frame_rate_hundredths().unwrap(), Some(2000));
+
+    assert!(stream.set_gov_length(0).unwrap_err().is_invalid_input());
+    assert!(stream.set_gov_length(1001).unwrap_err().is_invalid_input());
+
+    stream.set_gov_length(20).unwrap();
+    assert_eq!(stream.gov_length().unwrap(), Some(20));
+    assert_eq!(stream.key_frame_interval_ms().unwrap(), Some(1000));
+    let req = stream.update().unwrap();
+    let body = std::str::from_utf8(req.body()).unwrap();
+    assert!(body.contains("<GovLength>20</GovLength>"));
+    assert!(body.contains("<keyFrameInterval>1000</keyFrameInterval>"));
+    assert!(body.contains("<SVC><enabled>false</enabled></SVC>"));
+    assert!(body.contains("<H265Profile>Main</H265Profile>"));
+    assert!(body.contains("<SmartCodec><enabled>false</enabled></SmartCodec>"));
+
+    // Stream without keyFrameInterval does not synthesize one when updating GovLength.
+    let no_kfi_xml = br#"<StreamingChannel xmlns="http://www.isapi.org/ver20/XMLSchema">
+        <id>102</id>
+        <Video><maxFrameRate>1500</maxFrameRate><GovLength>50</GovLength></Video>
+    </StreamingChannel>"#;
+    let mut no_kfi = Stream::query(102)
+        .unwrap()
+        .parse("application/xml", no_kfi_xml)
+        .unwrap();
+    no_kfi.set_gov_length(15).unwrap();
+    assert_eq!(no_kfi.gov_length().unwrap(), Some(15));
+    assert_eq!(no_kfi.key_frame_interval_ms().unwrap(), None);
+}

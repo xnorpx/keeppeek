@@ -57,7 +57,11 @@ impl Talk {
                 .chain(Interruptible::new(control.clone()))
                 .chain(NativeTlsConnector::default())
                 .chain(capture.clone());
-        let agent = ureq::Agent::with_parts(agent_config(0), connector, DefaultResolver::default());
+        let agent = ureq::Agent::with_parts(
+            agent_config(0, self.client.allow_self_signed_tls),
+            connector,
+            DefaultResolver::default(),
+        );
         let response = self.client.open(
             &self.session.send_request(self.channel.id())?,
             Some(setup),
