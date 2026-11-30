@@ -1,4 +1,4 @@
-use super::{Route, spawn};
+use super::{Route, spawn_with_context};
 use crate::cameras::{
     Camera, CameraCapabilities, CameraConfig, CameraPorts, DeviceInfo, MediaProfile,
 };
@@ -75,9 +75,10 @@ fn worker_reconnects_coalesces_events_and_stops_without_waiting_for_camera_data(
         .unwrap();
     let mut camera = camera();
     camera.config.http_port = Some(server.address().port());
+    camera.config.events.snapshots = false;
     let shutdown = Shutdown::new();
     let (sender, receiver) = mpsc::sync_channel(16);
-    let worker = spawn(&camera, sender, None, shutdown.clone())
+    let worker = spawn_with_context(&camera, sender, None, None, None, shutdown.clone(), || {})
         .unwrap()
         .unwrap();
     let first = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -119,6 +120,9 @@ fn saturated_event_queue_is_bounded_and_counted() {
         camera: camera.config,
         tx: sender,
         storage: None,
+        events: None,
+        privacy: None,
+        snapshots: None,
         shutdown: Shutdown::new(),
         counts: super::Counts::default(),
         pending: std::collections::VecDeque::new(),
@@ -153,6 +157,9 @@ fn delayed_clear_is_delivered_in_order_after_queue_pressure_recovers() {
         camera: camera.config,
         tx: sender,
         storage: None,
+        events: None,
+        privacy: None,
+        snapshots: None,
         shutdown: Shutdown::new(),
         counts: super::Counts::default(),
         pending: std::collections::VecDeque::new(),
@@ -186,9 +193,10 @@ fn invalid_credentials_stop_the_worker_without_a_reconnect_loop() {
         .unwrap();
     let mut camera = camera();
     camera.config.http_port = Some(server.address().port());
+    camera.config.events.snapshots = false;
     let shutdown = Shutdown::new();
     let (sender, _receiver) = mpsc::sync_channel(16);
-    let worker = spawn(&camera, sender, None, shutdown.clone())
+    let worker = spawn_with_context(&camera, sender, None, None, None, shutdown.clone(), || {})
         .unwrap()
         .unwrap();
     server.wait_for_requests(2, Duration::from_secs(3)).unwrap();
@@ -203,4 +211,83 @@ fn invalid_credentials_stop_the_worker_without_a_reconnect_loop() {
         stopped,
         "invalid credentials must not be retried by the worker"
     );
+}
+
+#[test]
+fn worker_reports_live_evidence_and_attaches_fallback_snapshot_for_xml_only_events() {
+    use crate::camera_events::Registry;
+    use crate::privacy::PrivacyRegistry;
+    use std::sync::Arc;
+
+    let xml_only_vmd = EventPart::new(
+        "application/xml",
+        b"<EventNotificationAlert><eventType>VMD</eventType><eventState>active</eventState><channelID>1</channelID></EventNotificationAlert>",
+    );
+    let server = FakeHikvision::builder()
+        .credentials("operator", "test-secret")
+        .alert_streams([Reply::alert([xml_only_vmd], false).hold_open()])
+        .start()
+        .unwrap();
+    let mut camera = camera();
+    camera.config.http_port = Some(server.address().port());
+    camera.config.record_generic_motion_events = true;
+    camera.config.events.snapshots = true;
+    let events = Registry::default();
+    let privacy = Arc::new(PrivacyRegistry::default());
+    let shutdown = Shutdown::new();
+    let (sender, receiver) = mpsc::sync_channel(16);
+    let worker = super::spawn_with_context(
+        &camera,
+        sender,
+        None,
+        Some(events.clone()),
+        Some(privacy),
+        shutdown.clone(),
+        || {},
+    )
+    .unwrap()
+    .unwrap();
+
+    let first = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let KeepPeekEvent::TimelineEventStarted { event } = first else {
+        panic!("expected XML-only VMD TimelineEventStarted");
+    };
+    assert_eq!(event.kind, "motion");
+    assert!(event.thumbnail_filename.is_none());
+
+    let thumb = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let KeepPeekEvent::TimelineEventThumbnail {
+        camera_id,
+        event_id,
+        jpeg,
+    } = thumb
+    else {
+        panic!("expected TimelineEventThumbnail for XML-only VMD event");
+    };
+    assert_eq!(camera_id, "127.0.0.1");
+    assert_eq!(event_id, event.id);
+    assert!(crate::storage::events::jpeg_dimensions(&jpeg).is_ok());
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let evidence = loop {
+        if let Some(ev) = events.snapshot(camera.config.ip)
+            && ev.snapshots >= 1
+            && ev.notifications >= 1
+            && ev.kinds.iter().any(|k| k == "motion")
+        {
+            break ev;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for ISAPI Registry evidence"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(evidence.mode, "isapi-alertstream");
+    assert_eq!(evidence.state, "receiving");
+    assert_eq!(evidence.snapshots, 1);
+    assert_eq!(evidence.snapshot_failures, 0);
+
+    shutdown.cancel();
+    worker.join().unwrap();
 }

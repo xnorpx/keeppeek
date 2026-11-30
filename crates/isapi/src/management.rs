@@ -21,10 +21,10 @@ mod status;
 #[doc(inline)]
 pub use audio::{AudioChannel, AudioCodec, AudioSession};
 pub use capabilities::{Capabilities, Endpoint, FieldCapability};
-pub use configuration::{DeviceInfo, Motion, Stream, Time, TimeMode};
+pub use configuration::{DeviceInfo, Motion, MotionGrid, Stream, Time, TimeMode};
 pub use hosts::CallbackHost;
 pub use ptz::{Preset, PtzCapabilities, PtzStatus};
-pub use rules::{Rule, RuleKind};
+pub use rules::{EventTrigger, Rule, RuleKind};
 pub use status::ResponseStatus;
 
 /// A read-only request bound to one validated response type.

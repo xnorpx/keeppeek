@@ -52,6 +52,7 @@ pub struct Evidence {
 #[derive(Clone, Default)]
 pub struct Registry {
     slots: Arc<Mutex<HashMap<IpAddr, Arc<Slot>>>>,
+    vendor: Arc<Mutex<HashMap<IpAddr, Evidence>>>,
     policies: Arc<Mutex<Policies>>,
     observed: Arc<Mutex<HashMap<IpAddr, Vec<String>>>>,
     services: Arc<Mutex<HashMap<IpAddr, onvif::event::Service>>>,
@@ -364,11 +365,46 @@ impl Registry {
         Ok(slot)
     }
 
+    pub(crate) fn update_vendor(
+        &self,
+        ip: IpAddr,
+        mode: &'static str,
+        update: impl FnOnce(&mut Evidence),
+    ) {
+        let mut vendors = self
+            .vendor
+            .lock()
+            .expect("vendor event registry is not poisoned");
+        if vendors.len() >= 1024 && !vendors.contains_key(&ip) {
+            tracing::warn!(camera_ip = %ip, "vendor event evidence capacity exceeded");
+            return;
+        }
+        let entry = vendors.entry(ip).or_insert_with(|| Evidence {
+            mode,
+            ..Default::default()
+        });
+        entry.mode = mode;
+        update(entry);
+    }
+
+    pub(crate) fn clear_vendor(&self, ip: IpAddr) {
+        self.vendor
+            .lock()
+            .expect("vendor event registry is not poisoned")
+            .remove(&ip);
+    }
+
     pub(crate) fn snapshot(&self, ip: IpAddr) -> Option<Evidence> {
         let slot = self
             .slots
             .lock()
             .expect("native event registry is not poisoned")
+            .get(&ip)
+            .cloned();
+        let vendor = self
+            .vendor
+            .lock()
+            .expect("vendor event registry is not poisoned")
             .get(&ip)
             .cloned();
         let observed = self
@@ -385,6 +421,7 @@ impl Registry {
                     .expect("native event evidence is not poisoned")
                     .clone()
             })
+            .or(vendor)
             .or_else(|| {
                 observed.as_ref().map(|_| Evidence {
                     mode: "vendor",
@@ -448,6 +485,10 @@ impl Registry {
         self.slots
             .lock()
             .expect("native event registry is not poisoned")
+            .remove(&ip);
+        self.vendor
+            .lock()
+            .expect("vendor event registry is not poisoned")
             .remove(&ip);
         self.policies
             .lock()

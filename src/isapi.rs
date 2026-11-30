@@ -1,11 +1,16 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{
+    Arc,
+    mpsc::{SyncSender, TrySendError},
+};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::camera_events::Registry;
 use crate::cameras::{Camera, CameraConfig};
 use crate::keeppeek::KeepPeekEvent;
+use crate::privacy::PrivacyRegistry;
 use crate::shutdown::Shutdown;
 use crate::storage::StorageHandle;
 use ::isapi::blocking::Client;
@@ -13,7 +18,9 @@ use ::isapi::{Assembler, Bundle, Credentials, PartKind};
 
 pub mod callbacks;
 mod lifecycle;
+mod snapshot;
 use lifecycle::Tracker;
+use snapshot::SnapshotJob;
 
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
@@ -121,19 +128,12 @@ fn stream_channel(uri: &str) -> Option<u32> {
     ((stream / 100 > 0) && matches!(stream % 100, 1 | 2)).then_some(stream / 100)
 }
 
-pub fn spawn(
+pub fn spawn_with_context(
     camera: &Camera,
     tx: SyncSender<KeepPeekEvent>,
     storage: Option<StorageHandle>,
-    shutdown: Shutdown,
-) -> anyhow::Result<Option<JoinHandle<()>>> {
-    spawn_then(camera, tx, storage, shutdown, || {})
-}
-
-pub fn spawn_then(
-    camera: &Camera,
-    tx: SyncSender<KeepPeekEvent>,
-    storage: Option<StorageHandle>,
+    events: Option<Registry>,
+    privacy: Option<Arc<PrivacyRegistry>>,
     shutdown: Shutdown,
     fallback: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<Option<JoinHandle<()>>> {
@@ -150,6 +150,9 @@ pub fn spawn_then(
         route,
         tx,
         storage,
+        events,
+        privacy,
+        snapshots: None,
         shutdown,
         counts: Counts::default(),
         pending: VecDeque::new(),
@@ -184,6 +187,9 @@ struct Worker {
     tracker: Tracker,
     tx: SyncSender<KeepPeekEvent>,
     storage: Option<StorageHandle>,
+    events: Option<Registry>,
+    privacy: Option<Arc<PrivacyRegistry>>,
+    snapshots: Option<SyncSender<SnapshotJob>>,
     shutdown: Shutdown,
     counts: Counts,
     pending: VecDeque<KeepPeekEvent>,
@@ -221,6 +227,18 @@ impl Worker {
             channel = self.route.channel,
         );
         let _guard = span.enter();
+        let (snap_tx, snap_handle) = snapshot::spawn(
+            &self.camera,
+            self.route.origin.clone(),
+            self.route.channel,
+            self.tx.clone(),
+            self.events.clone(),
+            self.privacy.clone(),
+            self.shutdown.clone(),
+        )
+        .unzip();
+        self.snapshots = snap_tx;
+        self.report("starting");
         let mut backoff = RECONNECT_MIN;
         let mut unsupported = false;
         while !self.shutdown.is_cancelled() {
@@ -255,8 +273,22 @@ impl Worker {
                 "ISAPI worker stopped before retained transitions could be delivered"
             );
         }
-        self.report("stopped");
-        unsupported && self.pending.is_empty() && !self.shutdown.is_cancelled()
+        self.snapshots = None;
+        if let Some(handle) = snap_handle
+            && handle.join().is_err()
+        {
+            tracing::warn!(camera_ip = %self.camera.ip, "ISAPI snapshot worker panicked");
+        }
+        let fallback_onvif =
+            unsupported && self.pending.is_empty() && !self.shutdown.is_cancelled();
+        if fallback_onvif {
+            if let Some(events) = &self.events {
+                events.clear_vendor(self.camera.ip);
+            }
+        } else {
+            self.report("stopped");
+        }
+        fallback_onvif
     }
 
     fn record_worker_failure(
@@ -366,6 +398,7 @@ impl Worker {
                 if event.is_heartbeat() {
                     self.counts.heartbeats = self.counts.heartbeats.saturating_add(1);
                 }
+                self.sync_events_state("receiving");
                 if tracing::enabled!(tracing::Level::TRACE) {
                     tracing::trace!(
                         kind = ?part.kind(),
@@ -411,7 +444,18 @@ impl Worker {
         } else if outcome.changes.is_empty() && !bundle.event().is_heartbeat() {
             self.counts.ignored = self.counts.ignored.saturating_add(1);
         }
-        self.publish(outcome.changes)
+        if let Some(events) = &self.events {
+            for change in &outcome.changes {
+                if let KeepPeekEvent::TimelineEventStarted { event }
+                | KeepPeekEvent::TimelineEventImages { event, .. } = change
+                {
+                    events.record_kind(self.camera.ip, &event.kind);
+                }
+            }
+        }
+        let result = self.publish(outcome.changes);
+        self.sync_events_state("receiving");
+        result
     }
 
     fn publish(&mut self, changes: Vec<KeepPeekEvent>) -> anyhow::Result<()> {
@@ -431,9 +475,19 @@ impl Worker {
         self.pending.extend(changes);
         let deadline = Instant::now() + DELIVERY_TIMEOUT;
         while let Some(event) = self.pending.pop_front() {
+            let snapshot_job = snapshot_candidate(&event);
             match self.tx.try_send(event) {
                 Ok(()) => {
                     self.counts.transitions = self.counts.transitions.saturating_add(1);
+                    if let (Some(job), Some(snap_tx)) = (snapshot_job, &self.snapshots)
+                        && snap_tx.try_send(job).is_err()
+                        && let Some(events) = &self.events
+                    {
+                        events.update_vendor(self.camera.ip, "isapi-alertstream", |evidence| {
+                            evidence.snapshot_failures =
+                                evidence.snapshot_failures.saturating_add(1);
+                        });
+                    }
                 }
                 Err(TrySendError::Full(returned)) => {
                     self.pending.push_front(returned);
@@ -452,7 +506,22 @@ impl Worker {
         Ok(())
     }
 
-    fn report(&self, state: &str) {
+    fn sync_events_state(&self, state: &'static str) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        events.update_vendor(self.camera.ip, "isapi-alertstream", |evidence| {
+            evidence.state = state;
+            evidence.notifications = self.counts.notifications;
+            evidence.reconnects = self.counts.connections.saturating_sub(1);
+            evidence.delivery_stalls = self.counts.delivery_stalls;
+            evidence.dropped = self.counts.dropped;
+            evidence.active = self.tracker.active_count();
+        });
+    }
+
+    fn report(&self, state: &'static str) {
+        self.sync_events_state(state);
         tracing::debug!(name: "camera.isapi.status", camera_ip = %self.camera.ip,
 			channel = self.route.channel, state,
 			connections = self.counts.connections, notifications = self.counts.notifications,
@@ -462,6 +531,19 @@ impl Worker {
             pending = self.pending.len(), dropped = self.counts.dropped,
 			"ISAPI camera event status");
     }
+}
+
+fn snapshot_candidate(event: &KeepPeekEvent) -> Option<SnapshotJob> {
+    let KeepPeekEvent::TimelineEventStarted { event } = event else {
+        return None;
+    };
+    if event.thumbnail_filename.is_some() || !event.attachments.is_empty() {
+        return None;
+    }
+    Some(SnapshotJob {
+        camera_id: event.camera_id.clone(),
+        event_id: event.id.clone(),
+    })
 }
 
 fn unix_time_ms() -> i64 {

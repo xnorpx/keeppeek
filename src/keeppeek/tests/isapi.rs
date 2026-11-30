@@ -190,6 +190,7 @@ fn isapi_camera_worker_persists_revisions_before_live_delivery() {
     camera.config.password = "test".to_owned();
     camera.config.manufacturer = Some("ANNKE".to_owned());
     camera.config.http_port = Some(address.port());
+    camera.config.events.snapshots = false;
     let directory = std::env::temp_dir().join(format!("keeppeek-isapi-{}", uuid::Uuid::new_v4()));
     let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
     let events = EventStore::new(catalog.handle(), &directory.join("thumbnails"), 0).unwrap();

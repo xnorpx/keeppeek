@@ -206,6 +206,10 @@ impl Tracker {
             .map(|active| ended(&active, active.last_time_ms))
             .collect()
     }
+
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
 }
 
 fn ended(active: &Active, time_ms: i64) -> KeepPeekEvent {
@@ -217,12 +221,12 @@ fn ended(active: &Active, time_ms: i64) -> KeepPeekEvent {
 
 fn rule_kind(event_type: &str) -> Option<&'static str> {
     match event_type.to_ascii_lowercase().as_str() {
-        "vmd" => Some("motion"),
+        "vmd" | "motiondetection" => Some("motion"),
         "linedetection" | "linecrossing" => Some("line_crossing"),
         "fielddetection" | "intrusion" => Some("intrusion"),
         "regionentrance" => Some("region_entry"),
         "regionexiting" => Some("region_exit"),
-        "tamperdetection" => Some("tamper"),
+        "tamperdetection" | "shelteralarm" => Some("tamper"),
         "io" => Some("alarm"),
         "targetcapture" => Some("motion"),
         "humanrecognition" | "humandetection" => Some("person"),

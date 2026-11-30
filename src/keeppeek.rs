@@ -1328,16 +1328,20 @@ impl KeepPeekLoop {
             .camera_workers
             .get_mut(&camera.config.ip)
             .expect("camera workers were registered before event startup");
+        let events = Some(self.health.events.clone());
+        let privacy = Some(self.privacy.clone().unwrap_or_default());
         let result = if camera.config.events.mode == crate::cameras::events::EventMode::Auto {
             let fallback_camera = camera.clone();
             let sent = self.tx.clone();
             let registry = self.health.events.clone();
-            let privacy = self.privacy.clone().unwrap_or_default();
+            let fallback_privacy = self.privacy.clone().unwrap_or_default();
             let shutdown = workers.event_shutdown.clone();
-            crate::isapi::spawn_then(
+            crate::isapi::spawn_with_context(
                 camera,
                 self.tx.clone(),
                 self.storage.clone(),
+                events,
+                privacy,
                 shutdown.clone(),
                 move || {
                     tracing::info!(camera_ip = %fallback_camera.config.ip, "ISAPI unsupported; switching to generic ONVIF events");
@@ -1345,7 +1349,7 @@ impl KeepPeekLoop {
                         &fallback_camera,
                         sent,
                         registry,
-                        privacy,
+                        fallback_privacy,
                         shutdown,
                     ) {
                         Ok(handles) => {
@@ -1360,11 +1364,14 @@ impl KeepPeekLoop {
                 },
             )
         } else {
-            crate::isapi::spawn(
+            crate::isapi::spawn_with_context(
                 camera,
                 self.tx.clone(),
                 self.storage.clone(),
+                events,
+                privacy,
                 workers.event_shutdown.clone(),
+                || {},
             )
         };
         match result {
