@@ -974,6 +974,7 @@ export class LivePeer {
 	): Promise<void> {
 		const offer = await peer.createOffer();
 		await peer.setLocalDescription(offer);
+		await waitForIceGathering(peer);
 
 		if (peer !== this.#peer || !peer.localDescription) return;
 
@@ -2078,6 +2079,25 @@ function waitForDataChannel(channel: RTCDataChannel): Promise<void> {
 			finish(closed());
 			previousClose?.call(channel, event);
 		};
+	});
+}
+
+function waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
+	if (peer.iceGatheringState === 'complete') return Promise.resolve();
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			peer.removeEventListener('icegatheringstatechange', changed);
+			resolve();
+		}, 2_000);
+		const changed = () => {
+			if (peer.iceGatheringState === 'complete') {
+				clearTimeout(timer);
+				peer.removeEventListener('icegatheringstatechange', changed);
+				resolve();
+			}
+		};
+		peer.addEventListener('icegatheringstatechange', changed);
+		changed();
 	});
 }
 

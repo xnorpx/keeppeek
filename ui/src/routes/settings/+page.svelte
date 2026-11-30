@@ -456,9 +456,9 @@
 
 	{#if loading}
 		<div
-			class="min-h-[75vh] max-w-[1310px] lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:items-start lg:gap-6"
+			class="min-h-[75vh] max-w-[1310px] 2xl:grid 2xl:max-w-[1526px] 2xl:grid-cols-[12rem_minmax(0,1fr)] 2xl:items-start 2xl:gap-6"
 		>
-			<aside class="hidden lg:block" aria-hidden="true">
+			<aside class="hidden 2xl:block" aria-hidden="true">
 				<div class="space-y-2 border-l border-hairline py-1 pl-3">
 					<Skeleton class="h-3 w-20" />
 					{#each [0, 1, 2, 3, 4, 5, 6] as item (item)}
@@ -494,8 +494,10 @@
 			</Card.Content>
 		</Card.Root>
 	{:else if config}
-		<div class="max-w-[1310px] lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:items-start lg:gap-6">
-			<aside class="hidden lg:block">
+		<div
+			class="max-w-[1310px] 2xl:grid 2xl:max-w-[1526px] 2xl:grid-cols-[12rem_minmax(0,1fr)] 2xl:items-start 2xl:gap-6"
+		>
+			<aside class="hidden 2xl:block">
 				<div class="sticky top-4 space-y-2">
 					<p class="px-3 font-mono text-2xs tracking-caps text-text-faint">ON THIS PAGE</p>
 					<nav aria-label="Settings sections" class="space-y-1 border-l border-hairline py-1">

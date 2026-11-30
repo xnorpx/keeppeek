@@ -359,7 +359,7 @@
 		onScrubCancel?.();
 	}
 
-	async function zoom(direction: number, explicitAnchorMs?: number) {
+	async function zoom(direction: number) {
 		const nextZoomIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, zoomIndex + direction));
 		if (nextZoomIndex === zoomIndex) return;
 		const node = scroller;
@@ -370,13 +370,11 @@
 			displayedPlayheadMs <= timelineEndMs
 				? displayedPlayheadMs
 				: null;
-		const anchorMs =
-			explicitAnchorMs ??
-			(followPlayhead ? liveTimelineEndMs : (playheadAnchorMs ?? fallbackCenterMs));
+		const anchorMs = followPlayhead ? liveTimelineEndMs : (playheadAnchorMs ?? fallbackCenterMs);
 		zoomIndex = nextZoomIndex;
 		await tick();
 		if (!node || node.clientHeight <= 0) return;
-		if (explicitAnchorMs === undefined && followPlayhead) {
+		if (followPlayhead) {
 			node.scrollTop = 0;
 		} else {
 			node.scrollTop = Math.max(
@@ -424,14 +422,6 @@
 	function formatTime(timestampMs: number): string {
 		if (timestampMs === dayEndMs) return '24:00';
 		return timeFormatter.format(new Date(timestampMs));
-	}
-
-	function selectCluster(cluster: EventCluster): void {
-		selectEvent(cluster.event);
-		if (!paperFrame && cluster.count > 1 && zoomIndex < ZOOM_LEVELS.length - 1) {
-			stopFollowing();
-			void zoom(1, cluster.event.start_time_ms);
-		}
 	}
 
 	$effect(() => {
@@ -771,10 +761,10 @@
 						: 'border-hairline'}"
 					style={`top: ${cluster.cardTop}px`}
 					aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
-					title={cluster.count > 1 && !paperFrame
-						? `${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)} (+${cluster.count - 1} clustered — click to zoom in)`
-						: `${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}`}
-					onclick={() => selectCluster(cluster)}
+					title={`${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}${
+						cluster.count > 1 && !paperFrame ? ` (+${cluster.count - 1} clustered)` : ''
+					}`}
+					onclick={() => selectEvent(cluster.event)}
 				>
 					<span class="relative h-[53px] w-[94px] shrink-0 overflow-hidden rounded-[2px]">
 						{#if cluster.event.operational}

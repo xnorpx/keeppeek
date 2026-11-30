@@ -69,6 +69,7 @@ const INLINE_KEY_MARKERS: &[&str] = &[
 #[derive(Clone, Default)]
 pub struct SecretRedactor {
     sensitive_values: Vec<String>,
+    username_values: Vec<String>,
     log_hub: Option<LogHub>,
 }
 
@@ -93,14 +94,24 @@ impl SecretRedactor {
         for value in secrets.redaction_values().into_iter().chain(extra_values) {
             push_sensitive_variants(&mut sensitive_values, value);
         }
-        sensitive_values.sort_unstable_by(|left, right| {
-            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
-        });
-        sensitive_values.dedup();
+        sort_and_dedup_values(&mut sensitive_values);
         Self {
             sensitive_values,
+            username_values: Vec::new(),
             log_hub,
         }
+    }
+
+    /// Registers explicit usernames whose short lowercase tokens require identifier boundaries.
+    #[must_use]
+    pub fn with_usernames(mut self, usernames: impl IntoIterator<Item = String>) -> Self {
+        for username in usernames {
+            if !is_secret_reference(&username) {
+                push_sensitive_variants(&mut self.username_values, username);
+            }
+        }
+        sort_and_dedup_values(&mut self.username_values);
+        self
     }
 
     /// Recursively redacts `value` in place up to the bounded nesting depth.
@@ -117,7 +128,12 @@ impl SecretRedactor {
         let mut redacted = text.to_owned();
         for sensitive in &self.sensitive_values {
             if !sensitive.is_empty() {
-                redacted = replace_sensitive_value(&redacted, sensitive);
+                redacted = redacted.replace(sensitive, REDACTED_PLACEHOLDER);
+            }
+        }
+        for username in &self.username_values {
+            if !username.is_empty() {
+                redacted = replace_username_value(&redacted, username);
             }
         }
         redacted = redact_url_userinfo(&redacted);
@@ -220,15 +236,21 @@ fn push_sensitive_variants(target: &mut Vec<String>, value: String) {
     }
 }
 
+fn sort_and_dedup_values(values: &mut Vec<String>) {
+    values
+        .sort_unstable_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    values.dedup();
+}
+
 fn is_opaque_id_key(key: &str) -> bool {
     OPAQUE_ID_KEYS
         .iter()
         .any(|opaque| key.eq_ignore_ascii_case(opaque))
 }
 
-fn requires_identifier_boundary(sensitive: &str) -> bool {
-    sensitive.len() <= MAX_BOUNDED_USERNAME_WORD_BYTES
-        && sensitive.bytes().all(|byte| byte.is_ascii_lowercase())
+fn requires_identifier_boundary(username: &str) -> bool {
+    username.len() <= MAX_BOUNDED_USERNAME_WORD_BYTES
+        && username.bytes().all(|byte| byte.is_ascii_lowercase())
 }
 
 const fn is_identifier_part(byte: u8) -> bool {
@@ -264,17 +286,17 @@ fn has_identifier_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
     true
 }
 
-fn replace_sensitive_value(text: &str, sensitive: &str) -> String {
-    if !requires_identifier_boundary(sensitive) {
-        return text.replace(sensitive, REDACTED_PLACEHOLDER);
+fn replace_username_value(text: &str, username: &str) -> String {
+    if !requires_identifier_boundary(username) {
+        return text.replace(username, REDACTED_PLACEHOLDER);
     }
     let bytes = text.as_bytes();
     let mut output: Option<String> = None;
     let mut emit_from = 0;
     let mut search_from = 0;
-    while let Some(offset) = text[search_from..].find(sensitive) {
+    while let Some(offset) = text[search_from..].find(username) {
         let start = search_from + offset;
-        let end = start + sensitive.len();
+        let end = start + username.len();
         if has_identifier_boundary(bytes, start, end) {
             let buffer = output.get_or_insert_with(|| String::with_capacity(text.len()));
             buffer.push_str(&text[emit_from..start]);
@@ -462,101 +484,15 @@ fn apply_log_hub_preserving_secret_refs(hub: &LogHub, text: &str) -> String {
         text.to_owned()
     };
     let mut output = hub.redact_secrets_only(&masked);
-    if output != masked {
-        let mut preserved_idents = Vec::new();
-        let ident_masked = mask_protected_identifier_tokens(&masked, hub, &mut preserved_idents);
-        if !preserved_idents.is_empty() {
-            output = hub.redact_secrets_only(&ident_masked);
-            for (token, original) in preserved_idents {
-                output = output.replace(&token, &original);
-            }
+    for username in hub.username_values() {
+        if !username.is_empty() {
+            output = replace_username_value(&output, &username);
         }
     }
     for (token, original) in preserved {
         output = output.replace(&token, &original);
     }
     output
-}
-
-fn mask_protected_identifier_tokens(
-    text: &str,
-    hub: &LogHub,
-    preserved: &mut Vec<(String, String)>,
-) -> String {
-    let bytes = text.as_bytes();
-    let mut output = String::with_capacity(text.len());
-    let mut cursor = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        if !(bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-' | b'.')) {
-            index += 1;
-            continue;
-        }
-        let raw_start = index;
-        while index < bytes.len()
-            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-' | b'.'))
-        {
-            index += 1;
-        }
-        let mut start = raw_start;
-        let mut end = index;
-        while start < end && matches!(bytes[start], b'.' | b'-') {
-            start += 1;
-        }
-        while end > start && matches!(bytes[end - 1], b'.' | b'-') {
-            end -= 1;
-        }
-        let Some(token) = text.get(start..end) else {
-            continue;
-        };
-        if token.is_empty() || token.starts_with("__KEEPPEEK_") {
-            continue;
-        }
-        let token_redacted = hub.redact_secrets_only(token);
-        if token_redacted == token || token_redacted == REDACTED_PLACEHOLDER {
-            continue;
-        }
-        if all_replaced_spans_require_boundary(token, &token_redacted) {
-            output.push_str(&text[cursor..start]);
-            let placeholder = format!("__KEEPPEEK_SAFE_IDENT_{}__", preserved.len());
-            preserved.push((placeholder.clone(), token.to_owned()));
-            output.push_str(&placeholder);
-            cursor = end;
-        }
-    }
-    output.push_str(&text[cursor..]);
-    output
-}
-
-fn all_replaced_spans_require_boundary(token: &str, token_redacted: &str) -> bool {
-    let mut parts = token_redacted.split(REDACTED_PLACEHOLDER);
-    let Some(prefix) = parts.next() else {
-        return false;
-    };
-    let Some(mut rest) = token.strip_prefix(prefix) else {
-        return false;
-    };
-    let remaining_parts: Vec<&str> = parts.collect();
-    let Some((&last_part, middle_parts)) = remaining_parts.split_last() else {
-        return false;
-    };
-    for part in middle_parts {
-        if part.is_empty() {
-            return false;
-        }
-        let Some(match_end) = rest.find(part) else {
-            return false;
-        };
-        let span = &rest[..match_end];
-        if span.is_empty() || !requires_identifier_boundary(span) {
-            return false;
-        }
-        rest = &rest[match_end + part.len()..];
-    }
-    let Some(final_span) = rest.strip_suffix(last_part) else {
-        return false;
-    };
-    !final_span.is_empty() && requires_identifier_boundary(final_span)
 }
 
 fn mask_secret_ref_spans(text: &str, preserved: &mut Vec<(String, String)>) -> String {
@@ -844,17 +780,14 @@ mod tests {
 
     #[test]
     fn short_username_redaction_preserves_compound_identifiers() {
-        let secrets = Secrets::from_map(BTreeMap::from([
-            ("CAMERA_USERNAME".to_owned(), "admin".to_owned()),
-            (
-                "LONG_API_KEY".to_owned(),
-                "550e8400-e29b-41d4-a716-446655440000".to_owned(),
-            ),
-        ]));
+        let secrets = Secrets::from_map(BTreeMap::from([(
+            "LONG_API_KEY".to_owned(),
+            "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+        )]));
         let hub = LogHub::default();
-        hub.set_sensitive_values(["admin".to_owned()]);
+        hub.set_username_values(["admin".to_owned()]);
         for redactor in [
-            SecretRedactor::new(&secrets, Vec::new(), None),
+            SecretRedactor::new(&secrets, Vec::new(), None).with_usernames(["admin".to_owned()]),
             SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
         ] {
             let mut payload = json!({
@@ -886,9 +819,16 @@ mod tests {
         let secrets = Secrets::from_map(BTreeMap::from([
             ("CAMERA_PASS_1".to_owned(), "MyCamPass2026".to_owned()),
             ("CAMERA_PASS_2".to_owned(), "Secret99".to_owned()),
+            ("CAMERA_PASS_SHORT_LOWER".to_owned(), "letmein".to_owned()),
+            ("CAMERA_PASS_WORD".to_owned(), "secret".to_owned()),
         ]));
         let hub = LogHub::default();
-        hub.set_sensitive_values(["MyCamPass2026".to_owned(), "Secret99".to_owned()]);
+        hub.set_sensitive_values([
+            "MyCamPass2026".to_owned(),
+            "Secret99".to_owned(),
+            "letmein".to_owned(),
+            "secret".to_owned(),
+        ]);
         for redactor in [
             SecretRedactor::new(&secrets, Vec::new(), None),
             SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
@@ -897,7 +837,11 @@ mod tests {
                 "prefixed": "prefix_MyCamPass2026",
                 "hyphenated": "token-MyCamPass2026",
                 "log_file": "MyCamPass2026.log",
-                "short_digit_mixed": "prefix_Secret99"
+                "short_digit_mixed": "prefix_Secret99",
+                "short_lower_prefixed": "prefix_letmein",
+                "short_lower_hyphenated": "auth-letmein",
+                "short_lower_log_file": "secret.log",
+                "short_lower_embedded": "my_secret_value"
             });
 
             redactor.redact_value(&mut payload);
@@ -906,6 +850,10 @@ mod tests {
             assert_eq!(payload["hyphenated"], "token-[REDACTED]");
             assert_eq!(payload["log_file"], "[REDACTED].log");
             assert_eq!(payload["short_digit_mixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["short_lower_prefixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["short_lower_hyphenated"], "auth-[REDACTED]");
+            assert_eq!(payload["short_lower_log_file"], "[REDACTED].log");
+            assert_eq!(payload["short_lower_embedded"], "my_[REDACTED]_value");
         }
     }
 }

@@ -7,8 +7,8 @@ import '../../app.css';
 import CameraFleetRow from './CameraFleetRow.svelte';
 
 const camera: CameraListItem = {
-	id: '192.168.137.15',
-	ip: '192.168.137.15',
+	id: '192.0.2.15',
+	ip: '192.0.2.15',
 	name: 'Backyard Deck',
 	manufacturer: 'Annke',
 	model: 'NC800',
@@ -45,7 +45,7 @@ describe('CameraFleetRow', () => {
 		});
 
 		const link = mobileView.container.querySelector<HTMLAnchorElement>(
-			'[data-fleet-focus="192.168.137.15"]'
+			'[data-fleet-focus="192.0.2.15"]'
 		)!;
 		expect(link.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
 		await mobileView.unmount();

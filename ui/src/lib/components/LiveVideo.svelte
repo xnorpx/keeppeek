@@ -271,7 +271,7 @@
 	let cameraControlIconClass = $derived(
 		digitalZoom
 			? 'grid h-full min-h-11 w-[calc(var(--focused-media-control-size,1.75rem)+4px)] min-w-11 shrink-0 place-items-center md:min-h-0 md:min-w-0'
-			: 'grid min-h-11 min-w-11 place-items-center md:h-7 md:min-h-0 md:min-w-7'
+			: 'grid h-[26px] w-7 place-items-center'
 	);
 
 	function dismissTalkbackError(): void {
@@ -966,8 +966,8 @@
 							: 'rounded-sm'} {digitalZoom
 							? 'inline-flex h-full min-h-11 min-w-11 items-center gap-2 px-2 md:min-h-0 md:min-w-[calc(var(--focused-media-control-size,1.75rem)+4px)]'
 							: diagnosticsLabel
-								? 'inline-flex min-h-11 items-center gap-2 px-2 md:h-7 md:min-h-0'
-								: 'grid min-h-11 min-w-11 place-items-center md:h-7 md:min-h-0 md:min-w-7'} {diagnosticsOpen
+								? 'inline-flex h-[26px] items-center gap-2 px-2'
+								: 'grid size-6 place-items-center'} {diagnosticsOpen
 							? digitalZoom
 								? 'bg-accent ring-1 ring-ring'
 								: 'bg-video text-white ring-1 ring-white/40'

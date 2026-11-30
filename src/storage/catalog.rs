@@ -2605,10 +2605,7 @@ fn run_catalog(
                     maximum_bytes,
                 ));
             }
-            Command::Shutdown => {
-                run_passive_wal_checkpoint(&connection, "shutdown");
-                break;
-            }
+            Command::Shutdown => break,
         }
         maybe_checkpoint_wal(&connection, &mut last_checkpoint);
     }

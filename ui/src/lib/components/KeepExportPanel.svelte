@@ -1033,21 +1033,21 @@
 						</p>
 					</div>
 				{/if}
-				{#if range && segment && capabilities.supports(capabilityActions.shareRecordingRange.capability)}
-					<GuestShareExportButton
-						controller={controlClient}
-						range={{
-							client: controlClient,
-							target: {
-								sourceId,
-								streamId: segment.stream,
-								startMs: range.startMs,
-								endMs: range.endMs
-							}
-						}}
-					/>
-				{/if}
 			</div>
+		{/if}
+		{#if range && segment && capabilities.supports(capabilityActions.shareRecordingRange.capability)}
+			<GuestShareExportButton
+				controller={controlClient}
+				range={{
+					client: controlClient,
+					target: {
+						sourceId,
+						streamId: segment.stream,
+						startMs: range.startMs,
+						endMs: range.endMs
+					}
+				}}
+			/>
 		{/if}
 	{:else}
 		<div class="grid min-h-56 place-items-center p-5 text-center">

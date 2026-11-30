@@ -657,7 +657,11 @@ fn build_redactor(state: &ServerState) -> SecretRedactor {
     if !access_key.is_unset() {
         extra.push(access_key.canonical());
     }
+    let mut usernames = Vec::new();
     for camera in state.camera_entries() {
+        if !camera.configuration.username.is_empty() {
+            usernames.push(camera.configuration.username.clone());
+        }
         if !camera.configuration.password.is_empty() {
             extra.push(camera.configuration.password.clone());
         }
@@ -672,7 +676,7 @@ fn build_redactor(state: &ServerState) -> SecretRedactor {
         .logging
         .as_ref()
         .map(crate::logging::LoggingService::dashboard_redactor);
-    SecretRedactor::new(&secrets, extra, hub)
+    SecretRedactor::new(&secrets, extra, hub).with_usernames(usernames)
 }
 
 fn json_rpc_http_response(
@@ -7300,7 +7304,7 @@ display_name = "Front Door"
                 .upsert_recording(crate::storage::CatalogRecording {
                     id: rec_id.clone(),
                     stream_id,
-                    source_id: Some(entry.info.id.clone()),
+                    source_id: Some(entry.info.id),
                     logical_stream_id: Some("sub".to_owned()),
                     started_at_ms: now_ms - 700_000,
                     ended_at_ms: Some(now_ms),

@@ -497,6 +497,9 @@ test('wall states H.265 is not supported on Edge on Windows and recommends Chrom
 test('admits all 9 cameras on the wall without audio mixing and enables audio only when focused', async ({
 	page
 }) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+	});
 	const base = cameras[0];
 	const baseHealth = mixedHealth.cameras?.[0];
 	if (!baseHealth) throw new Error('Expected fixture camera health entry');
@@ -690,7 +693,10 @@ test('keeps Viewer open on first Escape when diagnostics popover is open and sup
 }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await mockControlPeer(page, {
-		cameras: mixedCameras,
+		cameras: mixedCameras.map((camera) => ({
+			...camera,
+			capabilities: { ...camera.capabilities!, audio: true }
+		})),
 		health: mixedHealth
 	});
 

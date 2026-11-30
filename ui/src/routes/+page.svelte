@@ -1542,7 +1542,7 @@
 									{#each qualityOptions as option (option.value)}
 										<button
 											type="button"
-											class="min-h-11 min-w-11 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
+											class="min-h-11 min-w-11 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0 md:min-w-0 md:px-2 {focusQuality ===
 											option.value
 												? 'bg-primary text-on-primary'
 												: 'text-text-muted hover:bg-raised hover:text-foreground'}"
@@ -1601,7 +1601,7 @@
 								{#if backgroundStreamRate === '1fps'}
 									<button
 										type="button"
-										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-8 lg:min-h-0"
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
 										aria-label="Increase background FPS"
 										title="Increase background FPS for five minutes"
 										onclick={startBackgroundWarmWindow}
@@ -1836,7 +1836,7 @@
 
 	.wall-tile-slot {
 		width: 100%;
-		min-height: 0;
+		min-height: 10rem;
 		aspect-ratio: var(--peek-wall-ratio, 16 / 9);
 	}
 

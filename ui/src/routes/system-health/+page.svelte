@@ -839,7 +839,7 @@
 															<a
 																href={diagnosisHref(camera)}
 																class="text-2xs font-medium text-primary-soft underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-																aria-label={`Diagnose ${camera.name}`}>Diagnose</a
+																aria-label={`Open diagnosis for ${camera.name}`}>Diagnose</a
 															>
 															<a
 																href={cameraHref(camera)}
@@ -881,7 +881,7 @@
 																	<a
 																		href={diagnosisHref(camera)}
 																		class="text-2xs font-medium text-primary-soft underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-																		aria-label={`Diagnose ${camera.name}`}>Diagnose</a
+																		aria-label={`Open diagnosis for ${camera.name}`}>Diagnose</a
 																	>
 																	<a
 																		href={cameraHref(camera)}

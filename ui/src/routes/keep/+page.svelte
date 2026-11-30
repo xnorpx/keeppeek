@@ -868,8 +868,10 @@
 						(segment) => timestampMs >= segment.start_time_ms && timestampMs < segment.end_time_ms
 					)
 				: [];
+		const coveringMatchesRequested =
+			requestedStream === null || covering.some((segment) => segment.stream === requestedStream);
 		const selection = chooseRecordedStream(
-			covering.length > 0 ? covering : available,
+			covering.length > 0 && coveringMatchesRequested ? covering : available,
 			requestedStream
 		);
 		if (selection.selectedStream === null) {
@@ -3459,22 +3461,23 @@
 						</div>
 					</div>
 
-					<div data-keep-quality-control class="grid min-w-0 gap-1">
-						<label for="recorded-quality" class="text-xs font-medium text-muted-foreground">
-							Quality
-						</label>
-						<select
-							id="recorded-quality"
-							value={recordedPreference(playbackPreferences, cameraId)}
-							disabled={availableStreams.size === 0}
-							class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 md:h-9"
-							onchange={handleRecordedQualityChange}
-						>
-							{#each recordedQualityOptions as option (option.value)}
-								<option value={option.value}>{option.label}</option>
-							{/each}
-						</select>
-					</div>
+					{#if availableStreams.size > 0}
+						<div data-keep-quality-control class="grid min-w-0 gap-1">
+							<label for="recorded-quality" class="text-xs font-medium text-muted-foreground">
+								Quality
+							</label>
+							<select
+								id="recorded-quality"
+								value={recordedPreference(playbackPreferences, cameraId)}
+								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
+								onchange={handleRecordedQualityChange}
+							>
+								{#each recordedQualityOptions as option (option.value)}
+									<option value={option.value}>{option.label}</option>
+								{/each}
+							</select>
+						</div>
+					{/if}
 
 					<Button
 						data-keep-refresh
@@ -3508,7 +3511,7 @@
 				{@render playbackMessages()}
 			{/if}
 			{#if loading && segments.length === 0 && selected === null}
-				<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+				<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
 					<Skeleton class="aspect-video w-full rounded-md" />
 					<Skeleton class="h-[34rem] w-full rounded-md" />
 				</div>
@@ -3563,7 +3566,7 @@
 			{:else}
 				<div
 					data-keep-timeline-layout
-					class="grid h-full min-h-0 items-start gap-4 overflow-hidden lg:grid-cols-[minmax(0,1fr)_22rem]"
+					class="grid h-full min-h-0 items-start gap-4 overflow-hidden lg:grid-cols-[minmax(0,1fr)_18rem]"
 				>
 					<section
 						bind:this={recordedPlayer}
@@ -3893,14 +3896,34 @@
 		}
 	}
 
-	.keep-media-stage > :global(section[data-stored-playback-notice]) {
-		position: absolute;
-		inset: 0;
-		z-index: 25;
-		display: flex;
-		flex-direction: column;
-		justify-content: center;
-		overflow-y: auto;
+	@media (min-width: 64rem) {
+		.keep-media-stage > :global(section[data-stored-playback-notice]) {
+			position: absolute;
+			inset: 0;
+			z-index: 25;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			overflow-y: auto;
+		}
+	}
+
+	@media (max-width: 63.999rem) {
+		.keep-media-stage {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.keep-media-stage > [data-keep-media-frame],
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			grid-row: 1;
+			grid-column: 1;
+		}
+		.keep-media-stage > [data-keep-media-frame] {
+			z-index: 0;
+		}
+		.keep-media-stage > :global([data-stored-playback-notice]) {
+			z-index: 25;
+		}
 	}
 
 	[data-keep-player]:fullscreen {

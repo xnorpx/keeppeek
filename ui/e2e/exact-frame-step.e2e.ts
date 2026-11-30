@@ -161,8 +161,9 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			trustedLocal: true,
 			frameStepMedia: mediaPath
 		});
+		const redirect = recordedAudioBackendRoute(origin, recorder.url);
 		try {
-			await context.route('**/*', recordedAudioBackendRoute(origin, recorder.url));
+			await context.route('**/*', redirect);
 			const source = cardSourceIds[0];
 			let start = 0;
 			await expect
@@ -387,6 +388,7 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 				contentType: 'application/json'
 			});
 		} finally {
+			await context.unroute('**/*', redirect).catch(() => undefined);
 			await recorder.close();
 		}
 	});

@@ -34,7 +34,7 @@
 		onselect
 	}: Props = $props();
 	const controlClient = useControlClient();
-	const maxLanes = 8;
+	const maxLanes = untrack(() => (paperFrame ? 8 : MAX_SWIMLANE_CAMERAS));
 	const initialCameraIds = untrack(() => cameras.slice(0, maxLanes).map((camera) => camera.id));
 	let selectedIds = $state.raw<ReadonlySet<string>>(new Set(initialCameraIds));
 	let cameraPickerOpen = $state(false);

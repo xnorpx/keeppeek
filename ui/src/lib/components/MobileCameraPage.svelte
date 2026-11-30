@@ -391,7 +391,7 @@
 						cameraId={camera.id}
 						{stream}
 						quality="auto"
-						audioEnabled
+						audioEnabled={!listenMuted}
 						class="size-full overflow-hidden"
 					/>
 				{:else}

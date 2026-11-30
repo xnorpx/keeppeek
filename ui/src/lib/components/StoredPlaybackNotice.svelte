@@ -22,10 +22,10 @@
 {#if error || pending}
 	<section
 		data-stored-playback-notice
-		class="space-y-3 rounded-sm border border-hairline bg-surface p-4"
+		class="space-y-2 rounded-sm border border-hairline bg-surface p-3 sm:space-y-3 sm:p-4"
 		aria-label={archive ? 'Archive playback' : 'Playback'}
 	>
-		<div role={error ? 'alert' : 'status'} class="space-y-2">
+		<div role={error ? 'alert' : 'status'} class="space-y-1.5 sm:space-y-2">
 			<h3 class="text-base font-semibold">
 				{error
 					? archive
@@ -44,7 +44,7 @@
 			</p>
 			{#if error}<p class="text-sm break-words text-text-muted">{error}</p>{/if}
 		</div>
-		<div class="flex flex-wrap gap-3">
+		<div class="flex flex-wrap gap-2 sm:gap-3">
 			{#if error}<Button
 					type="button"
 					variant="outline"

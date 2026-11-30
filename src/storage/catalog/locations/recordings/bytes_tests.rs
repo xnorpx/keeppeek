@@ -242,8 +242,8 @@ fn legacy_bytes_with_thousands_of_named_recordings_completes_well_below_busy_tim
         connection.execute_batch("BEGIN IMMEDIATE").await?;
         for idx in 0..4_000 {
             let id = format!("rec-{idx:04}");
-            let path = format!("D:\\keeppeek-dev-storage\\media\\{id}.mp4");
-            let dest = format!("D:/keeppeek-dev-storage/media/{id}.mp4");
+            let path = format!("C:\\keeppeek-test\\media\\{id}.mp4");
+            let dest = format!("C:/keeppeek-test/media/{id}.mp4");
             connection
                 .execute(
                     "INSERT INTO recording_files VALUES (?1, ?2, 1024, 0)",
@@ -257,7 +257,7 @@ fn legacy_bytes_with_thousands_of_named_recordings_completes_well_below_busy_tim
         }
         connection
             .execute(
-                "INSERT INTO recording_files VALUES ('legacy-1', 'D:\\legacy.mp4', 42, 0)",
+                "INSERT INTO recording_files VALUES ('legacy-1', 'C:\\legacy.mp4', 42, 0)",
                 (),
             )
             .await?;

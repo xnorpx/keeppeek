@@ -255,13 +255,13 @@ describe('control client system mapping', () => {
 						create(WebRtcSessionQueueHealthSnapshotSchema, {
 							sessionId: firstId,
 							trackId: 'camera-0',
-							cameraIp: '192.168.137.15',
+							cameraIp: '192.0.2.15',
 							stream: 'sub'
 						}),
 						create(WebRtcSessionQueueHealthSnapshotSchema, {
 							sessionId: secondId,
 							trackId: 'camera-0',
-							cameraIp: '192.168.137.15',
+							cameraIp: '192.0.2.15',
 							stream: 'sub'
 						})
 					]

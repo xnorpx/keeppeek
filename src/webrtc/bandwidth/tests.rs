@@ -49,12 +49,8 @@ fn bursty_fixed_substreams_do_not_starve_focused_auto_upgrade() {
         let focused_main = fixture.media.tracks[0].runtime.subscription.high_source;
         let focused_state = sources.entry(focused_main).or_default();
         focused_state.bitrate.estimate_bps = Some(8_000_000);
-        for index in 1..5 {
-            let sub = fixture.media.tracks[index]
-                .runtime
-                .subscription
-                .low_source
-                .unwrap();
+        for track in &fixture.media.tracks[1..5] {
+            let sub = track.runtime.subscription.low_source.unwrap();
             let state = sources.entry(sub).or_default();
             state.bitrate.estimate_bps = Some(512_000);
             state.bitrate.max_frame_bytes = 300_000;
@@ -90,12 +86,8 @@ fn eight_camera_overview_and_focused_auto_upgrade_probe_above_20_mbps() {
             .or_default()
             .bitrate
             .estimate_bps = Some(8_000_000);
-        for index in 1..8 {
-            let sub = fixture.media.tracks[index]
-                .runtime
-                .subscription
-                .low_source
-                .unwrap();
+        for track in &fixture.media.tracks[1..8] {
+            let sub = track.runtime.subscription.low_source.unwrap();
             sources.entry(sub).or_default().bitrate.estimate_bps = Some(1_200_000);
         }
     };

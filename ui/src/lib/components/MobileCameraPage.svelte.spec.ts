@@ -32,8 +32,8 @@ vi.mock('$lib/stream-peer-context', () => ({
 import MobileCameraPage from './MobileCameraPage.svelte';
 
 const camera: CameraListItem = {
-	id: '192.168.137.121',
-	ip: '192.168.137.121',
+	id: '192.0.2.121',
+	ip: '192.0.2.121',
 	name: 'Deck',
 	manufacturer: 'Reolink',
 	model: 'RLC-820A',
@@ -52,8 +52,8 @@ const camera: CameraListItem = {
 };
 
 const health: CameraHealth = {
-	id: '192.168.137.121',
-	ip: '192.168.137.121',
+	id: '192.0.2.121',
+	ip: '192.0.2.121',
 	name: 'Deck',
 	manufacturer: 'Reolink',
 	model: 'RLC-820A',

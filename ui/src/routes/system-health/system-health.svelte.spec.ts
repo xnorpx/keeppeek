@@ -13,7 +13,7 @@ const livePeerState = vi.hoisted(() => ({
 	tracks: {
 		'cam-1': {
 			trackId: 'cam-1-main',
-			cameraId: '192.168.1.28',
+			cameraId: '192.0.2.28',
 			status: 'playing',
 			requestedQuality: 'high',
 			activeStream: 'main'
@@ -166,7 +166,7 @@ function createMultiSessionHealth(): ServerHealthResponse {
 					session_id: Number.MAX_SAFE_INTEGER,
 					session_id_key: '17291408265213001001',
 					track_id: null,
-					camera_ip: '192.168.1.28',
+					camera_ip: '192.0.2.28',
 					stream: 'main',
 					depth: 2,
 					high_water: 5,
@@ -179,7 +179,7 @@ function createMultiSessionHealth(): ServerHealthResponse {
 					session_id: Number.MAX_SAFE_INTEGER,
 					session_id_key: '17291408265213001002',
 					track_id: null,
-					camera_ip: '192.168.1.29',
+					camera_ip: '192.0.2.29',
 					stream: 'main',
 					depth: 1,
 					high_water: 4,
@@ -193,8 +193,8 @@ function createMultiSessionHealth(): ServerHealthResponse {
 		},
 		cameras: [
 			{
-				id: '192.168.1.28',
-				ip: '192.168.1.28',
+				id: '192.0.2.28',
+				ip: '192.0.2.28',
 				name: 'Front Gate',
 				manufacturer: 'Reolink',
 				model: 'RLC-810A',
@@ -222,8 +222,8 @@ function createMultiSessionHealth(): ServerHealthResponse {
 				]
 			},
 			{
-				id: '192.168.1.29',
-				ip: '192.168.1.29',
+				id: '192.0.2.29',
+				ip: '192.0.2.29',
 				name: 'Driveway',
 				manufacturer: 'Reolink',
 				model: 'RLC-810A',

@@ -6931,7 +6931,7 @@ mod tests {
         let webrtc = WebRtc::default();
         let inner = webrtc.live.inner.clone();
         let main_source = Source {
-            camera_ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+            camera_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)),
             stream: StreamKind::Main,
         };
         let sub_source = Source {
@@ -10650,11 +10650,8 @@ mod tests {
             ..Default::default()
         };
 
-        let (req1, plan1) = test_video_subscription_plan(
-            "sub-h264-1",
-            Ipv4Addr::new(192, 168, 137, 31).into(),
-            "h264",
-        );
+        let (req1, plan1) =
+            test_video_subscription_plan("sub-h264-1", Ipv4Addr::new(192, 0, 2, 31).into(), "h264");
         media.subscribe(&control, &req1, plan1).unwrap();
         let h264_f1 = h264_sps_idr_frame(0x640033, peers.now, Duration::from_secs(1));
         let h264_f2 = h264_sps_idr_frame(
@@ -10689,11 +10686,8 @@ mod tests {
         media.unsubscribe(&control, &[req1.subscription_id]);
         assert_eq!(media.available_video_mids, vec![peers.video_mid]);
 
-        let (req2, plan2) = test_video_subscription_plan(
-            "sub-h265-2",
-            Ipv4Addr::new(192, 168, 137, 28).into(),
-            "h265",
-        );
+        let (req2, plan2) =
+            test_video_subscription_plan("sub-h265-2", Ipv4Addr::new(192, 0, 2, 28).into(), "h265");
         media.subscribe(&control, &req2, plan2).unwrap();
         let h265_f = MediaFrame {
             codec: VideoCodec::H265,
@@ -10723,19 +10717,13 @@ mod tests {
         );
 
         media.unsubscribe(&control, &[req2.subscription_id]);
-        let (req_idle, plan_idle) = test_video_subscription_plan(
-            "sub-idle-3",
-            Ipv4Addr::new(192, 168, 137, 37).into(),
-            "h264",
-        );
+        let (req_idle, plan_idle) =
+            test_video_subscription_plan("sub-idle-3", Ipv4Addr::new(192, 0, 2, 37).into(), "h264");
         media.subscribe(&control, &req_idle, plan_idle).unwrap();
         media.unsubscribe(&control, &[req_idle.subscription_id]);
 
-        let (req4, plan4) = test_video_subscription_plan(
-            "sub-h264-4",
-            Ipv4Addr::new(192, 168, 137, 39).into(),
-            "h264",
-        );
+        let (req4, plan4) =
+            test_video_subscription_plan("sub-h264-4", Ipv4Addr::new(192, 0, 2, 39).into(), "h264");
         media.subscribe(&control, &req4, plan4).unwrap();
         let h264_back = h264_sps_idr_frame(0x640033, peers.now, Duration::ZERO);
         assert!(
