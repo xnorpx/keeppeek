@@ -81,6 +81,10 @@ pub fn parameters_from_sps_and_pps(
 /// Currently, `00 00 01` is not understood as the very start of payload; the
 /// first byte is expected to be a NAL header.
 ///
+/// `00 00 00` followed by a byte other than `00` or `01` ends the NAL at the zeros.
+/// The depacketizer discards up to 64 stray bytes until the next start code or the
+/// end of the payload, as some TP-Link Tapo cameras end slices this way.
+///
 /// Finally, it errors on the sequence `00 00 02`, which is not allowed in
 /// a single NAL or on an Annex B byte stream.
 #[derive(Debug)]
@@ -108,6 +112,9 @@ pub(crate) struct Depacketizer {
     /// True if we've seen a FU-A with both S and E bits set (a single-fragment
     /// FU-A, forbidden by RFC 6184 section 5.8).
     seen_single_fragment_fu_a: bool,
+
+    /// True if we've seen a NAL end at `00 00 00` followed by a stray byte.
+    seen_stray_bytes_after_zeros: bool,
 
     /// Output format controlling NAL framing and parameter set insertion.
     frame_format: super::FrameFormat,
@@ -144,17 +151,81 @@ struct AccessUnit {
 #[derive(Debug)]
 struct FuA {
     initial_nal_header: h264_reader::nal::NalHeader,
-    cur_nal: Option<CurFuANal>,
+    nal_state: FuANalState,
+}
+
+#[derive(Debug)]
+enum FuANalState {
+    /// Wait for the next NAL header byte after an Annex B separator.
+    Start,
+
+    /// Accumulate payload bytes of the current NAL.
+    Mid(CurFuANal),
+
+    /// Discard stray bytes after `00 00 00` until a separator or the end of the FU-A stream.
+    Discard { zeros: u8, discarded_bytes: usize },
+}
+
+enum FuANalBoundary {
+    Separator(usize),
+    StrayAfterZeros { cur_pos: usize, stray_byte: u8 },
 }
 
 #[derive(Debug)]
 struct CurFuANal {
     hdr: h264_reader::nal::NalHeader,
-    trailing_zeros: usize, // 0, 1, or 2
+
+    /// Consecutive `0x00` bytes held back at the end of the current chunk.
+    trailing_zeros: usize,
 
     /// The bytes of data already added to `pieces`. This excludes the `hdr`
     /// byte and `trailing_zeros`.
     pieces_bytes: usize,
+}
+
+/// Cap discarded stray bytes after `00 00 00` before failing the packet.
+/// Observed Tapo trailers are 4 stray bytes (`21 0c ff 80`), so 64 leaves margin without hiding
+/// general stream corruption.
+const STRAY_BYTES_AFTER_ZEROS_MAX: usize = 64;
+
+/// Discards stray bytes after `00 00 00` until an Annex B start code or the end of `data`.
+///
+/// Returns `Ok(true)` after consuming a start code (`00 00 01`) so `data` starts at the next NAL
+/// header. Returns `Ok(false)` when `data` ends without a start code. Returns an error when
+/// discarded stray bytes exceed `STRAY_BYTES_AFTER_ZEROS_MAX`.
+fn discard_until_separator(
+    data: &mut Bytes,
+    zeros: &mut u8,
+    discarded_bytes: &mut usize,
+) -> Result<bool, String> {
+    debug_assert!(
+        *discarded_bytes >= 1,
+        "discard_until_separator must start after the initial stray byte"
+    );
+    debug_assert!(
+        *discarded_bytes <= STRAY_BYTES_AFTER_ZEROS_MAX,
+        "discarded_bytes {} already exceeded max {STRAY_BYTES_AFTER_ZEROS_MAX}",
+        *discarded_bytes
+    );
+    for (idx, &byte) in data.iter().enumerate() {
+        if byte == 1 && *zeros >= 2 {
+            data.advance(idx + 1);
+            return Ok(true);
+        }
+        *discarded_bytes += 1;
+        if *discarded_bytes > STRAY_BYTES_AFTER_ZEROS_MAX {
+            return Err(format!(
+                "discarded more than {STRAY_BYTES_AFTER_ZEROS_MAX} stray bytes after 00 00 00 in NAL"
+            ));
+        }
+        *zeros = if byte == 0 {
+            zeros.saturating_add(1)
+        } else {
+            0
+        };
+    }
+    data.clear();
+    Ok(false)
 }
 
 #[derive(Debug)]
@@ -182,13 +253,15 @@ enum DepacketizerInputState {
 
 /// Processes an Annex B stream within `data`.
 ///
-/// Calls `nal_fn` on each non-empty NAL within the stream. Errors on invalid Annex B sequences.
+/// Calls `nal_fn` on each non-empty NAL within the stream. Returns the first stray byte
+/// seen after `00 00 00` if any bytes were discarded. Errors on invalid Annex B sequences.
 fn process_annex_b<F: FnMut(Bytes) -> Result<(), String>>(
     mut data: Bytes,
     mut nal_fn: F,
-) -> Result<(), String> {
+) -> Result<Option<u8>, String> {
     let mut i = 0;
     let mut trailing_zeros = 0;
+    let mut first_stray_byte = None;
     while i < data.len() {
         debug_assert!(trailing_zeros <= i);
         if trailing_zeros == 0 {
@@ -203,7 +276,7 @@ fn process_annex_b<F: FnMut(Bytes) -> Result<(), String>>(
                     break;
                 }
             }
-        } else if trailing_zeros >= 2 && data[i] == 2 {
+        } else if trailing_zeros == 2 && data[i] == 2 {
             return Err("forbidden sequence 00 00 02 in NAL".into());
         } else if trailing_zeros >= 2 && data[i] == 1 {
             if i > trailing_zeros {
@@ -217,7 +290,19 @@ fn process_annex_b<F: FnMut(Bytes) -> Result<(), String>>(
             trailing_zeros += 1;
             i += 1;
         } else if trailing_zeros >= 3 {
-            return Err("forbidden sequence 00 00 00 in NAL".into());
+            first_stray_byte.get_or_insert(data[i]);
+            if i > trailing_zeros {
+                let piece = data.split_to(i - trailing_zeros);
+                nal_fn(piece)?;
+            }
+            data.advance(trailing_zeros + 1);
+            let mut zeros = 0;
+            let mut discarded_bytes = 1;
+            if !discard_until_separator(&mut data, &mut zeros, &mut discarded_bytes)? {
+                return Ok(first_stray_byte);
+            }
+            i = 0;
+            trailing_zeros = 0;
         } else {
             trailing_zeros = 0;
             i += 1;
@@ -229,7 +314,7 @@ fn process_annex_b<F: FnMut(Bytes) -> Result<(), String>>(
     if !data.is_empty() {
         nal_fn(data)?;
     }
-    Ok(())
+    Ok(first_stray_byte)
 }
 
 impl Depacketizer {
@@ -261,6 +346,7 @@ impl Depacketizer {
             parameters,
             seen_inconsistent_fu_a_nal_hdr: false,
             seen_single_fragment_fu_a: false,
+            seen_stray_bytes_after_zeros: false,
             frame_format: Default::default(),
         })
     }
@@ -455,7 +541,7 @@ impl Depacketizer {
                         "Non-fragmented NAL {nal_header:02x} while FU-A fragment in progress"
                     ));
                 }
-                process_annex_b(data, |nal| self.add_single_nal(nal))?;
+                self.add_annex_b_nals(data)?;
             }
             24 => {
                 // STAP-A. https://tools.ietf.org/html/rfc6184#section-5.7.1
@@ -493,13 +579,12 @@ impl Depacketizer {
                             ));
                         }
                         std::cmp::Ordering::Equal => {
-                            process_annex_b(data, |nal| self.add_single_nal(nal))?;
+                            self.add_annex_b_nals(data)?;
                             break;
                         }
                         std::cmp::Ordering::Greater => {
-                            process_annex_b(data.split_to(usize::from(len)), |nal| {
-                                self.add_single_nal(nal)
-                            })?;
+                            let nal = data.split_to(usize::from(len));
+                            self.add_annex_b_nals(nal)?;
                         }
                     }
                 }
@@ -551,15 +636,15 @@ impl Depacketizer {
                             );
                             self.seen_single_fragment_fu_a = true;
                         }
-                        let mut cur_nal = Some(CurFuANal {
+                        let mut nal_state = FuANalState::Mid(CurFuANal {
                             hdr: nal_header,
                             trailing_zeros: 0,
                             pieces_bytes: 0,
                         });
-                        self.add_fu_a(&mut cur_nal, data)?;
+                        self.add_fu_a(&mut nal_state, data)?;
                         FuA {
                             initial_nal_header: nal_header,
-                            cur_nal,
+                            nal_state,
                         }
                     }
                     (false, Some(mut fu_a)) => {
@@ -573,7 +658,7 @@ impl Depacketizer {
                             );
                             self.seen_inconsistent_fu_a_nal_hdr = true;
                         }
-                        self.add_fu_a(&mut fu_a.cur_nal, data)?;
+                        self.add_fu_a(&mut fu_a.nal_state, data)?;
                         fu_a
                     }
                     (false, None) => {
@@ -590,7 +675,7 @@ impl Depacketizer {
                     }
                 };
                 if end {
-                    if let Some(cur_nal) = fu_a.cur_nal {
+                    if let FuANalState::Mid(cur_nal) = fu_a.nal_state {
                         self.nals.push(Nal {
                             hdr: cur_nal.hdr,
                             next_piece_idx: u32::try_from(self.pieces.len())
@@ -632,6 +717,23 @@ impl Depacketizer {
             .map(|r| r.map(CodecItem::VideoFrame))
     }
 
+    fn note_stray_bytes_after_zeros(&mut self, stray_byte: u8) {
+        if !self.seen_stray_bytes_after_zeros {
+            log::warn!(
+                "H.264 NAL ended at 00 00 00 {stray_byte:02x}; discarding stray bytes up to \
+                 next start code or payload end. Will not log about this again for this stream."
+            );
+            self.seen_stray_bytes_after_zeros = true;
+        }
+    }
+
+    fn add_annex_b_nals(&mut self, data: Bytes) -> Result<(), String> {
+        if let Some(stray_byte) = process_annex_b(data, |nal| self.add_single_nal(nal))? {
+            self.note_stray_bytes_after_zeros(stray_byte);
+        }
+        Ok(())
+    }
+
     /// Adds an unfragmented NAL which does not contain any Annex B separators.
     fn add_single_nal(&mut self, mut data: Bytes) -> Result<(), String> {
         let len = u32::try_from(data.len()).expect("data len < u16::MAX");
@@ -649,6 +751,79 @@ impl Depacketizer {
         Ok(())
     }
 
+    /// Completes the active FU-A NAL at `cur_pos` without trailing zeros or the delimiter byte.
+    fn finish_fu_a_nal(
+        &mut self,
+        mut c: CurFuANal,
+        data: &mut Bytes,
+        cur_pos: usize,
+    ) -> Result<(), String> {
+        let mut piece = data.split_to(cur_pos + 1);
+        if piece.len() > c.trailing_zeros + 1 {
+            piece.truncate(piece.len() - c.trailing_zeros - 1);
+            c.pieces_bytes += piece.len();
+            self.pieces.push(piece);
+        }
+        self.nals.push(Nal {
+            hdr: c.hdr,
+            next_piece_idx: u32::try_from(self.pieces.len())
+                .map_err(|_| "more than u32::MAX pieces!")?,
+            len: u32::try_from(c.pieces_bytes + 1).map_err(|_| "excessively long FU-A NAL")?,
+        });
+        Ok(())
+    }
+
+    /// Scans `data` for the next Annex B boundary inside an active FU-A NAL.
+    fn scan_fu_a_mid(
+        &mut self,
+        c: &mut CurFuANal,
+        data: &mut Bytes,
+    ) -> Result<Option<FuANalBoundary>, String> {
+        let mut cur_pos = 0;
+        while cur_pos < data.len() {
+            if c.trailing_zeros == 0 {
+                match memchr::memchr(0, &data[cur_pos..]) {
+                    Some(pos) => {
+                        cur_pos += pos + 1;
+                        c.trailing_zeros = 1;
+                    }
+                    None => {
+                        c.trailing_zeros = 0;
+                        break;
+                    }
+                }
+            } else if c.trailing_zeros == 2 && data[cur_pos] == 2 {
+                return Err("forbidden sequence 00 00 02 in NAL".into());
+            } else if c.trailing_zeros >= 2 && data[cur_pos] == 1 {
+                return Ok(Some(FuANalBoundary::Separator(cur_pos)));
+            } else if data[cur_pos] == 0 {
+                c.trailing_zeros += 1;
+                cur_pos += 1;
+            } else if c.trailing_zeros >= 3 {
+                return Ok(Some(FuANalBoundary::StrayAfterZeros {
+                    cur_pos,
+                    stray_byte: data[cur_pos],
+                }));
+            } else {
+                if cur_pos < c.trailing_zeros {
+                    // Emit held-back zeros from the previous chunk before resetting the counter.
+                    let prev_chunk_zeros = c.trailing_zeros - cur_pos;
+                    c.pieces_bytes += prev_chunk_zeros;
+                    self.pieces
+                        .push(Bytes::from_static(&[0; 2][..prev_chunk_zeros]));
+                }
+                c.trailing_zeros = 0;
+                cur_pos += 1;
+            }
+        }
+        if data.len() > c.trailing_zeros {
+            data.truncate(data.len() - c.trailing_zeros);
+            c.pieces_bytes += data.len();
+            self.pieces.push(std::mem::take(data));
+        }
+        Ok(None)
+    }
+
     /// Adds a FU-A packet, which may contain Annex B separators.
     ///
     /// This is essentially a specialized version of `process_annex_b` and
@@ -657,81 +832,57 @@ impl Depacketizer {
     /// * It is resumable, and the end-of-packet handling is done by the caller.
     /// * The (first) NAL header is passed in by the caller after parsing from
     ///   a couple bytes.
-    fn add_fu_a(&mut self, cur_nal: &mut Option<CurFuANal>, mut data: Bytes) -> Result<(), String> {
+    fn add_fu_a(&mut self, nal_state: &mut FuANalState, mut data: Bytes) -> Result<(), String> {
         'outer: loop {
-            let c = match cur_nal {
-                Some(c) => c,
-                None => {
+            let boundary = match nal_state {
+                FuANalState::Start => {
                     let Ok(hdr_byte) = data.try_get_u8() else {
                         return Ok(());
                     };
                     let hdr = NalHeader::new(hdr_byte)
                         .map_err(|_| format!("bad NAL header {hdr_byte:02x}"))?;
-                    cur_nal.insert(CurFuANal {
+                    *nal_state = FuANalState::Mid(CurFuANal {
                         hdr,
                         trailing_zeros: 0,
                         pieces_bytes: 0,
-                    })
+                    });
+                    continue 'outer;
+                }
+                FuANalState::Mid(c) => match self.scan_fu_a_mid(c, &mut data)? {
+                    Some(boundary) => boundary,
+                    None => return Ok(()),
+                },
+                FuANalState::Discard {
+                    zeros,
+                    discarded_bytes,
+                } => {
+                    if discard_until_separator(&mut data, zeros, discarded_bytes)? {
+                        *nal_state = FuANalState::Start;
+                        continue 'outer;
+                    }
+                    return Ok(());
                 }
             };
-            let mut cur_pos = 0;
-            while cur_pos < data.len() {
-                if c.trailing_zeros == 0 {
-                    // fast-path; go all SIMD.
-                    match memchr::memchr(0, &data[cur_pos..]) {
-                        Some(pos) => {
-                            cur_pos += pos + 1;
-                            c.trailing_zeros = 1;
-                        }
-                        None => {
-                            c.trailing_zeros = 0;
-                            break;
-                        }
-                    }
-                } else if c.trailing_zeros >= 2 && data[cur_pos] == 2 {
-                    return Err("forbidden sequence 00 00 02 in NAL".into());
-                } else if c.trailing_zeros >= 2 && data[cur_pos] == 1 {
-                    let mut piece = data.split_to(cur_pos + 1);
-                    if piece.len() > c.trailing_zeros + 1 {
-                        piece.truncate(piece.len() - c.trailing_zeros - 1);
-                        c.pieces_bytes += piece.len();
-                        self.pieces.push(piece);
-                    }
-                    self.nals.push(Nal {
-                        hdr: c.hdr,
-                        next_piece_idx: u32::try_from(self.pieces.len())
-                            .map_err(|_| "more than u32::MAX pieces!")?,
-                        len: u32::try_from(c.pieces_bytes + 1)
-                            .map_err(|_| "excessively long FU-A NAL")?,
-                    });
-                    *cur_nal = None;
-                    continue 'outer;
-                } else if data[cur_pos] == 0 {
-                    c.trailing_zeros += 1;
-                    cur_pos += 1;
-                } else if c.trailing_zeros > 2 {
-                    return Err("forbidden sequence 00 00 00 in NAL".into());
-                } else {
-                    if cur_pos < c.trailing_zeros {
-                        // The previous chunks' (1 or 2) trailing zeros were
-                        // part of the NAL but have not yet been included. We've
-                        // thrown away the reference to those chunks, but we can
-                        // insert equivalent zero bytes here.
-                        let prev_chunk_zeros = c.trailing_zeros - cur_pos;
-                        c.pieces_bytes += prev_chunk_zeros;
-                        self.pieces
-                            .push(Bytes::from_static(&[0; 2][..prev_chunk_zeros]));
-                    }
-                    c.trailing_zeros = 0;
-                    cur_pos += 1;
+            let (next_state, cur_pos) = match boundary {
+                FuANalBoundary::Separator(cur_pos) => (FuANalState::Start, cur_pos),
+                FuANalBoundary::StrayAfterZeros {
+                    cur_pos,
+                    stray_byte,
+                } => {
+                    self.note_stray_bytes_after_zeros(stray_byte);
+                    (
+                        FuANalState::Discard {
+                            zeros: 0,
+                            discarded_bytes: 1,
+                        },
+                        cur_pos,
+                    )
                 }
-            }
-            if data.len() > c.trailing_zeros {
-                data.truncate(data.len() - c.trailing_zeros);
-                c.pieces_bytes += data.len();
-                self.pieces.push(data);
-            }
-            return Ok(());
+            };
+            let FuANalState::Mid(c) = std::mem::replace(nal_state, next_state) else {
+                unreachable!("nal_state must be Mid at NAL boundary");
+            };
+            self.finish_fu_a_nal(c, &mut data, cur_pos)?;
         }
     }
 
@@ -1073,6 +1224,40 @@ struct InternalParameters {
 }
 
 impl InternalParameters {
+    fn collect_sprop_nal(
+        nal: Bytes,
+        sps_nal: &mut Option<Bytes>,
+        pps_nal: &mut Option<Bytes>,
+    ) -> Result<(), String> {
+        let hex = crate::hex::LimitedHex::new(&nal, 256);
+
+        let Some(&header) = nal.first() else {
+            return Ok(()); // shouldn't happen by `process_annex_b` guarantee but whatever.
+        };
+        let header = h264_reader::nal::NalHeader::new(header)
+            .map_err(|_| format!("bad sprop-parameter-sets: bad header in NAL: {hex}"))?;
+        match header.nal_unit_type() {
+            UnitType::SeqParameterSet => {
+                if sps_nal.is_some() {
+                    return Err("multiple SPSs are currently unsupported".into());
+                }
+                *sps_nal = Some(nal);
+            }
+            UnitType::PicParameterSet => {
+                if pps_nal.is_some() {
+                    return Err("multiple PPSs are currently unsupported".into());
+                }
+                *pps_nal = Some(nal);
+            }
+            _ => {
+                return Err(format!(
+                    "bad sprop-parameter-sets: unexpected non-SPS/PPS NAL: {hex}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Parses metadata from the `format-specific-params` of a SDP `fmtp` media attribute.
     fn parse_format_specific_params(format_specific_params: &str) -> Result<Self, String> {
         let mut sprop_parameter_sets = None;
@@ -1086,37 +1271,7 @@ impl InternalParameters {
 
         let mut sps_nal = None;
         let mut pps_nal = None;
-
-        let mut nal_fn = |nal: Bytes| -> Result<(), String> {
-            let hex = crate::hex::LimitedHex::new(&nal, 256);
-
-            let Some(&header) = nal.first() else {
-                return Ok(()); // shouldn't happen by `process_annex_b` guarantee but whatever.
-            };
-            let header = h264_reader::nal::NalHeader::new(header)
-                .map_err(|_| format!("bad sprop-parameter-sets: bad header in NAL: {hex}"))?;
-            match header.nal_unit_type() {
-                UnitType::SeqParameterSet => {
-                    if sps_nal.is_some() {
-                        return Err("multiple SPSs are currently unsupported".into());
-                    }
-                    sps_nal = Some(nal);
-                }
-                UnitType::PicParameterSet => {
-                    if pps_nal.is_some() {
-                        return Err("multiple PPSs are currently unsupported".into());
-                    }
-                    pps_nal = Some(nal);
-                }
-                _ => {
-                    return Err(format!(
-                        "bad sprop-parameter-sets: unexpected non-SPS/PPS NAL: {hex}"
-                    ));
-                }
-            }
-            Ok(())
-        };
-
+        let mut seen_stray_bytes_after_zeros = false;
         for part in sprop_parameter_sets.split(',') {
             // Each part is supposed to be a single NAL. But some cameras at least have an Annex B
             // start code as a prefix or suffix. It's not *vital* to support this given that such
@@ -1129,7 +1284,17 @@ impl InternalParameters {
                 .map_err(|_| {
                     format!("bad sprop-parameter-sets: invalid base64 encoding in NAL: {part}")
                 })?;
-            process_annex_b(Bytes::from(part), &mut nal_fn)?;
+            let mut nal_fn = |nal| Self::collect_sprop_nal(nal, &mut sps_nal, &mut pps_nal);
+            if let Some(stray_byte) = process_annex_b(Bytes::from(part), &mut nal_fn)?
+                && !seen_stray_bytes_after_zeros
+            {
+                log::warn!(
+                    "sprop-parameter-sets NAL ended at 00 00 00 {stray_byte:02x}; discarding \
+                     stray bytes up to next start code or payload end. Will not log about this \
+                     again for this SDP."
+                );
+                seen_stray_bytes_after_zeros = true;
+            }
         }
         let sps_nal = sps_nal.ok_or_else(|| "bad sprop-parameter-sets: no sps".to_string())?;
         let pps_nal = pps_nal.ok_or_else(|| "bad sprop-parameter-sets: no pps".to_string())?;
@@ -2820,32 +2985,50 @@ mod tests {
         init_logging();
 
         // Essentially empty inputs.
-        process_annex_b(Bytes::from_static(&[]), |_| panic!()).unwrap();
-        process_annex_b(Bytes::from_static(&[0x00]), |_| panic!()).unwrap();
-        process_annex_b(Bytes::from_static(&[0x00, 0x00, 0x01]), |_| panic!()).unwrap();
-        process_annex_b(Bytes::from_static(&[0x00, 0x00, 0x00, 0x01]), |_| panic!()).unwrap();
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[]), |_| panic!()),
+            Ok(None)
+        );
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[0x00]), |_| panic!()),
+            Ok(None)
+        );
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[0x00, 0x00, 0x01]), |_| panic!()),
+            Ok(None)
+        );
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[0x00, 0x00, 0x00, 0x01]), |_| panic!()),
+            Ok(None)
+        );
 
         // Single NAL unit.
         let mut nals = vec![];
-        process_annex_b(Bytes::from_static(&[1, 2, 3, 4]), |nal| {
-            nals.push(nal);
-            Ok(())
-        })
-        .unwrap();
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[1, 2, 3, 4]), |nal| {
+                nals.push(nal);
+                Ok(())
+            }),
+            Ok(None)
+        );
         assert_eq_hexes!(nals, [Bytes::from_static(&[1, 2, 3, 4])]);
         nals.clear();
-        process_annex_b(Bytes::from_static(&[0, 0, 1, 1, 2, 3, 4]), |nal| {
-            nals.push(nal);
-            Ok(())
-        })
-        .unwrap();
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[0, 0, 1, 1, 2, 3, 4]), |nal| {
+                nals.push(nal);
+                Ok(())
+            }),
+            Ok(None)
+        );
         assert_eq_hexes!(nals, [Bytes::from_static(&[1, 2, 3, 4])]);
         nals.clear();
-        process_annex_b(Bytes::from_static(&[1, 2, 3, 4, 0, 0, 1]), |nal| {
-            nals.push(nal);
-            Ok(())
-        })
-        .unwrap();
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[1, 2, 3, 4, 0, 0, 1]), |nal| {
+                nals.push(nal);
+                Ok(())
+            }),
+            Ok(None)
+        );
         assert_eq_hexes!(nals, [Bytes::from_static(&[1, 2, 3, 4])]);
 
         // Error path.
@@ -2858,14 +3041,260 @@ mod tests {
 
         // Multiple NAL units.
         nals.clear();
-        process_annex_b(Bytes::from_static(&[0, 0, 1, 1, 0, 0, 1, 2, 3, 4]), |nal| {
-            nals.push(nal);
-            Ok(())
-        })
-        .unwrap();
+        assert_eq!(
+            process_annex_b(Bytes::from_static(&[0, 0, 1, 1, 0, 0, 1, 2, 3, 4]), |nal| {
+                nals.push(nal);
+                Ok(())
+            }),
+            Ok(None)
+        );
         assert_eq_hexes!(
             nals,
             [Bytes::from_static(&[1]), Bytes::from_static(&[2, 3, 4])]
+        );
+    }
+
+    #[test]
+    fn annex_b_parsing_drops_leading_stray_bytes_without_empty_nal() {
+        init_logging();
+        let mut nals = vec![];
+        assert_eq!(
+            process_annex_b(
+                Bytes::from_static(&[0, 0, 0, 0x21, 0x0c, 0, 0, 1, 2, 3, 4]),
+                |nal| {
+                    nals.push(nal);
+                    Ok(())
+                }
+            ),
+            Ok(Some(0x21))
+        );
+        assert_eq_hexes!(nals, [Bytes::from_static(&[2, 3, 4])]);
+    }
+
+    const TAPO_TRAILER: [u8; 7] = [0x00, 0x00, 0x00, 0x21, 0x0c, 0xff, 0x80];
+
+    fn with_trailer(trailer: &[u8]) -> Vec<u8> {
+        let mut v = ANNEX_B_NALS[..ANNEX_B_NALS.len() - 1].to_vec();
+        v.extend_from_slice(trailer);
+        v
+    }
+
+    fn tapo_depacketizer() -> super::Depacketizer {
+        super::Depacketizer::new(90_000, Some("packetization-mode=1;profile-level-id=640033"))
+            .unwrap()
+    }
+
+    fn push_test_packet(
+        d: &mut super::Depacketizer,
+        seq: u16,
+        mark: bool,
+        payload: Vec<u8>,
+    ) -> Result<(), String> {
+        let timestamp = crate::Timestamp {
+            timestamp: 0,
+            clock_rate: NonZeroU32::new(90_000).unwrap(),
+            start: 0,
+        };
+        let pkt = ReceivedPacketBuilder {
+            ctx: crate::PacketContext::dummy(),
+            stream_id: 0,
+            timestamp,
+            ssrc: 0,
+            sequence_number: seq,
+            loss: 0,
+            mark,
+            payload_type: 0,
+        }
+        .build(payload)
+        .unwrap();
+        d.push(pkt)
+    }
+
+    #[test]
+    fn tapo_trailer_in_a_single_nal_is_dropped() {
+        init_logging();
+        let cases: [(&str, Vec<u8>); 4] = [
+            ("the trailer ends the payload", with_trailer(&TAPO_TRAILER)),
+            ("more zeros before the stray byte", {
+                let mut t = vec![0x00];
+                t.extend_from_slice(&TAPO_TRAILER);
+                with_trailer(&t)
+            }),
+            ("trailing zeros after the stray bytes", {
+                let mut t = TAPO_TRAILER.to_vec();
+                t.extend_from_slice(&[0x00, 0x00]);
+                with_trailer(&t)
+            }),
+            (
+                "stray 0x02 after 00 00 00",
+                with_trailer(&[0x00, 0x00, 0x00, 0x02, 0xff]),
+            ),
+        ];
+        for (name, data) in cases {
+            let mut d = tapo_depacketizer();
+            assert!(!d.seen_stray_bytes_after_zeros);
+            push_test_packet(&mut d, 0, true, data).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(d.seen_stray_bytes_after_zeros, "{name}");
+            let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+                panic!("{name}: no frame");
+            };
+            assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+        }
+    }
+
+    #[test]
+    fn tapo_trailer_then_a_separator_keeps_the_next_nals() {
+        init_logging();
+        let sps_end = 20;
+        assert_eq!(
+            &ANNEX_B_NALS[sps_end..sps_end + 4],
+            &[0x00, 0x00, 0x00, 0x01]
+        );
+        for sep in [&[0x00, 0x00, 0x00, 0x01][..], &[0x00, 0x00, 0x01][..]] {
+            let mut data = ANNEX_B_NALS[..sps_end].to_vec();
+            data.extend_from_slice(&TAPO_TRAILER);
+            data.extend_from_slice(sep);
+            data.extend_from_slice(&ANNEX_B_NALS[sps_end + 4..]);
+            let mut d = tapo_depacketizer();
+            push_test_packet(&mut d, 0, true, data).unwrap();
+            assert!(d.seen_stray_bytes_after_zeros);
+            let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+                panic!("no frame");
+            };
+            assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+        }
+    }
+
+    #[test]
+    fn tapo_trailer_in_a_fu_a_is_dropped() {
+        init_logging();
+        let sps_end = 20;
+        let mut with_mid_trailer = ANNEX_B_NALS[..sps_end].to_vec();
+        with_mid_trailer.extend_from_slice(&TAPO_TRAILER);
+        with_mid_trailer.extend_from_slice(&ANNEX_B_NALS[sps_end..]);
+
+        for (case_name, data) in [
+            ("end of FU-A", with_trailer(&TAPO_TRAILER)),
+            ("before separator inside FU-A", with_mid_trailer),
+        ] {
+            for first_len in 2..data.len() - 1 {
+                let mut d = tapo_depacketizer();
+                let mut first = vec![(data[0] & 0b1110_0000) | 28, (data[0] & 0b0001_1111) | 0x80];
+                first.extend_from_slice(&data[1..first_len]);
+                let mut last = vec![(data[0] & 0b1110_0000) | 28, (data[0] & 0b0001_1111) | 0x40];
+                last.extend_from_slice(&data[first_len..]);
+                push_test_packet(&mut d, 0, false, first)
+                    .unwrap_or_else(|e| panic!("{case_name} split at {first_len}: {e}"));
+                assert_eq!(d.pull(), None);
+                push_test_packet(&mut d, 1, true, last)
+                    .unwrap_or_else(|e| panic!("{case_name} split at {first_len}: {e}"));
+                assert!(
+                    d.seen_stray_bytes_after_zeros,
+                    "{case_name} split at {first_len}"
+                );
+                let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+                    panic!("{case_name} split at {first_len}: no frame");
+                };
+                assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+            }
+        }
+    }
+
+    #[test]
+    fn tapo_trailer_in_stap_a_is_dropped() {
+        init_logging();
+        let sps = &ANNEX_B_NALS[..20];
+        let pps = &ANNEX_B_NALS[24..28];
+        let mut idr = ANNEX_B_NALS[31..ANNEX_B_NALS.len() - 1].to_vec();
+        idr.extend_from_slice(&TAPO_TRAILER);
+        let mut stap_a = vec![(sps[0] & 0b1110_0000) | 24];
+        for nal in [sps, pps, &idr[..]] {
+            stap_a.extend_from_slice(&u16::try_from(nal.len()).unwrap().to_be_bytes());
+            stap_a.extend_from_slice(nal);
+        }
+        let mut d = tapo_depacketizer();
+        push_test_packet(&mut d, 0, true, stap_a).unwrap();
+        assert!(d.seen_stray_bytes_after_zeros);
+        let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+            panic!("no frame");
+        };
+        assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+    }
+
+    #[test]
+    fn tapo_sprop_parameter_sets_drops_stray_bytes() {
+        init_logging();
+        let mut sps_with_trailer = ANNEX_B_NALS[..20].to_vec();
+        sps_with_trailer.extend_from_slice(&TAPO_TRAILER);
+        let pps = &ANNEX_B_NALS[24..28];
+        let fmtp = format!(
+            "packetization-mode=1;profile-level-id=640033;sprop-parameter-sets={},{}",
+            base64::engine::general_purpose::STANDARD.encode(&sps_with_trailer),
+            base64::engine::general_purpose::STANDARD.encode(pps),
+        );
+        let d = super::Depacketizer::new(90_000, Some(&fmtp)).unwrap();
+        assert!(d.parameters().is_some());
+    }
+
+    #[test]
+    fn stray_bytes_after_zeros_bound_and_00_00_02_error() {
+        init_logging();
+        let push_fu_a = |d: &mut super::Depacketizer, data: &[u8], split: usize| {
+            let mut first = vec![(data[0] & 0b1110_0000) | 28, (data[0] & 0b0001_1111) | 0x80];
+            first.extend_from_slice(&data[1..split]);
+            let mut last = vec![(data[0] & 0b1110_0000) | 28, (data[0] & 0b0001_1111) | 0x40];
+            last.extend_from_slice(&data[split..]);
+            push_test_packet(d, 0, false, first)?;
+            push_test_packet(d, 1, true, last)
+        };
+
+        // Exact max bound succeeds in single NAL and FU-A.
+        let mut max_trailer = vec![0x00, 0x00, 0x00];
+        max_trailer.resize(3 + super::STRAY_BYTES_AFTER_ZEROS_MAX, 0x21);
+        let at_limit = with_trailer(&max_trailer);
+        let mut d = tapo_depacketizer();
+        push_test_packet(&mut d, 0, true, at_limit.clone()).unwrap();
+        let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+            panic!("no frame at limit");
+        };
+        assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+
+        let mut d = tapo_depacketizer();
+        push_fu_a(&mut d, &at_limit, at_limit.len() - 10).unwrap();
+        let Some(Ok(CodecItem::VideoFrame(frame))) = d.pull() else {
+            panic!("no FU-A frame at limit");
+        };
+        assert_eq_hex!(frame.data(), &PREFIXED_NALS);
+
+        // Exceeding the bound errors in single NAL and split FU-A.
+        let mut over_limit = at_limit;
+        over_limit.push(0x21);
+        let mut d = tapo_depacketizer();
+        let err = push_test_packet(&mut d, 0, true, over_limit.clone()).unwrap_err();
+        assert!(
+            err.contains("discarded more than"),
+            "unexpected error: {err}"
+        );
+
+        let mut d = tapo_depacketizer();
+        let err = push_fu_a(&mut d, &over_limit, over_limit.len() - 10).unwrap_err();
+        assert!(
+            err.contains("discarded more than"),
+            "unexpected error: {err}"
+        );
+
+        // 00 00 02 remains forbidden in single NAL and split FU-A.
+        let bad_00_00_02 = with_trailer(&[0x00, 0x00, 0x02, 0xff]);
+        let mut d = tapo_depacketizer();
+        assert_eq!(
+            push_test_packet(&mut d, 0, true, bad_00_00_02.clone()),
+            Err("forbidden sequence 00 00 02 in NAL".into())
+        );
+
+        let mut d = tapo_depacketizer();
+        assert_eq!(
+            push_fu_a(&mut d, &bad_00_00_02, bad_00_00_02.len() - 2),
+            Err("forbidden sequence 00 00 02 in NAL".into())
         );
     }
 
