@@ -1,4 +1,4 @@
-use super::{Object, Reply, bump_revision, fmt, to_i64, to_u64, validate_key};
+use super::{Object, Reply, bump_revision_cached, fmt, to_i64, to_u64, validate_key};
 
 /// Evidence captured from the pinned, synchronized destination before publication.
 /// The owner must verify the digest and identity through the same opened handle.
@@ -47,9 +47,21 @@ pub(super) async fn finalize(
     connection: &turso::Connection,
     publication: &Publication,
 ) -> anyhow::Result<Reply> {
-    let mut rows = connection.query("SELECT a.object_id, a.state, r.path, r.finalized, b.root, a.relative_key FROM storage_volume_allocations a JOIN storage_volume_bindings b ON b.id = a.volume_id JOIN recording_files r ON r.id = a.object_id WHERE a.operation = ?1 AND a.kind = 'recording'", [publication.operation.as_str()]).await?;
-    let row = rows
-        .next()
+    let mut stmt_cache = super::super::StatementCache::new();
+    finalize_cached(connection, &mut stmt_cache, publication).await
+}
+
+pub(super) async fn finalize_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
+    publication: &Publication,
+) -> anyhow::Result<Reply> {
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT a.object_id, a.state, r.path, r.finalized, b.root, a.relative_key FROM storage_volume_allocations a JOIN storage_volume_bindings b ON b.id = a.volume_id JOIN recording_files r ON r.id = a.object_id WHERE a.operation = ?1 AND a.kind = 'recording'",
+            [publication.operation.as_str()],
+        )
         .await?
         .ok_or_else(|| anyhow::anyhow!("recording allocation does not exist"))?;
     let id = row.get::<String>(0)?;
@@ -64,16 +76,15 @@ pub(super) async fn finalize(
             row.get::<i64>(3)? == 1,
             "published recording is not finalized"
         );
-        drop(rows);
-        return publish(connection, publication).await;
+        return publish_cached(connection, stmt_cache, publication).await;
     }
     anyhow::ensure!(
         state == "reserved" && row.get::<i64>(3)? == 0,
         "recording is not an active reserved recording"
     );
-    drop(rows);
-    connection
+    stmt_cache
         .execute(
+            connection,
             "UPDATE recording_files SET finalized = 1,
             finalized_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER),
             ended_at_ms = COALESCE((SELECT MAX(start_ms + duration_ms)
@@ -86,8 +97,8 @@ pub(super) async fn finalize(
             ],
         )
         .await?;
-    super::super::rebuild_recording_coverage(connection, &id).await?;
-    publish(connection, publication).await
+    super::super::rebuild_recording_coverage_cached(connection, stmt_cache, &id).await?;
+    publish_cached(connection, stmt_cache, publication).await
 }
 
 pub(super) fn recording_identity(identity: &str) -> anyhow::Result<String> {
@@ -113,22 +124,44 @@ pub(super) async fn publish(
     connection: &turso::Connection,
     publication: &Publication,
 ) -> anyhow::Result<Reply> {
-    super::images::retirement::ensure_writable(connection, &publication.operation).await?;
-    super::export_cleanup::ensure_active_operation(connection, &publication.operation).await?;
-    let mut moves = connection
-        .query(
+    let mut stmt_cache = super::super::StatementCache::new();
+    publish_cached(connection, &mut stmt_cache, publication).await
+}
+
+pub(super) async fn publish_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
+    publication: &Publication,
+) -> anyhow::Result<Reply> {
+    super::images::retirement::ensure_writable_cached(
+        connection,
+        stmt_cache,
+        &publication.operation,
+    )
+    .await?;
+    super::export_cleanup::ensure_active_operation_cached(
+        connection,
+        stmt_cache,
+        &publication.operation,
+    )
+    .await?;
+    let moving = stmt_cache
+        .query_optional_row(
+            connection,
             "SELECT 1 FROM storage_volume_moves WHERE destination_operation = ?1 OR (source_operation = ?1 AND phase IN ('published','retiring','complete'))",
             [publication.operation.as_str()],
         )
         .await?;
     anyhow::ensure!(
-        moves.next().await?.is_none(),
+        moving.is_none(),
         "move publication requires its journal transition"
     );
-    drop(moves);
-    let mut rows = connection.query("SELECT kind, object_id, bytes, state, file_identity, digest FROM storage_volume_allocations WHERE operation = ?1", [publication.operation.as_str()]).await?;
-    let row = rows
-        .next()
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT kind, object_id, bytes, state, file_identity, digest FROM storage_volume_allocations WHERE operation = ?1",
+            [publication.operation.as_str()],
+        )
         .await?
         .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
     let object = Object {
@@ -144,7 +177,7 @@ pub(super) async fn publish(
                     && row.get::<Vec<u8>>(5)? == publication.digest,
                 "publication intent changed"
             );
-            return lookup(connection, &object).await;
+            return lookup_cached(connection, stmt_cache, &object).await;
         }
         "reserved" => anyhow::ensure!(
             publication.bytes <= bytes,
@@ -157,23 +190,38 @@ pub(super) async fn publish(
             .is_none_or(|identity| identity == publication.file_identity),
         "publication file identity changed"
     );
-    validate_recording_location(connection, &object, &publication.operation).await?;
-    connection.execute("UPDATE storage_volume_allocations SET state = 'published', bytes = ?2, file_identity = ?3, digest = ?4, location_revision = 1 WHERE operation = ?1 AND state = 'reserved'", turso::params![publication.operation.clone(), to_i64(publication.bytes, "publication bytes")?, publication.file_identity.clone(), publication.digest.to_vec()]).await?;
-    bump_revision(connection).await?;
-    lookup(connection, &object).await
+    validate_recording_location(connection, stmt_cache, &object, &publication.operation).await?;
+    stmt_cache
+        .execute(
+            connection,
+            "UPDATE storage_volume_allocations SET state = 'published', bytes = ?2, file_identity = ?3, digest = ?4, location_revision = 1 WHERE operation = ?1 AND state = 'reserved'",
+            turso::params![
+                publication.operation.clone(),
+                to_i64(publication.bytes, "publication bytes")?,
+                publication.file_identity.clone(),
+                publication.digest.to_vec()
+            ],
+        )
+        .await?;
+    bump_revision_cached(connection, stmt_cache).await?;
+    lookup_cached(connection, stmt_cache, &object).await
 }
 
 async fn validate_recording_location(
     connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
     object: &Object,
     operation: &str,
 ) -> anyhow::Result<()> {
     if object.kind != super::Kind::Recording {
         return Ok(());
     }
-    let mut rows = connection.query("SELECT r.path, r.finalized, b.root, a.relative_key FROM storage_volume_allocations a JOIN storage_volume_bindings b ON b.id = a.volume_id JOIN recording_files r ON r.id = a.object_id WHERE a.operation = ?1 AND a.kind = 'recording'", [operation]).await?;
-    let row = rows
-        .next()
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT r.path, r.finalized, b.root, a.relative_key FROM storage_volume_allocations a JOIN storage_volume_bindings b ON b.id = a.volume_id JOIN recording_files r ON r.id = a.object_id WHERE a.operation = ?1 AND a.kind = 'recording'",
+            [operation],
+        )
         .await?
         .ok_or_else(|| anyhow::anyhow!("recording identity does not exist"))?;
     let expected = std::path::PathBuf::from(row.get::<String>(2)?).join(row.get::<String>(3)?);
@@ -188,8 +236,23 @@ pub(super) async fn lookup(
     connection: &turso::Connection,
     object: &Object,
 ) -> anyhow::Result<Reply> {
-    let mut rows = connection.query("SELECT volume_id, generation, relative_key, location_revision, bytes, file_identity, digest FROM storage_volume_allocations a WHERE kind = ?1 AND object_id = ?2 AND state = 'published' AND NOT EXISTS (SELECT 1 FROM storage_volume_moves m WHERE m.source_operation = a.operation AND m.phase IN ('published','retiring','complete'))", turso::params![object.kind.as_str(), object.id.clone()]).await?;
-    let Some(row) = rows.next().await? else {
+    let mut stmt_cache = super::super::StatementCache::new();
+    lookup_cached(connection, &mut stmt_cache, object).await
+}
+
+pub(super) async fn lookup_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
+    object: &Object,
+) -> anyhow::Result<Reply> {
+    let Some(row) = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT volume_id, generation, relative_key, location_revision, bytes, file_identity, digest FROM storage_volume_allocations a WHERE kind = ?1 AND object_id = ?2 AND state = 'published' AND NOT EXISTS (SELECT 1 FROM storage_volume_moves m WHERE m.source_operation = a.operation AND m.phase IN ('published','retiring','complete'))",
+            turso::params![object.kind.as_str(), object.id.clone()],
+        )
+        .await?
+    else {
         return Ok(Reply::Location(None));
     };
     let relative_key = row.get::<String>(2)?;

@@ -99,28 +99,42 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
              ON recording_maintenance_claims(recording_id) WHERE active = 1;
          CREATE UNIQUE INDEX IF NOT EXISTS recording_maintenance_active_path
              ON recording_maintenance_claims(path) WHERE active = 1;
-         CREATE TRIGGER IF NOT EXISTS recording_maintenance_fence_update
+         CREATE INDEX IF NOT EXISTS recording_maintenance_claims_recording
+             ON recording_maintenance_claims(recording_id);
+         CREATE INDEX IF NOT EXISTS recording_maintenance_claims_path
+             ON recording_maintenance_claims(path);
+         -- ponytail: Split recording_id and path checks so Turso seeks indexes instead of scanning claims.
+         DROP TRIGGER IF EXISTS recording_maintenance_fence_update;
+         CREATE TRIGGER recording_maintenance_fence_update
          BEFORE UPDATE ON recording_files
-         WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims
-                                            WHERE (recording_id = OLD.id OR path = NEW.path)
-                                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution
-                                                WHERE recording_maintenance_execution.job_id = recording_maintenance_claims.job_id
-                                                AND recording_maintenance_execution.recording_id = recording_maintenance_claims.recording_id AND phase IN ('deleted', 'cancelled')))
+         WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims c
+                          WHERE c.recording_id = OLD.id
+                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution e
+                                WHERE e.job_id = c.job_id AND e.recording_id = c.recording_id AND e.phase IN ('deleted', 'cancelled')))
+           OR EXISTS (SELECT 1 FROM recording_maintenance_claims c
+                          WHERE c.path = NEW.path
+                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution e
+                                WHERE e.job_id = c.job_id AND e.recording_id = c.recording_id AND e.phase IN ('deleted', 'cancelled')))
          BEGIN SELECT RAISE(ABORT, 'recording maintenance is pending'); END;
-         CREATE TRIGGER IF NOT EXISTS recording_maintenance_fence_insert
+         DROP TRIGGER IF EXISTS recording_maintenance_fence_insert;
+         CREATE TRIGGER recording_maintenance_fence_insert
          BEFORE INSERT ON recording_files
-         WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims
-                                            WHERE (recording_id = NEW.id OR path = NEW.path)
-                                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution
-                                                WHERE recording_maintenance_execution.job_id = recording_maintenance_claims.job_id
-                                                AND recording_maintenance_execution.recording_id = recording_maintenance_claims.recording_id AND phase IN ('deleted', 'cancelled')))
+         WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims c
+                          WHERE c.recording_id = NEW.id
+                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution e
+                                WHERE e.job_id = c.job_id AND e.recording_id = c.recording_id AND e.phase IN ('deleted', 'cancelled')))
+           OR EXISTS (SELECT 1 FROM recording_maintenance_claims c
+                          WHERE c.path = NEW.path
+                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution e
+                                WHERE e.job_id = c.job_id AND e.recording_id = c.recording_id AND e.phase IN ('deleted', 'cancelled')))
          BEGIN SELECT RAISE(ABORT, 'recording maintenance is pending'); END;
-         CREATE TRIGGER IF NOT EXISTS recording_maintenance_fence_delete
+         DROP TRIGGER IF EXISTS recording_maintenance_fence_delete;
+         CREATE TRIGGER recording_maintenance_fence_delete
          BEFORE DELETE ON recording_files
-                 WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = OLD.id
-                                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution
-                                                WHERE recording_maintenance_execution.job_id = recording_maintenance_claims.job_id
-                                                AND recording_maintenance_execution.recording_id = recording_maintenance_claims.recording_id AND phase IN ('deleted', 'cancelled')))
+         WHEN EXISTS (SELECT 1 FROM recording_maintenance_claims c
+                          WHERE c.recording_id = OLD.id
+                            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution e
+                                WHERE e.job_id = c.job_id AND e.recording_id = c.recording_id AND e.phase IN ('deleted', 'cancelled')))
          BEGIN SELECT RAISE(ABORT, 'recording maintenance is pending'); END;",
         )
         .await?;

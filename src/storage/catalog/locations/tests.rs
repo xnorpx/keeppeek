@@ -3,15 +3,15 @@ use crate::storage::catalog::{RecordingCatalog, tests::test_dir};
 
 #[test]
 fn volume_location_distinguishes_a_lost_acknowledgement_from_an_unavailable_catalog() {
-    let (write_tx, write_rx) = mpsc::sync_channel(1);
-    let (search_tx, _search_rx) = mpsc::sync_channel(1);
+    let (write_tx, _write_rx) = mpsc::sync_channel(1);
+    let (search_tx, search_rx) = mpsc::sync_channel(1);
     let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let Command::VolumeLocation { reply, .. } =
-                write_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+            let crate::storage::catalog::SearchCommand::VolumeLocation { reply, .. } =
+                search_rx.recv_timeout(Duration::from_secs(2)).unwrap()
             else {
-                panic!("expected volume location request");
+                panic!("expected volume location search request");
             };
             drop(reply);
         });
@@ -103,18 +103,21 @@ fn read_only_retry_enforces_attempt_deadline_and_error_boundaries() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let run_case = |outcomes: &[Option<anyhow::Result<Reply>>], deadline: Option<Instant>| {
-        let (write_tx, write_rx) = mpsc::sync_channel(1);
-        let (search_tx, _search_rx) = mpsc::sync_channel(1);
+        let (write_tx, _write_rx) = mpsc::sync_channel(1);
+        let (search_tx, search_rx) = mpsc::sync_channel(1);
         let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
         let attempts = AtomicUsize::new(0);
         let attempts_ref = &attempts;
         let result = std::thread::scope(|scope| {
             scope.spawn(move || {
-                while let Ok(Command::VolumeLocation { reply, .. }) = write_rx.recv() {
+                while let Ok(crate::storage::catalog::SearchCommand::VolumeLocation {
+                    reply, ..
+                }) = search_rx.recv()
+                {
                     let index = attempts_ref.fetch_add(1, Ordering::AcqRel);
                     match outcomes.get(index) {
                         Some(Some(Ok(value))) => {
-                            let _ = reply.send(Ok(value.clone()));
+                            let _ = reply.send(Ok(Some(value.clone())));
                         }
                         Some(Some(Err(error))) => {
                             let _ = reply.send(Err(anyhow::anyhow!("{error}")));

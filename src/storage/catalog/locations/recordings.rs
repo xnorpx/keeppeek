@@ -22,9 +22,29 @@ pub(super) enum LegacyBytesScan {
     Overflow,
 }
 
-#[tracing::instrument(level = "trace", skip_all)]
+#[cfg(test)]
 pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Result<u64> {
-    match bytes::read_unowned(connection).await? {
+    let mut stmt_cache = super::super::StatementCache::new();
+    legacy_bytes_cached(connection, &mut stmt_cache).await
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn legacy_bytes_read_only(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
+) -> anyhow::Result<Option<u64>> {
+    match bytes::read_unowned_cached(connection, stmt_cache).await? {
+        bytes::UnownedTotal::Available(total) => Ok(Some(total)),
+        bytes::UnownedTotal::Unavailable | bytes::UnownedTotal::Missing => Ok(None),
+    }
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn legacy_bytes_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
+) -> anyhow::Result<u64> {
+    match bytes::read_unowned_cached(connection, stmt_cache).await? {
         bytes::UnownedTotal::Available(total) => return Ok(total),
         bytes::UnownedTotal::Unavailable => {
             if !connection.is_autocommit()? {
@@ -375,7 +395,7 @@ async fn begin(
         AND NOT EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=r.id AND d.deadline_ms>?2)
         AND NOT EXISTS(SELECT 1 FROM storage_recording_retirements WHERE recording_id=r.id)
         AND NOT EXISTS(SELECT 1 FROM archive_replicas q WHERE q.kind='recording' AND q.recording_id=r.id AND (q.state IN('ready','deleting') OR q.local_evicted!=0))
-        AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.active=1 AND (c.recording_id=r.id OR replace(c.path,char(92),'/')=a.destination_path COLLATE NOCASE))
+        AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.active=1 AND (c.recording_id=r.id OR replace(c.path,char(92),'/') COLLATE NOCASE=a.destination_path))
         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND (m.phase NOT IN ('complete','cancelled') OR m.receipt_acknowledged=0))
         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.source_operation=a.operation AND m.phase IN ('published','retiring','complete'))
         {} ORDER BY r.started_at_ms,r.id LIMIT 1",if recording_id.is_some(){"AND r.id=?4"} else {"AND ?4 IS NULL"}),

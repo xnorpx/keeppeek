@@ -46,10 +46,31 @@ pub(super) async fn ensure_fresh_observation(
     capacity: &Capacity,
     operation: &'static str,
 ) -> anyhow::Result<()> {
+    verify_fresh_observation(capacity, revision(connection).await?, operation)
+}
+
+pub(super) async fn ensure_fresh_observation_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+    capacity: &Capacity,
+    operation: &'static str,
+) -> anyhow::Result<()> {
+    verify_fresh_observation(
+        capacity,
+        revision_cached(connection, stmt_cache).await?,
+        operation,
+    )
+}
+
+fn verify_fresh_observation(
+    capacity: &Capacity,
+    current_revision: u64,
+    operation: &'static str,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         capacity.observed_at <= Instant::now()
             && capacity.observed_at.elapsed() <= OBSERVATION_LIFETIME
-            && capacity.ledger_revision == revision(connection).await?,
+            && capacity.ledger_revision == current_revision,
         StaleCapacity(operation)
     );
     Ok(())
@@ -90,7 +111,8 @@ pub(super) async fn reserve_archive_restore(
         capacity: capacity.clone(),
     };
     drop(rows);
-    admission(connection, &allocation, true).await?;
+    let mut stmt_cache = super::StatementCache::new();
+    admission_cached(connection, &mut stmt_cache, &allocation, true).await?;
     connection.execute("UPDATE storage_volume_allocations SET state='reserved',file_identity=NULL,materialized_bytes=0 WHERE operation=?1 AND state='cancelled'",[operation]).await?;
     bump_revision(connection).await
 }
@@ -395,6 +417,32 @@ impl RecordingCatalogHandle {
     pub fn volume_location(&self, request: Request) -> anyhow::Result<Reply> {
         validate(&request)?;
         let deadline = Instant::now() + BUSY_TIMEOUT;
+        if request.is_read_only() {
+            let needs_fallback = matches!(request, Request::LegacyRecordingBytes);
+            let (reply, response) = mpsc::sync_channel(1);
+            self.search_tx
+                .try_send(super::SearchCommand::VolumeLocation {
+                    request,
+                    deadline,
+                    reply,
+                })
+                .map_err(|_| anyhow::anyhow!("volume search catalog unavailable"))?;
+            match response
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| UnconfirmedOutcome)??
+            {
+                Some(reply) => return Ok(reply),
+                None if needs_fallback => {
+                    // Uncached legacy byte totals recompute and persist on the single writer.
+                    return self.volume_location_writer(Request::LegacyRecordingBytes, deadline);
+                }
+                None => anyhow::bail!("read-only volume location query did not produce a reply"),
+            }
+        }
+        self.volume_location_writer(request, deadline)
+    }
+
+    fn volume_location_writer(&self, request: Request, deadline: Instant) -> anyhow::Result<Reply> {
         let (reply, response) = mpsc::sync_channel(1);
         self.tx
             .try_send(Command::VolumeLocation {
@@ -733,21 +781,55 @@ fn check_deadline(deadline: Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn execute(
     connection: &turso::Connection,
+    request: Request,
+    deadline: Instant,
+) -> anyhow::Result<Reply> {
+    let mut stmt_cache = super::StatementCache::new();
+    execute_cached(connection, &mut stmt_cache, request, deadline).await
+}
+
+pub(super) async fn execute_read_only_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+    request: Request,
+    deadline: Instant,
+) -> anyhow::Result<Option<Reply>> {
+    assert!(
+        request.is_read_only(),
+        "read-only executor requires a read-only location request"
+    );
+    check_deadline(deadline)?;
+    validate(&request)?;
+    let reply = if matches!(request, Request::LegacyRecordingBytes) {
+        recordings::legacy_bytes_read_only(connection, stmt_cache)
+            .await?
+            .map(Reply::Bytes)
+    } else {
+        Some(dispatch(connection, stmt_cache, request).await?)
+    };
+    check_deadline(deadline)?;
+    Ok(reply)
+}
+
+pub(super) async fn execute_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
     request: Request,
     deadline: Instant,
 ) -> anyhow::Result<Reply> {
     check_deadline(deadline)?;
     validate(&request)?;
     if request.is_read_only() {
-        let reply = dispatch(connection, request).await?;
+        let reply = dispatch(connection, stmt_cache, request).await?;
         check_deadline(deadline)?;
         return Ok(reply);
     }
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        let reply = dispatch(connection, request).await?;
+        let reply = dispatch(connection, stmt_cache, request).await?;
         check_deadline(deadline)?;
         Ok(reply)
     }
@@ -767,7 +849,11 @@ pub(super) async fn execute(
     }
 }
 
-async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::Result<Reply> {
+async fn dispatch(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+    request: Request,
+) -> anyhow::Result<Reply> {
     Ok(match request {
         Request::Bind(binding) => bind(connection, &binding).await?,
         Request::CheckBinding(binding) => {
@@ -780,11 +866,11 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
             generation,
             draining,
         } => set_draining(connection, &volume, generation, draining).await?,
-        Request::Reserve(allocation) => reserve(connection, &allocation).await?,
+        Request::Reserve(allocation) => reserve_cached(connection, stmt_cache, &allocation).await?,
         Request::ReserveArchive(allocation, intent) => {
             archives::reserve(connection, &allocation, &intent).await?
         }
-        Request::Grow(growth) => growth::grow(connection, &growth).await?,
+        Request::Grow(growth) => growth::grow(connection, stmt_cache, &growth).await?,
         Request::BeginMove(intent) => {
             Reply::Move(Box::new(archives::begin_move(connection, &intent).await?))
         }
@@ -796,7 +882,7 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
         Request::FindMove(id) => Reply::OptionalMove(moves::find(connection, &id).await?),
         Request::Moves(page) => Reply::Moves(moves::page(connection, &page).await?),
         Request::PendingMoves(page) => {
-            Reply::PendingMoves(archives::pending(connection, &page).await?)
+            Reply::PendingMoves(archives::pending(connection, stmt_cache, &page).await?)
         }
         Request::Archive(id) => {
             Reply::Archive(archives::load(connection, &id).await?.map(Box::new))
@@ -808,12 +894,18 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
             Reply::Move(Box::new(moves::advance(connection, &step).await?))
         }
         Request::Materialize(materialized) => {
-            materialization::checkpoint(connection, &materialized).await?
+            materialization::checkpoint(connection, stmt_cache, &materialized).await?
         }
-        Request::Usage => growth::usage(connection).await?,
-        Request::Publish(publication) => ownership::publish(connection, &publication).await?,
-        Request::Finalize(publication) => ownership::finalize(connection, &publication).await?,
-        Request::Lookup(object) => ownership::lookup(connection, &object).await?,
+        Request::Usage => growth::usage(connection, stmt_cache).await?,
+        Request::Publish(publication) => {
+            ownership::publish_cached(connection, stmt_cache, &publication).await?
+        }
+        Request::Finalize(publication) => {
+            ownership::finalize_cached(connection, stmt_cache, &publication).await?
+        }
+        Request::Lookup(object) => {
+            ownership::lookup_cached(connection, stmt_cache, &object).await?
+        }
         Request::CommitImages(commit) => images::commit(connection, *commit).await?,
         Request::ImageRetirement(id) => Reply::ImageRetirement(
             images::retirement::begin(connection, &id)
@@ -841,7 +933,9 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
         Request::RecordingRecovery(action) => {
             recording_recovery::dispatch(connection, action).await?
         }
-        Request::LegacyRecordingBytes => Reply::Bytes(recordings::legacy_bytes(connection).await?),
+        Request::LegacyRecordingBytes => {
+            Reply::Bytes(recordings::legacy_bytes_cached(connection, stmt_cache).await?)
+        }
         Request::ImageRetirementAcknowledged(id) => {
             images::retirement::acknowledge(connection, &id).await?
         }
@@ -851,7 +945,7 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
         Request::Images(pairs) => {
             Reply::ImageLocations(images::lookup_batch(connection, &pairs).await?)
         }
-        Request::Revision => Reply::Revision(revision(connection).await?),
+        Request::Revision => Reply::Revision(revision_cached(connection, stmt_cache).await?),
     })
 }
 
@@ -876,13 +970,11 @@ async fn rollback(connection: &turso::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+const REVISION_SQL: &str = "SELECT revision FROM storage_volume_ledger WHERE singleton = 1";
+const BUMP_REVISION_SQL: &str = "UPDATE storage_volume_ledger SET revision = revision + 1 WHERE singleton = 1 AND revision < 9223372036854775807";
+
 pub(super) async fn revision(connection: &turso::Connection) -> anyhow::Result<u64> {
-    let mut rows = connection
-        .query(
-            "SELECT revision FROM storage_volume_ledger WHERE singleton = 1",
-            (),
-        )
-        .await?;
+    let mut rows = connection.query(REVISION_SQL, ()).await?;
     to_u64(
         rows.next()
             .await?
@@ -892,10 +984,32 @@ pub(super) async fn revision(connection: &turso::Connection) -> anyhow::Result<u
     )
 }
 
+pub(super) async fn revision_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+) -> anyhow::Result<u64> {
+    let row = stmt_cache
+        .query_optional_row(connection, REVISION_SQL, ())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("volume ledger missing"))?;
+    to_u64(row.get::<i64>(0)?, "volume ledger revision")
+}
+
 pub(in crate::storage::catalog) async fn bump_revision(
     connection: &turso::Connection,
 ) -> anyhow::Result<()> {
-    let count = connection.execute("UPDATE storage_volume_ledger SET revision = revision + 1 WHERE singleton = 1 AND revision < 9223372036854775807", ()).await?;
+    let count = connection.execute(BUMP_REVISION_SQL, ()).await?;
+    anyhow::ensure!(count == 1, "volume ledger revision exhausted");
+    Ok(())
+}
+
+pub(super) async fn bump_revision_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+) -> anyhow::Result<()> {
+    let count = stmt_cache
+        .execute(connection, BUMP_REVISION_SQL, ())
+        .await?;
     anyhow::ensure!(count == 1, "volume ledger revision exhausted");
     Ok(())
 }
@@ -978,15 +1092,45 @@ async fn set_draining(
 }
 
 async fn reserve(connection: &turso::Connection, allocation: &Allocation) -> anyhow::Result<Reply> {
-    export_cleanup::ensure_active(connection, &allocation.object).await?;
-    if let Some(reply) = retry(connection, allocation).await? {
+    let mut stmt_cache = super::StatementCache::new();
+    reserve_cached(connection, &mut stmt_cache, allocation).await
+}
+
+async fn reserve_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
+    allocation: &Allocation,
+) -> anyhow::Result<Reply> {
+    export_cleanup::ensure_active_cached(connection, stmt_cache, &allocation.object).await?;
+    if let Some(reply) = retry(connection, stmt_cache, allocation).await? {
         return Ok(reply);
     }
     let capacity = &allocation.capacity;
-    ensure_fresh_observation(connection, capacity, "storage allocation reservation").await?;
-    let destination_path = admission(connection, allocation, true).await?;
-    connection.execute("INSERT INTO storage_volume_allocations (operation, kind, object_id, volume_id, generation, relative_key, bytes, intent_bytes, state, destination_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 'reserved', ?8)", turso::params![allocation.operation.clone(), allocation.object.kind.as_str(), allocation.object.id.clone(), allocation.volume.clone(), to_i64(allocation.generation, "volume generation")?, allocation.relative_key.clone(), to_i64(allocation.bytes, "allocation bytes")?, destination_path]).await?;
-    bump_revision(connection).await?;
+    ensure_fresh_observation_cached(
+        connection,
+        stmt_cache,
+        capacity,
+        "storage allocation reservation",
+    )
+    .await?;
+    let destination_path = admission_cached(connection, stmt_cache, allocation, true).await?;
+    stmt_cache
+        .execute(
+            connection,
+            "INSERT INTO storage_volume_allocations (operation, kind, object_id, volume_id, generation, relative_key, bytes, intent_bytes, state, destination_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 'reserved', ?8)",
+            turso::params![
+                allocation.operation.clone(),
+                allocation.object.kind.as_str(),
+                allocation.object.id.clone(),
+                allocation.volume.clone(),
+                to_i64(allocation.generation, "volume generation")?,
+                allocation.relative_key.clone(),
+                to_i64(allocation.bytes, "allocation bytes")?,
+                destination_path
+            ],
+        )
+        .await?;
+    bump_revision_cached(connection, stmt_cache).await?;
     Ok(Reply::Reserved {
         operation: allocation.operation.clone(),
         bytes: allocation.bytes,
@@ -995,10 +1139,17 @@ async fn reserve(connection: &turso::Connection, allocation: &Allocation) -> any
 
 async fn retry(
     connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
     allocation: &Allocation,
 ) -> anyhow::Result<Option<Reply>> {
-    let mut rows = connection.query("SELECT kind, object_id, volume_id, generation, relative_key, intent_bytes, state, bytes FROM storage_volume_allocations WHERE operation = ?1", [allocation.operation.as_str()]).await?;
-    let Some(row) = rows.next().await? else {
+    let Some(row) = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT kind, object_id, volume_id, generation, relative_key, intent_bytes, state, bytes FROM storage_volume_allocations WHERE operation = ?1",
+            [allocation.operation.as_str()],
+        )
+        .await?
+    else {
         return Ok(None);
     };
     anyhow::ensure!(
@@ -1020,14 +1171,18 @@ async fn retry(
     }))
 }
 
-async fn admission(
+async fn admission_cached(
     connection: &turso::Connection,
+    stmt_cache: &mut super::StatementCache,
     allocation: &Allocation,
     new_allocation: bool,
 ) -> anyhow::Result<String> {
-    let mut rows = connection.query("SELECT generation, writable, limit_bytes, minimum_free_bytes, filesystem, root_identity, root, (draining OR operator_draining) FROM storage_volume_bindings WHERE id = ?1", [allocation.volume.as_str()]).await?;
-    let row = rows
-        .next()
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT generation, writable, limit_bytes, minimum_free_bytes, filesystem, root_identity, root, (draining OR operator_draining) FROM storage_volume_bindings WHERE id = ?1",
+            [allocation.volume.as_str()],
+        )
         .await?
         .ok_or_else(|| anyhow::anyhow!("volume is not bound"))?;
     anyhow::ensure!(
@@ -1046,11 +1201,17 @@ async fn admission(
         "capacity observation belongs to another root"
     );
     // ponytail: At most 37 bindings share capacity; counters avoid scanning media history.
-    let mut totals = connection.query("SELECT (SELECT allocated_bytes FROM storage_volume_bindings WHERE id = ?1),
+    let total = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT (SELECT allocated_bytes FROM storage_volume_bindings WHERE id = ?1),
         (SELECT COALESCE(SUM(reserved_bytes), 0) FROM storage_volume_bindings WHERE filesystem = ?2)
         +(SELECT COALESCE(SUM(a.target_reserved_bytes-a.target_materialized_bytes),0) FROM archive_replicas a JOIN archive_bindings b ON b.id=a.target_id WHERE b.filesystem=?2 AND a.target_reserved_bytes>a.target_materialized_bytes),
-        (SELECT pending_count FROM storage_volume_ledger WHERE singleton = 1)", turso::params![allocation.volume.clone(), filesystem]).await?;
-    let total = totals.next().await?.expect("aggregate row");
+        (SELECT pending_count FROM storage_volume_ledger WHERE singleton = 1)",
+            turso::params![allocation.volume.clone(), filesystem],
+        )
+        .await?
+        .expect("aggregate row");
     let owned = to_u64(total.get::<i64>(0)?, "volume owned bytes")?;
     let reserved = to_u64(total.get::<i64>(1)?, "filesystem reserved bytes")?;
     to_i64(

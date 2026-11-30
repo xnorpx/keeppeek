@@ -1083,7 +1083,7 @@ async fn restore_ready(
     ensure_source_active(connection, &job.recording_id).await?;
     validate_source_location(connection, &job, "reserved").await?;
     let changed=connection.execute("UPDATE recording_files SET file_identity=?2 WHERE id=?1 AND finalized=1 AND cleanup_pending=0
-        AND replace(path,char(92),'/')=replace(?3,char(92),'/') COLLATE NOCASE AND file_bytes=?4",
+        AND replace(path,char(92),'/') COLLATE NOCASE=replace(?3,char(92),'/') AND file_bytes=?4",
         turso::params![job.recording_id.clone(),super::locations::maintenance_identity(&version.token)?,job.source_path.clone(),to_i64(job.bytes,"restore bytes")?]).await?;
     anyhow::ensure!(changed == 1, "restored recording catalog identity changed");
     let changed=connection.execute("UPDATE storage_volume_allocations SET state='published',file_identity=?2,digest=?3,materialized_bytes=bytes,location_revision=location_revision+1 WHERE operation=?1 AND state='reserved'",
@@ -1117,7 +1117,7 @@ async fn validate_source_location(
     );
     if job.kind == "recording" {
         let mut rows=connection.query("SELECT 1 FROM recording_files WHERE id=?1 AND finalized=1 AND cleanup_pending=0
-            AND replace(path,char(92),'/')=replace(?2,char(92),'/') COLLATE NOCASE AND file_bytes=?3",
+            AND replace(path,char(92),'/') COLLATE NOCASE=replace(?2,char(92),'/') AND file_bytes=?3",
             turso::params![job.recording_id.clone(),job.source_path.clone(),to_i64(job.bytes,"source bytes")?]).await?;
         anyhow::ensure!(
             rows.next().await?.is_some(),

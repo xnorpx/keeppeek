@@ -180,7 +180,7 @@ pub(super) async fn begin(connection: &turso::Connection, intent: &Intent) -> an
         let mut claims = connection.query("SELECT 1 FROM recording_maintenance_claims c
             JOIN storage_volume_allocations a ON a.kind='recording' AND a.object_id=?1 AND a.state='published'
             WHERE c.active=1 AND (c.recording_id=a.object_id
-                OR replace(c.path,char(92),'/')=a.destination_path COLLATE NOCASE) LIMIT 1",
+                OR replace(c.path,char(92),'/') COLLATE NOCASE=a.destination_path) LIMIT 1",
             [intent.object.id.as_str()]).await?;
         anyhow::ensure!(
             claims.next().await?.is_none(),
@@ -251,15 +251,19 @@ async fn admit_job(connection: &turso::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) async fn ensure_writable(
+pub(super) async fn ensure_writable_cached(
     connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
     operation: &str,
 ) -> anyhow::Result<()> {
-    let mut rows = connection.query("SELECT 1 FROM storage_volume_moves WHERE destination_operation = ?1 AND (phase != 'reserved' OR cancellation_requested = 1)", [operation]).await?;
-    anyhow::ensure!(
-        rows.next().await?.is_none(),
-        "verified move copies cannot be changed"
-    );
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
+            "SELECT 1 FROM storage_volume_moves WHERE destination_operation = ?1 AND (phase != 'reserved' OR cancellation_requested = 1)",
+            [operation],
+        )
+        .await?;
+    anyhow::ensure!(row.is_none(), "verified move copies cannot be changed");
     Ok(())
 }
 

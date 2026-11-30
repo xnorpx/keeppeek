@@ -45,7 +45,137 @@ pub(crate) mod relocation;
 pub mod retention;
 pub mod workflow;
 
+/// Bounded prepared-statement cache for single-connection catalog loops.
+mod stmt_cache {
+    const MAX_CACHED_STATEMENTS: usize = 64;
+
+    pub struct StatementCache {
+        // ponytail: 64-entry vector with static-str comparison avoids hashing and keeps memory bounded.
+        entries: Vec<(&'static str, turso::Statement)>,
+    }
+
+    impl StatementCache {
+        pub fn new() -> Self {
+            Self {
+                entries: Vec::with_capacity(16),
+            }
+        }
+
+        pub fn evict(&mut self, sql: &'static str) {
+            if let Some(pos) = self.entries.iter().position(|(key, _)| *key == sql) {
+                self.entries.swap_remove(pos);
+            }
+        }
+
+        pub async fn prepare(
+            &mut self,
+            connection: &turso::Connection,
+            sql: &'static str,
+        ) -> anyhow::Result<turso::Statement> {
+            if let Some(pos) = self.entries.iter().position(|(key, _)| *key == sql) {
+                return Ok(self.entries[pos].1.clone());
+            }
+            let stmt = connection.prepare(sql).await?;
+            if self.entries.len() >= MAX_CACHED_STATEMENTS {
+                self.entries.remove(0);
+            }
+            self.entries.push((sql, stmt.clone()));
+            Ok(stmt)
+        }
+
+        pub async fn execute(
+            &mut self,
+            connection: &turso::Connection,
+            sql: &'static str,
+            params: impl turso::IntoParams,
+        ) -> anyhow::Result<u64> {
+            let mut stmt = self.prepare(connection, sql).await?;
+            match stmt.execute(params).await {
+                Ok(changed) => Ok(changed),
+                Err(error) => {
+                    if error.to_string().contains("schema") {
+                        self.evict(sql);
+                    }
+                    Err(error.into())
+                }
+            }
+        }
+
+        pub async fn query(
+            &mut self,
+            connection: &turso::Connection,
+            sql: &'static str,
+            params: impl turso::IntoParams,
+        ) -> anyhow::Result<CachedRows> {
+            let mut stmt = self.prepare(connection, sql).await?;
+            let stmt_for_rows = stmt.clone();
+            match stmt.query(params).await {
+                Ok(rows) => Ok(CachedRows {
+                    rows,
+                    stmt: stmt_for_rows,
+                    finished: false,
+                }),
+                Err(error) => {
+                    if error.to_string().contains("schema") {
+                        self.evict(sql);
+                    }
+                    Err(error.into())
+                }
+            }
+        }
+
+        pub async fn query_optional_row(
+            &mut self,
+            connection: &turso::Connection,
+            sql: &'static str,
+            params: impl turso::IntoParams,
+        ) -> anyhow::Result<Option<turso::Row>> {
+            let mut stmt = self.prepare(connection, sql).await?;
+            let mut rows = match stmt.query(params).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    if error.to_string().contains("schema") {
+                        self.evict(sql);
+                    }
+                    return Err(error.into());
+                }
+            };
+            let first = rows.next().await?;
+            if first.is_some() {
+                // Drain remaining rows so Turso finalizes the VM state cleanly before next reuse.
+                while rows.next().await?.is_some() {}
+            }
+            Ok(first)
+        }
+    }
+
+    pub struct CachedRows {
+        rows: turso::Rows,
+        stmt: turso::Statement,
+        finished: bool,
+    }
+
+    impl CachedRows {
+        pub async fn next(&mut self) -> turso::Result<Option<turso::Row>> {
+            let result = self.rows.next().await;
+            if !matches!(result, Ok(Some(_))) {
+                self.finished = true;
+            }
+            result
+        }
+    }
+
+    impl Drop for CachedRows {
+        fn drop(&mut self) {
+            if !self.finished {
+                let _ = self.stmt.reset();
+            }
+        }
+    }
+}
+
 use read_cache::CatalogReadCache;
+use stmt_cache::StatementCache;
 
 const COMMAND_CAPACITY: usize = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -706,15 +836,23 @@ enum SearchCommand {
         tolerance_ms: i64,
         reply: SyncSender<anyhow::Result<CatalogTimelapseLookup>>,
     },
+    VolumeLocation {
+        request: locations::Request,
+        deadline: std::time::Instant,
+        reply: SyncSender<anyhow::Result<Option<locations::Reply>>>,
+    },
     Shutdown,
 }
 
-async fn configure_page_cache(
+async fn configure_connection(
     connection: &turso::Connection,
     cache_size_kib: std::num::NonZeroU32,
 ) -> anyhow::Result<()> {
     connection
-        .execute_batch(&format!("PRAGMA cache_size = -{cache_size_kib}"))
+        .execute_batch(&format!(
+            "PRAGMA cache_size = -{cache_size_kib};
+             PRAGMA temp_store = MEMORY;"
+        ))
         .await?;
     Ok(())
 }
@@ -725,7 +863,7 @@ fn connect_configured(
 ) -> anyhow::Result<turso::Connection> {
     let connection = database.connect()?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    pollster::block_on(configure_page_cache(&connection, cache_size_kib))?;
+    pollster::block_on(configure_connection(&connection, cache_size_kib))?;
     Ok(connection)
 }
 
@@ -1958,6 +2096,7 @@ fn run_catalog(
 ) {
     let intent_epoch = maintenance::jobs::Epoch::new();
     let mut last_checkpoint = std::time::Instant::now();
+    let mut stmt_cache = StatementCache::new();
     while let Ok(command) = rx.recv() {
         match command {
             Command::Archive {
@@ -2025,7 +2164,7 @@ fn run_catalog(
                         )
                         .await?;
                     }
-                    locations::execute(&connection, request, deadline).await
+                    locations::execute_cached(&connection, &mut stmt_cache, request, deadline).await
                 });
                 if let Ok(ref loc_reply) = result {
                     if invalidate_all {
@@ -2036,6 +2175,7 @@ fn run_catalog(
                         {
                             pollster::block_on(refresh_finalized_recording_cache(
                                 &connection,
+                                &mut stmt_cache,
                                 read_cache,
                                 &loc.object.id,
                             ));
@@ -2172,7 +2312,7 @@ fn run_catalog(
                         &recording.path,
                     )
                     .await?;
-                    upsert_recording(&connection, recording).await
+                    upsert_recording(&connection, &mut stmt_cache, recording).await
                 });
                 if result.is_ok() {
                     read_cache.on_upsert_recording(&snapshot);
@@ -2188,7 +2328,11 @@ fn run_catalog(
                     fragment.byte_len,
                 );
                 let fence = read_cache.begin_fragment_stats_write();
-                let result = pollster::block_on(insert_fragment_and_record(&connection, fragment));
+                let result = pollster::block_on(insert_fragment_and_record(
+                    &connection,
+                    &mut stmt_cache,
+                    fragment,
+                ));
                 match result {
                     Ok((stream_id, finalized)) => {
                         read_cache.record_fragments(
@@ -2220,6 +2364,7 @@ fn run_catalog(
                 let fence = read_cache.begin_fragment_stats_write();
                 let result = pollster::block_on(insert_fragment_with_keyframe(
                     &connection,
+                    &mut stmt_cache,
                     fragment,
                     keyframe,
                 ));
@@ -2253,8 +2398,11 @@ fn run_catalog(
                     })
                     .collect();
                 let fence = read_cache.begin_fragment_stats_write();
-                let result =
-                    pollster::block_on(insert_fragments_with_keyframes(&connection, items));
+                let result = pollster::block_on(insert_fragments_with_keyframes(
+                    &connection,
+                    &mut stmt_cache,
+                    items,
+                ));
                 match result {
                     Ok((stream_id, finalized)) => {
                         read_cache.record_fragments(fence, stream_id.as_deref(), &spans, finalized);
@@ -2638,9 +2786,22 @@ fn run_search_catalog(
     semantic_available: &AtomicBool,
 ) {
     pollster::block_on(warm_read_cache(&connection, read_cache));
+    let mut stmt_cache = StatementCache::new();
     while let Ok(command) = rx.recv() {
         match command {
             SearchCommand::Maintenance(request) => maintenance::read(&connection, request),
+            SearchCommand::VolumeLocation {
+                request,
+                deadline,
+                reply,
+            } => {
+                let _ = reply.send(pollster::block_on(locations::execute_read_only_cached(
+                    &connection,
+                    &mut stmt_cache,
+                    request,
+                    deadline,
+                )));
+            }
             SearchCommand::Analytics(command) => {
                 pollster::block_on(analytics::execute_read(&connection, command));
             }
@@ -3045,15 +3206,22 @@ async fn insert_backfilled_keyframes(
     }
 }
 
+const BUMP_CATALOG_REVISION_SQL: &str = "UPDATE recording_catalog_state
+     SET revision = revision + 1,
+         updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+     WHERE id = 1";
+
 async fn bump_catalog_revision(connection: &turso::Connection) -> anyhow::Result<()> {
-    connection
-        .execute(
-            "UPDATE recording_catalog_state
-             SET revision = revision + 1,
-                 updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-             WHERE id = 1",
-            (),
-        )
+    connection.execute(BUMP_CATALOG_REVISION_SQL, ()).await?;
+    Ok(())
+}
+
+async fn bump_catalog_revision_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
+) -> anyhow::Result<()> {
+    stmt_cache
+        .execute(connection, BUMP_CATALOG_REVISION_SQL, ())
         .await?;
     Ok(())
 }
@@ -3496,8 +3664,7 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  random_access INTEGER NOT NULL,
                  PRIMARY KEY(recording_id, sequence)
              );
-             CREATE INDEX IF NOT EXISTS recording_fragments_time
-                 ON recording_fragments(start_ms);
+             DROP INDEX IF EXISTS recording_fragments_time;
              CREATE INDEX IF NOT EXISTS recording_fragments_recording_time
                  ON recording_fragments(recording_id, start_ms);
              CREATE TRIGGER IF NOT EXISTS recording_catalog_files_insert
@@ -4114,37 +4281,49 @@ async fn rebuild_recording_coverage(
     connection: &turso::Connection,
     recording_id: &str,
 ) -> anyhow::Result<()> {
+    let mut stmt_cache = StatementCache::new();
+    rebuild_recording_coverage_cached(connection, &mut stmt_cache, recording_id).await
+}
+
+pub(super) async fn rebuild_recording_coverage_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
+    recording_id: &str,
+) -> anyhow::Result<()> {
     let committed_at_ms = current_unix_time_ms();
-    connection
+    stmt_cache
         .execute(
+            connection,
             "DELETE FROM recording_coverage_ranges WHERE recording_id = ?1",
             turso::params![recording_id],
         )
         .await?;
-    connection
+    stmt_cache
         .execute(
+            connection,
             "DELETE FROM recording_coverage_files WHERE recording_id = ?1",
             turso::params![recording_id],
         )
         .await?;
-    let mut recording_rows = connection
-        .query(
+    let Some(recording) = stmt_cache
+        .query_optional_row(
+            connection,
             "SELECT stream_id, source_id, logical_stream_id
              FROM recording_files
              WHERE id = ?1 AND finalized = 1",
             turso::params![recording_id],
         )
-        .await?;
-    let Some(recording) = recording_rows.next().await? else {
+        .await?
+    else {
         return Ok(());
     };
     let stream_id = recording.get::<String>(0)?;
     let source_id = recording.get::<Option<String>>(1)?;
     let logical_stream_id = recording.get::<Option<String>>(2)?;
-    drop(recording_rows);
 
-    let mut fragment_rows = connection
+    let mut fragment_rows = stmt_cache
         .query(
+            connection,
             "SELECT f.start_ms, f.start_ms + f.duration_ms, f.byte_len
              FROM recording_fragments AS f
              JOIN recording_keyframes AS k
@@ -4165,8 +4344,9 @@ async fn rebuild_recording_coverage(
     }
     drop(fragment_rows);
     let summary = accumulator.finish();
-    connection
+    stmt_cache
         .execute(
+            connection,
             "INSERT INTO recording_coverage_files (
                  recording_id, stream_id, source_id, logical_stream_id,
                  fragment_count, fragment_bytes, coverage_ms, committed_at_ms
@@ -4184,8 +4364,9 @@ async fn rebuild_recording_coverage(
         )
         .await?;
     for (start_ms, end_ms) in summary.ranges {
-        connection
+        stmt_cache
             .execute(
+                connection,
                 "INSERT INTO recording_coverage_ranges (recording_id, start_ms, end_ms)
                  VALUES (?1, ?2, ?3)",
                 turso::params![recording_id, start_ms, end_ms],
@@ -4197,10 +4378,12 @@ async fn rebuild_recording_coverage(
 
 async fn upsert_recording(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     recording: CatalogRecording,
 ) -> anyhow::Result<()> {
-    connection
+    stmt_cache
         .execute(
+            connection,
             "INSERT INTO recording_files (
                  id, stream_id, source_id, logical_stream_id, started_at_ms,
                  ended_at_ms, path, init_offset, init_len, finalized
@@ -4232,16 +4415,41 @@ async fn upsert_recording(
     Ok(())
 }
 
+const INSERT_FRAGMENT_SQL: &str = "INSERT INTO recording_fragments (
+     recording_id, sequence, start_ms, duration_ms,
+     byte_offset, byte_len, random_access
+ ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
 async fn insert_fragment(
     connection: &turso::Connection,
     fragment: CatalogFragment,
 ) -> anyhow::Result<()> {
     connection
         .execute(
-            "INSERT INTO recording_fragments (
-                 recording_id, sequence, start_ms, duration_ms,
-                 byte_offset, byte_len, random_access
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            INSERT_FRAGMENT_SQL,
+            turso::params![
+                fragment.recording_id,
+                to_i64(fragment.sequence, "fragment sequence")?,
+                fragment.start_ms,
+                to_i64(fragment.duration_ms, "fragment duration")?,
+                to_i64(fragment.byte_offset, "fragment byte offset")?,
+                to_i64(fragment.byte_len, "fragment byte length")?,
+                i64::from(fragment.random_access),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn insert_fragment_cached(
+    connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
+    fragment: CatalogFragment,
+) -> anyhow::Result<()> {
+    stmt_cache
+        .execute(
+            connection,
+            INSERT_FRAGMENT_SQL,
             turso::params![
                 fragment.recording_id,
                 to_i64(fragment.sequence, "fragment sequence")?,
@@ -4258,17 +4466,19 @@ async fn insert_fragment(
 
 async fn insert_fragment_and_record(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     fragment: CatalogFragment,
 ) -> anyhow::Result<(Option<String>, bool)> {
     let recording_id = fragment.recording_id.clone();
-    insert_fragment(connection, fragment).await?;
-    let mut rows = connection
-        .query(
+    insert_fragment_cached(connection, stmt_cache, fragment).await?;
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
             "SELECT stream_id, finalized FROM recording_files WHERE id = ?1",
             [recording_id.as_str()],
         )
         .await?;
-    let meta = match rows.next().await? {
+    let meta = match row {
         Some(row) => (Some(row.get::<String>(0)?), row.get::<i64>(1)? != 0),
         None => (None, false),
     };
@@ -4277,11 +4487,13 @@ async fn insert_fragment_and_record(
 
 async fn refresh_finalized_recording_cache(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     read_cache: &CatalogReadCache,
     recording_id: &str,
 ) {
-    let Ok(mut rows) = connection
-        .query(
+    let Ok(row) = stmt_cache
+        .query_optional_row(
+            connection,
             "SELECT stream_id, started_at_ms, ended_at_ms FROM recording_files WHERE id = ?1",
             [recording_id],
         )
@@ -4290,8 +4502,8 @@ async fn refresh_finalized_recording_cache(
         read_cache.invalidate_all();
         return;
     };
-    match rows.next().await {
-        Ok(Some(row)) => {
+    match row {
+        Some(row) => {
             if let (Ok(stream_id), Ok(started_at_ms), Ok(ended_at_ms)) = (
                 row.get::<String>(0),
                 row.get::<i64>(1),
@@ -4307,20 +4519,22 @@ async fn refresh_finalized_recording_cache(
             }
             read_cache.invalidate_all();
         }
-        _ => read_cache.invalidate_all(),
+        None => read_cache.invalidate_all(),
     }
 }
 
 async fn insert_fragment_with_keyframe(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     fragment: CatalogFragment,
     keyframe: CatalogKeyframe,
 ) -> anyhow::Result<(Option<String>, bool)> {
-    insert_fragments_with_keyframes(connection, vec![(fragment, keyframe)]).await
+    insert_fragments_with_keyframes(connection, stmt_cache, vec![(fragment, keyframe)]).await
 }
 
 async fn insert_fragments_with_keyframes(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     items: Vec<(CatalogFragment, CatalogKeyframe)>,
 ) -> anyhow::Result<(Option<String>, bool)> {
     let Some((first, _)) = items.first() else {
@@ -4328,7 +4542,7 @@ async fn insert_fragments_with_keyframes(
     };
     let recording_id = first.recording_id.clone();
     connection.execute_batch("BEGIN IMMEDIATE").await?;
-    let result = insert_batch_items(connection, &recording_id, items).await;
+    let result = insert_batch_items(connection, stmt_cache, &recording_id, items).await;
     match result {
         Ok(meta) => {
             connection.execute_batch("COMMIT").await?;
@@ -4343,6 +4557,7 @@ async fn insert_fragments_with_keyframes(
 
 async fn insert_batch_items(
     connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
     recording_id: &str,
     items: Vec<(CatalogFragment, CatalogKeyframe)>,
 ) -> anyhow::Result<(Option<String>, bool)> {
@@ -4352,13 +4567,14 @@ async fn insert_batch_items(
             "fragment batch contains mismatched recording id"
         );
     }
-    let mut file_rows = connection
-        .query(
+    let row = stmt_cache
+        .query_optional_row(
+            connection,
             "SELECT stream_id, source_id, logical_stream_id, finalized FROM recording_files WHERE id = ?1",
             turso::params![recording_id],
         )
         .await?;
-    let (stream_id, event_identity, finalized) = match file_rows.next().await? {
+    let (stream_id, event_identity, finalized) = match row {
         Some(row) => {
             let stream_id = row.get::<String>(0)?;
             let source_id = row.get::<Option<String>>(1)?;
@@ -4368,14 +4584,15 @@ async fn insert_batch_items(
         }
         None => (None, None, false),
     };
-    drop(file_rows);
+    let mut windows = Vec::with_capacity(items.len());
     for (fragment, keyframe) in items {
         let sequence = fragment.sequence;
         let start_ms = fragment.start_ms;
         let duration_ms = to_i64(fragment.duration_ms, "fragment duration")?;
-        insert_fragment(connection, fragment).await?;
-        connection
+        insert_fragment_cached(connection, stmt_cache, fragment).await?;
+        stmt_cache
             .execute(
+                connection,
                 "INSERT INTO recording_keyframes (
                      recording_id, fragment_sequence, byte_offset, byte_len
                  ) VALUES (?1, ?2, ?3, ?4)",
@@ -4387,24 +4604,89 @@ async fn insert_batch_items(
                 ],
             )
             .await?;
-        if let Some((source_id, stream_id)) = &event_identity {
-            reconcile_events_for_window(
-                connection,
-                source_id,
-                stream_id,
-                recording_id,
-                sequence,
-                start_ms,
-                duration_ms,
-            )
-            .await?;
+        if event_identity.is_some() && duration_ms > 0 {
+            windows.push((sequence, start_ms, start_ms.saturating_add(duration_ms)));
         }
     }
+    if let Some((source_id, stream_id)) = &event_identity
+        && !windows.is_empty()
+    {
+        reconcile_events_batch(
+            connection,
+            stmt_cache,
+            source_id,
+            stream_id,
+            recording_id,
+            &windows,
+        )
+        .await?;
+    }
     if finalized {
-        rebuild_recording_coverage(connection, recording_id).await?;
-        bump_catalog_revision(connection).await?;
+        rebuild_recording_coverage_cached(connection, stmt_cache, recording_id).await?;
+        bump_catalog_revision_cached(connection, stmt_cache).await?;
     }
     Ok((stream_id, finalized))
+}
+
+async fn reconcile_events_batch(
+    connection: &turso::Connection,
+    stmt_cache: &mut StatementCache,
+    source_id: &str,
+    stream_id: &str,
+    recording_id: &str,
+    windows: &[(u64, i64, i64)],
+) -> anyhow::Result<()> {
+    let Some(min_start) = windows.iter().map(|(_, start, _)| *start).min() else {
+        return Ok(());
+    };
+    let max_end = windows
+        .iter()
+        .map(|(_, _, end)| *end)
+        .max()
+        .unwrap_or(min_start);
+    let mut events = stmt_cache
+        .query(
+            connection,
+            "SELECT id, start_time_ms
+             FROM recording_events
+             WHERE camera_id = ?1
+               AND (stream IS NULL OR stream = ?2)
+               AND start_time_ms >= ?3
+               AND start_time_ms < ?4",
+            turso::params![source_id, stream_id, min_start, max_end],
+        )
+        .await?;
+    let mut matches = Vec::new();
+    while let Some(event) = events.next().await? {
+        let event_start_ms = event.get::<i64>(1)?;
+        // Search reversed windows so overlapping fragments preserve last-write wins.
+        if let Some((sequence, _, _)) = windows
+            .iter()
+            .rev()
+            .find(|(_, start, end)| event_start_ms >= *start && event_start_ms < *end)
+        {
+            matches.push((
+                event.get::<String>(0)?,
+                to_i64(*sequence, "fragment sequence")?,
+            ));
+        }
+    }
+    drop(events);
+    for (event_id, fragment_sequence) in matches {
+        stmt_cache
+            .execute(
+                connection,
+                "INSERT INTO recording_event_keyframes (
+                     event_id, stream_id, recording_id, fragment_sequence
+                 ) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(event_id, stream_id) DO UPDATE SET
+                     recording_id = excluded.recording_id,
+                     fragment_sequence = excluded.fragment_sequence",
+                turso::params![event_id, stream_id, recording_id, fragment_sequence],
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 async fn update_recording_path(
@@ -10473,12 +10755,22 @@ pub(crate) mod tests {
         pollster::block_on(async {
             let database = turso::Builder::new_local(":memory:").build().await.unwrap();
             let connection = database.connect().unwrap();
-            configure_page_cache(&connection, WRITER_CACHE_SIZE_KIB)
+            configure_connection(&connection, WRITER_CACHE_SIZE_KIB)
                 .await
                 .unwrap();
             let mut rows = connection.query("PRAGMA cache_size", ()).await.unwrap();
             let actual = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
             assert_eq!(actual, -i64::from(WRITER_CACHE_SIZE_KIB.get()));
+            drop(rows);
+            let mut temp_rows = connection.query("PRAGMA temp_store", ()).await.unwrap();
+            let temp_store = temp_rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap();
+            assert_eq!(temp_store, 2);
         });
     }
 
@@ -10524,5 +10816,792 @@ pub(crate) mod tests {
             .unwrap()
             .get(0)
             .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod turso_profile_tests {
+    use super::*;
+    use crate::storage::catalog::locations::{
+        Allocation, Capacity, Growth, Kind, Materialization, Object, Publication, Reply, Request,
+        moves::Page,
+    };
+    use std::time::Instant;
+
+    fn temp_catalog_dir(prefix: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn value_text(row: &turso::Row, index: usize) -> String {
+        match row.get_value(index) {
+            Ok(turso::Value::Text(text)) => text,
+            Ok(turso::Value::Integer(num)) => num.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn inspect_explain_statement(
+        conn: &turso::Connection,
+        label: &str,
+        sql: &str,
+    ) -> (usize, Vec<String>) {
+        pollster::block_on(async {
+            let mut rows = conn.query(&format!("EXPLAIN {sql}"), ()).await.unwrap();
+            let mut cursors = std::collections::HashMap::<i64, String>::new();
+            let mut findings = Vec::new();
+            let mut total_ops = 0_usize;
+            while let Some(row) = rows.next().await.unwrap() {
+                total_ops += 1;
+                let addr: i64 = row.get(0).unwrap_or(-1);
+                let opcode: String = row.get(1).unwrap_or_default();
+                let p1: i64 = row.get(2).unwrap_or(-1);
+                let comment = value_text(&row, 7);
+                if opcode == "OpenRead" {
+                    cursors.insert(p1, comment);
+                } else if opcode == "OpenEphemeral" {
+                    cursors.insert(p1, "ephemeral".to_owned());
+                } else if opcode == "Rewind" {
+                    let target = cursors.get(&p1).map_or("", String::as_str);
+                    if !target.contains("ephemeral")
+                        && !target.contains("recording_retention_runtime")
+                        && !target.contains("recording_event_search_state")
+                        && !target.contains("recording_catalog_state")
+                    {
+                        findings.push(format!("{label} addr={addr} Rewind [{target}]"));
+                    }
+                }
+            }
+            (total_ops, findings)
+        })
+    }
+
+    fn inspect_explain_query_plan(conn: &turso::Connection, label: &str, sql: &str) -> Vec<String> {
+        pollster::block_on(async {
+            let mut rows = conn
+                .query(&format!("EXPLAIN QUERY PLAN {sql}"), ())
+                .await
+                .unwrap();
+            let mut scans = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                let detail: String = row.get(3).unwrap_or_default();
+                if detail.contains("SCAN ") || detail.contains("(kind=?)") {
+                    scans.push(format!("{label}: {detail}"));
+                }
+            }
+            scans
+        })
+    }
+
+    #[test]
+    fn audit_real_catalog_explain_plans() {
+        let root = temp_catalog_dir("turso-explain-audit");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        let dml_cases = [
+        (
+            "reserve",
+            "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,bytes,intent_bytes,state,destination_path)
+             VALUES ('op-x','recording','rec-x','v1',1,'k.mp4',1024,1024,'reserved','C:/v1/k.mp4')",
+        ),
+        (
+            "upsert_recording",
+            "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+             VALUES ('rec-x','cam-1/main','cam-1','main',1000,NULL,'C:\\v1\\k.mp4',0,100,0)
+             ON CONFLICT(id) DO UPDATE SET stream_id=excluded.stream_id, source_id=excluded.source_id,
+             logical_stream_id=excluded.logical_stream_id, started_at_ms=excluded.started_at_ms,
+             ended_at_ms=excluded.ended_at_ms, path=excluded.path, init_offset=excluded.init_offset,
+             init_len=excluded.init_len, finalized=excluded.finalized",
+        ),
+        (
+            "grow_allocation",
+            "UPDATE storage_volume_allocations SET bytes = 2048 WHERE operation = 'op-x' AND state = 'reserved'",
+        ),
+        (
+            "materialize_allocation",
+            "UPDATE storage_volume_allocations SET materialized_bytes = 512, file_identity = 'fid' WHERE operation = 'op-x'",
+        ),
+        (
+            "insert_fragment",
+            "INSERT INTO recording_fragments(recording_id,sequence,start_ms,duration_ms,byte_offset,byte_len,random_access)
+             VALUES ('rec-x',1,1000,1000,100,200,1)",
+        ),
+        (
+            "insert_keyframe",
+            "INSERT INTO recording_keyframes(recording_id,fragment_sequence,byte_offset,byte_len)
+             VALUES ('rec-x',1,100,200)",
+        ),
+        (
+            "finalize_recording",
+            "UPDATE recording_files SET finalized = 1, finalized_at_ms = 2000, ended_at_ms = 2000, file_bytes = 1024, file_identity = 'fid' WHERE id = 'rec-x'",
+        ),
+        (
+            "publish_allocation",
+            "UPDATE storage_volume_allocations SET state = 'published', bytes = 1024, file_identity = 'fid', digest = X'00', location_revision = 1 WHERE operation = 'op-x' AND state = 'reserved'",
+        ),
+        (
+            "cancel_allocation",
+            "UPDATE storage_volume_allocations SET state = 'cancelled' WHERE operation = 'op-x'",
+        ),
+        ("delete_recording", "DELETE FROM recording_files WHERE id = 'rec-x'"),
+    ];
+        let query_cases = [
+        (
+            "reconcile_events",
+            "SELECT id FROM recording_events WHERE camera_id = 'cam-1' AND (stream IS NULL OR stream = 'cam-1/main') AND start_time_ms >= 1000 AND start_time_ms < 2000",
+        ),
+        (
+            "pending_moves",
+            "SELECT id FROM (
+                SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
+                UNION ALL
+                SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation
+                    WHERE q.done = 0 AND a.state = 'published'
+                UNION ALL
+                SELECT operation FROM storage_image_retirements WHERE acknowledged=0
+                UNION ALL
+                SELECT operation FROM storage_recording_retirements WHERE acknowledged=0
+                UNION ALL
+                SELECT operation FROM storage_recording_recovery WHERE mode='abandon' AND acknowledged=0
+                UNION ALL
+                SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state='reserved'
+                    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
+                UNION ALL
+                SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='thumbnail' AND a.state='reserved'
+                    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
+                    AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation=a.operation)
+                UNION
+                SELECT object_id FROM storage_export_cleanup WHERE acknowledged=0
+                UNION
+                SELECT i.object_id FROM storage_event_images i JOIN storage_volume_allocations a ON a.object_id=i.object_id AND a.kind='thumbnail'
+                    WHERE i.active=0 AND a.state='published'
+                    AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation=r.operation WHERE retired.object_id=i.object_id AND retired.kind='thumbnail')
+                    AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id=i.object_id AND current.active=1)
+            ) WHERE id > 'op-00000' ORDER BY id LIMIT 64",
+        ),
+        (
+            "usage",
+            "SELECT id, allocated_bytes, reserved_bytes, filesystem, draining, operator_draining FROM storage_volume_bindings ORDER BY id LIMIT 17",
+        ),
+        (
+            "unowned_bytes",
+            "SELECT total_bytes FROM recording_unowned_byte_total WHERE singleton=1",
+        ),
+        (
+            "lookup",
+            "SELECT operation, volume_id, generation, relative_key, location_revision, bytes, file_identity, digest
+             FROM storage_volume_allocations WHERE kind='recording' AND object_id='rec-x' AND state='published'",
+        ),
+        (
+            "stats",
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN finalized = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN finalized = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN protected != 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(file_bytes), 0), MIN(started_at_ms), MAX(COALESCE(ended_at_ms, started_at_ms))
+             FROM recording_files",
+        ),
+    ];
+
+        eprintln!("=== EXPLAIN AUDIT START ===");
+        for (label, sql) in dml_cases {
+            let (ops, findings) = inspect_explain_statement(&conn, label, sql);
+            eprintln!(
+                "  DML {label:22}: {ops:4} VDBE ops, {} Rewind findings",
+                findings.len()
+            );
+            for finding in &findings {
+                eprintln!("    WARN {finding}");
+            }
+            assert!(
+                findings.is_empty(),
+                "unexpected Rewind cursor scan in DML `{label}`: {findings:?}"
+            );
+        }
+        for (label, sql) in query_cases {
+            let scans = inspect_explain_query_plan(&conn, label, sql);
+            let (ops, _) = inspect_explain_statement(&conn, label, sql);
+            eprintln!(
+                "  QRY {label:22}: {ops:4} VDBE ops, {} EQP scan findings",
+                scans.len()
+            );
+            for scan in &scans {
+                eprintln!("    WARN {scan}");
+            }
+            if matches!(label, "reconcile_events" | "unowned_bytes" | "lookup") {
+                assert!(
+                    scans.is_empty(),
+                    "unexpected table scan in query `{label}`: {scans:?}"
+                );
+            }
+        }
+        eprintln!("=== EXPLAIN AUDIT END ===");
+        drop(conn);
+        drop(lease);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn seed_benchmark_corpus(db_path: &Path, vol_root: &Path) {
+        let mut lease = authority::Lease::acquire(db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        let vol_root_str = vol_root.to_string_lossy().replace('\\', "/");
+        let policy = "{\"tier\":\"default\",\"rule\":\"standard\",\"padding\":\"".to_owned()
+            + &"x".repeat(400)
+            + "\"}";
+        pollster::block_on(async {
+            conn.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+            conn.execute(
+            "INSERT INTO storage_volume_bindings(id,generation,root,filesystem,root_identity,writable,minimum_free_bytes)
+             VALUES ('v1',1,?1,'ntfs','vol-1',1,0)",
+            [vol_root_str.as_str()],
+        )
+        .await
+        .unwrap();
+            let mut s_alloc = conn
+            .prepare(
+                "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state,file_identity,digest,location_revision)
+                 VALUES (?1,'recording',?2,'v1',1,?3,?4,1024,1024,'published','fid',?5,1)",
+            )
+            .await
+            .unwrap();
+            let mut s_arch = conn
+            .prepare(
+                "INSERT INTO storage_volume_archives(id,operation,policy,done) VALUES (?1,?2,?3,1)",
+            )
+            .await
+            .unwrap();
+            let mut s_rec = conn
+            .prepare(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes)
+                 VALUES (?1,'cam-0/main','cam-0','main',?2,?3,?4,0,100,1,?3,1024)",
+            )
+            .await
+            .unwrap();
+            let mut s_cov_f = conn
+            .prepare("INSERT INTO recording_coverage_files(recording_id,stream_id,source_id,logical_stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES (?1,'cam-0/main','cam-0','main',10,1024,10000,?2)")
+            .await
+            .unwrap();
+            let mut s_cov_r = conn
+            .prepare("INSERT INTO recording_coverage_ranges(recording_id,start_ms,end_ms) VALUES (?1,?2,?3)")
+            .await
+            .unwrap();
+            let mut s_frag = conn
+            .prepare("INSERT INTO recording_fragments(recording_id,sequence,start_ms,duration_ms,byte_offset,byte_len,random_access) VALUES (?1,?2,?3,1000,?4,100,1)")
+            .await
+            .unwrap();
+            let mut s_kf = conn
+            .prepare("INSERT INTO recording_keyframes(recording_id,fragment_sequence,byte_offset,byte_len) VALUES (?1,?2,?3,64)")
+            .await
+            .unwrap();
+            let mut s_recov = conn
+            .prepare("INSERT INTO storage_recording_recovery(operation,recording_id,mode,original_bytes,retained_bytes,last_sequence,file_identity,digest,complete,acknowledged) VALUES (?1,?2,'seal',1024,1024,1,'fid',?3,1,1)")
+            .await
+            .unwrap();
+            let digest = vec![7_u8; 32];
+            for i in 0..2_000_i64 {
+                let op = format!("seed-op-{i:05}");
+                let rec = format!("seed-rec-{i:05}");
+                let rel = format!("f{i:05}.mp4");
+                let dest = format!("{vol_root_str}/{rel}");
+                let start = i * 10_000;
+                let end = start + 10_000;
+                s_alloc
+                    .execute(turso::params![
+                        op.as_str(),
+                        rec.as_str(),
+                        rel.as_str(),
+                        dest.as_str(),
+                        digest.clone()
+                    ])
+                    .await
+                    .unwrap();
+                s_arch
+                    .execute([
+                        format!("arch-{i:05}").as_str(),
+                        op.as_str(),
+                        policy.as_str(),
+                    ])
+                    .await
+                    .unwrap();
+                s_rec
+                    .execute(turso::params![rec.as_str(), start, end, dest.as_str()])
+                    .await
+                    .unwrap();
+                s_cov_f
+                    .execute(turso::params![rec.as_str(), end])
+                    .await
+                    .unwrap();
+                s_cov_r
+                    .execute(turso::params![rec.as_str(), start, end])
+                    .await
+                    .unwrap();
+                for seq in 0..10_i64 {
+                    s_frag
+                        .execute(turso::params![
+                            rec.as_str(),
+                            seq,
+                            start + seq * 1000,
+                            100 + seq * 100
+                        ])
+                        .await
+                        .unwrap();
+                    s_kf.execute(turso::params![rec.as_str(), seq, 100 + seq * 100])
+                        .await
+                        .unwrap();
+                }
+                if i < 100 {
+                    s_recov
+                        .execute(turso::params![op.as_str(), rec.as_str(), digest.clone()])
+                        .await
+                        .unwrap();
+                }
+            }
+            let mut s_evt = conn
+            .prepare("INSERT INTO recording_events(id,camera_id,stream,source,kind,start_time_ms,end_time_ms,payload_json) VALUES (?1,'cam-0','cam-0/main','motion','person',?2,?3,'{}')")
+            .await
+            .unwrap();
+            for e in 0..200_i64 {
+                s_evt
+                    .execute(turso::params![
+                        format!("evt-{e:04}"),
+                        e * 100_000,
+                        e * 100_000 + 5_000
+                    ])
+                    .await
+                    .unwrap();
+            }
+            conn.execute_batch("COMMIT").await.unwrap();
+        });
+    }
+
+    fn report_percentiles(name: &str, samples: &mut [Duration]) {
+        samples.sort_unstable();
+        let total: Duration = samples.iter().sum();
+        let p50 = samples[samples.len() / 2];
+        let p95 = samples[(samples.len() * 95) / 100];
+        eprintln!(
+            "  {name:24}: count={:4} total={total:?} p50={p50:?} p95={p95:?}",
+            samples.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "profiling benchmark; run explicitly in --release with --ignored --nocapture"]
+    fn turso_workload_profile_benchmark() {
+        let root = temp_catalog_dir("turso-workload-bench");
+        let db_path = root.join("catalog.db");
+        let vol_root = root.join("media");
+        std::fs::create_dir_all(&vol_root).unwrap();
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        seed_benchmark_corpus(&db_path, &vol_root);
+
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        let cap = || Capacity {
+            ledger_revision: match handle.volume_location(Request::Revision).unwrap() {
+                Reply::Revision(rev) => rev,
+                _ => unreachable!(),
+            },
+            observed_at: Instant::now(),
+            available_bytes: 100_000_000_000,
+            filesystem: "ntfs".into(),
+            root_identity: "vol-1".into(),
+        };
+
+        let mut reserve_t = Vec::new();
+        let mut upsert_t = Vec::new();
+        let mut grow_t = Vec::new();
+        let mut mat_t = Vec::new();
+        let mut batch_t = Vec::new();
+        let mut finalize_t = Vec::new();
+        let mut usage_t = Vec::new();
+        let mut legacy_t = Vec::new();
+
+        let total_write_started = Instant::now();
+        for i in 0..50_u64 {
+            let op = format!("bench-op-{i:04}");
+            let rec = format!("bench-rec-{i:04}");
+            let rel = format!("bench-{i:04}.mp4");
+            let path = vol_root.join(&rel);
+            let c = cap();
+
+            let t = Instant::now();
+            handle
+                .volume_location(Request::Reserve(Allocation {
+                    operation: op.clone(),
+                    object: Object {
+                        kind: Kind::Recording,
+                        id: rec.clone(),
+                    },
+                    volume: "v1".into(),
+                    generation: 1,
+                    relative_key: rel,
+                    bytes: 512,
+                    capacity: c.clone(),
+                }))
+                .unwrap();
+            reserve_t.push(t.elapsed());
+
+            let t = Instant::now();
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: rec.clone(),
+                    stream_id: "cam-0/main".into(),
+                    source_id: Some("cam-0".into()),
+                    logical_stream_id: Some("main".into()),
+                    started_at_ms: 50_000_000 + i64::try_from(i).unwrap() * 20_000,
+                    ended_at_ms: None,
+                    path: path.to_string_lossy().into_owned(),
+                    init_offset: 0,
+                    init_len: 100,
+                    finalized: false,
+                })
+                .unwrap();
+            upsert_t.push(t.elapsed());
+
+            let t = Instant::now();
+            handle
+                .volume_location(Request::Grow(Growth {
+                    operation: op.clone(),
+                    bytes: 4096,
+                    capacity: cap(),
+                }))
+                .unwrap();
+            grow_t.push(t.elapsed());
+
+            let t = Instant::now();
+            handle
+                .volume_location(Request::Materialize(Materialization {
+                    operation: op.clone(),
+                    bytes: 2048,
+                    file_identity: format!("fid-{i}"),
+                }))
+                .unwrap();
+            mat_t.push(t.elapsed());
+
+            for b in 0..10_u64 {
+                let items = (0..2_u64)
+                    .map(|k| {
+                        let seq = b * 2 + k;
+                        let start = 50_000_000
+                            + i64::try_from(i).unwrap() * 20_000
+                            + i64::try_from(seq).unwrap() * 1000;
+                        (
+                            CatalogFragment {
+                                recording_id: rec.clone(),
+                                sequence: seq,
+                                start_ms: start,
+                                duration_ms: 1000,
+                                byte_offset: 100 + seq * 100,
+                                byte_len: 100,
+                                random_access: true,
+                            },
+                            CatalogKeyframe {
+                                recording_id: rec.clone(),
+                                fragment_sequence: seq,
+                                byte_offset: 100 + seq * 100,
+                                byte_len: 64,
+                            },
+                        )
+                    })
+                    .collect();
+                let t = Instant::now();
+                handle.insert_fragments_with_keyframes(items).unwrap();
+                batch_t.push(t.elapsed());
+            }
+
+            let t = Instant::now();
+            handle
+                .volume_location(Request::Finalize(Publication {
+                    operation: op,
+                    bytes: 2048,
+                    file_identity: format!("fid-{i}"),
+                    digest: [9_u8; 32],
+                }))
+                .unwrap();
+            finalize_t.push(t.elapsed());
+
+            let t = Instant::now();
+            handle
+                .volume_location_read_only_retried(Request::Usage, None)
+                .unwrap();
+            usage_t.push(t.elapsed());
+
+            let t = Instant::now();
+            assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
+            legacy_t.push(t.elapsed());
+        }
+        let write_wall = total_write_started.elapsed();
+
+        let mut pending_t = Vec::new();
+        let mut stats_t = Vec::new();
+        let mut lookup_t = Vec::new();
+        for _ in 0..20 {
+            let t = Instant::now();
+            handle
+                .volume_location_read_only_retried(
+                    Request::PendingMoves(Page {
+                        after: None,
+                        limit: 64,
+                        include_terminal: false,
+                    }),
+                    None,
+                )
+                .unwrap();
+            pending_t.push(t.elapsed());
+
+            let t = Instant::now();
+            handle.stats().unwrap();
+            stats_t.push(t.elapsed());
+        }
+        for i in 0..100 {
+            let t = Instant::now();
+            handle
+                .volume_location_read_only_retried(
+                    Request::Lookup(Object {
+                        kind: Kind::Recording,
+                        id: format!("seed-rec-{:05}", i % 100),
+                    }),
+                    None,
+                )
+                .unwrap();
+            lookup_t.push(t.elapsed());
+        }
+
+        // Concurrent mix: reader thread hammers PendingMoves/Usage/Lookup while writer runs batches.
+        let reader_handle = handle.clone();
+        let stop_reader = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop_reader);
+        let reader_join = std::thread::spawn(move || {
+            let mut ops = 0_u64;
+            while !stop_clone.load(Ordering::Relaxed) {
+                let _ = reader_handle.volume_location_read_only_retried(
+                    Request::PendingMoves(Page {
+                        after: None,
+                        limit: 64,
+                        include_terminal: false,
+                    }),
+                    None,
+                );
+                let _ = reader_handle.volume_location_read_only_retried(Request::Usage, None);
+                let _ = reader_handle.volume_location_read_only_retried(
+                    Request::Lookup(Object {
+                        kind: Kind::Recording,
+                        id: "seed-rec-00001".into(),
+                    }),
+                    None,
+                );
+                ops += 3;
+            }
+            ops
+        });
+        let concurrent_started = Instant::now();
+        let mut concurrent_batch_t = Vec::new();
+        for b in 0..200_u64 {
+            let items = vec![
+                (
+                    CatalogFragment {
+                        recording_id: "bench-rec-0000".into(),
+                        sequence: 100 + b * 2,
+                        start_ms: 90_000_000 + i64::try_from(b).unwrap() * 2000,
+                        duration_ms: 1000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "bench-rec-0000".into(),
+                        fragment_sequence: 100 + b * 2,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                ),
+                (
+                    CatalogFragment {
+                        recording_id: "bench-rec-0000".into(),
+                        sequence: 101 + b * 2,
+                        start_ms: 90_001_000 + i64::try_from(b).unwrap() * 2000,
+                        duration_ms: 1000,
+                        byte_offset: 200,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "bench-rec-0000".into(),
+                        fragment_sequence: 101 + b * 2,
+                        byte_offset: 200,
+                        byte_len: 64,
+                    },
+                ),
+            ];
+            let t = Instant::now();
+            handle.insert_fragments_with_keyframes(items).unwrap();
+            concurrent_batch_t.push(t.elapsed());
+        }
+        let concurrent_wall = concurrent_started.elapsed();
+        stop_reader.store(true, Ordering::Relaxed);
+        let reader_ops = reader_join.join().unwrap();
+
+        eprintln!("=== WORKLOAD PROFILE REPORT (2000 seed recs, 20000 frags, 2000 archives) ===");
+        eprintln!("  lifecycle_wall (50 recs): {write_wall:?}");
+        report_percentiles("Reserve", &mut reserve_t);
+        report_percentiles("UpsertRecording", &mut upsert_t);
+        report_percentiles("Grow", &mut grow_t);
+        report_percentiles("Materialize", &mut mat_t);
+        report_percentiles("InsertFragBatch(2)", &mut batch_t);
+        report_percentiles("Finalize", &mut finalize_t);
+        report_percentiles("Usage", &mut usage_t);
+        report_percentiles("LegacyRecordingBytes", &mut legacy_t);
+        report_percentiles("PendingMoves(64)", &mut pending_t);
+        report_percentiles("Stats", &mut stats_t);
+        report_percentiles("Lookup", &mut lookup_t);
+        eprintln!(
+            "  concurrent_200_batches: wall={concurrent_wall:?}, concurrent_reader_ops={reader_ops}"
+        );
+        report_percentiles("ConcurrentFragBatch(2)", &mut concurrent_batch_t);
+
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn current_capacity(handle: &RecordingCatalogHandle) -> Capacity {
+        let Reply::Revision(ledger_revision) = handle.volume_location(Request::Revision).unwrap()
+        else {
+            panic!("expected revision reply");
+        };
+        Capacity {
+            ledger_revision,
+            observed_at: Instant::now(),
+            available_bytes: 100_000_000,
+            filesystem: "ntfs".into(),
+            root_identity: "vol-1".into(),
+        }
+    }
+
+    fn bind_test_volume(handle: &RecordingCatalogHandle, vol_root: &Path) {
+        use crate::storage::catalog::locations::Binding;
+
+        handle
+            .volume_location(Request::Bind(Binding {
+                id: "v1".into(),
+                generation: 1,
+                root: vol_root.to_path_buf(),
+                filesystem: "ntfs".into(),
+                root_identity: "vol-1".into(),
+                writable: true,
+                draining: false,
+                limit_bytes: None,
+                minimum_free_bytes: 0,
+            }))
+            .unwrap();
+    }
+
+    fn reserve_and_finalize_test_recording(handle: &RecordingCatalogHandle, vol_root: &Path) {
+        let rec_path = vol_root.join("rec-1.mp4");
+        handle
+            .volume_location(Request::Reserve(Allocation {
+                operation: "op-1".into(),
+                object: Object {
+                    kind: Kind::Recording,
+                    id: "rec-1".into(),
+                },
+                volume: "v1".into(),
+                generation: 1,
+                relative_key: "rec-1.mp4".into(),
+                bytes: 1024,
+                capacity: current_capacity(handle),
+            }))
+            .unwrap();
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "rec-1".into(),
+                stream_id: "cam-1/main".into(),
+                source_id: Some("cam-1".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms: 1_000,
+                ended_at_ms: None,
+                path: rec_path.to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 100,
+                finalized: false,
+            })
+            .unwrap();
+        handle
+            .volume_location(Request::Finalize(Publication {
+                operation: "op-1".into(),
+                bytes: 1024,
+                file_identity: "fid-1".into(),
+                digest: [7_u8; 32],
+            }))
+            .unwrap();
+    }
+
+    #[test]
+    fn read_only_volume_location_observes_committed_writes_and_falls_back_when_uncached() {
+        let root = temp_catalog_dir("turso-read-only-routing");
+        let db_path = root.join("catalog.db");
+        let vol_root = root.join("vol");
+        std::fs::create_dir_all(&vol_root).unwrap();
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        bind_test_volume(&handle, &vol_root);
+        reserve_and_finalize_test_recording(&handle, &vol_root);
+
+        let Reply::Location(Some(loc)) = handle
+            .volume_location(Request::Lookup(Object {
+                kind: Kind::Recording,
+                id: "rec-1".into(),
+            }))
+            .unwrap()
+        else {
+            panic!("expected Lookup via search connection to see Finalize commit immediately");
+        };
+        assert_eq!(loc.bytes, 1024);
+        let Reply::Usage(usage) = handle.volume_location(Request::Usage).unwrap() else {
+            panic!("expected usage reply");
+        };
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].allocated_bytes, 1024);
+
+        // Pre-inserting a recording before reserving its allocation sets unowned total to NULL,
+        // exercising LegacyRecordingBytes fallback from search_tx back to tx.
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "rec-adopt".into(),
+                stream_id: "cam-1/main".into(),
+                source_id: Some("cam-1".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms: 2_000,
+                ended_at_ms: None,
+                path: vol_root.join("adopt.mp4").to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 0,
+                finalized: false,
+            })
+            .unwrap();
+        handle
+            .volume_location(Request::Reserve(Allocation {
+                operation: "op-adopt".into(),
+                object: Object {
+                    kind: Kind::Recording,
+                    id: "rec-adopt".into(),
+                },
+                volume: "v1".into(),
+                generation: 1,
+                relative_key: "adopt.mp4".into(),
+                bytes: 512,
+                capacity: current_capacity(&handle),
+            }))
+            .unwrap();
+        assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
+        assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
+
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

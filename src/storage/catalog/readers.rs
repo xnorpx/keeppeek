@@ -735,7 +735,7 @@ async fn owned_locations(
         let mut rows = connection.query(
             // ponytail: Split object_id and destination_path probes so Turso seeks unique/partial indexes cleanly.
             "SELECT r.path, (r.finalized=1 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled')
-                 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE AND a.kind = 'recording' AND a.state NOT IN ('cancelled')))
+                 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE AND a.kind = 'recording' AND a.state != 'cancelled'))
              FROM recording_files r WHERE r.id = ?1 AND r.cleanup_pending = 0
              AND NOT EXISTS (SELECT 1 FROM archive_replicas WHERE recording_id=r.id AND local_evicted!=0)
              AND NOT EXISTS (SELECT 1 FROM storage_recording_retirements WHERE recording_id = r.id AND complete = 0)
@@ -744,7 +744,7 @@ async fn owned_locations(
              AND NOT EXISTS (SELECT 1 FROM storage_volume_moves m JOIN storage_volume_allocations source ON source.operation = m.source_operation
                  WHERE m.phase IN ('published','retiring','complete') AND source.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE)
              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE replace(path, char(92), '/') = replace(r.path, char(92), '/') COLLATE NOCASE AND active = 1)",
+             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE replace(path, char(92), '/') COLLATE NOCASE = replace(r.path, char(92), '/') AND active = 1)",
             [id.as_str()],
         ).await?;
         let row = rows.next().await?.ok_or_else(|| {

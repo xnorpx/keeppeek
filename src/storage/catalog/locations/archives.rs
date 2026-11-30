@@ -111,10 +111,11 @@ pub(super) async fn reserve(
 
 pub(super) async fn pending(
     connection: &turso::Connection,
+    stmt_cache: &mut super::super::StatementCache,
     page: &moves::Page,
 ) -> anyhow::Result<Vec<String>> {
     // ponytail: Both kinds of work share one bounded scan and one local worker.
-    let mut rows = connection.query("SELECT id FROM (
+    let mut rows = stmt_cache.query(connection, "SELECT id FROM (
         SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
         UNION ALL
         SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation

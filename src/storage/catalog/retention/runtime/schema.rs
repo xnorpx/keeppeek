@@ -58,7 +58,7 @@ pub(super) async fn initialize(connection: &turso::Connection) -> Result<()> {
     );
     INSERT OR IGNORE INTO recording_retention_runtime(singleton,generation,settings_json,requested_json,request_pending,complete,cursor,high_water)
         VALUES(1,0,NULL,NULL,0,1,NULL,NULL);
-    CREATE INDEX IF NOT EXISTS recording_retention_pending_files ON recording_files(retention_pending,id);
+    DROP INDEX IF EXISTS recording_retention_pending_files;
     CREATE INDEX IF NOT EXISTS recording_retention_pending_generation ON recording_files(retention_pending,retention_generation,id);
     CREATE INDEX IF NOT EXISTS recording_retention_runtime_deadline
         ON recording_retention_decisions(runtime_generation,expiry_eligible,expiry_at_ms,recording_id);
