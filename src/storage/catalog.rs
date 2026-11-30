@@ -780,20 +780,77 @@ fn connect_configured(
     Ok(connection)
 }
 
+fn connect_location_reader(database: &turso::Database) -> anyhow::Result<turso::Connection> {
+    let connection = connect_configured(database, LOCATION_READER_CACHE_SIZE_KIB)?;
+    pollster::block_on(connection.execute_batch("PRAGMA query_only = 1"))?;
+    Ok(connection)
+}
+
 fn spawn_location_reader(
     database: &turso::Database,
     rx: Receiver<LocationReadCommand>,
     lease: Arc<authority::Lease>,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let connection = connect_configured(database, LOCATION_READER_CACHE_SIZE_KIB)?;
-    pollster::block_on(connection.execute_batch("PRAGMA query_only = 1"))?;
-    let thread = std::thread::Builder::new()
+    let connection = connect_location_reader(database)?;
+    Ok(std::thread::Builder::new()
         .name("recording-catalog-locations".to_owned())
         .spawn(move || {
             let _lease = lease;
             run_location_read_catalog(connection, rx);
-        })?;
-    Ok(thread)
+        })?)
+}
+
+fn spawn_writer_thread(
+    connection: turso::Connection,
+    rx: Receiver<Command>,
+    readers: Arc<readers::Registry>,
+    read_cache: Arc<CatalogReadCache>,
+    lease: Arc<authority::Lease>,
+    semantic_available: Arc<AtomicBool>,
+) -> anyhow::Result<JoinHandle<()>> {
+    Ok(std::thread::Builder::new()
+        .name("recording-catalog".to_owned())
+        .spawn(move || {
+            run_catalog(
+                connection,
+                rx,
+                readers,
+                &read_cache,
+                &lease,
+                &semantic_available,
+            );
+        })?)
+}
+
+fn spawn_search_thread(
+    connection: turso::Connection,
+    rx: Receiver<SearchCommand>,
+    read_cache: Arc<CatalogReadCache>,
+    semantic_available: Arc<AtomicBool>,
+    lease: Arc<authority::Lease>,
+) -> anyhow::Result<JoinHandle<()>> {
+    Ok(std::thread::Builder::new()
+        .name("recording-catalog-search".to_owned())
+        .spawn(move || {
+            let _lease = lease;
+            run_search_catalog(connection, rx, &read_cache, &semantic_available);
+        })?)
+}
+
+fn spawn_backfill_thread(
+    handle: &RecordingCatalogHandle,
+    legacy_recordings: Vec<LegacyRecording>,
+    maintenance_shutdown: &Arc<AtomicBool>,
+) -> anyhow::Result<Option<JoinHandle<()>>> {
+    (!legacy_recordings.is_empty())
+        .then(|| {
+            let (h, s) = (handle.clone(), Arc::clone(maintenance_shutdown));
+            std::thread::Builder::new()
+                .name("recording-catalog-backfill".to_owned())
+                .spawn(move || backfill_legacy_recordings(h, legacy_recordings, s))
+        })
+        .transpose()
+        .map_err(Into::into)
 }
 
 impl RecordingCatalog {
@@ -844,56 +901,42 @@ impl RecordingCatalog {
             retention_shutdown: maintenance_shutdown.clone(),
             semantic_available: Arc::clone(&semantic_available),
         };
-        let (writer_lease, writer_semantic, writer_cache) = (
-            lease.clone(),
-            Arc::clone(&semantic_available),
-            Arc::clone(&read_cache),
-        );
-        let location_read_thread =
-            spawn_location_reader(&database, location_read_rx, Arc::clone(&lease))?;
-        let thread = std::thread::Builder::new()
-            .name("recording-catalog".to_owned())
-            .spawn(move || {
-                run_catalog(
-                    connection,
-                    rx,
-                    readers,
-                    &writer_cache,
-                    &writer_lease,
-                    &writer_semantic,
-                );
-            })?;
-        let (search_semantic, search_cache) =
-            (Arc::clone(&semantic_available), Arc::clone(&read_cache));
-        let search_thread = std::thread::Builder::new()
-            .name("recording-catalog-search".to_owned())
-            .spawn(move || {
-                let _lease = lease;
-                run_search_catalog(
-                    search_connection,
-                    search_rx,
-                    &search_cache,
-                    &search_semantic,
-                );
-            })?;
-        let maintenance = (!legacy_recordings.is_empty())
-            .then(|| {
-                let (h, s) = (handle.clone(), maintenance_shutdown.clone());
-                std::thread::Builder::new()
-                    .name("recording-catalog-backfill".to_owned())
-                    .spawn(move || backfill_legacy_recordings(h, legacy_recordings, s))
-            })
-            .transpose()?;
-
-        Ok(Self {
+        // Construct Self before spawning so Drop joins any already-started workers if a later spawn fails.
+        let mut catalog = Self {
             handle,
-            thread: Some(thread),
+            thread: None,
             maintenance_shutdown,
             retention_connection: Some(retention_connection),
-            maintenance,
-            search_thread: Some(search_thread),
-            location_read_thread: Some(location_read_thread),
-        })
+            maintenance: None,
+            search_thread: None,
+            location_read_thread: None,
+        };
+        catalog.location_read_thread = Some(spawn_location_reader(
+            &database,
+            location_read_rx,
+            Arc::clone(&lease),
+        )?);
+        catalog.thread = Some(spawn_writer_thread(
+            connection,
+            rx,
+            readers,
+            Arc::clone(&read_cache),
+            Arc::clone(&lease),
+            Arc::clone(&semantic_available),
+        )?);
+        catalog.search_thread = Some(spawn_search_thread(
+            search_connection,
+            search_rx,
+            read_cache,
+            semantic_available,
+            lease,
+        )?);
+        catalog.maintenance = spawn_backfill_thread(
+            &catalog.handle,
+            legacy_recordings,
+            &catalog.maintenance_shutdown,
+        )?;
+        Ok(catalog)
     }
 
     fn bootstrap_database(
@@ -4628,6 +4671,15 @@ async fn reconcile_events_batch(
         }
     }
     drop(events);
+    upsert_event_keyframes(connection, stream_id, recording_id, matches).await
+}
+
+async fn upsert_event_keyframes(
+    connection: &turso::Connection,
+    stream_id: &str,
+    recording_id: &str,
+    matches: Vec<(String, i64)>,
+) -> anyhow::Result<()> {
     for (event_id, fragment_sequence) in matches {
         execute_cached(
             connection,
@@ -6589,20 +6641,13 @@ async fn reconcile_events_for_window(
         turso::params![source_id, stream_id, start_ms, end_ms],
     )
     .await?;
+    let fragment_sequence = to_i64(fragment_sequence, "fragment sequence")?;
+    let mut matches = Vec::new();
     while let Some(event) = events.next().await? {
-        execute_cached(
-            connection,
-            UPSERT_EVENT_KEYFRAME_SQL,
-            turso::params![
-                event.get::<String>(0)?,
-                stream_id,
-                recording_id,
-                to_i64(fragment_sequence, "fragment sequence")?,
-            ],
-        )
-        .await?;
+        matches.push((event.get::<String>(0)?, fragment_sequence));
     }
-    Ok(())
+    drop(events);
+    upsert_event_keyframes(connection, stream_id, recording_id, matches).await
 }
 
 pub(crate) const NATIVE_EVENT_CLOSE_BATCH_MAX: usize = 64;
@@ -8562,9 +8607,7 @@ const CATALOG_STATS_SQL: &str = "SELECT
 
 async fn catalog_stats(connection: &turso::Connection) -> anyhow::Result<CatalogStats> {
     // ponytail: Fold 12 full scans into four single-pass aggregate derived tables.
-    let mut rows = query_cached(connection, CATALOG_STATS_SQL, ()).await?;
-    let row = rows
-        .next()
+    let row = query_optional_row_cached(connection, CATALOG_STATS_SQL, ())
         .await?
         .ok_or_else(|| anyhow::anyhow!("catalog statistics query returned no row"))?;
     Ok(CatalogStats {
@@ -10717,6 +10760,13 @@ pub(crate) mod tests {
         });
     }
 
+    async fn pragma_i64(connection: &turso::Connection, pragma: &str) -> i64 {
+        let mut rows = connection.query(pragma, ()).await.unwrap();
+        let value = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+        while rows.next().await.unwrap().is_some() {}
+        value
+    }
+
     #[test]
     fn open_catalog_configures_writer_reader_and_retention_page_caches() {
         let root = test_dir("turso-open-page-cache");
@@ -10728,17 +10778,28 @@ pub(crate) mod tests {
             let (database, lease) = RecordingCatalog::bootstrap_database(&db_path, None).unwrap();
             let writer = connect_configured(&database, WRITER_CACHE_SIZE_KIB).unwrap();
             let reader = connect_configured(&database, READER_CACHE_SIZE_KIB).unwrap();
-            let mut w_rows = writer.query("PRAGMA cache_size", ()).await.unwrap();
+            let loc_reader = connect_location_reader(&database).unwrap();
             assert_eq!(
-                w_rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                pragma_i64(&writer, "PRAGMA cache_size").await,
                 -i64::from(WRITER_CACHE_SIZE_KIB.get())
             );
-            let mut r_rows = reader.query("PRAGMA cache_size", ()).await.unwrap();
             assert_eq!(
-                r_rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                pragma_i64(&reader, "PRAGMA cache_size").await,
                 -i64::from(READER_CACHE_SIZE_KIB.get())
             );
-            drop((w_rows, r_rows, writer, reader));
+            assert_eq!(
+                pragma_i64(&loc_reader, "PRAGMA cache_size").await,
+                -i64::from(LOCATION_READER_CACHE_SIZE_KIB.get())
+            );
+            assert_eq!(pragma_i64(&loc_reader, "PRAGMA temp_store").await, 2);
+            assert_eq!(pragma_i64(&loc_reader, "PRAGMA query_only").await, 1);
+            assert!(
+                loc_reader
+                    .execute_batch("CREATE TABLE query_only_probe(id INTEGER)")
+                    .await
+                    .is_err()
+            );
+            drop((writer, reader, loc_reader));
             let retention = retention::connect(&database, Arc::new(lease)).unwrap();
             assert_eq!(
                 retention.page_cache_kib().unwrap(),
@@ -10841,21 +10902,15 @@ mod turso_profile_tests {
         let dml_cases = [
             ("reserve", locations::RESERVE_ALLOCATION_SQL),
             ("upsert_recording", UPSERT_RECORDING_SQL),
-            (
-                "grow_allocation",
-                "UPDATE storage_volume_allocations SET bytes = ?2 WHERE operation = ?1 AND state = 'reserved'",
-            ),
+            ("grow_allocation", locations::GROW_ALLOCATION_SQL),
             (
                 "materialize_allocation",
-                "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1",
+                locations::MATERIALIZE_ALLOCATION_SQL,
             ),
             ("insert_fragment", INSERT_FRAGMENT_SQL),
             ("insert_keyframe", INSERT_KEYFRAME_SQL),
             ("finalize_recording", locations::FINALIZE_RECORDING_SQL),
-            (
-                "publish_allocation",
-                "UPDATE storage_volume_allocations SET state = 'published', bytes = ?2, file_identity = ?3, digest = ?4, location_revision = ?5 WHERE operation = ?1 AND state = 'reserved'",
-            ),
+            ("publish_allocation", locations::PUBLISH_ALLOCATION_SQL),
             (
                 "cancel_allocation",
                 "UPDATE storage_volume_allocations SET state = 'cancelled' WHERE operation = ?1",
@@ -11154,12 +11209,25 @@ mod turso_profile_tests {
             reconcile_events_batch(&conn, "cam-1", "main", "rec-1", &many)
                 .await
                 .unwrap();
+            insert_reconcile_test_event(&conn, "e-neg", Some("main"), -75).await;
+            insert_reconcile_test_event(&conn, "e-max", Some("main"), i64::MAX - 10).await;
+            reconcile_events_batch(
+                &conn,
+                "cam-1",
+                "main",
+                "rec-1",
+                &[(80, -100, -50), (81, i64::MAX - 50, i64::MAX)],
+            )
+            .await
+            .unwrap();
             let links = read_event_links(&conn).await;
             assert_eq!(
                 links,
                 BTreeMap::from([
                     ("e-far".to_owned(), 2),
                     ("e-many".to_owned(), 74),
+                    ("e-max".to_owned(), 81),
+                    ("e-neg".to_owned(), 80),
                     ("e-start".to_owned(), 1),
                 ])
             );

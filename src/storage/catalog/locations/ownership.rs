@@ -15,6 +15,8 @@ pub(in crate::storage::catalog) const LOOKUP_SQL: &str =
        AND NOT EXISTS (SELECT 1 FROM storage_volume_moves m
            WHERE m.source_operation = a.operation AND m.phase IN ('published','retiring','complete'))";
 
+pub(in crate::storage::catalog) const PUBLISH_ALLOCATION_SQL: &str = "UPDATE storage_volume_allocations SET state = 'published', bytes = ?2, file_identity = ?3, digest = ?4, location_revision = 1 WHERE operation = ?1 AND state = 'reserved'";
+
 /// Evidence captured from the pinned, synchronized destination before publication.
 /// The owner must verify the digest and identity through the same opened handle.
 #[derive(Clone, PartialEq, Eq)]
@@ -184,7 +186,7 @@ pub(super) async fn publish(
     validate_recording_location(connection, &object, &publication.operation).await?;
     execute_cached(
         connection,
-        "UPDATE storage_volume_allocations SET state = 'published', bytes = ?2, file_identity = ?3, digest = ?4, location_revision = 1 WHERE operation = ?1 AND state = 'reserved'",
+        PUBLISH_ALLOCATION_SQL,
         turso::params![
             publication.operation.clone(),
             to_i64(publication.bytes, "publication bytes")?,

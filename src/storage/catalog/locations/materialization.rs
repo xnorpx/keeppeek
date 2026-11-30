@@ -30,6 +30,8 @@ pub(super) async fn migrate(connection: &turso::Connection) -> anyhow::Result<()
     Ok(())
 }
 
+pub(in crate::storage::catalog) const MATERIALIZE_ALLOCATION_SQL: &str = "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1";
+
 pub(super) async fn checkpoint(
     connection: &turso::Connection,
     materialized: &Materialization,
@@ -68,7 +70,7 @@ pub(super) async fn checkpoint(
     if previous != materialized.bytes || identity.is_none() {
         execute_cached(
             connection,
-            "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1",
+            MATERIALIZE_ALLOCATION_SQL,
             turso::params![
                 materialized.operation.clone(),
                 to_i64(materialized.bytes, "materialized bytes")?,

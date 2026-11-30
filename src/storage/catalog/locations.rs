@@ -21,9 +21,11 @@ pub use materialization::Materialization;
 mod ownership;
 mod removal;
 #[cfg(test)]
-pub(super) use growth::USAGE_SQL;
+pub(super) use growth::{GROW_ALLOCATION_SQL, USAGE_SQL};
 #[cfg(test)]
-pub(super) use ownership::{FINALIZE_RECORDING_SQL, LOOKUP_SQL};
+pub(super) use materialization::MATERIALIZE_ALLOCATION_SQL;
+#[cfg(test)]
+pub(super) use ownership::{FINALIZE_RECORDING_SQL, LOOKUP_SQL, PUBLISH_ALLOCATION_SQL};
 pub use ownership::{Location, Publication};
 
 const MAX_BINDINGS: i64 = 37;

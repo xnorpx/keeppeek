@@ -4,6 +4,9 @@ use super::{
     to_i64, to_u64,
 };
 
+pub(in crate::storage::catalog) const GROW_ALLOCATION_SQL: &str =
+    "UPDATE storage_volume_allocations SET bytes = ?2 WHERE operation = ?1 AND state = 'reserved'";
+
 pub(super) async fn grow(connection: &turso::Connection, growth: &Growth) -> anyhow::Result<Reply> {
     super::moves::ensure_writable(connection, &growth.operation).await?;
     super::images::retirement::ensure_writable(connection, &growth.operation).await?;
@@ -43,8 +46,11 @@ pub(super) async fn grow(connection: &turso::Connection, growth: &Growth) -> any
     admission(connection, &allocation, false).await?;
     execute_cached(
         connection,
-        "UPDATE storage_volume_allocations SET bytes = ?2 WHERE operation = ?1 AND state = 'reserved'",
-        turso::params![growth.operation.clone(), to_i64(growth.bytes, "allocation bytes")?],
+        GROW_ALLOCATION_SQL,
+        turso::params![
+            growth.operation.clone(),
+            to_i64(growth.bytes, "allocation bytes")?
+        ],
     )
     .await?;
     bump_revision(connection).await?;

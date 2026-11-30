@@ -1,6 +1,33 @@
 use super::*;
 use crate::storage::catalog::{RecordingCatalog, tests::test_dir};
 
+fn assert_channel_lost_ack_and_disconnect<T: Send + 'static>(
+    handle: &RecordingCatalogHandle,
+    rx: mpsc::Receiver<T>,
+    request: Request,
+    expected_msg: &'static str,
+    drop_reply: impl FnOnce(T) + Send + 'static,
+) {
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let cmd = rx.recv_timeout(Duration::from_secs(2)).expect(expected_msg);
+            drop_reply(cmd);
+        });
+        assert!(
+            handle
+                .volume_location(request.clone())
+                .unwrap_err()
+                .is::<UnconfirmedOutcome>()
+        );
+    });
+    assert!(
+        !handle
+            .volume_location(request)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
+}
+
 #[test]
 fn volume_location_distinguishes_a_lost_acknowledgement_from_an_unavailable_catalog() {
     let (write_tx, write_rx) = mpsc::sync_channel(1);
@@ -21,58 +48,30 @@ fn volume_location_distinguishes_a_lost_acknowledgement_from_an_unavailable_cata
             .is::<UnconfirmedOutcome>()
     );
     let _ = location_read_rx.recv().unwrap();
-
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let crate::storage::catalog::LocationReadCommand::Execute { reply, .. } =
-                location_read_rx
-                    .recv_timeout(Duration::from_secs(2))
-                    .unwrap()
-            else {
-                panic!("expected location read request");
-            };
-            drop(reply);
-        });
-        assert!(
-            handle
-                .volume_location(Request::Revision)
-                .unwrap_err()
-                .is::<UnconfirmedOutcome>()
-        );
-    });
-    assert!(
-        !handle
-            .volume_location(Request::Revision)
-            .unwrap_err()
-            .is::<UnconfirmedOutcome>()
+    assert_channel_lost_ack_and_disconnect(
+        &handle,
+        location_read_rx,
+        Request::Revision,
+        "expected location read request",
+        |cmd| match cmd {
+            crate::storage::catalog::LocationReadCommand::Execute { reply, .. } => drop(reply),
+            crate::storage::catalog::LocationReadCommand::Shutdown => unreachable!(),
+        },
     );
-
     let drain = Request::SetDraining {
         volume: "v1".into(),
         generation: 1,
         draining: true,
     };
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let crate::storage::catalog::Command::VolumeLocation { reply, .. } =
-                write_rx.recv_timeout(Duration::from_secs(2)).unwrap()
-            else {
-                panic!("expected mutating volume location request");
-            };
-            drop(reply);
-        });
-        assert!(
-            handle
-                .volume_location(drain.clone())
-                .unwrap_err()
-                .is::<UnconfirmedOutcome>()
-        );
-    });
-    assert!(
-        !handle
-            .volume_location(drain)
-            .unwrap_err()
-            .is::<UnconfirmedOutcome>()
+    assert_channel_lost_ack_and_disconnect(
+        &handle,
+        write_rx,
+        drain,
+        "expected mutating volume location request",
+        |cmd| match cmd {
+            crate::storage::catalog::Command::VolumeLocation { reply, .. } => drop(reply),
+            _ => unreachable!(),
+        },
     );
 }
 

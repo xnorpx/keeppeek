@@ -646,7 +646,11 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    async fn seed_workload_recordings(conn: &turso::Connection, vol_root_str: &str, policy: &str) {
+    async fn seed_workload_allocations_and_files(
+        conn: &turso::Connection,
+        vol_root_str: &str,
+        policy: &str,
+    ) {
         let mut s_alloc = conn
             .prepare(
                 "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state,file_identity,digest,location_revision)
@@ -667,26 +671,15 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut s_cov_f = conn
-            .prepare("INSERT INTO recording_coverage_files(recording_id,stream_id,source_id,logical_stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES (?1,'cam-0/main','cam-0','main',10,1024,10000,?2)")
-            .await
-            .unwrap();
-        let mut s_cov_r = conn
-            .prepare("INSERT INTO recording_coverage_ranges(recording_id,start_ms,end_ms) VALUES (?1,?2,?3)")
-            .await
-            .unwrap();
-        let mut s_recov = conn
-            .prepare("INSERT INTO storage_recording_recovery(operation,recording_id,mode,original_bytes,retained_bytes,last_sequence,file_identity,digest,complete,acknowledged) VALUES (?1,?2,'seal',1024,1024,1,'fid',?3,1,1)")
-            .await
-            .unwrap();
         let digest = vec![7_u8; 32];
         for i in 0..2_000_i64 {
-            let op = format!("seed-op-{i:05}");
-            let rec = format!("seed-rec-{i:05}");
-            let rel = format!("f{i:05}.mp4");
+            let (op, rec, rel) = (
+                format!("seed-op-{i:05}"),
+                format!("seed-rec-{i:05}"),
+                format!("f{i:05}.mp4"),
+            );
             let dest = format!("{vol_root_str}/{rel}");
-            let start = i * 10_000;
-            let end = start + 10_000;
+            let (start, end) = (i * 10_000, i * 10_000 + 10_000);
             s_alloc
                 .execute(turso::params![
                     op.as_str(),
@@ -705,6 +698,26 @@ mod tests {
                 .execute(turso::params![rec.as_str(), start, end, dest.as_str()])
                 .await
                 .unwrap();
+        }
+    }
+
+    async fn seed_workload_coverage_and_recovery(conn: &turso::Connection) {
+        let mut s_cov_f = conn
+            .prepare("INSERT INTO recording_coverage_files(recording_id,stream_id,source_id,logical_stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES (?1,'cam-0/main','cam-0','main',10,1024,10000,?2)")
+            .await
+            .unwrap();
+        let mut s_cov_r = conn
+            .prepare("INSERT INTO recording_coverage_ranges(recording_id,start_ms,end_ms) VALUES (?1,?2,?3)")
+            .await
+            .unwrap();
+        let mut s_recov = conn
+            .prepare("INSERT INTO storage_recording_recovery(operation,recording_id,mode,original_bytes,retained_bytes,last_sequence,file_identity,digest,complete,acknowledged) VALUES (?1,?2,'seal',1024,1024,1,'fid',?3,1,1)")
+            .await
+            .unwrap();
+        let digest = vec![7_u8; 32];
+        for i in 0..2_000_i64 {
+            let (op, rec) = (format!("seed-op-{i:05}"), format!("seed-rec-{i:05}"));
+            let (start, end) = (i * 10_000, i * 10_000 + 10_000);
             s_cov_f
                 .execute(turso::params![rec.as_str(), end])
                 .await
@@ -781,7 +794,8 @@ mod tests {
             )
             .await
             .unwrap();
-            seed_workload_recordings(&conn, &vol_root_str, &policy).await;
+            seed_workload_allocations_and_files(&conn, &vol_root_str, &policy).await;
+            seed_workload_coverage_and_recovery(&conn).await;
             seed_workload_fragments_and_events(&conn).await;
             conn.execute_batch("COMMIT").await.unwrap();
         });
@@ -849,6 +863,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct LifecycleSamples {
         wall: Duration,
         reserve: Vec<Duration>,
@@ -861,103 +876,110 @@ mod tests {
         legacy: Vec<Duration>,
     }
 
+    fn bench_prepare_recording(
+        handle: &RecordingCatalogHandle,
+        vol_root: &Path,
+        index: u64,
+        op: &str,
+        rec: &str,
+        samples: &mut LifecycleSamples,
+    ) {
+        let rel = format!("bench-{index:04}.mp4");
+        let t = Instant::now();
+        handle
+            .volume_location(Request::Reserve(Allocation {
+                operation: op.to_owned(),
+                object: Object {
+                    kind: Kind::Recording,
+                    id: rec.to_owned(),
+                },
+                volume: "v1".into(),
+                generation: 1,
+                relative_key: rel.clone(),
+                bytes: 512,
+                capacity: bench_capacity(handle),
+            }))
+            .unwrap();
+        samples.reserve.push(t.elapsed());
+        let t = Instant::now();
+        handle
+            .upsert_recording(CatalogRecording {
+                id: rec.to_owned(),
+                stream_id: "cam-0/main".into(),
+                source_id: Some("cam-0".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms: 50_000_000 + i64::try_from(index).unwrap() * 20_000,
+                ended_at_ms: None,
+                path: vol_root.join(&rel).to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 100,
+                finalized: false,
+            })
+            .unwrap();
+        samples.upsert.push(t.elapsed());
+    }
+
+    fn run_single_lifecycle_iteration(
+        handle: &RecordingCatalogHandle,
+        vol_root: &Path,
+        index: u64,
+        samples: &mut LifecycleSamples,
+    ) {
+        let (op, rec) = (
+            format!("bench-op-{index:04}"),
+            format!("bench-rec-{index:04}"),
+        );
+        bench_prepare_recording(handle, vol_root, index, &op, &rec, samples);
+        let t = Instant::now();
+        handle
+            .volume_location(Request::Grow(Growth {
+                operation: op.clone(),
+                bytes: 4096,
+                capacity: bench_capacity(handle),
+            }))
+            .unwrap();
+        samples.grow.push(t.elapsed());
+        let t = Instant::now();
+        handle
+            .volume_location(Request::Materialize(Materialization {
+                operation: op.clone(),
+                bytes: 2048,
+                file_identity: format!("fid-{index}"),
+            }))
+            .unwrap();
+        samples.materialize.push(t.elapsed());
+        insert_benchmark_fragments(handle, &rec, index, &mut samples.batch);
+        let t = Instant::now();
+        handle
+            .volume_location(Request::Finalize(Publication {
+                operation: op,
+                bytes: 2048,
+                file_identity: format!("fid-{index}"),
+                digest: [9_u8; 32],
+            }))
+            .unwrap();
+        samples.finalize.push(t.elapsed());
+        let t = Instant::now();
+        handle
+            .volume_location_read_only_retried(Request::Usage, None)
+            .unwrap();
+        samples.usage.push(t.elapsed());
+        let t = Instant::now();
+        assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
+        samples.legacy.push(t.elapsed());
+    }
+
     fn run_lifecycle_benchmark(
         handle: &RecordingCatalogHandle,
         vol_root: &Path,
     ) -> LifecycleSamples {
-        let (mut reserve, mut upsert, mut grow, mut materialize) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut batch, mut finalize, mut usage, mut legacy) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut samples = LifecycleSamples::default();
         let started = Instant::now();
         for i in 0..50_u64 {
-            let (op, rec, rel) = (
-                format!("bench-op-{i:04}"),
-                format!("bench-rec-{i:04}"),
-                format!("bench-{i:04}.mp4"),
-            );
-            let c = bench_capacity(handle);
-            let t = Instant::now();
-            handle
-                .volume_location(Request::Reserve(Allocation {
-                    operation: op.clone(),
-                    object: Object {
-                        kind: Kind::Recording,
-                        id: rec.clone(),
-                    },
-                    volume: "v1".into(),
-                    generation: 1,
-                    relative_key: rel.clone(),
-                    bytes: 512,
-                    capacity: c,
-                }))
-                .unwrap();
-            reserve.push(t.elapsed());
-            let t = Instant::now();
-            handle
-                .upsert_recording(CatalogRecording {
-                    id: rec.clone(),
-                    stream_id: "cam-0/main".into(),
-                    source_id: Some("cam-0".into()),
-                    logical_stream_id: Some("main".into()),
-                    started_at_ms: 50_000_000 + i64::try_from(i).unwrap() * 20_000,
-                    ended_at_ms: None,
-                    path: vol_root.join(&rel).to_string_lossy().into_owned(),
-                    init_offset: 0,
-                    init_len: 100,
-                    finalized: false,
-                })
-                .unwrap();
-            upsert.push(t.elapsed());
-            let t = Instant::now();
-            handle
-                .volume_location(Request::Grow(Growth {
-                    operation: op.clone(),
-                    bytes: 4096,
-                    capacity: bench_capacity(handle),
-                }))
-                .unwrap();
-            grow.push(t.elapsed());
-            let t = Instant::now();
-            handle
-                .volume_location(Request::Materialize(Materialization {
-                    operation: op.clone(),
-                    bytes: 2048,
-                    file_identity: format!("fid-{i}"),
-                }))
-                .unwrap();
-            materialize.push(t.elapsed());
-            insert_benchmark_fragments(handle, &rec, i, &mut batch);
-            let t = Instant::now();
-            handle
-                .volume_location(Request::Finalize(Publication {
-                    operation: op,
-                    bytes: 2048,
-                    file_identity: format!("fid-{i}"),
-                    digest: [9_u8; 32],
-                }))
-                .unwrap();
-            finalize.push(t.elapsed());
-            let t = Instant::now();
-            handle
-                .volume_location_read_only_retried(Request::Usage, None)
-                .unwrap();
-            usage.push(t.elapsed());
-            let t = Instant::now();
-            assert_eq!(handle.legacy_recording_bytes().unwrap(), 0);
-            legacy.push(t.elapsed());
+            run_single_lifecycle_iteration(handle, vol_root, i, &mut samples);
         }
-        LifecycleSamples {
-            wall: started.elapsed(),
-            reserve,
-            upsert,
-            grow,
-            materialize,
-            batch,
-            finalize,
-            usage,
-            legacy,
-        }
+        samples.wall = started.elapsed();
+        samples
     }
 
     fn run_read_benchmark(handle: &RecordingCatalogHandle) {
