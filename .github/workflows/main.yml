@@ -443,7 +443,7 @@ jobs:
 
   main-gate:
     name: Main Extended Gate
-    if: always() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     needs:
       [
         slow-rust,

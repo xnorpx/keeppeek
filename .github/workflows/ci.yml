@@ -72,7 +72,7 @@ jobs:
           has_match() {
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
-          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build\.rs|godzilla\.py|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
+          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build\.rs|build_support/|godzilla\.py|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
           ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/ci\.yml)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|\.github/workflows/ci\.yml)')"
@@ -709,7 +709,7 @@ jobs:
 
   rust-compatibility-gate:
     name: Build & Test (${{ matrix.os }})
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [changes, rust-build, rust-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1167,7 +1167,7 @@ jobs:
 
   ui-e2e:
     name: UI E2E (${{ matrix.shard }}/4)
-    if: always() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success' && needs.ui-authentication-e2e-build.result == 'success'
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success' && needs.ui-authentication-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build, ui-authentication-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1222,7 +1222,7 @@ jobs:
 
   ui-playback-performance:
     name: UI Playback Performance
-    if: always() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success'
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1261,7 +1261,7 @@ jobs:
 
   home-assistant-container:
     name: Home Assistant Container
-    if: always() && (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') && needs.ui-e2e-build.result == 'success'
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') && needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1315,7 +1315,7 @@ jobs:
 
   external-analysis-conformance:
     name: External Analysis Conformance
-    if: always() && (github.event_name == 'push' || needs.changes.outputs.python == 'true') && needs.ui-e2e-build.result == 'success'
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.python == 'true') && needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1392,7 +1392,7 @@ jobs:
 
   ui-gate:
     name: UI (windows-latest)
-    if: always()
+    if: ${{ !cancelled() }}
     needs:
       [
         changes,
@@ -1573,7 +1573,7 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.container == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1632,7 +1632,7 @@ jobs:
 
   quality-report:
     name: Quality Report
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs:
       [
         fmt,
