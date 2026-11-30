@@ -1542,7 +1542,7 @@
 									{#each qualityOptions as option (option.value)}
 										<button
 											type="button"
-											class="min-h-11 min-w-9 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
+											class="min-h-11 min-w-11 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:h-7 lg:min-h-0 lg:min-w-0 lg:px-2 {focusQuality ===
 											option.value
 												? 'bg-primary text-on-primary'
 												: 'text-text-muted hover:bg-raised hover:text-foreground'}"

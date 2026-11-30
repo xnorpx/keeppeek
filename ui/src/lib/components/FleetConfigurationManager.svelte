@@ -796,7 +796,7 @@
 						>
 					</div>
 					<div
-						class="grid grid-cols-1 gap-px overflow-hidden border-y border-hairline bg-hairline md:grid-cols-5 sm:grid-cols-2"
+						class="grid grid-cols-1 gap-px overflow-hidden border-y border-hairline bg-hairline md:grid-cols-5"
 					>
 						<div class="bg-background p-3">
 							<p class="font-mono text-2xs tracking-caps text-text-faint">BACKEND</p>
