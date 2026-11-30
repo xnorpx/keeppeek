@@ -88,6 +88,105 @@ fn read_only_speaker_ability_requires_matching_request_header_and_extension() {
     }
 }
 
+#[test]
+fn read_only_speaker_ability_accepts_empty_extension_only_on_channel_zero() {
+    use session::{BcSession, Command, Event, Input, Output, SessionState};
+
+    let now = Instant::now();
+    let fdx_body = br#"<body><TalkAbility version="1.1"><duplexList><duplex>FDX</duplex></duplexList><audioStreamModeList><audioStreamMode>followVideoStream</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><priority>0</priority><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>1024</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#;
+
+    for (channel, header_channel, matched_request, expected) in [
+        (0_u8, 0_u8, true, true),
+        (0_u8, 1_u8, true, false),
+        (0_u8, 0_u8, false, false),
+        (3_u8, 3_u8, true, false),
+    ] {
+        let mut session = BcSession::default_client(now);
+        session.set_state(SessionState::Connected);
+        session
+            .handle_input(Input::Command(Command::ReadTalkAbility { channel }))
+            .unwrap();
+        let sent = drain_tcp_sends(&mut session);
+        let (header, _) = PacketHeader::parse(&sent).unwrap();
+        let mut reply = make_wire_message(
+            COMMAND_TALK_CAPABILITIES,
+            fdx_body,
+            make_status(BC_CLASS_MODERN_EXT, 200),
+            Some(0),
+        );
+        reply[12] = header_channel;
+        let number = if matched_request {
+            header.message_number()
+        } else {
+            0
+        };
+        reply[14..16].copy_from_slice(&number.to_le_bytes());
+        session.handle_input(Input::TcpData(now, &reply)).unwrap();
+        let mut buffer = [0; 4096];
+        let mut verified = false;
+        loop {
+            match session.poll_output(&mut buffer).unwrap() {
+                Output::Event(Event::ReadTalkAbility(value)) => {
+                    let config = value.select_adpcm(channel).unwrap();
+                    assert_eq!(config.duplex.as_str(), "FDX");
+                    assert!(config.is_full_duplex());
+                    verified = true;
+                }
+                Output::Event(_) => {}
+                Output::Timeout(_) => break,
+                Output::TcpSend { .. } => panic!("read-only discovery sent another command"),
+            }
+        }
+        assert_eq!(verified, expected);
+    }
+}
+
+#[test]
+fn talkback_send_adpcm_rolls_over_sequence_at_u16_max() {
+    use session::{BcSession, Command, Input, Output, SessionState};
+    use stream::{StreamSubscription, StreamType};
+
+    let now = Instant::now();
+    let mut session = BcSession::default_client(now);
+    session.set_state(SessionState::Connected);
+    session
+        .handle_input(Input::Command(Command::SubscribeStream(
+            StreamSubscription {
+                channel: 0,
+                stream_type: StreamType::Extern,
+                expected_width: 0,
+                expected_height: 0,
+            },
+        )))
+        .unwrap();
+    drain_tcp_sends(&mut session);
+    let ack = make_wire_message(
+        COMMAND_STREAM,
+        br#"<body><Preview version="1.1"><channelId>0</channelId><handle>1024</handle><streamType>externStream</streamType></Preview></body>"#,
+        make_status(BC_CLASS_MODERN_EXT, 200),
+        Some(0),
+    );
+    session.handle_input(Input::TcpData(now, &ack)).unwrap();
+    let mut buf = [0_u8; 4096];
+    while let Output::Event(_) = session.poll_output(&mut buf).unwrap() {}
+
+    for seq in [u16::MAX, 0_u16] {
+        session
+            .handle_input(Input::Command(Command::Talk(TalkCommand::SendAdpcm {
+                channel: 0,
+                sequence: seq,
+                data: vec![0; 8],
+            })))
+            .unwrap();
+        let wire = drain_tcp_sends(&mut session);
+        let (header, hdr_len) = PacketHeader::parse(&wire).unwrap();
+        assert_eq!(header.msg_id, COMMAND_TALK);
+        let ext_len = header.extension.unwrap() as usize;
+        let frame = &wire[hdr_len + ext_len..hdr_len + header.body_len as usize];
+        assert_eq!(u16::from_le_bytes([frame[10], frame[11]]), seq);
+    }
+}
+
 // ── Wire message helpers ─────────────────────────────────────────────
 
 /// Build a complete wire message with BC header + body.

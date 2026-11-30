@@ -1176,7 +1176,10 @@ impl ReolinkClient {
                 .and_then(|value| u8::try_from(value).ok())
         };
         let auto_reply = self
-            .api_call("GetAutoReply", Some(serde_json::json!({})))
+            .api_call(
+                "GetAutoReply",
+                Some(serde_json::json!({ "channel": channel })),
+            )
             .ok()
             .is_some_and(|reply| {
                 reply_channel_matches(&reply, channel)
@@ -1225,7 +1228,10 @@ impl ReolinkClient {
 
     fn get_audio_assets(&self, channel: u32) -> ReolinkDoorbellCapabilities {
         let files = self
-            .api_call("GetAudioFileList", Some(serde_json::json!({})))
+            .api_call(
+                "GetAudioFileList",
+                Some(serde_json::json!({ "channel": channel })),
+            )
             .ok();
         let files = files
             .as_ref()
@@ -1244,7 +1250,10 @@ impl ReolinkClient {
             Vec::new()
         };
         let chimes = self
-            .api_call("GetDingDongList", Some(serde_json::json!({})))
+            .api_call(
+                "GetDingDongList",
+                Some(serde_json::json!({ "channel": channel })),
+            )
             .ok();
         let chime_assets = doorbell_assets(
             chimes
@@ -1369,6 +1378,8 @@ impl ReolinkClient {
                 > 0
         };
 
+        let two_way_audio = talk_ability_enabled(&ability, channel_ability, channel);
+
         Ok(CameraCapabilities {
             ptz: has("ptz") || chn_has("ptz"),
             audio: chn_has("audioCfg") || has("audioCfg") || chn_has("audio"),
@@ -1376,7 +1387,7 @@ impl ReolinkClient {
             recording: has("record") || chn_has("recCfg"),
             analytics: chn_has("aiTrack") || chn_has("ai"),
             imaging: chn_has("image"),
-            two_way_audio: chn_has("talkCfg") || has("talkCfg"),
+            two_way_audio,
             quick_replies: Vec::new(),
             chimes: Vec::new(),
         })
@@ -1936,18 +1947,26 @@ impl ReolinkClient {
     }
 
     pub fn quick_reply_play(&self, channel: u32, file_id: &str) -> anyhow::Result<()> {
+        let id = file_id
+            .parse::<u64>()
+            .map_or_else(|_| Value::String(file_id.to_owned()), Value::from);
         let param = serde_json::json!({
             "channel": channel,
-            "fileId": file_id,
+            "id": id,
         });
         self.api_call("QuickReplyPlay", Some(param))?;
         Ok(())
     }
 
-    pub fn ding_dong_play(&self, chime_id: &str) -> anyhow::Result<()> {
+    pub fn ding_dong_play(&self, channel: u32, chime_id: &str) -> anyhow::Result<()> {
+        let id = chime_id
+            .parse::<u64>()
+            .map_or_else(|_| Value::String(chime_id.to_owned()), Value::from);
         let param = serde_json::json!({
-            "id": chime_id,
-            "type": "play",
+            "channel": channel,
+            "id": id,
+            "option": 4,
+            "musicId": 0,
         });
         self.api_call("DingDongOpt", Some(param))?;
         Ok(())
@@ -2181,14 +2200,6 @@ impl ReolinkClient {
             }
         }
 
-        for profile in &mut profiles {
-            profile.snapshot_uri = Some(format!(
-                "{}?cmd=Snap&channel=0&token={}",
-                client.base_url,
-                client.token.as_deref().unwrap_or("")
-            ));
-        }
-
         let imaging = match (image_settings, ir_mode) {
             (Some(mut img), ir) => {
                 img.ir_cut_filter = ir;
@@ -2417,6 +2428,36 @@ fn doorbell_assets(
         .into_iter()
         .filter_map(|(id, name)| Some((id, name?.to_owned())))
         .collect()
+}
+
+fn talk_ability_enabled(ability: &Value, channel_ability: Option<&Value>, channel: u32) -> bool {
+    let channel_count = ability
+        .get("abilityChn")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let channel_defines_talk =
+        channel_ability.is_some_and(|ch| ch.get("talkCfg").is_some() || ch.get("talk").is_some());
+    if channel_defines_talk {
+        return talk_ability_permitted(channel_ability, "talkCfg")
+            || talk_ability_permitted(channel_ability, "talk");
+    }
+    // Standalone single-channel cameras report talk capability at top level with ver > 0.
+    channel == 0
+        && channel_count <= 1
+        && (talk_ability_permitted(Some(ability), "talkCfg")
+            || talk_ability_permitted(Some(ability), "talk"))
+}
+
+fn talk_ability_permitted(entry: Option<&Value>, key: &str) -> bool {
+    let Some(item) = entry.and_then(|value| value.get(key)) else {
+        return false;
+    };
+    let permit = item.get("permit").and_then(Value::as_u64).unwrap_or(0) > 0;
+    let version = item
+        .get("ver")
+        .and_then(Value::as_u64)
+        .is_none_or(|ver| ver > 0);
+    permit && version
 }
 
 fn reply_channel_matches(value: &Value, channel: u32) -> bool {
@@ -3428,6 +3469,177 @@ mod tests {
         assert_eq!(
             find_reolink_gop_range(Some(&ranges), &unmatched, "subStream"),
             None
+        );
+    }
+
+    #[test]
+    fn ability_requires_positive_talk_version_and_prevents_nvr_bleed() {
+        use std::io::Read;
+
+        let server = rouille::Server::new("127.0.0.1:0", |request| {
+            let mut body = String::new();
+            request.data().unwrap().read_to_string(&mut body).unwrap();
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            let user = payload[0]["param"]["User"]["userName"]
+                .as_str()
+                .unwrap_or("");
+            let ability = match user {
+                "rlc811a" => serde_json::json!({
+                    "Ability": {
+                        "talk": { "permit": 4, "ver": 1 },
+                        "abilityChn": [{ "live": { "permit": 1 } }]
+                    }
+                }),
+                "rlc820a" => serde_json::json!({
+                    "Ability": {
+                        "talk": { "permit": 4, "ver": 0 },
+                        "abilityChn": [{ "live": { "permit": 1 } }]
+                    }
+                }),
+                "rlc410" => serde_json::json!({
+                    "Ability": {
+                        "talk": { "permit": 0, "ver": 0 },
+                        "abilityChn": [{ "live": { "permit": 1 } }]
+                    }
+                }),
+                _ => serde_json::json!({
+                    "Ability": {
+                        "talk": { "permit": 4, "ver": 1 },
+                        "abilityChn": [
+                            { "channel": 0, "live": { "permit": 1 } },
+                            { "channel": 1, "talk": { "permit": 4, "ver": 1 } }
+                        ]
+                    }
+                }),
+            };
+            rouille::Response::json(&serde_json::json!([
+                { "cmd": "GetAbility", "code": 0, "value": ability }
+            ]))
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let client = ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(port));
+
+        assert!(
+            client
+                .get_ability_for_channel("rlc811a", 0)
+                .unwrap()
+                .two_way_audio
+        );
+        assert!(
+            !client
+                .get_ability_for_channel("rlc820a", 0)
+                .unwrap()
+                .two_way_audio
+        );
+        assert!(
+            !client
+                .get_ability_for_channel("rlc410", 0)
+                .unwrap()
+                .two_way_audio
+        );
+        assert!(
+            !client
+                .get_ability_for_channel("nvr", 0)
+                .unwrap()
+                .two_way_audio
+        );
+        assert!(
+            client
+                .get_ability_for_channel("nvr", 1)
+                .unwrap()
+                .two_way_audio
+        );
+
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn connect_never_embeds_session_token_in_serialized_camera() {
+        const CANARY: &str = "CANARY_REOLINK_CONNECT_TOKEN";
+        let server = rouille::Server::new("127.0.0.1:0", |request| {
+            let command = request.get_param("cmd").unwrap_or_default();
+            let value = match command.as_str() {
+                "Login" => serde_json::json!({ "Token": { "name": CANARY } }),
+                "GetDevInfo" => serde_json::json!({ "DevInfo": { "model": "RLC-811A" } }),
+                "GetEnc" => serde_json::json!({
+                    "Enc": {
+                        "channel": 0,
+                        "audio": 1,
+                        "mainStream": { "size": "3840*2160", "frameRate": 25, "vType": "h265" },
+                        "subStream": { "size": "640*360", "frameRate": 15, "vType": "h264" }
+                    }
+                }),
+                "GetAbility" => serde_json::json!({
+                    "Ability": { "talk": { "permit": 4, "ver": 1 }, "abilityChn": [{}] }
+                }),
+                _ => serde_json::json!({}),
+            };
+            rouille::Response::json(&serde_json::json!([
+                { "cmd": command, "code": 0, "value": value }
+            ]))
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let config: crate::cameras::CameraConfig = toml::from_str(&format!(
+            "ip = '127.0.0.1'\nusername = 'admin'\npassword = 'pw'\nhttp_port = {port}\n"
+        ))
+        .unwrap();
+
+        let (mut client, camera) = ReolinkClient::connect(&config).unwrap();
+        let _ = client.logout();
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert!(camera.capabilities.two_way_audio);
+        assert!(camera.profiles.iter().all(|p| p.snapshot_uri.is_none()));
+        let debug = format!("{camera:?}");
+        assert!(!debug.contains(CANARY), "{debug}");
+    }
+
+    #[test]
+    fn quick_reply_and_chime_commands_send_channel_and_numeric_id() {
+        use std::io::Read;
+        use std::sync::{Arc, Mutex};
+
+        let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let command = request.get_param("cmd").unwrap_or_default();
+            let mut body = String::new();
+            request.data().unwrap().read_to_string(&mut body).unwrap();
+            let json_body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            seen_clone
+                .lock()
+                .unwrap()
+                .push((command.clone(), json_body));
+            rouille::Response::json(&serde_json::json!([
+                { "cmd": command, "code": 0, "value": {} }
+            ]))
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let client = ReolinkClient::new_with_http_port(Ipv4Addr::LOCALHOST.into(), Some(port));
+
+        client.quick_reply_play(2, "3").unwrap();
+        client.ding_dong_play(2, "1").unwrap();
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls[0].0, "QuickReplyPlay");
+        assert_eq!(
+            calls[0].1[0]["param"],
+            serde_json::json!({ "channel": 2, "id": 3 })
+        );
+        assert_eq!(calls[1].0, "DingDongOpt");
+        assert_eq!(
+            calls[1].1[0]["param"],
+            serde_json::json!({ "channel": 2, "id": 1, "option": 4, "musicId": 0 })
         );
     }
 }

@@ -615,12 +615,14 @@ impl ReolinkLoop {
         let _guard = span.enter();
         let mut streams: Vec<StreamEntry> = Vec::new();
         let mut active_motion = HashMap::new();
+        let mut doorbell_press = events::DoorbellPressState::default();
 
         while !self.shutdown.is_cancelled() {
-            match self.run_session(&mut streams, &mut active_motion) {
+            match self.run_session(&mut streams, &mut active_motion, &mut doorbell_press) {
                 Ok(()) => break,
                 Err(error) => {
                     end_active_motion_events(&self.tx, &mut active_motion, unix_time_ms());
+                    doorbell_press.clear();
                     tracing::warn!(
                         ip = %self.camera_ip,
                         error = %error,
@@ -670,6 +672,7 @@ impl ReolinkLoop {
         &self,
         streams: &mut Vec<StreamEntry>,
         active_motion: &mut HashMap<String, String>,
+        doorbell_press: &mut events::DoorbellPressState,
     ) -> anyhow::Result<()> {
         reset_stream_bindings(streams);
         if let Some(live) = &self.live {
@@ -742,7 +745,11 @@ impl ReolinkLoop {
         let mut pending_snapshots = VecDeque::<Vec<String>>::new();
         let mut snapshot_in_flight = false;
         let mut event_gate = events::Gate::default();
-        let mut speaker = speaker::Talkback::new(self.channel);
+        let mut speaker = SpeakerSessionGuard {
+            talkback: speaker::Talkback::new(self.channel),
+            live: self.live.as_ref(),
+            camera_id: &camera_id,
+        };
 
         loop {
             if self.shutdown.is_cancelled() {
@@ -755,7 +762,7 @@ impl ReolinkLoop {
                     let _ = session
                         .handle_input(Input::Command(Command::UnsubscribeStream { stream_id: id }));
                 }
-                let _ = speaker.close(&mut session);
+                let _ = speaker.fail(&mut session, self.live.as_ref(), &camera_id);
                 let _ = drain_outputs_simple(&mut session, wire.as_mut(), &mut out_buf);
                 let _ = wire.close();
                 return Ok(());
@@ -1194,6 +1201,7 @@ impl ReolinkLoop {
                                 &events.events,
                                 policy.record_motion,
                                 active_motion,
+                                doorbell_press,
                             );
                             if !started_event_ids.is_empty() {
                                 pending_snapshots.push_back(started_event_ids);
@@ -1266,9 +1274,29 @@ impl ReolinkLoop {
                             msg_num,
                             status,
                         } if msg_id == reo_proto::COMMAND_STREAM => {
-                            anyhow::bail!(
-                                "camera rejected stream request {msg_num} with status {status}"
-                            );
+                            let expected_media =
+                                usize::from(self.enable_main) + usize::from(self.enable_sub);
+                            let bound_media = streams
+                                .iter()
+                                .filter(|entry| entry.stream_id.is_some())
+                                .count();
+                            if speaker.is_subscription_pending() && bound_media >= expected_media {
+                                tracing::warn!(
+                                    ip = %self.camera_ip,
+                                    msg_num,
+                                    status,
+                                    "camera rejected Reolink talkback external stream"
+                                );
+                                speaker.subscription_rejected(
+                                    &mut session,
+                                    self.live.as_ref(),
+                                    &camera_id,
+                                )?;
+                            } else {
+                                anyhow::bail!(
+                                    "camera rejected stream request {msg_num} with status {status}"
+                                );
+                            }
                         }
                         Event::CommandFailed {
                             msg_id,
@@ -1412,6 +1440,7 @@ fn normalize_alarm_kind(kind: &str) -> String {
         "people" | "person" => "person".to_owned(),
         "dog_cat" | "dogcat" | "animal" => "animal".to_owned(),
         "car" | "vehicle" => "vehicle".to_owned(),
+        "package" => "package".to_owned(),
         "visitor" | "doorbell" | "doorbell_press" => "doorbell_press".to_owned(),
         other => other.to_owned(),
     }
@@ -1444,7 +1473,7 @@ fn alarm_event_kinds(data: &AlarmEventData, record_generic_motion_events: bool) 
             if (record_generic_motion_events || kind != "motion")
                 && matches!(
                     kind.as_str(),
-                    "motion" | "person" | "animal" | "vehicle" | "doorbell_press"
+                    "motion" | "person" | "animal" | "vehicle" | "package" | "doorbell_press"
                 )
                 && !kinds.contains(&kind)
             {
@@ -1453,6 +1482,33 @@ fn alarm_event_kinds(data: &AlarmEventData, record_generic_motion_events: bool) 
         }
     }
     kinds
+}
+
+struct SpeakerSessionGuard<'a> {
+    talkback: speaker::Talkback,
+    live: Option<&'a Publisher>,
+    camera_id: &'a str,
+}
+
+impl std::ops::Deref for SpeakerSessionGuard<'_> {
+    type Target = speaker::Talkback;
+
+    fn deref(&self) -> &Self::Target {
+        &self.talkback
+    }
+}
+
+impl std::ops::DerefMut for SpeakerSessionGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.talkback
+    }
+}
+
+impl Drop for SpeakerSessionGuard<'_> {
+    fn drop(&mut self) {
+        self.talkback
+            .retire_on_disconnect(self.live, self.camera_id);
+    }
 }
 
 fn end_active_motion_events(
