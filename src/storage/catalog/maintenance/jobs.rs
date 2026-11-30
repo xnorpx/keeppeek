@@ -169,7 +169,9 @@ impl fmt::Display for Failure {
             Self::Expired => "deletion preview has expired",
             Self::InvalidState => "deletion intent cannot make that transition",
             Self::Quota => "deletion intent capacity is exhausted",
-            Self::Unavailable => "deletion intent outcome is unknown; query or retry its identity",
+            Self::Unavailable => {
+                "catalog maintenance is temporarily unavailable; retry or inspect current state"
+            }
         })
     }
 }

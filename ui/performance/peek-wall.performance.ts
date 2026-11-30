@@ -84,7 +84,7 @@ test('bounds a nine-camera wall to four live streams and suspends hidden work', 
 }) => {
 	const phase = process.env.KEEPPEEK_WALL_PERF_PHASE === 'baseline' ? 'baseline' : 'final';
 	await page.addInitScript(() => {
-		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 2 });
 	});
 	await page.goto('/');
 	await expect(page.locator('[data-peek-camera]')).toHaveCount(9);

@@ -51,7 +51,7 @@ fn shared_feedback_pre_sctp_drain_preserves_updates_until_control_opens() {
     );
     assert_eq!(handshake.media.control_notification_bytes, queued_bytes);
     handshake.receive_initial_notifications();
-    assert!(handshake.connected);
+    assert!(handshake.transport.connected);
     assert!(matches!(
         handshake
             .received
@@ -172,7 +172,7 @@ struct ApiHandshake {
     control: ApiSessionControl,
     media: ApiMediaRuntime,
     runtime: ApiControlRuntime,
-    connected: bool,
+    transport: TransportState,
     received: Vec<ControlEnvelope>,
     peer_ice: Option<IceConnectionState>,
     peer_channel_opens: u32,
@@ -230,7 +230,7 @@ impl ApiHandshake {
                 outbound_messages: 0,
                 after_send: Vec::new(),
             },
-            connected: false,
+            transport: TransportState::default(),
             received: Vec::new(),
             peer_ice: None,
             peer_channel_opens: 0,
@@ -273,7 +273,7 @@ impl ApiHandshake {
             self.channels,
             &self.control,
             &mut self.media,
-            &mut self.connected,
+            &mut self.transport,
             &mut self.runtime,
         )
     }
@@ -358,7 +358,7 @@ impl ApiHandshake {
             self.peer.is_alive(),
             self.server.is_connected(),
             self.peer.is_connected(),
-            self.connected,
+            self.transport.connected,
             self.runtime.control_output_ready,
             self.server.channel(self.channels.control).is_some(),
             self.peer.channel(self.peer_control).is_some(),
@@ -394,6 +394,7 @@ fn session_control(handler: &Arc<dyn ControlRequestHandler>) -> ApiSessionContro
         media_camera_ips: Mutex::new(HashSet::new()),
         background_operation_in_flight: Arc::new(AtomicBool::new(false)),
         share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+        telemetry: Default::default(),
     }
 }
 

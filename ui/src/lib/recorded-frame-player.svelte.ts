@@ -127,8 +127,11 @@ function presentWhileDecoding(
 	return new Promise((resolve) => {
 		let done = false;
 		let frame = 0;
+		let retried = false;
+		const startedAt = performance.now();
 		const muted = video.muted;
 		const rate = video.playbackRate;
+		const prerollRate = targetUs - startUs <= 750_000 && budgetMs >= 3_500 ? 0.25 : 0.5;
 		const finish = (success: boolean) => {
 			if (done) return;
 			done = true;
@@ -147,14 +150,34 @@ function presentWhileDecoding(
 		const displayed: VideoFrameRequestCallback = (_now, metadata) => {
 			if (done) return;
 			if (signal.aborted || video.currentSrc !== url) return failed();
-			if (!video.seeking && Math.abs(Math.round(metadata.mediaTime * 1_000_000) - targetUs) <= 1) {
+			const presentedUs = Math.round(metadata.mediaTime * 1_000_000);
+			if (!video.seeking && Math.abs(presentedUs - targetUs) <= 1) {
 				finish(true);
-			} else {
-				frame = video.requestVideoFrameCallback(displayed);
+				return;
 			}
+			const remainingMs = startedAt + budgetMs - performance.now();
+			const neededMs = (targetUs - startUs) / (1_000 * prerollRate) + 400;
+			if (
+				!retried &&
+				!video.seeking &&
+				presentedUs > targetUs + 150_000 &&
+				remainingMs > neededMs
+			) {
+				retried = true;
+				video.pause();
+				video.addEventListener('seeked', start, { once: true });
+				try {
+					video.currentTime = startUs / 1_000_000;
+					return;
+				} catch {
+					// Fall through to finish on normal schedule if re-seek throws.
+				}
+			}
+			frame = video.requestVideoFrameCallback(displayed);
 		};
 		const start = () => {
 			if (done || signal.aborted || video.currentSrc !== url) return failed();
+			video.playbackRate = prerollRate;
 			frame = video.requestVideoFrameCallback(displayed);
 			void video.play().catch(failed);
 		};
@@ -164,7 +187,8 @@ function presentWhileDecoding(
 		video.addEventListener('ended', failed, { once: true });
 		video.addEventListener('seeked', start, { once: true });
 		video.muted = true;
-		video.playbackRate = 0.75;
+		// Keep VSync intervals below 20 ms clamped DTS steps so reordered frames cannot vanish between paints.
+		video.playbackRate = prerollRate;
 		try {
 			video.currentTime = startUs / 1_000_000;
 		} catch {
@@ -358,7 +382,19 @@ export class RecordedFramePlayer {
 				return true;
 		}
 		if (positions.length < 2 || !current() || !video.paused) return false;
-		const startUs = Math.max(Math.min(...positions), targetUs - 1_000_000);
+		let prerollMinUs = Math.min(...positions);
+		const buffered = video.buffered;
+		if (buffered) {
+			for (let index = 0; index < buffered.length; index++) {
+				const start = Math.round(buffered.start(index) * 1_000_000);
+				const end = Math.round(buffered.end(index) * 1_000_000);
+				if (start <= targetUs && targetUs <= end) {
+					prerollMinUs = Math.min(prerollMinUs, start);
+					break;
+				}
+			}
+		}
+		const startUs = Math.max(prerollMinUs, targetUs - 700_000);
 		const remaining = deadline - performance.now();
 		if (startUs >= targetUs || remaining <= 0) return false;
 		this.preroll = true;

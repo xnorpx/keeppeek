@@ -534,12 +534,14 @@
 					</p>
 					<ul class="divide-y divide-hairline rounded-sm border border-hairline">
 						{#each Object.values(currentStatus.cameras).sort( (left, right) => left.camera_id.localeCompare(right.camera_id) ) as cameraStatus (cameraStatus.camera_id)}
-							<li class="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+							<li
+								class="flex flex-wrap items-center justify-between gap-2 p-3 text-sm md:grid md:grid-cols-[minmax(0,17rem)_auto_minmax(0,1fr)] md:items-center md:gap-4"
+							>
 								<span class="min-w-0 truncate font-mono"
 									>{cameraStatusLabel(cameraStatus.camera_id)}</span
 								>
 								<span
-									class="rounded-sm border border-hairline px-2 py-1 capitalize"
+									class="justify-self-start rounded-sm border border-hairline px-2 py-1 capitalize"
 									aria-label="{cameraStatus.state} policy application">{cameraStatus.state}</span
 								>
 								<span class="text-text-muted"
@@ -552,7 +554,7 @@
 										? 'enabled'
 										: 'suppressed'} ({cameraStatus.policy.notifications_source})</span
 								>
-								{#if cameraStatus.reason}<span class="w-full text-destructive"
+								{#if cameraStatus.reason}<span class="w-full text-live-text md:col-span-3"
 										>{cameraStatus.reason}</span
 									>{/if}
 							</li>
@@ -575,7 +577,7 @@
 			{/if}
 
 			{#if administrator && (!cameraBindingsAvailable || !registry)}
-				<p class="text-sm text-destructive">
+				<p class="text-sm text-live-text">
 					Profile state or camera identities are unavailable. Reload profiles before making changes.
 				</p>
 				<button
@@ -655,7 +657,7 @@
 										</button>
 										<button
 											type="button"
-											class="min-h-11 rounded-sm border border-destructive px-3 text-sm text-destructive disabled:opacity-50"
+											class="min-h-11 rounded-sm border border-live/50 px-3 text-sm text-live-text disabled:opacity-50"
 											disabled={!headerAvailable ||
 												selectedProfile.id === activeProfileId ||
 												saving}
@@ -686,7 +688,7 @@
 														<span class="min-w-0 truncate font-mono text-sm">{cameraId}</span>
 														<button
 															type="button"
-															class="min-h-11 rounded-sm border border-destructive px-3 text-sm text-destructive focus-visible:outline-2 focus-visible:outline-primary"
+															class="min-h-11 rounded-sm border border-live/50 px-3 text-sm text-live-text focus-visible:outline-2 focus-visible:outline-primary"
 															aria-label="Remove unavailable target {cameraId}"
 															onclick={() => removeMissingTarget(cameraId)}
 														>
@@ -717,7 +719,7 @@
 														</p>
 														<p class="truncate font-mono text-2xs text-text-muted">{camera.id}</p>
 														{#if !targetId}
-															<p class="text-xs text-destructive">
+															<p class="text-xs text-live-text">
 																Camera identity is unavailable or ambiguous.
 															</p>
 														{/if}
@@ -730,7 +732,7 @@
 														<select
 															id="availability-{selectedProfile.id}-{camera.id}"
 															disabled={!targetId}
-															class="min-h-10 rounded-sm border border-hairline bg-background px-2"
+															class="min-h-11 rounded-sm border border-hairline bg-background px-2 md:min-h-10"
 															value={override.availability === undefined
 																? ''
 																: String(override.availability)}
@@ -749,7 +751,7 @@
 														<select
 															id="recording-{selectedProfile.id}-{camera.id}"
 															disabled={!targetId}
-															class="min-h-10 rounded-sm border border-hairline bg-background px-2"
+															class="min-h-11 rounded-sm border border-hairline bg-background px-2 md:min-h-10"
 															value={override.recording_mode ?? ''}
 															onchange={(event) =>
 																updateOverride(
@@ -772,7 +774,7 @@
 														<select
 															id="privacy-{selectedProfile.id}-{camera.id}"
 															disabled={!targetId}
-															class="min-h-10 rounded-sm border border-hairline bg-background px-2"
+															class="min-h-11 rounded-sm border border-hairline bg-background px-2 md:min-h-10"
 															value={override.privacy_enforced === undefined
 																? ''
 																: String(override.privacy_enforced)}
@@ -795,7 +797,7 @@
 														<select
 															id="notifications-{selectedProfile.id}-{camera.id}"
 															disabled={!targetId}
-															class="min-h-10 rounded-sm border border-hairline bg-background px-2"
+															class="min-h-11 rounded-sm border border-hairline bg-background px-2 md:min-h-10"
 															value={override.notifications_suppressed === undefined
 																? ''
 																: String(override.notifications_suppressed)}
@@ -837,7 +839,7 @@
 		{/if}
 
 		{#if error || registryWatchError}
-			<p role="alert" class="text-sm text-destructive">{error ?? registryWatchError}</p>
+			<p role="alert" class="text-sm text-live-text">{error ?? registryWatchError}</p>
 			{#if administrator && dirty}
 				<button
 					type="button"

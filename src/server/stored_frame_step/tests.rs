@@ -383,26 +383,84 @@ fn frame_step_catalog_window_reports_the_first_excess_fragment_as_a_limit() {
     let (_, initial, leases) = read().unwrap();
     drop(leases);
     assert_eq!(initial.len(), 2);
-    for i in 2_u32..33 {
+    for i in 2_u32..34 {
         handle
             .insert_fragment(crate::storage::CatalogFragment {
                 recording_id: initial[0].recording_id.clone(),
                 sequence: initial[0].sequence + u64::from(i),
-                start_ms: 10_000 + 120 * i64::from(i),
+                start_ms: 10_000,
                 duration_ms: 120,
                 byte_offset: initial[0].byte_offset,
                 byte_len: initial[0].byte_len,
                 random_access: true,
             })
             .unwrap();
-        if i == 31 {
-            assert_eq!(read().unwrap().1.len(), 32);
+        if i == 32 {
+            assert_eq!(read().unwrap().1.len(), 33);
         }
     }
     let Err(error) = read() else {
-        panic!("33 fragments exceeded the bounded frame window");
+        panic!("33 overlapping fragments exceeded the bounded frame window");
     };
     assert_eq!(window_failure(error), Unavailable::Limit);
+    drop(state);
+    catalog.shutdown();
+}
+
+#[test]
+fn frame_step_catalog_window_handles_dense_sequential_fragments() {
+    let root = RecordingDirectory::new();
+    let (state, catalog) = routed_fixture(&root.0);
+    let handle = state.catalog.as_ref().unwrap();
+    let (_, initial, leases) = handle
+        .frame_step_window(
+            "front-door/sub",
+            10_001,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    drop(leases);
+    assert_eq!(initial.len(), 2);
+    handle
+        .upsert_recording(crate::storage::CatalogRecording {
+            id: initial[0].recording_id.clone(),
+            stream_id: "front-door/sub".into(),
+            source_id: Some("127.0.0.1".into()),
+            logical_stream_id: Some("sub".into()),
+            started_at_ms: initial[0].recording_started_at_ms,
+            ended_at_ms: Some(26_000),
+            path: initial[0].path.clone(),
+            init_offset: initial[0].init_offset,
+            init_len: initial[0].init_len,
+            finalized: true,
+        })
+        .unwrap();
+    for i in 2_u32..64 {
+        handle
+            .insert_fragment(crate::storage::CatalogFragment {
+                recording_id: initial[0].recording_id.clone(),
+                sequence: initial[0].sequence + u64::from(i),
+                start_ms: 10_000 + 240 * i64::from(i),
+                duration_ms: 240,
+                byte_offset: initial[0].byte_offset,
+                byte_len: initial[0].byte_len,
+                random_access: true,
+            })
+            .unwrap();
+    }
+    let (_, middle, middle_leases) = handle
+        .frame_step_window(
+            "front-door/sub",
+            15_000,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    drop(middle_leases);
+    assert_eq!(middle.len(), 3);
+    assert!(middle[0].start_ms + i64::try_from(middle[0].duration_ms).unwrap() <= 15_000);
+    assert!(middle[1].start_ms <= 15_000);
+    assert!(middle[1].start_ms + i64::try_from(middle[1].duration_ms).unwrap() > 15_000);
+    assert!(middle[2].start_ms > 15_000);
     drop(state);
     catalog.shutdown();
 }
@@ -744,4 +802,113 @@ fn duplicate_source_timestamps_step_in_codec_display_order_in_both_directions() 
         anchor = step.selected.stored_ns;
         previous = Some(step.selected);
     }
+}
+
+#[test]
+fn snapshot_check_allows_trailing_live_append_and_local_growth_but_rejects_earlier_rewrite() {
+    use proto::stored_media_command::Action;
+    use std::io::Write;
+    let dir = RecordingDirectory::new();
+    let (state, catalog) = routed_fixture(&dir.0);
+    let session = SessionId::from_u64(991);
+    state
+        .api_session_owners
+        .lock()
+        .unwrap()
+        .insert(session, crate::server::tests::local_test_session());
+    let opened = super::super::stored_media::dispatch(
+        &state,
+        session,
+        proto::StoredMediaCommand {
+            action: Some(Action::Open(proto::OpenStoredMedia {
+                stored_media_id: "playback".into(),
+                source_id: "127.0.0.1".into(),
+                stream_id: "sub".into(),
+                timestamp: Some(millis_timestamp(10_001)),
+                mode: proto::StoredMediaMode::Playback as i32,
+                playing: false,
+                playback_rate: 1.0,
+                media_channel: proto::DataChannelKind::ReliableData as i32,
+                ..Default::default()
+            })),
+        },
+    )
+    .unwrap();
+    let Some(control_ok::Result::StoredMediaState(open)) = opened.result else {
+        panic!("expected open cursor");
+    };
+    let handle = state.catalog.as_ref().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (revision, mut fragments, leases) = handle
+        .frame_step_window("front-door/sub", 10_001, deadline)
+        .unwrap();
+    fragments.sort_by_key(|f| (f.start_ms, f.sequence));
+    let work = work();
+    let window = target_window(&fragments, 10_000_000_000, None, true, &work).unwrap();
+    let prepared = plan(window, &proto::StepStoredFrame::default(), &work).unwrap();
+    let key = (session, "playback".into());
+    let active = Uuid::new_v4();
+    let incarnation = {
+        let mut cursors = state.stored_media_cursors.lock().unwrap();
+        let cursor = cursors.get_mut(&key).unwrap();
+        cursor.frames.active = Some(active);
+        cursor.incarnation
+    };
+    let op = Operation {
+        state: state.clone(),
+        key,
+        generation: open.generation,
+        incarnation,
+        active,
+        queued: Arc::new(AtomicBool::new(false)),
+    };
+    let snapshot = Snapshot {
+        stream: "front-door/sub".into(),
+        anchor_ms: 10_001,
+        revision,
+        fragments: fragments.clone(),
+        _leases: leases,
+    };
+
+    // Simulate active live recording appending a trailing fragment and extending the local MP4.
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fragments[0].path)
+        .unwrap();
+    file.write_all(&[0_u8; 64]).unwrap();
+    file.flush().unwrap();
+    handle
+        .insert_fragment(crate::storage::CatalogFragment {
+            recording_id: fragments[0].recording_id.clone(),
+            sequence: fragments.last().unwrap().sequence + 1,
+            start_ms: fragments.last().unwrap().start_ms + 200,
+            duration_ms: 120,
+            byte_offset: fragments.last().unwrap().byte_offset + 64,
+            byte_len: fragments.last().unwrap().byte_len,
+            random_access: true,
+        })
+        .unwrap();
+
+    assert_eq!(snapshot.check(&op, &prepared.selected, deadline), Ok(()));
+
+    // Removing an existing file (truncation/reclaim) must still report Stale.
+    drop(snapshot);
+    let (revision2, mut fragments2, leases2) = handle
+        .frame_step_window("front-door/sub", 10_001, deadline)
+        .unwrap();
+    fragments2.sort_by_key(|f| (f.start_ms, f.sequence));
+    let snapshot2 = Snapshot {
+        stream: "front-door/sub".into(),
+        anchor_ms: 10_001,
+        revision: revision2,
+        fragments: fragments2.clone(),
+        _leases: leases2,
+    };
+    std::fs::remove_file(&fragments2[0].path).unwrap();
+    assert_eq!(
+        snapshot2.check(&op, &prepared.selected, deadline),
+        Err(Unavailable::Stale)
+    );
+    drop(state);
+    catalog.shutdown();
 }

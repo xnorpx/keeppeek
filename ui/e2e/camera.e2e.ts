@@ -576,8 +576,8 @@ test('renders Board 24 mobile live camera without fabricated recent events or au
 	await expect(mobile).toBeVisible();
 	await expect(mobile).toContainText('Recent event evidence unavailable');
 	await expect(mobile.getByRole('button', { name: 'PTZ', exact: true })).toBeEnabled();
-	await expect(mobile.getByRole('button', { name: 'Talk', exact: true })).toBeDisabled();
-	await expect(mobile.getByRole('button', { name: 'Listen', exact: true })).toBeDisabled();
+	await expect(mobile.getByRole('button', { name: 'Talk', exact: true })).toBeEnabled();
+	await expect(mobile.getByRole('button', { name: 'Listen', exact: true })).toBeEnabled();
 	await expect(page.locator('[data-shell-mobile-nav]')).toHaveCount(0);
 });
 
@@ -952,3 +952,72 @@ for (const width of [320, 1440]) {
 		});
 	});
 }
+
+test('collapses desktop PTZ column when PTZ is unavailable and renders header label without overlapping video', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const { camera, health } = mobilePtzCamera();
+	const nonPtzCamera: CameraListItem = {
+		...camera,
+		id: 'side-path',
+		name: 'Side Path',
+		capabilities: { ...camera.capabilities!, ptz: false }
+	};
+	await mockControlPeer(page, {
+		cameras: [nonPtzCamera],
+		health: { cameras: [{ ...health, id: nonPtzCamera.id, configured_profiles: camera.profiles }] }
+	});
+
+	await page.goto(`/camera?camera=${nonPtzCamera.id}`);
+	const overview = page.locator('[data-desktop-camera-page] #overview');
+	await expect(overview.locator('header')).toContainText('Side Path');
+	await expect(overview.locator('.bg-video > span')).toHaveCount(0);
+	await expect(overview.getByRole('button', { name: 'Pan left' })).toHaveCount(0);
+});
+
+test('shows accurate live H265 metadata, non-primary disabled PTZ, Listen toggle, and detail sections on mobile', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const { camera, health } = mobilePtzCamera();
+	const nonPtzCamera: CameraListItem = {
+		...camera,
+		id: 'deck-mobile',
+		name: 'Deck',
+		capabilities: { ...camera.capabilities!, ptz: false, two_way_audio: false, audio: true }
+	};
+	await mockControlPeer(page, {
+		cameras: [nonPtzCamera],
+		health: {
+			cameras: [{ ...health, id: nonPtzCamera.id, configured_profiles: nonPtzCamera.profiles }]
+		}
+	});
+
+	await page.goto(`/camera?camera=${nonPtzCamera.id}`);
+	const mobile = page.locator('[data-mobile-camera-page="live"]');
+	await expect(mobile).toBeVisible();
+	await expect(mobile).toContainText('3840x2160 · H265');
+
+	const ptzButton = mobile.getByRole('button', { name: 'PTZ', exact: true });
+	await expect(ptzButton).toBeDisabled();
+	const ptzBadgeBg = await ptzButton
+		.locator('span')
+		.first()
+		.evaluate((el) => getComputedStyle(el).backgroundColor);
+	expect(ptzBadgeBg).not.toBe('rgb(227, 90, 31)');
+
+	await expect(mobile.getByRole('button', { name: 'Talk', exact: true })).toBeDisabled();
+
+	const listenButton = mobile.getByRole('button', { name: 'Listen', exact: true });
+	await expect(listenButton).toBeEnabled();
+	await expect(listenButton).toHaveAttribute('aria-pressed', 'true');
+	await listenButton.click();
+	await expect(listenButton).toHaveAttribute('aria-pressed', 'false');
+
+	await expect(mobile.locator('#mobile-camera-details #connection')).toBeVisible();
+	await expect(mobile.locator('#mobile-camera-details #advanced')).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true
+	);
+});

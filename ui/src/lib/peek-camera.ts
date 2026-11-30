@@ -146,15 +146,36 @@ export function presentPeekCamera(
 		};
 	}
 
-	const detail =
+	const rawDetail =
 		health.detail ??
 		health.last_error ??
 		(health.state === 'degraded' ? dropDetail(health.streams) : null) ??
 		(health.state === 'healthy' ? null : `Camera health is ${health.state}`);
+	const detail = sanitizeHealthDetail(rawDetail, health.state);
 	return {
 		state: health.state,
 		detail,
 		fps: health.state === 'offline' || health.state === 'stopped' ? null : (stream?.fps ?? null),
 		recording
 	};
+}
+
+const rustDebugMarker =
+	/\b(?:Some|None|Ok|Err)\(|[A-Z][A-Za-z0-9_]*\s*\{|\bconn:\s*\d+\.\d+\.\d+\.\d+/;
+
+export function sanitizeHealthDetail(
+	detail: string | null | undefined,
+	state?: CameraHealth['state']
+): string | null {
+	const trimmed = detail?.trim();
+	if (!trimmed) return null;
+	const match = rustDebugMarker.exec(trimmed);
+	if (!match) return trimmed;
+	const prefix = trimmed
+		.slice(0, match.index)
+		.replace(/[\s:=,;(-]+$/, '')
+		.trim();
+	if (prefix.length >= 8) return prefix;
+	if (state === 'degraded') return 'Camera stream degraded; recovering';
+	return 'Camera stream recovering';
 }

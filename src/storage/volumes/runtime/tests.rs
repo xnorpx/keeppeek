@@ -461,3 +461,26 @@ fn conflicting_leaf_does_not_overwrite_or_release_committed_reservation() -> any
     catalog.shutdown();
     Ok(())
 }
+
+#[test]
+fn failed_materialize_during_open_cleans_up_fresh_zero_byte_leaf() -> anyhow::Result<()> {
+    let (root, catalog, manager) = fixture(128)?;
+    let object = Object {
+        kind: Kind::Recording,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let reservation = manager
+        .reserve(VolumeRole::Active, "camera", &[], object, 8)?
+        .unwrap();
+    let path = reservation.path().to_path_buf();
+    assert!(!path.exists());
+    catalog.shutdown();
+    assert!(reservation.open().is_err());
+    assert!(
+        !path.exists(),
+        "failed open checkpoint must remove the freshly created zero-byte file"
+    );
+    drop(manager);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

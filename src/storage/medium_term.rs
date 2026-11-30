@@ -11,6 +11,10 @@ use crate::storage::{
 use std::{
     io::BufWriter,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -21,6 +25,11 @@ mod volume_file;
 use volume_file::WriterFile;
 
 const VIDEO_TIMESCALE: u32 = 90_000;
+// 20 ms step keeps reordered/duplicate samples seekable and VSync-visible under CPU load
+// (shorter steps can vanish between paints) while still fitting inside normal frame gaps.
+const CLAMPED_DTS_STEP_TICKS: u64 = VIDEO_TIMESCALE as u64 / 50;
+const DTS_CLAMP_LOG_INTERVAL: Duration = Duration::from_secs(60);
+const CATALOG_FRAGMENT_BATCH_MAX: usize = 4_096;
 // Each simultaneous writer can retain one undecoded or uncommitted GOP. This caps eight
 // writers at 128 MiB of charged GOP data, independently of the shared event pre-roll budget.
 // At 16 Mbit/s the 16 MiB allowance lasts less than 8.4 s including sample bookkeeping.
@@ -43,6 +52,8 @@ pub struct MediumTermWriter {
     identity: RecordingStreamIdentity,
     started_at_ms: i64,
     catalog: Option<RecordingCatalogHandle>,
+    catalog_batching: bool,
+    pending_catalog_fragments: Vec<(CatalogFragment, Option<CatalogKeyframe>)>,
     started_at: Instant,
     segment_origin: Option<Instant>,
     camera_timestamp_origin: Option<Duration>,
@@ -57,6 +68,8 @@ pub struct MediumTermWriter {
     write_buffer_bytes: usize,
     reservation: Option<Reservation>,
     named_volume: bool,
+    file_failed: Arc<AtomicBool>,
+    catalog_failed: bool,
     pub(super) recovery_limit_reached: bool,
 }
 
@@ -74,10 +87,42 @@ struct ActiveWriter {
     video_sample_description_index: u32,
     audio_track: Option<RecordingAudioTrack>,
     last_video_dts: Option<u64>,
+    last_camera_dts: Option<u64>,
     last_video_duration: u32,
     fragment_start_dts: Option<u64>,
     next_audio_dts: Option<u64>,
     audio_after_gap: bool,
+    last_dts_clamp_log: Option<Instant>,
+    clamped_dts_suppressed: u64,
+}
+
+pub(super) struct PreparedFinalization {
+    file: WriterFile,
+    catalog: Option<RecordingCatalogHandle>,
+    recording_id: String,
+    path: PathBuf,
+    final_path: PathBuf,
+    unreported: Duration,
+}
+
+impl PreparedFinalization {
+    pub(super) const fn unreported_duration(&self) -> Duration {
+        self.unreported
+    }
+
+    pub(super) fn recording_id(&self) -> &str {
+        &self.recording_id
+    }
+
+    pub(super) fn complete(self) -> std::io::Result<PathBuf> {
+        self.file.complete(
+            self.catalog.as_ref(),
+            &self.recording_id,
+            &self.path,
+            &self.final_path,
+        )?;
+        Ok(self.final_path)
+    }
 }
 
 struct RecordingAudioTrack {
@@ -218,6 +263,8 @@ impl MediumTermWriter {
             identity,
             started_at_ms,
             catalog,
+            catalog_batching: false,
+            pending_catalog_fragments: Vec::new(),
             started_at,
             segment_origin: None,
             camera_timestamp_origin: None,
@@ -230,26 +277,128 @@ impl MediumTermWriter {
             write_buffer_bytes,
             reservation,
             named_volume,
+            file_failed: Arc::new(AtomicBool::new(false)),
+            catalog_failed: false,
             recovery_limit_reached: false,
         })
     }
 
+    pub(super) fn is_broken(&self) -> bool {
+        self.file_failed.load(Ordering::Acquire)
+            || self.catalog_failed
+            || (self.named_volume
+                && self.reservation.is_none()
+                && !matches!(self.state, WriterState::Active(_)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_file_failed(&self) {
+        self.file_failed.store(true, Ordering::Release);
+    }
+
+    /// Enables or disables deferred multi-fragment catalog batching on this writer.
+    pub(super) const fn set_catalog_batching(&mut self, batching: bool) {
+        self.catalog_batching = batching;
+    }
+
+    fn with_catalog_batch<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let was_batching = self.catalog_batching;
+        self.catalog_batching = true;
+        let outcome = f(self);
+        self.catalog_batching = was_batching;
+        if !was_batching {
+            let flush_result = self.flush_catalog_fragments();
+            return match outcome {
+                Ok(value) => {
+                    flush_result?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    if let Err(flush_error) = flush_result {
+                        tracing::warn!(
+                            recording = self.recording_id,
+                            %flush_error,
+                            "failed to flush batched catalog fragments after write error"
+                        );
+                    }
+                    Err(error)
+                }
+            };
+        }
+        outcome
+    }
+
+    /// Flushes any accumulated committed fragments and keyframes to the catalog in bounded batches.
+    pub(super) fn flush_catalog_fragments(&mut self) -> std::io::Result<()> {
+        if self.pending_catalog_fragments.is_empty() {
+            return Ok(());
+        }
+        let Some(catalog) = &self.catalog else {
+            self.pending_catalog_fragments.clear();
+            return Ok(());
+        };
+        let pending = std::mem::take(&mut self.pending_catalog_fragments);
+        let mut keyed_batch = Vec::with_capacity(pending.len().min(CATALOG_FRAGMENT_BATCH_MAX));
+        let flush_keyed =
+            |batch: &mut Vec<(CatalogFragment, CatalogKeyframe)>| -> std::io::Result<()> {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                catalog
+                    .insert_fragments_with_keyframes(std::mem::take(batch))
+                    .map_err(catalog_err)
+            };
+        let mut result = Ok(());
+        for (fragment, keyframe) in pending {
+            if let Some(keyframe) = keyframe {
+                keyed_batch.push((fragment, keyframe));
+                if keyed_batch.len() >= CATALOG_FRAGMENT_BATCH_MAX
+                    && let Err(error) = flush_keyed(&mut keyed_batch)
+                {
+                    result = Err(error);
+                    break;
+                }
+            } else {
+                if let Err(error) = flush_keyed(&mut keyed_batch) {
+                    result = Err(error);
+                    break;
+                }
+                if let Err(error) = catalog.insert_fragment(fragment).map_err(catalog_err) {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        if result.is_ok() {
+            result = flush_keyed(&mut keyed_batch);
+        }
+        if result.is_err() {
+            self.catalog_failed = true;
+        }
+        result
+    }
+
     /// Append a caller-supplied batch while honoring the same GOP budget as single appends.
     pub fn append_batch(&mut self, frames: Vec<RecordingFrame>) -> std::io::Result<Duration> {
-        let mut exceeded = false;
-        let mut accepted = false;
-        for rf in frames {
-            let progress = self.append_frame(rf)?;
-            exceeded |= progress.keyframe_gap;
-            accepted |= progress.accepted;
-        }
-        if exceeded {
-            return Err(keyframe_budget_error());
-        }
-        Ok(if accepted {
-            self.take_video_progress()
-        } else {
-            Duration::ZERO
+        self.with_catalog_batch(|writer| {
+            let mut exceeded = false;
+            let mut accepted = false;
+            for rf in frames {
+                let progress = writer.append_frame(rf)?;
+                exceeded |= progress.keyframe_gap;
+                accepted |= progress.accepted;
+            }
+            if exceeded {
+                return Err(keyframe_budget_error());
+            }
+            Ok(if accepted {
+                writer.take_video_progress()
+            } else {
+                Duration::ZERO
+            })
         })
     }
 
@@ -528,10 +677,13 @@ impl MediumTermWriter {
             self.catalog_initialization(writer.initialization())?;
             Ok(writer)
         };
+        let mut file_failed = Arc::new(AtomicBool::new(false));
         let writer = match reservation {
-            Some(reservation) => initialize(WriterFile::Named(Box::new(
-                reservation.open().map_err(std::io::Error::other)?,
-            )))?,
+            Some(reservation) => {
+                let reserved = reservation.open().map_err(std::io::Error::other)?;
+                file_failed = reserved.failed_handle();
+                initialize(WriterFile::Named(Box::new(reserved)))?
+            }
             None if !self.named_volume => initialization::legacy(&self.path, initialize)?,
             None => {
                 return Err(std::io::Error::other(
@@ -539,6 +691,7 @@ impl MediumTermWriter {
                 ));
             }
         };
+        self.file_failed = file_failed;
         tracing::debug!(
             path = %self.path.display(),
             audio = audio_track.is_some(),
@@ -554,10 +707,13 @@ impl MediumTermWriter {
             video_sample_description_index: 1,
             audio_track,
             last_video_dts: None,
+            last_camera_dts: None,
             last_video_duration: 0,
             fragment_start_dts: None,
             next_audio_dts: None,
             audio_after_gap: false,
+            last_dts_clamp_log: None,
+            clamped_dts_suppressed: 0,
         })
     }
 
@@ -615,7 +771,7 @@ impl MediumTermWriter {
         source_rtp: Option<super::segment::RecordingRtpTime>,
         elapsed: Duration,
     ) -> std::io::Result<bool> {
-        let (camera_dts, fallback_duration, dts) = {
+        let (camera_dts, fallback_duration, dts, clamped) = {
             let WriterState::Active(ref active) = self.state else {
                 return Ok(false);
             };
@@ -626,9 +782,15 @@ impl MediumTermWriter {
                 VIDEO_TIMESCALE,
             );
             let fallback_duration = active.last_video_duration.max(1);
-            let dts = resolve_video_dts(active.last_video_dts, camera_dts, fallback_duration)
-                .max(self.gap_clock.map_or(0, |(_, end)| end));
-            (camera_dts, fallback_duration, dts)
+            let (raw_dts, clamped) = resolve_video_dts_step(
+                active.last_video_dts,
+                active.last_camera_dts,
+                camera_dts,
+                fallback_duration,
+            );
+            let gap_min = self.gap_clock.map_or(0, |(_, end)| end);
+            let dts = raw_dts.max(gap_min);
+            (camera_dts, fallback_duration, dts, clamped)
         };
         self.flush_keyframe_boundary_fragment(video.is_keyframe, dts)?;
         let WriterState::Active(ref mut active) = self.state else {
@@ -671,8 +833,35 @@ impl MediumTermWriter {
             );
         }
         active.fragment_start_dts.get_or_insert(dts);
+        let camera_reset = active.last_camera_dts.is_none_or(|prev| {
+            camera_dts > prev || prev - camera_dts >= u64::from(VIDEO_TIMESCALE)
+        });
+        if !clamped || camera_reset {
+            active.last_camera_dts = Some(camera_dts);
+        }
         active.last_video_dts = Some(dts);
-        active.last_video_duration = duration;
+        if !clamped || active.last_video_duration == 0 {
+            active.last_video_duration = duration;
+        }
+        if clamped {
+            let now = Instant::now();
+            if active
+                .last_dts_clamp_log
+                .is_none_or(|last| now.saturating_duration_since(last) >= DTS_CLAMP_LOG_INTERVAL)
+            {
+                let suppressed = std::mem::take(&mut active.clamped_dts_suppressed);
+                active.last_dts_clamp_log = Some(now);
+                tracing::debug!(
+                    recording = recording_id,
+                    camera_dts,
+                    clamped_dts = dts,
+                    suppressed,
+                    "clamped non-monotonic video DTS in MP4 muxer"
+                );
+            } else {
+                active.clamped_dts_suppressed = active.clamped_dts_suppressed.saturating_add(1);
+            }
+        }
         self.frames_written += 1;
         self.bytes_written += data_len as u64;
         Ok(true)
@@ -797,14 +986,14 @@ impl MediumTermWriter {
     }
 
     fn insert_catalog_fragment(
-        &self,
+        &mut self,
         fragment: mp4::Mp4FragmentInfo,
         start_dts: u64,
         end_dts: u64,
     ) -> std::io::Result<()> {
-        let Some(catalog) = &self.catalog else {
+        if self.catalog.is_none() {
             return Ok(());
-        };
+        }
         let start_offset_ms = ticks_to_millis(start_dts, VIDEO_TIMESCALE);
         let duration_ms =
             ticks_to_millis(end_dts.saturating_sub(start_dts), VIDEO_TIMESCALE).max(1);
@@ -820,23 +1009,24 @@ impl MediumTermWriter {
             byte_len: fragment.range.size,
             random_access: true,
         };
-        if let Some(location) = fragment.video_keyframe {
-            catalog
-                .insert_fragment_with_keyframe(
-                    catalog_fragment,
-                    CatalogKeyframe {
-                        recording_id: self.recording_id.clone(),
-                        fragment_sequence: u64::from(fragment.sequence_number),
-                        byte_offset: location.offset,
-                        byte_len: u64::from(location.size),
-                    },
-                )
-                .map_err(catalog_err)
-        } else {
-            catalog
-                .insert_fragment(catalog_fragment)
-                .map_err(catalog_err)
+        let catalog_keyframe = fragment.video_keyframe.map(|location| CatalogKeyframe {
+            recording_id: self.recording_id.clone(),
+            fragment_sequence: u64::from(fragment.sequence_number),
+            byte_offset: location.offset,
+            byte_len: u64::from(location.size),
+        });
+        assert!(
+            self.pending_catalog_fragments.len() <= CATALOG_FRAGMENT_BATCH_MAX,
+            "pending catalog fragment batch exceeded maximum capacity"
+        );
+        self.pending_catalog_fragments
+            .push((catalog_fragment, catalog_keyframe));
+        if !self.catalog_batching
+            || self.pending_catalog_fragments.len() >= CATALOG_FRAGMENT_BATCH_MAX
+        {
+            self.flush_catalog_fragments()?;
         }
+        Ok(())
     }
 
     pub fn finalize(self) -> std::io::Result<PathBuf> {
@@ -848,9 +1038,21 @@ impl MediumTermWriter {
         Ok(self.finalize_with_progress()?.map(|(path, _)| path))
     }
 
+    pub(super) fn finalize_with_progress(self) -> std::io::Result<Option<(PathBuf, Duration)>> {
+        let Some(prepared) = self.prepare_finalization()? else {
+            return Ok(None);
+        };
+        let unreported = prepared.unreported_duration();
+        let path = prepared.complete()?;
+        Ok(Some((path, unreported)))
+    }
+
     #[tracing::instrument(level = "trace", skip_all)]
-    pub(super) fn finalize_with_progress(mut self) -> std::io::Result<Option<(PathBuf, Duration)>> {
-        self.activate_prepared()?;
+    pub(super) fn prepare_finalization(mut self) -> std::io::Result<Option<PreparedFinalization>> {
+        if let Err(error) = self.activate_prepared() {
+            let _ = self.flush_catalog_fragments();
+            return Err(error);
+        }
         let state = std::mem::replace(&mut self.state, WriterState::WaitingForKeyframe);
         match state {
             WriterState::Active(active) => {
@@ -862,36 +1064,53 @@ impl MediumTermWriter {
                     ..
                 } = *active;
                 tracing::debug!(path = %self.path.display(), "writing final MP4 fragment");
-                let final_fragment = writer.write_end().map_err(mp4_err)?;
-                let mut inner = writer.into_writer();
-                std::io::Write::flush(&mut inner)?;
-                let file = inner
-                    .into_inner()
-                    .map_err(std::io::IntoInnerError::into_error)?;
-                if let Some(fragment) = final_fragment {
-                    let start_dts = fragment_start_dts.ok_or_else(|| {
-                        std::io::Error::other("final MP4 fragment has no start timestamp")
-                    })?;
-                    let end_dts = last_video_dts
-                        .unwrap_or(start_dts)
-                        .saturating_add(u64::from(last_video_duration));
-                    self.commit_fragment(fragment, start_dts, end_dts)?;
-                }
-                file.complete(
-                    self.catalog.as_ref(),
-                    &self.recording_id,
-                    &self.path,
-                    &self.final_path,
-                )?;
+                let final_result: std::io::Result<WriterFile> = (|| {
+                    let final_fragment = writer.write_end().map_err(mp4_err)?;
+                    let mut inner = writer.into_writer();
+                    std::io::Write::flush(&mut inner)?;
+                    let file = inner
+                        .into_inner()
+                        .map_err(std::io::IntoInnerError::into_error)?;
+                    if let Some(fragment) = final_fragment {
+                        let start_dts = fragment_start_dts.ok_or_else(|| {
+                            std::io::Error::other("final MP4 fragment has no start timestamp")
+                        })?;
+                        let end_dts = last_video_dts
+                            .unwrap_or(start_dts)
+                            .saturating_add(u64::from(last_video_duration));
+                        self.commit_fragment(fragment, start_dts, end_dts)?;
+                    }
+                    Ok(file)
+                })();
+                let flush_result = self.flush_catalog_fragments();
+                let file = final_result?;
+                flush_result?;
                 let unreported = self.take_video_progress();
-                Ok(Some((self.final_path, unreported)))
+                Ok(Some(PreparedFinalization {
+                    file,
+                    catalog: self.catalog,
+                    recording_id: self.recording_id,
+                    path: self.path,
+                    final_path: self.final_path,
+                    unreported,
+                }))
             }
             // No initialized segment exists to publish or relocate.
-            _ => Ok(None),
+            _ => {
+                self.flush_catalog_fragments()?;
+                Ok(None)
+            }
         }
     }
 
     pub(super) fn discard_pending(&mut self) -> Duration {
+        if let Err(error) = self.flush_catalog_fragments() {
+            tracing::warn!(
+                recording = self.recording_id,
+                %error,
+                "failed to flush committed catalog fragments while discarding pending GOP"
+            );
+        }
         if let Some(bytes) = &mut self.pending_gop_bytes {
             *bytes = 0;
         }
@@ -926,7 +1145,10 @@ impl MediumTermWriter {
         mut self,
         end: Instant,
     ) -> std::io::Result<Option<(PathBuf, Duration)>> {
-        self.activate_prepared()?;
+        if let Err(error) = self.activate_prepared() {
+            let _ = self.flush_catalog_fragments();
+            return Err(error);
+        }
         let limit = self
             .segment_origin
             .map(|_| duration_to_ticks(self.elapsed_at(end), VIDEO_TIMESCALE));
@@ -937,19 +1159,29 @@ impl MediumTermWriter {
         {
             let end_dts = limit.min(last.saturating_add(u64::from(active.last_video_duration)));
             if end_dts <= last {
+                let _ = self.flush_catalog_fragments();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "event deadline does not follow the last video sample",
                 ));
             }
-            completed = active
+            match active
                 .writer
                 .flush_fragment_before_sample(active.video_track, end_dts)
-                .map_err(mp4_err)?
-                .map(|fragment| (fragment, start, end_dts));
+                .map_err(mp4_err)
+            {
+                Ok(fragment) => completed = fragment.map(|fragment| (fragment, start, end_dts)),
+                Err(error) => {
+                    let _ = self.flush_catalog_fragments();
+                    return Err(error);
+                }
+            }
         }
-        if let Some((fragment, start, end)) = completed {
-            self.commit_fragment(fragment, start, end)?;
+        if let Some((fragment, start, end)) = completed
+            && let Err(error) = self.commit_fragment(fragment, start, end)
+        {
+            let _ = self.flush_catalog_fragments();
+            return Err(error);
         }
         self.finalize_with_progress()
     }
@@ -1120,22 +1352,46 @@ fn h265_media_config(video: &VideoFrame) -> std::io::Result<Option<mp4::MediaCon
 }
 
 fn resolve_video_dts(previous_dts: Option<u64>, camera_dts: u64, fallback_duration: u32) -> u64 {
+    resolve_video_dts_step(previous_dts, None, camera_dts, fallback_duration).0
+}
+
+fn resolve_video_dts_step(
+    previous_dts: Option<u64>,
+    previous_camera_dts: Option<u64>,
+    camera_dts: u64,
+    fallback_duration: u32,
+) -> (u64, bool) {
     let Some(previous_dts) = previous_dts else {
-        return camera_dts;
+        return (camera_dts, false);
     };
     if camera_dts > previous_dts {
-        return camera_dts;
+        return (camera_dts, false);
     }
 
-    let clamped = previous_dts.saturating_add(u64::from(fallback_duration.max(1)));
-    tracing::debug!(
-        previous_dts,
-        camera_dts,
-        fallback_duration,
-        clamped_dts = clamped,
-        "clamped non-monotonic video DTS in MP4 muxer"
-    );
-    clamped
+    // Small duplicate or backward jitter (< 1 s) advances by a fixed 20 ms step so samples remain
+    // seekable in MSE while normal timestamps re-sync without compounding stall gaps into drift.
+    let step = if previous_dts - camera_dts >= u64::from(VIDEO_TIMESCALE) {
+        match previous_camera_dts {
+            Some(prev_cam) if camera_dts > prev_cam => camera_dts - prev_cam,
+            Some(prev_cam) if prev_cam - camera_dts < u64::from(VIDEO_TIMESCALE) => {
+                CLAMPED_DTS_STEP_TICKS
+            }
+            _ => u64::from(fallback_duration.max(1)),
+        }
+    } else {
+        CLAMPED_DTS_STEP_TICKS
+    };
+    let clamped = previous_dts.saturating_add(step);
+    if tracing::enabled!(tracing::Level::TRACE) {
+        tracing::trace!(
+            previous_dts,
+            camera_dts,
+            fallback_duration = step,
+            clamped_dts = clamped,
+            "clamped non-monotonic video DTS in MP4 muxer"
+        );
+    }
+    (clamped, true)
 }
 
 fn resolve_audio_dts(
@@ -1327,7 +1583,7 @@ const fn sample_freq_index(rate: u32) -> mp4::SampleFreqIndex {
 mod tests {
     use super::{
         MediumTermWriter, audio_sample_duration, required_video_media_config, resolve_video_dts,
-        timestamp_ticks_or_fallback,
+        resolve_video_dts_step, timestamp_ticks_or_fallback,
     };
     use crate::storage::{
         AudioCodec, AudioFrame, MediaFrame, RecordingCatalog, RecordingFrame, VideoCodec,
@@ -2211,7 +2467,7 @@ mod tests {
                     .start_time
             })
             .collect::<Vec<_>>();
-        assert_eq!(start_times, vec![0, 3_600, 7_200, 10_800]);
+        assert_eq!(start_times, vec![0, 3_600, 5_400, 7_200]);
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2704,5 +2960,242 @@ mod tests {
     #[test]
     fn timestamp_fallback_saturates_instead_of_overflowing() {
         assert_eq!(resolve_video_dts(Some(u64::MAX - 5), 0, 10), u64::MAX);
+    }
+
+    #[test]
+    fn network_stall_followed_by_duplicate_dts_self_heals_without_drift() {
+        // Reproduce a 200 ms jitter gap followed by duplicate/reordered frames and normal 67 ms frames.
+        let mut last_dts = Some(100_000);
+        let mut last_camera_dts = Some(100_000);
+        let mut last_duration = 6_000u32;
+
+        // 200 ms hiccup arrives (normal monotonic frame, large gap).
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 118_000, last_duration);
+        assert!(!clamped);
+        assert_eq!(dts, 118_000);
+        last_duration = 18_000;
+        last_dts = Some(dts);
+        last_camera_dts = Some(118_000);
+
+        // Duplicate frame arrives right after the hiccup: must step 20 ms, not +18_000.
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 118_000, last_duration);
+        assert!(clamped);
+        assert_eq!(dts, 119_800);
+        last_dts = Some(dts);
+
+        // Subsequent normal frame immediately re-syncs onto the real camera timestamp.
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 124_000, last_duration);
+        assert!(!clamped);
+        assert_eq!(dts, 124_000);
+    }
+
+    #[test]
+    fn camera_clock_reset_advances_at_camera_cadence_without_accelerating() {
+        let mut last_dts = Some(500_000);
+        let mut last_camera_dts = Some(500_000);
+        let fallback_duration = 18_000u32;
+
+        // Camera clock jumps back >= 1s (500_000 -> 0): first frame uses fallback, updates last_camera_dts.
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 0, fallback_duration);
+        assert!(clamped);
+        assert_eq!(dts, 518_000);
+        last_dts = Some(dts);
+        last_camera_dts = Some(0);
+
+        // Next reset frames advance by true camera delta (6_000), not inflated fallback (18_000).
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 6_000, fallback_duration);
+        assert!(clamped);
+        assert_eq!(dts, 524_000);
+        last_dts = Some(dts);
+        last_camera_dts = Some(6_000);
+
+        let (dts, clamped) =
+            resolve_video_dts_step(last_dts, last_camera_dts, 12_000, fallback_duration);
+        assert!(clamped);
+        assert_eq!(dts, 530_000);
+    }
+
+    fn count_insert_spans<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct InsertSpans {
+            single: Arc<AtomicUsize>,
+            batched: Arc<AtomicUsize>,
+        }
+        impl<S: tracing::Subscriber> Layer<S> for InsertSpans {
+            fn on_new_span(
+                &self,
+                attributes: &tracing::span::Attributes<'_>,
+                _: &tracing::span::Id,
+                _: Context<'_, S>,
+            ) {
+                match attributes.metadata().name() {
+                    "insert_fragment_with_keyframe" => {
+                        self.single.fetch_add(1, Ordering::Relaxed);
+                    }
+                    "insert_fragments_with_keyframes" => {
+                        self.batched.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let single = Arc::new(AtomicUsize::new(0));
+        let batched = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(InsertSpans {
+            single: single.clone(),
+            batched: batched.clone(),
+        });
+        let result = tracing::subscriber::with_default(subscriber, f);
+        (
+            result,
+            single.load(Ordering::Relaxed),
+            batched.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn append_batch_commits_multi_fragment_batch_in_one_catalog_transaction() -> anyhow::Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!("keeppeek-batch-ok-{}", uuid::Uuid::new_v4()));
+        let catalog = RecordingCatalog::open(&dir.join("recordings.db"))?;
+        let handle = catalog.handle();
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create_with_catalog(
+            &dir,
+            "camera/main",
+            start,
+            8192,
+            handle.clone(),
+        )?;
+        let frames: Vec<_> = [0, 40, 80, 120, 160]
+            .into_iter()
+            .map(|ms| video_frame(start + Duration::from_millis(ms), Duration::from_millis(ms)))
+            .collect();
+        let (result, single, batched) = count_insert_spans(|| writer.append_batch(frames));
+        result?;
+        assert_eq!(single, 0);
+        assert_eq!(batched, 1);
+        assert_eq!(
+            handle
+                .media_fragments_in_range("camera/main", 0, i64::MAX)?
+                .len(),
+            4
+        );
+        let path = writer.finalize()?;
+        assert_eq!(
+            handle
+                .media_fragments_in_range("camera/main", 0, i64::MAX)?
+                .len(),
+            5
+        );
+        assert!(mp4::read_mp4(File::open(path)?).is_ok());
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn append_batch_flushes_preceding_fragments_when_intermediate_frame_fails() -> anyhow::Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!("keeppeek-batch-err-{}", uuid::Uuid::new_v4()));
+        let catalog = RecordingCatalog::open(&dir.join("recordings.db"))?;
+        let handle = catalog.handle();
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create_with_catalog(
+            &dir,
+            "camera/main",
+            start,
+            8192,
+            handle.clone(),
+        )?;
+        let key = |ms| video_frame(start + Duration::from_millis(ms), Duration::from_millis(ms));
+        let mut bad = key(120);
+        let crate::storage::frame::MediaFrame::Video(video) = &mut bad.frame else {
+            unreachable!()
+        };
+        video.data = Bytes::from_static(&[0, 0, 0, 8, 0x67, 0x42, 0, 0x1f, 0xe5, 0x88, 0x68, 0x40]);
+        let frames = vec![key(0), key(40), key(80), bad];
+        let (result, single, batched) = count_insert_spans(|| writer.append_batch(frames));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(single, 0);
+        assert_eq!(batched, 1);
+        assert_eq!(
+            handle
+                .media_fragments_in_range("camera/main", 0, i64::MAX)?
+                .len(),
+            3
+        );
+        writer.finalize()?;
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn clamped_video_dts_debug_logging_is_rate_limited() -> anyhow::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct DebugClamps(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for DebugClamps {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == tracing::Level::DEBUG {
+                    let mut text = String::new();
+                    struct Visitor<'a>(&'a mut String);
+                    impl tracing::field::Visit for Visitor<'_> {
+                        fn record_debug(
+                            &mut self,
+                            field: &tracing::field::Field,
+                            value: &dyn std::fmt::Debug,
+                        ) {
+                            if field.name() == "message" {
+                                self.0.push_str(&format!("{value:?}"));
+                            }
+                        }
+                    }
+                    event.record(&mut Visitor(&mut text));
+                    if text.contains("clamped non-monotonic video DTS in MP4 muxer") {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-dts-ratelimit-{}", uuid::Uuid::new_v4()));
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create(&dir, "camera/main", start, 8192)?;
+        let debug_clamps = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(DebugClamps(debug_clamps.clone()));
+        tracing::subscriber::with_default(subscriber, || -> std::io::Result<()> {
+            writer.append_one(video_frame(start, Duration::from_millis(100)))?;
+            for index in 1..20_u64 {
+                writer.append_one(video_frame(
+                    start + Duration::from_millis(index * 40),
+                    Duration::from_millis(100),
+                ))?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(debug_clamps.load(Ordering::Relaxed), 1);
+        writer.finalize()?;
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }

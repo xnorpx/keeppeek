@@ -330,3 +330,48 @@ fn fresh_default_volume_records_with_catalog_ownership() -> anyhow::Result<()> {
     catalog.shutdown();
     Ok(())
 }
+
+#[test]
+fn broken_writer_is_discarded_and_recovers_on_next_keyframe() -> anyhow::Result<()> {
+    let (root, catalog, config) = named_fixture()?;
+    let handle = catalog.handle();
+    let mut worker = WriterWorker::new(config, RecordingDemand::new(Duration::ZERO), Some(handle));
+    let identity = RecordingStreamIdentity::legacy("camera");
+    let now = Instant::now();
+    worker.ingest(identity.clone(), key_frame(now));
+    worker.ingest(identity.clone(), key_frame(now + Duration::from_millis(40)));
+    let first_id = worker.pipelines["camera"]
+        .medium_term
+        .as_ref()
+        .unwrap()
+        .recording_id()
+        .to_owned();
+
+    worker.pipelines["camera"]
+        .medium_term
+        .as_ref()
+        .unwrap()
+        .mark_file_failed();
+    assert!(
+        worker
+            .direct_write("camera", key_frame(now + Duration::from_millis(80)))
+            .is_err()
+    );
+    assert!(worker.pipelines["camera"].medium_term.is_none());
+
+    worker.ingest(identity, key_frame(now + Duration::from_millis(120)));
+    let recovered = worker.pipelines["camera"].medium_term.as_ref().unwrap();
+    let second_id = recovered.recording_id().to_owned();
+    let second_path = recovered.active_path().to_path_buf();
+    assert_ne!(second_id, first_id);
+    assert!(!recovered.is_broken());
+
+    worker.finalize_all();
+    assert_published(&catalog.handle(), &second_id, &second_path);
+    assert_eq!(samples(&second_path), 1);
+
+    drop(worker);
+    catalog.shutdown();
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}

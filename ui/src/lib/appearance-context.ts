@@ -12,3 +12,7 @@ export function useAppearanceState(): AppearanceState {
 	if (state === undefined) throw new Error('Appearance context is unavailable');
 	return state;
 }
+
+export function useOptionalAppearanceState(): AppearanceState | null {
+	return getContext<AppearanceState | undefined>(APPEARANCE_CONTEXT) ?? null;
+}

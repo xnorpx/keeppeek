@@ -49,6 +49,8 @@ function resumeCoordinates(samples: Sample[], rank: number, target: bigint): big
 	);
 	if (spans.length !== samples.length) return [...coordinates];
 	spans.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+	const selectedSpan = spans.findIndex((span) => span.start === target);
+	const anchor = selectedSpan >= 0 ? selectedSpan : rank;
 	const visit = (i: number) => {
 		const span = spans[i];
 		if (!span) return;
@@ -58,10 +60,10 @@ function resumeCoordinates(samples: Sample[], rank: number, target: bigint): big
 		coordinates.add(span.end - (width > 200_000n ? 100_000n : (width + 1n) / 2n));
 		coordinates.add(middle);
 	};
-	visit(rank);
+	visit(anchor);
 	for (let distance = 1; distance < spans.length && coordinates.size < 32; distance++) {
-		visit(rank + distance);
-		visit(rank - distance);
+		visit(anchor + distance);
+		visit(anchor - distance);
 	}
 	return [...coordinates].slice(0, 32);
 }

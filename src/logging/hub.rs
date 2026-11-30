@@ -144,8 +144,10 @@ struct HubState {
     next_subscriber_id: u64,
     subscribers: HashMap<u64, Subscriber>,
     static_sensitive_values: Vec<String>,
+    static_username_values: Vec<String>,
     log_only_sensitive_values: Vec<String>,
     secret_values: Vec<String>,
+    username_values: Vec<String>,
     sensitive_values: Vec<String>,
     dynamic_sensitive_values: VecDeque<String>,
     closed: bool,
@@ -205,8 +207,10 @@ impl LogHub {
                 next_subscriber_id: 1,
                 subscribers: HashMap::new(),
                 static_sensitive_values: Vec::new(),
+                static_username_values: Vec::new(),
                 log_only_sensitive_values: Vec::new(),
                 secret_values: Vec::new(),
+                username_values: Vec::new(),
                 sensitive_values: Vec::new(),
                 dynamic_sensitive_values: VecDeque::new(),
                 closed: false,
@@ -229,6 +233,19 @@ impl LogHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.static_sensitive_values = values
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect();
+        rebuild_sensitive_values(&mut state);
+    }
+
+    /// Replaces static usernames redacted with identifier-boundary protection outside logs.
+    pub fn set_username_values(&self, values: impl IntoIterator<Item = String>) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.static_username_values = values
             .into_iter()
             .filter(|value| !value.is_empty())
             .collect();
@@ -288,6 +305,14 @@ impl LogHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         redact_literal_values(text, &state.secret_values)
+    }
+
+    pub(crate) fn username_values(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .username_values
+            .clone()
     }
 
     pub fn record(
@@ -576,8 +601,17 @@ fn rebuild_sensitive_values(state: &mut HubState) {
         .collect::<Vec<_>>();
     sort_and_dedup_desc(&mut secret_values);
 
+    let mut username_values = state
+        .static_username_values
+        .iter()
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    sort_and_dedup_desc(&mut username_values);
+
     let mut sensitive_values = secret_values
         .iter()
+        .chain(username_values.iter())
         .chain(state.log_only_sensitive_values.iter())
         .filter(|value| !value.is_empty())
         .cloned()
@@ -589,10 +623,15 @@ fn rebuild_sensitive_values(state: &mut HubState) {
         "secret_values must not contain empty entries"
     );
     debug_assert!(
+        username_values.iter().all(|value| !value.is_empty()),
+        "username_values must not contain empty entries"
+    );
+    debug_assert!(
         sensitive_values.len() >= secret_values.len(),
         "sensitive_values must include all secret entries"
     );
     state.secret_values = secret_values;
+    state.username_values = username_values;
     state.sensitive_values = sensitive_values;
 }
 
@@ -969,5 +1008,22 @@ mod tests {
 
         let recorded = record(&hub, sample);
         assert_eq!(recorded.message, full_redacted);
+    }
+
+    #[test]
+    fn tracks_usernames_separately_from_secrets_only() {
+        let hub = LogHub::default();
+        hub.set_username_values(["admin".to_owned()]);
+        hub.set_sensitive_values(["letmein".to_owned()]);
+
+        assert_eq!(hub.username_values(), vec!["admin".to_owned()]);
+        assert_eq!(
+            hub.redact_secrets_only("user=admin pass=prefix_letmein"),
+            "user=admin pass=prefix_[REDACTED]"
+        );
+        assert_eq!(
+            hub.redact_output("user=admin pass=prefix_letmein"),
+            "user=[REDACTED] pass=prefix_[REDACTED]"
+        );
     }
 }

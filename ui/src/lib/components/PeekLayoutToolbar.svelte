@@ -202,13 +202,15 @@
 	}
 </script>
 
-<div data-peek-layout-toolbar class="flex min-w-0 items-center gap-1.5">
-	<label class="flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
+<div data-peek-layout-toolbar class="flex min-w-0 flex-wrap items-center gap-2 sm:gap-1.5">
+	<label
+		class="flex min-w-0 flex-1 basis-full items-center gap-1.5 text-xs text-text-muted sm:flex-initial sm:basis-auto"
+	>
 		<Grid2X2Icon class="size-3.5 shrink-0" />
 		<span class="shrink-0 font-medium">Dashboard</span>
 		<select
 			aria-label="Dashboard to manage"
-			class="h-8 max-w-48 min-w-28 rounded-sm border border-hairline bg-raised px-2 text-xs font-medium text-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
+			class="h-11 min-w-0 flex-1 rounded-sm border border-hairline bg-raised px-2 text-xs font-medium text-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none sm:h-8 sm:w-auto sm:max-w-48 sm:min-w-28"
 			value={activeLayout.id}
 			disabled={busy}
 			onchange={selectLayout}
@@ -218,10 +220,10 @@
 			{/each}
 		</select>
 	</label>
-	<div data-peek-layout-actions class="flex min-w-0 items-center gap-1.5">
+	<div data-peek-layout-actions class="flex min-w-0 flex-wrap items-center gap-1.5">
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-8"
 			aria-label="New dashboard"
 			title="New dashboard"
 			disabled={busy || registry.layouts.length >= 32}
@@ -231,7 +233,7 @@
 		</button>
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40"
+			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label="Rename dashboard"
 			title="Rename dashboard"
 			disabled={busy || !canModifyActive}
@@ -241,7 +243,7 @@
 		</button>
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40"
+			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label="Manage access"
 			title="Manage access"
 			disabled={busy || !canModifyActive}
@@ -251,7 +253,7 @@
 		</button>
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40"
+			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label="Duplicate dashboard"
 			title="Duplicate dashboard"
 			disabled={busy || registry.layouts.length >= 32}
@@ -261,7 +263,7 @@
 		</button>
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40"
+			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-live-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label={deleteArmed ? 'Confirm delete dashboard' : 'Delete dashboard'}
 			title={deleteArmed ? 'Confirm delete dashboard' : 'Delete dashboard'}
 			disabled={busy || !canDeleteActive}
@@ -269,24 +271,24 @@
 		>
 			<Trash2Icon class="size-3.5" />
 		</button>
-		<details class="relative">
+		<details class="relative shrink-0">
 			<summary
 				aria-label="Export dashboards"
-				class="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-sm border border-hairline bg-raised px-2 text-xs font-medium text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="flex h-11 cursor-pointer list-none items-center gap-1.5 rounded-sm border border-hairline bg-raised px-2.5 text-xs font-medium text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:h-8 sm:px-2"
 			>
 				<DownloadIcon class="size-3.5" /><span data-peek-action-label>Export</span>
 			</summary>
 			<div
-				class="absolute top-9 right-0 z-40 w-40 rounded-sm border border-hairline-strong bg-surface p-1 shadow-lg"
+				class="absolute top-12 right-0 z-40 w-40 rounded-sm border border-hairline-strong bg-surface p-1 shadow-lg sm:top-9"
 			>
 				<button
 					type="button"
-					class="h-8 w-full rounded-xs px-2 text-left text-xs hover:bg-muted"
+					class="h-10 w-full rounded-xs px-2 text-left text-xs hover:bg-muted sm:h-8"
 					onclick={() => download('active')}>Current dashboard</button
 				>
 				<button
 					type="button"
-					class="h-8 w-full rounded-xs px-2 text-left text-xs hover:bg-muted"
+					class="h-10 w-full rounded-xs px-2 text-left text-xs hover:bg-muted sm:h-8"
 					onclick={() => download('all')}>All dashboards</button
 				>
 			</div>
@@ -294,7 +296,7 @@
 		<button
 			type="button"
 			aria-label="Import dashboards"
-			class="inline-flex h-8 items-center gap-1.5 rounded-sm border border-hairline bg-raised px-2 text-xs font-medium text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline bg-raised px-2.5 text-xs font-medium text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:h-8 sm:px-2"
 			disabled={busy}
 			onclick={() => importInput?.click()}
 		>
@@ -312,7 +314,7 @@
 </div>
 
 {#if error}
-	<p class="mt-1 text-right text-xs text-destructive" role="alert">{error}</p>
+	<p class="mt-1 text-right text-xs text-live-text" role="alert">{error}</p>
 {/if}
 
 {#if nameMode}

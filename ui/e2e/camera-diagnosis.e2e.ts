@@ -204,3 +204,74 @@ test('renders Board 26 current stream evidence and switches TCP through WebRTC',
 	]);
 	await expect(page.locator('[data-shell-mobile-nav]')).toHaveCount(0);
 });
+
+test('fits desktop camera diagnosis evidence within 1280x720 without right clipping', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await mockDiagnosis(page);
+
+	await page.goto('/system-health/camera/back-yard');
+
+	const summary = page.getByRole('complementary', { name: 'Diagnosis evidence summary' });
+	await expect(summary).toBeVisible();
+	const summaryBox = await summary.boundingBox();
+	expect(summaryBox).not.toBeNull();
+	expect(summaryBox!.x + summaryBox!.width).toBeLessThanOrEqual(1280);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true
+	);
+});
+
+test('renders healthy camera mobile view without offline troubleshooting copy', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await mockControlPeer(page, {
+		health: {
+			...health,
+			status: 'healthy',
+			cameras: [
+				{
+					id: 'front-gate',
+					ip: '192.0.2.10',
+					name: 'Front Gate',
+					manufacturer: 'Reolink',
+					model: 'RLC-810A',
+					transport: 'tcp',
+					state: 'healthy',
+					reason: 'healthy',
+					detail: 'All required streams are reporting normally',
+					lifecycle: 'running',
+					configured_profiles: [{ stream: 'main' }],
+					dimensions: {
+						configured: true,
+						transport_connected: true,
+						frames_fresh: true,
+						decodable: true,
+						recording_requested: true,
+						recording_progressing: true,
+						fresh_video_streams: 1,
+						decodable_video_streams: 1,
+						recording_progress_age_ms: 400
+					},
+					streams: []
+				}
+			],
+			issues: []
+		}
+	});
+
+	await page.goto('/system-health/camera/front-gate');
+
+	const diagnosis = page.locator('[data-mobile-camera-diagnosis="healthy"]');
+	await expect(diagnosis).toBeVisible();
+	await expect(diagnosis).toContainText('All required streams are reporting normally');
+	await expect(diagnosis).toContainText('All other cameras are healthy');
+	await expect(diagnosis).not.toContainText('Open the camera on the LAN');
+	await expect(diagnosis).not.toContainText('0 cameras other than this one');
+	await expect(diagnosis.getByRole('link', { name: 'Open camera page' })).toHaveAttribute(
+		'href',
+		'/camera?camera=front-gate'
+	);
+});

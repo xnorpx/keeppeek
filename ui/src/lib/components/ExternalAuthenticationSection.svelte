@@ -186,7 +186,7 @@
 >
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<h3 id="external-authentication-heading" class="text-base font-semibold">External sign-in</h3>
-		<Button variant="outline" disabled={busy} onclick={() => void load()}
+		<Button variant="outline" class="max-md:min-h-11" disabled={busy} onclick={() => void load()}
 			>Reload authentication settings</Button
 		>
 	</div>
@@ -220,6 +220,7 @@
 					<Button
 						type="button"
 						variant="outline"
+						class="max-md:min-h-11"
 						disabled={settings.providers.length >= 4}
 						onclick={() => settings.providers.push(newExternalProvider())}>Add provider</Button
 					>
@@ -245,7 +246,7 @@
 							/></label
 						>{/if}
 				{/if}
-				<Button type="submit">Preview authentication changes</Button>
+				<Button type="submit" class="max-md:min-h-11">Preview authentication changes</Button>
 			</fieldset>
 		</form>
 	{/if}

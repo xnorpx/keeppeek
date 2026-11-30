@@ -485,7 +485,7 @@
 		if (!canProbeCameraStreams(nextDraft)) return;
 		lastStreamProbeRevision = revision;
 		streamProbing = true;
-		streamResolution = 'probing';
+		streamResolution = manualRtspAddress ? 'manual' : 'probing';
 		streamProbeMessage = null;
 		try {
 			const streams = await controlClient.probeCameraStreams({
@@ -801,10 +801,12 @@
 				</ol>
 
 				<section
-					class="overflow-hidden rounded-md border border-hairline bg-surface"
+					class="rounded-md border border-hairline bg-surface"
 					aria-labelledby="wizard-step-heading"
 				>
-					<header class="flex min-h-14 items-center gap-3 border-b border-hairline px-4">
+					<header
+						class="flex min-h-14 items-center gap-3 rounded-t-md border-b border-hairline px-4"
+					>
 						<span
 							class="grid size-7 shrink-0 place-items-center rounded-full bg-primary font-mono text-xs font-semibold text-on-primary"
 							>{stepIndex + 1}</span
@@ -1129,10 +1131,15 @@
 								>
 									<p class="text-xs text-text-muted" role="status">
 										{streamProbing
-											? 'Connecting to ONVIF…'
-											: streamResolution === 'onvif'
-												? 'ONVIF stream endpoints are ready.'
-												: (streamProbeMessage ?? 'Add a username and password to try the camera.')}
+											? streamResolution === 'manual'
+												? 'Verifying RTSP endpoints…'
+												: 'Connecting to ONVIF…'
+											: streamResolution === 'manual'
+												? 'Using manual RTSP endpoint. ONVIF lookup was skipped.'
+												: streamResolution === 'onvif'
+													? 'ONVIF stream endpoints are ready.'
+													: (streamProbeMessage ??
+														'Add a username and password to try the camera.')}
 									</p>
 									<button
 										type="button"
@@ -1256,7 +1263,7 @@
 
 					<footer
 						data-wizard-actions
-						class="sticky bottom-[78px] z-30 flex min-h-14 items-center gap-2 border-t border-hairline bg-surface px-4 md:bottom-0"
+						class="sticky bottom-[78px] z-30 flex min-h-14 items-center gap-2 rounded-b-md border-t border-hairline bg-surface px-4 md:bottom-0"
 					>
 						<span class="mr-auto font-mono text-2xs tracking-caps text-text-faint"
 							>ESC DISCARDS EVERYTHING</span
@@ -1277,9 +1284,9 @@
 								class="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-on-primary disabled:opacity-50"
 								disabled={currentStep === 'streams' && streamVerificationError !== null}
 								onclick={() => void next()}
-								>{streamProbing ? 'Continue to streams' : 'Continue'}<ArrowRightIcon
-									class="size-3.5"
-								/></button
+								>{streamProbing && (currentStep === 'find' || currentStep === 'connect')
+									? 'Continue to streams'
+									: 'Continue'}<ArrowRightIcon class="size-3.5" /></button
 							>{/if}
 					</footer>
 				</section>

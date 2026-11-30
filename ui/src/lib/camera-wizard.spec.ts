@@ -93,9 +93,21 @@ describe('Camera wizard drafts', () => {
 
 	it('reports address errors before applying a manual draft', () => {
 		expect(manualCameraAddressError('192.0.2.88')).toBeNull();
+		expect(manualCameraAddressError('camera.local')).toBeNull();
 		expect(manualCameraAddressError('rtsp://192.0.2.88:8554/main')).toBeNull();
+		expect(manualCameraAddressError('rtsp://camera.local:554/stream')).toBeNull();
 		expect(manualCameraAddressError('192.0.2')).toBe('Enter a valid IPv4 camera address.');
 		expect(manualCameraAddressError('rtsp://')).toBe('RTSP URL must include a camera address.');
+	});
+
+	it('accepts manual RTSP hostname URLs across step 1 validation', () => {
+		const draft = applyManualCameraAddress(
+			emptyCameraWizardDraft(),
+			'rtsp://camera.local:554/stream'
+		);
+		expect(draft.ip).toBe('camera.local');
+		expect(draft.mainRtspUrl).toBe('rtsp://camera.local:554/stream');
+		expect(validateCameraWizardStep('find', draft)).toBeNull();
 	});
 
 	it('applies only supplied catalog stream hints to the draft', () => {

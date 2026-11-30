@@ -86,14 +86,14 @@
 		<div class="flex-1"></div>
 		{#if report}<button
 				type="button"
-				class="grid size-10 place-items-center rounded-sm border border-hairline"
+				class="grid size-11 place-items-center rounded-sm border border-hairline md:size-10"
 				onclick={download}
 				aria-label="Download reconciliation report"
 				title="Download reconciliation report"><DownloadIcon class="size-4" /></button
 			>{/if}
 		<button
 			type="button"
-			class="flex h-10 items-center justify-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs disabled:opacity-40"
+			class="flex h-11 items-center justify-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs disabled:opacity-40 md:h-10"
 			disabled={busy || !enabled}
 			onclick={() => void run(() => client.inspectCatalog())}
 			><SearchIcon class="size-4" />{busy ? 'Inspecting…' : 'Inspect catalog'}</button
@@ -109,7 +109,7 @@
 			</p>{/if}
 		<label class="flex items-center gap-3 text-xs text-text-muted"
 			>Category<select
-				class="h-10 rounded-sm border border-hairline bg-ground px-3 capitalize"
+				class="h-11 rounded-sm border border-hairline bg-ground px-3 capitalize md:h-10"
 				bind:value={filter}
 				><option value="">All findings</option>{#each categories as kind (kind)}<option value={kind}
 						>{label(kind)}</option
@@ -142,13 +142,13 @@
 						{:else}
 							{#if item.remedies.includes(RecordingRemedy.IGNORE)}<button
 									type="button"
-									class="h-10 rounded-sm border border-hairline px-3 disabled:opacity-40"
+									class="h-11 rounded-sm border border-hairline px-3 disabled:opacity-40 md:h-10"
 									disabled={busy || !enabled}
 									onclick={() => apply(item.itemId, RecordingRemedy.IGNORE)}>Acknowledge</button
 								>{/if}
 							{#if item.remedies.includes(RecordingRemedy.RETAIN_TOMBSTONE)}<button
 									type="button"
-									class="h-10 rounded-sm border border-destructive px-3 text-destructive disabled:opacity-40"
+									class="h-11 rounded-sm border border-destructive px-3 text-destructive disabled:opacity-40 md:h-10"
 									disabled={busy || !enabled}
 									onclick={() => {
 										pendingRemedy = RecordingRemedy.RETAIN_TOMBSTONE;
@@ -157,7 +157,7 @@
 								>{/if}
 							{#if item.remedies.includes(RecordingRemedy.REINDEX)}<button
 									type="button"
-									class="h-10 rounded-sm border border-hairline px-3 disabled:opacity-40"
+									class="h-11 rounded-sm border border-hairline px-3 disabled:opacity-40 md:h-10"
 									disabled={busy || !enabled}
 									onclick={() => {
 										pendingRemedy = RecordingRemedy.REINDEX;
@@ -185,7 +185,7 @@
 		</h2>
 		<button
 			type="button"
-			class="ml-auto grid size-10 shrink-0 place-items-center"
+			class="ml-auto grid size-11 shrink-0 place-items-center md:size-10"
 			onclick={() => (pendingId = '')}
 			aria-label="Close remedy confirmation"><XIcon class="size-4" /></button
 		>
@@ -203,7 +203,7 @@
 			onclick={() => (pendingId = '')}>Cancel</button
 		><button
 			type="button"
-			class="text-destructive-foreground h-11 rounded-sm bg-destructive px-4 text-sm disabled:opacity-40"
+			class="h-11 rounded-sm bg-destructive px-4 text-sm font-medium text-white disabled:opacity-40"
 			disabled={busy || !enabled}
 			onclick={() => apply(pendingId, pendingRemedy)}
 			>{reindexing ? 'Rebuild index' : 'Retain tombstone'}</button

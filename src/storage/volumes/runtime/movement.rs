@@ -2,7 +2,6 @@ use super::{Manager, Reservation, ReservedFile};
 use crate::storage::catalog::locations::{Location, Reply, Request, moves::Step};
 use crate::storage::volumes::root::{OwnedFile, Root};
 use std::{
-    cell::{Cell, RefCell},
     io::{Read, Write},
     sync::Arc,
     time::{Duration, Instant},
@@ -44,13 +43,7 @@ impl Manager {
         )?;
         let root = self.inner.writable_root(destination.index)?;
         let temporary = format!("{job_id}.tmp");
-        let mut output = ReservedFile {
-            file: root.create_file(&temporary)?,
-            reservation: destination,
-            evidence: RefCell::new(None),
-            published: Cell::new(false),
-            failed: false,
-        };
+        let output = ReservedFile::new(root.create_file(&temporary)?, destination);
         output.checkpoint()?;
         self.finish_copy(source, input, output, deadline, &cancelled)
     }

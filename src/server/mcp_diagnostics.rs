@@ -85,9 +85,25 @@ pub(super) fn search_events(
         1,
         EVENT_SEARCH_LIMIT_MAX,
     );
-    let query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
+    let mut query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
     if query.source_ids.is_empty() && !access.all_cameras {
         return Ok(empty_event_search_response(start_ms, end_ms, limit));
+    }
+    if let Some(raw_text) = query.text.as_deref() {
+        let candidate_sources = if query.source_ids.is_empty() {
+            camera_access::query_cameras(state, &access, &[])?
+                .into_iter()
+                .map(|camera| camera.info.id)
+                .collect()
+        } else {
+            query.source_ids.clone()
+        };
+        let normalized = super::normalize_camera_query_text(raw_text);
+        let matched = super::matching_camera_source_ids(state, &candidate_sources, &normalized);
+        if !matched.is_empty() {
+            query.source_ids = matched;
+            query.text = None;
+        }
     }
     let catalog = event_search_catalog(state)?;
     let page = EventSearch::new(catalog.clone())
@@ -161,13 +177,13 @@ pub(super) fn get_recording_coverage(
     if let Some(camera_id) = requested_camera {
         camera_access::require_camera(&access, camera_id)?;
     }
-    let query_string = build_coverage_query_string(map, requested_camera)?;
     let max_segments = clamp_usize(
         optional_u64(map, "max_segments")?,
         COVERAGE_SEGMENTS_PER_STREAM_DEFAULT,
         1,
         COVERAGE_SEGMENTS_PER_STREAM_MAX,
     );
+    let query_string = build_coverage_query_string(map, requested_camera, max_segments)?;
     let request = rouille::Request::fake_http(
         "GET",
         format!("/api/recording-coverage?{query_string}"),
@@ -602,6 +618,7 @@ fn event_hit_json(hit: EventSearchHit) -> Value {
 fn build_coverage_query_string(
     map: &Map<String, Value>,
     requested_camera: Option<&str>,
+    max_segments: usize,
 ) -> Result<String, ControlCommandError> {
     let now_ms = unix_time_ms();
     let end_ms = optional_u64(map, "end_ms")?.unwrap_or(now_ms);
@@ -631,8 +648,13 @@ fn build_coverage_query_string(
     serializer.append_pair("start_ms", &start_ms.to_string());
     serializer.append_pair("end_ms", &end_ms.to_string());
     serializer.append_pair("page_size", &page_size.to_string());
+    serializer.append_pair("max_segments", &max_segments.to_string());
+    serializer.append_pair("include_buckets", "false");
     if let Some(minimum_gap_ms) = optional_u64(map, "minimum_gap_ms")? {
         serializer.append_pair("minimum_gap_ms", &minimum_gap_ms.to_string());
+    }
+    if let Some(camera_id) = requested_camera {
+        serializer.append_pair("camera_id", camera_id);
     }
     if let Some(stream) = optional_nonempty_str(map, "stream")? {
         serializer.append_pair("stream", stream);
@@ -643,8 +665,7 @@ fn build_coverage_query_string(
     if let Some(group) = optional_nonempty_str(map, "group")? {
         serializer.append_pair("group", group);
     }
-    let search = requested_camera.or(optional_nonempty_str(map, "search")?);
-    if let Some(search) = search {
+    if let Some(search) = optional_nonempty_str(map, "search")? {
         serializer.append_pair("search", search);
     }
     Ok(serializer.finish())
@@ -1476,6 +1497,31 @@ mod tests {
         let defaulted = search_events(&state, &router_tx, &viewer, &json!({})).unwrap();
         assert_eq!(defaulted["limit"], EVENT_SEARCH_LIMIT_DEFAULT);
 
+        let admin = admin_principal();
+        let by_name = search_events(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({ "query": "front-door" }),
+        )
+        .unwrap();
+        let by_name_events = by_name["events"].as_array().unwrap();
+        assert_eq!(by_name_events.len(), 1);
+        assert_eq!(by_name_events[0]["camera_id"], front_id);
+
+        let partial_ip =
+            search_events(&state, &router_tx, &admin, &json!({ "text": "192" })).unwrap();
+        assert_eq!(partial_ip["events"].as_array().unwrap().len(), 0);
+
+        let cross_cam = search_events(
+            &state,
+            &router_tx,
+            &viewer,
+            &json!({ "query": "private-office" }),
+        )
+        .unwrap();
+        assert_eq!(cross_cam["events"].as_array().unwrap().len(), 0);
+
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1558,6 +1604,10 @@ mod tests {
         let returned_cameras = allowed["cameras"].as_array().unwrap();
         assert_eq!(returned_cameras.len(), 1);
         assert_eq!(returned_cameras[0]["camera_id"], front_id);
+        for stream in returned_cameras[0]["streams"].as_array().unwrap() {
+            assert!(stream["buckets"].as_array().unwrap().is_empty());
+            assert!(stream["gaps"].as_array().unwrap().len() <= 4);
+        }
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);

@@ -168,7 +168,8 @@
 		plans = candidates.map((camera) => ({
 			cameraId: camera.id,
 			quality: 'low',
-			active: granted.has(camera.id)
+			active: granted.has(camera.id),
+			audio: false
 		}));
 		if (schedule.nextReconcileAtMs !== null) {
 			schedulerTimer = window.setTimeout(

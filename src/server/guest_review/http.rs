@@ -114,11 +114,7 @@ fn classify_peer(request: &Request, state: &ServerState) -> ClientClassification
         .classify(request.remote_addr().ip(), request.headers())
 }
 
-fn boundary(
-    request: &Request,
-    state: &ServerState,
-    context: &SessionContext,
-) -> Result<(), Response> {
+fn validate_common_request_shape(request: &Request) -> Result<&str, Response> {
     if request.raw_url().len() > 512
         || request.raw_url().split('?').next() != Some(request.url().as_str())
     {
@@ -131,15 +127,23 @@ fn boundary(
     {
         return Err(failure(400));
     }
+    if authentication::header(request, "Authorization", 4_096)?.is_some() {
+        return Err(failure(403));
+    }
+    authentication::header(request, "Host", 512)?.ok_or_else(|| failure(400))
+}
+
+fn boundary(
+    request: &Request,
+    state: &ServerState,
+    context: &SessionContext,
+) -> Result<(), Response> {
+    let host = validate_common_request_shape(request)?;
     if request.method() == "GET" && request.raw_url() == "/share" {
         authentication::secure_channel(request, state)?;
     } else {
         authentication::secure_transport(request, state)?;
     }
-    if authentication::header(request, "Authorization", 4_096)?.is_some() {
-        return Err(failure(403));
-    }
-    let host = authentication::header(request, "Host", 512)?.ok_or_else(|| failure(400))?;
     if format!("https://{host}") != context.origin {
         return Err(failure(403));
     }
@@ -271,6 +275,26 @@ const fn outcome(status: u16) -> &'static str {
         _ => "service_unavailable",
     }
 }
+fn wants_html(request: &Request) -> bool {
+    let Some(accept) = request.header("Accept") else {
+        return false;
+    };
+    if accept.len() > 1_024 {
+        return false;
+    }
+    accept.split(',').any(|entry| {
+        let mut parts = entry.split(';');
+        let media_type = parts.next().unwrap_or("").trim();
+        let rejected = parts.any(|param| {
+            let trimmed = param.trim();
+            trimmed.eq_ignore_ascii_case("q=0") || trimmed.eq_ignore_ascii_case("q=0.0")
+        });
+        !rejected
+            && (media_type.eq_ignore_ascii_case("text/html")
+                || media_type.eq_ignore_ascii_case("application/xhtml+xml"))
+    })
+}
+
 fn page(request: &Request, state: &ServerState) -> Response {
     let result = (|| {
         if request.url() != "/share" {
@@ -278,6 +302,26 @@ fn page(request: &Request, state: &ServerState) -> Response {
         }
         if request.method() != "GET" {
             return Err(failure(405));
+        }
+        if wants_html(request) {
+            let _host = validate_common_request_shape(request)?;
+            let _origin = authentication::header(request, "Origin", 2_048)?;
+            let csp = sharing::page_csp(state).map_err(control_failure)?;
+            let guard = request
+                .response_abort_handle()
+                .map(|abort| {
+                    let classification = classify_peer(request, state);
+                    state
+                        .guest_review
+                        .admit_request(classification.effective_address, Action::Status, abort)
+                        .map_err(io_failure)
+                })
+                .transpose()?;
+            if let Some(guard) = &guard {
+                guard.check().map_err(io_failure)?;
+            }
+            return Ok(headers(super::super::serve_ui(request))
+                .with_unique_header("Content-Security-Policy", csp.to_string()));
         }
         if request.raw_url() != "/share" {
             return Err(failure(400));
@@ -295,3 +339,76 @@ fn page(request: &Request, state: &ServerState) -> Response {
 #[cfg(test)]
 #[path = "http_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod html_negotiation_tests {
+    use super::*;
+
+    #[test]
+    fn browser_html_requests_to_share_render_svelte_ui_even_when_unconfigured_or_with_query() {
+        let state = ServerState::empty();
+        for (method, path, accept) in [
+            (
+                "GET",
+                "/share",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
+            (
+                "GET",
+                "/share?token=test-link",
+                "text/html,application/xhtml+xml",
+            ),
+        ] {
+            let req = Request::fake_http(
+                method,
+                path,
+                vec![
+                    ("Host".to_owned(), "127.0.0.1:8081".to_owned()),
+                    ("Accept".to_owned(), accept.to_owned()),
+                ],
+                Vec::new(),
+            );
+            let resp = handle(&req, &state).expect("/share must be handled");
+            assert_eq!(resp.status_code, 200, "{path}");
+            assert!(
+                resp.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("Content-Type") && value.starts_with("text/html")
+                }),
+                "expected HTML response for {path}"
+            );
+            assert!(
+                resp.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("Content-Security-Policy")
+                        && value.contains("frame-ancestors 'none'")
+                }),
+                "expected share CSP header for {path}"
+            );
+        }
+
+        // Non-HTML callers still get structured 400/503 JSON status codes.
+        let non_html_query = Request::fake_https(
+            "GET",
+            "/share?token=never-accepted",
+            vec![
+                ("Host".to_owned(), "keeppeek.example".to_owned()),
+                ("Accept".to_owned(), "application/json".to_owned()),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(handle(&non_html_query, &state).unwrap().status_code, 400);
+
+        let non_html_unconfigured = Request::fake_https(
+            "GET",
+            "/share",
+            vec![
+                ("Host".to_owned(), "keeppeek.example".to_owned()),
+                ("Accept".to_owned(), "application/json".to_owned()),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            handle(&non_html_unconfigured, &state).unwrap().status_code,
+            503
+        );
+    }
+}

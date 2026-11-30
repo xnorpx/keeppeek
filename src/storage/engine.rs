@@ -15,7 +15,7 @@ use crate::{
         health::RecordingHealthRegistry,
         identity::RecordingStreamIdentity,
         long_term::LongTermStore,
-        medium_term::{MediumTermWriter, WriteProgress},
+        medium_term::{MediumTermWriter, PreparedFinalization, WriteProgress},
         recording_policy::{AdmissionDecision, CameraRecordingPolicy},
         safety::{
             FilesystemCapacity, StorageCleanupReason, StorageCleanupTrigger,
@@ -27,7 +27,7 @@ use crate::{
 };
 use event::{EventAdmission, EventFence, EventSourceState};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -41,8 +41,11 @@ const DEMAND_INACTIVITY_GRACE: Duration = Duration::from_secs(30);
 const MEBIBYTE_BYTES: u64 = 1_048_576;
 const GIBIBYTE_BYTES: u64 = 1_073_741_824;
 // This capacity absorbs short disk stalls and limits encoded camera data.
-const COMMAND_CAPACITY: usize = 4_096;
+const COMMAND_CAPACITY: usize = 16_384;
 const QUEUED_MEDIA_BYTES_CAPACITY: usize = 64 * 1_048_576;
+const INGEST_COALESCE_BATCH_MAX: usize = 256;
+const FINALIZER_QUEUE_CAPACITY: usize = 128;
+const FINALIZER_FAILED_STREAMS_LIMIT: usize = 4_096;
 
 #[derive(Clone)]
 pub struct StorageConfig {
@@ -338,7 +341,6 @@ impl StorageCommandReceiver {
         Ok(command)
     }
 
-    #[cfg(test)]
     fn try_recv(&self) -> Result<Command, mpsc::TryRecvError> {
         let command = self.rx.try_recv()?;
         self.release_media_bytes(&command);
@@ -907,6 +909,165 @@ impl Drop for StorageEngine {
     }
 }
 
+enum FinalizeCommand {
+    Segment {
+        stream: String,
+        recording_id: String,
+        prepared: Box<PreparedFinalization>,
+        dispatch: tracing::Dispatch,
+    },
+    Flush(mpsc::SyncSender<()>),
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+struct RelocationContext<'a> {
+    config: &'a StorageConfig,
+    catalog: Option<&'a RecordingCatalogHandle>,
+    long_term: &'a LongTermStore,
+    safety: &'a StorageSafetyHealthRegistry,
+    relocator_wake: Option<&'a mpsc::SyncSender<()>>,
+}
+
+#[derive(Clone)]
+struct FinalizerContext {
+    config: StorageConfig,
+    catalog: Option<RecordingCatalogHandle>,
+    health: RecordingHealthRegistry,
+    safety: StorageSafetyHealthRegistry,
+    long_term: LongTermStore,
+    relocator_wake: Option<mpsc::SyncSender<()>>,
+}
+
+impl FinalizerContext {
+    const fn relocation(&self) -> RelocationContext<'_> {
+        RelocationContext {
+            config: &self.config,
+            catalog: self.catalog.as_ref(),
+            long_term: &self.long_term,
+            safety: &self.safety,
+            relocator_wake: self.relocator_wake.as_ref(),
+        }
+    }
+}
+
+struct SegmentFinalizer {
+    tx: Option<mpsc::SyncSender<FinalizeCommand>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    failed_relocations: Arc<Mutex<HashSet<String>>>,
+    has_failed_relocations: Arc<AtomicBool>,
+}
+
+fn record_failed_relocation(
+    failed_relocations: &Mutex<HashSet<String>>,
+    has_failed_relocations: &AtomicBool,
+    stream: String,
+) {
+    let mut failed = failed_relocations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if failed.len() < FINALIZER_FAILED_STREAMS_LIMIT || failed.contains(&stream) {
+        failed.insert(stream);
+        has_failed_relocations.store(true, Ordering::Release);
+    }
+}
+
+impl SegmentFinalizer {
+    fn start(context: FinalizerContext) -> Self {
+        let (tx, rx) = mpsc::sync_channel(FINALIZER_QUEUE_CAPACITY);
+        let failed_relocations = Arc::new(Mutex::new(HashSet::new()));
+        let has_failed_relocations = Arc::new(AtomicBool::new(false));
+        let failed_store = Arc::clone(&failed_relocations);
+        let failed_flag = Arc::clone(&has_failed_relocations);
+        let thread = std::thread::Builder::new()
+            .name("storage-finalizer".into())
+            .spawn(move || {
+                while let Ok(command) = rx.recv() {
+                    match command {
+                        FinalizeCommand::Segment {
+                            stream,
+                            recording_id,
+                            prepared,
+                            dispatch,
+                        } => {
+                            let failure = tracing::dispatcher::with_default(&dispatch, || {
+                                let path = match (*prepared).complete() {
+                                    Ok(path) => path,
+                                    Err(error) => {
+                                        context.health.note_failure(&stream, &error.to_string());
+                                        tracing::error!(camera = stream, %error, "unable to finalize recording segment");
+                                        return false;
+                                    }
+                                };
+                                let relocation = context.relocation();
+                                if let Err(error) = move_to_long_term_with(
+                                    &relocation,
+                                    &stream,
+                                    &path,
+                                    &recording_id,
+                                ) {
+                                    tracing::error!(camera = stream, id = %recording_id, %error, "finalized recording relocation pending");
+                                    if relocation::can_scan(&context.config, context.catalog.is_some())
+                                        && relocation::legacy_path(&context.config, &path)
+                                    {
+                                        context.health.relocation_failed(&stream);
+                                        return true;
+                                    }
+                                    context.health.note_failure(&stream, &error.to_string());
+                                }
+                                false
+                            });
+                            if failure {
+                                record_failed_relocation(&failed_store, &failed_flag, stream);
+                            }
+                        }
+                        FinalizeCommand::Flush(reply) => {
+                            let _ = reply.send(());
+                        }
+                        FinalizeCommand::Shutdown => break,
+                    }
+                }
+            })
+            .expect("failed to spawn storage finalizer thread");
+        Self {
+            tx: Some(tx),
+            thread: Some(thread),
+            failed_relocations,
+            has_failed_relocations,
+        }
+    }
+
+    fn drain(&self, block_pending: bool) -> Vec<String> {
+        if block_pending && let Some(tx) = &self.tx {
+            let (reply, done) = mpsc::sync_channel(1);
+            if tx.send(FinalizeCommand::Flush(reply)).is_ok() {
+                let _ = done.recv();
+            }
+        }
+        if !self.has_failed_relocations.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let mut failed = self
+            .failed_relocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *failed).into_iter().collect()
+    }
+}
+
+impl Drop for SegmentFinalizer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(FinalizeCommand::Shutdown);
+        }
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("storage finalizer thread panicked");
+        }
+    }
+}
+
 struct WriterWorker {
     config: StorageConfig,
     demand: RecordingDemand,
@@ -916,6 +1077,8 @@ struct WriterWorker {
     pipelines: HashMap<String, CameraPipeline>,
     long_term: LongTermStore,
     relocation_scan: relocation::Scan,
+    // Drop the finalizer (joining its thread) before shutting down the background relocator.
+    finalizer: Option<SegmentFinalizer>,
     relocator: Option<relocation::Background>,
     admission: RecordingAdmission,
     event_recordings: Option<EventRecordings>,
@@ -956,6 +1119,7 @@ impl WriterWorker {
             pipelines: HashMap::new(),
             long_term,
             relocation_scan,
+            finalizer: None,
             relocator: None,
             admission,
             event_recordings: None,
@@ -973,6 +1137,7 @@ impl WriterWorker {
             ));
         }
         let reap_interval = Duration::from_secs(300);
+        let paused_retry_interval = Duration::from_secs(15);
         let mut last_reap = Instant::now();
         let safety_enabled = self.catalog.is_some() && self.config.has_safety_limits();
 
@@ -986,6 +1151,11 @@ impl WriterWorker {
 
         loop {
             let replay_work = self.drain_event_outputs(Instant::now());
+            let periodic_interval = if self.safety.recording_paused() {
+                paused_retry_interval
+            } else {
+                reap_interval
+            };
             let timeout = if self.event_recordings.is_some() {
                 Some(if replay_work == 32 {
                     Duration::ZERO
@@ -993,7 +1163,7 @@ impl WriterWorker {
                     Duration::from_millis(25)
                 })
             } else if safety_enabled {
-                Some(reap_interval)
+                Some(periodic_interval)
             } else {
                 None
             };
@@ -1016,15 +1186,110 @@ impl WriterWorker {
                 }
             };
 
-            if cmd.is_some_and(|command| self.handle_command(command)) {
-                break;
+            let mut pending = cmd;
+            while let Some(command) = pending.take() {
+                match command {
+                    Command::Ingest { .. } => {
+                        pending = self.handle_ingest_batch(&rx, command);
+                    }
+                    other => {
+                        if self.handle_command(other) {
+                            return;
+                        }
+                    }
+                }
             }
+            self.drain_finalizations(false);
 
-            if safety_enabled && last_reap.elapsed() >= reap_interval {
+            if safety_enabled && last_reap.elapsed() >= periodic_interval {
                 last_reap = Instant::now();
                 self.enforce_storage_limit(StorageCleanupTrigger::Periodic);
             }
         }
+    }
+
+    fn is_private_stream(&self, source_id: &str) -> bool {
+        self.admission
+            .privacy
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|privacy| {
+                privacy
+                    .decision(source_id, chrono::Utc::now())
+                    .map_or(true, |decision| decision.0)
+            })
+    }
+
+    fn ingest_allows_frame(&self, identity: &RecordingStreamIdentity) -> bool {
+        if !self.safety.recording_paused() {
+            return true;
+        }
+        match self.uses_named_storage(identity) {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(error) => {
+                self.health
+                    .note_failure(&identity.storage_key, &error.to_string());
+                self.admission.note_writer_failure(&identity.source_id);
+                false
+            }
+        }
+    }
+
+    fn handle_ingest_batch(
+        &mut self,
+        rx: &StorageCommandReceiver,
+        first: Command,
+    ) -> Option<Command> {
+        let mut dirty_streams: Vec<(String, String, Instant)> = Vec::new();
+        let mut dirty_indices: HashMap<String, usize> = HashMap::new();
+        let mut next = Some(first);
+        let mut count = 0usize;
+        while let Some(Command::Ingest {
+            identity,
+            frame,
+            discontinuity,
+        }) = next.take()
+        {
+            let private = self.is_private_stream(&identity.source_id);
+            if private || discontinuity {
+                self.finish_stream_before_gap(&identity.storage_key);
+            }
+            if !private {
+                if self.config.is_direct_write() {
+                    self.ingest(identity, frame);
+                } else {
+                    let received_at = frame.received_at;
+                    let storage_key = identity.storage_key.clone();
+                    let source_id = identity.source_id.clone();
+                    if self.ingest_buffered(identity, frame) {
+                        if let Some(&idx) = dirty_indices.get(&storage_key) {
+                            dirty_streams[idx].2 = dirty_streams[idx].2.max(received_at);
+                        } else {
+                            dirty_indices.insert(storage_key.clone(), dirty_streams.len());
+                            dirty_streams.push((storage_key, source_id, received_at));
+                        }
+                    }
+                }
+            }
+            count += 1;
+            if count >= INGEST_COALESCE_BATCH_MAX {
+                break;
+            }
+            match rx.try_recv() {
+                Ok(cmd @ Command::Ingest { .. }) => next = Some(cmd),
+                Ok(other) => {
+                    next = Some(other);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        for (storage_key, source_id, received_at) in dirty_streams {
+            self.flush_dirty_stream(&storage_key, &source_id, received_at);
+        }
+        next
     }
 
     fn handle_command(&mut self, command: Command) -> bool {
@@ -1034,17 +1299,7 @@ impl WriterWorker {
                 frame,
                 discontinuity,
             } => {
-                let private = self
-                    .admission
-                    .privacy
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .is_some_and(|privacy| {
-                        privacy
-                            .decision(&identity.source_id, chrono::Utc::now())
-                            .map_or(true, |decision| decision.0)
-                    });
+                let private = self.is_private_stream(&identity.source_id);
                 if private || discontinuity {
                     self.finish_stream_before_gap(&identity.storage_key);
                 }
@@ -1065,10 +1320,13 @@ impl WriterWorker {
     }
 
     fn enforce_storage_limit(&self, trigger: StorageCleanupTrigger) {
-        if let Err(error) = self.try_enforce_storage_limit(trigger, None) {
-            self.safety.cleanup_failed(&error.to_string());
-            tracing::error!(%error, ?trigger, "storage cleanup could not restore safe headroom; recording paused");
-        }
+        enforce_storage_limit_with(
+            &self.config,
+            self.catalog.as_ref(),
+            &self.long_term,
+            &self.safety,
+            trigger,
+        );
     }
 
     fn finish_stream_before_gap(&mut self, storage_key: &str) {
@@ -1092,16 +1350,9 @@ impl WriterWorker {
         let Some(writer) = pipeline.medium_term.take() else {
             return;
         };
-        let recording_id = writer.recording_id().to_owned();
-        match finalize_pipeline_recording(writer, &self.health, storage_key) {
-            Ok(None) => {}
-            Ok(Some(path)) => {
-                self.finish_relocation(storage_key, &path, &recording_id);
-            }
-            Err(error) => {
-                self.health.note_failure(storage_key, &error.to_string());
-                tracing::error!(camera = storage_key, %error, "unable to finalize recording before queue gap");
-            }
+        if let Err(error) = self.finish_segment(storage_key, writer) {
+            self.health.note_failure(storage_key, &error.to_string());
+            tracing::error!(camera = storage_key, %error, "unable to finalize recording before queue gap");
         }
     }
 
@@ -1111,191 +1362,25 @@ impl WriterWorker {
         trigger: StorageCleanupTrigger,
         capacity: FilesystemCapacity,
     ) {
-        if let Err(error) = self.try_enforce_storage_limit(trigger, Some(capacity)) {
+        if let Err(error) = try_enforce_storage_limit_with(
+            &self.config,
+            self.catalog.as_ref(),
+            &self.long_term,
+            &self.safety,
+            trigger,
+            Some(capacity),
+        ) {
             self.safety.cleanup_failed(&error.to_string());
         }
     }
 
-    fn cleanup_capacity(
-        &self,
-        catalog: &RecordingCatalogHandle,
-        capacity: Option<FilesystemCapacity>,
-    ) -> anyhow::Result<FilesystemCapacity> {
-        let recording_bytes = catalog.legacy_recording_bytes()?;
-        match capacity {
-            Some(mut capacity) => {
-                capacity.keeppeek_bytes = recording_bytes;
-                Ok(capacity)
-            }
-            None => Ok(filesystem_capacity(
-                &self.config.long_term_path,
-                recording_bytes,
-            )?),
-        }
-    }
-
-    #[tracing::instrument(level = "trace", skip_all)]
-    fn try_enforce_storage_limit(
-        &self,
-        trigger: StorageCleanupTrigger,
-        capacity: Option<FilesystemCapacity>,
-    ) -> anyhow::Result<()> {
-        let catalog = self
-            .catalog
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("recording catalog is unavailable for safe cleanup"))?;
-        let Some(_owner) = catalog.try_legacy_cleanup_owner()? else {
-            return Ok(());
-        };
-        let injected_capacity = capacity.is_some();
-        let mut capacity = self.cleanup_capacity(&catalog, capacity)?;
-        let policy = self.config.safety_policy();
-        self.reconcile_pending_cleanup(&catalog, &mut capacity)?;
-        let evaluation = policy.evaluate(capacity);
-
-        self.safety.observe(trigger, capacity, evaluation);
-        if !evaluation.cleanup_required {
-            return Ok(());
-        }
-
-        let reason = evaluation
-            .cleanup_reason
-            .ok_or_else(|| anyhow::anyhow!("storage cleanup has no trigger reason"))?;
-        let target_bytes = evaluation
-            .cleanup_target_bytes
-            .ok_or_else(|| anyhow::anyhow!("storage cleanup has no recovery target"))?;
-        self.safety.cleanup_started(reason);
-        let mut files_removed = 0u64;
-        let mut bytes_removed = 0u64;
-
-        while capacity.keeppeek_bytes > target_bytes {
-            let candidate = catalog
-                .claim_archive_cleanup(&self.long_term, None)?
-                .ok_or_else(|| {
-                    anyhow::anyhow!("no eligible finalized recording remains to restore headroom")
-                })?;
-            let removed = self.remove_cleanup_candidate(&catalog, &candidate, reason)?;
-            files_removed = files_removed.saturating_add(u64::from(removed > 0));
-            bytes_removed = bytes_removed.saturating_add(removed);
-            capacity.keeppeek_bytes = capacity
-                .keeppeek_bytes
-                .saturating_sub(candidate.file_bytes.max(removed));
-            capacity.available_bytes = capacity
-                .available_bytes
-                .saturating_add(removed)
-                .min(capacity.total_bytes);
-        }
-
-        if !injected_capacity {
-            capacity = filesystem_capacity(
-                &self.config.long_term_path,
-                catalog.legacy_recording_bytes()?,
-            )?;
-        }
-        self.finish_storage_cleanup(trigger, reason, capacity, files_removed, bytes_removed)
-    }
-
-    fn finish_storage_cleanup(
-        &self,
-        trigger: StorageCleanupTrigger,
-        reason: StorageCleanupReason,
-        capacity: FilesystemCapacity,
-        files_removed: u64,
-        bytes_removed: u64,
-    ) -> anyhow::Result<()> {
-        let recovered = self.config.safety_policy().evaluate(capacity);
-        self.safety.observe(trigger, capacity, recovered);
-        if recovered.cleanup_required {
-            anyhow::bail!("cleanup completed without restoring the configured recovery target");
-        }
-        self.safety.cleanup_finished(files_removed, bytes_removed);
-        tracing::info!(
-            ?trigger,
-            ?reason,
-            files_removed,
-            bytes_removed,
-            available_bytes = capacity.available_bytes,
-            keeppeek_bytes = capacity.keeppeek_bytes,
-            "storage cleanup restored configured headroom",
-        );
-        Ok(())
-    }
-
-    fn reconcile_pending_cleanup(
-        &self,
-        catalog: &RecordingCatalogHandle,
-        capacity: &mut FilesystemCapacity,
-    ) -> anyhow::Result<()> {
-        if let Some(candidate) = catalog.pending_cleanup_candidate()? {
-            if !self
-                .long_term
-                .contains_cleanup_path(&candidate.path, &candidate.stream_id)
-            {
-                // A previous build could claim a finalized capture before its move began.
-                catalog.cancel_cleanup(&candidate.recording_id)?;
-            } else if !candidate.path.exists() {
-                self.safety
-                    .cleanup_started(StorageCleanupReason::Reconciliation);
-                catalog.complete_cleanup(
-                    &candidate.recording_id,
-                    crate::storage::catalog::CatalogDeletionReason::Reconciliation,
-                )?;
-                capacity.keeppeek_bytes =
-                    capacity.keeppeek_bytes.saturating_sub(candidate.file_bytes);
-                self.safety.cleanup_finished(1, candidate.file_bytes);
-            } else if !candidate.retention_expiry
-                && !self
-                    .config
-                    .safety_policy()
-                    .evaluate(*capacity)
-                    .cleanup_required
-            {
-                catalog.cancel_cleanup(&candidate.recording_id)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn remove_cleanup_candidate(
-        &self,
-        catalog: &RecordingCatalogHandle,
-        candidate: &crate::storage::catalog::CatalogCleanupCandidate,
-        reason: StorageCleanupReason,
-    ) -> anyhow::Result<u64> {
-        let bytes_removed = self.long_term.remove_catalog_recording(&candidate.path)?;
-        self.safety.cleanup_progress(bytes_removed);
-        let deletion_reason = match reason {
-            StorageCleanupReason::ArchiveCap => {
-                crate::storage::catalog::CatalogDeletionReason::ArchiveLimit
-            }
-            StorageCleanupReason::FilesystemHeadroom | StorageCleanupReason::Combined => {
-                crate::storage::catalog::CatalogDeletionReason::DiskPressure
-            }
-            StorageCleanupReason::Reconciliation => {
-                crate::storage::catalog::CatalogDeletionReason::Reconciliation
-            }
-        };
-        catalog.complete_cleanup(&candidate.recording_id, deletion_reason)?;
-        Ok(bytes_removed)
-    }
-
     fn ingest(&mut self, identity: RecordingStreamIdentity, frame: RecordingFrame) {
-        if self.safety.recording_paused() {
-            match self.uses_named_storage(&identity) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => {
-                    self.health
-                        .note_failure(&identity.storage_key, &error.to_string());
-                    self.admission.note_writer_failure(&identity.source_id);
-                    return;
-                }
-            }
-        }
-        let storage_key = identity.storage_key.clone();
-        self.pipeline_for(&identity);
-
         if self.config.is_direct_write() {
+            if !self.ingest_allows_frame(&identity) {
+                return;
+            }
+            let storage_key = identity.storage_key.clone();
+            self.pipeline_for(&identity);
             self.health.note_attempt(&storage_key);
             match self.direct_write(&storage_key, frame) {
                 Ok(progress) => progress.report(&self.health, &storage_key),
@@ -1308,22 +1393,41 @@ impl WriterWorker {
             return;
         }
 
-        let active = self.demand.is_active(&storage_key);
-        let pipeline = self.pipelines.get_mut(&storage_key).unwrap();
+        let storage_key = identity.storage_key.clone();
+        let source_id = identity.source_id.clone();
         let received_at = frame.received_at;
-        let expires = pipeline.short_term.push_for_recording(frame);
-        let needs_flush =
-            active || expires || pipeline.last_flush.elapsed() >= self.config.flush_interval;
+        if self.ingest_buffered(identity, frame) {
+            self.flush_dirty_stream(&storage_key, &source_id, received_at);
+        }
+    }
 
-        if needs_flush {
-            self.health.note_attempt(&storage_key);
-            match self.flush_camera_at(&storage_key, active, Instant::now().max(received_at)) {
-                Ok(progress) => progress.report(&self.health, &storage_key),
-                Err(error) => {
-                    self.health.note_failure(&storage_key, &error.to_string());
-                    self.admission.note_writer_failure(&identity.source_id);
-                    tracing::error!(camera = storage_key, %error, "flush to medium-term failed");
-                }
+    fn ingest_buffered(
+        &mut self,
+        identity: RecordingStreamIdentity,
+        frame: RecordingFrame,
+    ) -> bool {
+        if !self.ingest_allows_frame(&identity) {
+            return false;
+        }
+        let storage_key = identity.storage_key.clone();
+        let active = self.demand.is_active(&storage_key);
+        let pipeline = self.pipeline_for(&identity);
+        let expires = pipeline.short_term.push_for_recording(frame);
+        active || expires || pipeline.last_flush.elapsed() >= self.config.flush_interval
+    }
+
+    fn flush_dirty_stream(&mut self, storage_key: &str, source_id: &str, received_at: Instant) {
+        if !self.pipelines.contains_key(storage_key) {
+            return;
+        }
+        let active = self.demand.is_active(storage_key);
+        self.health.note_attempt(storage_key);
+        match self.flush_camera_at(storage_key, active, Instant::now().max(received_at)) {
+            Ok(progress) => progress.report(&self.health, storage_key),
+            Err(error) => {
+                self.health.note_failure(storage_key, &error.to_string());
+                self.admission.note_writer_failure(source_id);
+                tracing::error!(camera = storage_key, %error, "flush to medium-term failed");
             }
         }
     }
@@ -1333,7 +1437,7 @@ impl WriterWorker {
         camera_id: &str,
         frame: RecordingFrame,
     ) -> std::io::Result<WriteProgress> {
-        self.write_frame_to_pipeline(camera_id, frame, false)
+        self.write_frame_to_pipeline(camera_id, frame, false, false)
     }
 
     fn uses_named_storage(&self, identity: &RecordingStreamIdentity) -> anyhow::Result<bool> {
@@ -1368,13 +1472,21 @@ impl WriterWorker {
         camera_id: &str,
         frame: RecordingFrame,
         received_clock: bool,
+        batch_catalog: bool,
     ) -> std::io::Result<WriteProgress> {
         if frame.is_video_keyframe()
             && let Some(pipeline) = self.pipelines.get_mut(camera_id)
             && let Some(writer) = &mut pipeline.medium_term
         {
+            writer.set_catalog_batching(batch_catalog);
             // The initial GOP can still be buffered for audio codec discovery.
-            let activated = writer.activate_for_rotation()?;
+            let activated = match writer.activate_for_rotation() {
+                Ok(activated) => activated,
+                Err(error) => {
+                    self.clear_broken_writer(camera_id);
+                    return Err(error);
+                }
+            };
             if !activated.is_zero() {
                 self.health.note_progress(camera_id, activated);
             }
@@ -1386,9 +1498,7 @@ impl WriterWorker {
                     recording_id = %recording_id,
                     "rotating recording segment at keyframe boundary",
                 );
-                if let Some(path) = finalize_pipeline_recording(old, &self.health, camera_id)? {
-                    self.finish_relocation(camera_id, &path, &recording_id);
-                }
+                self.finish_segment(camera_id, old)?;
             }
         }
 
@@ -1413,11 +1523,31 @@ impl WriterWorker {
             pipeline.medium_term = Some(writer);
         }
 
-        let writer = pipeline.medium_term.as_mut().unwrap();
-        if received_clock {
-            writer.append_received_bounded(frame)
-        } else {
-            writer.append_bounded(frame)
+        let result = {
+            let writer = pipeline.medium_term.as_mut().unwrap();
+            writer.set_catalog_batching(batch_catalog);
+            if received_clock {
+                writer.append_received_bounded(frame)
+            } else {
+                writer.append_bounded(frame)
+            }
+        };
+        if result.is_err() {
+            self.clear_broken_writer(camera_id);
+        }
+        result
+    }
+
+    fn clear_broken_writer(&mut self, camera_id: &str) {
+        if let Some(pipeline) = self.pipelines.get_mut(camera_id)
+            && pipeline
+                .medium_term
+                .as_ref()
+                .is_some_and(MediumTermWriter::is_broken)
+        {
+            // ponytail: A failed ReservedFile or consumed initialization reservation cannot accept
+            // further writes; clear it so the next keyframe opens a replacement segment.
+            pipeline.medium_term = None;
         }
     }
 
@@ -1446,10 +1576,12 @@ impl WriterWorker {
         };
         // The per-frame writer skips undecodable history until its first video keyframe
         // and keeps all subsequent references, including across scheduled flushes.
+        let batch_catalog = frames.len() > 1;
         let mut progress = WriteProgress::default();
         let mut first_error = None;
         for frame in frames {
-            let written = match self.write_frame_to_pipeline(camera_id, frame, false) {
+            let written = match self.write_frame_to_pipeline(camera_id, frame, false, batch_catalog)
+            {
                 Ok(written) => written,
                 Err(error) => {
                     // These frames have already left the buffer. Later frames can still
@@ -1463,6 +1595,16 @@ impl WriterWorker {
                 .recorded_duration
                 .saturating_add(written.recorded_duration);
             progress.keyframe_gap |= written.keyframe_gap;
+        }
+        if batch_catalog
+            && let Some(pipeline) = self.pipelines.get_mut(camera_id)
+            && let Some(writer) = &mut pipeline.medium_term
+        {
+            writer.set_catalog_batching(false);
+            if let Err(error) = writer.flush_catalog_fragments() {
+                self.clear_broken_writer(camera_id);
+                first_error.get_or_insert(error);
+            }
         }
         if let Some(error) = first_error {
             progress.report(&self.health, camera_id);
@@ -1482,6 +1624,7 @@ impl WriterWorker {
                 }
             }
         }
+        self.drain_finalizations(publish_all);
     }
 
     fn finalize_all(&mut self) {
@@ -1491,18 +1634,72 @@ impl WriterWorker {
                 .pipelines
                 .get_mut(&id)
                 .and_then(|p| p.medium_term.take())
+                && let Err(error) = self.finish_segment(&id, writer)
             {
-                let recording_id = writer.recording_id().to_owned();
-                match finalize_pipeline_recording(writer, &self.health, &id) {
-                    Ok(None) => {}
-                    Ok(Some(path)) => {
-                        self.finish_relocation(&id, &path, &recording_id);
-                    }
-                    Err(e) => {
-                        tracing::error!(camera = %id, error = %e, "finalize failed");
-                    }
+                tracing::error!(camera = %id, %error, "finalize failed");
+            }
+        }
+        self.drain_finalizations(true);
+    }
+
+    fn finish_segment(&mut self, stream: &str, writer: MediumTermWriter) -> std::io::Result<()> {
+        if writer.is_broken() {
+            return Ok(());
+        }
+        let Some(prepared) = writer.prepare_finalization()? else {
+            return Ok(());
+        };
+        self.health
+            .credit_finalized_progress(stream, prepared.unreported_duration());
+        let recording_id = prepared.recording_id().to_owned();
+        let finalizer = self.finalizer.get_or_insert_with(|| {
+            SegmentFinalizer::start(FinalizerContext {
+                config: self.config.clone(),
+                catalog: self.catalog.clone(),
+                health: self.health.clone(),
+                safety: self.safety.clone(),
+                long_term: self.long_term.clone(),
+                relocator_wake: self
+                    .relocator
+                    .as_ref()
+                    .and_then(relocation::Background::waker),
+            })
+        });
+        if let Some(tx) = &finalizer.tx {
+            let dispatch = tracing::dispatcher::get_default(|dispatch| dispatch.clone());
+            match tx.try_send(FinalizeCommand::Segment {
+                stream: stream.to_owned(),
+                recording_id: recording_id.clone(),
+                prepared: Box::new(prepared),
+                dispatch,
+            }) {
+                Ok(()) => return Ok(()),
+                Err(
+                    mpsc::TrySendError::Full(FinalizeCommand::Segment { prepared, .. })
+                    | mpsc::TrySendError::Disconnected(FinalizeCommand::Segment { prepared, .. }),
+                ) => {
+                    let path = (*prepared).complete()?;
+                    self.finish_relocation(stream, &path, &recording_id);
+                    return Ok(());
+                }
+                Err(mpsc::TrySendError::Full(_) | mpsc::TrySendError::Disconnected(_)) => {
+                    unreachable!("submitted FinalizeCommand::Segment");
                 }
             }
+        }
+        let path = prepared.complete()?;
+        self.finish_relocation(stream, &path, &recording_id);
+        Ok(())
+    }
+
+    fn drain_finalizations(&mut self, block_pending: bool) {
+        let Some(finalizer) = &self.finalizer else {
+            return;
+        };
+        let failed = finalizer.drain(block_pending);
+        let now = Instant::now();
+        for stream in failed {
+            self.relocation_scan.fail(&stream, now);
         }
     }
 
@@ -1512,24 +1709,18 @@ impl WriterWorker {
         path: &Path,
         recording_id: &str,
     ) -> std::io::Result<PathBuf> {
-        if let Some(background) = &self.relocator
-            && relocation::legacy_path(&self.config, path)
-        {
-            background.wake();
-            return Ok(path.to_path_buf());
-        }
-        let destination = relocation::move_recording(
-            &self.config,
-            self.catalog.as_ref(),
-            camera_id,
-            path,
-            recording_id,
-            &std::sync::atomic::AtomicBool::new(false),
-        )?;
-        if self.catalog.is_some() && self.config.has_safety_limits() {
-            self.enforce_storage_limit(StorageCleanupTrigger::SegmentFinalized);
-        }
-        Ok(destination)
+        let wake = self
+            .relocator
+            .as_ref()
+            .and_then(relocation::Background::waker);
+        let context = RelocationContext {
+            config: &self.config,
+            catalog: self.catalog.as_ref(),
+            long_term: &self.long_term,
+            safety: &self.safety,
+            relocator_wake: wake.as_ref(),
+        };
+        move_to_long_term_with(&context, camera_id, path, recording_id)
     }
 
     fn pipeline_for(&mut self, identity: &RecordingStreamIdentity) -> &mut CameraPipeline {
@@ -1548,15 +1739,245 @@ impl WriterWorker {
     }
 }
 
-fn finalize_pipeline_recording(
-    writer: MediumTermWriter,
-    health: &RecordingHealthRegistry,
-    stream: &str,
-) -> std::io::Result<Option<PathBuf>> {
-    Ok(writer.finalize_with_progress()?.map(|(path, duration)| {
-        health.credit_finalized_progress(stream, duration);
-        path
-    }))
+fn move_to_long_term_with(
+    context: &RelocationContext<'_>,
+    camera_id: &str,
+    path: &Path,
+    recording_id: &str,
+) -> std::io::Result<PathBuf> {
+    if let Some(wake) = context.relocator_wake
+        && relocation::legacy_path(context.config, path)
+    {
+        let _ = wake.try_send(());
+        return Ok(path.to_path_buf());
+    }
+    let destination = relocation::move_recording(
+        context.config,
+        context.catalog,
+        camera_id,
+        path,
+        recording_id,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    if context.catalog.is_some() && context.config.has_safety_limits() {
+        enforce_storage_limit_with(
+            context.config,
+            context.catalog,
+            context.long_term,
+            context.safety,
+            StorageCleanupTrigger::SegmentFinalized,
+        );
+    }
+    Ok(destination)
+}
+
+fn enforce_storage_limit_with(
+    config: &StorageConfig,
+    catalog: Option<&RecordingCatalogHandle>,
+    long_term: &LongTermStore,
+    safety: &StorageSafetyHealthRegistry,
+    trigger: StorageCleanupTrigger,
+) {
+    if let Err(error) =
+        try_enforce_storage_limit_with(config, catalog, long_term, safety, trigger, None)
+    {
+        safety.cleanup_failed(&error.to_string());
+        tracing::error!(%error, ?trigger, "storage cleanup could not restore safe headroom; recording paused");
+    }
+}
+
+fn cleanup_keeppeek_bytes(
+    config: &StorageConfig,
+    catalog: &RecordingCatalogHandle,
+) -> anyhow::Result<u64> {
+    let legacy_bytes = catalog.legacy_recording_bytes()?;
+    if config.volume_runtime.is_none() && config.named_volumes.is_none() {
+        return Ok(legacy_bytes);
+    }
+    let super::catalog::locations::Reply::Usage(usage) = catalog
+        .volume_location_read_only_retried(super::catalog::locations::Request::Usage, None)?
+    else {
+        anyhow::bail!("invalid volume usage reply");
+    };
+    let named_bytes = usage.iter().fold(0_u64, |total, entry| {
+        total.saturating_add(entry.allocated_bytes)
+    });
+    Ok(legacy_bytes.saturating_add(named_bytes))
+}
+
+fn cleanup_capacity_with(
+    config: &StorageConfig,
+    catalog: &RecordingCatalogHandle,
+    capacity: Option<FilesystemCapacity>,
+) -> anyhow::Result<FilesystemCapacity> {
+    let recording_bytes = cleanup_keeppeek_bytes(config, catalog)?;
+    match capacity {
+        Some(mut capacity) => {
+            capacity.keeppeek_bytes = recording_bytes;
+            Ok(capacity)
+        }
+        None => Ok(filesystem_capacity(
+            &config.long_term_path,
+            recording_bytes,
+        )?),
+    }
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+fn try_enforce_storage_limit_with(
+    config: &StorageConfig,
+    catalog: Option<&RecordingCatalogHandle>,
+    long_term: &LongTermStore,
+    safety: &StorageSafetyHealthRegistry,
+    trigger: StorageCleanupTrigger,
+    capacity: Option<FilesystemCapacity>,
+) -> anyhow::Result<()> {
+    let catalog = catalog
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("recording catalog is unavailable for safe cleanup"))?;
+    let owner = catalog.try_legacy_cleanup_owner()?;
+    let injected_capacity = capacity.is_some();
+    let mut capacity = cleanup_capacity_with(config, &catalog, capacity)?;
+    let policy = config.safety_policy();
+    let Some(_owner) = owner else {
+        // Observe read-only capacity and pressure when retention temporarily owns cleanup.
+        safety.observe(trigger, capacity, policy.evaluate(capacity));
+        return Ok(());
+    };
+    reconcile_pending_cleanup_with(config, &catalog, long_term, safety, &mut capacity)?;
+    let evaluation = policy.evaluate(capacity);
+
+    safety.observe(trigger, capacity, evaluation);
+    if !evaluation.cleanup_required {
+        return Ok(());
+    }
+
+    let reason = evaluation
+        .cleanup_reason
+        .ok_or_else(|| anyhow::anyhow!("storage cleanup has no trigger reason"))?;
+    let target_bytes = evaluation
+        .cleanup_target_bytes
+        .ok_or_else(|| anyhow::anyhow!("storage cleanup has no recovery target"))?;
+    safety.cleanup_started(reason);
+    let mut files_removed = 0u64;
+    let mut bytes_removed = 0u64;
+
+    while capacity.keeppeek_bytes > target_bytes {
+        let Some(candidate) = catalog.claim_archive_cleanup(long_term, None)? else {
+            if config.volume_runtime.is_some() {
+                // Named-volume recordings are reclaimed by per-volume retention, not legacy cleanup.
+                safety.cleanup_finished(files_removed, bytes_removed);
+                return Ok(());
+            }
+            anyhow::bail!("no eligible finalized recording remains to restore headroom");
+        };
+        let removed =
+            remove_cleanup_candidate_with(&catalog, long_term, safety, &candidate, reason)?;
+        files_removed = files_removed.saturating_add(u64::from(removed > 0));
+        bytes_removed = bytes_removed.saturating_add(removed);
+        capacity.keeppeek_bytes = capacity
+            .keeppeek_bytes
+            .saturating_sub(candidate.file_bytes.max(removed));
+        capacity.available_bytes = capacity
+            .available_bytes
+            .saturating_add(removed)
+            .min(capacity.total_bytes);
+    }
+
+    if !injected_capacity {
+        capacity = filesystem_capacity(
+            &config.long_term_path,
+            cleanup_keeppeek_bytes(config, &catalog)?,
+        )?;
+    }
+    finish_storage_cleanup_with(
+        config,
+        safety,
+        trigger,
+        reason,
+        capacity,
+        files_removed,
+        bytes_removed,
+    )
+}
+
+fn finish_storage_cleanup_with(
+    config: &StorageConfig,
+    safety: &StorageSafetyHealthRegistry,
+    trigger: StorageCleanupTrigger,
+    reason: StorageCleanupReason,
+    capacity: FilesystemCapacity,
+    files_removed: u64,
+    bytes_removed: u64,
+) -> anyhow::Result<()> {
+    let recovered = config.safety_policy().evaluate(capacity);
+    safety.observe(trigger, capacity, recovered);
+    if recovered.cleanup_required {
+        anyhow::bail!("cleanup completed without restoring the configured recovery target");
+    }
+    safety.cleanup_finished(files_removed, bytes_removed);
+    tracing::info!(
+        ?trigger,
+        ?reason,
+        files_removed,
+        bytes_removed,
+        available_bytes = capacity.available_bytes,
+        keeppeek_bytes = capacity.keeppeek_bytes,
+        "storage cleanup restored configured headroom",
+    );
+    Ok(())
+}
+
+fn reconcile_pending_cleanup_with(
+    config: &StorageConfig,
+    catalog: &RecordingCatalogHandle,
+    long_term: &LongTermStore,
+    safety: &StorageSafetyHealthRegistry,
+    capacity: &mut FilesystemCapacity,
+) -> anyhow::Result<()> {
+    if let Some(candidate) = catalog.pending_cleanup_candidate()? {
+        if !long_term.contains_cleanup_path(&candidate.path, &candidate.stream_id) {
+            // A previous build could claim a finalized capture before its move began.
+            catalog.cancel_cleanup(&candidate.recording_id)?;
+        } else if !candidate.path.exists() {
+            safety.cleanup_started(StorageCleanupReason::Reconciliation);
+            catalog.complete_cleanup(
+                &candidate.recording_id,
+                crate::storage::catalog::CatalogDeletionReason::Reconciliation,
+            )?;
+            capacity.keeppeek_bytes = capacity.keeppeek_bytes.saturating_sub(candidate.file_bytes);
+            safety.cleanup_finished(1, candidate.file_bytes);
+        } else if !candidate.retention_expiry
+            && !config.safety_policy().evaluate(*capacity).cleanup_required
+        {
+            catalog.cancel_cleanup(&candidate.recording_id)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_cleanup_candidate_with(
+    catalog: &RecordingCatalogHandle,
+    long_term: &LongTermStore,
+    safety: &StorageSafetyHealthRegistry,
+    candidate: &crate::storage::catalog::CatalogCleanupCandidate,
+    reason: StorageCleanupReason,
+) -> anyhow::Result<u64> {
+    let bytes_removed = long_term.remove_catalog_recording(&candidate.path)?;
+    safety.cleanup_progress(bytes_removed);
+    let deletion_reason = match reason {
+        StorageCleanupReason::ArchiveCap => {
+            crate::storage::catalog::CatalogDeletionReason::ArchiveLimit
+        }
+        StorageCleanupReason::FilesystemHeadroom | StorageCleanupReason::Combined => {
+            crate::storage::catalog::CatalogDeletionReason::DiskPressure
+        }
+        StorageCleanupReason::Reconciliation => {
+            crate::storage::catalog::CatalogDeletionReason::Reconciliation
+        }
+    };
+    catalog.complete_cleanup(&candidate.recording_id, deletion_reason)?;
+    Ok(bytes_removed)
 }
 
 fn create_medium_term_writer(
@@ -2850,5 +3271,318 @@ mod tests {
         assert_eq!(std::fs::read(&victim).unwrap(), b"outside");
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    fn count_insert_spans<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+        use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+        struct InsertSpans {
+            single: Arc<AtomicUsize>,
+            batched: Arc<AtomicUsize>,
+        }
+        impl<S: tracing::Subscriber> Layer<S> for InsertSpans {
+            fn on_new_span(
+                &self,
+                attributes: &tracing::span::Attributes<'_>,
+                _: &tracing::span::Id,
+                _: Context<'_, S>,
+            ) {
+                match attributes.metadata().name() {
+                    "insert_fragment_with_keyframe" => {
+                        self.single.fetch_add(1, Ordering::Relaxed);
+                    }
+                    "insert_fragments_with_keyframes" => {
+                        self.batched.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let single = Arc::new(AtomicUsize::new(0));
+        let batched = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(InsertSpans {
+            single: single.clone(),
+            batched: batched.clone(),
+        });
+        let result = tracing::subscriber::with_default(subscriber, f);
+        (
+            result,
+            single.load(Ordering::Relaxed),
+            batched.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn demand_activation_flush_batches_buffered_fragments_across_cameras() {
+        let mut config = storage_config("demand-batch-9cam");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(60);
+        config.flush_interval = Duration::from_secs(60);
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let demand = RecordingDemand::new(Duration::ZERO);
+        let mut worker = WriterWorker::new(config, demand.clone(), Some(handle.clone()));
+        let started = Instant::now();
+        let cameras: Vec<_> = (0..9)
+            .map(|idx| RecordingStreamIdentity::legacy(format!("cam-{idx}/main")))
+            .collect();
+
+        for second in 0..10 {
+            for identity in &cameras {
+                worker.ingest(
+                    identity.clone(),
+                    key_frame(started + Duration::from_secs(second)),
+                );
+            }
+        }
+        for identity in &cameras {
+            assert_eq!(worker.pipelines[&identity.storage_key].short_term.len(), 10);
+            assert!(
+                worker.pipelines[&identity.storage_key]
+                    .medium_term
+                    .is_none()
+            );
+        }
+
+        let _viewers: Vec<_> = cameras
+            .iter()
+            .map(|identity| demand.acquire(&identity.storage_key))
+            .collect();
+        let (_, single, batched) = count_insert_spans(|| {
+            for identity in &cameras {
+                worker.ingest(
+                    identity.clone(),
+                    key_frame(started + Duration::from_secs(10)),
+                );
+            }
+        });
+
+        assert_eq!(single, 0);
+        assert_eq!(batched, 9);
+        for identity in &cameras {
+            assert!(
+                worker.pipelines[&identity.storage_key]
+                    .short_term
+                    .is_empty()
+            );
+            let fragments = handle
+                .media_fragments_in_range(&identity.storage_key, 0, i64::MAX)
+                .unwrap();
+            assert_eq!(fragments.len(), 10);
+        }
+        worker.finalize_all();
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flush_camera_at_persists_committed_fragments_when_batch_hits_frame_error() {
+        let mut config = storage_config("flush-camera-batch-err");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(60);
+        config.flush_interval = Duration::from_secs(60);
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let demand = RecordingDemand::new(Duration::ZERO);
+        let mut worker = WriterWorker::new(config, demand, Some(handle.clone()));
+        let identity = RecordingStreamIdentity::legacy("camera/main");
+        let started = Instant::now();
+        for second in 0..3 {
+            worker.ingest(
+                identity.clone(),
+                key_frame(started + Duration::from_secs(second)),
+            );
+        }
+        let mut bad = key_frame(started + Duration::from_secs(3));
+        let MediaFrame::Video(video) = &mut bad.frame else {
+            unreachable!()
+        };
+        video.data = Bytes::from_static(&[0, 0, 0, 8, 0x67, 0x42, 0, 0x1f, 0xe5, 0x88, 0x68, 0x40]);
+        worker.ingest(identity, bad);
+
+        let (result, single, batched) = count_insert_spans(|| {
+            worker.flush_camera_at("camera/main", true, started + Duration::from_secs(4))
+        });
+        assert_eq!(
+            result.err().unwrap().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_eq!(single, 0);
+        assert_eq!(batched, 1);
+        assert_eq!(
+            handle
+                .media_fragments_in_range("camera/main", 0, i64::MAX)
+                .unwrap()
+                .len(),
+            3
+        );
+        worker.finalize_all();
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_active_frames_coalesce_into_batched_catalog_inserts() {
+        let mut config = storage_config("coalesce-active-batch");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(60);
+        config.flush_interval = Duration::from_secs(60);
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let demand = RecordingDemand::new(Duration::ZERO);
+        let identity = RecordingStreamIdentity::legacy("camera/main");
+        let _viewer = demand.acquire(&identity.storage_key);
+        let mut worker = WriterWorker::new(config, demand, Some(handle.clone()));
+        let (tx, rx) = storage_command_channel(64, 1_048_576);
+        let started = Instant::now();
+        for second in 0..5 {
+            tx.try_ingest(
+                identity.clone(),
+                key_frame(started + Duration::from_secs(second)),
+                false,
+            )
+            .unwrap();
+        }
+
+        let first = rx.recv().unwrap();
+        let (_, single, batched) = count_insert_spans(|| {
+            assert!(worker.handle_ingest_batch(&rx, first).is_none());
+        });
+
+        assert_eq!(single, 0);
+        assert_eq!(batched, 1);
+        assert_eq!(
+            handle
+                .media_fragments_in_range("camera/main", 0, i64::MAX)
+                .unwrap()
+                .len(),
+            4
+        );
+        worker.finalize_all();
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_relocations_are_deduplicated_and_bounded() {
+        let failed = Mutex::new(HashSet::new());
+        let dirty = AtomicBool::new(false);
+        for index in 0..FINALIZER_FAILED_STREAMS_LIMIT {
+            record_failed_relocation(&failed, &dirty, format!("cam-{index}/main"));
+            record_failed_relocation(&failed, &dirty, format!("cam-{index}/main"));
+        }
+        record_failed_relocation(&failed, &dirty, "overflow/main".to_owned());
+
+        let guard = failed.lock().unwrap();
+        assert_eq!(guard.len(), FINALIZER_FAILED_STREAMS_LIMIT);
+        assert!(!guard.contains("overflow/main"));
+        assert!(dirty.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn cleanup_capacity_counts_named_volume_bytes_without_false_pause() {
+        let (root, catalog, manager) =
+            super::super::volumes::runtime::tests::fixture(8 * MEBIBYTE_BYTES).unwrap();
+        let mut config = storage_config("named-safety-keeppeek-bytes");
+        config.medium_term_path = root.join("legacy-medium");
+        config.long_term_path = root.join("legacy-archive");
+        config.recording_catalog_path = root.join("catalog.db");
+        config.short_term_duration = Duration::ZERO;
+        config.flush_interval = Duration::ZERO;
+        config.long_term_max_bytes = 10;
+        config.volume_runtime = Some(Arc::new(manager));
+
+        let mut worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(catalog.handle()),
+        );
+        let now = Instant::now();
+        let identity = RecordingStreamIdentity::legacy("camera");
+        worker.ingest(identity.clone(), key_frame(now));
+        worker.ingest(identity, key_frame(now + Duration::from_millis(40)));
+        worker.finalize_all();
+
+        let expected_bytes = catalog.handle().stats().unwrap().recording_bytes;
+        assert!(expected_bytes > 10);
+        let observed_capacity = cleanup_capacity_with(
+            &worker.config,
+            &catalog.handle(),
+            Some(FilesystemCapacity {
+                total_bytes: 1_000_000,
+                available_bytes: 500_000,
+                keeppeek_bytes: 0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(observed_capacity.keeppeek_bytes, expected_bytes);
+
+        worker.enforce_storage_limit_with_capacity(
+            StorageCleanupTrigger::Periodic,
+            FilesystemCapacity {
+                total_bytes: 1_000_000,
+                available_bytes: 500_000,
+                keeppeek_bytes: 0,
+            },
+        );
+        let snapshot = worker.safety.snapshot();
+        assert_eq!(snapshot.keeppeek_bytes, Some(expected_bytes));
+        assert_eq!(snapshot.pressure, StoragePressure::Warning);
+        assert_eq!(snapshot.recording_state, StorageRecordingState::Degraded);
+        assert!(snapshot.last_failure.is_none());
+
+        drop(worker);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_safety_check_observes_capacity_while_cleanup_lock_is_held() {
+        let root =
+            std::env::temp_dir().join(format!("keeppeek-safety-lock-{}", uuid::Uuid::new_v4()));
+        let mut config = storage_config("safety-lock-observed");
+        config.medium_term_path = root.join("medium");
+        config.long_term_path = root.join("long");
+        config.recording_catalog_path = root.join("catalog.db");
+        std::fs::create_dir_all(&config.medium_term_path).unwrap();
+        std::fs::create_dir_all(&config.long_term_path).unwrap();
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let _held_owner = handle.try_legacy_cleanup_owner().unwrap().unwrap();
+        let safety = StorageSafetyHealthRegistry::default();
+        let long_term =
+            LongTermStore::for_recording_roots(&config.long_term_path, &config.medium_term_path);
+
+        enforce_storage_limit_with(
+            &config,
+            Some(&handle),
+            &long_term,
+            &safety,
+            StorageCleanupTrigger::Startup,
+        );
+
+        let snapshot = safety.snapshot();
+        assert_eq!(snapshot.keeppeek_bytes, Some(0));
+        assert!(snapshot.last_evaluation_at_ms.is_some());
+        assert_eq!(
+            snapshot.last_evaluation_trigger,
+            Some(StorageCleanupTrigger::Startup)
+        );
+        drop(_held_owner);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

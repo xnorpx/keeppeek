@@ -19,8 +19,10 @@
 	class="scroll-mt-4 overflow-hidden rounded-md border border-hairline bg-surface"
 	aria-labelledby="groups-heading"
 >
-	<header class="flex flex-wrap items-end justify-between gap-4 border-b border-hairline px-5 py-5">
-		<div class="max-w-2xl">
+	<header
+		class="flex flex-wrap items-end justify-between gap-4 border-b border-hairline px-4 py-5 sm:px-5"
+	>
+		<div class="max-w-2xl min-w-0">
 			<p class="font-mono text-2xs tracking-caps text-primary-soft">
 				GROUPS · SERVER CONFIGURATION
 			</p>
@@ -31,20 +33,22 @@
 				media API.
 			</p>
 		</div>
-		<CapabilityGate {...capabilityActions.newGroup} class="shrink-0" />
+		<CapabilityGate {...capabilityActions.newGroup} class="max-w-full" />
 	</header>
 
-	<div class="grid border-b border-hairline lg:grid-cols-[1.1fr_0.9fr]">
-		<div class="space-y-4 border-b border-hairline p-5 lg:border-r lg:border-b-0">
+	<div
+		class="grid grid-cols-1 border-b border-hairline lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]"
+	>
+		<div class="min-w-0 space-y-4 border-b border-hairline p-4 lg:border-r lg:border-b-0 sm:p-5">
 			<div class="flex flex-wrap items-baseline justify-between gap-2">
 				<h3 class="text-base font-semibold">Configured group directory</h3>
 				<span class="font-mono text-2xs tracking-caps text-text-faint">COUNT UNAVAILABLE</span>
 			</div>
 			<div
-				class="grid min-h-40 place-items-center rounded-sm border border-dashed border-hairline-strong bg-raised/40 p-5 text-center"
+				class="grid min-h-40 min-w-0 place-items-center rounded-sm border border-dashed border-hairline-strong bg-raised/40 p-4 text-center sm:p-5"
 				role="status"
 			>
-				<div class="max-w-md space-y-3">
+				<div class="max-w-md min-w-0 space-y-3">
 					<UsersIcon class="mx-auto size-7 text-text-faint" />
 					<div>
 						<h4 class="text-sm font-semibold">Group directory unavailable</h4>
@@ -56,22 +60,27 @@
 					</div>
 				</div>
 			</div>
-			<CapabilityGate {...capabilityActions.manageGroupDefinitions} class="w-full justify-start" />
+			<CapabilityGate
+				{...capabilityActions.manageGroupDefinitions}
+				class="w-full min-w-0 justify-start"
+			/>
 		</div>
 
-		<div class="space-y-4 p-5">
+		<div class="min-w-0 space-y-4 p-4 sm:p-5">
 			<h3 class="text-base font-semibold">Client command boundary</h3>
 			<div class="grid grid-cols-3 gap-2 text-center">
 				{#each evidence.clientCommands as command (command)}
-					<div class="rounded-sm border border-hairline bg-raised px-2 py-3">
+					<div class="min-w-0 rounded-sm border border-hairline bg-raised px-2 py-3">
 						<ListIcon class="mx-auto size-4 text-text-faint" />
 						<p class="mt-1 font-mono text-xs capitalize">{command}</p>
 					</div>
 				{/each}
 			</div>
-			<div class="rounded-sm border border-activity/45 bg-activity/5 px-3 py-3">
-				<div class="flex items-center gap-2 font-mono text-2xs tracking-caps text-activity">
-					<CircleAlertIcon class="size-3.5" /> GENERATED TYPES · NO RUNTIME HANDLER
+			<div class="min-w-0 rounded-sm border border-activity/45 bg-activity/5 px-3 py-3">
+				<div
+					class="flex flex-wrap items-center gap-2 font-mono text-2xs tracking-caps text-activity"
+				>
+					<CircleAlertIcon class="size-3.5 shrink-0" /> GENERATED TYPES · NO RUNTIME HANDLER
 				</div>
 				<p class="mt-1.5 text-xs leading-5 text-text-muted">
 					Protocol declarations are not treated as live directory evidence. Until the
@@ -81,42 +90,42 @@
 		</div>
 	</div>
 
-	<div class="grid lg:grid-cols-2">
-		<div class="space-y-3 border-b border-hairline p-5 lg:border-r lg:border-b-0">
+	<div class="grid grid-cols-1 lg:grid-cols-2">
+		<div class="min-w-0 space-y-3 border-b border-hairline p-4 lg:border-r lg:border-b-0 sm:p-5">
 			<h3 class="text-base font-semibold">Definition contract</h3>
 			<dl class="divide-y divide-hairline border-y border-hairline text-xs">
-				<div class="flex items-center justify-between gap-3 py-2.5">
-					<dt class="flex items-center gap-2 text-text-muted">
-						<ServerIcon class="size-3.5" /> Owner
+				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5">
+					<dt class="flex min-w-0 items-center gap-2 text-text-muted">
+						<ServerIcon class="size-3.5 shrink-0" /> Owner
 					</dt>
-					<dd class="font-mono">Server configuration</dd>
+					<dd class="min-w-0 text-right font-mono">Server configuration</dd>
 				</div>
-				<div class="flex items-center justify-between gap-3 py-2.5">
-					<dt class="flex items-center gap-2 text-text-muted">
-						<CameraIcon class="size-3.5" /> Definition members
+				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5">
+					<dt class="flex min-w-0 items-center gap-2 text-text-muted">
+						<CameraIcon class="size-3.5 shrink-0" /> Definition members
 					</dt>
-					<dd class="font-mono">Static camera streams only</dd>
+					<dd class="min-w-0 text-right font-mono">Static camera streams only</dd>
 				</div>
-				<div class="flex items-center justify-between gap-3 py-2.5">
-					<dt class="flex items-center gap-2 text-text-muted">
-						<RadioIcon class="size-3.5" /> Live capability
+				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5">
+					<dt class="flex min-w-0 items-center gap-2 text-text-muted">
+						<RadioIcon class="size-3.5 shrink-0" /> Live capability
 					</dt>
-					<dd class="font-mono">Optional audio / video</dd>
+					<dd class="min-w-0 text-right font-mono">Optional audio / video</dd>
 				</div>
-				<div class="flex items-center justify-between gap-3 py-2.5">
-					<dt class="flex items-center gap-2 text-text-muted">
-						<LockIcon class="size-3.5" /> Join password
+				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5">
+					<dt class="flex min-w-0 items-center gap-2 text-text-muted">
+						<LockIcon class="size-3.5 shrink-0" /> Join password
 					</dt>
-					<dd class="font-mono">Optional · never returned</dd>
+					<dd class="min-w-0 text-right font-mono">Optional · never returned</dd>
 				</div>
-				<div class="flex items-center justify-between gap-3 py-2.5">
-					<dt class="text-text-muted">Capability snapshot membership</dt>
-					<dd class="font-mono">Deliberately absent</dd>
+				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5">
+					<dt class="min-w-0 text-text-muted">Capability snapshot membership</dt>
+					<dd class="min-w-0 text-right font-mono">Deliberately absent</dd>
 				</div>
 			</dl>
 		</div>
 
-		<div class="space-y-4 p-5">
+		<div class="min-w-0 space-y-4 p-4 sm:p-5">
 			<h3 class="flex items-center gap-2 text-base font-semibold">
 				<MicIcon class="size-4" /> Live media behavior
 			</h3>

@@ -88,12 +88,12 @@
 		)
 	);
 	let clientTracks = $derived(Object.values(livePeer.tracks));
-	let clientSessionNumericId = $derived(
-		livePeer.sessionId === null ? null : Number(livePeer.sessionId)
-	);
+	let clientSessionKey = $derived(livePeer.sessionId);
 	let clientQueues = $derived(
-		health && clientSessionNumericId !== null
-			? health.webrtc.session_queues.filter((queue) => queue.session_id === clientSessionNumericId)
+		health && clientSessionKey !== null
+			? health.webrtc.session_queues.filter(
+					(queue) => (queue.session_id_key ?? String(queue.session_id)) === clientSessionKey
+				)
 			: []
 	);
 	let clientMainTracks = $derived(
@@ -359,6 +359,27 @@
 		return `${resolve('/system-health')}/camera/${encodeURIComponent(camera.id)}`;
 	}
 
+	let copiedDiagnostics = $state(false);
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => () => {
+		if (copiedTimer) clearTimeout(copiedTimer);
+	});
+
+	async function copyDiagnostics(): Promise<void> {
+		if (!health || typeof navigator === 'undefined' || !navigator.clipboard) return;
+		try {
+			await navigator.clipboard.writeText(JSON.stringify(health, null, 2));
+			copiedDiagnostics = true;
+			if (copiedTimer) clearTimeout(copiedTimer);
+			copiedTimer = setTimeout(() => {
+				copiedDiagnostics = false;
+			}, 2_000);
+		} catch (cause) {
+			console.error('Unable to copy health diagnostics', cause);
+		}
+	}
+
 	function cameraName(cameraId: string): string {
 		return health?.cameras.find((camera) => camera.id === cameraId)?.name ?? cameraId;
 	}
@@ -369,23 +390,6 @@
 </svelte:head>
 
 <div class="mx-auto h-full min-h-0 w-full max-w-[120rem] overflow-y-auto md:overflow-hidden">
-	{#if health}
-		<MobileHealthOverview {health} />
-	{:else if loading}
-		<div
-			class="grid min-h-[calc(100svh-78px)] place-items-center text-sm text-text-muted md:hidden"
-		>
-			Loading server health
-		</div>
-	{:else if error}
-		<div
-			class="border-y border-live/40 bg-live/5 px-4 py-3 text-sm text-live-text md:hidden"
-			role="alert"
-		>
-			{error}
-		</div>
-	{/if}
-
 	<div class="hidden h-full min-h-0 flex-col gap-6 overflow-hidden md:flex">
 		<header class="flex shrink-0 flex-wrap items-start gap-3">
 			<div class="min-w-0">
@@ -406,6 +410,20 @@
 				{/if}
 				<button
 					type="button"
+					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+					disabled={!health}
+					onclick={() => void copyDiagnostics()}
+				>
+					{copiedDiagnostics ? 'Copied' : 'Copy diagnostics'}
+				</button>
+				<a
+					href={resolve('/settings/logs')}
+					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+				>
+					Open live logs
+				</a>
+				<button
+					type="button"
 					class="grid size-8 place-items-center rounded-md border bg-background text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 					title="Refresh health snapshot"
 					aria-label="Refresh health snapshot"
@@ -422,10 +440,7 @@
 				Loading server health
 			</div>
 		{:else if error && !health}
-			<div
-				class="border-y border-destructive/40 bg-destructive/8 px-4 py-3 text-sm text-destructive"
-				role="alert"
-			>
+			<div class="border-y border-live/40 bg-live/8 px-4 py-3 text-sm text-live-text" role="alert">
 				{error}
 			</div>
 		{:else if health}
@@ -486,7 +501,7 @@
 						<div class="grid grid-cols-2 divide-x divide-y border-y xl:grid-cols-7 sm:grid-cols-4">
 							{#each [['Session', livePeer.sessionId === null ? '—' : `#${livePeer.sessionId}`], ['Connection', livePeer.connectionState], ['ICE', livePeer.iceConnectionState], ['Tracks', clientTracks.length], ['Main', clientMainTracks], ['Sub', clientSubTracks], ['BWE avg', formatBitrate(livePeer.estimatedBitrateBps)]] as metric (metric[0])}
 								<div class="min-w-0 p-3" data-health-metric={metric[0]}>
-									<p class="text-[9px] font-semibold text-muted-foreground uppercase">
+									<p class="text-2xs font-semibold text-muted-foreground uppercase">
 										{metric[0]}
 									</p>
 									<p class="mt-1 truncate font-mono text-sm font-semibold capitalize">
@@ -516,7 +531,7 @@
 							</div>
 							<div class="overflow-x-auto border-y">
 								<table class="w-full min-w-[96rem] text-left text-[11px]">
-									<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase">
+									<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase">
 										<tr>
 											<th class="px-3 py-2">Camera</th><th class="px-3 py-2">Track</th><th
 												class="px-3 py-2">Status</th
@@ -543,23 +558,23 @@
 													>{track.requestedQuality} / {track.activeStream}</td
 												><td class="px-3 py-2 font-mono uppercase"
 													>{receiverStats?.codec ?? '—'}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{receiverStats?.resolution ?? '—'}
 													</p></td
 												><td class="px-3 py-2 font-mono"
 													>{formatBitrate(receiverStats?.receiveBitrateBps)}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{receiverStats?.framesPerSecond === null ||
 														receiverStats?.framesPerSecond === undefined
 															? '—'
 															: `${numberFormatter.format(receiverStats.framesPerSecond)} fps`}
 													</p>
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														BWE {formatBitrate(track.estimatedBitrateBps)}
 													</p></td
 												><td class="px-3 py-2 font-mono"
 													>{formatPacketLoss(receiverStats)}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{receiverStats
 															? `${compactFormatter.format(receiverStats.packetsReceived)} received`
 															: '—'}
@@ -572,29 +587,29 @@
 													>{receiverStats
 														? compactFormatter.format(receiverStats.framesDecoded)
 														: '—'}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{receiverStats
 															? `${compactFormatter.format(receiverStats.framesDropped)} dropped`
 															: '—'}
 													</p>
-													<p class="max-w-36 truncate text-[9px] text-muted-foreground">
+													<p class="max-w-36 truncate text-2xs text-muted-foreground">
 														{receiverStats?.decoderImplementation ?? 'Browser decoder'}
 													</p></td
 												><td class="px-3 py-2 font-mono"
 													>{queue ? `${queue.depth} / ${health.webrtc.queue_capacity}` : '—'}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{queue ? `peak ${queue.high_water}` : '—'}
 													</p></td
 												><td class="px-3 py-2 font-mono"
 													>{queue
 														? queue.full_drops + queue.discarded_frames + queue.recovery_drops
 														: '—'}
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{queue
 															? `${queue.full_drops} full · ${queue.discarded_frames} discarded · ${queue.recovery_drops} recovery`
 															: '—'}
 													</p>
-													<p class="text-[9px] text-muted-foreground">
+													<p class="text-2xs text-muted-foreground">
 														{queue
 															? `${compactFormatter.format(queue.written_frames)} written`
 															: '—'}
@@ -631,10 +646,10 @@
 										<AlertTriangleIcon class="mt-0.5 size-3.5 shrink-0" />
 										<div class="min-w-0">
 											<p class="font-semibold capitalize">{finding.issue.scope}</p>
-											<p class="mt-0.5 opacity-85">{finding.issue.message}</p>
+											<p class="mt-0.5 text-foreground">{finding.issue.message}</p>
 										</div>
 										<div class="ml-auto flex shrink-0 items-center gap-3">
-											<span class="font-mono text-[9px] uppercase opacity-60"
+											<span class="font-mono text-[10px] font-medium uppercase"
 												>{finding.issue.severity}</span
 											>
 											{#if finding.camera}
@@ -769,7 +784,7 @@
 					</section>
 
 					<section aria-labelledby="streams-heading">
-						<div class="mb-2 flex flex-wrap items-end justify-between gap-2">
+						<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
 							<div>
 								<h2 id="streams-heading" class="text-sm font-semibold">Camera streams</h2>
 								<p class="text-[11px] text-muted-foreground">
@@ -790,7 +805,7 @@
 						</div>
 						<div class="overflow-x-auto border-y">
 							<table class="w-full min-w-[82rem] text-left text-[11px]">
-								<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase">
+								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase">
 									<tr>
 										<th class="px-3 py-2 font-semibold">Camera</th>
 										<th class="px-3 py-2 font-semibold">Stream</th>
@@ -816,21 +831,28 @@
 													<div class="flex items-center gap-2">
 														<span class="size-1.5 rounded-full {stateColor(camera.state)}"></span>
 														<span class="font-medium">{camera.name}</span>
-														<span class="text-[9px] text-muted-foreground capitalize">
+														<span class="text-2xs text-muted-foreground capitalize">
 															{camera.state}
 														</span>
 														<!-- eslint-disable svelte/no-navigation-without-resolve -->
-														<a
-															href={cameraHref(camera)}
-															class="ml-auto grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-															title={`Open ${camera.name} camera information`}
-														>
-															<CameraIcon class="size-3.5" />
-															<span class="sr-only">Open {camera.name} camera information</span>
-														</a>
+														<div class="ml-auto flex shrink-0 items-center gap-1.5">
+															<a
+																href={diagnosisHref(camera)}
+																class="text-2xs font-medium text-primary-soft underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+																aria-label={`Open diagnosis for ${camera.name}`}>Diagnose</a
+															>
+															<a
+																href={cameraHref(camera)}
+																class="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+																title={`Open ${camera.name} camera information`}
+															>
+																<CameraIcon class="size-3.5" />
+																<span class="sr-only">Open {camera.name} camera information</span>
+															</a>
+														</div>
 														<!-- eslint-enable svelte/no-navigation-without-resolve -->
 													</div>
-													<p class="mt-0.5 font-mono text-[9px] text-muted-foreground">
+													<p class="mt-0.5 font-mono text-2xs text-muted-foreground">
 														{camera.ip}
 													</p>
 												</td>
@@ -851,21 +873,30 @@
 																<span class="size-1.5 rounded-full {stateColor(camera.state)}"
 																></span>
 																<span class="font-medium">{camera.name}</span>
-																<span class="text-[9px] text-muted-foreground capitalize">
+																<span class="text-2xs text-muted-foreground capitalize">
 																	{camera.state}
 																</span>
 																<!-- eslint-disable svelte/no-navigation-without-resolve -->
-																<a
-																	href={cameraHref(camera)}
-																	class="ml-auto grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-																	title={`Open ${camera.name} camera information`}
-																>
-																	<CameraIcon class="size-3.5" />
-																	<span class="sr-only">Open {camera.name} camera information</span>
-																</a>
+																<div class="ml-auto flex shrink-0 items-center gap-1.5">
+																	<a
+																		href={diagnosisHref(camera)}
+																		class="text-2xs font-medium text-primary-soft underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+																		aria-label={`Open diagnosis for ${camera.name}`}>Diagnose</a
+																	>
+																	<a
+																		href={cameraHref(camera)}
+																		class="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+																		title={`Open ${camera.name} camera information`}
+																	>
+																		<CameraIcon class="size-3.5" />
+																		<span class="sr-only"
+																			>Open {camera.name} camera information</span
+																		>
+																	</a>
+																</div>
 																<!-- eslint-enable svelte/no-navigation-without-resolve -->
 															</div>
-															<p class="mt-0.5 font-mono text-[9px] text-muted-foreground">
+															<p class="mt-0.5 font-mono text-2xs text-muted-foreground">
 																{camera.ip} · {camera.reason ?? 'evidence unavailable'}
 															</p>
 														{/if}
@@ -873,13 +904,13 @@
 													<td class="px-3 py-2.5 align-top font-medium">{streamLabel(stream)}</td>
 													<td class="px-3 py-2.5 align-top font-mono uppercase">
 														{camera.backend ?? '—'} / {camera.transport ?? '—'}
-														<p class="text-[9px] text-muted-foreground normal-case">
+														<p class="text-2xs text-muted-foreground normal-case">
 															{evidenceLabel(stream.dimensions?.transport_connected)}
 														</p>
 													</td>
 													<td class="px-3 py-2.5 align-top"
 														><span class="font-mono uppercase">{stream.codec ?? '—'}</span>
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															{stream.resolution ?? '—'}
 														</p></td
 													>
@@ -897,27 +928,27 @@
 																style={`width: ${streamUtilization(stream)}%`}
 															></div>
 														</div>
-														<p class="mt-1 text-[9px] text-muted-foreground">
+														<p class="mt-1 text-2xs text-muted-foreground">
 															Frames {evidenceLabel(stream.dimensions?.frames_fresh)}
 														</p>
 													</td>
 													<td class="px-3 py-2.5 align-top font-mono"
 														>{formatBitrate((stream.kbps ?? 0) * 1_000)}
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															max {formatFrameSize(stream.max_frame_kb)}
 														</p></td
 													>
 													<td class="px-3 py-2.5 align-top font-mono"
 														>{numberFormatter.format(stream.kf_fps ?? 0)}/s
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															{compactFormatter.format(stream.keyframes ?? 0)} total
 														</p>
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															{compactFormatter.format(stream.frames ?? 0)} frames · {formatBytes(
 																stream.bytes
 															)}
 														</p>
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															Decodable {evidenceLabel(stream.dimensions?.decodable)}
 														</p></td
 													>
@@ -925,10 +956,10 @@
 														>min {numberFormatter.format(stream.gap_min_ms ?? 0)} · avg {numberFormatter.format(
 															stream.gap_avg_ms ?? 0
 														)} ms
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															max {numberFormatter.format(stream.gap_max_ms ?? 0)} ms
 														</p>
-														<p class="text-[9px] text-muted-foreground">
+														<p class="text-2xs text-muted-foreground">
 															jitter p50 {numberFormatter.format(stream.jitter_p50_ms ?? 0)} ms · p99
 															{numberFormatter.format(stream.jitter_p99_ms ?? 0)} ms · {compactFormatter.format(
 																stream.jitter_samples ?? 0
@@ -936,16 +967,12 @@
 														</p></td
 													>
 													<td class="px-3 py-2.5 align-top font-mono"
-														><span
-															class={(stream.drops ?? 0) > 0
-																? 'text-amber-600 dark:text-amber-300'
-																: ''}>{compactFormatter.format(stream.drops ?? 0)}</span
+														><span class={(stream.drops ?? 0) > 0 ? 'text-activity' : ''}
+															>{compactFormatter.format(stream.drops ?? 0)}</span
 														>
 														/
-														<span
-															class={(stream.errors ?? 0) > 0
-																? 'text-red-600 dark:text-red-300'
-																: ''}>{compactFormatter.format(stream.errors ?? 0)}</span
+														<span class={(stream.errors ?? 0) > 0 ? 'text-live-text' : ''}
+															>{compactFormatter.format(stream.errors ?? 0)}</span
 														></td
 													>
 													<td class="px-3 py-2.5 align-top font-mono"
@@ -953,7 +980,7 @@
 													>
 													<td class="px-3 py-2.5 align-top font-mono text-muted-foreground"
 														>{formatAge(stream.report_age_ms)}
-														<p class="text-[9px]">
+														<p class="text-2xs">
 															Recording {stream.dimensions?.recording_requested === false
 																? 'Not requested'
 																: evidenceLabel(stream.dimensions?.recording_progressing)}
@@ -970,7 +997,7 @@
 
 					{#if audioStreams.length > 0}
 						<section aria-labelledby="audio-streams-heading">
-							<div class="mb-2 flex flex-wrap items-end justify-between gap-2">
+							<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
 								<div>
 									<h2 id="audio-streams-heading" class="text-sm font-semibold">Audio streams</h2>
 									<p class="text-[11px] text-muted-foreground">
@@ -983,7 +1010,7 @@
 							</div>
 							<div class="overflow-x-auto border-y">
 								<table class="w-full min-w-[62rem] text-left text-[11px]">
-									<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase">
+									<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase">
 										<tr>
 											<th class="px-3 py-2 font-semibold">Camera</th>
 											<th class="px-3 py-2 font-semibold">Transport</th>
@@ -1001,7 +1028,7 @@
 											<tr class="hover:bg-muted/25">
 												<td class="px-3 py-2.5">
 													<p class="font-medium">{entry.camera.name}</p>
-													<p class="font-mono text-[9px] text-muted-foreground">
+													<p class="font-mono text-2xs text-muted-foreground">
 														{entry.camera.ip}
 													</p>
 												</td>
@@ -1119,7 +1146,7 @@
 												style={`width: ${Math.min(100, memoryUsedPercent)}%`}
 											></div>
 										</div>
-										<p class="mt-1 text-[9px] text-muted-foreground">
+										<p class="mt-1 text-2xs text-muted-foreground">
 											{formatBytes(health.system.memory.available_bytes)} available
 										</p>
 									</div>
@@ -1156,19 +1183,19 @@
 											<p class="font-mono font-semibold">
 												{health.system.load.one_minute.toFixed(2)}
 											</p>
-											<p class="text-[9px] text-muted-foreground">1 min load</p>
+											<p class="text-2xs text-muted-foreground">1 min load</p>
 										</div>
 										<div class="p-2">
 											<p class="font-mono font-semibold">
 												{health.system.load.five_minutes.toFixed(2)}
 											</p>
-											<p class="text-[9px] text-muted-foreground">5 min load</p>
+											<p class="text-2xs text-muted-foreground">5 min load</p>
 										</div>
 										<div class="p-2">
 											<p class="font-mono font-semibold">
 												{health.system.load.fifteen_minutes.toFixed(2)}
 											</p>
-											<p class="text-[9px] text-muted-foreground">15 min load</p>
+											<p class="text-2xs text-muted-foreground">15 min load</p>
 										</div>
 									</div>
 								</div>
@@ -1177,7 +1204,7 @@
 
 						<div class="mt-4 overflow-x-auto border-y">
 							<table class="w-full min-w-[42rem] text-left text-[11px]">
-								<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 									><tr
 										><th class="px-3 py-2">CPU</th><th class="px-3 py-2">Usage</th><th
 											class="px-3 py-2">Frequency</th
@@ -1218,13 +1245,13 @@
 						</div>
 						<div class="space-y-4">
 							<div>
-								<p class="mb-2 text-[9px] font-semibold text-muted-foreground uppercase">Current</p>
+								<p class="mb-2 text-2xs font-semibold text-muted-foreground uppercase">Current</p>
 								<div
 									class="grid grid-cols-2 divide-x divide-y border-y xl:grid-cols-6 sm:grid-cols-3"
 								>
 									{#each [['Sessions', health.webrtc.active_sessions], ['Browser', health.webrtc.browser_sessions], ['Tracks', health.webrtc.browser_tracks], ['Adaptive', health.webrtc.adaptive_sessions], ['Fixed', health.webrtc.fixed_sessions], ['Main', health.webrtc.active_main], ['Sub', health.webrtc.active_sub], ['Auto', health.webrtc.requested_auto], ['High', health.webrtc.requested_high], ['Low', health.webrtc.requested_low], ['BWE min', formatBitrate(health.webrtc.estimated_bitrate_min_bps)], ['BWE avg', formatBitrate(health.webrtc.estimated_bitrate_avg_bps)], ['BWE max', formatBitrate(health.webrtc.estimated_bitrate_max_bps)], ['Source bitrate', formatBitrate(health.webrtc.source_bitrate_bps)], ['Queued', health.webrtc.queued_frames], ['Deepest', health.webrtc.queue_depth_max], ['Capacity', health.webrtc.queue_capacity]] as metric (metric[0])}
 										<div class="p-3" data-health-metric={metric[0]}>
-											<p class="text-[9px] font-semibold text-muted-foreground uppercase">
+											<p class="text-2xs font-semibold text-muted-foreground uppercase">
 												{metric[0]}
 											</p>
 											<p class="mt-1 font-mono text-sm font-semibold">{metric[1]}</p>
@@ -1233,7 +1260,7 @@
 								</div>
 							</div>
 							<div>
-								<p class="mb-2 text-[9px] font-semibold text-muted-foreground uppercase">
+								<p class="mb-2 text-2xs font-semibold text-muted-foreground uppercase">
 									Since server start
 								</p>
 								<div
@@ -1241,7 +1268,7 @@
 								>
 									{#each [['Published', compactFormatter.format(health.webrtc.published_frames)], ['Published bytes', formatBytes(health.webrtc.published_bytes)], ['Enqueued', compactFormatter.format(health.webrtc.delivered_frames)], ['Written', compactFormatter.format(health.webrtc.written_frames)], ['Peak depth', health.webrtc.queue_high_water], ['Full drops', compactFormatter.format(health.webrtc.queue_drops)], ['Discarded', compactFormatter.format(health.webrtc.queue_discarded_frames)], ['Recovery drops', compactFormatter.format(health.webrtc.queue_recovery_drops)]] as metric (metric[0])}
 										<div class="p-3" data-health-metric={metric[0]}>
-											<p class="text-[9px] font-semibold text-muted-foreground uppercase">
+											<p class="text-2xs font-semibold text-muted-foreground uppercase">
 												{metric[0]}
 											</p>
 											<p class="mt-1 font-mono text-sm font-semibold">{metric[1]}</p>
@@ -1252,7 +1279,7 @@
 						</div>
 						<div class="mt-4 overflow-x-auto border-y">
 							<table class="w-full min-w-[74rem] text-left text-[11px]">
-								<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 									><tr
 										><th class="px-3 py-2">Session</th><th class="px-3 py-2">Track</th><th
 											class="px-3 py-2">Source</th
@@ -1264,12 +1291,13 @@
 									></thead
 								>
 								<tbody class="divide-y"
-									>{#each health.webrtc.session_queues as queue (`${queue.session_id}-${queue.track_id ?? 'legacy'}`)}<tr
-											><td class="px-3 py-2 font-mono">{queue.session_id}</td><td
-												class="px-3 py-2 font-mono">{queue.track_id ?? '—'}</td
-											><td class="px-3 py-2 font-mono">{queue.camera_ip}</td><td
-												class="px-3 py-2 font-medium capitalize">{queue.stream}</td
+									>{#each health.webrtc.session_queues as queue (`${queue.session_id_key ?? queue.session_id}-${queue.track_id === null ? 'legacy' : `track:${queue.track_id}`}`)}<tr
 											><td class="px-3 py-2 font-mono"
+												>{queue.session_id_key ?? queue.session_id}</td
+											><td class="px-3 py-2 font-mono">{queue.track_id ?? '—'}</td><td
+												class="px-3 py-2 font-mono">{queue.camera_ip}</td
+											><td class="px-3 py-2 font-medium capitalize">{queue.stream}</td><td
+												class="px-3 py-2 font-mono"
 												>{queue.depth} / {health.webrtc.queue_capacity}</td
 											><td class="px-3 py-2 font-mono">{queue.high_water}</td><td
 												class="px-3 py-2 font-mono"
@@ -1283,7 +1311,7 @@
 						</div>
 						<div class="mt-4 overflow-x-auto border-y">
 							<table class="w-full min-w-[52rem] text-left text-[11px]">
-								<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 									><tr
 										><th class="px-3 py-2">Source</th><th class="px-3 py-2">Stream</th><th
 											class="px-3 py-2">Subscribers</th
@@ -1438,7 +1466,7 @@
 						</div>
 						<div class="mt-4 overflow-x-auto border-y">
 							<table class="w-full min-w-[58rem] text-left text-[11px]">
-								<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 									><tr
 										><th class="px-3 py-2">Mount</th><th class="px-3 py-2">Device</th><th
 											class="px-3 py-2">Filesystem</th
@@ -1450,7 +1478,7 @@
 									>{#each health.system.disks as disk (`${disk.mount_point}-${disk.name}`)}<tr
 											><td class="px-3 py-2 font-mono">{disk.mount_point}</td><td class="px-3 py-2"
 												>{disk.name || '—'}
-												<p class="text-[9px] text-muted-foreground capitalize">{disk.kind}</p></td
+												<p class="text-2xs text-muted-foreground capitalize">{disk.kind}</p></td
 											><td class="px-3 py-2 font-mono uppercase">{disk.file_system || '—'}</td><td
 												class="px-3 py-2 font-mono"
 												>{formatBytes(disk.used_bytes)} / {formatBytes(disk.total_bytes)}</td
@@ -1481,7 +1509,7 @@
 								class="mt-4 overflow-x-auto border-y"
 							>
 								<table class="w-full min-w-[36rem] text-left text-[11px]">
-									<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+									<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 										><tr
 											><th class="px-3 py-2">Demand stream</th><th class="px-3 py-2">Viewers</th><th
 												class="px-3 py-2">Lease remaining</th
@@ -1514,7 +1542,7 @@
 							</div>
 							<div class="overflow-x-auto border-y">
 								<table class="w-full min-w-[36rem] text-left text-[11px]">
-									<thead class="bg-muted/40 text-[9px] text-muted-foreground uppercase"
+									<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase"
 										><tr
 											><th class="px-3 py-2">Sensor</th><th class="px-3 py-2">Current</th><th
 												class="px-3 py-2">Maximum</th
@@ -1546,14 +1574,14 @@
 							class="grid divide-y border-y text-xs md:grid-cols-2 md:divide-x md:divide-y-0 xl:grid-cols-4"
 						>
 							<div class="p-3">
-								<p class="text-[9px] text-muted-foreground uppercase">Host</p>
+								<p class="text-2xs text-muted-foreground uppercase">Host</p>
 								<p class="mt-1 font-medium">{health.system.host_name ?? 'Unknown'}</p>
 								<p class="font-mono text-[10px] text-muted-foreground">
 									{health.system.architecture}
 								</p>
 							</div>
 							<div class="p-3">
-								<p class="text-[9px] text-muted-foreground uppercase">Operating system</p>
+								<p class="text-2xs text-muted-foreground uppercase">Operating system</p>
 								<p class="mt-1 font-medium">
 									{health.system.os_version ?? health.system.os_name ?? 'Unknown'}
 								</p>
@@ -1562,7 +1590,7 @@
 								</p>
 							</div>
 							<div class="p-3">
-								<p class="text-[9px] text-muted-foreground uppercase">Executable</p>
+								<p class="text-2xs text-muted-foreground uppercase">Executable</p>
 								<p
 									class="mt-1 truncate font-mono text-[10px]"
 									title={health.system.process.executable ?? ''}
@@ -1577,7 +1605,7 @@
 								</p>
 							</div>
 							<div class="p-3">
-								<p class="text-[9px] text-muted-foreground uppercase">System uptime</p>
+								<p class="text-2xs text-muted-foreground uppercase">System uptime</p>
 								<p class="mt-1 font-medium">
 									{formatDuration(health.system.system_uptime_seconds)}
 								</p>
@@ -1591,4 +1619,21 @@
 			{/if}
 		{/if}
 	</div>
+
+	{#if health}
+		<MobileHealthOverview {health} {refreshing} onrefresh={() => void loadHealth()} />
+	{:else if loading}
+		<div
+			class="grid min-h-[calc(100svh-78px)] place-items-center text-sm text-text-muted md:hidden"
+		>
+			Loading server health
+		</div>
+	{:else if error}
+		<div
+			class="border-y border-live/40 bg-live/5 px-4 py-3 text-sm text-live-text md:hidden"
+			role="alert"
+		>
+			{error}
+		</div>
+	{/if}
 </div>

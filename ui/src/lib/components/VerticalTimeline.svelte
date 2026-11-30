@@ -14,7 +14,6 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { buildTimelineAvailability } from '$lib/timeline-availability';
 	import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
-	import ScanSearchIcon from '@lucide/svelte/icons/scan-search';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import BookmarkIcon from '@lucide/svelte/icons/bookmark';
 	import ZoomInIcon from '@lucide/svelte/icons/zoom-in';
@@ -74,6 +73,7 @@
 		event: RecordingEvent;
 		count: number;
 		top: number;
+		cardTop: number;
 	};
 
 	type Props = {
@@ -125,6 +125,7 @@
 	let followPlayhead = $state(true);
 	let detachedEndMs = $state<number | null>(null);
 	let draggedPlayheadMs = $state<number | null>(null);
+	let hoverTopPx = $state<number | null>(null);
 	let dragPointerId = $state<number | null>(null);
 	let viewportTopPx = $state(0);
 	let viewportExtentPx = $state(0);
@@ -190,8 +191,9 @@
 			(left, right) => right.start_time_ms - left.start_time_ms
 		)) {
 			const top = timestampTop(event.start_time_ms);
+			const cardTop = eventCardTop(top);
 			const previous = clusters.at(-1);
-			if (previous && top - previous.top < EVENT_CLUSTER_GAP) {
+			if (previous && cardTop - previous.cardTop < EVENT_CLUSTER_GAP) {
 				previous.count += 1;
 				const previousBookmarked = previous.event.workflow?.bookmark?.active ?? false;
 				const bookmarked = event.workflow?.bookmark?.active ?? false;
@@ -204,7 +206,7 @@
 					previous.event = event;
 				continue;
 			}
-			clusters.push({ event, count: 1, top });
+			clusters.push({ event, count: 1, top, cardTop });
 		}
 		return clusters;
 	});
@@ -361,18 +363,25 @@
 		const nextZoomIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, zoomIndex + direction));
 		if (nextZoomIndex === zoomIndex) return;
 		const node = scroller;
-		const markerOffsetPx = node ? node.scrollTop + node.clientHeight / 2 : 0;
-		const markerTimestampMs = timestampAtTop(markerOffsetPx);
+		const fallbackCenterMs = timestampAtTop(node ? node.scrollTop + node.clientHeight / 2 : 0);
+		const playheadAnchorMs =
+			displayedPlayheadMs !== null &&
+			displayedPlayheadMs >= timelineStartMs &&
+			displayedPlayheadMs <= timelineEndMs
+				? displayedPlayheadMs
+				: null;
+		const anchorMs = followPlayhead ? liveTimelineEndMs : (playheadAnchorMs ?? fallbackCenterMs);
 		zoomIndex = nextZoomIndex;
 		await tick();
 		if (!node || node.clientHeight <= 0) return;
-		node.scrollTop = Math.max(
-			0,
-			Math.min(
-				timelineHeight - node.clientHeight,
-				timestampTop(markerTimestampMs) - node.clientHeight / 2
-			)
-		);
+		if (followPlayhead) {
+			node.scrollTop = 0;
+		} else {
+			node.scrollTop = Math.max(
+				0,
+				Math.min(timelineHeight - node.clientHeight, timestampTop(anchorMs) - node.clientHeight / 2)
+			);
+		}
 		syncViewport(node);
 	}
 
@@ -393,7 +402,9 @@
 	}
 
 	function handleScroll(event: Event): void {
-		syncViewport(event.currentTarget as HTMLDivElement);
+		const node = event.currentTarget as HTMLDivElement;
+		if (followPlayhead && node.scrollTop > 16) stopFollowing();
+		syncViewport(node);
 	}
 
 	function stopFollowing(): void {
@@ -409,6 +420,7 @@
 	}
 
 	function formatTime(timestampMs: number): string {
+		if (timestampMs === dayEndMs) return '24:00';
 		return timeFormatter.format(new Date(timestampMs));
 	}
 
@@ -419,9 +431,10 @@
 
 	$effect(() => {
 		if (nowMs !== undefined) return;
+		// Keep clock freshness without triggering 1Hz viewport reloads against the cache.
 		const timer = window.setInterval(() => {
 			clockNowMs = Date.now();
-		}, 1_000);
+		}, 5_000);
 		return () => window.clearInterval(timer);
 	});
 
@@ -521,7 +534,15 @@
 					{playheadMs === null ? '--:-- UTC' : `${formatTime(playheadMs)} UTC`}
 				</span>
 			</div>
-			<div class="flex items-center">
+			<div class="flex items-center gap-1">
+				{#if isLiveDay}
+					<span
+						data-timeline-live-badge
+						class="mr-1 grid h-4 place-items-center rounded-[2px] bg-live px-1.5 font-mono text-2xs font-semibold tracking-caps text-white"
+					>
+						LIVE
+					</span>
+				{/if}
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -606,7 +627,10 @@
 		onwheel={handleWheel}
 		onscroll={handleScroll}
 	>
-		<div class="relative min-w-full" style={`height: ${timelineHeight}px`}>
+		<div
+			class="relative min-w-full {paperFrame ? '' : 'pb-6'}"
+			style={`height: ${timelineHeight}px`}
+		>
 			<button
 				bind:this={seekSurface}
 				type="button"
@@ -614,8 +638,33 @@
 				style={`height: ${timelineHeight}px`}
 				aria-label="Scroll recording timeline. Use the mouse wheel or arrow keys. Click to seek."
 				onclick={seekFromPointer}
+				onpointermove={(event) => {
+					if (event.pointerType === 'touch' || dragPointerId !== null) {
+						hoverTopPx = null;
+						return;
+					}
+					const top = pointerTimelineTop(event.clientY);
+					hoverTopPx = top === null ? null : Math.max(0, Math.min(timelineHeight, top));
+				}}
+				onpointerleave={() => {
+					hoverTopPx = null;
+				}}
 				onkeydown={scrollFromKeyboard}
 			></button>
+			{#if !paperFrame && hoverTopPx !== null && dragPointerId === null}
+				<div
+					data-timeline-hover
+					class="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+					style:top={`${hoverTopPx}px`}
+				>
+					<span class="h-px w-full bg-foreground/30"></span>
+					<span
+						class="absolute left-1.5 -translate-y-1/2 rounded-sm border border-hairline-strong bg-surface/95 px-1.5 py-0.5 font-mono text-2xs text-foreground tabular-nums shadow-sm"
+					>
+						{formatTime(timestampAtTop(hoverTopPx))} UTC
+					</span>
+				</div>
+			{/if}
 
 			{#each ticks as tick (tick.timestampMs)}
 				<div
@@ -625,7 +674,9 @@
 				>
 					{#if tick.major}
 						<span
-							class="w-12 -translate-y-1/2 pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
+							class="w-12 {!paperFrame && tick.top < 8
+								? 'translate-y-0'
+								: '-translate-y-1/2'} pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
 						>
 							{formatTime(tick.timestampMs)}
 						</span>
@@ -701,45 +752,56 @@
 					type="button"
 					data-timeline-event={cluster.event.id}
 					data-timeline-bookmarked={cluster.event.workflow?.bookmark?.active || undefined}
-					class="absolute left-[5.375rem] z-30 flex h-[68px] overflow-hidden rounded-sm border bg-surface p-1.5 text-left shadow-sm transition-colors hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
+					class="absolute left-[5.375rem] z-30 flex h-[68px] gap-2 overflow-hidden rounded-sm border bg-surface p-1.5 text-left shadow-sm transition-colors hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {paperFrame
 						? 'right-[9px]'
 						: 'right-2'} {playheadMs !== null &&
 					playheadMs >= cluster.event.start_time_ms &&
 					playheadMs <= (cluster.event.end_time_ms ?? cluster.event.start_time_ms)
 						? 'border-primary'
 						: 'border-hairline'}"
-					style={`top: ${eventCardTop(cluster.top)}px`}
+					style={`top: ${cluster.cardTop}px`}
 					aria-label={`${eventLabel(cluster.event.kind)} event at ${formatTime(cluster.event.start_time_ms)}`}
-					title={`${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}`}
+					title={`${eventLabel(cluster.event.kind)} · ${formatTime(cluster.event.start_time_ms)}${
+						cluster.count > 1 && !paperFrame ? ` (+${cluster.count - 1} clustered)` : ''
+					}`}
 					onclick={() => selectEvent(cluster.event)}
 				>
-					{#if cluster.event.operational}
-						<span
-							class="grid h-[53px] w-[94px] shrink-0 place-items-center rounded-[2px] border border-activity/60 bg-activity/10 text-activity"
-						>
-							<TriangleAlertIcon class="size-5" />
-						</span>
-					{:else if cluster.event.thumbnail_url}
-						{#if paperFrame}
-							<span class="h-[53px] w-[94px] shrink-0 rounded-[2px] bg-video"></span>
+					<span class="relative h-[53px] w-[94px] shrink-0 overflow-hidden rounded-[2px]">
+						{#if cluster.event.operational}
+							<span
+								class="grid size-full place-items-center border border-activity/60 bg-activity/10 text-activity"
+							>
+								<TriangleAlertIcon class="size-5" />
+							</span>
+						{:else if cluster.event.thumbnail_url}
+							{#if paperFrame}
+								<span class="block size-full bg-video"></span>
+							{:else}
+								<img
+									src={cluster.event.thumbnail_url}
+									alt=""
+									loading="lazy"
+									decoding="async"
+									class="size-full object-cover"
+								/>
+							{/if}
 						{:else}
-							<img
-								src={cluster.event.thumbnail_url}
-								alt=""
-								loading="lazy"
-								decoding="async"
-								class="h-[53px] w-[94px] shrink-0 rounded-[2px] object-cover"
-							/>
+							<span
+								class="grid size-full place-items-center border border-dashed border-hairline-strong font-mono text-2xs tracking-caps text-text-faint"
+							>
+								NO JPEG
+							</span>
 						{/if}
-					{:else}
-						<span
-							class="grid h-[53px] w-[94px] shrink-0 place-items-center rounded-[2px] border border-dashed border-hairline-strong text-text-faint"
-						>
-							<ScanSearchIcon class="size-5" />
-						</span>
-					{/if}
+						{#if cluster.count > 1}
+							<span
+								class="absolute right-1 bottom-1 rounded-xs bg-black/80 px-1 py-0.5 font-mono text-2xs leading-none font-semibold text-white tabular-nums"
+							>
+								+{cluster.count - 1}
+							</span>
+						{/if}
+					</span>
 					<span class="min-w-0 flex-1 self-center">
-						<span class="block font-mono text-2xs text-text-muted">
+						<span class="block font-mono text-2xs text-text-muted tabular-nums">
 							{formatTime(cluster.event.start_time_ms)}
 						</span>
 						<span class="block truncate text-xs font-medium text-foreground">
@@ -755,31 +817,30 @@
 								: `${cluster.event.source}${cluster.event.confidence === null ? '' : ` · ${cluster.event.confidence.toFixed(2)}`}`}
 						</span>
 					</span>
-					{#if cluster.count > 1}
-						<span
-							class="absolute top-1 right-1 rounded-sm bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white"
-						>
-							+{cluster.count - 1}
-						</span>
-					{/if}
 				</button>
 			{/each}
 
 			{#if isLiveDay}
-				<div class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center">
-					<span
-						class="grid h-3.5 w-12 place-items-center rounded-[2px] bg-live font-mono text-2xs font-semibold tracking-caps text-white"
-					>
-						LIVE
-					</span>
-					<span class="h-px flex-1 bg-live"></span>
-				</div>
+				{#if paperFrame}
+					<div class="pointer-events-none absolute inset-x-0 top-0 z-40 flex h-3.5 items-center">
+						<span
+							class="grid h-3.5 w-12 place-items-center rounded-[2px] bg-live font-mono text-2xs font-semibold tracking-caps text-white"
+						>
+							LIVE
+						</span>
+						<span class="h-px flex-1 bg-live"></span>
+					</div>
+				{:else}
+					<div class="pointer-events-none absolute inset-x-0 top-0 z-20 h-px bg-live"></div>
+				{/if}
 			{/if}
 
 			{#if playheadTop !== null && displayedPlayheadMs !== null}
 				<button
 					type="button"
-					class="absolute left-0 z-40 flex h-7 w-[5.4375rem] -translate-y-1/2 touch-none items-center select-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none {dragPointerId ===
+					class="absolute left-0 z-40 flex h-7 w-[5.4375rem] {!paperFrame && playheadTop < 14
+						? 'translate-y-0'
+						: '-translate-y-1/2'} touch-none items-center select-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none {dragPointerId ===
 					null
 						? 'cursor-grab'
 						: 'cursor-grabbing'}"
@@ -795,7 +856,7 @@
 					onkeydown={scrollFromKeyboard}
 				>
 					<span
-						class="w-11 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-[9px] font-semibold text-white"
+						class="w-12 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-2xs font-semibold text-white tabular-nums"
 					>
 						{formatTime(displayedPlayheadMs)}
 					</span>

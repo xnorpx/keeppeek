@@ -139,4 +139,30 @@ describe('Peek camera presentation', () => {
 			recording: false
 		});
 	});
+
+	it('sanitizes raw Rust debug strings out of degraded tile details', () => {
+		expect(
+			presentPeekCamera(
+				camera,
+				health('degraded', {
+					last_error:
+						'Stream degraded: Some(Ssrc { ssrc: 123 }) seq=Some(Seq { num: 45 }) conn: 0.0.0.0:0'
+				})
+			)
+		).toMatchObject({
+			state: 'degraded',
+			detail: 'Stream degraded'
+		});
+		expect(
+			presentPeekCamera(
+				camera,
+				health('degraded', {
+					detail: 'Some(Ssrc { ssrc: 1 }) conn: 0.0.0.0:0'
+				})
+			)
+		).toMatchObject({
+			state: 'degraded',
+			detail: 'Camera stream degraded; recovering'
+		});
+	});
 });

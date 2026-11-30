@@ -259,10 +259,16 @@
 					status lets late subscribers see current forwarder health.
 				</p>
 				{#if integration.status.state !== 'connected' && integration.status.state !== 'disabled'}
-					<p class="text-xs leading-5 text-destructive">{integration.status.detail}</p>
+					<p class="text-xs leading-5 text-live-text">{integration.status.detail}</p>
 				{/if}
 				<div class="pt-1">
-					<Button type="button" variant="outline" size="sm" onclick={beginEditing}>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="max-md:min-h-11"
+						onclick={beginEditing}
+					>
 						Edit broker
 					</Button>
 				</div>
@@ -289,12 +295,12 @@
 					<div class="min-w-0 flex-1 space-y-1.5 md:basis-[253px]">
 						<p class="font-mono text-2xs tracking-caps text-text-faint">MQTT 5 QOS</p>
 						<div class="flex h-[34px] overflow-hidden rounded-sm border border-hairline-strong">
-							{#each [0, 1, 2] as qos}
+							{#each [0, 1, 2] as qos (qos)}
 								<span
-									class:bg-primary={integration.configuration.qos === qos}
-									class:text-on-primary={integration.configuration.qos === qos}
-									class="grid min-w-0 flex-1 place-items-center text-[13px] text-text-muted"
-									>{qos}</span
+									class="grid min-w-0 flex-1 place-items-center text-[13px] {integration
+										.configuration.qos === qos
+										? 'bg-primary font-semibold text-on-primary'
+										: 'text-text-muted'}">{qos}</span
 								>
 							{/each}
 						</div>
@@ -323,7 +329,7 @@
 
 		{#if error && !editing}<p
 				role="alert"
-				class="border-t border-hairline px-5 py-3 text-sm text-destructive"
+				class="border-t border-hairline px-5 py-3 text-sm text-live-text"
 			>
 				{error}
 			</p>{/if}
@@ -472,7 +478,7 @@
 					</div>
 				</div>
 
-				{#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
+				{#if error}<p role="alert" class="text-sm text-live-text">{error}</p>{/if}
 				{#if result}
 					<p role="status" class="flex items-center gap-2 text-sm text-healthy">
 						<CheckIcon class="size-4" />
@@ -481,13 +487,14 @@
 				{/if}
 
 				<div class="flex flex-wrap gap-2">
-					<Button type="submit" disabled={saving || testing}>
+					<Button type="submit" class="max-md:min-h-11" disabled={saving || testing}>
 						{#if saving}<LoaderCircleIcon class="animate-spin" />{:else}<SaveIcon />{/if}
 						Save MQTT settings
 					</Button>
 					<Button
 						type="button"
 						variant="outline"
+						class="max-md:min-h-11"
 						onclick={testConnection}
 						disabled={saving || testing}
 					>
@@ -497,6 +504,7 @@
 					<Button
 						type="button"
 						variant="ghost"
+						class="max-md:min-h-11"
 						onclick={() => load(false)}
 						disabled={saving || testing}
 					>
@@ -505,6 +513,7 @@
 					<Button
 						type="button"
 						variant="ghost"
+						class="max-md:min-h-11"
 						onclick={cancelEditing}
 						disabled={saving || testing}
 					>
@@ -514,7 +523,7 @@
 			</form>
 		{/if}
 	{:else}
-		<p role="alert" class="p-5 text-sm text-destructive">
+		<p role="alert" class="p-5 text-sm text-live-text">
 			{error ?? 'MQTT integration is unavailable.'}
 		</p>
 	{/if}

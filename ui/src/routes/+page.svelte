@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { afterNavigate, goto, onNavigate } from '$app/navigation';
 	import { navigating, page } from '$app/state';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import type { CameraHealth, CameraListItem, LiveQuality } from '$lib/types';
 	import { useControlClient } from '$lib/control-context';
 	import { usePeekViewState } from '$lib/peek-view-context.svelte';
@@ -31,7 +31,11 @@
 	} from '$lib/peek-camera';
 	import { isKeyboardTypingTarget } from '$lib/keyboard-shortcuts';
 	import { selectPeekLayout, type PeekLayout } from '$lib/peek-layout';
-	import { browserSupportsLiveEncoding, selectRecordedStream } from '$lib/recorded-playback-policy';
+	import {
+		browserSupportsLiveEncoding,
+		focusedLiveCompatibilityNotice,
+		selectRecordedStream
+	} from '$lib/recorded-playback-policy';
 	import {
 		canUseFocusedNetworkAuto,
 		matchesFocusedLiveFrame,
@@ -43,6 +47,7 @@
 		loadPlaybackPreferences,
 		savePlaybackPreferences,
 		withFocusedLivePreference,
+		withMediaPreferences,
 		type FocusedLivePreference
 	} from '$lib/playback-preferences';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
@@ -51,7 +56,12 @@
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
 	import Grid2X2Icon from '@lucide/svelte/icons/grid-2x2';
 	import HistoryIcon from '@lucide/svelte/icons/history';
+	import MaximizeIcon from '@lucide/svelte/icons/maximize';
+	import MinimizeIcon from '@lucide/svelte/icons/minimize';
 	import RadioIcon from '@lucide/svelte/icons/radio';
+	import Volume2Icon from '@lucide/svelte/icons/volume-2';
+	import VolumeXIcon from '@lucide/svelte/icons/volume-x';
+	import XIcon from '@lucide/svelte/icons/x';
 
 	type Props = {
 		view?: 'dashboard' | 'viewer';
@@ -85,6 +95,7 @@
 
 	let serverHealth = $derived(peekViewState.serverHealth);
 	let cameras = $derived(peekViewState.cameras);
+
 	let previewStreams = $derived(
 		new Map(
 			cameras.map(
@@ -117,6 +128,74 @@
 	let requestedCameraId = $derived(page.url.searchParams.get('camera')?.trim() ?? '');
 	let focusQuality = $state<FocusedLivePreference>('auto');
 	let playbackPreferences = $state.raw(defaultPlaybackPreferences());
+	let focusedAudioMuted = $derived(playbackPreferences.media.muted);
+	let focusedAudioAutoplayBlocked = $state(false);
+	let focusSurfaceElement = $state<HTMLElement | null>(null);
+	let focusFullscreen = $state(false);
+	let overlayEscapePending = false;
+
+	function cameraHasAudioCapability(camera: CameraListItem, health: CameraHealth | null): boolean {
+		if (health?.streams.some((candidate) => candidate.type.includes('audio'))) return true;
+		if (camera.capabilities !== undefined) return camera.capabilities.audio;
+		return true;
+	}
+
+	function formatTalkbackGroupLabel(group: { id: string; label: string }): string {
+		const raw = group.label.trim();
+		if (!raw) return 'Camera group';
+		const formatted = raw.replace(/[-_]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+		return formatted.toLowerCase() === 'cameras' ? 'Cameras group' : formatted;
+	}
+
+	function toggleFocusAudioMute(): void {
+		if (!focusedCameraHasAudio) return;
+		if (focusedAudioAutoplayBlocked) {
+			focusedAudioAutoplayBlocked = false;
+			if (focusedAudioMuted) {
+				playbackPreferences = withMediaPreferences(playbackPreferences, { muted: false });
+				savePlaybackPreferences(window.localStorage, playbackPreferences);
+			}
+			void livePeer.resumeAudioPlayback();
+			const focusedAudio = focusSurfaceElement?.querySelector<HTMLAudioElement>('audio');
+			if (focusedAudio && focusedAudio.srcObject) {
+				focusedAudio.muted = false;
+				void focusedAudio.play().catch(() => {
+					focusedAudioAutoplayBlocked = true;
+				});
+			}
+			scheduleLivePlanReconcile();
+			return;
+		}
+		const nextMuted = !focusedAudioMuted;
+		playbackPreferences = withMediaPreferences(playbackPreferences, { muted: nextMuted });
+		savePlaybackPreferences(window.localStorage, playbackPreferences);
+		if (!nextMuted) {
+			void livePeer.resumeAudioPlayback();
+		}
+		scheduleLivePlanReconcile();
+	}
+
+	async function toggleFocusFullscreen(): Promise<void> {
+		const target = focusSurfaceElement;
+		if (!target) return;
+		try {
+			if (document.fullscreenElement) {
+				await document.exitFullscreen();
+			} else if (typeof target.requestFullscreen === 'function') {
+				await target.requestFullscreen();
+			}
+		} catch {
+			// Browser permission denial leaves the inline focused stage active.
+		}
+	}
+
+	function hasOpenFocusOverlay(): boolean {
+		return (
+			document.querySelector(
+				'[data-web-rtc-diagnostics][data-state="open"], [data-bits-popover-content][data-state="open"], dialog[open], [role="dialog"], [data-live-video-camera-controls] details[open]'
+			) !== null
+		);
+	}
 
 	async function toggleBroadcastTalkback(): Promise<void> {
 		try {
@@ -207,9 +286,6 @@
 			isEncodingSupported: browserSupportsLiveEncoding
 		});
 	});
-	let focusedVariant = $derived(
-		focusFallbackVariant ?? focusedVariantSelection?.selectedStream ?? 'main'
-	);
 	let focusedNetworkAuto = $derived(
 		canUseFocusedNetworkAuto(focusedCamera, {
 			preference: focusQuality,
@@ -217,6 +293,9 @@
 			fallbackStream: focusFallbackVariant,
 			isEncodingSupported: browserSupportsLiveEncoding
 		})
+	);
+	let focusedVariant = $derived(
+		focusFallbackVariant ?? focusedVariantSelection?.selectedStream ?? 'main'
 	);
 	let focusedPresentedVariant = $derived(
 		focusedNetworkAuto ? (focusedTrack?.activeStream ?? focusedVariant) : focusedVariant
@@ -227,17 +306,17 @@
 	let focusCompatibilityNotice = $derived.by(() => {
 		const selection = focusedVariantSelection;
 		if (!selection) return null;
-		if (selection.selectedStream === null) return 'No browser-compatible live stream is available.';
-		const rejected = selection.rejectedStreams.find(
-			(candidate) => candidate.stream === focusQuality
-		);
-		if (!rejected) return null;
-		return `${focusStreamLabel(rejected.stream)} uses ${rejected.encoding}, which this browser cannot decode. Showing ${focusStreamLabel(selection.selectedStream)} instead.`;
+		return focusedLiveCompatibilityNotice(selection, focusQuality, focusStreamLabel);
 	});
 	let focusNotice = $derived(focusRuntimeNotice ?? focusCompatibilityNotice);
 	let cameraHealthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((camera) => [camera.id, camera]))
 	);
+	let focusedCameraHasAudio = $derived(
+		focusedCamera !== null &&
+			cameraHasAudioCapability(focusedCamera, cameraHealthById.get(focusedCamera.id) ?? null)
+	);
+	let focusAudioVisuallyMuted = $derived(focusedAudioMuted || focusedAudioAutoplayBlocked);
 	let focusedPrivacyActive = $derived(
 		focusedCamera !== null && cameraHealthById.get(focusedCamera.id)?.privacy?.active === true
 	);
@@ -325,8 +404,11 @@
 	});
 	$effect(() => {
 		if (loading || !livePlansReady) return;
-		void livePeer.configure(livePlans, 'reconcile').catch((error) => {
-			console.error('Unable to configure shared live view', error);
+		const plans = livePlans;
+		untrack(() => {
+			void livePeer.configure(plans, 'reconcile').catch((error) => {
+				console.error('Unable to configure shared live view', error);
+			});
 		});
 	});
 
@@ -335,6 +417,10 @@
 		void focusQuality;
 		void focusFallbackVariant;
 		void focusedNetworkAuto;
+		void focusedVariant;
+		void focusPreviewPresented;
+		void focusedAudioMuted;
+		void previewStreams;
 		void wallPreferences.streamingMode;
 		gridScheduler.setCapacity({ subscriptionSlots: wallCapacity, decoderSlots: wallCapacity });
 		scheduleLivePlanReconcile();
@@ -423,7 +509,20 @@
 			screenActive = document.visibilityState === 'visible';
 			reconcileLivePlans();
 		};
+		const onCaptureKeydown = (event: KeyboardEvent) => {
+			overlayEscapePending =
+				event.key === 'Escape' && focusedCameraId !== null && hasOpenFocusOverlay();
+		};
+		const onFullscreenChange = () => {
+			const active = document.fullscreenElement;
+			focusFullscreen =
+				active !== null &&
+				focusSurfaceElement !== null &&
+				(active === focusSurfaceElement || focusSurfaceElement.contains(active));
+		};
 		document.addEventListener('visibilitychange', onVisibility);
+		document.addEventListener('keydown', onCaptureKeydown, { capture: true });
+		document.addEventListener('fullscreenchange', onFullscreenChange);
 		onVisibility();
 		void loadDashboard();
 		const healthTimer = window.setInterval(() => {
@@ -433,6 +532,8 @@
 			componentActive = false;
 			closeAccessState();
 			document.removeEventListener('visibilitychange', onVisibility);
+			document.removeEventListener('keydown', onCaptureKeydown, { capture: true });
+			document.removeEventListener('fullscreenchange', onFullscreenChange);
 			window.clearInterval(healthTimer);
 			if (schedulerTimer) clearTimeout(schedulerTimer);
 			if (wallRevealTimer) clearTimeout(wallRevealTimer);
@@ -858,6 +959,7 @@
 	): LivePeerPlan {
 		const focused = !focusReturnPending && focusedCameraId === camera.id;
 		const focusVariant = focusPreviewPresented ? focusedVariant : previewStream(camera);
+		const hasAudio = cameraHasAudioCapability(camera, cameraHealthById.get(camera.id) ?? null);
 		return {
 			cameraId: camera.id,
 			quality:
@@ -865,6 +967,7 @@
 					? effectiveFocusQuality
 					: (grants.get(camera.id)?.quality ?? 'low'),
 			active: screenActive && grants.has(camera.id),
+			audio: focused && !focusedAudioMuted && hasAudio,
 			variantId:
 				focused && focusedNetworkAuto ? undefined : focused ? focusVariant : previewStream(camera)
 		};
@@ -947,11 +1050,14 @@
 	function activateFocus(cameraId: string): void {
 		const enteringFocus = focusedCameraId === null;
 		if (enteringFocus) livePeer.resumeRecovery();
+		const capturedFrames = captureCameraFrames();
+		if (Object.keys(capturedFrames).length > 0) peekViewState.updateCameraFrames(capturedFrames);
 		rememberViewerCamera(cameraId);
 		focusReturnPending = false;
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
 		focusedCameraId = cameraId;
+		focusedAudioAutoplayBlocked = false;
 		focusQuality = focusedLivePreference(playbackPreferences, cameraId);
 		focusFallbackVariant = null;
 		focusFallbackAttempted = false;
@@ -1013,6 +1119,7 @@
 		wallRevealTimer = null;
 		focusReturnPending = false;
 		focusedCameraId = null;
+		focusedAudioAutoplayBlocked = false;
 		focusFallbackVariant = null;
 		focusPreviewPresented = false;
 		focusRuntimeNotice = null;
@@ -1134,6 +1241,18 @@
 			return;
 		}
 		if (event.key === 'Escape' && focusedCameraId !== null) {
+			const hadOpenOverlay = overlayEscapePending || hasOpenFocusOverlay();
+			overlayEscapePending = false;
+			if (hadOpenOverlay) {
+				const openDetails = document.querySelector<HTMLDetailsElement>(
+					'[data-live-video-camera-controls] details[open]'
+				);
+				if (openDetails) {
+					event.preventDefault();
+					openDetails.open = false;
+				}
+				return;
+			}
 			event.preventDefault();
 			closeFocus();
 			return;
@@ -1143,6 +1262,22 @@
 			event.stopImmediatePropagation();
 			closeFocus();
 			return;
+		}
+		if (
+			focusedCameraId === null &&
+			!hasOpenFocusOverlay() &&
+			!wallSaving &&
+			event.key >= '1' &&
+			event.key <= '9' &&
+			layoutRegistry !== null &&
+			!layoutSaving
+		) {
+			const layout = layoutRegistry.layouts[Number(event.key) - 1];
+			if (layout) {
+				event.preventDefault();
+				void selectDashboard(layout.id);
+				return;
+			}
 		}
 		moveGridFocus(event);
 		const target = event.target;
@@ -1177,72 +1312,106 @@
 		<h1 class="sr-only">Dashboard</h1>
 	{/if}
 	{#if !cameraViewActive && !loading && (focusedCamera === null || focusReturnPending)}
-		<PeekDashboardSwitcher
-			layouts={layoutRegistry?.layouts ?? []}
-			{activeLayout}
-			busy={layoutSaving || wallSaving}
-			onselect={selectDashboard}
-		/>
-		<PeekWallSettings
-			preferences={wallPreferences}
-			deviceCapacity={decoderCapacity}
-			visibleStreams={visibleStreamCount}
-			activeStreams={activeStreamCount}
-			editable={wallEditable && !layoutSaving}
-			dirty={wallDirty}
-			saving={wallSaving}
-			saveError={wallSaveError ??
-				(activeLayout?.display === undefined
-					? 'Display settings are unavailable on this server.'
-					: null)}
-			dashboardName={activeLayout?.name}
-			onchange={updateWallPreferences}
-			onsave={() => void saveWallPreferences()}
-			ondiscard={() => void discardWallPreferences()}
-		/>
-		{#if livePeer.canBroadcastTalkback || broadcastTalkbackActive}
-			<div class="absolute top-14 left-4 z-20 flex flex-col items-start gap-1.5">
-				{#if livePeer.talkbackGroups.length > 0}
-					<label
-						class="flex items-center gap-2 rounded-sm border border-hairline bg-background/95 px-2 py-1 text-xs shadow-md"
+		<div
+			data-peek-wall-toolbar
+			class="relative z-30 flex w-full shrink-0 flex-col gap-2 px-3 pt-2.5 pb-2 lg:absolute lg:inset-x-0 lg:top-0 lg:grid lg:h-16 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:items-center lg:gap-3 lg:px-4 lg:py-0"
+		>
+			<div
+				class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(2.75rem,1fr)] items-center gap-2 lg:contents"
+			>
+				<div aria-hidden="true" class="lg:hidden"></div>
+				<div class="min-w-0 justify-self-center lg:order-2 lg:col-start-2 lg:justify-self-center">
+					<PeekDashboardSwitcher
+						placement="toolbar"
+						layouts={layoutRegistry?.layouts ?? []}
+						{activeLayout}
+						busy={layoutSaving || wallSaving}
+						onselect={selectDashboard}
+					/>
+				</div>
+				<div class="justify-self-end lg:order-3 lg:col-start-3 lg:justify-self-end">
+					<PeekWallSettings
+						placement="toolbar"
+						preferences={wallPreferences}
+						deviceCapacity={decoderCapacity}
+						visibleStreams={visibleStreamCount}
+						activeStreams={activeStreamCount}
+						editable={wallEditable && !layoutSaving}
+						dirty={wallDirty}
+						saving={wallSaving}
+						saveError={wallSaveError ??
+							(activeLayout?.display === undefined
+								? 'Display settings are unavailable on this server.'
+								: null)}
+						dashboardName={activeLayout?.name}
+						onchange={updateWallPreferences}
+						onsave={() => void saveWallPreferences()}
+						ondiscard={() => void discardWallPreferences()}
+					/>
+				</div>
+			</div>
+			<div class="contents lg:order-1 lg:col-start-1 lg:block lg:min-w-0 lg:justify-self-start">
+				{#if livePeer.canBroadcastTalkback || broadcastTalkbackActive}
+					<div
+						data-peek-talkback-controls
+						class="flex min-w-0 flex-wrap items-center gap-2 lg:flex-nowrap"
 					>
-						<span class="text-text-muted">Target</span>
-						<select
-							class="min-h-7 max-w-40 bg-transparent font-medium outline-none"
-							aria-label="Broadcast talkback target"
-							bind:value={broadcastTalkbackGroup}
-							disabled={broadcastTalkbackActive}
+						{#if livePeer.talkbackGroups.length > 0}
+							<label
+								class="flex h-11 min-w-0 items-center gap-2 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-xs text-foreground shadow-sm lg:h-8"
+							>
+								<span class="shrink-0 text-text-muted">Target</span>
+								<select
+									class="h-11 max-w-44 min-w-0 cursor-pointer rounded-sm bg-raised px-2 font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 lg:h-6"
+									aria-label="Broadcast talkback target"
+									bind:value={broadcastTalkbackGroup}
+									disabled={broadcastTalkbackActive}
+								>
+									<option value="" class="bg-raised text-foreground">All cameras</option>
+									{#each livePeer.talkbackGroups as group (group.id)}
+										<option value={group.id} class="bg-raised text-foreground">
+											{formatTalkbackGroupLabel(group)}
+										</option>
+									{/each}
+								</select>
+							</label>
+						{/if}
+						<Button
+							variant={broadcastTalkbackActive ? 'destructive' : 'secondary'}
+							class="h-11 shrink-0 rounded-sm border border-hairline-strong shadow-sm lg:h-8"
+							disabled={livePeer.sessionId === null}
+							aria-label={broadcastTalkbackActive
+								? 'Stop broadcast talkback'
+								: 'Broadcast talkback'}
+							aria-pressed={broadcastTalkbackActive}
+							onclick={() => void toggleBroadcastTalkback()}
 						>
-							<option value="">All cameras</option>
-							{#each livePeer.talkbackGroups as group (group.id)}
-								<option value={group.id}>{group.label}</option>
-							{/each}
-						</select>
-					</label>
-				{/if}
-				<Button
-					variant={broadcastTalkbackActive ? 'destructive' : 'secondary'}
-					class="min-h-9 rounded-sm shadow-md"
-					disabled={livePeer.sessionId === null}
-					aria-label={broadcastTalkbackActive ? 'Stop broadcast talkback' : 'Broadcast talkback'}
-					onclick={() => void toggleBroadcastTalkback()}
-				>
-					<RadioIcon class="size-4" />
-					{broadcastTalkbackActive ? 'Stop broadcast' : 'Broadcast talkback'}
-				</Button>
-				{#if broadcastTalkbackError}
-					<p
-						class="max-w-xs rounded-sm border border-destructive/40 bg-background/95 px-2 py-1 text-xs text-destructive"
-						role="alert"
-					>
-						{broadcastTalkbackError}
-					</p>
+							<RadioIcon class="size-4" />
+							{broadcastTalkbackActive ? 'Stop broadcast' : 'Broadcast talkback'}
+						</Button>
+					</div>
 				{/if}
 			</div>
-		{/if}
+			{#if broadcastTalkbackError}
+				<div
+					class="flex items-start gap-2 rounded-sm border border-destructive/40 bg-popover/95 px-2.5 py-1.5 text-xs text-destructive shadow-md lg:absolute lg:top-16 lg:left-4 lg:max-w-sm"
+					role="alert"
+				>
+					<span class="min-w-0 flex-1">{broadcastTalkbackError}</span>
+					<button
+						type="button"
+						class="grid size-5 shrink-0 place-items-center rounded-xs hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						aria-label="Dismiss talkback alert"
+						onclick={() => livePeer.clearTalkbackError?.()}
+					>
+						<XIcon class="size-3.5" />
+					</button>
+				</div>
+			{/if}
+		</div>
 		{#if layoutError}
 			<p
-				class="absolute top-14 left-1/2 z-30 max-w-sm -translate-x-1/2 rounded-sm border border-destructive/40 bg-background/95 px-2.5 py-1.5 text-xs text-destructive shadow-lg"
+				class="absolute top-14 left-1/2 z-30 max-w-sm -translate-x-1/2 rounded-sm border border-destructive/40 bg-popover/95 px-2.5 py-1.5 text-xs text-destructive shadow-lg"
 				role="alert"
 			>
 				{layoutError}
@@ -1290,6 +1459,7 @@
 			<div class="grid size-full min-h-0 md:flex-1">
 				{#if focusedCamera}
 					<section
+						bind:this={focusSurfaceElement}
 						data-background-stream-rate={backgroundStreamRate}
 						data-focused-live-preference={focusQuality}
 						data-focused-live-selected-variant={focusedPresentedVariant}
@@ -1302,7 +1472,7 @@
 						<div
 							data-peek-focus-stage
 							data-peek-focus-history
-							class="focus-stage group absolute inset-0 overflow-hidden bg-black"
+							class="focus-stage group absolute inset-0 overflow-hidden bg-ground text-foreground"
 						>
 							{#key focusedCamera.id}
 								{#if focusedPrivacyActive}
@@ -1318,6 +1488,10 @@
 								{:else}
 									<LiveVideo
 										cameraId={focusedCamera.id}
+										audioEnabled={!focusedAudioMuted && focusedCameraHasAudio}
+										onaudioautoplayblocked={(blocked) => {
+											focusedAudioAutoplayBlocked = blocked;
+										}}
 										digitalZoom
 										{focusedControls}
 										stream={focusPreviewPresented
@@ -1340,10 +1514,10 @@
 						{#snippet focusedControls()}
 							<div class="focus-controls pointer-events-auto">
 								<div
-									class="focus-mode-options rounded-sm bg-video/70 p-0.5 text-white shadow-md ring-1 ring-white/10 backdrop-blur-md"
+									class="focus-mode-options rounded-sm border border-hairline-strong bg-surface/95 p-px text-foreground shadow-sm"
 								>
 									<span
-										class="flex h-7 items-center justify-center gap-1.5 rounded-xs bg-white px-2 text-[11px] font-medium text-black"
+										class="flex h-7 items-center justify-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-on-primary"
 										aria-current="page"
 									>
 										<RadioIcon class="size-3.5" />
@@ -1352,7 +1526,8 @@
 									<!-- eslint-disable svelte/no-navigation-without-resolve -->
 									<a
 										href={historyHref(focusedCamera.id)}
-										class="flex h-7 items-center justify-center gap-1.5 rounded-xs px-2 text-[11px] font-medium text-white/65 hover:text-white focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+										data-sveltekit-preload-code="hover"
+										class="flex h-7 items-center justify-center gap-1 rounded-xs px-2 text-[11px] font-medium text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 									>
 										<HistoryIcon class="size-3.5" />
 										History
@@ -1360,16 +1535,17 @@
 									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 								</div>
 								<div
-									class="focus-quality-options rounded-sm bg-video/70 p-0.5 text-white shadow-md ring-1 ring-white/10 backdrop-blur-md"
+									class="focus-quality-options rounded-sm border border-hairline-strong bg-surface/95 p-px text-foreground shadow-sm"
 									role="group"
 									aria-label="Live quality ceiling"
 								>
 									{#each qualityOptions as option (option.value)}
 										<button
 											type="button"
-											class="h-7 rounded px-2 text-[11px] font-medium {focusQuality === option.value
-												? 'bg-white text-black'
-												: 'text-white/65 hover:text-white'}"
+											class="min-h-11 min-w-11 rounded px-2 text-[11px] font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0 md:min-w-0 md:px-2 {focusQuality ===
+											option.value
+												? 'bg-primary text-on-primary'
+												: 'text-text-muted hover:bg-raised hover:text-foreground'}"
 											aria-pressed={focusQuality === option.value}
 											onclick={() => setFocusQuality(option.value)}
 										>
@@ -1377,10 +1553,55 @@
 										</button>
 									{/each}
 								</div>
+								<div
+									class="focus-utility-options flex items-center gap-0.5 rounded-sm border border-hairline-strong bg-surface/95 p-px text-foreground shadow-sm"
+									role="group"
+									aria-label="Viewer playback controls"
+								>
+									<button
+										type="button"
+										disabled={!focusedCameraHasAudio}
+										class="grid w-[var(--focused-media-control-size)] place-items-center rounded-xs text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+										aria-label={!focusedCameraHasAudio
+											? 'Camera audio unavailable'
+											: focusAudioVisuallyMuted
+												? 'Unmute camera audio'
+												: 'Mute camera audio'}
+										aria-pressed={focusedCameraHasAudio && focusAudioVisuallyMuted}
+										title={!focusedCameraHasAudio
+											? 'Camera reports no audio'
+											: focusedAudioAutoplayBlocked
+												? 'Click to unmute audio'
+												: focusedAudioMuted
+													? 'Unmute audio'
+													: 'Mute audio'}
+										onclick={toggleFocusAudioMute}
+									>
+										{#if !focusedCameraHasAudio || focusAudioVisuallyMuted}
+											<VolumeXIcon class="size-3.5" />
+										{:else}
+											<Volume2Icon class="size-3.5" />
+										{/if}
+									</button>
+									<button
+										type="button"
+										class="grid w-[var(--focused-media-control-size)] place-items-center rounded-xs text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+										aria-label={focusFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+										aria-pressed={focusFullscreen}
+										title={focusFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+										onclick={() => void toggleFocusFullscreen()}
+									>
+										{#if focusFullscreen}
+											<MinimizeIcon class="size-3.5" />
+										{:else}
+											<MaximizeIcon class="size-3.5" />
+										{/if}
+									</button>
+								</div>
 								{#if backgroundStreamRate === '1fps'}
 									<button
 										type="button"
-										class="flex h-8 shrink-0 items-center gap-1.5 rounded-sm bg-white px-2.5 text-[11px] font-medium text-black shadow-md focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
 										aria-label="Increase background FPS"
 										title="Increase background FPS for five minutes"
 										onclick={startBackgroundWarmWindow}
@@ -1391,7 +1612,7 @@
 								{/if}
 								{#if focusNotice}
 									<span
-										class="focus-layout-status rounded-sm bg-video/75 px-2 py-1 text-xs text-amber-200 shadow-md backdrop-blur-md"
+										class="focus-layout-status rounded-sm border border-activity/40 bg-surface/95 px-2 py-1 text-xs text-activity shadow-sm"
 										role="status"
 									>
 										{focusNotice}
@@ -1402,7 +1623,7 @@
 
 						<div data-peek-focus-options class="pointer-events-none absolute inset-0 z-30">
 							<aside
-								class="focus-camera-options pointer-events-auto rounded-md bg-video/65 p-1.5 shadow-lg ring-1 ring-white/10 backdrop-blur-md"
+								class="focus-camera-options pointer-events-auto rounded-md border border-hairline-strong bg-surface/90 p-1.5 text-foreground shadow-lg backdrop-blur-md"
 								aria-label="Camera filmstrip"
 							>
 								{#each cameras as camera (camera.id)}
@@ -1410,7 +1631,7 @@
 										data-focus-camera-option={camera.id}
 										class="focus-camera-option {camera.id === focusedCamera.id
 											? 'ring-2 ring-primary'
-											: 'ring-1 ring-white/15'}"
+											: 'ring-1 ring-hairline-strong'}"
 									>
 										{#if cameraHealthById.get(camera.id)?.privacy?.active === true}
 											<div class="grid size-full place-items-center bg-surface text-center">
@@ -1419,10 +1640,15 @@
 										{:else}
 											<LiveVideo
 												cameraId={camera.id}
-												stream="sub"
+												stream={previewStream(camera)}
+												audioEnabled={false}
 												showDiagnostics={false}
+												showQueuedOverlay={false}
+												standbyLabel={cameraLabel(camera)}
+												showTalkbackError={false}
+												fallbackFrameUrl={peekViewState.cameraFrame(camera.id)}
 												onframepresented={(frame) => {
-													if (frame.status === 'live' && frame.stream === 'sub') {
+													if (frame.status === 'live' && frame.stream === previewStream(camera)) {
 														handleBackgroundFramePresented(camera.id);
 													}
 												}}
@@ -1432,7 +1658,7 @@
 										{/if}
 										<button
 											type="button"
-											class="absolute inset-0 z-10 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none focus-visible:ring-inset"
+											class="absolute inset-0 z-30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
 											aria-label={`Focus ${cameraLabel(camera)}`}
 											aria-pressed={camera.id === focusedCamera.id}
 											onclick={() => openFocus(camera.id)}
@@ -1490,7 +1716,7 @@
 											mobileFeatured={cameraIndex === 0}
 											onframepresented={handleBackgroundFramePresented}
 											onframeactivitychange={handleWallFrameActivity}
-											onvisibilitychange={handleTileVisibility}
+											onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 											onfocus={openFocus}
 										/>
 									{:else}
@@ -1526,7 +1752,7 @@
 										mobileFeatured={cameraIndex === 0}
 										onframepresented={handleBackgroundFramePresented}
 										onframeactivitychange={handleWallFrameActivity}
-										onvisibilitychange={handleTileVisibility}
+										onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 										onfocus={openFocus}
 									/>
 								</div>
@@ -1568,7 +1794,7 @@
 	{#if transition}
 		<div
 			data-peek-transition={transition.destination}
-			class="pointer-events-auto absolute inset-0 z-40 grid place-items-center overflow-hidden bg-black"
+			class="pointer-events-auto absolute inset-0 z-40 grid place-items-center overflow-hidden bg-ground text-foreground"
 			aria-busy="true"
 		>
 			<img
@@ -1578,11 +1804,11 @@
 				class="size-full object-contain"
 			/>
 			<div
-				class="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-sm border border-amber-400/40 bg-black/75 px-2.5 py-1.5 text-xs font-medium text-amber-200 shadow-md backdrop-blur-md"
+				class="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-sm border border-activity/40 bg-surface/95 px-2.5 py-1.5 text-xs font-medium text-activity shadow-md backdrop-blur-md"
 				role="status"
 				aria-live="polite"
 			>
-				<span class="size-1.5 rounded-full bg-amber-400"></span>
+				<span class="size-1.5 rounded-full bg-activity"></span>
 				Restoring dashboard
 			</div>
 		</div>
@@ -1599,7 +1825,7 @@
 	}
 
 	.peek-view :global([data-peek-dashboard-switcher]) {
-		max-width: calc(100% - 8rem);
+		max-width: 100%;
 	}
 
 	.peek-wall-frame {
@@ -1611,7 +1837,7 @@
 	.wall-tile-slot {
 		width: 100%;
 		min-height: 10rem;
-		aspect-ratio: var(--peek-wall-ratio);
+		aspect-ratio: var(--peek-wall-ratio, 16 / 9);
 	}
 
 	.peek-view-content {
@@ -1625,27 +1851,38 @@
 	}
 
 	.wall-toolbar-space {
-		padding-top: 4rem;
+		padding-top: 0;
 	}
 
 	.focus-mode-options,
-	.focus-quality-options {
+	.focus-quality-options,
+	.focus-utility-options {
 		display: flex;
+		align-items: center;
 	}
 
 	.focus-controls {
 		display: flex;
-		min-width: max-content;
-		flex: 1;
+		min-width: 0;
+		max-width: 100%;
+		flex: 1 1 auto;
+		flex-wrap: wrap;
 		align-items: center;
-		justify-content: center;
-		gap: 0.5rem;
-		white-space: nowrap;
+		justify-content: flex-start;
+		gap: 0.25rem;
+	}
+
+	@media (min-width: 48rem) {
+		.focus-controls {
+			justify-content: center;
+			gap: 0.375rem;
+		}
 	}
 
 	.focus-mode-options > span,
 	.focus-mode-options > a,
-	.focus-quality-options > button {
+	.focus-quality-options > button,
+	.focus-utility-options > button {
 		height: var(--focused-media-control-size);
 	}
 
@@ -1676,9 +1913,9 @@
 	}
 
 	.focus-stage {
-		--focused-media-control-size: 1.75rem;
+		--focused-media-control-size: 2.75rem;
 		--focused-media-control-padding: 1px;
-		--focused-media-toolbar-height: 3rem;
+		--focused-media-toolbar-height: 3.5rem;
 		display: grid;
 		place-items: center;
 	}
@@ -1688,6 +1925,29 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	@media (min-width: 48rem) and (pointer: fine) {
+		.focus-stage {
+			--focused-media-control-size: 1.75rem;
+			--focused-media-control-padding: 1px;
+			--focused-media-toolbar-height: 3rem;
+		}
+
+		.focus-controls {
+			flex-wrap: nowrap;
+			white-space: nowrap;
+		}
+	}
+
+	@media (min-width: 64rem) {
+		.wall-toolbar-space {
+			padding-top: 4rem;
+		}
+
+		.focus-controls {
+			gap: 0.5rem;
+		}
 	}
 
 	@media (pointer: coarse) {

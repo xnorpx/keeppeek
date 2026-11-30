@@ -73,10 +73,11 @@ describe('GridStreamScheduler', () => {
 	});
 
 	it('bounds the browser decoder budget by device concurrency', () => {
-		expect(webDecoderBudget(undefined)).toBe(4);
-		expect(webDecoderBudget(4)).toBe(4);
-		expect(webDecoderBudget(16)).toBe(8);
-		expect(webDecoderBudget(18)).toBe(9);
+		expect(webDecoderBudget(undefined)).toBe(12);
+		expect(webDecoderBudget(0)).toBe(12);
+		expect(webDecoderBudget(1)).toBe(4);
+		expect(webDecoderBudget(4)).toBe(8);
+		expect(webDecoderBudget(6)).toBe(12);
 		expect(webDecoderBudget(64)).toBe(12);
 	});
 

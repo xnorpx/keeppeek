@@ -1,6 +1,7 @@
 ﻿export type GuestHandoff =
 	{ kind: 'none' } | { kind: 'invalid' } | { kind: 'token'; token: string };
-export type GuestAccessStatus = 'expired' | 'revoked' | 'unavailable' | 'limit_reached';
+export type GuestAccessStatus =
+	'expired' | 'revoked' | 'unavailable' | 'limit_reached' | 'service_unavailable' | 'invalid_link';
 export type GuestReady = {
 	status: 'ready';
 	session_id: string;
@@ -30,8 +31,16 @@ const terminalStatuses = new Set<GuestAccessStatus>([
 	'expired',
 	'revoked',
 	'unavailable',
-	'limit_reached'
+	'limit_reached',
+	'service_unavailable',
+	'invalid_link'
 ]);
+
+export function hasUnexpectedGuestQuery(search: string, pathname = '/share'): boolean {
+	const trimmed = search.trim();
+	if (trimmed.length === 0 || trimmed === '?') return false;
+	return new URLSearchParams(trimmed).has('token') || pathname.endsWith('/share');
+}
 
 export function consumeGuestHandoff(): GuestHandoff {
 	if (typeof window === 'undefined') return { kind: 'invalid' };
@@ -68,7 +77,8 @@ export async function exchangeGuestSession(
 ): Promise<GuestSession> {
 	if (!tokenPattern.test(token)) throw new Error('Shared review link is invalid.');
 	const result = await requestStatus('POST', undefined, signal, token);
-	return result.status === 'ready' ? result : unavailable();
+	if (result.status === 'ready' || result.status === 'service_unavailable') return result;
+	return unavailable();
 }
 
 export function getGuestSession(sessionId?: string, signal?: AbortSignal): Promise<GuestSession> {
@@ -119,6 +129,8 @@ async function requestStatus(
 		if (signal?.aborted) throw failure;
 		throw new Error(requestFailed);
 	}
+	if (response.status === 503) return { status: 'service_unavailable' };
+	if (response.status === 400) return { status: 'invalid_link' };
 	if ([401, 403, 404, 410].includes(response.status)) return unavailable();
 	if (!response.ok) throw new Error(requestFailed);
 	return parseSession(await readStatusBody(response), sessionId);

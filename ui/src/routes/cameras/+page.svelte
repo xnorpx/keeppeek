@@ -24,6 +24,9 @@
 
 	let cameras = $state.raw<CameraListItem[]>([]);
 	let serverHealth = $state.raw<ServerHealthResponse | null>(null);
+	let lastEventsById = $state.raw<ReadonlyMap<string, { label: string; timestampMs: number }>>(
+		new Map()
+	);
 	let error: string | null = $state(null);
 	let loading = $state(true);
 	let searchTerm = $state('');
@@ -82,26 +85,80 @@
 	});
 
 	onMount(() => {
-		void loadFleet();
+		const controller = new AbortController();
+		void loadFleet(controller.signal);
+		return () => controller.abort();
 	});
 
-	async function loadFleet(): Promise<void> {
+	async function loadLastEvents(
+		targetCameras: readonly CameraListItem[],
+		signal: AbortSignal
+	): Promise<void> {
+		if (targetCameras.length === 0 || typeof controlClient.searchEventMetadata !== 'function') {
+			return;
+		}
+		try {
+			const endMs = Date.now();
+			const startMs = endMs - 30 * 86_400_000;
+			const newest = new Map<string, { label: string; timestampMs: number }>();
+			const maxConcurrent = 4;
+			let nextIndex = 0;
+			const worker = async () => {
+				while (nextIndex < targetCameras.length && !signal.aborted) {
+					const camera = targetCameras[nextIndex++];
+					if (!camera) continue;
+					try {
+						const page = await controlClient.searchEventMetadata({
+							sourceIds: [camera.id],
+							streamId: 'main',
+							startMs,
+							endMs,
+							pageSize: 1,
+							signal
+						});
+						const hit = page.hits[0];
+						if (hit) {
+							newest.set(camera.id, {
+								label: hit.eventType.replaceAll('_', ' '),
+								timestampMs: hit.startMs
+							});
+						}
+					} catch {
+						// Ignore individual camera event lookup failures so other cameras still report.
+					}
+				}
+			};
+			await Promise.all(
+				Array.from({ length: Math.min(maxConcurrent, targetCameras.length) }, () => worker())
+			);
+			if (signal.aborted) return;
+			lastEventsById = newest;
+		} catch {
+			// Preserve the fallback indicator when event history is unavailable.
+		}
+	}
+
+	async function loadFleet(signal: AbortSignal): Promise<void> {
 		try {
 			const camerasPromise = controlClient.getCameras().then((nextCameras) => {
+				if (signal.aborted) return nextCameras;
 				cameras = nextCameras;
+				void loadLastEvents(nextCameras, signal);
 				return nextCameras;
 			});
 			const [camerasResult, healthResult] = await Promise.allSettled([
 				camerasPromise,
 				controlClient.getHealth()
 			]);
+			if (signal.aborted) return;
 			if (camerasResult.status === 'rejected') throw camerasResult.reason;
 			serverHealth = healthResult.status === 'fulfilled' ? healthResult.value : null;
 			error = null;
 		} catch (cause) {
+			if (signal.aborted) return;
 			error = cause instanceof Error ? cause.message : 'Failed to load cameras';
 		} finally {
-			loading = false;
+			if (!signal.aborted) loading = false;
 		}
 	}
 
@@ -196,7 +253,7 @@
 			<span class="sr-only">Search cameras</span>
 			<input
 				type="search"
-				class="h-8 w-full rounded-sm border border-hairline bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring"
+				class="h-11 w-full rounded-sm border border-hairline bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring md:h-8"
 				placeholder="Name, address, model…"
 				value={searchTerm}
 				oninput={handleSearch}
@@ -204,7 +261,7 @@
 		</label>
 		<button
 			type="button"
-			class="inline-flex h-8 items-center gap-2 rounded-sm border px-2.5 text-xs {unhealthyOnly
+			class="inline-flex h-11 items-center gap-2 rounded-sm border px-2.5 text-xs md:h-8 {unhealthyOnly
 				? 'border-live bg-live/10 text-foreground'
 				: 'border-hairline-strong bg-raised text-text-muted'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 			aria-pressed={unhealthyOnly}
@@ -215,7 +272,12 @@
 			<span class="font-mono text-2xs text-text-faint">{unhealthyCount}</span>
 		</button>
 		{#if configurationSupported}
-			<Button variant="outline" size="sm" onclick={() => (configurationOpen = true)}>
+			<Button
+				variant="outline"
+				size="sm"
+				class="h-11 md:h-8"
+				onclick={() => (configurationOpen = true)}
+			>
 				<SlidersHorizontalIcon />
 				Configuration
 			</Button>
@@ -224,7 +286,7 @@
 		{/if}
 		<a
 			href={resolve('/cameras/new')}
-			class="inline-flex h-8 items-center rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="inline-flex h-11 items-center rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8"
 		>
 			Add camera
 		</a>
@@ -277,7 +339,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_60px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input
@@ -320,6 +382,7 @@
 									<CameraFleetRow
 										camera={row.camera}
 										presentation={row.presentation}
+										lastEvent={lastEventsById.get(row.camera.id) ?? null}
 										selected={selectedIds.has(row.camera.id)}
 										tabindex={focusedCameraId === row.camera.id ||
 										(focusedCameraId === null && filteredRows[0]?.camera.id === row.camera.id)
@@ -345,7 +408,7 @@
 					<span class="text-xs font-medium">{selectedIds.size} selected</span>
 					<button
 						type="button"
-						class="text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						class="text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:px-2"
 						onclick={clearSelection}
 					>
 						Clear
@@ -354,7 +417,12 @@
 			{/if}
 			{#if selectedIds.size > 0}
 				{#if configurationSupported}
-					<Button variant="outline" size="sm" onclick={() => (configurationOpen = true)}>
+					<Button
+						variant="outline"
+						size="sm"
+						class="max-md:min-h-11"
+						onclick={() => (configurationOpen = true)}
+					>
 						<SlidersHorizontalIcon />
 						Manage selected
 					</Button>

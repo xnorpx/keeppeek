@@ -9,10 +9,27 @@ use crate::storage::catalog::{
     record_deletion,
 };
 use crate::storage::long_term::inspection::{Archive, IDENTITY_BYTES_MAX, PATH_BYTES_MAX};
-use std::{collections::HashMap, fmt, io::ErrorKind, path::PathBuf, sync::mpsc, time::Instant};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fmt,
+    fmt::Write as _,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 mod fingerprint;
 pub(in crate::storage::catalog) mod reindex;
+
+// Separate the SQLite read budget from bounded filesystem inspection so 4,096 files do
+// not share SQLite's short BUSY_TIMEOUT.
+const RECONCILIATION_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const RECONCILIATION_INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
+// Chunk IN clauses well below SQLite's bind limit while replacing 4*N per-row lookups.
+const FINGERPRINT_BATCH_SIZE: usize = 128;
+const MAX_FINGERPRINT_TABLE_ROWS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -176,18 +193,21 @@ impl RecordingCatalogHandle {
         archive: &Archive,
     ) -> anyhow::Result<Report> {
         validate_identifier(actor)?;
-        let deadline = Instant::now() + BUSY_TIMEOUT;
+        let read_deadline = Instant::now() + RECONCILIATION_READ_TIMEOUT.max(BUSY_TIMEOUT);
         let (reply, response) = mpsc::sync_channel(1);
         self.search_tx
             .try_send(SearchCommand::Maintenance(ReadRequest::Reconcile {
-                deadline,
+                deadline: read_deadline,
                 reply,
             }))
-            .map_err(|_| super::jobs::Failure::Unavailable)?;
+            .map_err(|_| anyhow::anyhow!("catalog inspection worker queue is unavailable"))?;
         let inputs = response
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| super::jobs::Failure::Unavailable)??;
-        inspect(inputs, actor, archive, deadline)
+            .recv_timeout(read_deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| {
+                anyhow::anyhow!("catalog inspection timed out while reading snapshot")
+            })??;
+        let inspect_deadline = Instant::now() + RECONCILIATION_INSPECT_TIMEOUT;
+        inspect(inputs, actor, archive, inspect_deadline)
     }
 }
 
@@ -243,6 +263,7 @@ async fn read_rows(connection: &turso::Connection, deadline: Instant) -> anyhow:
         rows: Vec::new(),
         complete: true,
     };
+    let mut row_index = HashMap::new();
     while let Some(row) = rows.next().await? {
         check_deadline(deadline)?;
         if inputs.rows.len() == MAX_SCAN_RECORDINGS {
@@ -251,8 +272,8 @@ async fn read_rows(connection: &turso::Connection, deadline: Instant) -> anyhow:
         }
         let id: String = row.get(0)?;
         validate_identifier(&id)?;
+        row_index.insert(id.clone(), inputs.rows.len());
         inputs.rows.push(Row {
-            index_fingerprint: fingerprint::read(connection, &id, deadline).await?,
             id,
             path: row.get::<Option<String>>(1)?.map(PathBuf::from),
             bytes: u64::try_from(row.get::<i64>(2)?)?,
@@ -266,9 +287,95 @@ async fn read_rows(connection: &turso::Connection, deadline: Instant) -> anyhow:
             ended_ms: row.get(8)?,
             init_offset: u64::try_from(row.get::<i64>(9)?)?,
             init_len: u64::try_from(row.get::<i64>(10)?)?,
+            index_fingerprint: [0; 32],
         });
     }
+    drop(rows);
+    if !inputs.rows.is_empty() {
+        populate_fingerprints(connection, &mut inputs.rows, &row_index, deadline).await?;
+    }
     Ok(inputs)
+}
+
+async fn populate_fingerprints(
+    connection: &turso::Connection,
+    rows: &mut [Row],
+    row_index: &HashMap<String, usize>,
+    deadline: Instant,
+) -> anyhow::Result<()> {
+    let mut digests = vec![Sha256::new(); rows.len()];
+    for (columns, query_prefix, query_suffix) in [
+        (
+            6_usize,
+            "SELECT recording_id, sequence, start_ms, duration_ms, byte_offset, byte_len, random_access FROM recording_fragments WHERE recording_id IN (",
+            ") ORDER BY recording_id, sequence",
+        ),
+        (
+            3,
+            "SELECT recording_id, fragment_sequence, byte_offset, byte_len FROM recording_keyframes WHERE recording_id IN (",
+            ") ORDER BY recording_id, fragment_sequence",
+        ),
+        (
+            2,
+            "SELECT recording_id, start_ms, end_ms FROM recording_coverage_ranges WHERE recording_id IN (",
+            ") ORDER BY recording_id, start_ms, end_ms",
+        ),
+        (
+            3,
+            "SELECT recording_id, fragment_count, fragment_bytes, coverage_ms FROM recording_coverage_files WHERE recording_id IN (",
+            ")",
+        ),
+    ] {
+        for digest in &mut digests {
+            digest.update([0]);
+        }
+        for chunk in rows.chunks(FINGERPRINT_BATCH_SIZE) {
+            check_deadline(deadline)?;
+            let sql = batched_in_query(query_prefix, chunk.len(), query_suffix);
+            let params = chunk
+                .iter()
+                .map(|row| turso::Value::Text(row.id.clone()))
+                .collect::<Vec<_>>();
+            let mut query_rows = connection
+                .query(&sql, turso::params_from_iter(params))
+                .await?;
+            let mut chunk_counts = HashMap::<usize, usize>::with_capacity(chunk.len());
+            while let Some(row) = query_rows.next().await? {
+                check_deadline(deadline)?;
+                let id: String = row.get(0)?;
+                let Some(&idx) = row_index.get(&id) else {
+                    continue;
+                };
+                let count = chunk_counts.entry(idx).or_insert(0);
+                *count += 1;
+                anyhow::ensure!(
+                    *count <= MAX_FINGERPRINT_TABLE_ROWS,
+                    "recording index exceeds inspection limit"
+                );
+                digests[idx].update([1]);
+                for column in 1..=columns {
+                    digests[idx].update(row.get::<i64>(column)?.to_be_bytes());
+                }
+            }
+        }
+    }
+    for (row, digest) in rows.iter_mut().zip(digests) {
+        row.index_fingerprint = digest.finalize().into();
+    }
+    Ok(())
+}
+
+fn batched_in_query(prefix: &str, count: usize, suffix: &str) -> String {
+    let mut sql = String::with_capacity(prefix.len() + suffix.len() + count * 4);
+    sql.push_str(prefix);
+    for index in 1..=count {
+        if index > 1 {
+            sql.push(',');
+        }
+        let _ = write!(sql, "?{index}");
+    }
+    sql.push_str(suffix);
+    sql
 }
 
 fn inspect(
@@ -298,7 +405,13 @@ fn inspect(
         }
     }
     for row in inputs.rows {
-        check_deadline(deadline)?;
+        if Instant::now() >= deadline {
+            if report.inspected > 0 {
+                report.complete = false;
+                break;
+            }
+            anyhow::bail!("catalog inspection timed out before inspecting files");
+        }
         report.inspected += 1;
         let kind = if row
             .identity
@@ -306,39 +419,68 @@ fn inspect(
         {
             Some(Kind::DuplicateIdentity)
         } else {
-            classify(&row, archive, &paths, deadline)?
+            match classify(&row, archive, &paths, deadline) {
+                Ok(kind) => kind,
+                Err(error) if is_timeout_error(&error, deadline) && report.inspected > 1 => {
+                    report.inspected = report.inspected.saturating_sub(1);
+                    report.complete = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
         };
         if let Some(kind) = kind {
             report.push(Some(row), kind, "Catalog recording".to_owned(), None);
         }
     }
-    let (files, complete) = archive.inventory(deadline)?;
-    report.complete &= complete;
-    for (path, temporary) in files {
-        check_deadline(deadline)?;
-        if paths.contains_key(&path) {
-            continue;
+    if report.complete {
+        match archive.inventory(deadline).map_err(anyhow::Error::from) {
+            Ok((files, complete)) => {
+                report.complete &= complete;
+                for (path, temporary) in files {
+                    if Instant::now() >= deadline {
+                        report.complete = false;
+                        break;
+                    }
+                    if paths.contains_key(&path) {
+                        continue;
+                    }
+                    report.inspected += 1;
+                    let label = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|name| name.len() <= 512)
+                        .unwrap_or("Unindexed file")
+                        .to_owned();
+                    report.push(
+                        None,
+                        if temporary {
+                            Kind::TemporaryFile
+                        } else {
+                            Kind::UnknownFile
+                        },
+                        label,
+                        None,
+                    );
+                }
+            }
+            Err(error) if is_timeout_error(&error, deadline) && report.inspected > 0 => {
+                report.complete = false;
+            }
+            Err(error) => return Err(error),
         }
-        report.inspected += 1;
-        let label = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| name.len() <= 512)
-            .unwrap_or("Unindexed file")
-            .to_owned();
-        report.push(
-            None,
-            if temporary {
-                Kind::TemporaryFile
-            } else {
-                Kind::UnknownFile
-            },
-            label,
-            None,
-        );
     }
-    check_deadline(deadline)?;
     Ok(report)
+}
+
+fn is_timeout_error(error: &anyhow::Error, deadline: Instant) -> bool {
+    Instant::now() >= deadline
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io_error| io_error.kind() == ErrorKind::TimedOut)
+        })
+        || error.to_string().contains("deadline expired")
 }
 
 fn classify(
@@ -375,7 +517,11 @@ fn classify(
                             .is_some_and(|error| error.kind() == ErrorKind::TimedOut)
                     }) =>
                 {
-                    Err(super::jobs::Failure::Unavailable.into())
+                    Err(std::io::Error::new(
+                        ErrorKind::TimedOut,
+                        "catalog inspection timed out while checking container index",
+                    )
+                    .into())
                 }
                 Err(_) => Ok(Some(Kind::CorruptFile)),
             };
@@ -385,7 +531,13 @@ fn classify(
             ErrorKind::NotFound => Kind::MissingFile,
             ErrorKind::InvalidData => Kind::SizeMismatch,
             ErrorKind::PermissionDenied => Kind::PathRejected,
-            ErrorKind::TimedOut => return Err(super::jobs::Failure::Unavailable.into()),
+            ErrorKind::TimedOut => {
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "catalog inspection timed out while reading recording file",
+                )
+                .into());
+            }
             _ => Kind::InspectionFailed,
         },
     };
@@ -492,4 +644,144 @@ async fn validate_current(
         Failure::Conflict
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::catalog::initialize_schema;
+
+    #[test]
+    fn batched_fingerprints_match_single_row_reader_across_batches() {
+        pollster::block_on(async {
+            let database = turso::Builder::new_local(":memory:").build().await.unwrap();
+            let connection = database.connect().unwrap();
+            initialize_schema(&connection).await.unwrap();
+            let total_rows = FINGERPRINT_BATCH_SIZE + 17;
+            for ordinal in 0..total_rows {
+                let id = format!("rec-{ordinal:04}");
+                let started_ms = i64::try_from(ordinal).unwrap() * 10_000;
+                connection
+                    .execute(
+                        "INSERT INTO recording_files
+                         (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
+                          path, init_offset, init_len, finalized, file_bytes)
+                         VALUES (?1, 'front/main', 'front', 'main', ?2, ?3, ?4, 0, 8, 1, 1024)",
+                        turso::params![
+                            id.as_str(),
+                            started_ms,
+                            started_ms + 5_000,
+                            format!("/archive/{id}.mp4")
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                if ordinal % 5 != 0 {
+                    for seq in 0..3_i64 {
+                        connection
+                            .execute(
+                                "INSERT INTO recording_fragments
+                                 (recording_id, sequence, start_ms, duration_ms, byte_offset, byte_len, random_access)
+                                 VALUES (?1, ?2, ?3, 1000, ?4, 256, 1)",
+                                turso::params![
+                                    id.as_str(),
+                                    seq,
+                                    started_ms + seq * 1_000,
+                                    8 + seq * 256
+                                ],
+                            )
+                            .await
+                            .unwrap();
+                        connection
+                            .execute(
+                                "INSERT INTO recording_keyframes
+                                 (recording_id, fragment_sequence, byte_offset, byte_len)
+                                 VALUES (?1, ?2, ?3, 64)",
+                                turso::params![id.as_str(), seq, 8 + seq * 256],
+                            )
+                            .await
+                            .unwrap();
+                    }
+                    connection
+                        .execute(
+                            "INSERT INTO recording_coverage_ranges (recording_id, start_ms, end_ms)
+                             VALUES (?1, ?2, ?3)",
+                            turso::params![id.as_str(), started_ms, started_ms + 3_000],
+                        )
+                        .await
+                        .unwrap();
+                    connection
+                        .execute(
+                            "INSERT INTO recording_coverage_files
+                             (recording_id, stream_id, source_id, logical_stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms)
+                             VALUES (?1, 'front/main', 'front', 'main', 3, 768, 3000, ?2)",
+                            turso::params![id.as_str(), started_ms + 3_000],
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let inputs = read(&connection, deadline).await.unwrap();
+            assert_eq!(inputs.rows.len(), total_rows);
+            for row in &inputs.rows {
+                let single = fingerprint::read(&connection, &row.id, deadline)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    row.index_fingerprint, single,
+                    "batched fingerprint differed for {}",
+                    row.id
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn reconciliation_timeout_and_unavailable_messages_avoid_deletion_intent_text() {
+        assert!(
+            !crate::storage::catalog::maintenance::jobs::Failure::Unavailable
+                .to_string()
+                .contains("deletion intent outcome is unknown")
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-reconcile-timeout-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = Archive::open(&dir).unwrap();
+        let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        let err = inspect(
+            Inputs {
+                revision: 1,
+                rows: vec![Row {
+                    id: "rec-timeout".to_owned(),
+                    path: Some(dir.join("missing.mp4")),
+                    bytes: 64,
+                    identity: None,
+                    active: false,
+                    protected: false,
+                    pending: false,
+                    started_ms: 1_000,
+                    ended_ms: Some(2_000),
+                    init_offset: 0,
+                    init_len: 8,
+                    index_fingerprint: [0; 32],
+                }],
+                complete: true,
+            },
+            "administrator",
+            &archive,
+            expired,
+        )
+        .unwrap_err();
+        assert!(
+            !err.to_string()
+                .contains("deletion intent outcome is unknown"),
+            "unexpected error text: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

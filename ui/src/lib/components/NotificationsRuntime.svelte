@@ -828,13 +828,14 @@
 						<a
 							href={deepLinkHref(item.deepLink)}
 							onclick={(event) => openItem(event, item)}
-							class="inline-flex size-8 items-center justify-center rounded-md hover:bg-raised"
+							class="inline-flex size-8 items-center justify-center rounded-md hover:bg-raised max-md:min-h-11 max-md:min-w-11"
 							aria-label={`Open ${item.title}`}
 							title="Open notification"><ExternalLinkIcon class="size-4" /></a
 						>
 						{#if item.seenAtMs === null}<Button
 								variant="ghost"
 								size="icon-sm"
+								class="max-md:min-h-11 max-md:min-w-11"
 								onclick={() => markSeen(item)}
 								aria-label={`Mark ${item.title} seen`}
 								title="Mark seen"><EyeIcon /></Button
@@ -842,6 +843,7 @@
 						{#if item.acknowledgedAtMs === null}<Button
 								variant="ghost"
 								size="icon-sm"
+								class="max-md:min-h-11 max-md:min-w-11"
 								onclick={() => acknowledge(item)}
 								aria-label={`Acknowledge ${item.title}`}
 								title="Acknowledge"><CheckCheckIcon /></Button
@@ -849,6 +851,7 @@
 						<Button
 							variant="ghost"
 							size="icon-sm"
+							class="max-md:min-h-11 max-md:min-w-11"
 							onclick={() => clearItem(item)}
 							aria-label={`Clear ${item.title}`}
 							title="Clear"><XIcon /></Button

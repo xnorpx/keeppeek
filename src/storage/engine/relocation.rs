@@ -52,7 +52,7 @@ impl Scan {
         std::mem::take(&mut self.published)
     }
 
-    fn fail(&mut self, stream: &str, now: Instant) {
+    pub(super) fn fail(&mut self, stream: &str, now: Instant) {
         self.failed.insert(stream.to_owned());
         self.due
             .get_or_insert_with(|| now.max(Instant::now()) + RETRY_DELAY);

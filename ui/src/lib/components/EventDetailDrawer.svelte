@@ -49,24 +49,27 @@
 		workflowIdentity = null,
 		onworkflowchanged
 	}: Props = $props();
-	const eventTimeFormatter = new Intl.DateTimeFormat(undefined, {
+	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
 		year: 'numeric',
 		month: 'short',
 		day: 'numeric',
 		hour: '2-digit',
 		minute: '2-digit',
 		second: '2-digit',
+		hour12: false,
 		timeZone: 'UTC',
 		timeZoneName: 'short'
 	});
 	let attachmentSlots = $derived(
-		[
-			...orderedEventAttachments(record.event).slice(0, 4),
-			...Array.from(
-				{ length: Math.max(0, 4 - (record.event.attachments?.length ?? 0)) },
-				() => null
-			)
-		].slice(0, 4)
+		paperFrame
+			? [
+					...orderedEventAttachments(record.event).slice(0, 4),
+					...Array.from(
+						{ length: Math.max(0, 4 - (record.event.attachments?.length ?? 0)) },
+						() => null
+					)
+				].slice(0, 4)
+			: orderedEventAttachments(record.event)
 	);
 	function cameraLabel(): string {
 		return record.camera.name ?? record.camera.id;
@@ -142,7 +145,7 @@
 		</span>
 		<button
 			type="button"
-			class="grid size-8 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="grid size-11 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-8"
 			aria-label="Close event detail"
 			onclick={() => onclose?.()}
 		>
@@ -153,7 +156,7 @@
 	<div
 		class="relative grid shrink-0 place-items-center overflow-hidden bg-video {paperFrame
 			? 'h-[250px]'
-			: 'aspect-video'}"
+			: 'h-[210px] sm:h-[232px]'}"
 	>
 		{#if paperFrame && record.event.thumbnail_url}
 			<span class="font-mono text-[10px] tracking-[0.12em] text-text-faint">
@@ -170,37 +173,46 @@
 				onretry={onpreviewretry}
 			/>
 		{/if}
-		<span class="absolute bottom-3 left-3 font-mono text-[10px] tracking-[0.1em] text-text-faint">
-			{record.event.thumbnail_url
-				? 'ONE THUMBNAIL URL'
-				: eventHasImage(record.event)
-					? 'THUMBNAIL REPORTED'
-					: 'NO ATTACHMENT'}
-		</span>
+		{#if paperFrame}
+			<span class="absolute bottom-3 left-3 font-mono text-[10px] tracking-[0.1em] text-text-faint">
+				{record.event.thumbnail_url
+					? 'ONE THUMBNAIL URL'
+					: eventHasImage(record.event)
+						? 'THUMBNAIL REPORTED'
+						: 'NO ATTACHMENT'}
+			</span>
+		{/if}
 	</div>
 
-	<div class="flex h-[65px] shrink-0 gap-1.5 border-b border-hairline px-4 py-2.5">
-		{#each attachmentSlots as attachment, index (`${attachment?.id ?? 'empty'}:${index}`)}
-			<div
-				data-event-attachment={attachment?.id ?? undefined}
-				title={attachment ? `${attachment.type}, position ${attachment.ordinal + 1}` : undefined}
-				class="grid h-11 min-w-0 flex-1 place-items-center overflow-hidden rounded-sm border {attachment?.id ===
-				record.event.canonical_attachment_id
-					? 'border-primary bg-video'
-					: 'border-hairline bg-ground'}"
-			>
-				{#if !paperFrame && attachment?.id === record.event.canonical_attachment_id && record.event.thumbnail_url}
-					<img src={record.event.thumbnail_url} alt="" class="size-full object-cover" />
-				{:else if attachment}
-					<EventIcon
-						iconKey={record.event.icon_key}
-						eventType={record.event.kind}
-						class="size-3.5 text-text-faint"
-					/>
-				{/if}
-			</div>
-		{/each}
-	</div>
+	{#if paperFrame || attachmentSlots.length > 0}
+		<div
+			class="flex shrink-0 gap-1.5 border-b border-hairline px-4 py-2.5 {paperFrame
+				? 'h-[65px]'
+				: ''}"
+		>
+			{#each attachmentSlots as attachment, index (`${attachment?.id ?? 'empty'}:${index}`)}
+				<div
+					data-event-attachment={attachment?.id ?? undefined}
+					title={attachment ? `${attachment.type}, position ${attachment.ordinal + 1}` : undefined}
+					class="grid h-11 place-items-center overflow-hidden rounded-sm border {paperFrame
+						? 'min-w-0 flex-1'
+						: 'w-20 shrink-0'} {attachment?.id === record.event.canonical_attachment_id
+						? 'border-primary bg-video'
+						: 'border-hairline bg-ground'}"
+				>
+					{#if !paperFrame && attachment?.id === record.event.canonical_attachment_id && record.event.thumbnail_url}
+						<img src={record.event.thumbnail_url} alt="" class="size-full object-cover" />
+					{:else if attachment}
+						<EventIcon
+							iconKey={record.event.icon_key}
+							eventType={record.event.kind}
+							class="size-3.5 text-text-faint"
+						/>
+					{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
 
 	{#if !paperFrame && workflow && workflowIdentity && record.event.workflow}
 		<div class="shrink-0 border-b border-hairline px-4 py-2">
@@ -215,11 +227,15 @@
 		</div>
 	{/if}
 
-	<div class="flex flex-col gap-3 p-4 {paperFrame ? 'h-[264px] shrink-0' : ''}">
-		<dl class="flex h-[31px] shrink-0 gap-5 text-xs">
+	<div class="flex flex-col {paperFrame ? 'h-[264px] shrink-0 gap-3 p-4' : 'gap-2.5 p-3 sm:p-4'}">
+		<dl
+			class={paperFrame
+				? 'flex h-[31px] shrink-0 gap-5 text-xs'
+				: 'grid grid-cols-1 gap-3 text-xs sm:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.9fr)]'}
+		>
 			<div>
 				<dt class="font-mono text-[10px] tracking-caps text-text-faint">WHEN</dt>
-				<dd class="font-mono">
+				<dd class="font-mono whitespace-nowrap tabular-nums">
 					<time datetime={new Date(record.event.start_time_ms).toISOString()}>
 						{paperFrame
 							? paperTimestamp()
@@ -252,12 +268,12 @@
 				<p>payload: Not reported by REST API</p>
 			</section>
 		{:else}
-			<section class="h-[127px] shrink-0" aria-label="Event API evidence">
+			<section class="shrink-0" aria-label="Event API evidence">
 				<div
-					class="grid h-full grid-cols-2 gap-px overflow-hidden rounded-md border border-hairline bg-hairline text-xs"
+					class="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-hairline bg-hairline text-xs"
 				>
 					{#each [['confidence', confidenceLabel()], ['zone', record.event.zone ?? 'Not reported'], ['bounding_box', bboxLabel()], ['attachments[]', attachmentLabel()], ['payload', 'Not reported by REST API'], ['revision', revisionLabel()], ['source_id', record.event.source_id ?? 'Not reported']] as evidence (evidence[0])}
-						<div class="bg-surface px-3 py-2">
+						<div class="bg-surface px-3 py-1.5 {evidence[0] === 'source_id' ? 'col-span-2' : ''}">
 							<p class="font-mono text-[10px] tracking-caps text-primary-soft">{evidence[0]}</p>
 							<p class="mt-0.5 truncate text-text-muted">{evidence[1]}</p>
 						</div>
@@ -277,13 +293,14 @@
 		<div class="flex min-h-[50px] shrink-0 flex-wrap items-center gap-2.5">
 			<a
 				href={keepHref()}
-				class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-9"
 			>
 				<ExternalLinkIcon class="size-3.5" />Open at this moment
 			</a>
 			<CopyMomentLink getLink={() => new URL(keepHref(), window.location.origin).href} />
 			{#if sharingController}
 				<GuestShareExportButton
+					inline
 					controller={sharingController}
 					range={{
 						client: sharingController,
@@ -298,7 +315,7 @@
 			<CapabilityGate {...capabilityActions.exportMoment}>
 				<a
 					href={keepHref('export')}
-					class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-3 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-3 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-9"
 				>
 					<ExternalLinkIcon class="size-3.5" /> Export event
 				</a>

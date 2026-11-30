@@ -17,13 +17,7 @@ fn staged(fixture: &Fixture) -> anyhow::Result<ReservedFile> {
         .inner
         .root(reservation.index)?
         .create_file(&format!("{}.tmp", fixture.job_id))?;
-    let mut output = ReservedFile {
-        reservation,
-        file,
-        evidence: RefCell::new(None),
-        published: Cell::new(false),
-        failed: false,
-    };
+    let output = ReservedFile::new(file, reservation);
     output.checkpoint()?;
     Ok(output)
 }

@@ -13,8 +13,12 @@ export function isolatedBackendRoute(origin: string, backend: string) {
 				url.pathname === '/metrics' ||
 				url.pathname === '/logs')
 		) {
-			const response = await route.fetch({ url: `${backend}${url.pathname}${url.search}` });
-			await route.fulfill({ response });
+			try {
+				const response = await route.fetch({ url: `${backend}${url.pathname}${url.search}` });
+				await route.fulfill({ response });
+			} catch {
+				await route.abort('connectionreset').catch(() => undefined);
+			}
 		} else await route.continue();
 	};
 }

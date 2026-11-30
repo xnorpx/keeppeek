@@ -598,3 +598,146 @@ fn unopened_recording_reservation_is_released_after_restart_without_creating_a_f
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn zero_byte_uncheckpointed_recording_file_is_reclaimed_and_releases_reservation()
+-> anyhow::Result<()> {
+    let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
+    let object = Object {
+        kind: Kind::Recording,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let reservation = manager
+        .reserve(VolumeRole::Active, "camera", &[], object.clone(), 64)?
+        .unwrap();
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    let configuration = manager.configuration().clone();
+    drop(reservation);
+    drop(manager);
+    // Simulate a crash or failed Materialize right after create_file left a 0-byte leaf.
+    fs::write(&path, b"")?;
+    assert_eq!(fs::metadata(&path)?.len(), 0);
+    assert_eq!(allocated(&catalog)?, 64);
+
+    catalog.shutdown();
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    assert!(manager.recover_pending_recording(&operation)?);
+    assert!(!path.exists());
+    assert_eq!(allocated(&catalog)?, 0);
+    assert_eq!(location(&catalog, &object)?, None);
+    assert_eq!(catalog.handle().stats()?.recording_files, 0);
+    drop(manager);
+    catalog.shutdown();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn zero_byte_hardlinked_leaf_is_not_reclaimed_by_unopened_recovery() -> anyhow::Result<()> {
+    let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
+    let object = Object {
+        kind: Kind::Recording,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let reservation = manager
+        .reserve(VolumeRole::Active, "camera", &[], object.clone(), 64)?
+        .unwrap();
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    let alias = root.join("external-empty.mp4");
+    let configuration = manager.configuration().clone();
+    drop(reservation);
+    drop(manager);
+    fs::write(&alias, b"")?;
+    fs::hard_link(&alias, &path)?;
+
+    catalog.shutdown();
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    assert!(manager.recover_pending_recording(&operation).is_err());
+    assert!(path.exists());
+    assert!(alias.exists());
+    assert_eq!(allocated(&catalog)?, 64);
+    assert_eq!(location(&catalog, &object)?, None);
+    drop(manager);
+    catalog.shutdown();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn absent_unmaterialized_recording_with_file_identity_is_released() -> anyhow::Result<()> {
+    let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
+    let object = Object {
+        kind: Kind::Recording,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let reservation = manager
+        .reserve(VolumeRole::Active, "camera", &[], object.clone(), 64)?
+        .unwrap();
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    let configuration = manager.configuration().clone();
+    // opening checkpoints file_identity while materialized_bytes remains 0 and recording_files is absent.
+    let writer = reservation.open()?;
+    drop(writer);
+    drop(manager);
+    fs::remove_file(&path)?;
+
+    catalog.shutdown();
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    assert!(manager.recover_pending_recording(&operation)?);
+    assert_eq!(allocated(&catalog)?, 0);
+    assert_eq!(location(&catalog, &object)?, None);
+    assert_eq!(catalog.handle().stats()?.recording_files, 0);
+    drop(manager);
+    catalog.shutdown();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn absent_materialized_recording_is_not_released_as_unopened() -> anyhow::Result<()> {
+    let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
+    let (object, reservation) = {
+        let object = Object {
+            kind: Kind::Recording,
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        let reservation = manager
+            .reserve(VolumeRole::Active, "camera", &[], object.clone(), 1_048_576)?
+            .unwrap();
+        (object, reservation)
+    };
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    let configuration = manager.configuration().clone();
+    let start = Instant::now();
+    let mut writer = MediumTermWriter::create_with_reservation(
+        reservation,
+        object.id,
+        RecordingStreamIdentity::legacy("camera/main"),
+        start,
+        1,
+        catalog.handle(),
+    )?;
+    for seconds in 0..2 {
+        writer.append_one(frame(start, seconds))?;
+    }
+    drop(writer);
+    drop(manager);
+    fs::remove_file(&path)?;
+
+    catalog.shutdown();
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    assert!(manager.recover_pending_recording(&operation).is_err());
+    assert!(allocated(&catalog)? > 0);
+    drop(manager);
+    catalog.shutdown();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

@@ -102,6 +102,12 @@ impl ApiMediaRuntime {
                 recording_demand: session.recording_demand.clone(),
             },
         );
+        if let Some(mid) = runtime.delivery.mid()
+            && let Some(mut clock) = self.video_clocks_by_mid.remove(&mid)
+        {
+            clock.reset_source();
+            runtime.media_clock = clock;
+        }
         runtime
             .timing
             .set_preview(request.live_audio_preview_offset_ms);

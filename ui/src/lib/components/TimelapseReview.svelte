@@ -76,6 +76,7 @@
 	let exportError = $state<string | null>(null);
 
 	let planRequestSerial = 0;
+	let activePlanPromise: Promise<void> | null = null;
 
 	let timelapseSupported = $derived(capabilities.supports('keeppeek.timelapse.v1'));
 	let exportCapabilitySupported = $derived(capabilities.supports('keeppeek.timelapse-export.v1'));
@@ -147,15 +148,15 @@
 	}
 
 	function formatUtc(ms: number): string {
-		return new Date(ms).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
+		return new Date(ms)
+			.toISOString()
+			.replace('T', ' ')
+			.replace('.000Z', ' UTC')
+			.replace('Z', ' UTC');
 	}
 
-	function formatLocal(ms: number): string {
-		return new Date(ms).toLocaleTimeString([], {
-			hour: '2-digit',
-			minute: '2-digit',
-			second: '2-digit'
-		});
+	function formatUtcTime(ms: number): string {
+		return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
 	}
 
 	function currentCadence():
@@ -183,6 +184,17 @@
 		if (!sourceId || !timelapseSupported) return;
 		const serial = ++planRequestSerial;
 		const requestSignature = currentDraftSignature;
+		const targetSourceId = sourceId;
+		const targetStreamId = streamId;
+		const range = currentRange();
+		const cadence = currentCadence();
+		const pageToken = append ? nextPageToken : '';
+		const preview = {
+			outputFps,
+			maxWidth: dimensions.maxWidth,
+			maxHeight: dimensions.maxHeight,
+			timestampOverlay
+		};
 		planError = null;
 		if (append) {
 			loadingMore = true;
@@ -195,35 +207,44 @@
 			thumbErrors = {};
 			confirmedExpensive = false;
 		}
-		try {
-			const range = currentRange();
-			const response = await controlClient.planTimelapse({
-				sourceId,
-				streamId,
-				startMs: range.startMs,
-				endMs: range.endMs,
-				cadence: currentCadence(),
-				pageSize: 24,
-				pageToken: append ? nextPageToken : '',
-				outputPreview: {
-					outputFps,
-					maxWidth: dimensions.maxWidth,
-					maxHeight: dimensions.maxHeight,
-					timestampOverlay
+		// ponytail: serialize planTimelapse per peer since backend allows one non-fetch background control RPC at a time; upgrade to concurrent server slots if needed.
+		while (activePlanPromise) {
+			await activePlanPromise.catch(() => undefined);
+			if (serial !== planRequestSerial) return;
+		}
+		const requestPromise = (async () => {
+			try {
+				const response = await controlClient.planTimelapse({
+					sourceId: targetSourceId,
+					streamId: targetStreamId,
+					startMs: range.startMs,
+					endMs: range.endMs,
+					cadence,
+					pageSize: 24,
+					pageToken,
+					outputPreview: preview
+				});
+				if (serial !== planRequestSerial) return;
+				plan = response;
+				plannedSignature = requestSignature;
+				items = append ? [...items, ...response.items] : response.items;
+				nextPageToken = response.nextPageToken;
+			} catch (cause) {
+				if (serial !== planRequestSerial) return;
+				planError = cause instanceof Error ? cause.message : 'Unable to plan timelapse review.';
+			} finally {
+				if (serial === planRequestSerial) {
+					loadingPlan = false;
+					loadingMore = false;
 				}
-			});
-			if (serial !== planRequestSerial) return;
-			plan = response;
-			plannedSignature = requestSignature;
-			items = append ? [...items, ...response.items] : response.items;
-			nextPageToken = response.nextPageToken;
-		} catch (cause) {
-			if (serial !== planRequestSerial) return;
-			planError = cause instanceof Error ? cause.message : 'Unable to plan timelapse review.';
+			}
+		})();
+		activePlanPromise = requestPromise;
+		try {
+			await requestPromise;
 		} finally {
-			if (serial === planRequestSerial) {
-				loadingPlan = false;
-				loadingMore = false;
+			if (activePlanPromise === requestPromise) {
+				activePlanPromise = null;
 			}
 		}
 	}
@@ -571,7 +592,7 @@
 			>
 				<div class="mb-2 flex items-center justify-between text-xs">
 					<span class="font-medium">
-						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatLocal(
+						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatUtcTime(
 							activeSample.actualTimeMs
 						)}
 					</span>
@@ -632,7 +653,7 @@
 						</div>
 						<div class="flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
 							<span class="font-mono font-medium" title={formatUtc(entry.actualTimeMs)}>
-								{formatLocal(entry.actualTimeMs)}
+								{formatUtcTime(entry.actualTimeMs)}
 							</span>
 							<span class="text-2xs text-text-muted">
 								{entry.codec} · {entry.width}×{entry.height}
@@ -650,7 +671,7 @@
 							<span>{timelapseGapLabel(entry.reason)}</span>
 						</div>
 						<p class="mt-2 font-mono text-2xs text-text-muted">
-							{formatLocal(entry.startMs)} – {formatLocal(entry.endMs)}
+							{formatUtcTime(entry.startMs)} – {formatUtcTime(entry.endMs)}
 						</p>
 						<p class="mt-1 text-2xs text-text-muted">
 							Omitted interval ({formatDurationCompact(Math.max(0, entry.endMs - entry.startMs))});

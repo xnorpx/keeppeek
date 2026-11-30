@@ -17,6 +17,10 @@ pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 const DEPTH_LIMIT_PLACEHOLDER: &str = "[REDACTED:DEPTH_LIMIT]";
 const MAX_REDACTION_DEPTH: usize = 64;
 const MIN_RAW_SUBSTRING_SECRET_BYTES: usize = 4;
+// Require token boundaries only for short lowercase word-like identifiers so
+// configured usernames such as "admin" do not corrupt "local-administrator" or
+// "keeppeek.group-admin.v1", while never exempting passwords or mixed secrets.
+const MAX_BOUNDED_USERNAME_WORD_BYTES: usize = 8;
 
 const OPAQUE_ID_KEYS: &[&str] = &[
     "plan_id",
@@ -65,6 +69,7 @@ const INLINE_KEY_MARKERS: &[&str] = &[
 #[derive(Clone, Default)]
 pub struct SecretRedactor {
     sensitive_values: Vec<String>,
+    username_values: Vec<String>,
     log_hub: Option<LogHub>,
 }
 
@@ -89,14 +94,24 @@ impl SecretRedactor {
         for value in secrets.redaction_values().into_iter().chain(extra_values) {
             push_sensitive_variants(&mut sensitive_values, value);
         }
-        sensitive_values.sort_unstable_by(|left, right| {
-            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
-        });
-        sensitive_values.dedup();
+        sort_and_dedup_values(&mut sensitive_values);
         Self {
             sensitive_values,
+            username_values: Vec::new(),
             log_hub,
         }
+    }
+
+    /// Registers explicit usernames whose short lowercase tokens require identifier boundaries.
+    #[must_use]
+    pub fn with_usernames(mut self, usernames: impl IntoIterator<Item = String>) -> Self {
+        for username in usernames {
+            if !is_secret_reference(&username) {
+                push_sensitive_variants(&mut self.username_values, username);
+            }
+        }
+        sort_and_dedup_values(&mut self.username_values);
+        self
     }
 
     /// Recursively redacts `value` in place up to the bounded nesting depth.
@@ -114,6 +129,11 @@ impl SecretRedactor {
         for sensitive in &self.sensitive_values {
             if !sensitive.is_empty() {
                 redacted = redacted.replace(sensitive, REDACTED_PLACEHOLDER);
+            }
+        }
+        for username in &self.username_values {
+            if !username.is_empty() {
+                redacted = replace_username_value(&redacted, username);
             }
         }
         redacted = redact_url_userinfo(&redacted);
@@ -216,10 +236,85 @@ fn push_sensitive_variants(target: &mut Vec<String>, value: String) {
     }
 }
 
+fn sort_and_dedup_values(values: &mut Vec<String>) {
+    values
+        .sort_unstable_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    values.dedup();
+}
+
 fn is_opaque_id_key(key: &str) -> bool {
     OPAQUE_ID_KEYS
         .iter()
         .any(|opaque| key.eq_ignore_ascii_case(opaque))
+}
+
+fn requires_identifier_boundary(username: &str) -> bool {
+    username.len() <= MAX_BOUNDED_USERNAME_WORD_BYTES
+        && username.bytes().all(|byte| byte.is_ascii_lowercase())
+}
+
+const fn is_identifier_part(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn has_identifier_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
+    if let Some(&prev) = start.checked_sub(1).and_then(|idx| bytes.get(idx)) {
+        if is_identifier_part(prev) {
+            return false;
+        }
+        if matches!(prev, b'-' | b'.')
+            && start
+                .checked_sub(2)
+                .and_then(|idx| bytes.get(idx))
+                .is_some_and(|&outer| is_identifier_part(outer))
+        {
+            return false;
+        }
+    }
+    if let Some(&next) = bytes.get(end) {
+        if is_identifier_part(next) {
+            return false;
+        }
+        if matches!(next, b'-' | b'.')
+            && bytes
+                .get(end + 1)
+                .is_some_and(|&outer| is_identifier_part(outer))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn replace_username_value(text: &str, username: &str) -> String {
+    if !requires_identifier_boundary(username) {
+        return text.replace(username, REDACTED_PLACEHOLDER);
+    }
+    let bytes = text.as_bytes();
+    let mut output: Option<String> = None;
+    let mut emit_from = 0;
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find(username) {
+        let start = search_from + offset;
+        let end = start + username.len();
+        if has_identifier_boundary(bytes, start, end) {
+            let buffer = output.get_or_insert_with(|| String::with_capacity(text.len()));
+            buffer.push_str(&text[emit_from..start]);
+            buffer.push_str(REDACTED_PLACEHOLDER);
+            emit_from = end;
+            search_from = end;
+        } else {
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            search_from = start + step;
+        }
+    }
+    output.map_or_else(
+        || text.to_owned(),
+        |mut buffer| {
+            buffer.push_str(&text[emit_from..]);
+            buffer
+        },
+    )
 }
 
 fn percent_encode_rfc3986(value: &str) -> String {
@@ -382,12 +477,18 @@ fn is_valid_tcp_port(port: &str) -> bool {
 }
 
 fn apply_log_hub_preserving_secret_refs(hub: &LogHub, text: &str) -> String {
-    if !text.contains("{secret:") {
-        return hub.redact_secrets_only(text);
-    }
     let mut preserved = Vec::new();
-    let masked = mask_secret_ref_spans(text, &mut preserved);
+    let masked = if text.contains("{secret:") {
+        mask_secret_ref_spans(text, &mut preserved)
+    } else {
+        text.to_owned()
+    };
     let mut output = hub.redact_secrets_only(&masked);
+    for username in hub.username_values() {
+        if !username.is_empty() {
+            output = replace_username_value(&output, &username);
+        }
+    }
     for (token, original) in preserved {
         output = output.replace(&token, &original);
     }
@@ -675,5 +776,84 @@ mod tests {
             hub.redact_output(loopback),
             "http://127.0.0.1:8081/mcp/secret-entry?token=[REDACTED]"
         );
+    }
+
+    #[test]
+    fn short_username_redaction_preserves_compound_identifiers() {
+        let secrets = Secrets::from_map(BTreeMap::from([(
+            "LONG_API_KEY".to_owned(),
+            "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+        )]));
+        let hub = LogHub::default();
+        hub.set_username_values(["admin".to_owned()]);
+        for redactor in [
+            SecretRedactor::new(&secrets, Vec::new(), None).with_usernames(["admin".to_owned()]),
+            SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
+        ] {
+            let mut payload = json!({
+                "principal_id": "local-administrator",
+                "owner_kind": "keeppeek.group-admin.v1",
+                "role_label": "administrator",
+                "group_slug": "group-admin",
+                "standalone_username": "admin",
+                "inline_user": "user=admin host=192.0.2.10",
+                "sentence_user": "leaked admin.",
+                "embedded_detail": "prefix_550e8400-e29b-41d4-a716-446655440000_end"
+            });
+
+            redactor.redact_value(&mut payload);
+
+            assert_eq!(payload["principal_id"], "local-administrator");
+            assert_eq!(payload["owner_kind"], "keeppeek.group-admin.v1");
+            assert_eq!(payload["role_label"], "administrator");
+            assert_eq!(payload["group_slug"], "group-admin");
+            assert_eq!(payload["standalone_username"], REDACTED_PLACEHOLDER);
+            assert_eq!(payload["inline_user"], "user=[REDACTED] host=192.0.2.10");
+            assert_eq!(payload["sentence_user"], "leaked [REDACTED].");
+            assert_eq!(payload["embedded_detail"], "prefix_[REDACTED]_end");
+        }
+    }
+
+    #[test]
+    fn password_secrets_stay_redacted_inside_compound_tokens_and_with_log_hub() {
+        let secrets = Secrets::from_map(BTreeMap::from([
+            ("CAMERA_PASS_1".to_owned(), "MyCamPass2026".to_owned()),
+            ("CAMERA_PASS_2".to_owned(), "Secret99".to_owned()),
+            ("CAMERA_PASS_SHORT_LOWER".to_owned(), "letmein".to_owned()),
+            ("CAMERA_PASS_WORD".to_owned(), "secret".to_owned()),
+        ]));
+        let hub = LogHub::default();
+        hub.set_sensitive_values([
+            "MyCamPass2026".to_owned(),
+            "Secret99".to_owned(),
+            "letmein".to_owned(),
+            "secret".to_owned(),
+        ]);
+        for redactor in [
+            SecretRedactor::new(&secrets, Vec::new(), None),
+            SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
+        ] {
+            let mut payload = json!({
+                "prefixed": "prefix_MyCamPass2026",
+                "hyphenated": "token-MyCamPass2026",
+                "log_file": "MyCamPass2026.log",
+                "short_digit_mixed": "prefix_Secret99",
+                "short_lower_prefixed": "prefix_letmein",
+                "short_lower_hyphenated": "auth-letmein",
+                "short_lower_log_file": "secret.log",
+                "short_lower_embedded": "my_secret_value"
+            });
+
+            redactor.redact_value(&mut payload);
+
+            assert_eq!(payload["prefixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["hyphenated"], "token-[REDACTED]");
+            assert_eq!(payload["log_file"], "[REDACTED].log");
+            assert_eq!(payload["short_digit_mixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["short_lower_prefixed"], "prefix_[REDACTED]");
+            assert_eq!(payload["short_lower_hyphenated"], "auth-[REDACTED]");
+            assert_eq!(payload["short_lower_log_file"], "[REDACTED].log");
+            assert_eq!(payload["short_lower_embedded"], "my_[REDACTED]_value");
+        }
     }
 }

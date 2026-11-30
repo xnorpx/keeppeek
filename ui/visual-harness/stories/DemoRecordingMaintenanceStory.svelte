@@ -539,7 +539,7 @@
 					>
 					<button
 						data-demo-action="confirm-delete"
-						class="text-destructive-foreground flex h-10 items-center justify-center gap-2 rounded-sm bg-destructive px-4 text-sm font-medium disabled:opacity-40"
+						class="flex h-10 items-center justify-center gap-2 rounded-sm bg-destructive px-4 text-sm font-medium text-destructive-foreground disabled:opacity-40"
 						type="button"
 						disabled={busy || confirmation !== job.requiredConfirmationText}
 						onclick={() => void confirmDeletion()}

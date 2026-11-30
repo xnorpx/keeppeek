@@ -1,4 +1,5 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { flushSync } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AccessRole,
@@ -13,6 +14,7 @@ import {
 	LiveQualitySelectionReason,
 	MediaStreamCapabilitySchema,
 	MediaVariantCapabilitySchema,
+	MessageSchema,
 	NotificationSchema,
 	OkSchema,
 	ResponseSchema,
@@ -55,6 +57,7 @@ class FakeDataChannel {
 	holdCameraCommand = false;
 	static subscriptionQuality: LiveQualityDiagnostics | undefined;
 	static selectedVariant: string | null = null;
+	static videoMidBySubscription: Record<string, string> = {};
 
 	readyState: RTCDataChannelState = 'connecting';
 	binaryType: BinaryType = 'blob';
@@ -109,7 +112,9 @@ class FakeDataChannel {
 									: {
 											case: 'rtp',
 											value: create(RtpDeliverySchema, {
-												mid: command.value.subscriptionId.replace('camera-', '')
+												mid:
+													FakeDataChannel.videoMidBySubscription[command.value.subscriptionId] ??
+													command.value.subscriptionId.replace('camera-', '')
 											})
 										},
 							selectedVariantId:
@@ -318,6 +323,7 @@ afterEach(() => {
 	FakeDataChannel.rejectUnsubscribe = false;
 	FakeDataChannel.subscriptionQuality = undefined;
 	FakeDataChannel.selectedVariant = null;
+	FakeDataChannel.videoMidBySubscription = {};
 	FakePeerConnection.failRemoteDescription = false;
 	FakePeerConnection.holdNextControlOpen = false;
 	FakePeerConnection.latest = null;
@@ -423,6 +429,7 @@ describe('LivePeer', () => {
 					cameraId: 'front-door',
 					variantId: 'sub',
 					quality: 'auto',
+					audio: true,
 					liveAudioPreviewOffsetMs: offset
 				}
 			]);
@@ -452,7 +459,13 @@ describe('LivePeer', () => {
 		const peer = new LivePeer();
 		await expect(
 			peer.configure([
-				{ cameraId: 'front-door', variantId: 'sub', quality: 'auto', liveAudioPreviewOffsetMs: 25 }
+				{
+					cameraId: 'front-door',
+					variantId: 'sub',
+					quality: 'auto',
+					audio: true,
+					liveAudioPreviewOffsetMs: 25
+				}
 			])
 		).rejects.toThrow('no matching live audio profile');
 		expect(api.deleteSession).toHaveBeenCalledOnce();
@@ -471,6 +484,7 @@ describe('LivePeer', () => {
 			cameraId: 'front-door',
 			quality: 'auto',
 			variantId: 'sub',
+			audio: true,
 			liveAudioPreviewOffsetMs: 45
 		} as const;
 		await peer.configure([sub]);
@@ -494,7 +508,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['sub'];
 		const peer = new LivePeer();
-		const saved = { cameraId: 'front-door', quality: 'auto' as const };
+		const saved = { cameraId: 'front-door', quality: 'auto' as const, audio: true };
 		await peer.configure([saved]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		channel.holdSavedVideo = true;
@@ -523,14 +537,22 @@ describe('LivePeer', () => {
 			FakeDataChannel.audioVariants = ['sub'];
 			const peer = new LivePeer();
 			await peer.configure([
-				{ cameraId: 'front-door', quality: 'auto', variantId: 'sub', liveAudioPreviewOffsetMs: -80 }
+				{
+					cameraId: 'front-door',
+					quality: 'auto',
+					variantId: 'sub',
+					audio: true,
+					liveAudioPreviewOffsetMs: -80
+				}
 			]);
 			const channel = FakePeerConnection.latest!.channels[0];
 			if (videoOnly) {
 				FakeDataChannel.audioVariants = [];
 				channel.publishCapabilities();
 			}
-			await peer.configure([{ cameraId: 'front-door', quality: 'auto', variantId: 'main' }]);
+			await peer.configure([
+				{ cameraId: 'front-door', quality: 'auto', variantId: 'main', audio: true }
+			]);
 			expect(peer.track('front-door')).toMatchObject({
 				subscribed: true,
 				liveAudioPreviewOffsetMs: undefined,
@@ -557,6 +579,7 @@ describe('LivePeer', () => {
 					cameraId: 'front-door',
 					quality: 'auto',
 					variantId: 'main',
+					audio: true,
 					liveAudioPreviewOffsetMs: -80
 				}
 			]);
@@ -601,6 +624,7 @@ describe('LivePeer', () => {
 					cameraId: 'front-door',
 					variantId: 'main',
 					quality: 'auto',
+					audio: true,
 					liveAudioPreviewOffsetMs: -25
 				}
 			])
@@ -622,7 +646,12 @@ describe('LivePeer', () => {
 			.mockRejectedValueOnce(new Error('decoder unavailable'))
 			.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		const saved = { cameraId: 'front-door', variantId: 'sub' as const, quality: 'auto' as const };
+		const saved = {
+			cameraId: 'front-door',
+			variantId: 'sub' as const,
+			quality: 'auto' as const,
+			audio: true
+		};
 		await peer.configure([saved]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		await expect(
@@ -664,7 +693,12 @@ describe('LivePeer', () => {
 				.mockRejectedValueOnce(new Error('preview decoder unavailable'))
 				.mockResolvedValue(undefined);
 			const peer = new LivePeer();
-			const saved = { cameraId: 'front-door', variantId: 'sub', quality: 'auto' } as const;
+			const saved = {
+				cameraId: 'front-door',
+				variantId: 'sub',
+				quality: 'auto',
+				audio: true
+			} as const;
 			const preview = { ...saved, variantId: 'main', liveAudioPreviewOffsetMs: -80 } as const;
 			await peer.configure([mode === 'connected' ? saved : preview]);
 			FakeDataChannel.holdNextSavedAudio = true;
@@ -716,7 +750,12 @@ describe('LivePeer', () => {
 		const decoder = vi.spyOn(AacAudioPlayback.prototype, 'configure').mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['main'];
 		FakeDataChannel.audioUsesReliable = true;
-		const saved = { cameraId: 'front-door', quality: 'auto', variantId: 'main' } as const;
+		const saved = {
+			cameraId: 'front-door',
+			quality: 'auto',
+			variantId: 'main',
+			audio: true
+		} as const;
 		const peer = new LivePeer();
 		await peer.configure([saved]);
 		const channel = FakePeerConnection.latest!.channels[0];
@@ -774,7 +813,12 @@ describe('LivePeer', () => {
 			.spyOn(AacAudioPlayback.prototype, 'configure')
 			.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		const saved = { cameraId: 'front-door', quality: 'auto' as const, variantId: 'main' as const };
+		const saved = {
+			cameraId: 'front-door',
+			quality: 'auto' as const,
+			variantId: 'main' as const,
+			audio: true
+		};
 		await peer.configure([saved]);
 		await peer.resumeAudioPlayback();
 		FakeDataChannel.audioBindingSuffix = '-preview';
@@ -801,7 +845,12 @@ describe('LivePeer', () => {
 		FakeDataChannel.audioUsesReliable = true;
 		const decoder = vi.spyOn(AacAudioPlayback.prototype, 'configure').mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		const saved = { cameraId: 'front-door', quality: 'auto' as const, variantId: 'main' as const };
+		const saved = {
+			cameraId: 'front-door',
+			quality: 'auto' as const,
+			variantId: 'main' as const,
+			audio: true
+		};
 		await peer.configure([{ ...saved, liveAudioPreviewOffsetMs: 20 }]);
 		decoder.mockRejectedValue(new Error('decoder unavailable'));
 		// The server retires its reliable binding when returning to saved policy.
@@ -826,7 +875,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['main', 'sub'];
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		FakeDataChannel.subscriptionQuality = create(LiveQualityDiagnosticsSchema, {
 			activeVariantId: 'sub',
@@ -834,7 +883,13 @@ describe('LivePeer', () => {
 			selectionReason: LiveQualitySelectionReason.WAITING_KEYFRAME
 		});
 		const preview = peer.configure([
-			{ cameraId: 'front-door', quality: 'auto', variantId: 'main', liveAudioPreviewOffsetMs: 45 }
+			{
+				cameraId: 'front-door',
+				quality: 'auto',
+				variantId: 'main',
+				audio: true,
+				liveAudioPreviewOffsetMs: 45
+			}
 		]);
 		await vi.waitFor(() => expect(channel.subscriptions.at(-1)?.liveAudioPreviewOffsetMs).toBe(45));
 		expect(channel.subscriptions.at(-1)?.kind).toBe(MediaKind.VIDEO);
@@ -867,7 +922,7 @@ describe('LivePeer', () => {
 			api.deleteSession.mockResolvedValue(undefined);
 			FakeDataChannel.audioVariants = ['main', 'sub'];
 			const peer = new LivePeer();
-			const front = { cameraId: 'front-door', quality: 'auto' } as const;
+			const front = { cameraId: 'front-door', quality: 'auto', audio: true } as const;
 			const garage = { cameraId: 'garage', quality: 'auto' } as const;
 			await peer.configure([front, garage]);
 			const channel = FakePeerConnection.latest!.channels[0];
@@ -915,7 +970,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['main', 'sub'];
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		FakeDataChannel.subscriptionQuality = create(LiveQualityDiagnosticsSchema, {
 			activeVariantId: 'sub',
 			selectionReason: LiveQualitySelectionReason.VARIANT_UNAVAILABLE
@@ -926,6 +981,7 @@ describe('LivePeer', () => {
 					cameraId: 'front-door',
 					quality: 'auto',
 					variantId: 'main',
+					audio: true,
 					liveAudioPreviewOffsetMs: -80
 				}
 			])
@@ -949,7 +1005,7 @@ describe('LivePeer', () => {
 		FakeDataChannel.audioVariants = ['sub'];
 		FakeDataChannel.rejectedSubscription = 'audio-0';
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		await vi.waitFor(() =>
 			expect(
@@ -973,7 +1029,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['main', 'sub'];
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		channel.holdUnsubscribe = true;
 		channel.onmessage?.(streamState('camera-0', 'main'));
@@ -999,7 +1055,12 @@ describe('LivePeer', () => {
 			});
 			api.deleteSession.mockResolvedValue(undefined);
 			FakeDataChannel.audioVariants = ['sub'];
-			const plan = { cameraId: 'front-door', quality: 'auto', variantId: 'sub' } as const;
+			const plan = {
+				cameraId: 'front-door',
+				quality: 'auto',
+				variantId: 'sub',
+				audio: true
+			} as const;
 			const peer = new LivePeer();
 			await peer.configure([{ ...plan, liveAudioPreviewOffsetMs: -90 }]);
 			FakeDataChannel.rejectedSubscription = id;
@@ -1033,7 +1094,9 @@ describe('LivePeer', () => {
 			FakeDataChannel.subscriptionQuality = retained;
 			const peer = new LivePeer();
 			try {
-				await peer.configure([{ cameraId: 'front-door', quality: 'high', variantId: 'main' }]);
+				await peer.configure([
+					{ cameraId: 'front-door', quality: 'high', variantId: 'main', audio: true }
+				]);
 				const channel = FakePeerConnection.latest!.channels[0];
 				const audio = () =>
 					channel.subscriptions.filter((s) => s.kind === MediaKind.AUDIO).map((s) => s.variantId);
@@ -1068,7 +1131,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		const peer = new LivePeer();
 		const cameraId = 'front-door';
-		await peer.configure([{ cameraId, quality: 'auto' }]);
+		await peer.configure([{ cameraId, quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		const advertise = (sourceSessionId: string) =>
 			channel.onmessage?.(
@@ -1089,18 +1152,18 @@ describe('LivePeer', () => {
 		advertise('camera:front-door');
 		peer.markPlaying(cameraId);
 		FakeDataChannel.rejectedSubscription = 'audio-0';
-		await peer.configure([{ cameraId, quality: 'high' }]);
+		await peer.configure([{ cameraId, quality: 'high', audio: true }]);
 		expect(peer.track(cameraId)?.status).toBe('live');
 		FakeDataChannel.rejectedSubscription = null;
-		await peer.configure([{ cameraId, quality: 'low' }]);
+		await peer.configure([{ cameraId, quality: 'low', audio: true }]);
 		FakeDataChannel.rejectedSubscription = 'audio-0';
-		await peer.configure([{ cameraId, quality: 'high' }]);
-		await peer.configure([{ cameraId, quality: 'low' }]);
+		await peer.configure([{ cameraId, quality: 'high', audio: true }]);
+		await peer.configure([{ cameraId, quality: 'low', audio: true }]);
 		expect(peer.track(cameraId)?.status).toBe('live');
 		expect(channel.mediaSubscriptionIds.filter((id) => id === 'audio-0')).toHaveLength(2);
-		await peer.configure([{ cameraId, quality: 'low', active: false }]);
+		await peer.configure([{ cameraId, quality: 'low', active: false, audio: true }]);
 		FakeDataChannel.rejectedSubscription = null;
-		await peer.configure([{ cameraId, quality: 'low' }]);
+		await peer.configure([{ cameraId, quality: 'low', audio: true }]);
 		expect(channel.mediaSubscriptionIds.filter((id) => id === 'audio-0')).toHaveLength(3);
 		channel.onmessage?.(
 			notification({
@@ -1109,7 +1172,7 @@ describe('LivePeer', () => {
 			})
 		);
 		advertise('replacement:front-door');
-		await peer.configure([{ cameraId, quality: 'high' }]);
+		await peer.configure([{ cameraId, quality: 'high', audio: true }]);
 		expect(channel.mediaSubscriptionIds.filter((id) => id === 'audio-0')).toHaveLength(4);
 		await peer.close();
 	});
@@ -1157,7 +1220,7 @@ describe('LivePeer', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		FakeDataChannel.audioVariants = ['main', 'sub'];
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		expect(peer.track('front-door')?.audioVariantId).toBe('sub');
 		const channel = FakePeerConnection.latest!.channels[0];
 		channel.onmessage?.(streamState('camera-0', 'main'));
@@ -1362,7 +1425,7 @@ describe('LivePeer', () => {
 		update('garage', 'garage');
 		expect(peer.talkbackGroups).toEqual([]);
 		await peer.close();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		FakePeerConnection.latest!.channels[0].onmessage?.(
 			notification({
 				case: 'initialCapabilities',
@@ -1382,7 +1445,7 @@ describe('LivePeer', () => {
 		});
 		api.deleteSession.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		const update = (capabilities: Parameters<typeof create<typeof ServerCapabilitiesSchema>>[1]) =>
 			channel.onmessage?.(
@@ -1430,7 +1493,7 @@ describe('LivePeer', () => {
 		});
 		FakeDataChannel.subscriptionQuality = quality;
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		expect(peer.track('front-door')).toMatchObject({
 			activeStream: 'main',
 			pendingStream: 'sub',
@@ -1449,7 +1512,7 @@ describe('LivePeer', () => {
 		});
 		api.deleteSession.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const channel = FakePeerConnection.latest!.channels[0];
 		const quality = create(LiveQualityDiagnosticsSchema, {
 			sessionBandwidthBps: 4_000_000n,
@@ -1590,7 +1653,7 @@ describe('LivePeer', () => {
 		});
 		api.deleteSession.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		const abandoned = FakePeerConnection.latest!.channels[0].onmessage!;
 		abandoned(networkEstimate(8_000_000n));
 		expect(peer.estimatedBitrateBps).toBe(8_000_000);
@@ -1616,7 +1679,13 @@ describe('LivePeer', () => {
 		FakeDataChannel.audioVariants = ['main', 'sub'];
 		const peer = new LivePeer();
 		const plans = [
-			{ cameraId: 'front-door', quality: 'auto', variantId: 'sub', liveAudioPreviewOffsetMs: -80 },
+			{
+				cameraId: 'front-door',
+				quality: 'auto',
+				variantId: 'sub',
+				audio: true,
+				liveAudioPreviewOffsetMs: -80
+			},
 			{ cameraId: 'garage', quality: 'low' }
 		] as const;
 		await peer.configure([...plans]);
@@ -1626,7 +1695,7 @@ describe('LivePeer', () => {
 		const rejected = expect(pending).rejects.toThrow(/closed|changed/);
 		await vi.waitFor(() => expect(old.channels[0].commands).toContain('cameraControlCommand'));
 		FakeDataChannel.rejectedSubscription = 'camera-1';
-		old.connectionState = 'disconnected';
+		old.connectionState = 'failed';
 		old.onconnectionstatechange?.();
 		await rejected;
 		await vi.waitFor(() => expect(peer.sessionId).toBe('replacement'));
@@ -1664,7 +1733,7 @@ describe('LivePeer', () => {
 			});
 			api.deleteSession.mockResolvedValue(undefined);
 			const peer = new LivePeer();
-			await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+			await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 			const connection = FakePeerConnection.latest!;
 			connection.channels[0].onmessage?.(networkEstimate(8_000_000n));
 			expect(peer.estimatedBitrateBps).toBe(8_000_000);
@@ -1795,7 +1864,7 @@ describe('LivePeer', () => {
 			.mockResolvedValueOnce({ ...response, session_id: 'fresh' });
 		api.deleteSession.mockResolvedValue(undefined);
 		const peer = new LivePeer();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 		FakePeerConnection.latest!.channels[0].close();
 		await vi.waitFor(() => expect(api.createSession).toHaveBeenCalledTimes(2));
 		FakePeerConnection.latest!.channels[0].close();
@@ -1821,7 +1890,9 @@ describe('LivePeer', () => {
 			});
 			FakeDataChannel.rejectedSubscription = 'audio-0';
 			const peer = new LivePeer();
-			const plans = [{ cameraId: 'front-door', quality: 'auto', variantId: variant }] as const;
+			const plans = [
+				{ cameraId: 'front-door', quality: 'auto', variantId: variant, audio: true }
+			] as const;
 			await peer.configure([...plans]);
 			expect(peer.track('front-door')?.subscribed).toBe(true);
 			expect(peer.needsAdmission('front-door')).toBe(true);
@@ -1903,7 +1974,7 @@ describe('LivePeer', () => {
 				.mockRejectedValue(new ApiRequestError(status, 'signaling refused'));
 			api.deleteSession.mockResolvedValue(undefined);
 			const peer = new LivePeer();
-			await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+			await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 			vi.useFakeTimers();
 			try {
 				FakePeerConnection.latest!.channels[0].close();
@@ -2086,7 +2157,7 @@ describe('LivePeer', () => {
 		const peer = new LivePeer();
 		const detach = peer.attach('front-door');
 		const release = peer.hold();
-		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
 
 		detach();
 		await Promise.resolve();
@@ -2130,6 +2201,74 @@ describe('LivePeer', () => {
 
 		await peer.configure([plan]);
 		expect(peer.track('front-door')).toMatchObject({ receiver, stream, subscribed: true });
+	});
+
+	it('clears video MID routing on unsubscribe so a late track event does not leak onto an unsubscribed camera when a MID is reused', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'mid-reuse',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', active: true },
+			{ cameraId: 'garage', quality: 'low', active: false }
+		]);
+		const connection = FakePeerConnection.latest!;
+		const sharedReceiver = {} as RTCRtpReceiver;
+		const sharedStream = new MediaStream();
+		connection.ontrack?.({
+			transceiver: connection.transceivers[0],
+			receiver: sharedReceiver,
+			track: null,
+			streams: [sharedStream]
+		} as unknown as RTCTrackEvent);
+		expect(peer.track('front-door')).toMatchObject({
+			receiver: sharedReceiver,
+			stream: sharedStream,
+			status: 'live',
+			subscribed: true
+		});
+
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', active: false },
+			{ cameraId: 'garage', quality: 'low', active: false }
+		]);
+		expect(peer.track('front-door')).toMatchObject({ status: 'queued', subscribed: false });
+
+		const canvas = document.createElement('canvas');
+		canvas.width = 16;
+		canvas.height = 16;
+		const reusedStream = canvas.captureStream(1);
+		const reusedTrack = reusedStream.getVideoTracks()[0]!;
+		const refreshedReceiver = { track: reusedTrack } as unknown as RTCRtpReceiver;
+		FakeDataChannel.videoMidBySubscription['camera-1'] = '0';
+		try {
+			connection.ontrack?.({
+				transceiver: connection.transceivers[0],
+				receiver: refreshedReceiver,
+				track: reusedTrack,
+				streams: []
+			} as unknown as RTCTrackEvent);
+			expect(peer.track('front-door')).toMatchObject({ status: 'queued', subscribed: false });
+
+			await peer.configure([
+				{ cameraId: 'front-door', quality: 'low', active: false },
+				{ cameraId: 'garage', quality: 'low', active: true }
+			]);
+			expect(peer.track('front-door')).toMatchObject({ status: 'queued', subscribed: false });
+			expect(peer.track('garage')).toMatchObject({
+				receiver: refreshedReceiver,
+				status: 'live',
+				subscribed: true
+			});
+			expect(peer.track('garage')?.stream?.getVideoTracks()).toEqual([reusedTrack]);
+		} finally {
+			for (const track of reusedStream.getTracks()) track.stop();
+			await peer.close();
+		}
 	});
 
 	it('releases an old subscription before admitting its replacement', async () => {
@@ -2221,5 +2360,353 @@ describe('LivePeer', () => {
 		expect(peer.error).toBe('remote description rejected');
 		expect(peer.sessionId).toBeNull();
 		expect(peer.tracks).toEqual({});
+	});
+
+	it.each(['connection', 'ice'] as const)(
+		'recovers from transient %s disconnected state within the grace period without reconnecting',
+		async (kind) => {
+			vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+			api.createSession.mockResolvedValue({
+				session_id: 'grace-session',
+				answer: { type: 'answer', sdp: 'v=0' }
+			});
+			api.deleteSession.mockResolvedValue(undefined);
+			const peer = new LivePeer();
+			await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
+			const connection = FakePeerConnection.latest!;
+			connection.connectionState = 'connected';
+			connection.iceConnectionState = 'connected';
+			connection.channels[0].onmessage?.(networkEstimate(8_000_000n));
+			expect(peer.estimatedBitrateBps).toBe(8_000_000);
+
+			vi.useFakeTimers();
+			try {
+				if (kind === 'connection') {
+					connection.connectionState = 'disconnected';
+					connection.onconnectionstatechange?.();
+				} else {
+					connection.iceConnectionState = 'disconnected';
+					connection.oniceconnectionstatechange?.();
+				}
+				await vi.advanceTimersByTimeAsync(3_999);
+				expect(peer.sessionId).toBe('grace-session');
+				expect(api.createSession).toHaveBeenCalledTimes(1);
+
+				if (kind === 'connection') {
+					connection.connectionState = 'connected';
+					connection.onconnectionstatechange?.();
+				} else {
+					connection.iceConnectionState = 'connected';
+					connection.oniceconnectionstatechange?.();
+				}
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(peer.sessionId).toBe('grace-session');
+				expect(api.createSession).toHaveBeenCalledTimes(1);
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+				await peer.close();
+			}
+		}
+	);
+
+	it('escalates a sustained disconnected live peer after the bounded grace timeout without resetting on repeated events', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'first', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockResolvedValueOnce({ session_id: 'restored', answer: { type: 'answer', sdp: 'v=0' } });
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
+		const connection = FakePeerConnection.latest!;
+		connection.connectionState = 'connected';
+		connection.iceConnectionState = 'connected';
+
+		vi.useFakeTimers();
+		try {
+			connection.connectionState = 'disconnected';
+			connection.onconnectionstatechange?.();
+			await vi.advanceTimersByTimeAsync(2_000);
+			connection.connectionState = 'connecting';
+			connection.onconnectionstatechange?.();
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(peer.sessionId).toBe('first');
+			expect(api.createSession).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(1);
+			await vi.waitFor(() => expect(peer.sessionId).toBe('restored'));
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+			expect(api.createSession).toHaveBeenLastCalledWith(
+				expect.objectContaining({ type: 'offer' }),
+				null,
+				'first'
+			);
+		} finally {
+			vi.useRealTimers();
+			await peer.close();
+		}
+	});
+
+	it('skips H.265 codec prioritization on Edge on Windows while keeping it on Chrome on Windows', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const capabilitiesSpy = vi.spyOn(RTCRtpReceiver, 'getCapabilities').mockReturnValue({
+			codecs: [
+				{ mimeType: 'video/H264', clockRate: 90_000, sdpFmtpLine: '' },
+				{ mimeType: 'video/H265', clockRate: 90_000, sdpFmtpLine: '' }
+			],
+			headerExtensions: []
+		});
+		api.createSession.mockResolvedValue({
+			session_id: 'codec-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const edgeUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
+		const chromeUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+		const userAgentSpy = vi.spyOn(Navigator.prototype, 'userAgent', 'get');
+
+		userAgentSpy.mockReturnValue(edgeUa);
+		const edgePeer = new LivePeer();
+		await edgePeer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		for (const transceiver of FakePeerConnection.latest!.transceivers) {
+			expect(transceiver.setCodecPreferences).not.toHaveBeenCalled();
+		}
+		expect(capabilitiesSpy).not.toHaveBeenCalled();
+		await edgePeer.close();
+
+		userAgentSpy.mockReturnValue(chromeUa);
+		const chromePeer = new LivePeer();
+		await chromePeer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		const chromeVideoTransceiver = FakePeerConnection.latest!.transceivers[1];
+		expect(capabilitiesSpy).toHaveBeenCalledWith('video');
+		expect(chromeVideoTransceiver.setCodecPreferences).toHaveBeenCalledWith([
+			expect.objectContaining({ mimeType: 'video/H265' }),
+			expect.objectContaining({ mimeType: 'video/H264' })
+		]);
+		await chromePeer.close();
+	});
+
+	it('suppresses unhighlighted overview audio, rejects multi-camera audio plans, and drops stray audio frames or tracks', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'single-audio',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		FakeDataChannel.audioVariants = ['main', 'sub'];
+
+		const peer = new LivePeer();
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', audio: false },
+			{ cameraId: 'garage', quality: 'low', audio: false }
+		]);
+		const connection = FakePeerConnection.latest!;
+		const channel = connection.channels[0];
+		expect(channel.subscriptions.filter((s) => s.kind === MediaKind.AUDIO)).toHaveLength(0);
+		expect(peer.track('front-door')).toMatchObject({ audioEnabled: false, audioStream: null });
+		expect(peer.track('garage')).toMatchObject({ audioEnabled: false, audioStream: null });
+
+		// Even if two plans ever try to enable audio simultaneously, configure fails closed.
+		await expect(
+			peer.configure([
+				{ cameraId: 'front-door', quality: 'low', audio: true },
+				{ cameraId: 'garage', quality: 'low', audio: true }
+			])
+		).rejects.toThrow(/at most one camera/i);
+
+		// Highlighting front-door enables audio only for front-door and never garage.
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', audio: true },
+			{ cameraId: 'garage', quality: 'low', audio: false }
+		]);
+		expect(
+			channel.subscriptions.filter((s) => s.kind === MediaKind.AUDIO).map((s) => s.subscriptionId)
+		).toEqual(['audio-0']);
+		expect(peer.track('front-door')?.audioEnabled).toBe(true);
+		expect(peer.track('garage')?.audioEnabled).toBe(false);
+
+		// Switching focus to garage unsubscribes front-door audio and mutes/clears any stray audio track.
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', audio: false },
+			{ cameraId: 'garage', quality: 'low', audio: true }
+		]);
+		expect(channel.unsubscribed.flat()).toContain('audio-0');
+		expect(peer.track('front-door')).toMatchObject({
+			audioEnabled: false,
+			audioStream: null,
+			audioReceiver: null
+		});
+		expect(peer.track('garage')?.audioEnabled).toBe(true);
+		expect(
+			channel.subscriptions.filter((s) => s.kind === MediaKind.AUDIO).map((s) => s.subscriptionId)
+		).toEqual(['audio-0', 'audio-1']);
+
+		// Stray RTP audio arriving on an unhighlighted camera transceiver is disabled and discarded.
+		const strayTrack = { kind: 'audio', enabled: true } as unknown as MediaStreamTrack;
+		const strayStream = { getAudioTracks: () => [strayTrack] } as unknown as MediaStream;
+		connection.ontrack?.({
+			transceiver: { mid: 'audio-0' } as unknown as RTCRtpTransceiver,
+			receiver: { track: strayTrack } as unknown as RTCRtpReceiver,
+			track: strayTrack,
+			streams: [strayStream]
+		} as unknown as RTCTrackEvent);
+		expect(strayTrack.enabled).toBe(false);
+		expect(peer.track('front-door')).toMatchObject({
+			audioEnabled: false,
+			audioStream: null,
+			audioReceiver: null
+		});
+
+		// Stray reliable AAC frames for an unhighlighted camera binding are muted & ignored.
+		FakeDataChannel.audioUsesReliable = true;
+		const mutedSpy = vi.spyOn(AacAudioPlayback.prototype, 'setMuted');
+		const pushSpy = vi.spyOn(AacAudioPlayback.prototype, 'push');
+		const configurePlaybackSpy = vi
+			.spyOn(AacAudioPlayback.prototype, 'configure')
+			.mockResolvedValue(undefined);
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'auto', audio: true },
+			{ cameraId: 'garage', quality: 'low', audio: false }
+		]);
+		expect(configurePlaybackSpy).toHaveBeenCalledTimes(1);
+		const reliableChannel = connection.channels.find((c) => c.label === 'reliable-data')!;
+		const staleFrame = toBinary(
+			MessageSchema,
+			create(MessageSchema, {
+				message: {
+					case: 'audio',
+					value: {
+						message: {
+							case: 'frame',
+							value: {
+								frameId: 1n,
+								streamBindingId: 'audio-1',
+								payload: new Uint8Array([1, 2, 3])
+							}
+						}
+					}
+				}
+			})
+		);
+		reliableChannel.onmessage?.({ data: staleFrame.buffer } as MessageEvent);
+		expect(pushSpy).not.toHaveBeenCalled();
+
+		// Unhighlighting all tiles leaves zero active audio subscriptions and mutes active decoders.
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low', audio: false },
+			{ cameraId: 'garage', quality: 'low', audio: false }
+		]);
+		expect(mutedSpy).toHaveBeenCalledWith(true);
+		expect(peer.track('front-door')?.audioEnabled).toBe(false);
+		expect(peer.track('garage')?.audioEnabled).toBe(false);
+		await peer.close();
+	});
+
+	it('keeps track object identity stable on repeated no-op configure calls inside a reactive effect', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'effect-loop-guard',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		const plans = [{ cameraId: 'front-door', quality: 'low' as const, audio: false }];
+		let effectRuns = 0;
+		const stop = $effect.root(() => {
+			$effect(() => {
+				effectRuns += 1;
+				void peer.configure(plans, 'reconcile');
+			});
+		});
+
+		try {
+			flushSync();
+			await vi.waitFor(() => {
+				expect(peer.track('front-door')?.subscribed).toBe(true);
+			});
+			const stableTracks = peer.tracks;
+			await peer.configure(plans, 'reconcile');
+			flushSync();
+			expect(effectRuns).toBe(1);
+			expect(peer.tracks).toBe(stableTracks);
+		} finally {
+			stop();
+			await peer.close();
+		}
+	});
+
+	it('scopes isTalkbackActiveFor per target and reports partial talkback route failures', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'talkback-scope',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		const connection = FakePeerConnection.latest!;
+		connection.channels[0].onmessage?.(
+			notification({
+				case: 'initialCapabilities',
+				value: create(ServerCapabilitiesSchema, {
+					accessSession: { role: AccessRole.ADMINISTRATOR },
+					cameras: [
+						{
+							sourceId: 'front-door',
+							groupIds: ['entrance'],
+							deviceCapabilities: { twoWayAudio: true, quickReplies: [], chimes: [] }
+						},
+						{
+							sourceId: 'side-door',
+							groupIds: ['yard'],
+							deviceCapabilities: { twoWayAudio: true, quickReplies: [], chimes: [] }
+						}
+					],
+					sourceSessions: [
+						{ sourceId: 'front-door', sourceSessionId: 'camera:front-door', video: {} }
+					]
+				})
+			})
+		);
+		const sender = { replaceTrack: vi.fn(async () => undefined) };
+		Object.defineProperty(connection.transceivers[0], 'sender', { value: sender });
+		const track = { kind: 'audio', stop: vi.fn() } as unknown as MediaStreamTrack;
+		vi.stubGlobal('navigator', {
+			mediaDevices: {
+				getUserMedia: vi.fn(async () => ({
+					getTracks: () => [track],
+					getAudioTracks: () => [track]
+				}))
+			}
+		});
+
+		await peer.startTalkback({ sourceId: 'front-door' });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(false);
+		await peer.stopTalkback();
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(false);
+
+		await peer.startTalkback({ groupId: 'entrance' });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(false);
+
+		connection.channels[0].onmessage?.(
+			talkbackRoute('talkback-scope', 'entrance', ['front-door'], ['side-door'])
+		);
+		expect(peer.talkbackActive).toBe(true);
+		expect(peer.talkbackError).toContain('1 talkback route failed');
+		peer.clearTalkbackError();
+		expect(peer.talkbackError).toBeNull();
+
+		await peer.startTalkback({ all: true });
+		await peer.stopTalkback();
+		await peer.startTalkback({ all: true });
+		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
+		expect(peer.isTalkbackActiveFor('side-door')).toBe(true);
+		await peer.close();
 	});
 });

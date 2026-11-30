@@ -420,3 +420,341 @@ test('confirmed additional camera grants update the mounted Peek wall in place',
 	await expect(granted.locator('[data-camera-id]')).toHaveAttribute('data-stream', 'sub');
 	expect(await previous.evaluate((current, before) => current === before, original)).toBe(true);
 });
+
+test('filmstrip suppresses Queued badges on thumbnails and remains clickable when queued', async ({
+	page
+}) => {
+	const controls = await mockWall(page, {
+		cameras,
+		health: mixedHealth,
+		peekLayoutRegistry: {
+			schema_version: 1,
+			active_layout_id: 'default',
+			layouts: [
+				{
+					id: 'default',
+					name: 'All cameras',
+					scope: 'shared',
+					owner_id: 'server',
+					activity_focus: true,
+					display: wallDisplayToWire({ ...defaultPeekWallPreferences(), streamLimit: 1 }),
+					tiles: cameras.map((camera, index) => ({
+						camera_id: camera.id,
+						column: index === 0 ? 1 : 9,
+						row: index === 2 ? 7 : 1,
+						column_span: index === 0 ? 8 : 4,
+						row_span: index === 0 ? 12 : 6,
+						pinned: index === 0
+					}))
+				}
+			]
+		}
+	});
+	await page.goto('/');
+	await expect.poll(() => controls.mediaSubscriptions.length).toBeGreaterThan(0);
+
+	await page.locator(`[data-peek-focus="${cameras[0].id}"]`).click();
+	const focus = page.getByRole('region', { name: `${cameras[0].name} focus` });
+	await expect(focus).toBeVisible();
+
+	const queuedOption = focus.locator(
+		`aside[aria-label="Camera filmstrip"] [data-focus-camera-option="${cameras[2].id}"]`
+	);
+	await expect(queuedOption).toBeVisible();
+	await expect(queuedOption.locator(`[data-camera-id="${cameras[2].id}"]`)).toHaveAttribute(
+		'data-status',
+		'queued'
+	);
+	await expect(queuedOption).not.toContainText('Queued');
+	await expect(queuedOption).not.toContainText('RESTORING');
+
+	await queuedOption.getByRole('button', { name: `Focus ${cameras[2].name}` }).click();
+	await expect(page.getByRole('region', { name: `${cameras[2].name} focus` })).toBeVisible();
+});
+
+test('wall states H.265 is not supported on Edge on Windows and recommends Chrome', async ({
+	page
+}) => {
+	const source = cameras[0];
+	const controls = await mockWall(page, {
+		cameras: [{ ...source, profiles: [{ ...source.profiles[0], encoding: 'h265' }] }],
+		health: mixedHealth
+	});
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'userAgent', {
+			configurable: true,
+			value:
+				'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0'
+		});
+	});
+	await page.goto('/');
+	await expect(
+		page.getByText('H.265 is not supported on Edge on Windows; use Chrome')
+	).toBeVisible();
+	expect(controls.mediaSubscriptions).toEqual([]);
+});
+
+test('admits all 9 cameras on the wall without audio mixing and enables audio only when focused', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+	});
+	const base = cameras[0];
+	const baseHealth = mixedHealth.cameras?.[0];
+	if (!baseHealth) throw new Error('Expected fixture camera health entry');
+	const nineCameras = Array.from({ length: 9 }, (_, index) => ({
+		...base,
+		id: `cam-${index + 1}`,
+		ip: `192.0.2.${10 + index}`,
+		name: `Camera ${index + 1}`,
+		capabilities: {
+			ptz: false,
+			events: true,
+			recording: true,
+			analytics: false,
+			imaging: false,
+			two_way_audio: false,
+			...base.capabilities,
+			audio: true
+		},
+		profiles: [
+			{
+				name: 'Main',
+				stream: 'main' as const,
+				encoding: 'h264',
+				resolution: '2560x1440',
+				framerate: 25,
+				audio: { encoding: 'opus', sample_rate: 48_000, bitrate_kbps: 64 }
+			},
+			{
+				name: 'Sub',
+				stream: 'sub' as const,
+				encoding: 'h264',
+				resolution: '640x360',
+				framerate: 15,
+				audio: { encoding: 'opus', sample_rate: 48_000, bitrate_kbps: 64 }
+			}
+		]
+	}));
+	const gridTiles = nineCameras.map((camera, index) => ({
+		camera_id: camera.id,
+		column: (index % 3) * 4 + 1,
+		row: Math.floor(index / 3) * 4 + 1,
+		column_span: 4,
+		row_span: 4,
+		pinned: index === 0
+	}));
+	const controls = await mockWall(page, {
+		cameras: nineCameras,
+		capabilityIds: ['keeppeek.peek-layouts.v1', 'keeppeek.live-audio-timing.v1'],
+		health: {
+			...mixedHealth,
+			status: 'healthy',
+			cameras: nineCameras.map((camera) => ({
+				...baseHealth,
+				id: camera.id
+			}))
+		},
+		peekLayoutRegistry: {
+			schema_version: 1,
+			active_layout_id: 'default',
+			layouts: [
+				{
+					id: 'default',
+					name: 'All cameras',
+					scope: 'shared',
+					owner_id: 'server',
+					activity_focus: true,
+					display: wallDisplayToWire(defaultPeekWallPreferences()),
+					tiles: gridTiles
+				}
+			]
+		}
+	});
+	await page.goto('/');
+
+	await expect(page.locator('[data-peek-camera]')).toHaveCount(9);
+	for (const camera of nineCameras) {
+		await expect(page.locator(`[data-peek-camera="${camera.id}"]`)).toHaveAttribute(
+			'data-peek-admission',
+			'admitted'
+		);
+	}
+	await expect(page.getByText('Device stream budget reached')).toHaveCount(0);
+	await expect.poll(() => controls.mediaSubscriptions.length).toBeGreaterThanOrEqual(9);
+	expect(
+		controls.mediaSubscriptions.filter((sub) => sub.subscriptionId.startsWith('audio-'))
+	).toEqual([]);
+	expect(
+		await page.evaluate(() =>
+			[...document.querySelectorAll('audio')].every(
+				(element) => element.muted && element.srcObject === null
+			)
+		)
+	).toBe(true);
+
+	await page.locator(`[data-peek-focus="${nineCameras[0].id}"]`).click();
+	const focus = page.getByRole('region', { name: `${nineCameras[0].name} focus` });
+	await expect(focus).toBeVisible();
+	await expect
+		.poll(
+			() =>
+				controls.mediaSubscriptions.filter((sub) => sub.subscriptionId.startsWith('audio-')).length
+		)
+		.toBe(1);
+
+	await page.keyboard.press('Escape');
+	await expect(focus).toBeHidden();
+	await expect
+		.poll(() => controls.mediaUnsubscriptions.flat().some((id) => id.startsWith('audio-')))
+		.toBe(true);
+});
+
+test('keeps broadcast talkback controls in the top toolbar with zero tile overlap across viewports', async ({
+	page
+}) => {
+	const front = mixedCameras[0];
+	const side = mixedCameras[1];
+	await mockControlPeer(page, {
+		cameras: [
+			{
+				...front,
+				is_reolink: true,
+				groupIds: ['cameras'],
+				profiles: [
+					{ name: 'Sub', stream: 'sub', encoding: 'h264', resolution: '640x360', framerate: 15 }
+				],
+				capabilities: { ...front.capabilities!, two_way_audio: true }
+			},
+			{
+				...side,
+				is_reolink: true,
+				groupIds: ['garage'],
+				profiles: [
+					{ name: 'Sub', stream: 'sub', encoding: 'h264', resolution: '640x360', framerate: 15 }
+				],
+				capabilities: { ...side.capabilities!, two_way_audio: true }
+			}
+		],
+		health: mixedHealth,
+		accessLocal: false,
+		accessRole: 'administrator'
+	});
+
+	for (const viewport of [
+		{ width: 1440, height: 900 },
+		{ width: 1280, height: 720 },
+		{ width: 390, height: 844 }
+	]) {
+		await page.setViewportSize(viewport);
+		if (viewport.width === 1440) {
+			await page.goto('/');
+		}
+		const toolbarControls = page.locator('[data-peek-talkback-controls]');
+		const firstTile = page.locator('[data-peek-wall-content] [data-peek-camera]').first();
+		await expect(toolbarControls).toBeVisible();
+		await expect(firstTile).toBeVisible();
+		const targetSelect = toolbarControls.getByRole('combobox', {
+			name: 'Broadcast talkback target'
+		});
+		await expect(targetSelect).toContainText('Cameras group');
+		await expect(targetSelect.locator('option[value="cameras"]')).toHaveText('Cameras group');
+
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const controlsRect = document
+						.querySelector('[data-peek-talkback-controls]')!
+						.getBoundingClientRect();
+					const tileRect = document
+						.querySelector('[data-peek-wall-content] [data-peek-camera]')!
+						.getBoundingClientRect();
+					const overlap =
+						controlsRect.left < tileRect.right &&
+						controlsRect.right > tileRect.left &&
+						controlsRect.top < tileRect.bottom &&
+						controlsRect.bottom > tileRect.top;
+					return {
+						overlap,
+						withinViewport:
+							controlsRect.left >= 0 &&
+							controlsRect.right <= window.innerWidth &&
+							document.documentElement.scrollWidth <= window.innerWidth
+					};
+				})
+			)
+			.toEqual({ overlap: false, withinViewport: true });
+	}
+});
+
+test('keeps Viewer open on first Escape when diagnostics popover is open and supports mute/fullscreen toggles', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await mockControlPeer(page, {
+		cameras: mixedCameras.map((camera) => ({
+			...camera,
+			capabilities: { ...camera.capabilities!, audio: true }
+		})),
+		health: mixedHealth
+	});
+
+	await page.goto('/viewer?camera=front-door');
+	const focus = page.getByRole('region', { name: 'Front Door focus' });
+	await expect(focus).toBeVisible();
+
+	const muteButton = focus.getByRole('button', { name: 'Mute camera audio' });
+	const fullscreenButton = focus.getByRole('button', { name: 'Enter fullscreen' });
+	await expect(muteButton).toBeVisible();
+	await expect(fullscreenButton).toBeVisible();
+	await muteButton.click();
+	await expect(focus.getByRole('button', { name: 'Unmute camera audio' })).toBeVisible();
+
+	await focus.getByRole('button', { name: 'Front Door camera information' }).click();
+	const diagnostics = page.locator('[data-web-rtc-diagnostics]');
+	await expect(diagnostics).toBeVisible();
+
+	await page.keyboard.press('Escape');
+	await expect(diagnostics).toBeHidden();
+	await expect(focus).toBeVisible();
+
+	await page.keyboard.press('Escape');
+	await expect(page).toHaveURL(/\/$/);
+});
+
+test('renders camera name and Standby on un-captured capacity-queued filmstrip thumbnails', async ({
+	page
+}) => {
+	const subCameras = mixedCameras.slice(0, 3).map((camera) => ({
+		...camera,
+		profiles: [
+			{
+				name: 'Sub',
+				stream: 'sub' as const,
+				encoding: 'h264',
+				resolution: '640x360',
+				framerate: 15
+			}
+		]
+	}));
+	await mockWall(page, { cameras: subCameras });
+
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Wall display settings' }).click();
+	await page.getByRole('spinbutton', { name: 'Stream limit' }).fill('1');
+	await page.keyboard.press('Tab');
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: `Focus ${subCameras[0].name} live view` }).click();
+	const focus = page.getByRole('region', { name: 'Front Door focus' });
+	const queuedOption = focus.locator(`[data-focus-camera-option="${subCameras[2].id}"]`);
+	await expect(queuedOption).toBeVisible();
+	await expect(queuedOption.locator(`[data-camera-id="${subCameras[2].id}"]`)).toHaveAttribute(
+		'data-status',
+		'queued'
+	);
+	await expect(queuedOption).toContainText(subCameras[2].name!);
+	await expect(queuedOption).toContainText('Standby');
+	await expect(queuedOption).not.toContainText('Queued');
+	await expect(queuedOption).not.toContainText('RESTORING');
+});

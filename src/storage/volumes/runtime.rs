@@ -16,7 +16,10 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const GROWTH_BYTES: u64 = 1_048_576;
@@ -77,7 +80,7 @@ pub struct ReservedFile {
     reservation: Reservation,
     evidence: RefCell<Option<Publication>>,
     published: Cell<bool>,
-    failed: bool,
+    failed: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Manager {
@@ -101,7 +104,7 @@ impl std::fmt::Debug for ReservedFile {
         f.debug_struct("ReservedFile")
             .field("reservation", &self.reservation)
             .field("published", &self.published.get())
-            .field("failed", &self.failed)
+            .field("failed", &self.failed.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -570,9 +573,7 @@ impl Manager {
                 Some(intent) => Request::ReserveArchive(allocation, intent.clone()),
                 None => Request::Reserve(allocation),
             };
-            catalog
-                .volume_location(request.clone())
-                .or_else(|_| catalog.volume_location(request))
+            catalog.volume_location_idempotent_retried(request, None)
         })?;
         let Reply::Reserved { bytes, .. } = reply else {
             anyhow::bail!("invalid reservation reply");
@@ -732,19 +733,45 @@ impl Reservation {
             .inner
             .writable_root(self.index)?
             .create_file(&self.key)?;
-        let mut writer = ReservedFile {
-            reservation: self,
-            file,
-            evidence: RefCell::new(None),
-            published: Cell::new(false),
-            failed: false,
-        };
-        writer.checkpoint()?;
+        let writer = ReservedFile::new(file, self);
+        if let Err(error) = writer.checkpoint() {
+            let ReservedFile {
+                reservation, file, ..
+            } = writer;
+            drop(file);
+            // Clean up the newly created 0-byte leaf while the writer MoveLease stays alive so
+            // failed Materialize checkpoints do not orphan empty leaves for recovery to trip over.
+            if let Ok(root) = reservation.inner.writable_root(reservation.index)
+                && let Err(cleanup) = root.reclaim_empty_or_confirm_absent(&reservation.key)
+            {
+                tracing::warn!(
+                    key = %reservation.key,
+                    %cleanup,
+                    "failed to reclaim uncheckpointed empty recording leaf"
+                );
+            }
+            drop(reservation);
+            return Err(error);
+        }
         Ok(writer)
     }
 }
 
 impl ReservedFile {
+    pub(super) fn new(file: OwnedFile, reservation: Reservation) -> Self {
+        Self {
+            file,
+            reservation,
+            evidence: RefCell::new(None),
+            published: Cell::new(false),
+            failed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn failed_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.failed)
+    }
+
     pub(crate) fn seal_image(&mut self) -> anyhow::Result<Publication> {
         let evidence = self.evidence()?;
         self.published.set(true);
@@ -771,7 +798,10 @@ impl ReservedFile {
         &mut self,
         progress: impl FnMut(u64) -> anyhow::Result<()>,
     ) -> anyhow::Result<Publication> {
-        anyhow::ensure!(!self.failed, "failed writer cannot publish");
+        anyhow::ensure!(
+            !self.failed.load(Ordering::Acquire),
+            "failed writer cannot publish"
+        );
         let (bytes, file_identity, digest) = self.file.evidence_with_progress(progress)?;
         let publication = Publication {
             operation: self.reservation.operation.clone(),
@@ -800,7 +830,10 @@ impl ReservedFile {
     }
 
     fn commit_publication(&self, publication: Publication, finalize: bool) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.failed, "failed writer cannot publish");
+        anyhow::ensure!(
+            !self.failed.load(Ordering::Acquire),
+            "failed writer cannot publish"
+        );
         self.file.revalidate()?;
         anyhow::ensure!(
             self.evidence.borrow().as_ref() == Some(&publication),
@@ -810,11 +843,14 @@ impl ReservedFile {
             .reservation
             .inner
             .catalog
-            .volume_location(if finalize {
-                Request::Finalize(publication)
-            } else {
-                Request::Publish(publication)
-            })?;
+            .volume_location_idempotent_retried(
+                if finalize {
+                    Request::Finalize(publication)
+                } else {
+                    Request::Publish(publication)
+                },
+                None,
+            )?;
         anyhow::ensure!(
             matches!(reply, Reply::Location(Some(_))),
             "publication returned no location"
@@ -877,11 +913,14 @@ impl ReservedFile {
         let root = reservation.inner.root(reservation.index)?;
         let catalog = &reservation.inner.catalog;
         let reply = catalog.with_fresh_capacity(root, |capacity| {
-            catalog.volume_location(Request::Grow(Growth {
-                operation: reservation.operation.clone(),
-                bytes,
-                capacity,
-            }))
+            catalog.volume_location_idempotent_retried(
+                Request::Grow(Growth {
+                    operation: reservation.operation.clone(),
+                    bytes,
+                    capacity,
+                }),
+                None,
+            )
         })?;
         let Reply::Reserved { bytes, .. } = reply else {
             anyhow::bail!("invalid growth reply");
@@ -889,21 +928,24 @@ impl ReservedFile {
         Ok(bytes)
     }
 
-    fn checkpoint(&mut self) -> anyhow::Result<()> {
+    fn checkpoint(&self) -> anyhow::Result<()> {
         let result = (|| {
             let (bytes, file_identity) = self.file.checkpoint()?;
             self.reservation
                 .inner
                 .catalog
-                .volume_location(Request::Materialize(Materialization {
-                    operation: self.reservation.operation.clone(),
-                    bytes,
-                    file_identity,
-                }))?;
+                .volume_location_idempotent_retried(
+                    Request::Materialize(Materialization {
+                        operation: self.reservation.operation.clone(),
+                        bytes,
+                        file_identity,
+                    }),
+                    None,
+                )?;
             Ok(())
         })();
         if result.is_err() {
-            self.failed = true;
+            self.failed.store(true, Ordering::Release);
         }
         result
     }
@@ -911,7 +953,7 @@ impl ReservedFile {
 
 impl Write for ReservedFile {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if self.published.get() || self.failed {
+        if self.published.get() || self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other("sealed or failed files cannot be changed"));
         }
         let result = (|| {
@@ -936,7 +978,7 @@ impl Write for ReservedFile {
         })();
         // A buffered owner's drop must not replay a failed write into this file.
         if result.is_err() {
-            self.failed = true;
+            self.failed.store(true, Ordering::Release);
         }
         result
     }

@@ -176,11 +176,12 @@ pub fn initialize_service_logging(
 
 fn configure_secret_redaction(hub: &LogHub, config_path: &Path) -> anyhow::Result<()> {
     let mut secret_values = config::load_secrets(config_path)?.redaction_values();
+    let mut username_values = Vec::new();
     let mut log_only_values = Vec::new();
     if let Ok(cameras) = config::load_cameras(config_path) {
         for camera in cameras.into_values().flatten() {
             log_only_values.push(camera.ip.to_string());
-            secret_values.push(camera.username);
+            username_values.push(camera.username);
             secret_values.push(camera.password);
             log_only_values.extend(camera.uid);
             log_only_values.extend(camera.main_rtsp_url);
@@ -201,6 +202,7 @@ fn configure_secret_redaction(hub: &LogHub, config_path: &Path) -> anyhow::Resul
         log_only_values.extend(configuration.storage.event_thumbnail_path);
     }
     hub.set_sensitive_values(secret_values);
+    hub.set_username_values(username_values);
     hub.set_log_only_sensitive_values(log_only_values);
     Ok(())
 }

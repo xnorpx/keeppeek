@@ -6,5 +6,5 @@
 </script>
 
 {#if report?.authorized()}
-	<Button variant="outline" onclick={report.show}>Report a bug</Button>
+	<Button variant="outline" class="max-md:min-h-11" onclick={report.show}>Report a bug</Button>
 {/if}

@@ -161,8 +161,9 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			trustedLocal: true,
 			frameStepMedia: mediaPath
 		});
+		const redirect = recordedAudioBackendRoute(origin, recorder.url);
 		try {
-			await context.route('**/*', recordedAudioBackendRoute(origin, recorder.url));
+			await context.route('**/*', redirect);
 			const source = cardSourceIds[0];
 			let start = 0;
 			await expect
@@ -326,11 +327,11 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			}
 			await page.getByRole('button', { name: 'Export', exact: true }).click();
 			const panel = page.locator('[data-keep-export]');
-			await expect(panel).toHaveAttribute('data-export-start-ms', String(bounds.start));
-			await expect(panel).toHaveAttribute('data-export-end-ms', String(bounds.end));
+			await expect(panel).toHaveAttribute('data-export-start-ms', String(Math.trunc(bounds.start)));
+			await expect(panel).toHaveAttribute('data-export-end-ms', String(Math.trunc(bounds.end)));
 			for (const [label, value] of [
-				['FROM', bounds.start],
-				['TO', bounds.end]
+				['FROM (UTC)', bounds.start],
+				['TO (UTC)', bounds.end]
 			] as const) {
 				const actual = await panel.getByLabel(label, { exact: true }).inputValue();
 				expect(Date.parse('1970-01-01T' + actual + 'Z')).toBe(Math.floor(value) % 86_400_000);
@@ -387,6 +388,7 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 				contentType: 'application/json'
 			});
 		} finally {
+			await context.unroute('**/*', redirect).catch(() => undefined);
 			await recorder.close();
 		}
 	});

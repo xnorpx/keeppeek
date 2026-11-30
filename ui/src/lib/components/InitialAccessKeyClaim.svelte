@@ -86,18 +86,18 @@
 			>{accessKey}</code
 		>
 		<div class="mt-3 flex flex-wrap gap-2">
-			<Button size="sm" onclick={() => void copy()}>
+			<Button size="sm" class="max-md:min-h-11" onclick={() => void copy()}>
 				{#if copied}<CheckIcon class="size-3.5" /> Copied{:else}<CopyIcon class="size-3.5" /> Copy{/if}
 			</Button>
-			<Button variant="outline" size="sm" onclick={download}>
+			<Button variant="outline" size="sm" class="max-md:min-h-11" onclick={download}>
 				<DownloadIcon class="size-3.5" /> Download
 			</Button>
-			<Button variant="ghost" size="sm" onclick={hide}>
+			<Button variant="ghost" size="sm" class="max-md:min-h-11" onclick={hide}>
 				<EyeOffIcon class="size-3.5" /> Hide permanently
 			</Button>
 		</div>
 	{:else if pending}
-		<Button class="mt-4" size="sm" onclick={() => void claim()} disabled={busy}>
+		<Button class="mt-4 max-md:min-h-11" size="sm" onclick={() => void claim()} disabled={busy}>
 			<KeyRoundIcon class="size-3.5" />
 			{busy ? 'Retrieving' : 'Retrieve initial key'}
 		</Button>

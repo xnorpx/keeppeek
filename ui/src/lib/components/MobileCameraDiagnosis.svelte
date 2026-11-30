@@ -1,9 +1,12 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { useCapabilityState } from '$lib/capability-context';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
+	import MoonIcon from '@lucide/svelte/icons/moon';
+	import SunIcon from '@lucide/svelte/icons/sun';
 
 	type Props = {
 		evidence: CameraDiagnosisEvidence;
@@ -25,10 +28,18 @@
 		onswitchtotcp
 	}: Props = $props();
 	const capabilities = useCapabilityState();
+
+	const appearance = useOptionalAppearanceState();
 	let streamMode = $derived(
 		evidence.camera.state === 'degraded' || evidence.camera.state === 'stale'
 	);
+	let healthyMode = $derived(evidence.camera.state === 'healthy');
 	let dimensions = $derived(evidence.camera.dimensions ?? null);
+
+	function cameraHref(): string {
+		return `${resolve('/camera')}?camera=${encodeURIComponent(evidence.camera.id)}`;
+	}
+
 	function formatAge(timestampMs: number | null): string {
 		if (timestampMs === null) return 'Unavailable';
 		const ageSeconds = Math.max(0, Math.round((generatedAtMs - timestampMs) / 1_000));
@@ -63,24 +74,51 @@
 		if (dimensions?.recording_requested !== true) return 'UNKNOWN';
 		return evidenceLabel(dimensions.recording_progressing);
 	}
+
+	function cameraCountLabel(value: number): string {
+		return `${value} ${value === 1 ? 'camera' : 'cameras'}`;
+	}
 </script>
 
 <section
-	data-mobile-camera-diagnosis={streamMode ? 'stream' : 'issue'}
+	data-mobile-camera-diagnosis={streamMode ? 'stream' : healthyMode ? 'healthy' : 'issue'}
 	class="flex w-full flex-col md:hidden"
-	aria-label={streamMode ? 'Mobile stream evidence' : 'Mobile camera issue'}
+	aria-label={streamMode
+		? 'Mobile stream evidence'
+		: healthyMode
+			? 'Mobile camera health'
+			: 'Mobile camera issue'}
 >
-	<header class="flex h-[52px] shrink-0 items-center gap-3 border-b border-hairline px-4">
+	<header class="flex h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-4">
 		<a
 			href={resolve('/system-health')}
-			class="grid size-[18px] shrink-0 place-items-center focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="-ml-2.5 grid size-11 shrink-0 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 			aria-label="Back to Health"
 		>
 			<ChevronLeftIcon class="size-[18px]" strokeWidth={2} />
 		</a>
-		<h1 class="truncate text-lg leading-5 font-semibold">
+		<h1 class="min-w-0 flex-1 truncate text-lg leading-5 font-semibold">
 			{evidence.camera.name} · {evidence.camera.state}
 		</h1>
+		{#if appearance}
+			<button
+				type="button"
+				class="-mr-2.5 grid size-11 shrink-0 place-items-center rounded-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				aria-label={appearance.effectiveTheme === 'dark'
+					? 'Switch to light theme'
+					: 'Switch to dark theme'}
+				title={appearance.effectiveTheme === 'dark'
+					? 'Switch to light theme'
+					: 'Switch to dark theme'}
+				onclick={() => appearance.toggleEffectiveTheme()}
+			>
+				{#if appearance.effectiveTheme === 'dark'}
+					<SunIcon class="size-4" strokeWidth={1.75} />
+				{:else}
+					<MoonIcon class="size-4" strokeWidth={1.75} />
+				{/if}
+			</button>
+		{/if}
 	</header>
 
 	{#if streamMode}
@@ -145,6 +183,74 @@
 					? 'The action changes transport only. It never rewrites unrelated camera settings.'
 					: 'Current health evidence does not justify an automatic transport change.'}
 			</p>
+		</div>
+	{:else if healthyMode}
+		<div class="flex flex-col gap-[14px] p-4">
+			<div class="flex flex-col gap-2 rounded-md border border-healthy/40 bg-healthy/10 p-3.5">
+				<p
+					class="flex items-center gap-2 font-mono text-2xs leading-3 tracking-[0.08em] text-healthy uppercase"
+				>
+					<span class="size-[7px] rounded-full bg-healthy"></span>
+					healthy · {evidence.camera.reason ?? 'reporting normally'}
+				</p>
+				<h2 class="text-lg leading-6 font-semibold">
+					{evidence.camera.detail ?? 'Stream and recording checks are healthy'}
+				</h2>
+				<p class="text-sm leading-5 text-text-muted">
+					{evidence.camera.ip} · {evidence.camera.manufacturer ?? 'Camera'}
+					{evidence.camera.model ?? ''} · Latest report {formatAge(evidence.latestStreamReportAtMs)}
+				</p>
+			</div>
+
+			<div
+				class="grid grid-cols-4 gap-px overflow-hidden rounded-sm border border-hairline bg-hairline"
+			>
+				{#each [['TRANSPORT', evidenceLabel(dimensions?.transport_connected)], ['FRAMES', evidenceLabel(dimensions?.frames_fresh)], ['DECODE', evidenceLabel(dimensions?.decodable)], ['RECORD', recordingLabel()]] as item (item[0])}
+					<div class="flex min-w-0 flex-col gap-[3px] bg-surface px-1 py-3 text-center">
+						<p class="truncate font-mono text-2xs leading-3 text-text-muted">{item[0]}</p>
+						<p class="truncate font-mono text-xs-plus leading-[22px]">{item[1]}</p>
+					</div>
+				{/each}
+			</div>
+
+			<dl
+				class="divide-y divide-hairline rounded-md border border-hairline bg-surface px-3.5 text-sm"
+			>
+				<div class="flex items-center justify-between gap-3 py-2.5">
+					<dt class="text-text-muted">Drops / Errors</dt>
+					<dd class="font-mono text-xs-plus">
+						{formatCount(evidence.drops)} / {formatCount(evidence.errors)}
+					</dd>
+				</div>
+				<div class="flex items-center justify-between gap-3 py-2.5">
+					<dt class="text-text-muted">Reconnects observed</dt>
+					<dd class="font-mono text-xs-plus">{formatCount(evidence.reconnects)}</dd>
+				</div>
+				<div class="flex items-center justify-between gap-3 py-2.5">
+					<dt class="text-text-muted">Configured profiles</dt>
+					<dd class="font-mono text-xs-plus">{evidence.camera.configured_profiles.length}</dd>
+				</div>
+			</dl>
+
+			<div
+				class="space-y-2 rounded-md border border-hairline bg-surface p-3.5 text-xs text-text-muted"
+			>
+				<h2 class="text-sm font-semibold text-text">Is anything else affected?</h2>
+				<p class="flex items-center gap-2">
+					<span class="size-1.5 rounded-full bg-healthy"></span>{cameraCountLabel(
+						evidence.reportingNormally
+					)} currently {evidence.reportingNormally === 1 ? 'is' : 'are'} healthy
+				</p>
+				<p class="flex items-center gap-2">
+					<span
+						class="size-1.5 rounded-full {evidence.otherUnhealthyCameras === 0
+							? 'bg-healthy'
+							: 'bg-activity'}"
+					></span>{#if evidence.otherUnhealthyCameras === 0}All other cameras are healthy{:else}{cameraCountLabel(
+							evidence.otherUnhealthyCameras
+						)} other than this one {evidence.otherUnhealthyCameras === 1 ? 'is' : 'are'} not healthy{/if}
+				</p>
+			</div>
 		</div>
 	{:else}
 		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] p-4">
@@ -225,13 +331,13 @@
 		data-mobile-diagnosis-action
 		class="{actionFixed
 			? 'fixed inset-x-0 bottom-0 z-50'
-			: 'relative'} flex h-[68px] shrink-0 items-start justify-center border-t border-hairline bg-surface px-4 pt-2.5 pb-5 md:hidden"
+			: 'relative'} flex h-[68px] shrink-0 items-center justify-center border-t border-hairline bg-surface px-4 py-2.5 md:hidden"
 	>
 		{#if streamMode && evidence.canSuggestTcp}
 			{#if capabilities.supports('keeppeek.runtime-config.v1')}
 				<button
 					type="button"
-					class="h-[38px] w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+					class="min-h-11 w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
 					disabled={updatingTransport}
 					onclick={() => void onswitchtotcp?.()}
 				>
@@ -241,13 +347,20 @@
 				<CapabilityGate
 					action="Test TCP"
 					capability="keeppeek.runtime-config.v1"
-					class="h-[38px] min-h-0 w-full justify-center text-sm"
+					class="min-h-11 w-full justify-center text-sm"
 				/>
 			{/if}
+		{:else if healthyMode}
+			<a
+				href={cameraHref()}
+				class="inline-flex min-h-11 w-full items-center justify-center rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary"
+			>
+				Open camera page
+			</a>
 		{:else}
 			<button
 				type="button"
-				class="h-[38px] w-full rounded-sm border border-hairline bg-raised text-md leading-[18px] font-semibold text-text-muted"
+				class="min-h-11 w-full rounded-sm border border-hairline bg-raised text-md leading-[18px] font-semibold text-text-muted"
 				disabled
 				title="The server does not expose a camera retry command"
 			>

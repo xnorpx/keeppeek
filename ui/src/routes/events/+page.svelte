@@ -1523,21 +1523,21 @@
 			<p class="text-xs text-text-muted">Review detections across every camera.</p>
 		</div>
 		<div class="min-w-2 flex-1"></div>
-		<div class="flex items-center gap-2">
+		<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
 			{#if capabilities.supports('keeppeek.activity-analytics.v1')}<a
 					href={resolve('/activity')}
-					class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					><BarChart3Icon class="size-4" />Activity summary</a
+					class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border px-2.5 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:gap-2 sm:px-3"
+					><BarChart3Icon class="size-4 shrink-0" />Activity summary</a
 				>{/if}
 			{#if workflowIdentity}<button
 					type="button"
-					class="inline-flex min-h-11 items-center gap-2 rounded-sm px-3 text-xs hover:bg-raised"
+					class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border px-2.5 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:gap-2 sm:px-3"
 					onclick={() => (bookmarkLibraryOpen = true)}
-					><BookmarkIcon class="size-4" />Saved bookmarks</button
+					><BookmarkIcon class="size-4 shrink-0" />Saved bookmarks</button
 				>{/if}
 			{#if isToday}
 				<span
-					class="inline-flex h-8 items-center gap-2 px-1.5 font-mono text-2xs tracking-caps text-text-muted"
+					class="inline-flex h-8 items-center gap-1.5 px-1 font-mono text-2xs tracking-caps text-text-muted sm:gap-2 sm:px-1.5"
 				>
 					<span class="size-1.5 rounded-full {refreshDelayed ? 'bg-destructive' : 'bg-primary'}"
 					></span>
@@ -1546,7 +1546,7 @@
 			{/if}
 			<button
 				type="button"
-				class="grid size-11 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-45 md:size-8"
+				class="grid size-11 shrink-0 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-45 md:size-8"
 				title="Refresh events"
 				aria-label="Refresh events"
 				disabled={loading || refreshing}
@@ -1561,7 +1561,7 @@
 		class="shrink-0 space-y-2 rounded-md border border-hairline bg-surface p-3"
 		aria-label="Event filters"
 	>
-		<div class="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-2">
+		<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10.5rem]">
 			<label class="relative block">
 				<SearchIcon
 					class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-faint"
@@ -1601,7 +1601,7 @@
 				: 'hidden'} gap-2 md:grid md:grid-cols-2 xl:grid-cols-[8rem_8rem_10rem_9rem_9rem]"
 		>
 			<label class="grid gap-1 font-mono text-2xs tracking-caps text-text-faint">
-				<span class="sr-only">Start time UTC</span>
+				<span>From (UTC)</span>
 				<input
 					type="time"
 					value={filters.startTime ?? ''}
@@ -1610,7 +1610,7 @@
 				/>
 			</label>
 			<label class="grid gap-1 font-mono text-2xs tracking-caps text-text-faint">
-				<span class="sr-only">End time UTC</span>
+				<span>To (UTC)</span>
 				<input
 					type="time"
 					value={filters.endTime ?? ''}
@@ -1830,7 +1830,11 @@
 				? loadingEarlier
 					? 'Loading earlier events'
 					: 'Loading events'
-				: `${records.length}${nextPageToken ? '+' : ''} ${records.length === 1 && !nextPageToken ? 'event' : 'events'}`}</span
+				: workflowCounts
+					? nextPageToken
+						? `${records.length} of ${workflowCounts.total} events`
+						: `${records.length} ${records.length === 1 ? 'event' : 'events'}`
+					: `${records.length}${nextPageToken ? '+' : ''} ${records.length === 1 && !nextPageToken ? 'event' : 'events'}`}</span
 		>
 		<span aria-hidden="true">·</span>
 		<span class="min-w-0 break-words"
@@ -1938,7 +1942,7 @@
 				<nav class="flex items-center justify-center gap-3 py-2" aria-label="Event result pages">
 					<button
 						type="button"
-						class="h-9 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40"
+						class="h-11 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40 md:h-9"
 						disabled={pageIndex <= pageTokenBase || loading}
 						onclick={showNewerEvents}
 					>
@@ -1949,7 +1953,7 @@
 					</span>
 					<button
 						type="button"
-						class="h-9 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40"
+						class="h-11 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40 md:h-9"
 						disabled={loadingEarlier || loading || !nextPageToken}
 						onclick={() => void showEarlierEvents()}
 					>

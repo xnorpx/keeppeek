@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	browserSupportsLiveEncoding,
 	browserSupportsRecordedEncoding,
+	focusedLiveCompatibilityNotice,
+	isEdgeOnWindows,
 	preferredRecordedStream,
-	selectRecordedStream
+	selectRecordedStream,
+	unsupportedLiveTileMessage
 } from './recorded-playback-policy';
 import type { ProfileSummary } from './types';
 
@@ -164,5 +167,116 @@ describe('preferredRecordedStream', () => {
 		} finally {
 			Object.assign(globalThis, { RTCRtpReceiver: originalReceiver });
 		}
+	});
+
+	it('marks H.265 live playback unsupported in Edge on Windows even if receiver reports HEVC', () => {
+		const originalReceiver = globalThis.RTCRtpReceiver;
+		const originalNavigator = globalThis.navigator;
+		class FakeHevcReceiver {
+			static getCapabilities(): RTCRtpCapabilities {
+				return {
+					codecs: [
+						{ channels: 0, clockRate: 90_000, mimeType: 'video/H264', sdpFmtpLine: '' },
+						{ channels: 0, clockRate: 90_000, mimeType: 'video/H265', sdpFmtpLine: '' }
+					],
+					headerExtensions: []
+				};
+			}
+		}
+		const edgeWinUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
+		const chromeWinUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+		Object.assign(globalThis, {
+			RTCRtpReceiver: FakeHevcReceiver,
+			navigator: { userAgent: edgeWinUa }
+		});
+		try {
+			expect(isEdgeOnWindows(edgeWinUa)).toBe(true);
+			expect(isEdgeOnWindows(chromeWinUa)).toBe(false);
+			expect(browserSupportsLiveEncoding('h264')).toBe(true);
+			expect(browserSupportsLiveEncoding('h265')).toBe(false);
+
+			Object.assign(globalThis, { navigator: { userAgent: chromeWinUa } });
+			expect(browserSupportsLiveEncoding('h265')).toBe(true);
+		} finally {
+			Object.assign(globalThis, {
+				RTCRtpReceiver: originalReceiver,
+				navigator: originalNavigator
+			});
+		}
+
+		expect(unsupportedLiveTileMessage([profile('sub', 'h265')], edgeWinUa)).toBe(
+			'H.265 is not supported on Edge on Windows; use Chrome'
+		);
+		expect(unsupportedLiveTileMessage([profile('sub', 'h265')], chromeWinUa)).toBe(
+			'No browser-compatible stream'
+		);
+
+		expect(
+			focusedLiveCompatibilityNotice(
+				{
+					selectedStream: null,
+					fallbackStreams: [],
+					rejectedStreams: [{ stream: 'sub', encoding: 'h265' }],
+					reason: 'unavailable'
+				},
+				'auto',
+				(stream) => (stream === 'main' ? 'Main' : 'Sub'),
+				edgeWinUa
+			)
+		).toContain('not supported on Microsoft Edge on Windows');
+		expect(
+			focusedLiveCompatibilityNotice(
+				{
+					selectedStream: 'sub',
+					fallbackStreams: [],
+					rejectedStreams: [{ stream: 'main', encoding: 'h265' }],
+					reason: 'automatic'
+				},
+				'auto',
+				(stream) => (stream === 'main' ? 'Main' : 'Sub'),
+				edgeWinUa
+			)
+		).toContain('not supported on Edge on Windows');
+		expect(
+			focusedLiveCompatibilityNotice(
+				{
+					selectedStream: 'sub',
+					fallbackStreams: [],
+					rejectedStreams: [{ stream: 'main', encoding: 'h265' }],
+					reason: 'automatic'
+				},
+				'high',
+				(stream) => (stream === 'main' ? 'Main' : 'Sub'),
+				edgeWinUa
+			)
+		).toContain('not supported on Edge on Windows');
+		expect(
+			focusedLiveCompatibilityNotice(
+				{
+					selectedStream: 'sub',
+					fallbackStreams: [],
+					rejectedStreams: [{ stream: 'main', encoding: 'h265' }],
+					reason: 'preference'
+				},
+				'low',
+				(stream) => (stream === 'main' ? 'Main' : 'Sub'),
+				edgeWinUa
+			)
+		).toBeNull();
+		expect(
+			focusedLiveCompatibilityNotice(
+				{
+					selectedStream: 'sub',
+					fallbackStreams: [],
+					rejectedStreams: [{ stream: 'main', encoding: 'h265' }],
+					reason: 'explicit'
+				},
+				'sub',
+				(stream) => (stream === 'main' ? 'Main' : 'Sub'),
+				edgeWinUa
+			)
+		).toBeNull();
 	});
 });

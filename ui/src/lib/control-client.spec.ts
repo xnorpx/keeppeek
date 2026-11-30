@@ -2299,6 +2299,129 @@ describe('ControlClient', () => {
 		await client.close();
 	});
 
+	it('recovers from transient disconnected state within the grace period without reconnecting', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession.mockResolvedValueOnce({ session_id: 'first', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		const states: string[] = [];
+		client.onAccessState((state) => states.push(state.status));
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(3_999);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+
+		peer.connectionState = 'connected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+		expect(api.deleteSession).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+
+		await client.close();
+		expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith('first', 'retained-bearer');
+	});
+
+	it('escalates a sustained disconnected peer after the bounded grace timeout without resetting on repeated events', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'first', answer })
+			.mockResolvedValueOnce({ session_id: 'restored', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		const states: string[] = [];
+		client.onAccessState((state) => states.push(state.status));
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(2_000);
+		peer.connectionState = 'connecting';
+		peer.onconnectionstatechange?.();
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(states.at(-1)).toBe('authenticated');
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(states.at(-1)).toBe('authenticated'));
+		expect(states.slice(-2)).toEqual(['checking', 'authenticated']);
+		expect(api.createSession).toHaveBeenCalledTimes(2);
+		expect(api.createSession).toHaveBeenLastCalledWith(
+			expect.any(Object),
+			'retained-bearer',
+			'first'
+		);
+		expect(vi.getTimerCount()).toBe(0);
+
+		await client.close();
+	});
+
+	it.each(['failed', 'closed', 'control-channel', 'reliable-data'] as const)(
+		'escalates immediately on %s even while disconnect grace is pending',
+		async (trigger) => {
+			vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+			const answer = { type: 'answer', sdp: 'v=0' };
+			api.createSession
+				.mockResolvedValueOnce({ session_id: 'first', answer })
+				.mockResolvedValueOnce({ session_id: 'restored', answer });
+			api.deleteSession.mockResolvedValue(undefined);
+			const client = new ControlClient();
+			const states: string[] = [];
+			client.onAccessState((state) => states.push(state.status));
+			await client.signIn('retained-bearer');
+			const peer = FakePeerConnection.latest!;
+			vi.useFakeTimers();
+
+			peer.connectionState = 'disconnected';
+			peer.onconnectionstatechange?.();
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(api.createSession).toHaveBeenCalledTimes(1);
+
+			if (trigger === 'failed' || trigger === 'closed') {
+				peer.connectionState = trigger;
+				peer.onconnectionstatechange?.();
+			} else {
+				peer.channels.find((channel) => channel.label === trigger)!.close();
+			}
+			expect(states.at(-1)).toBe('checking');
+			await vi.waitFor(() => expect(states.at(-1)).toBe('authenticated'));
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+			expect(vi.getTimerCount()).toBe(0);
+
+			await client.close();
+		}
+	);
+
+	it('cancels a pending disconnect grace timer when the client closes', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const answer = { type: 'answer', sdp: 'v=0' };
+		api.createSession.mockResolvedValueOnce({ session_id: 'first', answer });
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		await client.signIn('retained-bearer');
+		const peer = FakePeerConnection.latest!;
+		vi.useFakeTimers();
+
+		peer.connectionState = 'disconnected';
+		peer.onconnectionstatechange?.();
+		expect(vi.getTimerCount()).toBe(1);
+
+		await client.close();
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(api.createSession).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([false, true])(
 		'ends a lost replacement before capabilities (channel open: %s)',
 		async (opened) => {
@@ -4207,5 +4330,126 @@ describe('ControlClient', () => {
 		]);
 		expect(playback.id).toBe('review-keyframe');
 		playback.dispose();
+	});
+
+	it('retries empty ACTIVE live-tail refills on a bounded schedule and cancels cleanly on dispose', async () => {
+		vi.useFakeTimers();
+		try {
+			class FakeSourceBuffer extends EventTarget {
+				updating = false;
+				mode: AppendMode = 'segments';
+
+				appendBuffer(): void {
+					this.dispatchEvent(new Event('updateend'));
+				}
+			}
+
+			class FakeMediaSource extends EventTarget {
+				static isTypeSupported(): boolean {
+					return true;
+				}
+
+				readyState: ReadyState = 'open';
+				duration = Number.NaN;
+				readonly sourceBuffer = new FakeSourceBuffer();
+
+				addSourceBuffer(): SourceBuffer {
+					return this.sourceBuffer as unknown as SourceBuffer;
+				}
+
+				endOfStream(): void {
+					this.readyState = 'ended';
+				}
+			}
+
+			vi.stubGlobal('MediaSource', FakeMediaSource);
+			vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:retry-refill');
+			vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+			const anchorMs = Date.UTC(2026, 7, 20, 12);
+			const activeState = create(StoredMediaStateSchema, {
+				storedMediaId: 'retry-refill',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: DataChannelKind.RELIABLE_DATA,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(5_000)
+				})
+			});
+			const refill = vi.fn(async () => activeState);
+			const playback = new StoredMediaPlayback(
+				'retry-refill',
+				'front-door',
+				'sub',
+				vi.fn(async () => activeState),
+				refill,
+				vi.fn(async () => activeState),
+				vi.fn(async () => {})
+			);
+			playback.configure(activeState);
+			playback.receiveInitialization(
+				create(StoredMediaInitializationSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					chunkCount: 1,
+					payload: new Uint8Array([1])
+				})
+			);
+			playback.receiveFragment(
+				create(StoredMediaFragmentSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					sequence: 1n,
+					startTime: timestampFromDate(new Date(anchorMs)),
+					duration: durationFromMs(600),
+					chunkCount: 1,
+					payload: new Uint8Array([2])
+				})
+			);
+
+			await vi.waitFor(() => expect(refill).toHaveBeenCalledTimes(1));
+
+			// Bounded retry steps: 400, 600, 800, 1000, 1500, 2000 (6 retries => 7 total calls max).
+			for (const delay of [400, 600, 800]) {
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			expect(refill).toHaveBeenCalledTimes(4);
+
+			// Deliver a new fragment: resets retry attempts back to 0 and schedules again when depleted.
+			playback.receiveFragment(
+				create(StoredMediaFragmentSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					sequence: 2n,
+					startTime: timestampFromDate(new Date(anchorMs + 600)),
+					duration: durationFromMs(600),
+					chunkCount: 1,
+					payload: new Uint8Array([3])
+				})
+			);
+			await vi.waitFor(() => expect(refill).toHaveBeenCalledTimes(5));
+
+			// Drain all 6 bounded retries and confirm it stops cleanly without unbounded polling.
+			for (const delay of [400, 600, 800, 1_000, 1_500, 2_000, 5_000]) {
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			expect(refill).toHaveBeenCalledTimes(11);
+
+			playback.dispose();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(refill).toHaveBeenCalledTimes(11);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

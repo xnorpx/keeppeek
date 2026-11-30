@@ -38,7 +38,7 @@ test('redirects the retired Camera defaults bookmark to the Cameras fleet', asyn
 	await expect(page.getByText('No cameras configured.')).toBeVisible();
 });
 
-test('uses a searchable twelve-section mobile administration index with focused owners', async ({
+test('uses a searchable thirteen-section mobile administration index with focused owners', async ({
 	page
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -73,7 +73,7 @@ test('uses a searchable twelve-section mobile administration index with focused 
 	await expect(
 		page.locator('[data-mobile-settings-header]').getByRole('heading', { name: 'More' })
 	).toBeVisible();
-	await expect(navigation.getByRole('link')).toHaveCount(12);
+	await expect(navigation.getByRole('link')).toHaveCount(13);
 	for (const label of [
 		'Dashboards',
 		'Runtime profiles',
@@ -85,15 +85,20 @@ test('uses a searchable twelve-section mobile administration index with focused 
 		'Access',
 		'Integrations',
 		'Appearance & time',
+		'Server',
 		'System & updates',
 		'Logs & diagnostics'
 	]) {
 		await expect(navigation.getByRole('link', { name: new RegExp(label) })).toBeVisible();
 	}
 	await expect(index).toContainText('25 days');
-	await expect(index.getByText('—')).toHaveCount(7);
+	await expect(index).toContainText(':3000');
+	await expect(index.getByText('—')).toHaveCount(0);
 	await expect(page.getByRole('region', { name: 'Storage & retention' })).toBeHidden();
 
+	await page.getByLabel('Search settings').fill('mcp');
+	await expect(navigation.getByRole('link')).toHaveCount(1);
+	await expect(navigation.getByRole('link', { name: /Integrations/ })).toBeVisible();
 	await page.getByLabel('Search settings').fill('MQTT');
 	await expect(navigation.getByRole('link')).toHaveCount(1);
 	await expect(navigation.getByRole('link', { name: /Integrations/ })).toBeVisible();
@@ -114,6 +119,18 @@ test('uses a searchable twelve-section mobile administration index with focused 
 	await expect(
 		page.locator('[data-mobile-settings-action-bar]').getByRole('button', { name: 'New token' })
 	).toBeEnabled();
+	const actionBarBox = await page.locator('[data-mobile-settings-action-bar]').boundingBox();
+	const accessBox = await page.locator('#access').boundingBox();
+	expect(actionBarBox).not.toBeNull();
+	expect(accessBox).not.toBeNull();
+	await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+	const lastSessionButton = mobileAccess.locator('button, a').last();
+	await expect(lastSessionButton).toBeVisible();
+	const lastControlBox = await lastSessionButton.boundingBox();
+	const updatedActionBarBox = await page.locator('[data-mobile-settings-action-bar]').boundingBox();
+	expect(lastControlBox!.y + lastControlBox!.height).toBeLessThanOrEqual(
+		updatedActionBarBox!.y + 1
+	);
 	await expect(page.getByRole('region', { name: 'Storage & retention' })).toBeHidden();
 
 	await page.getByRole('link', { name: 'Back to settings sections' }).click();
@@ -253,6 +270,25 @@ test('manages dashboard grids and named viewer access only from Settings', async
 	await page.getByRole('button', { name: 'Done', exact: true }).click();
 	await expect(page.locator('[data-peek-layout-editor]')).toHaveCount(0);
 	await expect.poll(() => controls.peekLayoutUpdates.length).toBe(3);
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/settings#dashboards');
+	const mobileDashboards = page.getByRole('region', { name: 'Dashboards' });
+	const importButton = mobileDashboards.getByRole('button', {
+		name: 'Import dashboards',
+		exact: true
+	});
+	const selectBox = await mobileDashboards.getByLabel('Dashboard to manage').boundingBox();
+	const importBox = await importButton.boundingBox();
+	expect(selectBox).not.toBeNull();
+	expect(importBox).not.toBeNull();
+	expect(importBox!.width).toBeGreaterThanOrEqual(44);
+	expect(importBox!.height).toBeGreaterThanOrEqual(44);
+	expect(importBox!.x + importBox!.width).toBeLessThanOrEqual(390);
+	expect(selectBox!.width).toBeGreaterThanOrEqual(200);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+		true
+	);
 });
 
 test('Board 20 uses real theme, runtime, restart, and log evidence without inventing system controls', async ({
