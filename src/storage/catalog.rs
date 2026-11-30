@@ -49,6 +49,8 @@ use read_cache::CatalogReadCache;
 
 const COMMAND_CAPACITY: usize = 256;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITER_CACHE_SIZE_KIB: i32 = -32_768;
+pub(super) const READER_CACHE_SIZE_KIB: i32 = -16_384;
 const MAX_SEARCH_PAGE_TOKEN_BYTES: usize = 4_096;
 const MAX_EVENT_ATTACHMENTS: usize = 32;
 const MAX_ATTACHMENT_ID_BYTES: usize = 64;
@@ -707,6 +709,20 @@ enum SearchCommand {
     Shutdown,
 }
 
+pub(super) async fn configure_page_cache(
+    connection: &turso::Connection,
+    cache_size_kib: i32,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cache_size_kib < 0,
+        "page cache size must be expressed in negative KiB"
+    );
+    connection
+        .execute_batch(&format!("PRAGMA cache_size = {cache_size_kib}"))
+        .await?;
+    Ok(())
+}
+
 impl RecordingCatalog {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         Self::open_inner(path, None)
@@ -734,6 +750,11 @@ impl RecordingCatalog {
         let search_connection = database.connect()?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         search_connection.busy_timeout(BUSY_TIMEOUT)?;
+        pollster::block_on(configure_page_cache(&connection, WRITER_CACHE_SIZE_KIB))?;
+        pollster::block_on(configure_page_cache(
+            &search_connection,
+            READER_CACHE_SIZE_KIB,
+        ))?;
         let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
         // ponytail: Authority lease verifies durability with FULL; WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
@@ -10447,6 +10468,20 @@ pub(crate) mod tests {
     }
 
     // Trailing removed:
+
+    #[test]
+    fn configure_page_cache_sets_negative_kib_budget() {
+        pollster::block_on(async {
+            let database = turso::Builder::new_local(":memory:").build().await.unwrap();
+            let connection = database.connect().unwrap();
+            configure_page_cache(&connection, WRITER_CACHE_SIZE_KIB)
+                .await
+                .unwrap();
+            let mut rows = connection.query("PRAGMA cache_size", ()).await.unwrap();
+            let actual = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+            assert_eq!(actual, i64::from(WRITER_CACHE_SIZE_KIB));
+        });
+    }
 
     pub(super) async fn query_count(connection: &turso::Connection, sql: &str) -> i64 {
         connection

@@ -47,6 +47,10 @@ pub(super) fn connect(
 ) -> Result<Arc<Connection>> {
     let connection = database.connect()?;
     connection.busy_timeout(super::BUSY_TIMEOUT)?;
+    pollster::block_on(super::configure_page_cache(
+        &connection,
+        super::READER_CACHE_SIZE_KIB,
+    ))?;
     pollster::block_on(connection.execute_batch("PRAGMA foreign_keys = ON"))?;
     Ok(Arc::new(Connection {
         connection: Mutex::new(connection),

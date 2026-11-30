@@ -16,10 +16,40 @@ impl super::RecordingCatalogHandle {
     }
 }
 
+pub(super) enum LegacyBytesScan {
+    Total(u64),
+    Overflow,
+}
+
 #[tracing::instrument(level = "trace", skip_all)]
 pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Result<u64> {
-    const MAX_LEGACY_SCAN_ROWS: usize = 1_000_000;
-    const PATH_POINT_LOOKUP_LIMIT: usize = 8;
+    match bytes::read_unowned(connection).await? {
+        bytes::UnownedTotal::Available(total) => return Ok(total),
+        bytes::UnownedTotal::Unavailable => {
+            let total = compute_legacy_bytes_uncached(connection).await?;
+            bytes::store_unowned(connection, total).await?;
+            return Ok(total);
+        }
+        bytes::UnownedTotal::Missing => {}
+    }
+    compute_legacy_bytes_uncached(connection).await
+}
+
+async fn compute_legacy_bytes_uncached(connection: &turso::Connection) -> anyhow::Result<u64> {
+    if !has_active_recording_allocations(connection).await?
+        && let Some(total) = bytes::read(connection).await?
+    {
+        return Ok(total);
+    }
+    match scan_legacy_bytes(connection).await? {
+        LegacyBytesScan::Total(total) => Ok(total),
+        LegacyBytesScan::Overflow => Err(anyhow::anyhow!("legacy recording byte total overflow")),
+    }
+}
+
+pub(super) async fn has_active_recording_allocations(
+    connection: &turso::Connection,
+) -> anyhow::Result<bool> {
     let mut owners = connection
         .query(
             "SELECT 1 FROM storage_volume_allocations
@@ -28,11 +58,14 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
             (),
         )
         .await?;
-    let named = owners.next().await?.is_some();
-    drop(owners);
-    if !named && let Some(total) = bytes::read(connection).await? {
-        return Ok(total);
-    }
+    Ok(owners.next().await?.is_some())
+}
+
+pub(super) async fn scan_legacy_bytes(
+    connection: &turso::Connection,
+) -> anyhow::Result<LegacyBytesScan> {
+    const MAX_LEGACY_SCAN_ROWS: usize = 1_000_000;
+    const PATH_POINT_LOOKUP_LIMIT: usize = 8;
     // ponytail: Let Turso filter object_id ownership via its proven indexed NOT EXISTS plan first;
     // check destination_path aliases only for rows without a matching object_id.
     let mut rows = connection
@@ -59,34 +92,54 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
     );
     drop(rows);
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok(LegacyBytesScan::Total(0));
     }
-
-    let mut total = 0_i64;
     if candidates.len() <= PATH_POINT_LOOKUP_LIMIT {
-        for (path, file_bytes) in candidates {
-            let normalized = path.replace('\\', "/");
-            let mut matched = connection
-                .query(
-                    "SELECT 1 FROM storage_volume_allocations
-                     WHERE kind = 'recording'
-                       AND destination_path = ?1 COLLATE NOCASE
-                       AND state != 'cancelled'
-                     LIMIT 1",
-                    [normalized],
-                )
-                .await?;
-            let owned = matched.next().await?.is_some();
-            drop(matched);
-            if !owned {
-                total = total
-                    .checked_add(file_bytes)
-                    .ok_or_else(|| anyhow::anyhow!("legacy recording byte total overflow"))?;
-            }
-        }
-        return to_u64(total, "legacy recording bytes");
+        return sum_unowned_point_lookups(connection, candidates).await;
     }
+    sum_unowned_with_path_set(connection, candidates, MAX_LEGACY_SCAN_ROWS).await
+}
 
+async fn sum_unowned_point_lookups(
+    connection: &turso::Connection,
+    candidates: Vec<(String, i64)>,
+) -> anyhow::Result<LegacyBytesScan> {
+    let mut total = 0_i64;
+    for (path, file_bytes) in candidates {
+        let normalized = path.replace('\\', "/");
+        let mut matched = connection
+            .query(
+                "SELECT 1 FROM storage_volume_allocations
+                 WHERE kind = 'recording'
+                   AND destination_path = ?1 COLLATE NOCASE
+                   AND state != 'cancelled'
+                 LIMIT 1",
+                [normalized],
+            )
+            .await?;
+        let owned = matched.next().await?.is_some();
+        drop(matched);
+        if !owned {
+            if file_bytes < 0 {
+                return Ok(LegacyBytesScan::Overflow);
+            }
+            let Some(next) = total.checked_add(file_bytes) else {
+                return Ok(LegacyBytesScan::Overflow);
+            };
+            total = next;
+        }
+    }
+    Ok(LegacyBytesScan::Total(to_u64(
+        total,
+        "legacy recording bytes",
+    )?))
+}
+
+async fn sum_unowned_with_path_set(
+    connection: &turso::Connection,
+    candidates: Vec<(String, i64)>,
+    max_rows: usize,
+) -> anyhow::Result<LegacyBytesScan> {
     let mut paths = std::collections::HashSet::new();
     let mut alloc_rows = connection
         .query(
@@ -95,7 +148,7 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
             (),
         )
         .await?;
-    for _ in 0..MAX_LEGACY_SCAN_ROWS {
+    for _ in 0..max_rows {
         let Some(row) = alloc_rows.next().await? else {
             break;
         };
@@ -108,15 +161,23 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
         "recording allocation scan exceeded row bound"
     );
     drop(alloc_rows);
+    let mut total = 0_i64;
     for (path, file_bytes) in candidates {
         let normalized = path.replace('\\', "/").to_ascii_lowercase();
         if !paths.contains(&normalized) {
-            total = total
-                .checked_add(file_bytes)
-                .ok_or_else(|| anyhow::anyhow!("legacy recording byte total overflow"))?;
+            if file_bytes < 0 {
+                return Ok(LegacyBytesScan::Overflow);
+            }
+            let Some(next) = total.checked_add(file_bytes) else {
+                return Ok(LegacyBytesScan::Overflow);
+            };
+            total = next;
         }
     }
-    to_u64(total, "legacy recording bytes")
+    Ok(LegacyBytesScan::Total(to_u64(
+        total,
+        "legacy recording bytes",
+    )?))
 }
 
 #[derive(Debug, Clone, Copy)]
