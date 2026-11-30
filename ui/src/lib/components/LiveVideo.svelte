@@ -1017,10 +1017,10 @@
 							</div>
 
 							<dl
-								class="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 overflow-y-auto px-3 py-2.5 pb-4 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dd]:tabular-nums [&>dt]:whitespace-nowrap [&>dt]:text-text-faint dark:[&>dt]:text-white/45"
+								class="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 overflow-y-auto px-3 py-2.5 pb-4 [&>dd]:min-w-0 [&>dd]:text-right [&>dd]:break-words [&>dd]:tabular-nums [&>dt]:whitespace-nowrap [&>dt]:text-text-muted dark:[&>dt]:text-white/60"
 							>
 								{#if diagnosticsRecording}
-									<dt class="text-white/45">Recording</dt>
+									<dt>Recording</dt>
 									<dd
 										data-web-rtc-recording={cameraId}
 										data-recording-state={diagnosticsRecording.state}
@@ -1033,77 +1033,82 @@
 										></span>
 										<span>{diagnosticsRecording.detail}</span>
 									</dd>
-									<dt class="text-white/45">Camera session</dt>
+									<dt>Camera session</dt>
 									<dd data-camera-session-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.sessionDurationMs)}
 									</dd>
-									<dt class="text-white/45">Main recorded</dt>
+									<dt>Main recorded</dt>
 									<dd data-main-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.mainDurationMs)}
 									</dd>
-									<dt class="text-white/45">Sub recorded</dt>
+									<dt>Sub recorded</dt>
 									<dd data-sub-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.subDurationMs)}
 									</dd>
-									<dt class="text-white/45">Total recorded</dt>
+									<dt>Total recorded</dt>
 									<dd data-total-recorded-duration={cameraId} class="font-mono">
 										{formatDuration(diagnosticsRecording.totalDurationMs)}
 									</dd>
-									<div class="col-span-2 my-1 border-t border-white/10"></div>
+									<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 								{/if}
-								<dt class="text-white/45">Requested quality</dt>
+								<dt>Requested quality</dt>
 								<dd class="text-right font-medium capitalize">
 									{track?.requestedVariantId ?? requestedQuality}
 								</dd>
-								<dt class="text-white/45">Active stream</dt>
+								<dt>Active stream</dt>
 								<dd class="font-mono" data-web-rtc-metric="active-stream">{activeVariantLabel}</dd>
-								<dt class="text-white/45">Pending stream</dt>
+								<dt>Pending stream</dt>
 								<dd class="font-mono" data-web-rtc-metric="pending-stream">
 									{pendingVariantLabel}
 								</dd>
-								<dt class="text-white/45">Codec</dt>
+								<dt>Codec</dt>
 								<dd class="font-mono uppercase">{negotiatedCodec?.replace('video/', '') ?? '—'}</dd>
-								<dt class="text-white/45">Resolution</dt>
+								<dt>Resolution</dt>
 								<dd class="font-mono">{resolution}</dd>
 								{#if digitalZoom}
-									<dt class="text-white/45">Digital zoom</dt>
+									<dt>Digital zoom</dt>
 									<dd class="font-mono">{digitalZoomScale.toFixed(1)}x</dd>
 								{/if}
-								<dt class="text-white/45">Stream FPS</dt>
+								<dt>Stream FPS</dt>
 								<dd class="font-mono">
 									{formatFramesPerSecond(diagnostics.streamFramesPerSecond)}
 								</dd>
-								<dt class="text-white/45">Decoded FPS</dt>
+								<dt>Decoded FPS</dt>
 								<dd class="font-mono">{formatFramesPerSecond(diagnostics.framesPerSecond)}</dd>
-								<dt class="text-white/45">Receive bitrate</dt>
+								<dt>Receive bitrate</dt>
 								<dd class="font-mono" data-web-rtc-metric="receive-bitrate">
 									{formatBitrate(diagnostics.receiveBitrateBps)}
 								</dd>
-								<dt class="text-white/45">Session network estimate</dt>
+								<dt>Session network estimate</dt>
 								<dd class="font-mono" data-web-rtc-metric="session-network-estimate">
 									{estimatedBitrateBps === null ? 'Unknown' : formatBitrate(estimatedBitrateBps)}
 								</dd>
-								<dt class="text-white/45">Camera budget</dt>
+								<dt>Camera budget</dt>
 								<dd class="font-mono" data-web-rtc-metric="allocated-bitrate">{cameraBudget}</dd>
-								<dt class="text-white/45">Auto status</dt>
-								<dd class="font-mono text-amber-300" data-web-rtc-metric="quality-reason">
+								<dt>Auto status</dt>
+								<dd
+									class="font-mono text-amber-700 dark:text-amber-300"
+									data-web-rtc-metric="quality-reason"
+								>
 									{liveQualityReason(liveQuality?.selectionReason)}
 								</dd>
 
-								<div class="col-span-2 my-1 border-t border-white/10"></div>
+								<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 
-								<dt class="text-white/45">Packets received</dt>
+								<dt>Packets received</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.packetsReceived)}</dd>
-								<dt class="text-white/45">Packets lost</dt>
-								<dd class="font-mono {diagnostics.packetsLost > 0 ? 'text-amber-300' : ''}">
+								<dt>Packets lost</dt>
+								<dd
+									class="font-mono {diagnostics.packetsLost > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{packetLoss}
 								</dd>
-								<dt class="text-white/45">Jitter</dt>
+								<dt>Jitter</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.jitterMs)}</dd>
 								{#if track?.liveAudio}
-									<dt class="text-white/45"
-										>Live timing{track.liveAudio.preview ? ' preview' : ''}</dt
-									>
+									<dt>Live timing{track.liveAudio.preview ? ' preview' : ''}</dt>
 									<dd class="font-mono"
 										>{track.liveAudio.appliedOffsetMs === 0
 											? '0 ms'
@@ -1112,65 +1117,73 @@
 												: `Video +${-track.liveAudio.appliedOffsetMs} ms`}</dd
 									>
 									{#if track.liveAudio.preview}
-										<dt class="text-white/45">Saved audio offset</dt>
+										<dt>Saved audio offset</dt>
 										<dd class="font-mono">{track.liveAudio.configuredOffsetMs} ms</dd>
 									{/if}
-									<dt class="text-white/45">Profile timing queue</dt>
+									<dt>Profile timing queue</dt>
 									<dd class="font-mono"
 										>Audio {track.liveAudio.heldAudioBytes} B · Video {track.liveAudio
 											.heldVideoBytes} B ({track.liveAudio.heldVideoFrames} frames)</dd
 									>
-									<dt class="text-white/45">Profile timing drops</dt>
+									<dt>Profile timing drops</dt>
 									<dd class="font-mono"
 										>{track.liveAudio.capacityDrops.toString()} capacity · {track.liveAudio.expiredDrops.toString()}
 										expired</dd
 									>
 
 									{#if track.audioTiming && track.audioVariantId !== track.activeStream}
-										<dt class="text-white/45">Audio profile</dt>
+										<dt>Audio profile</dt>
 										<dd class="font-mono"
 											>{track.audioVariantId} · {track.audioTiming.appliedOffsetMs} ms</dd
 										>
 									{/if}
 								{/if}
-								<dt class="text-white/45">Jitter buffer</dt>
+								<dt>Jitter buffer</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.jitterBufferMs)}</dd>
-								<dt class="text-white/45">Round trip</dt>
+								<dt>Round trip</dt>
 								<dd class="font-mono">{formatMilliseconds(diagnostics.roundTripTimeMs)}</dd>
-								<dt class="text-white/45">Feedback</dt>
+								<dt>Feedback</dt>
 								<dd class="font-mono">
 									{diagnostics.pliCount} PLI · {diagnostics.nackCount} NACK
 								</dd>
 
-								<div class="col-span-2 my-1 border-t border-white/10"></div>
+								<div class="col-span-2 my-1 border-t border-hairline dark:border-white/10"></div>
 
-								<dt class="text-white/45">Frames decoded</dt>
+								<dt>Frames decoded</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.framesDecoded)}</dd>
-								<dt class="text-white/45">Presented</dt>
+								<dt>Presented</dt>
 								<dd class="font-mono">
 									{diagnostics.presentedFramesPerSecond === null
 										? '—'
 										: `${diagnostics.presentedFramesPerSecond.toFixed(1)} fps`}
 								</dd>
-								<dt class="text-white/45">Keyframes decoded</dt>
+								<dt>Keyframes decoded</dt>
 								<dd class="font-mono">{compactNumber.format(diagnostics.keyFramesDecoded)}</dd>
-								<dt class="text-white/45">RTC drops</dt>
-								<dd class="font-mono {diagnostics.rtcFramesDropped > 0 ? 'text-amber-300' : ''}">
+								<dt>RTC drops</dt>
+								<dd
+									class="font-mono {diagnostics.rtcFramesDropped > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{compactNumber.format(diagnostics.rtcFramesDropped)}
 								</dd>
-								<dt class="text-white/45">Render drops</dt>
-								<dd class="font-mono {diagnostics.renderFramesDropped > 0 ? 'text-amber-300' : ''}">
+								<dt>Render drops</dt>
+								<dd
+									class="font-mono {diagnostics.renderFramesDropped > 0
+										? 'text-amber-700 dark:text-amber-300'
+										: ''}"
+								>
 									{compactNumber.format(diagnostics.renderFramesDropped)}
 								</dd>
-								<dt class="text-white/45">Decode time</dt>
+								<dt>Decode time</dt>
 								<dd class="font-mono">
 									{formatMilliseconds(diagnostics.averageDecodeTimeMs)}
 								</dd>
-								<dt class="text-white/45">Freezes</dt>
+								<dt>Freezes</dt>
 								<dd class="font-mono">
 									{diagnostics.freezeCount} · {diagnostics.totalFreezeDurationSeconds.toFixed(1)} s
 								</dd>
-								<dt class="text-white/45">Decoder</dt>
+								<dt>Decoder</dt>
 								<dd
 									class="max-w-full justify-self-end truncate text-right"
 									title={diagnostics.decoderImplementation ?? ''}
@@ -1178,7 +1191,7 @@
 									{diagnostics.decoderImplementation ??
 										'Browser'}{diagnostics.powerEfficientDecoder === true ? ' · HW' : ''}
 								</dd>
-								<dt class="text-white/45">Connection</dt>
+								<dt>Connection</dt>
 								<dd class="font-mono">{connectionState} · {iceConnectionState}</dd>
 							</dl>
 						</div>

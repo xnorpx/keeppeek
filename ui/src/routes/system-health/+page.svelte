@@ -410,7 +410,7 @@
 				{/if}
 				<button
 					type="button"
-					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
 					disabled={!health}
 					onclick={() => void copyDiagnostics()}
 				>
@@ -418,7 +418,7 @@
 				</button>
 				<a
 					href={resolve('/settings/logs')}
-					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="inline-flex h-8 items-center rounded-md border border-hairline-strong bg-background px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
 				>
 					Open live logs
 				</a>
