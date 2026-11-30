@@ -4331,4 +4331,125 @@ describe('ControlClient', () => {
 		expect(playback.id).toBe('review-keyframe');
 		playback.dispose();
 	});
+
+	it('retries empty ACTIVE live-tail refills on a bounded schedule and cancels cleanly on dispose', async () => {
+		vi.useFakeTimers();
+		try {
+			class FakeSourceBuffer extends EventTarget {
+				updating = false;
+				mode: AppendMode = 'segments';
+
+				appendBuffer(): void {
+					this.dispatchEvent(new Event('updateend'));
+				}
+			}
+
+			class FakeMediaSource extends EventTarget {
+				static isTypeSupported(): boolean {
+					return true;
+				}
+
+				readyState: ReadyState = 'open';
+				duration = Number.NaN;
+				readonly sourceBuffer = new FakeSourceBuffer();
+
+				addSourceBuffer(): SourceBuffer {
+					return this.sourceBuffer as unknown as SourceBuffer;
+				}
+
+				endOfStream(): void {
+					this.readyState = 'ended';
+				}
+			}
+
+			vi.stubGlobal('MediaSource', FakeMediaSource);
+			vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:retry-refill');
+			vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+			const anchorMs = Date.UTC(2026, 7, 20, 12);
+			const activeState = create(StoredMediaStateSchema, {
+				storedMediaId: 'retry-refill',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: DataChannelKind.RELIABLE_DATA,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(5_000)
+				})
+			});
+			const refill = vi.fn(async () => activeState);
+			const playback = new StoredMediaPlayback(
+				'retry-refill',
+				'front-door',
+				'sub',
+				vi.fn(async () => activeState),
+				refill,
+				vi.fn(async () => activeState),
+				vi.fn(async () => {})
+			);
+			playback.configure(activeState);
+			playback.receiveInitialization(
+				create(StoredMediaInitializationSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					chunkCount: 1,
+					payload: new Uint8Array([1])
+				})
+			);
+			playback.receiveFragment(
+				create(StoredMediaFragmentSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					sequence: 1n,
+					startTime: timestampFromDate(new Date(anchorMs)),
+					duration: durationFromMs(600),
+					chunkCount: 1,
+					payload: new Uint8Array([2])
+				})
+			);
+
+			await vi.waitFor(() => expect(refill).toHaveBeenCalledTimes(1));
+
+			// Bounded retry steps: 400, 600, 800, 1000, 1500, 2000 (6 retries => 7 total calls max).
+			for (const delay of [400, 600, 800]) {
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			expect(refill).toHaveBeenCalledTimes(4);
+
+			// Deliver a new fragment: resets retry attempts back to 0 and schedules again when depleted.
+			playback.receiveFragment(
+				create(StoredMediaFragmentSchema, {
+					storedMediaId: 'retry-refill',
+					generation: 1n,
+					initializationId: 1n,
+					sequence: 2n,
+					startTime: timestampFromDate(new Date(anchorMs + 600)),
+					duration: durationFromMs(600),
+					chunkCount: 1,
+					payload: new Uint8Array([3])
+				})
+			);
+			await vi.waitFor(() => expect(refill).toHaveBeenCalledTimes(5));
+
+			// Drain all 6 bounded retries and confirm it stops cleanly without unbounded polling.
+			for (const delay of [400, 600, 800, 1_000, 1_500, 2_000, 5_000]) {
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			expect(refill).toHaveBeenCalledTimes(11);
+
+			playback.dispose();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(refill).toHaveBeenCalledTimes(11);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

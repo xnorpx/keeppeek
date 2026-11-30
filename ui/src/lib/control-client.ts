@@ -4126,6 +4126,8 @@ type PendingStoredSeek = {
 };
 
 export class StoredMediaPlayback {
+	private static readonly emptyRefillDelaysMs = [400, 600, 800, 1_000, 1_500, 2_000] as const;
+
 	readonly id: string;
 	readonly sourceId: string;
 	readonly streamId: 'main' | 'sub';
@@ -4166,6 +4168,9 @@ export class StoredMediaPlayback {
 	#deliveredThroughMs = 0;
 	#endTimeMs: number | null = null;
 	#refillInFlight = false;
+	#refillRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	#emptyRefillAttempts = 0;
+	#lastObservedTimeSeconds = 0;
 	#ended = false;
 	#playing = false;
 	#playbackRate = 1;
@@ -4348,6 +4353,8 @@ export class StoredMediaPlayback {
 			0,
 			(timestampDate(state.requestedTime).getTime() - this.anchorTimeMs) / 1_000
 		);
+		this.#lastObservedTimeSeconds = this.initialOffsetSeconds;
+		this.clearRefillRetry();
 		this.#completed = this.#completed.filter((object) => object.generation === this.#generation);
 		for (const [key, chunks] of this.#chunks) {
 			if (chunks.generation !== this.#generation) this.#chunks.delete(key);
@@ -4465,6 +4472,7 @@ export class StoredMediaPlayback {
 
 	async enterScrub(): Promise<void> {
 		if (this.#closed) throw new Error('Stored media playback is closed.');
+		this.clearRefillRetry();
 		if (this.#mode === StoredMediaMode.SCRUB && !this.#playing) return;
 		await this.cursorOperation(async () => {
 			const state = await this.#updatePlayback(false, undefined, StoredMediaMode.SCRUB);
@@ -4589,6 +4597,14 @@ export class StoredMediaPlayback {
 		for (const listener of this.#keyFrameListeners) listener(preview);
 	}
 
+	private clearRefillRetry(resetAttempts = true): void {
+		if (this.#refillRetryTimer !== null) {
+			clearTimeout(this.#refillRetryTimer);
+			this.#refillRetryTimer = null;
+		}
+		if (resetAttempts) this.#emptyRefillAttempts = 0;
+	}
+
 	observe(currentTimeSeconds: number): void {
 		if (
 			this.#closed ||
@@ -4604,10 +4620,18 @@ export class StoredMediaPlayback {
 		) {
 			return;
 		}
+		this.#lastObservedTimeSeconds = currentTimeSeconds;
 		const playbackTimeMs = this.anchorTimeMs + Math.max(0, currentTimeSeconds) * 1_000;
 		const lowWatermarkMs = Math.min(1_500, this.#maxBufferMs / 2);
-		if (this.#deliveredThroughMs - playbackTimeMs > lowWatermarkMs) return;
+		if (this.#deliveredThroughMs - playbackTimeMs > lowWatermarkMs) {
+			this.clearRefillRetry();
+			return;
+		}
+		this.clearRefillRetry(false);
 		this.#refillInFlight = true;
+		const beforeDelivered = this.#deliveredThroughMs;
+		const generation = this.#generation;
+		let scheduleRetry = false;
 		emitTimelinePerformanceEvent('ReplayRefill', {
 			sourceId: this.sourceId,
 			cursorId: this.id,
@@ -4617,6 +4641,19 @@ export class StoredMediaPlayback {
 		void this.cursorOperation(async () => {
 			const state = await this.#refill(playbackTimeMs);
 			this.acceptPlaybackState(state);
+			if (this.#closed || this.#ended || !this.#playing || this.#generation !== generation) {
+				this.clearRefillRetry();
+				return;
+			}
+			if (
+				this.#deliveredThroughMs > beforeDelivered ||
+				this.#appendQueue.length > 0 ||
+				this.#chunks.size > 0
+			) {
+				this.clearRefillRetry();
+			} else if (this.#emptyRefillAttempts < StoredMediaPlayback.emptyRefillDelaysMs.length) {
+				scheduleRetry = true;
+			}
 		})
 			.catch((error) => {
 				if (!this.#closed) {
@@ -4625,11 +4662,25 @@ export class StoredMediaPlayback {
 			})
 			.finally(() => {
 				this.#refillInFlight = false;
+				if (
+					scheduleRetry &&
+					!this.#closed &&
+					!this.#ended &&
+					this.#playing &&
+					this.#generation === generation
+				) {
+					const delay = StoredMediaPlayback.emptyRefillDelaysMs[this.#emptyRefillAttempts++]!;
+					this.#refillRetryTimer = setTimeout(() => {
+						this.#refillRetryTimer = null;
+						this.observe(this.#lastObservedTimeSeconds);
+					}, delay);
+				}
 			});
 	}
 
 	setPlaying(playing: boolean): void {
 		if (this.#closed || playing === this.#playing) return;
+		if (!playing) this.clearRefillRetry();
 		const previous = this.#playing;
 		const intent = { playing };
 		this.#playingIntent = intent;
@@ -4749,6 +4800,7 @@ export class StoredMediaPlayback {
 		this.#completed = [];
 		this.#appendQueue = [];
 		this.#refillInFlight = false;
+		this.clearRefillRetry();
 		if (this.#seekTimer) clearTimeout(this.#seekTimer);
 		this.#seekTimer = null;
 		const closedError = new Error('Stored media playback is closed.');
@@ -4819,6 +4871,7 @@ export class StoredMediaPlayback {
 		}
 		if (generation !== this.#generation || generation === this.#blockedGeneration) return;
 		if (accumulator.deliveredThroughMs !== undefined) {
+			if (accumulator.deliveredThroughMs > this.#deliveredThroughMs) this.clearRefillRetry();
 			this.#deliveredThroughMs = Math.max(this.#deliveredThroughMs, accumulator.deliveredThroughMs);
 		}
 		this.#appendQueue.push(completed);
