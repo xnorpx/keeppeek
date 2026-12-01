@@ -394,6 +394,7 @@ struct CameraEntry {
     reolink_profile_verified: bool,
     reolink_talk_permitted: bool,
     hikvision: Option<camera_control::Report>,
+    pub(in crate::server) dahua: Option<camera_control::DahuaReport>,
     runtime_camera: Option<crate::cameras::Camera>,
 }
 
@@ -8746,6 +8747,7 @@ fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> Camera
         reolink_profile_verified: false,
         reolink_talk_permitted: false,
         hikvision: None,
+        dahua: None,
         runtime_camera: camera.cloned(),
     }
 }
@@ -26118,6 +26120,7 @@ mod tests {
             reolink_profile_verified: false,
             reolink_talk_permitted: false,
             hikvision: None,
+            dahua: None,
             runtime_camera: None,
         }]));
         let updated =

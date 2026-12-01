@@ -110,6 +110,7 @@ enum SourcePreference {
     Auto,
     Live,
     Isapi,
+    Dahua,
     Onvif,
     Reolink,
     LatestEvent,
@@ -121,13 +122,14 @@ impl SourcePreference {
             None | Some("auto") => Ok(Self::Auto),
             Some("live") => Ok(Self::Live),
             Some("isapi") => Ok(Self::Isapi),
+            Some("dahua") => Ok(Self::Dahua),
             Some("onvif") => Ok(Self::Onvif),
             Some("reolink") => Ok(Self::Reolink),
             Some("latest_event") => Ok(Self::LatestEvent),
             Some(_) => Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "source_preference must be auto, live, isapi, onvif, reolink, or latest_event",
+                "source_preference must be auto, live, isapi, dahua, onvif, reolink, or latest_event",
             )),
         }
     }
@@ -303,6 +305,7 @@ fn acquire_frame(
     remaining_budget(deadline)?;
     match preference {
         SourcePreference::Isapi => capture_isapi_frame(camera, deadline),
+        SourcePreference::Dahua => capture_dahua_frame(camera, deadline),
         SourcePreference::Reolink => capture_reolink_frame(camera, deadline),
         SourcePreference::Onvif => capture_onvif_frame(camera, deadline),
         SourcePreference::LatestEvent => capture_latest_event_frame(state, &camera.info.id),
@@ -322,26 +325,73 @@ fn capture_live_frame(
     camera: &CameraEntry,
     deadline: Instant,
 ) -> Result<CapturedFrame, ControlCommandError> {
-    match capture_isapi_frame(camera, deadline) {
-        Ok(frame) => return Ok(frame),
-        Err(error) if error._http_status == 504 => return Err(error),
-        Err(_) => {}
-    }
-    match capture_reolink_frame(camera, deadline) {
-        Ok(frame) => return Ok(frame),
-        Err(error) if error._http_status == 504 => return Err(error),
-        Err(_) => {}
-    }
-    match capture_onvif_frame(camera, deadline) {
-        Ok(frame) => return Ok(frame),
-        Err(error) if error._http_status == 504 => return Err(error),
-        Err(_) => {}
+    for capture in [
+        capture_isapi_frame,
+        capture_dahua_frame,
+        capture_reolink_frame,
+        capture_onvif_frame,
+    ] {
+        match capture(camera, deadline) {
+            Ok(frame) => return Ok(frame),
+            Err(error) if error._http_status == 504 => return Err(error),
+            Err(_) => {}
+        }
     }
     Err(ControlCommandError::new(
         proto::ErrorCode::Unavailable,
         503,
         "no live snapshot source is available for this camera",
     ))
+}
+
+fn capture_dahua_frame(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<CapturedFrame, ControlCommandError> {
+    let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
+    let route = super::camera_control::dahua_route(camera).ok_or_else(|| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Dahua snapshot is not available for this camera",
+        )
+    })?;
+    let mut client = ::dahua::blocking::Client::builder(
+        &route.origin,
+        ::dahua::Credentials::new(
+            camera.configuration.username.clone(),
+            camera.configuration.password.clone(),
+        ),
+    )
+    .idle_timeout(timeout)
+    .cancelled(move || Instant::now() >= deadline)
+    .build()
+    .map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Dahua snapshot client could not be initialized",
+        )
+    })?;
+    let bytes = client.snapshot(route.channel).map_err(|error| {
+        if error.is_timeout() || Instant::now() >= deadline {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                504,
+                "snapshot capture exceeded MCP request timeout",
+            )
+        } else {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                503,
+                "Dahua snapshot capture failed",
+            )
+        }
+    })?;
+    Ok(CapturedFrame {
+        jpeg_bytes: bytes,
+        source: "dahua",
+    })
 }
 
 fn capture_isapi_frame(
@@ -1129,6 +1179,41 @@ mod tests {
             !serialized_audit.contains(&b64[..16.min(b64.len())]),
             "audit records must never include image bytes or base64 data"
         );
+
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mcp_snapshot_dahua_explicit_and_live_fallback() {
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc())
+            .credentials("operator", "test-pass")
+            .start()
+            .unwrap();
+        let port = url::Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let (dir, state, catalog, _) = fixture_state(None);
+        let cfg: crate::cameras::CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nname='dahua-front'\nmanufacturer='Dahua'\nusername='operator'\npassword='test-pass'\nhttp_port={port}\n",
+        ))
+        .unwrap();
+        state.upsert_camera(crate::server::camera_entry(&cfg, None));
+        let camera_id = state.camera(&cfg.ip.to_string()).unwrap().info.id;
+
+        let principal = admin_principal();
+        let policy = default_policy();
+        for pref in ["dahua", "live"] {
+            let limiter = SnapshotRateLimiter::new();
+            let request = test_request(&principal, &camera_id, Some(pref), &policy, &limiter);
+            let result = capture_camera_snapshot(&state, &request).unwrap();
+            assert_eq!(result["camera_id"], camera_id);
+            assert_eq!(result["mime_type"], "image/jpeg");
+            assert_eq!(result["source"], "dahua");
+            let b64 = result["data_base64"].as_str().unwrap();
+            let decoded = BASE64_STANDARD.decode(b64).unwrap();
+            assert!(decoded.starts_with(&[0xff, 0xd8]));
+            assert!(!state.access_manager.list_audit(8).is_empty());
+        }
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);

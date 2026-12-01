@@ -1,6 +1,6 @@
 //! Bounded Administrator handlers for inspecting and updating on-camera hardware settings.
 //!
-//! Supports Reolink HTTP API, Hikvision ISAPI, and ONVIF Media adapters with
+//! Supports Reolink HTTP API, Hikvision ISAPI, Dahua HTTP CGI, and ONVIF Media adapters with
 //! fail-closed policy enforcement, dry-run validation, read-back verification,
 //! hard security exclusions, and non-sensitive audit logging.
 
@@ -56,6 +56,12 @@ const ISAPI_FRAME_RATE_HUNDREDTHS_MAX: u32 = 12_000;
 const ISAPI_GOV_LENGTH_MAX: u32 = 1_000;
 const ISAPI_STREAMS_MAX: usize = 8;
 const ISAPI_PRESET_ID_MAX: u32 = 300;
+const DAHUA_DIMENSION_MAX: u32 = 8_192;
+const DAHUA_FPS_MAX: u32 = 120;
+const DAHUA_BITRATE_KBPS_MAX: u32 = 100_000;
+const DAHUA_GOV_LENGTH_MAX: u32 = 1_000;
+const DAHUA_COLOR_VALUE_MAX: u32 = 100;
+const DAHUA_SENSITIVITY_MAX: u32 = 100;
 const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const ONVIF_QUALITY_MIN: f64 = 0.0;
 const ONVIF_QUALITY_MAX: f64 = 100.0;
@@ -118,6 +124,7 @@ pub(super) struct McpDeviceWritePolicy {
 enum CameraProtocol {
     Reolink,
     Isapi,
+    Dahua,
     Onvif,
     RtspOnly,
 }
@@ -127,6 +134,7 @@ impl CameraProtocol {
         match self {
             Self::Reolink => "reolink",
             Self::Isapi => "isapi",
+            Self::Dahua => "dahua",
             Self::Onvif => "onvif",
             Self::RtspOnly => "rtsp_only",
         }
@@ -525,6 +533,9 @@ fn detect_protocol(camera: &CameraEntry) -> CameraProtocol {
     {
         return CameraProtocol::Isapi;
     }
+    if super::camera_control::dahua_route(camera).is_some() {
+        return CameraProtocol::Dahua;
+    }
     if camera.configuration.onvif_port.is_some() || camera.info.ports.onvif.is_some() {
         return CameraProtocol::Onvif;
     }
@@ -546,6 +557,7 @@ fn read_camera_settings(
     match detect_protocol(camera) {
         CameraProtocol::Reolink => read_reolink_settings(camera, deadline),
         CameraProtocol::Isapi => read_isapi_settings(camera, deadline),
+        CameraProtocol::Dahua => read_dahua_settings(camera, deadline),
         CameraProtocol::Onvif => read_onvif_settings(camera, deadline),
         CameraProtocol::RtspOnly => Ok(DeviceSnapshot {
             protocol: CameraProtocol::RtspOnly,
@@ -572,6 +584,7 @@ fn execute_protocol_update(
     match protocol {
         CameraProtocol::Reolink => update_reolink_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Isapi => update_isapi_settings(camera, requested, dry_run, deadline),
+        CameraProtocol::Dahua => update_dahua_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Onvif => update_onvif_settings(camera, requested, dry_run, deadline),
         CameraProtocol::RtspOnly => {
             let unsupported = requested.keys().cloned().collect::<Vec<_>>();
@@ -2570,6 +2583,638 @@ fn run_isapi_command(
     })?;
     record_applied_section(applied, section);
     Ok(status.reboot_required())
+}
+
+fn open_dahua_client(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<(::dahua::blocking::Client, crate::dahua::Route), ControlCommandError> {
+    let _ = remaining_timeout(deadline)?;
+    let route = super::camera_control::dahua_route(camera)
+        .ok_or_else(|| unavailable("Dahua CGI route is unavailable for this camera"))?;
+    let (https_port, allow_fallback) =
+        https_candidate_port(camera.configuration.http_port, camera.info.ports.https);
+    if let Some(port) = https_port
+        && let Some(client) = probe_dahua_https(camera, port, allow_fallback, deadline)?
+    {
+        return Ok((client, route));
+    }
+    let client = build_dahua_client(&route.origin, camera, false, deadline, || {
+        unavailable("Dahua CGI client could not be initialized")
+    })?;
+    Ok((client, route))
+}
+
+fn build_dahua_client(
+    origin: &str,
+    camera: &CameraEntry,
+    allow_self_signed_tls: bool,
+    deadline: Instant,
+    on_err: impl FnOnce() -> ControlCommandError,
+) -> Result<::dahua::blocking::Client, ControlCommandError> {
+    ::dahua::blocking::Client::builder(
+        origin,
+        ::dahua::Credentials::new(
+            camera.configuration.username.clone(),
+            camera.configuration.password.clone(),
+        ),
+    )
+    .allow_self_signed_tls(allow_self_signed_tls)
+    .cancelled(move || Instant::now() >= deadline)
+    .build()
+    .map_err(|_| on_err())
+}
+
+fn probe_dahua_https(
+    camera: &CameraEntry,
+    port: u16,
+    allow_fallback: bool,
+    deadline: Instant,
+) -> Result<Option<::dahua::blocking::Client>, ControlCommandError> {
+    let origin = format!("https://{}", SocketAddr::new(camera.configuration.ip, port));
+    let probe_deadline = deadline.min(Instant::now() + HTTPS_PROBE_TIMEOUT);
+    let mut probe_client = build_dahua_client(&origin, camera, true, probe_deadline, || {
+        unavailable("Dahua CGI HTTPS client could not be initialized")
+    })?;
+    match probe_client.system_info() {
+        Ok(_) => {
+            let client = build_dahua_client(&origin, camera, true, deadline, || {
+                unavailable("Dahua CGI HTTPS client could not be initialized")
+            })?;
+            Ok(Some(client))
+        }
+        Err(err) if err.is_authentication() => Err(unavailable("Dahua CGI authentication failed")),
+        Err(err)
+            if allow_fallback
+                && (err.is_transport()
+                    || err.is_timeout()
+                    || (err.is_cancelled() && Instant::now() < deadline)) =>
+        {
+            tracing::debug!(
+                ip = %camera.configuration.ip,
+                port,
+                "Dahua HTTPS probe failed; falling back to HTTP"
+            );
+            Ok(None)
+        }
+        Err(err) if err.is_transport() || err.is_timeout() => {
+            let _ = remaining_timeout(deadline)?;
+            Err(unavailable("Dahua CGI HTTPS connection failed"))
+        }
+        Err(_) => {
+            let _ = remaining_timeout(deadline)?;
+            let client = build_dahua_client(&origin, camera, true, deadline, || {
+                unavailable("Dahua CGI HTTPS client could not be initialized")
+            })?;
+            Ok(Some(client))
+        }
+    }
+}
+
+fn read_dahua_settings(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
+    let (mut client, route) = open_dahua_client(camera, deadline)?;
+    read_dahua_snapshot(&mut client, route.channel, deadline)
+}
+
+fn read_dahua_snapshot(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
+    let mut supported = Vec::new();
+    let mut settings = empty_sections_map();
+    let _ = remaining_timeout(deadline)?;
+    if let Some(encoder) = read_dahua_encoder(client, channel) {
+        supported.push("encoder");
+        settings.insert("encoder".to_owned(), encoder);
+    }
+    let _ = remaining_timeout(deadline)?;
+    if let Some(imaging) = read_dahua_imaging(client, channel) {
+        supported.push("imaging");
+        settings.insert("imaging".to_owned(), imaging);
+    }
+    let _ = remaining_timeout(deadline)?;
+    if let Some(motion) = read_dahua_motion(client, channel) {
+        supported.push("motion");
+        settings.insert("motion".to_owned(), motion);
+    }
+    let _ = remaining_timeout(deadline)?;
+    if let Some(ptz) = read_dahua_ptz(client, channel) {
+        supported.push("ptz");
+        settings.insert("ptz".to_owned(), ptz);
+    }
+    Ok(DeviceSnapshot {
+        protocol: CameraProtocol::Dahua,
+        supported_sections: supported,
+        settings,
+    })
+}
+
+fn dahua_stream_json(
+    id: String,
+    slot: &'static str,
+    index: u32,
+    stream: &::dahua::record::StreamFormat,
+) -> Value {
+    json!({
+        "id": id,
+        "slot": slot,
+        "index": index,
+        "enabled": stream.video.enabled,
+        "codec": stream.video.compression,
+        "width": stream.video.width,
+        "height": stream.video.height,
+        "fps": stream.video.fps,
+        "bitrate_kbps": stream.video.bitrate_kbps,
+        "gov_length": stream.video.gop,
+        "audio_enabled": stream.audio.enabled,
+        "audio_codec": stream.audio.compression,
+        "audio_sample_rate_hz": stream.audio.sample_rate_hz,
+    })
+}
+
+fn read_dahua_encoder(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+) -> Option<Value> {
+    let encode = client.encode_config().ok()?;
+    let ch = encode.channel(channel)?;
+    let mut streams = Vec::new();
+    for (&index, stream) in &ch.main_formats {
+        let id = if index == 0 {
+            "main".to_owned()
+        } else {
+            format!("main_{index}")
+        };
+        streams.push(dahua_stream_json(id, "MainFormat", index, stream));
+    }
+    for (&index, stream) in &ch.extra_formats {
+        let id = if index == 0 {
+            "sub".to_owned()
+        } else {
+            format!("extra_{index}")
+        };
+        streams.push(dahua_stream_json(id, "ExtraFormat", index, stream));
+    }
+    let caps = client.encode_caps(Some(channel)).ok();
+    let ch_caps = caps.as_ref().and_then(|c| c.channel(channel));
+    let resolutions = ch_caps.map(|c| {
+        c.resolutions
+            .iter()
+            .map(|(w, h)| format!("{w}x{h}"))
+            .collect::<Vec<_>>()
+    });
+    Some(json!({
+        "streams": streams,
+        "capabilities": {
+            "video_codecs": ch_caps.map(|c| c.video_compressions.clone()),
+            "resolutions": resolutions,
+            "fps_max": ch_caps.and_then(|c| c.fps_max),
+            "audio_codecs": ch_caps.map(|c| c.audio_compressions.clone()),
+        },
+        "ranges": {
+            "width": [1, DAHUA_DIMENSION_MAX],
+            "height": [1, DAHUA_DIMENSION_MAX],
+            "fps": [1, DAHUA_FPS_MAX],
+            "bitrate_kbps": [1, DAHUA_BITRATE_KBPS_MAX],
+            "gov_length": [1, DAHUA_GOV_LENGTH_MAX],
+        },
+    }))
+}
+
+fn read_dahua_imaging(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+) -> Option<Value> {
+    let colors = client.video_color_config().ok()?;
+    let color = colors.channel(channel)?;
+    Some(json!({
+        "brightness": color.brightness,
+        "contrast": color.contrast,
+        "saturation": color.saturation,
+        "hue": color.hue,
+        "ranges": {
+            "brightness": [0, DAHUA_COLOR_VALUE_MAX],
+            "contrast": [0, DAHUA_COLOR_VALUE_MAX],
+            "saturation": [0, DAHUA_COLOR_VALUE_MAX],
+            "hue": [0, DAHUA_COLOR_VALUE_MAX],
+        },
+    }))
+}
+
+fn read_dahua_motion(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+) -> Option<Value> {
+    let config = client.motion_detect_config().ok()?;
+    let motion = config.channel(channel)?;
+    Some(json!({
+        "enabled": motion.enabled,
+        "sensitivity": motion.sensitivity,
+        "ranges": { "sensitivity": [0, DAHUA_SENSITIVITY_MAX] },
+    }))
+}
+
+fn read_dahua_ptz(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+) -> Option<Value> {
+    let caps = client.ptz_capabilities(channel).ok()?;
+    if !caps.supported {
+        return None;
+    }
+    let presets = caps
+        .presets
+        .iter()
+        .map(|preset| json!({ "id": preset.index, "name": preset.name }))
+        .collect::<Vec<_>>();
+    Some(json!({
+        "pan_tilt": caps.supports_pan_tilt,
+        "zoom": caps.supports_zoom,
+        "presets": presets,
+    }))
+}
+
+#[derive(Default)]
+struct DahuaPlan {
+    encoder_requests: Vec<::dahua::Request>,
+    imaging_requests: Vec<::dahua::Request>,
+    motion_requests: Vec<::dahua::Request>,
+    sections: Vec<String>,
+    unsupported: Vec<String>,
+    diff_before: Map<String, Value>,
+    diff_after: Map<String, Value>,
+    restart_expected: bool,
+}
+
+fn update_dahua_settings(
+    camera: &CameraEntry,
+    requested: &Map<String, Value>,
+    dry_run: bool,
+    deadline: Instant,
+) -> Result<UpdateOutcome, PartialWriteError> {
+    let (mut client, route) =
+        open_dahua_client(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let plan = build_dahua_plan(&mut client, route.channel, requested, deadline)
+        .map_err(PartialWriteError::from_error)?;
+    if dry_run {
+        return Ok(UpdateOutcome {
+            validated: !plan.sections.is_empty(),
+            diff_before: plan.diff_before,
+            diff_after: plan.diff_after,
+            unsupported: plan.unsupported,
+            applied_sections: plan.sections,
+            verified_settings: Map::new(),
+            warnings: Vec::new(),
+            restart_or_reconnect_expected: plan.restart_expected,
+        });
+    }
+    if plan.sections.is_empty() {
+        return Err(PartialWriteError::from_error(ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "none of the requested sections are writable on this Dahua camera",
+        )));
+    }
+    apply_dahua_plan(&mut client, &plan, deadline)?;
+    let (verified_map, warnings) = collect_verified_sections(
+        read_dahua_snapshot(&mut client, route.channel, deadline),
+        &plan.sections,
+    );
+    Ok(UpdateOutcome {
+        validated: true,
+        diff_before: plan.diff_before,
+        diff_after: plan.diff_after,
+        unsupported: plan.unsupported,
+        applied_sections: plan.sections,
+        verified_settings: verified_map,
+        warnings,
+        restart_or_reconnect_expected: plan.restart_expected,
+    })
+}
+
+fn build_dahua_plan(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+    requested: &Map<String, Value>,
+    deadline: Instant,
+) -> Result<DahuaPlan, ControlCommandError> {
+    let mut plan = DahuaPlan::default();
+    for (section, value) in requested {
+        let _ = remaining_timeout(deadline)?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
+        match section.as_str() {
+            "encoder" => plan_dahua_encoder(client, channel, obj, &mut plan)?,
+            "imaging" => plan_dahua_imaging(client, channel, obj, &mut plan)?,
+            "motion" => plan_dahua_motion(client, channel, obj, &mut plan)?,
+            _ => plan.unsupported.push(section.clone()),
+        }
+    }
+    Ok(plan)
+}
+
+#[derive(Clone, Copy)]
+enum DahuaStreamTarget {
+    Main,
+    Sub,
+    All,
+}
+
+struct DahuaEncoderRequest {
+    stream: DahuaStreamTarget,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    bitrate_kbps: Option<u32>,
+    keyframe_spec: Option<KeyframeSpec>,
+}
+
+fn parse_dahua_encoder_request(
+    obj: &Map<String, Value>,
+) -> Result<DahuaEncoderRequest, ControlCommandError> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "stream",
+            "width",
+            "height",
+            "fps",
+            "bitrate_kbps",
+            "gov_length",
+            "keyframe_interval_secs",
+            "keyframe_interval",
+        ],
+        "encoder",
+    )?;
+    let width = optional_u32_range(obj, "width", 1, DAHUA_DIMENSION_MAX)?;
+    let height = optional_u32_range(obj, "height", 1, DAHUA_DIMENSION_MAX)?;
+    let fps = optional_u32_range(obj, "fps", 1, DAHUA_FPS_MAX)?;
+    let bitrate_kbps = optional_u32_range(obj, "bitrate_kbps", 1, DAHUA_BITRATE_KBPS_MAX)?;
+    let keyframe_spec = parse_keyframe_spec(obj, DAHUA_GOV_LENGTH_MAX)?;
+    if width.is_none()
+        && height.is_none()
+        && fps.is_none()
+        && bitrate_kbps.is_none()
+        && keyframe_spec.is_none()
+    {
+        return Err(invalid(
+            "encoder update must specify video or keyframe settings",
+        ));
+    }
+    let has_video_override =
+        width.is_some() || height.is_some() || fps.is_some() || bitrate_kbps.is_some();
+    let stream = match optional_enum_str(obj, "stream", &["main", "sub", "all"])?.as_deref() {
+        Some("main") => DahuaStreamTarget::Main,
+        Some("sub") => DahuaStreamTarget::Sub,
+        Some("all") => DahuaStreamTarget::All,
+        None if has_video_override => DahuaStreamTarget::Main,
+        None => DahuaStreamTarget::All,
+        Some(_) => unreachable!("validated stream enum"),
+    };
+    Ok(DahuaEncoderRequest {
+        stream,
+        width,
+        height,
+        fps,
+        bitrate_kbps,
+        keyframe_spec,
+    })
+}
+
+fn plan_dahua_encoder(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+    obj: &Map<String, Value>,
+    plan: &mut DahuaPlan,
+) -> Result<(), ControlCommandError> {
+    let req = parse_dahua_encoder_request(obj)?;
+    let encode = client
+        .encode_config()
+        .map_err(|_| unavailable("Dahua Encode query failed"))?;
+    let ch_encode = encode
+        .channel(channel)
+        .ok_or_else(|| unavailable("Dahua channel Encode configuration is unavailable"))?;
+    let targets = match req.stream {
+        DahuaStreamTarget::Main => vec![("main", "MainFormat", ch_encode.main())],
+        DahuaStreamTarget::Sub => vec![("sub", "ExtraFormat", ch_encode.sub())],
+        DahuaStreamTarget::All => vec![
+            ("main", "MainFormat", ch_encode.main()),
+            ("sub", "ExtraFormat", ch_encode.sub()),
+        ],
+    };
+    let (mut before_streams, mut after_streams) = (Vec::new(), Vec::new());
+    let ch_idx = channel.zero_based_index();
+    for (label, slot, current_opt) in targets {
+        let Some(current) = current_opt else {
+            continue;
+        };
+        let (before, after, built) = build_dahua_stream_patch(label, slot, ch_idx, current, &req)?;
+        before_streams.push(before);
+        after_streams.push(after);
+        if let Some(request) = built {
+            plan.encoder_requests.push(request);
+            plan.restart_expected = true;
+        }
+    }
+    if before_streams.is_empty() {
+        plan.unsupported.push("encoder".to_owned());
+        return Ok(());
+    }
+    plan.diff_before
+        .insert("encoder".to_owned(), json!({ "streams": before_streams }));
+    plan.diff_after
+        .insert("encoder".to_owned(), json!({ "streams": after_streams }));
+    plan.sections.push("encoder".to_owned());
+    Ok(())
+}
+
+fn build_dahua_stream_patch(
+    label: &str,
+    slot: &'static str,
+    ch_idx: u32,
+    current: &::dahua::record::StreamFormat,
+    req: &DahuaEncoderRequest,
+) -> Result<(Value, Value, Option<::dahua::Request>), ControlCommandError> {
+    let before = dahua_stream_json(label.to_owned(), slot, 0, current);
+    let mut next = current.clone();
+    let mut pairs = Vec::new();
+    let prefix = format!("Encode[{ch_idx}].{slot}[0].Video");
+    if req.width.is_some() || req.height.is_some() {
+        let width = req
+            .width
+            .or(current.video.width)
+            .ok_or_else(|| invalid("encoder.width is required"))?;
+        let height = req
+            .height
+            .or(current.video.height)
+            .ok_or_else(|| invalid("encoder.height is required"))?;
+        next.video.width = Some(width);
+        next.video.height = Some(height);
+        pairs.push(format!("{prefix}.Width={width}"));
+        pairs.push(format!("{prefix}.Height={height}"));
+        pairs.push(format!("{prefix}.Resolution={width}x{height}"));
+    }
+    if let Some(fps) = req.fps {
+        next.video.fps = Some(fps);
+        pairs.push(format!("{prefix}.FPS={fps}"));
+    }
+    if let Some(bitrate) = req.bitrate_kbps {
+        next.video.bitrate_kbps = Some(bitrate);
+        pairs.push(format!("{prefix}.BitRate={bitrate}"));
+    }
+    if let Some(spec) = req.keyframe_spec {
+        let gov = compute_dahua_target_gov(spec, next.video.fps);
+        next.video.gop = Some(gov);
+        pairs.push(format!("{prefix}.GOP={gov}"));
+    }
+    let request = if pairs.is_empty() {
+        None
+    } else {
+        let uri = format!(
+            "/cgi-bin/configManager.cgi?action=setConfig&{}",
+            pairs.join("&")
+        );
+        Some(
+            ::dahua::Request::get(uri)
+                .map_err(|_| invalid("Dahua encoder update parameters are invalid"))?,
+        )
+    };
+    let after = dahua_stream_json(label.to_owned(), slot, 0, &next);
+    Ok((before, after, request))
+}
+
+fn compute_dahua_target_gov(spec: KeyframeSpec, fps: Option<u32>) -> u32 {
+    match spec {
+        KeyframeSpec::GovLength(gov) => gov.clamp(1, DAHUA_GOV_LENGTH_MAX),
+        KeyframeSpec::Lowest => 1,
+        KeyframeSpec::IntervalSecs(secs) => {
+            let effective_fps = fps.filter(|value| *value > 0).unwrap_or(1);
+            secs.saturating_mul(effective_fps)
+                .clamp(1, DAHUA_GOV_LENGTH_MAX)
+        }
+    }
+}
+
+fn plan_dahua_imaging(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+    obj: &Map<String, Value>,
+    plan: &mut DahuaPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(
+        obj,
+        &["brightness", "contrast", "saturation", "hue"],
+        "imaging",
+    )?;
+    let brightness = optional_u32_range(obj, "brightness", 0, DAHUA_COLOR_VALUE_MAX)?;
+    let contrast = optional_u32_range(obj, "contrast", 0, DAHUA_COLOR_VALUE_MAX)?;
+    let saturation = optional_u32_range(obj, "saturation", 0, DAHUA_COLOR_VALUE_MAX)?;
+    let hue = optional_u32_range(obj, "hue", 0, DAHUA_COLOR_VALUE_MAX)?;
+    if brightness.is_none() && contrast.is_none() && saturation.is_none() && hue.is_none() {
+        return Err(invalid(
+            "imaging update must specify brightness, contrast, saturation, or hue",
+        ));
+    }
+    let before = read_dahua_imaging(client, channel)
+        .ok_or_else(|| unavailable("Dahua VideoColor configuration is unavailable"))?;
+    let mut after = before.clone();
+    let ch_idx = channel.zero_based_index();
+    let mut pairs = Vec::new();
+    for (json_key, cgi_key, value) in [
+        ("brightness", "Brightness", brightness),
+        ("contrast", "Contrast", contrast),
+        ("saturation", "Saturation", saturation),
+        ("hue", "Hue", hue),
+    ] {
+        if let Some(val) = value {
+            after[json_key] = json!(val);
+            pairs.push(format!("VideoColor[{ch_idx}][0].{cgi_key}={val}"));
+        }
+    }
+    let uri = format!(
+        "/cgi-bin/configManager.cgi?action=setConfig&{}",
+        pairs.join("&")
+    );
+    let request = ::dahua::Request::get(uri)
+        .map_err(|_| invalid("Dahua imaging update parameters are invalid"))?;
+    plan.imaging_requests.push(request);
+    plan.diff_before.insert("imaging".to_owned(), before);
+    plan.diff_after.insert("imaging".to_owned(), after);
+    plan.sections.push("imaging".to_owned());
+    Ok(())
+}
+
+fn plan_dahua_motion(
+    client: &mut ::dahua::blocking::Client,
+    channel: ::dahua::Channel,
+    obj: &Map<String, Value>,
+    plan: &mut DahuaPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["enabled", "sensitivity"], "motion")?;
+    let enabled = optional_bool(obj, "enabled")?;
+    let sensitivity = optional_u32_range(obj, "sensitivity", 0, DAHUA_SENSITIVITY_MAX)?;
+    if enabled.is_none() && sensitivity.is_none() {
+        return Err(invalid("motion update must specify enabled or sensitivity"));
+    }
+    let before = read_dahua_motion(client, channel)
+        .ok_or_else(|| unavailable("Dahua MotionDetect configuration is unavailable"))?;
+    let mut after = before.clone();
+    let ch_idx = channel.zero_based_index();
+    if let Some(flag) = enabled {
+        after["enabled"] = Value::Bool(flag);
+        let request = ::dahua::Request::set_motion_detect_enable(channel, flag)
+            .map_err(|_| invalid("Dahua motion enabled value is invalid"))?;
+        plan.motion_requests.push(request);
+    }
+    if let Some(sens) = sensitivity {
+        after["sensitivity"] = json!(sens);
+        let uri = format!(
+            "/cgi-bin/configManager.cgi?action=setConfig&MotionDetect[{ch_idx}].MotionDetectWindow[0].Sensitive={sens}"
+        );
+        let request = ::dahua::Request::get(uri)
+            .map_err(|_| invalid("Dahua motion sensitivity value is invalid"))?;
+        plan.motion_requests.push(request);
+    }
+    plan.diff_before.insert("motion".to_owned(), before);
+    plan.diff_after.insert("motion".to_owned(), after);
+    plan.sections.push("motion".to_owned());
+    Ok(())
+}
+
+fn apply_dahua_plan(
+    client: &mut ::dahua::blocking::Client,
+    plan: &DahuaPlan,
+    deadline: Instant,
+) -> Result<(), PartialWriteError> {
+    let mut applied = Vec::new();
+    for (section, requests, msg) in [
+        (
+            "encoder",
+            &plan.encoder_requests,
+            "Dahua encoder write failed",
+        ),
+        (
+            "imaging",
+            &plan.imaging_requests,
+            "Dahua imaging write failed",
+        ),
+        ("motion", &plan.motion_requests, "Dahua motion write failed"),
+    ] {
+        for request in requests {
+            let _ = remaining_timeout(deadline)
+                .map_err(|err| PartialWriteError::at_section(applied.clone(), section, err))?;
+            client.command(request).map_err(|_| {
+                PartialWriteError::at_section(applied.clone(), section, unavailable(msg))
+            })?;
+            record_applied_section(&mut applied, section);
+        }
+    }
+    Ok(())
 }
 
 struct OnvifMediaEndpoint {
@@ -5484,5 +6129,185 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(mjpeg_bad._http_status, 400);
+    }
+
+    fn dahua_fixture() -> (
+        test_dahua::FakeDahua,
+        ServerState,
+        FacadeSender<RouterMessage>,
+        String,
+    ) {
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ptz())
+            .credentials("operator", SENTINEL_SECRET)
+            .start()
+            .unwrap();
+        let port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "dahua-ptz");
+        cfg.manufacturer = Some("Dahua".to_owned());
+        cfg.http_port = Some(port);
+        let (state, router_tx, camera_id) = build_state(cfg, None);
+        (fake, state, router_tx, camera_id)
+    }
+
+    #[test]
+    fn mcp_device_dahua_read_dry_run_policy_and_write_readback() {
+        let (fake, state, router_tx, camera_id) = dahua_fixture();
+        let admin = admin_principal();
+        let viewer = user_principal(&state);
+
+        let read = get_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(read["protocol"], "dahua");
+        assert!(!read.to_string().contains(SENTINEL_SECRET));
+        let sections = read["supported_sections"].as_array().unwrap();
+        for expected in ["encoder", "imaging", "motion", "ptz"] {
+            assert!(sections.iter().any(|s| s == expected), "missing {expected}");
+        }
+        assert_eq!(read["settings"]["motion"]["enabled"], true);
+        assert_eq!(read["settings"]["encoder"]["streams"][0]["fps"], 30);
+        assert!(
+            !read["settings"]["encoder"]["capabilities"]["video_codecs"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !read["settings"]["encoder"]["capabilities"]["resolutions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let dry_run = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({
+                "dry_run": true,
+                "settings": {
+                    "motion": { "enabled": false, "sensitivity": 72 },
+                    "imaging": { "brightness": 55, "contrast": 60 },
+                    "encoder": { "stream": "main", "width": 1280, "height": 720, "fps": 25, "bitrate_kbps": 2048, "gov_length": 50 }
+                }
+            }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(dry_run["dry_run"], true);
+        assert_eq!(dry_run["validated"], true);
+        assert!(fake.config_writes().is_empty());
+
+        let policy_denied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "motion": { "enabled": false } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: false,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(policy_denied._http_status, 403);
+
+        let viewer_denied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &viewer,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "motion": { "enabled": false } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(viewer_denied._http_status, 403);
+
+        let excluded = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "dry_run": false, "settings": { "password": "secret" } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(excluded._http_status, 403);
+
+        let applied = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({
+                "dry_run": false,
+                "settings": {
+                    "motion": { "enabled": false, "sensitivity": 72 },
+                    "imaging": { "brightness": 55, "contrast": 60 },
+                    "encoder": { "stream": "main", "width": 1280, "height": 720, "fps": 25, "bitrate_kbps": 2048, "gov_length": 50 }
+                }
+            }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(applied["applied"], true);
+        assert!(applied["verified_settings"].is_object());
+        assert!(!fake.config_writes().is_empty());
+
+        let after = get_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({}),
+            future_deadline(),
+        )
+        .unwrap();
+        assert_eq!(after["settings"]["motion"]["enabled"], false);
+        assert_eq!(after["settings"]["motion"]["sensitivity"], 72);
+        assert_eq!(after["settings"]["imaging"]["brightness"], 55);
+        assert_eq!(after["settings"]["encoder"]["streams"][0]["width"], 1280);
+        assert_eq!(after["settings"]["encoder"]["streams"][0]["height"], 720);
+        assert_eq!(after["settings"]["encoder"]["streams"][0]["fps"], 25);
+
+        let bad_fps = update_camera_device_settings(
+            &state,
+            &router_tx,
+            &admin,
+            &camera_id,
+            &json!({ "settings": { "encoder": { "stream": "main", "fps": 240 } } }),
+            McpDeviceWritePolicy {
+                allow_camera_device_writes: true,
+            },
+            false,
+            future_deadline(),
+        )
+        .unwrap_err();
+        assert_eq!(bad_fps._http_status, 400);
     }
 }

@@ -146,6 +146,9 @@ fn run(state: &ServerState) {
         if current(state, &entry) {
             state.probe_hikvision_capabilities(entry.configuration.ip);
         }
+        if current(state, &entry) {
+            state.probe_dahua_capabilities(entry.configuration.ip);
+        }
     }
 }
 
@@ -159,6 +162,9 @@ pub(super) fn forget_removed_audio(state: &ServerState, source_id: &str) {
     };
     camera.control_revision = std::sync::Arc::new(());
     camera.info.capabilities.two_way_audio = false;
+    if let Some(report) = &mut camera.dahua {
+        report.talkback = None;
+    }
     if camera.info.is_reolink {
         camera.reolink_talk_permitted = false;
         camera.reolink_profile_verified = false;

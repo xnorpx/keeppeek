@@ -1,3 +1,4 @@
+pub mod dahua;
 pub mod events;
 mod hikvision;
 mod network;
@@ -669,6 +670,7 @@ fn discover_scoped(
         let tx = batch_tx.clone();
         scope.spawn(move || {
             let reolink = reolink::Reolink;
+            let dahua = dahua::Dahua;
             let cameras = run_onvif(duration, listeners, cancelled)
                 .map(|devices| {
                     devices
@@ -680,6 +682,8 @@ fn discover_scoped(
                                 ip: device.ip,
                                 brand: if reolink.claims_device(name, hardware) {
                                     reolink.name()
+                                } else if dahua.claims_device(name, hardware) {
+                                    dahua.name()
                                 } else {
                                     "unknown"
                                 },
@@ -1722,6 +1726,7 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                 continue;
             }
 
+            let mut dahua_enriched_on_fallback = false;
             let mut camera = match query_onvif(config) {
                 Ok(cam) => cam,
                 Err(error) if config.has_manual_rtsp_urls() => {
@@ -1731,6 +1736,25 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                         "ONVIF query failed; using configured RTSP URLs",
                     );
                     configured_camera(config)
+                }
+                Err(error) if dahua::is_explicit_dahua_config(config) => {
+                    let mut cam = configured_camera(config);
+                    if dahua::enrich_camera_checked(&mut cam)
+                        && cam
+                            .profiles
+                            .iter()
+                            .any(|profile| profile.stream_uri.is_some())
+                    {
+                        dahua_enriched_on_fallback = true;
+                        cam
+                    } else {
+                        tracing::warn!(
+                            ip = %config.ip,
+                            %error,
+                            "ONVIF and Dahua CGI query failed"
+                        );
+                        continue;
+                    }
                 }
                 Err(e) => {
                     tracing::warn!("ONVIF query failed for {}: {}", config.ip, e);
@@ -1805,6 +1829,8 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                         tracing::warn!("Reolink HTTP API failed for {}: {}", config.ip, e);
                     }
                 }
+            } else if !dahua_enriched_on_fallback && dahua::should_enrich(&camera) {
+                dahua::enrich_camera(&mut camera);
             }
 
             camera

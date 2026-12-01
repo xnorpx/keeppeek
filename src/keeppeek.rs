@@ -1236,7 +1236,9 @@ impl KeepPeekLoop {
             camera.config.events.mode,
             EventMode::Auto | EventMode::Vendor
         );
-        let known_vendor = camera.is_reolink || crate::isapi::Route::for_camera(camera).is_some();
+        let known_vendor = camera.is_reolink
+            || crate::isapi::Route::for_camera(camera).is_some()
+            || crate::dahua::Route::for_camera(camera).is_some();
         let event_shutdown = self.camera_workers[&camera.config.ip]
             .event_shutdown
             .clone();
@@ -1271,6 +1273,8 @@ impl KeepPeekLoop {
         if vendor {
             if camera.is_reolink && matches!(route, CameraRoute::Retina(_)) {
                 self.add_reolink_event_camera(camera);
+            } else if crate::dahua::Route::for_camera(camera).is_some() {
+                self.add_dahua_event_camera(camera);
             } else if !camera.is_reolink {
                 self.add_isapi_event_camera(camera);
             }
@@ -1379,6 +1383,66 @@ impl KeepPeekLoop {
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(camera_ip = %camera.config.ip, %error, "unable to start ISAPI event worker");
+            }
+        }
+    }
+
+    fn add_dahua_event_camera(&mut self, camera: &Camera) {
+        let workers = self
+            .camera_workers
+            .get_mut(&camera.config.ip)
+            .expect("camera workers were registered before event startup");
+        let events = Some(self.health.events.clone());
+        let privacy = Some(self.privacy.clone().unwrap_or_default());
+        let result = if camera.config.events.mode == crate::cameras::events::EventMode::Auto {
+            let fallback_camera = camera.clone();
+            let sent = self.tx.clone();
+            let registry = self.health.events.clone();
+            let fallback_privacy = self.privacy.clone().unwrap_or_default();
+            let shutdown = workers.event_shutdown.clone();
+            crate::dahua::spawn_with_context(
+                camera,
+                self.tx.clone(),
+                self.storage.clone(),
+                events,
+                privacy,
+                shutdown.clone(),
+                move || {
+                    tracing::info!(camera_ip = %fallback_camera.config.ip, "Dahua CGI events unsupported; switching to generic ONVIF events");
+                    match crate::camera_events::spawn(
+                        &fallback_camera,
+                        sent,
+                        registry,
+                        fallback_privacy,
+                        shutdown,
+                    ) {
+                        Ok(handles) => {
+                            for handle in handles {
+                                if handle.join().is_err() {
+                                    tracing::warn!("generic fallback event worker panicked");
+                                }
+                            }
+                        }
+                        Err(_) => tracing::warn!("unable to start generic fallback event workers"),
+                    }
+                },
+            )
+        } else {
+            crate::dahua::spawn_with_context(
+                camera,
+                self.tx.clone(),
+                self.storage.clone(),
+                events,
+                privacy,
+                workers.event_shutdown.clone(),
+                || {},
+            )
+        };
+        match result {
+            Ok(Some(handle)) => workers.event_handles.push(handle),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(camera_ip = %camera.config.ip, %error, "unable to start Dahua event worker");
             }
         }
     }
@@ -1527,8 +1591,17 @@ impl KeepPeekLoop {
                 transport,
                 video_meta,
                 http_port: camera.config.http_port.or(camera.ports.http).unwrap_or(80),
-                talkback_channel: crate::isapi::Route::for_camera(camera)
-                    .map(|route| route.channel),
+                talkback: crate::isapi::Route::for_camera(camera)
+                    .map(|route| crate::rtsp::VendorTalkback::Hikvision {
+                        channel: route.channel,
+                    })
+                    .or_else(|| {
+                        crate::dahua::Route::for_camera(camera).map(|route| {
+                            crate::rtsp::VendorTalkback::Dahua {
+                                channel: route.channel.one_based(),
+                            }
+                        })
+                    }),
                 storage: self.storage.clone(),
                 live: self.live.clone(),
                 health: self.health.clone(),

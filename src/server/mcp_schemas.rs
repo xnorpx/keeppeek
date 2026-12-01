@@ -69,7 +69,7 @@ fn user_tool_definitions() -> Vec<ToolDefinition> {
                     "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "source_preference": {
                         "type": "string",
-                        "enum": ["auto", "live", "isapi", "onvif", "reolink", "latest_event"]
+                        "enum": ["auto", "live", "isapi", "dahua", "onvif", "reolink", "latest_event"]
                     }
                 },
                 "additionalProperties": false
@@ -270,7 +270,7 @@ fn admin_onboarding_tool_definitions() -> Vec<ToolDefinition> {
         ),
         tool_def(
             "get_camera_device_settings",
-            "Inspect live on-camera hardware settings and supported sections via Reolink, Hikvision ISAPI, or ONVIF.",
+            "Inspect live on-camera hardware settings and supported sections via Reolink, Hikvision ISAPI, Dahua CGI, or ONVIF.",
             single_string_arg_schema("camera_id", 256),
             open_world_read,
         ),

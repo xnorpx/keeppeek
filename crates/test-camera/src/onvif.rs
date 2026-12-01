@@ -36,6 +36,8 @@ impl ProfileDescription {
 pub struct CameraDescription {
     pub(crate) manufacturer: String,
     pub(crate) model: String,
+    pub(crate) firmware: String,
+    pub(crate) serial: String,
     pub(crate) main: ProfileDescription,
     pub(crate) sub: ProfileDescription,
 }
@@ -108,9 +110,27 @@ fn get_services(request: &Request) -> String {
 
 fn get_device_information(camera: &CameraDescription) -> String {
     soap(&format!(
-        "<tds:GetDeviceInformationResponse><tds:Manufacturer>{}</tds:Manufacturer><tds:Model>{}</tds:Model><tds:FirmwareVersion>test-camera</tds:FirmwareVersion><tds:SerialNumber>TESTCAMERA0001</tds:SerialNumber><tds:HardwareId>test-camera</tds:HardwareId></tds:GetDeviceInformationResponse>",
-        camera.manufacturer, camera.model
+        "<tds:GetDeviceInformationResponse><tds:Manufacturer>{}</tds:Manufacturer><tds:Model>{}</tds:Model><tds:FirmwareVersion>{}</tds:FirmwareVersion><tds:SerialNumber>{}</tds:SerialNumber><tds:HardwareId>test-camera</tds:HardwareId></tds:GetDeviceInformationResponse>",
+        xml_escape(&camera.manufacturer),
+        xml_escape(&camera.model),
+        xml_escape(&camera.firmware),
+        xml_escape(&camera.serial),
     ))
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn get_hostname() -> String {

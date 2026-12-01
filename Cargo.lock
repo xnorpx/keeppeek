@@ -1436,6 +1436,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dahua"
+version = "0.1.0"
+dependencies = [
+ "digest_auth",
+ "httparse",
+ "mime",
+ "rand 0.10.4",
+ "serde_json",
+ "test-dahua",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3417,6 +3431,7 @@ dependencies = [
  "crossterm",
  "csv",
  "ctrlc",
+ "dahua",
  "flate2",
  "fs4",
  "h264-reader",
@@ -3468,6 +3483,7 @@ dependencies = [
  "str0m-aws-lc-rs",
  "subtle",
  "sysinfo",
+ "test-dahua",
  "test-frame",
  "test-hikvision",
  "time",
@@ -7238,11 +7254,25 @@ dependencies = [
  "schema",
  "serde_json",
  "tempfile",
+ "test-dahua",
  "test-hikvision",
  "tracing",
  "tracing-subscriber",
  "uuid",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "test-dahua"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "digest_auth",
+ "httparse",
+ "image",
+ "subtle",
+ "ureq",
+ "url",
 ]
 
 [[package]]

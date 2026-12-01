@@ -635,6 +635,12 @@ pub fn probe_rtsp_video(
     anyhow::bail!("RTSP endpoint ended before delivering a video keyframe")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VendorTalkback {
+    Hikvision { channel: u32 },
+    Dahua { channel: u32 },
+}
+
 pub struct RtspLoop {
     pub(crate) timing_camera_id: Option<uuid::Uuid>,
     pub camera_ip: IpAddr,
@@ -642,7 +648,7 @@ pub struct RtspLoop {
     pub camera_brand: Option<String>,
     pub camera_port: u16,
     pub http_port: u16,
-    pub talkback_channel: Option<u32>,
+    pub talkback: Option<VendorTalkback>,
     pub stream: StreamKind,
     pub rtsp_url: String,
     pub username: String,
@@ -817,13 +823,13 @@ impl RtspLoop {
             .collect();
         let mut video_deadline = Instant::now() + MEDIA_IDLE_TIMEOUT;
         let mut reported_unsupported_recording_audio = false;
-        let mut talkback = HikvisionTalkback::default();
+        let mut talkback = VendorTalkbackState::default();
 
         let result = loop {
             if self.shutdown.is_cancelled() {
                 break Ok(());
             }
-            self.drive_hikvision_talkback(&mut talkback);
+            self.drive_talkback(&mut talkback);
             let item = match driver.next_item(&self.shutdown, Some(video_deadline)) {
                 Ok(Some(item)) => item,
                 Ok(None) => break Ok(()),
@@ -1033,6 +1039,165 @@ impl RtspLoop {
 const TALKBACK_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const TALKBACK_RETRY_MAX: Duration = Duration::from_secs(30);
 
+const fn talkback_backoff_duration(consecutive_failures: u32) -> Duration {
+    let shift = consecutive_failures.saturating_sub(1);
+    let secs = TALKBACK_RETRY_INITIAL
+        .as_secs()
+        .saturating_mul(1_u64 << shift);
+    let max_secs = TALKBACK_RETRY_MAX.as_secs();
+    if secs > max_secs {
+        TALKBACK_RETRY_MAX
+    } else {
+        Duration::from_secs(secs)
+    }
+}
+
+fn talkback_in_backoff(
+    failed_route: Option<&TalkbackRoute>,
+    retry_after: Option<Instant>,
+    route: &TalkbackRoute,
+    now: Instant,
+) -> bool {
+    failed_route.is_some_and(|failed| failed.matches(route))
+        && retry_after.is_some_and(|until| now < until)
+}
+
+fn talkback_record_failure(
+    live: &Publisher,
+    source_id: &str,
+    route: &TalkbackRoute,
+    failed_route: &mut Option<TalkbackRoute>,
+    retry_after: &mut Option<Instant>,
+    consecutive_failures: &mut u32,
+    now: Instant,
+) {
+    *consecutive_failures = consecutive_failures.saturating_add(1).min(6);
+    let backoff = talkback_backoff_duration(*consecutive_failures);
+    *failed_route = Some(route.clone());
+    *retry_after = Some(now + backoff);
+    live.fail_talkback_route(source_id, route);
+}
+
+struct TalkbackRetryState<'a> {
+    failed_route: &'a mut Option<TalkbackRoute>,
+    retry_after: &'a mut Option<Instant>,
+    consecutive_failures: &'a mut u32,
+}
+
+enum TalkbackStep {
+    Noop,
+    Close,
+    Send {
+        close_previous: bool,
+        route: TalkbackRoute,
+        frame: WebRtcAudioFrame,
+    },
+}
+
+fn prepare_talkback_frame(
+    rtsp: &RtspLoop,
+    live: &Publisher,
+    source_id: &str,
+    active_route: Option<&TalkbackRoute>,
+    retry: TalkbackRetryState<'_>,
+    now: Instant,
+) -> TalkbackStep {
+    if rtsp.stream != StreamKind::Main || !live.talkback_is_armed(source_id) {
+        *retry.failed_route = None;
+        *retry.retry_after = None;
+        *retry.consecutive_failures = 0;
+        return TalkbackStep::Close;
+    }
+    let close_previous =
+        active_route.is_some_and(|route| !live.talkback_route_is_current(source_id, route));
+    let retained_route = if close_previous { None } else { active_route };
+    let Some((route, frame)) = live.take_routed_talkback_audio(source_id, retained_route) else {
+        return if close_previous {
+            TalkbackStep::Close
+        } else {
+            TalkbackStep::Noop
+        };
+    };
+    if talkback_in_backoff(retry.failed_route.as_ref(), *retry.retry_after, &route, now) {
+        return if close_previous {
+            TalkbackStep::Close
+        } else {
+            TalkbackStep::Noop
+        };
+    }
+    if !retry
+        .failed_route
+        .as_ref()
+        .is_some_and(|failed| failed.matches(&route))
+    {
+        *retry.failed_route = None;
+        *retry.retry_after = None;
+        *retry.consecutive_failures = 0;
+    }
+    if frame.codec != WebRtcAudioCodec::PcmS16Le
+        || frame.sample_rate_hz != 8_000
+        || frame.channel_count != 1
+    {
+        talkback_record_failure(
+            live,
+            source_id,
+            &route,
+            retry.failed_route,
+            retry.retry_after,
+            retry.consecutive_failures,
+            now,
+        );
+        return TalkbackStep::Close;
+    }
+    TalkbackStep::Send {
+        close_previous,
+        route,
+        frame,
+    }
+}
+
+#[derive(Default)]
+enum VendorTalkbackState {
+    #[default]
+    Idle,
+    Hikvision(Box<HikvisionTalkback>),
+    Dahua(DahuaTalkback),
+}
+
+impl VendorTalkbackState {
+    fn close(&mut self, ip: IpAddr) {
+        match self {
+            Self::Idle => {}
+            Self::Hikvision(state) => state.close(ip),
+            Self::Dahua(state) => state.close(ip),
+        }
+    }
+
+    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
+        match rtsp.talkback {
+            Some(VendorTalkback::Hikvision { .. }) => {
+                if !matches!(self, Self::Hikvision(_)) {
+                    self.close(rtsp.camera_ip);
+                    *self = Self::Hikvision(Box::default());
+                }
+                if let Self::Hikvision(state) = self {
+                    state.drive(rtsp, now);
+                }
+            }
+            Some(VendorTalkback::Dahua { .. }) => {
+                if !matches!(self, Self::Dahua(_)) {
+                    self.close(rtsp.camera_ip);
+                    *self = Self::Dahua(DahuaTalkback::default());
+                }
+                if let Self::Dahua(state) = self {
+                    state.drive(rtsp, now);
+                }
+            }
+            None => self.close(rtsp.camera_ip),
+        }
+    }
+}
+
 #[derive(Default)]
 struct HikvisionTalkback {
     route: Option<TalkbackRoute>,
@@ -1067,11 +1232,9 @@ impl HikvisionTalkback {
         self.consecutive_failures = 0;
     }
 
+    #[cfg(test)]
     fn in_backoff(&self, route: &TalkbackRoute, now: Instant) -> bool {
-        self.failed_route
-            .as_ref()
-            .is_some_and(|failed| failed.matches(route))
-            && self.retry_after.is_some_and(|until| now < until)
+        talkback_in_backoff(self.failed_route.as_ref(), self.retry_after, route, now)
     }
 
     fn record_failure(
@@ -1083,14 +1246,15 @@ impl HikvisionTalkback {
         now: Instant,
     ) {
         self.close(rtsp.camera_ip);
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1).min(6);
-        let shift = self.consecutive_failures.saturating_sub(1);
-        let backoff = TALKBACK_RETRY_INITIAL
-            .saturating_mul(1_u32 << shift)
-            .min(TALKBACK_RETRY_MAX);
-        self.failed_route = Some(route.clone());
-        self.retry_after = Some(now + backoff);
-        live.fail_talkback_route(source_id, route);
+        talkback_record_failure(
+            live,
+            source_id,
+            route,
+            &mut self.failed_route,
+            &mut self.retry_after,
+            &mut self.consecutive_failures,
+            now,
+        );
     }
 
     fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
@@ -1098,39 +1262,35 @@ impl HikvisionTalkback {
             return;
         };
         let source_id = rtsp.camera_ip.to_string();
-        if rtsp.stream != StreamKind::Main || !live.talkback_is_armed(&source_id) {
-            self.close(rtsp.camera_ip);
-            self.reset_failure();
-            return;
-        }
-        if self
-            .route
-            .as_ref()
-            .is_some_and(|route| !live.talkback_route_is_current(&source_id, route))
-        {
-            self.close(rtsp.camera_ip);
-        }
-        let Some((route, frame)) = live.take_routed_talkback_audio(&source_id, self.route.as_ref())
-        else {
-            return;
+        let active_route = self.route.clone();
+        let (route, frame) = match prepare_talkback_frame(
+            rtsp,
+            live,
+            &source_id,
+            active_route.as_ref(),
+            TalkbackRetryState {
+                failed_route: &mut self.failed_route,
+                retry_after: &mut self.retry_after,
+                consecutive_failures: &mut self.consecutive_failures,
+            },
+            now,
+        ) {
+            TalkbackStep::Noop => return,
+            TalkbackStep::Close => {
+                self.close(rtsp.camera_ip);
+                return;
+            }
+            TalkbackStep::Send {
+                close_previous,
+                route,
+                frame,
+            } => {
+                if close_previous {
+                    self.close(rtsp.camera_ip);
+                }
+                (route, frame)
+            }
         };
-        if self.in_backoff(&route, now) {
-            return;
-        }
-        if !self
-            .failed_route
-            .as_ref()
-            .is_some_and(|failed| failed.matches(&route))
-        {
-            self.reset_failure();
-        }
-        if frame.codec != WebRtcAudioCodec::PcmS16Le
-            || frame.sample_rate_hz != 8_000
-            || frame.channel_count != 1
-        {
-            self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
-        }
         if self.speaker.is_none()
             && !rtsp.open_hikvision_speaker(&mut self.session, &mut self.speaker)
         {
@@ -1146,8 +1306,112 @@ impl HikvisionTalkback {
     }
 }
 
+#[derive(Default)]
+struct DahuaTalkback {
+    route: Option<TalkbackRoute>,
+    speaker: Option<::dahua::blocking::Speaker>,
+    failed_route: Option<TalkbackRoute>,
+    retry_after: Option<Instant>,
+    consecutive_failures: u32,
+}
+
+impl Drop for DahuaTalkback {
+    fn drop(&mut self) {
+        if let Some(speaker) = self.speaker.take() {
+            let _ = speaker.close();
+        }
+    }
+}
+
+impl DahuaTalkback {
+    fn close(&mut self, ip: IpAddr) {
+        if let Some(speaker) = self.speaker.take() {
+            tracing::debug!(%ip, "closing Dahua talkback speaker");
+            let _ = speaker.close();
+        }
+        self.route.take();
+    }
+
+    fn reset_failure(&mut self) {
+        self.failed_route = None;
+        self.retry_after = None;
+        self.consecutive_failures = 0;
+    }
+
+    #[cfg(test)]
+    fn in_backoff(&self, route: &TalkbackRoute, now: Instant) -> bool {
+        talkback_in_backoff(self.failed_route.as_ref(), self.retry_after, route, now)
+    }
+
+    fn record_failure(
+        &mut self,
+        rtsp: &RtspLoop,
+        live: &Publisher,
+        source_id: &str,
+        route: &TalkbackRoute,
+        now: Instant,
+    ) {
+        self.close(rtsp.camera_ip);
+        talkback_record_failure(
+            live,
+            source_id,
+            route,
+            &mut self.failed_route,
+            &mut self.retry_after,
+            &mut self.consecutive_failures,
+            now,
+        );
+    }
+
+    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
+        let Some(live) = &rtsp.live else {
+            return;
+        };
+        let source_id = rtsp.camera_ip.to_string();
+        let active_route = self.route.clone();
+        let (route, frame) = match prepare_talkback_frame(
+            rtsp,
+            live,
+            &source_id,
+            active_route.as_ref(),
+            TalkbackRetryState {
+                failed_route: &mut self.failed_route,
+                retry_after: &mut self.retry_after,
+                consecutive_failures: &mut self.consecutive_failures,
+            },
+            now,
+        ) {
+            TalkbackStep::Noop => return,
+            TalkbackStep::Close => {
+                self.close(rtsp.camera_ip);
+                return;
+            }
+            TalkbackStep::Send {
+                close_previous,
+                route,
+                frame,
+            } => {
+                if close_previous {
+                    self.close(rtsp.camera_ip);
+                }
+                (route, frame)
+            }
+        };
+        if self.speaker.is_none() && !rtsp.open_dahua_speaker(&mut self.speaker) {
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
+        }
+        self.route = Some(route.clone());
+        if !rtsp.send_dahua_talkback_frame(&mut self.speaker, &frame) {
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
+        }
+        self.reset_failure();
+    }
+}
+
 impl RtspLoop {
-    fn drive_hikvision_talkback(&self, talkback: &mut HikvisionTalkback) {
+    fn drive_talkback(&self, talkback: &mut VendorTalkbackState) {
         talkback.drive(self, Instant::now());
     }
 
@@ -1156,7 +1420,10 @@ impl RtspLoop {
         session: &mut Option<IsapiTalk>,
         speaker: &mut Option<IsapiSpeaker>,
     ) -> bool {
-        let Some(video_channel) = self.talkback_channel else {
+        let Some(VendorTalkback::Hikvision {
+            channel: video_channel,
+        }) = self.talkback
+        else {
             return false;
         };
         let origin = format!("http://{}:{}", self.camera_ip, self.http_port);
@@ -1253,6 +1520,121 @@ impl RtspLoop {
                     pcm_bytes = frame.data.len(),
                     encoded_bytes = encoded.len(),
                     "sent Hikvision talkback audio frame"
+                );
+            }
+            true
+        }
+    }
+
+    fn open_dahua_speaker(&self, speaker: &mut Option<::dahua::blocking::Speaker>) -> bool {
+        let Some(VendorTalkback::Dahua { channel }) = self.talkback else {
+            return false;
+        };
+        let Ok(channel) = ::dahua::Channel::new(channel) else {
+            return false;
+        };
+        let origin = format!("http://{}:{}", self.camera_ip, self.http_port);
+        let credentials = ::dahua::Credentials::new(self.username.clone(), self.password.clone());
+        let mut client = match ::dahua::blocking::Client::builder(origin, credentials)
+            .cancelled({
+                let shutdown = self.shutdown.clone();
+                move || shutdown.is_cancelled()
+            })
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(ip = %self.camera_ip, %error, "unable to build Dahua talkback client");
+                return false;
+            }
+        };
+        let output_caps = match client.audio_output_caps() {
+            Ok(caps) => caps,
+            Err(error) => {
+                tracing::warn!(
+                    ip = %self.camera_ip,
+                    %error,
+                    "unable to query Dahua audio output capabilities"
+                );
+                return false;
+            }
+        };
+        let encode_config = client.encode_config().ok();
+        let Some(selection) =
+            crate::dahua::select_talkback_8k(&output_caps, encode_config.as_ref(), channel)
+        else {
+            tracing::debug!(
+                ip = %self.camera_ip,
+                channel = channel.one_based(),
+                "Dahua 8 kHz talkback is unsupported on this channel"
+            );
+            return false;
+        };
+        match client.open_speaker(selection, Duration::from_secs(300)) {
+            Ok(opened) => {
+                tracing::debug!(
+                    ip = %self.camera_ip,
+                    channel = channel.one_based(),
+                    codec = ?opened.codec(),
+                    "opened Dahua talkback speaker"
+                );
+                *speaker = Some(opened);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    ip = %self.camera_ip,
+                    channel = channel.one_based(),
+                    %error,
+                    "unable to open Dahua talkback speaker"
+                );
+                false
+            }
+        }
+    }
+
+    fn send_dahua_talkback_frame(
+        &self,
+        speaker: &mut Option<::dahua::blocking::Speaker>,
+        frame: &WebRtcAudioFrame,
+    ) -> bool {
+        let Some(speaker_ref) = speaker.as_mut() else {
+            return false;
+        };
+        if frame.sample_rate_hz != speaker_ref.selection().sample_rate_hz {
+            tracing::warn!(
+                ip = %self.camera_ip,
+                expected_hz = speaker_ref.selection().sample_rate_hz,
+                got_hz = frame.sample_rate_hz,
+                "Dahua talkback frame sample rate mismatch"
+            );
+            speaker.take();
+            return false;
+        }
+        let codec = match speaker_ref.codec() {
+            ::dahua::audio::G711Codec::Pcma => WebRtcAudioCodec::G711Alaw,
+            ::dahua::audio::G711Codec::Pcmu => WebRtcAudioCodec::G711Ulaw,
+        };
+        let Some(encoded) = encode_g711(codec, &frame.data) else {
+            return false;
+        };
+        let mut send_failed = false;
+        for chunk in encoded.chunks(::dahua::audio::AUDIO_FRAME_BYTES_MAX) {
+            if let Err(error) = speaker_ref.send(chunk) {
+                tracing::warn!(ip = %self.camera_ip, %error, "Dahua talkback speaker send failed");
+                send_failed = true;
+                break;
+            }
+        }
+        if send_failed {
+            speaker.take();
+            false
+        } else {
+            if tracing::enabled!(tracing::Level::TRACE) {
+                tracing::trace!(
+                    pcm_bytes = frame.data.len(),
+                    encoded_bytes = encoded.len(),
+                    "sent Dahua talkback audio frame"
                 );
             }
             true
@@ -2127,7 +2509,7 @@ mod tests {
             camera_brand: Some("Annke".to_owned()),
             camera_port: 554,
             http_port,
-            talkback_channel: Some(1),
+            talkback: Some(super::VendorTalkback::Hikvision { channel: 1 }),
             stream: StreamKind::Main,
             rtsp_url: "rtsp://127.0.0.1:554/Streaming/Channels/101".to_owned(),
             username: "test".to_owned(),
@@ -2321,5 +2703,147 @@ mod tests {
             }),
             "close on discovered channel 2 must be sent on shutdown"
         );
+    }
+
+    fn test_dahua_talkback_rtsp_loop(http_port: u16, publisher: Publisher) -> super::RtspLoop {
+        let mut rtsp = test_talkback_rtsp_loop(http_port, publisher);
+        rtsp.camera_brand = Some("Dahua".to_owned());
+        rtsp.talkback = Some(super::VendorTalkback::Dahua { channel: 1 });
+        rtsp.rtsp_url = "rtsp://127.0.0.1:554/cam/realmonitor?channel=1&subtype=0".to_owned();
+        rtsp
+    }
+
+    #[test]
+    fn dahua_talkback_open_failure_notifies_route_failure_and_backs_off() {
+        use crate::webrtc::{ControlRequestHandler, SessionId, WebRtc};
+        use std::sync::{Arc, Mutex};
+
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc_t54ir_ze_s3())
+            .start()
+            .unwrap();
+        let webrtc = WebRtc::new();
+        let failed = Arc::new(RecordingTalkbackHandler(Mutex::new(Vec::new())));
+        let weak: Arc<dyn ControlRequestHandler> = failed.clone();
+        webrtc.set_control_handler(Arc::downgrade(&weak));
+        let publisher = webrtc.live();
+
+        let owner = SessionId::from_u64(52);
+        let source_id = "127.0.0.1".to_owned();
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner, test_pcm_frame());
+
+        let rtsp = test_dahua_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::DahuaTalkback::default();
+        let start = Instant::now();
+        talkback.drive(&rtsp, start);
+        assert!(!publisher.talkback_is_armed(&source_id));
+        assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
+        assert!(fake.audio_uploads().is_empty());
+
+        let retained_route = super::TalkbackRoute::for_test();
+        talkback.failed_route = Some(retained_route.clone());
+        talkback.retry_after = Some(start + Duration::from_secs(10));
+        assert!(talkback.in_backoff(&retained_route, start + Duration::from_millis(20)));
+        assert!(!talkback.in_backoff(&retained_route, start + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn dahua_talkback_send_failure_notifies_route_failure() {
+        use crate::webrtc::{ControlRequestHandler, SessionId, WebRtc};
+        use std::sync::{Arc, Mutex};
+
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc())
+            .start()
+            .unwrap();
+        let webrtc = WebRtc::new();
+        let failed = Arc::new(RecordingTalkbackHandler(Mutex::new(Vec::new())));
+        let weak: Arc<dyn ControlRequestHandler> = failed.clone();
+        webrtc.set_control_handler(Arc::downgrade(&weak));
+        let publisher = webrtc.live();
+
+        let owner = SessionId::from_u64(53);
+        let source_id = "127.0.0.1".to_owned();
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner, test_pcm_frame());
+
+        let rtsp = test_dahua_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::DahuaTalkback::default();
+        let start = Instant::now();
+        talkback.drive(&rtsp, start);
+        assert!(talkback.speaker.is_some());
+        drop(fake);
+
+        for attempt in 1..=8 {
+            std::thread::sleep(Duration::from_millis(5));
+            publisher.route_test_talkback_audio(owner, test_pcm_frame());
+            talkback.drive(&rtsp, start + Duration::from_millis(20 * attempt));
+            if !publisher.talkback_is_armed(&source_id) {
+                break;
+            }
+        }
+        assert!(!publisher.talkback_is_armed(&source_id));
+        assert!(talkback.speaker.is_none());
+        assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
+    }
+
+    #[test]
+    fn dahua_talkback_closes_upload_cleanly_on_disarm_owner_change_and_drop() {
+        use crate::webrtc::{SessionId, WebRtc};
+
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::vto())
+            .start()
+            .unwrap();
+        let webrtc = WebRtc::new();
+        let publisher = webrtc.live();
+        let source_id = "127.0.0.1".to_owned();
+        let rtsp = test_dahua_talkback_rtsp_loop(fake.address().port(), publisher.clone());
+        let mut talkback = super::DahuaTalkback::default();
+        let start = Instant::now();
+
+        let owner1 = SessionId::from_u64(201);
+        assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner1, test_pcm_frame());
+        talkback.drive(&rtsp, start);
+        assert!(talkback.speaker.is_some());
+
+        publisher.disarm_talkback(owner1);
+        talkback.drive(&rtsp, start + Duration::from_millis(20));
+        assert!(talkback.speaker.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.audio_upload_closed_count() < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fake.audio_upload_closed_count() >= 1);
+
+        assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner1, test_pcm_frame());
+        talkback.drive(&rtsp, start + Duration::from_millis(40));
+        assert!(talkback.speaker.is_some());
+
+        publisher.disarm_talkback(owner1);
+        let owner2 = SessionId::from_u64(202);
+        assert!(publisher.arm_talkback(owner2, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner2, test_pcm_frame());
+        talkback.drive(&rtsp, start + Duration::from_millis(60));
+        assert!(talkback.speaker.is_some());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.audio_upload_closed_count() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fake.audio_upload_closed_count() >= 2);
+
+        drop(talkback);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.audio_upload_closed_count() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fake.audio_upload_closed_count() >= 3);
+        let uploads = fake.audio_uploads();
+        assert_eq!(uploads.len(), 3);
+        assert!(uploads.iter().all(|upload| upload.cleanly_closed));
+        assert!(uploads.iter().all(|upload| upload.bytes.len() == 160));
     }
 }
