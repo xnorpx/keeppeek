@@ -7,6 +7,7 @@ use crate::server::{SessionId, control_ok};
 pub(in crate::server) struct Owner {
     pub session_id: SessionId,
     camera: CameraEntry,
+    active_dahua_code: Option<::dahua::PtzCode>,
 }
 
 pub(in crate::server) fn handle_ptz(
@@ -88,7 +89,11 @@ fn execute(
             move_camera(owners, camera, session_id, &continuous)?;
         }
         proto::ptz_command::Action::Stop(_) => {
-            super::stop(camera).map_err(|_| unavailable("camera PTZ stop failed"))?;
+            let active_code = owners
+                .get(&camera.info.id)
+                .and_then(|owner| owner.active_dahua_code);
+            super::stop_with_dahua_code(camera, active_code)
+                .map_err(|_| unavailable("camera PTZ stop failed"))?;
             owners.remove(&camera.info.id);
         }
         proto::ptz_command::Action::GotoPreset(goto) => {
@@ -115,6 +120,7 @@ fn execute(
                     Owner {
                         session_id,
                         camera: camera.clone(),
+                        active_dahua_code: None,
                     },
                 );
                 safety_stop(owners, camera);
@@ -149,14 +155,22 @@ fn move_camera(
         ));
     }
     let movement = super::movement(camera, continuous)?;
+    let previous_dahua_code = owners
+        .get(&camera.info.id)
+        .and_then(|owner| owner.active_dahua_code);
+    let next_dahua_code = movement.dahua_code();
     owners.insert(
         camera.info.id.clone(),
         Owner {
             session_id,
             camera: camera.clone(),
+            active_dahua_code: next_dahua_code,
         },
     );
-    if movement.send(camera).is_err() {
+    if movement
+        .send_with_previous_dahua_code(camera, previous_dahua_code)
+        .is_err()
+    {
         safety_stop(owners, camera);
         return Err(unavailable(
             "camera PTZ movement failed; its outcome may be unknown",
@@ -166,7 +180,10 @@ fn move_camera(
 }
 
 fn safety_stop(owners: &mut HashMap<String, Owner>, camera: &CameraEntry) {
-    if super::stop(camera).is_ok() {
+    let active_code = owners
+        .get(&camera.info.id)
+        .and_then(|owner| owner.active_dahua_code);
+    if super::stop_with_dahua_code(camera, active_code).is_ok() {
         owners.remove(&camera.info.id);
     } else {
         tracing::warn!(source_id = %camera.info.id, "camera PTZ movement outcome and safety stop are unconfirmed");
@@ -182,7 +199,7 @@ pub(in crate::server) fn close_session(state: &ServerState, session_id: SessionI
         if owner.session_id != session_id {
             return true;
         }
-        if super::stop(&owner.camera).is_ok() {
+        if super::stop_with_dahua_code(&owner.camera, owner.active_dahua_code).is_ok() {
             return false;
         }
         tracing::warn!(%source_id, "unable to confirm stop of session-owned PTZ movement");
@@ -198,7 +215,7 @@ pub(in crate::server) fn stop_for_privacy(state: &ServerState, source_id: &str) 
     let Some(owner) = owners.remove(source_id) else {
         return true;
     };
-    if super::stop(&owner.camera).is_ok() {
+    if super::stop_with_dahua_code(&owner.camera, owner.active_dahua_code).is_ok() {
         return true;
     }
     owners.insert(source_id.to_owned(), owner);

@@ -151,6 +151,21 @@ fn manual_rtsp_urls_take_precedence_and_nvr_channel_gt_one_is_enriched() {
     assert!(server.config_writes().is_empty());
     let debug = format!("{camera:?}");
     assert!(!debug.contains(TEST_SECRET));
+
+    // Manual NVR channel URL takes precedence even when stale ONVIF profiles report channel=1.
+    let mut override_cam = base_camera(Some(server.address().port()), Some("Dahua"));
+    override_cam.profiles[0].stream_uri =
+        Some("rtsp://127.0.0.1:554/cam/realmonitor?channel=1&subtype=0".to_owned());
+    override_cam.profiles[1].stream_uri =
+        Some("rtsp://127.0.0.1:554/cam/realmonitor?channel=1&subtype=1".to_owned());
+    override_cam.config.main_rtsp_url =
+        Some("rtsp://127.0.0.1:8554/cam/realmonitor?channel=3&subtype=0".to_owned());
+    enrich_camera(&mut override_cam);
+    assert_eq!(
+        override_cam.profiles[0].stream_uri.as_deref(),
+        Some("rtsp://127.0.0.1:8554/cam/realmonitor?channel=3&subtype=0")
+    );
+    assert!(override_cam.capabilities.events);
 }
 
 #[test]

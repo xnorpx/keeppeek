@@ -188,6 +188,36 @@ fn decodes_encode_caps_audio_caps_motion_ptz_and_color() {
     let audio_no = Record::parse(b"collect=0\r\n").unwrap();
     assert!(!AudioOutputCaps::from_record(&audio_no).unwrap().supported);
 
+    // `collect=1` followed by `table.AudioOutput[0].Support=false` must stay unsupported regardless of key order.
+    let audio_collect_false = Record::parse(
+        b"collect=1\r\n\
+          table.AudioOutput[0].Support=false\r\n\
+          table.AudioOutput[0].Compression=G.711A\r\n\
+          table.AudioOutput[0].Frequency=8000\r\n",
+    )
+    .unwrap();
+    assert!(
+        !AudioOutputCaps::from_record(&audio_collect_false)
+            .unwrap()
+            .supported
+    );
+
+    let indexed_caps_rec = Record::parse(
+        b"caps[0].MainFormat[0].Video.CompressionTypes[0]=H.264\r\n\
+          caps[0].MainFormat[0].Video.CompressionTypes[1]=H.265\r\n\
+          caps[0].MainFormat[0].Video.ResolutionTypes[0]=2688x1520\r\n\
+          caps[0].MainFormat[0].Video.ResolutionTypes[1]=1920x1080\r\n\
+          caps[0].MainFormat[0].Audio.CompressionTypes[0]=G.711A\r\n\
+          caps[0].MainFormat[0].Audio.CompressionTypes[1]=G.711Mu\r\n\
+          caps[0].ExtraFormat[1].Video.CompressionTypes[0]=H.264\r\n",
+    )
+    .unwrap();
+    let indexed_caps = EncodeCaps::from_record(&indexed_caps_rec).unwrap();
+    let ch1_indexed = indexed_caps.channel(Channel::new(1).unwrap()).unwrap();
+    assert_eq!(ch1_indexed.video_compressions, vec!["H.264", "H.265"]);
+    assert_eq!(ch1_indexed.resolutions, vec![(2688, 1520), (1920, 1080)]);
+    assert_eq!(ch1_indexed.audio_compressions, vec!["G.711A", "G.711Mu"]);
+
     let motion_rec = Record::parse(
         b"table.MotionDetect[0].Enable=true\r\n\
           table.MotionDetect[0].MotionDetectWindow[0].Sensitive=60\r\n\

@@ -1560,20 +1560,16 @@ impl RtspLoop {
             }
         };
         let encode_config = client.encode_config().ok();
-        let selection =
-            match ::dahua::audio::negotiate_talkback(&output_caps, encode_config.as_ref(), channel)
-            {
-                Ok(selection) => selection,
-                Err(error) => {
-                    tracing::debug!(
-                        ip = %self.camera_ip,
-                        channel = channel.one_based(),
-                        %error,
-                        "Dahua talkback is unsupported on this channel"
-                    );
-                    return false;
-                }
-            };
+        let Some(selection) =
+            crate::dahua::select_talkback_8k(&output_caps, encode_config.as_ref(), channel)
+        else {
+            tracing::debug!(
+                ip = %self.camera_ip,
+                channel = channel.one_based(),
+                "Dahua 8 kHz talkback is unsupported on this channel"
+            );
+            return false;
+        };
         match client.open_speaker(selection, Duration::from_secs(300)) {
             Ok(opened) => {
                 tracing::debug!(

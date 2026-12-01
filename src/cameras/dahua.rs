@@ -214,8 +214,8 @@ fn apply_probe(camera: &mut Camera, channel: Channel, http_port: u16, probe: &Pr
     }
     if let Some(audio_out) = &probe.audio_output {
         camera.capabilities.two_way_audio =
-            ::dahua::audio::negotiate_talkback(audio_out, probe.encode_config.as_ref(), channel)
-                .is_ok();
+            crate::dahua::select_talkback_8k(audio_out, probe.encode_config.as_ref(), channel)
+                .is_some();
     }
     if let Some(ptz_caps) = &probe.ptz_caps
         && ptz_caps.supported
@@ -236,20 +236,32 @@ fn resolve_channel(camera: &Camera) -> Option<Channel> {
         camera.config.main_rtsp_url.as_deref(),
         camera.config.sub_rtsp_url.as_deref(),
     ];
+    let mut manual_found: Option<Channel> = None;
+    for uri in manual.into_iter().flatten() {
+        if let Some(channel) = parse_rtsp_channel(uri) {
+            if manual_found.is_some_and(|existing| existing != channel) {
+                return None;
+            }
+            manual_found = Some(channel);
+        }
+    }
+    if manual_found.is_some() {
+        return manual_found;
+    }
     let profile_urls = camera
         .profiles
         .iter()
         .filter_map(|profile| profile.stream_uri.as_deref());
-    let mut found: Option<Channel> = None;
-    for uri in manual.into_iter().flatten().chain(profile_urls) {
+    let mut profile_found: Option<Channel> = None;
+    for uri in profile_urls {
         if let Some(channel) = parse_rtsp_channel(uri) {
-            if found.is_some_and(|existing| existing != channel) {
+            if profile_found.is_some_and(|existing| existing != channel) {
                 return None;
             }
-            found = Some(channel);
+            profile_found = Some(channel);
         }
     }
-    Some(found.unwrap_or_else(|| Channel::new(1).expect("channel 1 is nonzero")))
+    Some(profile_found.unwrap_or_else(|| Channel::new(1).expect("channel 1 is nonzero")))
 }
 
 fn merge_device_info(camera: &mut Camera, sys: &SystemInfo) {

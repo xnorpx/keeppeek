@@ -6173,6 +6173,18 @@ mod tests {
         }
         assert_eq!(read["settings"]["motion"]["enabled"], true);
         assert_eq!(read["settings"]["encoder"]["streams"][0]["fps"], 30);
+        assert!(
+            !read["settings"]["encoder"]["capabilities"]["video_codecs"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !read["settings"]["encoder"]["capabilities"]["resolutions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let dry_run = update_camera_device_settings(
             &state,

@@ -1726,6 +1726,7 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                 continue;
             }
 
+            let mut dahua_enriched_on_fallback = false;
             let mut camera = match query_onvif(config) {
                 Ok(cam) => cam,
                 Err(error) if config.has_manual_rtsp_urls() => {
@@ -1744,6 +1745,7 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                             .iter()
                             .any(|profile| profile.stream_uri.is_some())
                     {
+                        dahua_enriched_on_fallback = true;
                         cam
                     } else {
                         tracing::warn!(
@@ -1827,7 +1829,7 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                         tracing::warn!("Reolink HTTP API failed for {}: {}", config.ip, e);
                     }
                 }
-            } else if dahua::should_enrich(&camera) {
+            } else if !dahua_enriched_on_fallback && dahua::should_enrich(&camera) {
                 dahua::enrich_camera(&mut camera);
             }
 

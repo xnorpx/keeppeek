@@ -10,8 +10,8 @@ use ureq::unversioned::transport::{
 use super::interrupt::{Control, Interruptible};
 use super::{Client, STREAM_LIFETIME_MAX, agent_config};
 use crate::audio::{
-    AUDIO_FRAME_BYTES_MAX, G711Codec, TalkbackSelection, encode_http_chunk,
-    post_audio_request_head, validate_g711_chunk,
+    AUDIO_FRAME_BYTES_MAX, G711Codec, POST_AUDIO_HEAD_BYTES_MAX, TalkbackSelection,
+    encode_http_chunk, post_audio_request_head, validate_g711_chunk,
 };
 use crate::error::{Error, Kind};
 use crate::{CONNECT_TIMEOUT, REQUEST_TIMEOUT, Request};
@@ -131,6 +131,7 @@ impl Client {
         write_all_to_transport(
             &mut *transport,
             head.as_bytes(),
+            POST_AUDIO_HEAD_BYTES_MAX,
             &control,
             setup_deadline,
             ureq::Timeout::SendRequest,
@@ -212,6 +213,7 @@ impl Speaker {
         write_all_to_transport(
             &mut **transport,
             &chunk,
+            AUDIO_FRAME_BYTES_MAX + 64,
             &self.control,
             write_deadline,
             ureq::Timeout::SendBody,
@@ -234,10 +236,12 @@ impl Speaker {
             return Ok(());
         };
         let close_deadline = Instant::now() + CLOSE_TIMEOUT;
-        self.control.set_deadline(Some(close_deadline));
+        // Shutdown cancellation must not skip sending the HTTP chunked terminator.
+        self.control.begin_close(close_deadline);
         write_all_to_transport(
             &mut *transport,
             b"0\r\n\r\n",
+            AUDIO_FRAME_BYTES_MAX + 64,
             &self.control,
             close_deadline,
             ureq::Timeout::SendBody,
@@ -309,15 +313,14 @@ fn connect_dedicated_transport(
 fn write_all_to_transport(
     transport: &mut dyn Transport,
     mut bytes: &[u8],
+    max_bytes: usize,
     control: &Control,
     deadline: Instant,
     reason: ureq::Timeout,
 ) -> Result<(), Error> {
-    assert!(
-        bytes.len() <= AUDIO_FRAME_BYTES_MAX + 64,
-        "speaker write chunk exceeded bounded header/frame size: {} bytes",
-        bytes.len()
-    );
+    if bytes.len() > max_bytes {
+        return Err(Error::new(Kind::ResponseTooLarge));
+    }
     while !bytes.is_empty() {
         control.check().map_err(Error::from)?;
         let remaining = deadline

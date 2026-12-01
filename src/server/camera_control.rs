@@ -1,17 +1,9 @@
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-
 use super::{CameraEntry, ControlCommandError, MotionDetection, ReolinkClient, ServerState, proto};
 
 mod capabilities;
 mod ptz;
 pub(super) use capabilities::{DahuaReport, Report, ptz_capability};
 pub(super) use ptz::{Owner, close_session, handle_ptz, stop_for_privacy};
-
-const DAHUA_ACTIVE_PTZ_MAX: usize = 256;
-
-static DAHUA_ACTIVE_PTZ: LazyLock<Mutex<HashMap<String, ::dahua::PtzCode>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) enum VendorControl {
     Reolink,
@@ -45,7 +37,22 @@ pub(super) enum Movement {
 }
 
 impl Movement {
+    pub const fn dahua_code(&self) -> Option<::dahua::PtzCode> {
+        match self {
+            Self::Dahua { code, .. } => Some(*code),
+            Self::Hikvision(_) | Self::Reolink(..) => None,
+        }
+    }
+
     pub fn send(self, camera: &CameraEntry) -> anyhow::Result<()> {
+        self.send_with_previous_dahua_code(camera, None)
+    }
+
+    pub fn send_with_previous_dahua_code(
+        self,
+        camera: &CameraEntry,
+        previous_dahua_code: Option<::dahua::PtzCode>,
+    ) -> anyhow::Result<()> {
         match self {
             Self::Hikvision(velocity) => {
                 let route = hikvision_route(camera)
@@ -67,12 +74,11 @@ impl Movement {
                 let route = dahua_route(camera)
                     .ok_or_else(|| anyhow::anyhow!("Dahua control is unavailable"))?;
                 let mut client = dahua_client(camera, &route)?;
-                if let Some(previous) = take_dahua_active_ptz(&camera.info.id)
+                if let Some(previous) = previous_dahua_code
                     && previous != code
                 {
                     let _ = client.ptz_stop(route.channel, previous);
                 }
-                record_dahua_active_ptz(&camera.info.id, code);
                 client.ptz_start(route.channel, code, arg1, arg2, arg3)?;
                 Ok(())
             }
@@ -215,34 +221,6 @@ fn dahua_speed(axis: f32) -> u32 {
     }
 }
 
-fn record_dahua_active_ptz(camera_id: &str, code: ::dahua::PtzCode) {
-    let mut active = DAHUA_ACTIVE_PTZ
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !active.contains_key(camera_id)
-        && active.len() >= DAHUA_ACTIVE_PTZ_MAX
-        && let Some(evict_key) = active.keys().next().cloned()
-    {
-        active.remove(&evict_key);
-    }
-    active.insert(camera_id.to_owned(), code);
-}
-
-fn get_dahua_active_ptz(camera_id: &str) -> Option<::dahua::PtzCode> {
-    DAHUA_ACTIVE_PTZ
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(camera_id)
-        .copied()
-}
-
-fn take_dahua_active_ptz(camera_id: &str) -> Option<::dahua::PtzCode> {
-    DAHUA_ACTIVE_PTZ
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(camera_id)
-}
-
 fn unsupported(message: &str) -> ControlCommandError {
     ControlCommandError::new(proto::ErrorCode::UnsupportedRequest, 501, message)
 }
@@ -266,15 +244,22 @@ fn axis_speed(axis: f32, range: Option<[i8; 2]>) -> Result<i8, ControlCommandErr
     Ok((axis.signum() * (axis.abs() * limit).round().max(1.0)) as i8)
 }
 
+#[cfg(test)]
 pub(super) fn stop(camera: &CameraEntry) -> anyhow::Result<()> {
+    stop_with_dahua_code(camera, None)
+}
+
+pub(super) fn stop_with_dahua_code(
+    camera: &CameraEntry,
+    dahua_code: Option<::dahua::PtzCode>,
+) -> anyhow::Result<()> {
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(_)) => {
             Movement::Hikvision(::isapi::Ptz::new(0, 0, 0)?).send(camera)
         }
         Some(VendorControl::Dahua(route)) => {
-            let code = get_dahua_active_ptz(&camera.info.id).unwrap_or(::dahua::PtzCode::Up);
+            let code = dahua_code.unwrap_or(::dahua::PtzCode::Up);
             dahua_client(camera, &route)?.ptz_stop(route.channel, code)?;
-            take_dahua_active_ptz(&camera.info.id);
             Ok(())
         }
         Some(VendorControl::Reolink) | None => {
@@ -395,10 +380,11 @@ pub(super) fn dahua_route(camera: &CameraEntry) -> Option<crate::dahua::Route> {
     if camera.info.is_reolink {
         return None;
     }
-    crate::dahua::Route::for_control(
+    crate::dahua::Route::for_control_with_model(
         &camera.configuration,
         camera.info.ports.http,
         camera.info.manufacturer.as_deref(),
+        camera.info.model.as_deref(),
     )
     .or_else(|| {
         camera

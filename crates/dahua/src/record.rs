@@ -538,11 +538,35 @@ impl EncodeCaps {
     }
 }
 
-fn apply_caps_field(entry: &mut ChannelEncodeCaps, rest: &str, value: &str) -> Result<(), Error> {
-    let field = rest
-        .strip_prefix("MainFormat[0].")
-        .or_else(|| rest.strip_prefix("ExtraFormat[0]."))
+fn strip_caps_format_and_index(rest: &str) -> &str {
+    let without_format = ["MainFormat[", "ExtraFormat["]
+        .into_iter()
+        .find_map(|prefix| {
+            let after = rest.strip_prefix(prefix)?;
+            let (_, tail) = parse_bracket_index(after).ok()?;
+            Some(tail.strip_prefix('.').unwrap_or(tail))
+        })
         .unwrap_or(rest);
+    strip_trailing_bracket_index(without_format)
+}
+
+fn strip_trailing_bracket_index(field: &str) -> &str {
+    let Some(open) = field.rfind('[') else {
+        return field;
+    };
+    let Some(suffix) = field.strip_suffix(']') else {
+        return field;
+    };
+    let index = &suffix[open + 1..];
+    if !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()) {
+        &field[..open]
+    } else {
+        field
+    }
+}
+
+fn apply_caps_field(entry: &mut ChannelEncodeCaps, rest: &str, value: &str) -> Result<(), Error> {
+    let field = strip_caps_format_and_index(rest);
     if field.eq_ignore_ascii_case("Video.CompressionTypes") {
         push_unique_strings(&mut entry.video_compressions, value);
     } else if field.eq_ignore_ascii_case("Video.ResolutionTypes") {
@@ -602,19 +626,108 @@ pub struct AudioOutputCaps {
     pub sample_rates_hz: Vec<u32>,
 }
 
+#[derive(Default)]
+struct AudioOutputParseState {
+    caps: AudioOutputCaps,
+    top_support: Option<bool>,
+    channels_zero: bool,
+    entry_support_seen: bool,
+    entry_support_any: bool,
+    per_entry: BTreeMap<u32, AudioFormat>,
+    recognized: bool,
+}
+
+fn apply_audio_output_entry(
+    state: &mut AudioOutputParseState,
+    idx: u32,
+    field: &str,
+    value: &str,
+) -> Result<(), Error> {
+    let fmt_entry = state.per_entry.entry(idx).or_default();
+    if field.eq_ignore_ascii_case("Support") || field.eq_ignore_ascii_case("Enable") {
+        let flag = parse_bool(value)?;
+        state.entry_support_seen = true;
+        state.entry_support_any |= flag;
+        state.recognized = true;
+    } else if field.eq_ignore_ascii_case("Compression") || field.eq_ignore_ascii_case("EncodeType")
+    {
+        if let Some(codec) = non_empty(value) {
+            fmt_entry.codec = codec;
+        }
+        state.recognized = true;
+    } else if field.eq_ignore_ascii_case("Frequency") || field.eq_ignore_ascii_case("SampleRate") {
+        let rate = parse_u32(value)?;
+        fmt_entry.sample_rate_hz = Some(rate);
+        push_unique_u32(&mut state.caps.sample_rates_hz, rate);
+        state.recognized = true;
+    } else if field.eq_ignore_ascii_case("Depth") || field.eq_ignore_ascii_case("BitsPerSample") {
+        fmt_entry.bits_per_sample = Some(parse_u32(value)?);
+        state.recognized = true;
+    }
+    Ok(())
+}
+
+fn apply_audio_output_top_level(
+    state: &mut AudioOutputParseState,
+    key: &str,
+    value: &str,
+) -> Result<(), Error> {
+    if key.eq_ignore_ascii_case("collect")
+        || key.eq_ignore_ascii_case("result")
+        || key.eq_ignore_ascii_case("support")
+    {
+        let flag = parse_support_flag(value)?;
+        state.top_support = Some(state.top_support.unwrap_or(true) && flag);
+        if key.eq_ignore_ascii_case("collect")
+            && let Ok(count) = value.trim().parse::<u32>()
+            && count > 0
+        {
+            state.caps.channel_count = Some(count);
+        }
+        state.recognized = true;
+    } else if key.eq_ignore_ascii_case("channels") {
+        let count = parse_u32(value)?;
+        state.caps.channel_count = Some(count);
+        if count == 0 {
+            state.channels_zero = true;
+        }
+        state.recognized = true;
+    } else if key.eq_ignore_ascii_case("formats") {
+        for item in value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+        {
+            state.caps.formats.push(AudioFormat {
+                codec: item.to_owned(),
+                sample_rate_hz: None,
+                bits_per_sample: None,
+            });
+        }
+        state.recognized = true;
+    } else if key.eq_ignore_ascii_case("sampleRates") {
+        for item in value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+        {
+            push_unique_u32(&mut state.caps.sample_rates_hz, parse_u32(item)?);
+        }
+        state.recognized = true;
+    }
+    Ok(())
+}
+
 impl AudioOutputCaps {
     /// Decodes audio output capabilities from a `devAudioOutput.cgi?action=getCollect` record.
     ///
-    /// Never infers support without positive evidence; explicit `collect=0` or
-    /// `Support=false` yields `supported = false`.
+    /// Never infers support without positive evidence; explicit `collect=0`,
+    /// `channels=0`, or all-false `Support=false` entries yield `supported = false`.
     ///
     /// # Errors
     /// Rejects malformed numeric/boolean fields or empty records with no recognized fields.
     pub fn from_record(record: &Record) -> Result<Self, Error> {
-        let mut caps = Self::default();
-        let mut explicit_support: Option<bool> = None;
-        let mut per_entry: BTreeMap<u32, AudioFormat> = BTreeMap::new();
-        let mut recognized = false;
+        let mut state = AudioOutputParseState::default();
         for (key, value) in record.iter() {
             let trimmed = key.strip_prefix("table.").unwrap_or(key);
             if let Some(after) = trimmed
@@ -623,87 +736,27 @@ impl AudioOutputCaps {
             {
                 let (idx, field) = parse_bracket_index(after)?;
                 let field = field.strip_prefix('.').unwrap_or(field);
-                let fmt_entry = per_entry.entry(idx).or_default();
-                if field.eq_ignore_ascii_case("Support") || field.eq_ignore_ascii_case("Enable") {
-                    let flag = parse_bool(value)?;
-                    explicit_support = Some(explicit_support.unwrap_or(false) || flag);
-                    recognized = true;
-                } else if field.eq_ignore_ascii_case("Compression")
-                    || field.eq_ignore_ascii_case("EncodeType")
-                {
-                    if let Some(codec) = non_empty(value) {
-                        fmt_entry.codec = codec;
-                    }
-                    recognized = true;
-                } else if field.eq_ignore_ascii_case("Frequency")
-                    || field.eq_ignore_ascii_case("SampleRate")
-                {
-                    let rate = parse_u32(value)?;
-                    fmt_entry.sample_rate_hz = Some(rate);
-                    push_unique_u32(&mut caps.sample_rates_hz, rate);
-                    recognized = true;
-                } else if field.eq_ignore_ascii_case("Depth")
-                    || field.eq_ignore_ascii_case("BitsPerSample")
-                {
-                    fmt_entry.bits_per_sample = Some(parse_u32(value)?);
-                    recognized = true;
-                }
-                continue;
-            }
-            if trimmed.eq_ignore_ascii_case("collect")
-                || trimmed.eq_ignore_ascii_case("result")
-                || trimmed.eq_ignore_ascii_case("support")
-            {
-                let flag = parse_support_flag(value)?;
-                explicit_support = Some(explicit_support.unwrap_or(true) && flag);
-                if trimmed.eq_ignore_ascii_case("collect")
-                    && let Ok(count) = value.trim().parse::<u32>()
-                    && count > 0
-                {
-                    caps.channel_count = Some(count);
-                }
-                recognized = true;
-            } else if trimmed.eq_ignore_ascii_case("channels") {
-                let count = parse_u32(value)?;
-                caps.channel_count = Some(count);
-                if count == 0 {
-                    explicit_support = Some(false);
-                }
-                recognized = true;
-            } else if trimmed.eq_ignore_ascii_case("formats") {
-                for item in value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                {
-                    caps.formats.push(AudioFormat {
-                        codec: item.to_owned(),
-                        sample_rate_hz: None,
-                        bits_per_sample: None,
-                    });
-                }
-                recognized = true;
-            } else if trimmed.eq_ignore_ascii_case("sampleRates") {
-                for item in value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                {
-                    push_unique_u32(&mut caps.sample_rates_hz, parse_u32(item)?);
-                }
-                recognized = true;
+                apply_audio_output_entry(&mut state, idx, field, value)?;
+            } else {
+                apply_audio_output_top_level(&mut state, trimmed, value)?;
             }
         }
-        if !recognized {
+        if !state.recognized {
             return Err(Error::new(Kind::Protocol));
         }
-        for (_, entry) in per_entry {
+        for (_, entry) in state.per_entry {
             if !entry.codec.is_empty() || entry.sample_rate_hz.is_some() {
-                caps.formats.push(entry);
+                state.caps.formats.push(entry);
             }
         }
-        caps.supported = explicit_support.unwrap_or(false);
-        Ok(caps)
+        state.caps.supported = !state.channels_zero
+            && state.top_support != Some(false)
+            && if state.entry_support_seen {
+                state.entry_support_any
+            } else {
+                state.top_support.unwrap_or(false)
+            };
+        Ok(state.caps)
     }
 }
 

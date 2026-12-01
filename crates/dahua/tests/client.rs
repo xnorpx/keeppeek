@@ -240,3 +240,82 @@ fn talkback_speaker_streams_g711_and_closes_cleanly_and_vto_opens_door() {
     c.vto_open_door(ch1()).unwrap();
     assert_eq!(fake.door_open_count(), 1);
 }
+
+#[test]
+fn open_speaker_handles_long_digest_headers_and_finish_stream_succeeds_after_cancellation() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let long_nonce = "n".repeat(900);
+    let long_opaque = "o".repeat(900);
+    let www_auth = format!(
+        "Digest realm=\"Login to IPC\", qop=\"auth\", nonce=\"{long_nonce}\", opaque=\"{long_opaque}\""
+    );
+
+    let server = std::thread::spawn(move || {
+        // 1. Probe: 401 Digest challenge with long nonce + opaque
+        let (mut s1, _) = listener.accept().unwrap();
+        let mut buf = [0_u8; 4096];
+        let _ = s1.read(&mut buf).unwrap();
+        write!(
+            s1,
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {www_auth}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        drop(s1);
+
+        // 2. Authenticated probe retry: 200 OK getCollect
+        let (mut s2, _) = listener.accept().unwrap();
+        let _ = s2.read(&mut buf).unwrap();
+        let body = "collect=1\r\ntable.AudioOutput[0].Support=true\r\ntable.AudioOutput[0].Compression=G.711A\r\ntable.AudioOutput[0].Frequency=8000\r\n";
+        write!(
+            s2,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        drop(s2);
+
+        // 3. Long postAudio request head + chunked frame + close terminator under cancellation
+        let (mut s3, _) = listener.accept().unwrap();
+        s3.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut captured = Vec::new();
+        let mut tmp = [0_u8; 4096];
+        while !captured.ends_with(b"0\r\n\r\n") {
+            match s3.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => captured.extend_from_slice(&tmp[..n]),
+                Err(err) => panic!("expected clean chunked close terminator, got {err}"),
+            }
+        }
+        s3.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nOK\r\n")
+            .unwrap();
+        String::from_utf8(captured).unwrap()
+    });
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut c = Client::builder(format!("http://{addr}"), creds())
+        .cancelled({
+            let flag = Arc::clone(&cancelled);
+            move || flag.load(Ordering::Acquire)
+        })
+        .build()
+        .unwrap();
+    let audio_caps = c.audio_output_caps().unwrap();
+    let selection = negotiate_talkback(&audio_caps, None, ch1()).unwrap();
+    let mut speaker = c.open_speaker(selection, Duration::from_secs(10)).unwrap();
+    speaker.send(&[0x55_u8; 160]).unwrap();
+    cancelled.store(true, Ordering::Release);
+    speaker.close().unwrap();
+
+    let captured = server.join().unwrap();
+    let header_end = captured.find("\r\n\r\n").unwrap() + 4;
+    assert!(
+        header_end > 1664,
+        "expected Authorization header test to exceed old 1664-byte assert, got {header_end}"
+    );
+    assert!(captured.ends_with("0\r\n\r\n"));
+}

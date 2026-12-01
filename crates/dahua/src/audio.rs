@@ -191,10 +191,14 @@ pub fn frame_g711(codec: G711Codec, samples: &[u8], frame_bytes: usize) -> Resul
     Ok(framed)
 }
 
+/// Maximum byte size allowed for the initial `postAudio` HTTP/1.1 request head.
+pub const POST_AUDIO_HEAD_BYTES_MAX: usize = 8192 + 1024;
+
 /// Formats HTTP/1.1 request headers for `audio.cgi?action=postAudio&httptype=singlepart`.
 ///
 /// # Errors
-/// Rejects invalid host headers (empty or containing control bytes) and missing length framing.
+/// Rejects invalid host headers (empty or containing control bytes), missing length framing,
+/// or headers exceeding [`POST_AUDIO_HEAD_BYTES_MAX`].
 pub fn post_audio_request_head(
     host_header: &str,
     channel: Channel,
@@ -228,6 +232,9 @@ pub fn post_audio_request_head(
         head.push_str(&format!("Content-Length: {length}\r\n"));
     }
     head.push_str("Connection: close\r\n\r\n");
+    if head.len() > POST_AUDIO_HEAD_BYTES_MAX {
+        return Err(Error::new(Kind::ResponseTooLarge));
+    }
     Ok(head)
 }
 

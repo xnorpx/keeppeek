@@ -547,7 +547,7 @@ impl Decoder {
     }
 
     fn parse_next(&mut self) -> Result<Option<Part>, Error> {
-        for _ in 0..8 {
+        for _ in 0..64 {
             match self.phase {
                 Phase::Boundary => match self.read_boundary()? {
                     BoundaryStep::NeedMore => return Ok(None),
@@ -686,14 +686,6 @@ impl Decoder {
                 } else {
                     Phase::Body(headers)
                 };
-                return Ok(true);
-            }
-            if saw_header_line && line.starts_with(b"Code=") {
-                let header_text = std::str::from_utf8(&self.buffer[..cursor])
-                    .map_err(|_| Error::new(Kind::Protocol))?;
-                let headers = parse_header_lines(header_text, saw_http_status)?;
-                self.buffer.drain(..cursor);
-                self.phase = Phase::Body(headers);
                 return Ok(true);
             }
             if !saw_header_line && !saw_http_status && line.starts_with(b"HTTP/1.") {

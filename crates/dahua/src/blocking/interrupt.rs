@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub struct Control {
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ignore_cancel: Arc<AtomicBool>,
     deadline: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -18,6 +20,7 @@ impl Control {
     pub fn new(cancelled: Arc<dyn Fn() -> bool + Send + Sync>, deadline: Option<Instant>) -> Self {
         Self {
             cancelled,
+            ignore_cancel: Arc::new(AtomicBool::new(false)),
             deadline: Arc::new(Mutex::new(deadline)),
         }
     }
@@ -29,8 +32,13 @@ impl Control {
             .expect("Dahua deadline mutex is not poisoned") = deadline;
     }
 
+    pub fn begin_close(&self, deadline: Instant) {
+        self.ignore_cancel.store(true, Ordering::Release);
+        self.set_deadline(Some(deadline));
+    }
+
     pub fn check(&self) -> Result<(), ureq::Error> {
-        if (self.cancelled)() {
+        if !self.ignore_cancel.load(Ordering::Acquire) && (self.cancelled)() {
             return Err(ureq::Error::Other(Box::new(Error::new(Kind::Cancelled))));
         }
         if self

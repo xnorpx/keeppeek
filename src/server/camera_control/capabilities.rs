@@ -212,7 +212,7 @@ impl ServerState {
         let before_model = camera.info.model.clone();
         merge_cached_dahua_report(camera, &mut report);
         report.talkback = report.audio_output.as_ref().and_then(|caps| {
-            ::dahua::audio::negotiate_talkback(caps, report.encode.as_ref(), channel).ok()
+            crate::dahua::select_talkback_8k(caps, report.encode.as_ref(), channel)
         });
         apply_dahua_device_info(&mut camera.info, report.device.as_ref());
         apply_dahua_capability_flags(
@@ -563,6 +563,42 @@ mod tests {
         assert_eq!(camera2.info.model.as_deref(), Some("IPC-T54IR-ZE-S3"));
         assert!(camera2.info.capabilities.audio);
         assert!(!camera2.info.capabilities.two_way_audio);
+
+        // Non-8 kHz talkback-only camera must not advertise two_way_audio when runtime supports 8 kHz only.
+        let fake_16k = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc())
+            .credentials("test", "test")
+            .endpoint_reply(
+                "/cgi-bin/devAudioOutput.cgi",
+                test_dahua::Reply::http(
+                    200,
+                    "text/plain",
+                    "collect=1\r\ntable.AudioOutput[0].Support=true\r\ntable.AudioOutput[0].Compression=G.711A\r\ntable.AudioOutput[0].Frequency=16000\r\n",
+                ),
+            )
+            .endpoint_reply(
+                "/cgi-bin/configManager.cgi",
+                test_dahua::Reply::http(
+                    200,
+                    "text/plain",
+                    "table.Encode[0].MainFormat[0].AudioEnable=true\r\ntable.Encode[0].MainFormat[0].Audio.Compression=G.711A\r\ntable.Encode[0].MainFormat[0].Audio.Frequency=16000\r\n",
+                ),
+            )
+            .start()
+            .unwrap();
+        let port_16k = url::Url::parse(&fake_16k.origin()).unwrap().port().unwrap();
+        let state3 = ServerState::empty();
+        let cfg3 = dahua_test_config(port_16k, Some("Dahua"));
+        state3.upsert_camera(crate::server::camera_entry(&cfg3, None));
+        state3.probe_dahua_capabilities(cfg3.ip);
+        assert!(
+            !state3
+                .camera("127.0.0.1")
+                .unwrap()
+                .info
+                .capabilities
+                .two_way_audio
+        );
         assert!(!camera2.info.capabilities.ptz);
     }
 

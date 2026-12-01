@@ -93,6 +93,27 @@ impl Route {
         )
     }
 
+    pub(crate) fn for_control_with_model(
+        config: &CameraConfig,
+        http_port: Option<u16>,
+        manufacturer: Option<&str>,
+        model: Option<&str>,
+    ) -> Option<Self> {
+        Self::select(
+            config,
+            http_port,
+            config
+                .manufacturer_override()
+                .or(manufacturer)
+                .unwrap_or_default(),
+            model.unwrap_or_default(),
+            [
+                config.main_rtsp_url.as_deref(),
+                config.sub_rtsp_url.as_deref(),
+            ],
+        )
+    }
+
     fn select(
         config: &CameraConfig,
         http_port: Option<u16>,
@@ -128,6 +149,17 @@ impl Route {
             channel,
         })
     }
+}
+
+/// Restricts Dahua talkback negotiation to KeepPeek's 8 kHz runtime PCM pipeline.
+pub(crate) fn select_talkback_8k(
+    output_caps: &::dahua::record::AudioOutputCaps,
+    encode_config: Option<&::dahua::record::EncodeConfig>,
+    channel: Channel,
+) -> Option<::dahua::audio::TalkbackSelection> {
+    ::dahua::audio::negotiate_talkback(output_caps, encode_config, channel)
+        .ok()
+        .filter(|selection| selection.sample_rate_hz == 8_000)
 }
 
 fn is_excluded_brand(manufacturer: &str) -> bool {
