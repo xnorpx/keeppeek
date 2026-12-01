@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use ::isapi::management::{AudioChannel, DeviceInfo, Motion, PtzCapabilities, Query};
 
-use super::{CameraEntry, ServerState, hikvision_client, hikvision_route, proto};
+use super::{
+    CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, hikvision_client,
+    hikvision_route, proto, vendor_control,
+};
 
 #[derive(Clone, Default)]
 pub(in crate::server) struct Report {
@@ -12,6 +15,17 @@ pub(in crate::server) struct Report {
     audio: Option<Vec<AudioChannel>>,
     motion: Option<bool>,
     inherited_audio: bool,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::server) struct DahuaReport {
+    pub(in crate::server) device: Option<::dahua::record::SystemInfo>,
+    pub(in crate::server) encode: Option<::dahua::record::EncodeConfig>,
+    pub(in crate::server) ptz: Option<::dahua::record::PtzCapabilities>,
+    pub(in crate::server) audio_output: Option<::dahua::record::AudioOutputCaps>,
+    pub(in crate::server) talkback: Option<::dahua::audio::TalkbackSelection>,
+    pub(in crate::server) motion: Option<bool>,
+    pub(in crate::server) inherited_audio: bool,
 }
 
 impl ServerState {
@@ -111,6 +125,215 @@ impl ServerState {
             });
         camera.hikvision = Some(report);
     }
+
+    pub(in crate::server) fn probe_dahua_capabilities(&self, ip: IpAddr) {
+        let Some(camera) = self.camera(&ip.to_string()) else {
+            return;
+        };
+        let Some(route) = dahua_route(&camera) else {
+            return;
+        };
+        let mut client = match dahua_client(&camera, &route) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::debug!(%ip, %error, "Dahua CGI capability client is unavailable");
+                return;
+            }
+        };
+        let device = probe_dahua(
+            &mut client,
+            ip,
+            "device",
+            ::dahua::blocking::Client::system_info,
+        );
+        let encode = probe_dahua(
+            &mut client,
+            ip,
+            "encode",
+            ::dahua::blocking::Client::encode_config,
+        );
+        let ptz = probe_dahua(&mut client, ip, "PTZ", |c| {
+            c.ptz_capabilities(route.channel)
+        });
+        let audio_output = probe_dahua(
+            &mut client,
+            ip,
+            "audio_output",
+            ::dahua::blocking::Client::audio_output_caps,
+        );
+        let motion = probe_dahua(
+            &mut client,
+            ip,
+            "motion",
+            ::dahua::blocking::Client::motion_detect_config,
+        )
+        .and_then(|config| config.channel(route.channel).map(|ch| ch.enabled));
+        let imaging = probe_dahua(
+            &mut client,
+            ip,
+            "video_color",
+            ::dahua::blocking::Client::video_color_config,
+        )
+        .is_some();
+        let report = DahuaReport {
+            device,
+            encode,
+            ptz,
+            audio_output,
+            talkback: None,
+            motion,
+            inherited_audio: false,
+        };
+        self.apply_dahua_capabilities(&camera, route.channel, report, imaging);
+    }
+
+    pub(in crate::server) fn apply_dahua_capabilities(
+        &self,
+        previous: &CameraEntry,
+        channel: ::dahua::Channel,
+        mut report: DahuaReport,
+        imaging_verified: bool,
+    ) {
+        let mut cameras = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = cameras
+            .iter_mut()
+            .find(|camera| camera.info.id == previous.info.id)
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision) {
+            return;
+        }
+        let before_speaker = camera.speaker_available();
+        let before_caps = camera.info.capabilities.clone();
+        let before_model = camera.info.model.clone();
+        merge_cached_dahua_report(camera, &mut report);
+        report.talkback = report.audio_output.as_ref().and_then(|caps| {
+            ::dahua::audio::negotiate_talkback(caps, report.encode.as_ref(), channel).ok()
+        });
+        apply_dahua_device_info(&mut camera.info, report.device.as_ref());
+        apply_dahua_capability_flags(
+            &mut camera.info.capabilities,
+            &report,
+            channel,
+            imaging_verified,
+        );
+        camera.dahua = Some(report);
+        if before_speaker && !camera.speaker_available() {
+            self.talkback.retire_source(&camera.info.id, &self.webrtc);
+        }
+        let changed = before_caps.ptz != camera.info.capabilities.ptz
+            || before_caps.events != camera.info.capabilities.events
+            || before_caps.audio != camera.info.capabilities.audio
+            || before_caps.two_way_audio != camera.info.capabilities.two_way_audio
+            || before_caps.imaging != camera.info.capabilities.imaging
+            || before_model != camera.info.model;
+        drop(cameras);
+        if changed {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
+    }
+}
+
+fn merge_cached_dahua_report(camera: &CameraEntry, report: &mut DahuaReport) {
+    report.inherited_audio = camera
+        .dahua
+        .as_ref()
+        .map_or(camera.info.capabilities.audio, |cached| {
+            cached.inherited_audio
+        })
+        || camera
+            .info
+            .profiles
+            .iter()
+            .any(|profile| profile.audio.is_some());
+    if let Some(cached) = &camera.dahua {
+        if report.device.is_none() {
+            report.device.clone_from(&cached.device);
+        }
+        if report.encode.is_none() {
+            report.encode.clone_from(&cached.encode);
+        }
+        if report.ptz.is_none() {
+            report.ptz.clone_from(&cached.ptz);
+        }
+        if report.audio_output.is_none() {
+            report.audio_output.clone_from(&cached.audio_output);
+        }
+        report.motion = report.motion.or(cached.motion);
+    }
+}
+
+fn apply_dahua_device_info(
+    info: &mut crate::api::CameraInfo,
+    device: Option<&::dahua::record::SystemInfo>,
+) {
+    let Some(device) = device else {
+        return;
+    };
+    if let Some(model) = &device.device_type {
+        info.model = Some(model.clone());
+    }
+    if let Some(serial) = &device.serial_number {
+        info.serial_number = Some(serial.clone());
+    }
+    if let Some(firmware) = &device.software_version {
+        info.firmware_version = Some(firmware.clone());
+    }
+    if let Some(hardware) = &device.hardware_version {
+        info.hardware_id = Some(hardware.clone());
+    }
+}
+
+fn apply_dahua_capability_flags(
+    capabilities: &mut crate::cameras::CameraCapabilities,
+    report: &DahuaReport,
+    channel: ::dahua::Channel,
+    imaging_verified: bool,
+) {
+    capabilities.ptz = report.ptz.as_ref().is_some_and(|ptz| {
+        ptz.supported
+            && (ptz.supports_pan_tilt
+                || ptz.supports_zoom
+                || ptz.supports_presets
+                || !ptz.presets.is_empty())
+    });
+    capabilities.events |= report.motion.is_some();
+    capabilities.two_way_audio = report.talkback.is_some();
+    capabilities.audio =
+        report.inherited_audio || dahua_encode_has_audio(report.encode.as_ref(), channel);
+    capabilities.imaging |= imaging_verified;
+}
+
+fn dahua_encode_has_audio(
+    encode: Option<&::dahua::record::EncodeConfig>,
+    channel: ::dahua::Channel,
+) -> bool {
+    let Some(ch) = encode.and_then(|cfg| cfg.channel(channel)) else {
+        return false;
+    };
+    ch.main_formats
+        .values()
+        .chain(ch.extra_formats.values())
+        .any(|stream| stream.audio.enabled == Some(true))
+}
+
+fn probe_dahua<Output>(
+    client: &mut ::dahua::blocking::Client,
+    ip: IpAddr,
+    resource: &str,
+    query: impl FnOnce(&mut ::dahua::blocking::Client) -> Result<Output, ::dahua::Error>,
+) -> Option<Output> {
+    match query(client) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::debug!(%ip, %error, resource, "Dahua CGI capability is not verified");
+            None
+        }
+    }
 }
 
 fn associated(audio: &AudioChannel, channel: u32) -> bool {
@@ -145,31 +368,54 @@ fn probe<Output>(
 }
 
 pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapability {
-    if hikvision_route(camera).is_some() {
-        let Some(ptz) = camera
-            .hikvision
-            .as_ref()
-            .and_then(|report| report.ptz.as_ref())
-        else {
-            return proto::PtzCapability::default();
-        };
-        let continuous = ptz.continuous_pan_tilt() || ptz.continuous_zoom();
-        let presets = ptz.max_presets() > 0;
-        return proto::PtzCapability {
-            supported: continuous || presets,
-            continuous,
-            zoom: ptz.continuous_zoom(),
-            presets,
-            relative: false,
-        };
-    }
-    let supported = camera.info.capabilities.ptz && camera.control.is_some();
-    proto::PtzCapability {
-        supported,
-        continuous: supported,
-        zoom: supported,
-        presets: supported,
-        relative: false,
+    match vendor_control(camera) {
+        Some(VendorControl::Hikvision(_)) => {
+            let Some(ptz) = camera
+                .hikvision
+                .as_ref()
+                .and_then(|report| report.ptz.as_ref())
+            else {
+                return proto::PtzCapability::default();
+            };
+            let continuous = ptz.continuous_pan_tilt() || ptz.continuous_zoom();
+            let presets = ptz.max_presets() > 0;
+            proto::PtzCapability {
+                supported: continuous || presets,
+                continuous,
+                zoom: ptz.continuous_zoom(),
+                presets,
+                relative: false,
+            }
+        }
+        Some(VendorControl::Dahua(_)) => {
+            let Some(ptz) = camera
+                .dahua
+                .as_ref()
+                .and_then(|report| report.ptz.as_ref())
+                .filter(|ptz| ptz.supported)
+            else {
+                return proto::PtzCapability::default();
+            };
+            let continuous = ptz.supports_pan_tilt || ptz.supports_zoom;
+            let presets = ptz.supports_presets || !ptz.presets.is_empty();
+            proto::PtzCapability {
+                supported: continuous || presets,
+                continuous,
+                zoom: ptz.supports_zoom,
+                presets,
+                relative: false,
+            }
+        }
+        Some(VendorControl::Reolink) | None => {
+            let supported = camera.info.capabilities.ptz && camera.control.is_some();
+            proto::PtzCapability {
+                supported,
+                continuous: supported,
+                zoom: supported,
+                presets: supported,
+                relative: false,
+            }
+        }
     }
 }
 
@@ -177,6 +423,7 @@ pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapab
 mod tests {
     use super::*;
     use crate::cameras::CameraConfig;
+    use crate::server::camera_control::{close_session, handle_ptz, set_motion, status};
 
     #[test]
     fn two_way_audio_requires_enabled_openable_speaker_on_matching_channel() {
@@ -256,5 +503,206 @@ mod tests {
         assert!(!camera.info.capabilities.ptz);
         assert!(!camera.info.capabilities.two_way_audio);
         assert!(camera.info.model.is_none());
+    }
+
+    fn dahua_test_config(port: u16, manufacturer: Option<&str>) -> CameraConfig {
+        let mfg_line = manufacturer
+            .map(|value| format!("manufacturer='{value}'\n"))
+            .unwrap_or_default();
+        toml::from_str(&format!(
+            "ip='127.0.0.1'\n{mfg_line}username='test'\npassword='test'\nhttp_port={port}\n",
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn dahua_probe_populates_device_info_and_gates_two_way_audio() {
+        let ipc_fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let ipc_port = url::Url::parse(&ipc_fake.origin()).unwrap().port().unwrap();
+        let state = ServerState::empty();
+        let ipc_cfg = dahua_test_config(ipc_port, Some("Dahua"));
+        state.upsert_camera(crate::server::camera_entry(&ipc_cfg, None));
+        state.probe_dahua_capabilities(ipc_cfg.ip);
+
+        let camera = state.camera("127.0.0.1").unwrap();
+        assert_eq!(camera.info.model.as_deref(), Some("IPC-HDW5442T-ASE"));
+        assert_eq!(
+            camera.info.serial_number.as_deref(),
+            Some("8K01A22PAZ00042")
+        );
+        assert_eq!(
+            camera.info.firmware_version.as_deref(),
+            Some("2.840.0000000.25.R")
+        );
+        assert_eq!(camera.info.hardware_id.as_deref(), Some("1.00"));
+        assert!(camera.info.capabilities.events);
+        assert!(camera.info.capabilities.audio);
+        assert!(camera.info.capabilities.two_way_audio);
+        assert!(camera.info.capabilities.imaging);
+        assert!(!camera.info.capabilities.ptz);
+
+        let no_speaker_fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc_t54ir_ze_s3())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let no_speaker_port = url::Url::parse(&no_speaker_fake.origin())
+            .unwrap()
+            .port()
+            .unwrap();
+        let state2 = ServerState::empty();
+        let cfg2 = dahua_test_config(no_speaker_port, Some("Dahua"));
+        state2.upsert_camera(crate::server::camera_entry(&cfg2, None));
+        state2.probe_dahua_capabilities(cfg2.ip);
+
+        let camera2 = state2.camera("127.0.0.1").unwrap();
+        assert_eq!(camera2.info.model.as_deref(), Some("IPC-T54IR-ZE-S3"));
+        assert!(camera2.info.capabilities.audio);
+        assert!(!camera2.info.capabilities.two_way_audio);
+        assert!(!camera2.info.capabilities.ptz);
+    }
+
+    #[test]
+    fn dahua_ptz_move_presets_stop_and_motion_controls() {
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ptz())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let port = url::Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let state = ServerState::empty();
+        let cfg = dahua_test_config(port, Some("Dahua"));
+        state.upsert_camera(crate::server::camera_entry(&cfg, None));
+        state.probe_dahua_capabilities(cfg.ip);
+
+        let cap = ptz_capability(&state.camera("127.0.0.1").unwrap());
+        assert!(cap.supported && cap.continuous && cap.zoom && cap.presets);
+
+        let owner_a = crate::server::SessionId::from_u64(10);
+        let owner_b = crate::server::SessionId::from_u64(20);
+        {
+            let mut sessions = state.api_session_owners.lock().unwrap();
+            sessions.insert(owner_a, crate::server::tests::local_test_session());
+            sessions.insert(owner_b, crate::server::tests::local_test_session());
+        }
+        let move_ok = handle_ptz(
+            &state,
+            owner_a,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::Continuous(
+                    proto::PtzContinuous {
+                        pan: 1.0,
+                        tilt: 0.5,
+                        zoom: 0.0,
+                    },
+                )),
+            },
+        );
+        assert!(move_ok.is_ok());
+
+        let stolen = handle_ptz(
+            &state,
+            owner_b,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::Continuous(
+                    proto::PtzContinuous {
+                        pan: -0.5,
+                        tilt: 0.0,
+                        zoom: 0.0,
+                    },
+                )),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(stolen._http_status, 409);
+
+        let presets = handle_ptz(
+            &state,
+            owner_b,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::ListPresets(
+                    proto::PtzPresetList {},
+                )),
+            },
+        )
+        .unwrap();
+        let crate::server::control_ok::Result::PtzResult(ptz_result) = presets else {
+            panic!("expected PtzResult");
+        };
+        assert_eq!(ptz_result.presets.len(), 2);
+        assert_eq!(ptz_result.presets[0].name, "Home");
+
+        close_session(&state, owner_a);
+
+        handle_ptz(
+            &state,
+            owner_b,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::GotoPreset(
+                    proto::PtzPresetGoto { preset_id: 2 },
+                )),
+            },
+        )
+        .unwrap();
+
+        let cmds = fake.ptz_commands();
+        assert_eq!(cmds[0].action, "start");
+        assert_eq!(cmds[0].code, "RightUp");
+        assert_eq!(cmds[0].arg1, 4);
+        assert_eq!(cmds[0].arg2, 8);
+        assert_eq!(cmds[1].action, "stop");
+        assert_eq!(cmds[1].code, "RightUp");
+        assert_eq!(cmds[2].action, "start");
+        assert_eq!(cmds[2].code, "GotoPreset");
+        assert_eq!(cmds[2].arg2, 2);
+
+        let initial_motion = status(&state.camera("127.0.0.1").unwrap());
+        assert!(initial_motion.controllable);
+        assert_eq!(initial_motion.enabled, Some(true));
+        let toggled = set_motion(&state, "127.0.0.1", false).unwrap();
+        assert_eq!(toggled.enabled, Some(false));
+
+        let non_ptz_fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ipc())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let non_ptz_port = url::Url::parse(&non_ptz_fake.origin())
+            .unwrap()
+            .port()
+            .unwrap();
+        let state_no_ptz = ServerState::empty();
+        state_no_ptz
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(owner_a, crate::server::tests::local_test_session());
+        let cfg_no_ptz = dahua_test_config(non_ptz_port, Some("Dahua"));
+        state_no_ptz.upsert_camera(crate::server::camera_entry(&cfg_no_ptz, None));
+        state_no_ptz.probe_dahua_capabilities(cfg_no_ptz.ip);
+        let unsupported = handle_ptz(
+            &state_no_ptz,
+            owner_a,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::Continuous(
+                    proto::PtzContinuous {
+                        pan: 0.5,
+                        tilt: 0.0,
+                        zoom: 0.0,
+                    },
+                )),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unsupported._http_status, 501);
     }
 }

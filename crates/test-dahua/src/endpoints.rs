@@ -73,9 +73,11 @@ fn handle_magic_box(action: Option<&str>, state: &mut State) -> Reply {
         Some("getSoftwareVersion") => {
             Reply::http(200, "text/plain", state.profile.software_version_body())
         }
-        Some("getMachineName") => {
-            Reply::http(200, "text/plain", format!("name={}\r\n", state.profile.model()))
-        }
+        Some("getMachineName") => Reply::http(
+            200,
+            "text/plain",
+            format!("name={}\r\n", state.profile.model()),
+        ),
         Some("reboot") => {
             state.reboot_count = state.reboot_count.saturating_add(1);
             Reply::http(200, "text/plain", "OK\r\n")

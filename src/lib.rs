@@ -10,6 +10,7 @@ mod camera_events;
 pub mod cameras;
 pub mod client;
 pub mod config;
+pub mod dahua;
 mod event_forwarder;
 pub mod health;
 mod isapi;

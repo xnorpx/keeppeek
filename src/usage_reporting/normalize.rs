@@ -140,6 +140,7 @@ const MANUFACTURER_ALIASES: &[(&str, &str)] = &[
     ("boschsecuritysystems", "bosch"),
     ("dahua", "dahua"),
     ("dahuatechnology", "dahua"),
+    ("empiretech", "dahua"),
     ("zhejiangdahuatechnology", "dahua"),
     ("eufy", "eufy"),
     ("eufysecurity", "eufy"),

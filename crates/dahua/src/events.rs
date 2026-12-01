@@ -318,10 +318,10 @@ fn split_event_records(text: &str) -> Result<Vec<&str>, Error> {
     }
     if line_start < text.len() && line_started_at_zero {
         let line = text[line_start..].trim_start();
-        if line.starts_with("Code=")
-            && let Some(prev) = start
-        {
-            records.push(text[prev..line_start].trim());
+        if line.starts_with("Code=") {
+            if let Some(prev) = start {
+                records.push(text[prev..line_start].trim());
+            }
             start = Some(line_start);
         }
     }

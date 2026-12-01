@@ -341,10 +341,7 @@ impl DeviceProfile {
             "table.Network.eth0.PhysicalAddress".to_owned(),
             "3c:ef:8c:11:22:33".to_owned(),
         );
-        map.insert(
-            "table.Network.Hostname".to_owned(),
-            self.model.clone(),
-        );
+        map.insert("table.Network.Hostname".to_owned(), self.model.clone());
         map
     }
 
