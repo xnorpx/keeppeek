@@ -132,6 +132,7 @@ fn named_writer_ignores_changed_groups_but_rotation_cannot_enter_paused_legacy()
     );
     assert!(worker.pipelines["camera"].medium_term.is_none());
     assert!(!root.join("legacy-medium").exists());
+    worker.drain_finalizations(true);
     assert_eq!(samples(&path), 3);
     drop(worker);
     catalog.shutdown();

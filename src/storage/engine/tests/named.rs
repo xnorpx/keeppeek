@@ -76,6 +76,7 @@ fn named_worker_rotation_publishes_without_moving_to_legacy_archive() -> anyhow:
     let second_id = second.recording_id().to_owned();
     let second_path = second.active_path().to_path_buf();
     assert_ne!(first_id, second_id);
+    worker.drain_finalizations(true);
     assert_published(&catalog.handle(), &first_id, &first_path);
     assert_eq!(
         worker.move_to_long_term("camera", &first_path, &first_id)?,
