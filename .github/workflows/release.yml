@@ -212,6 +212,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
+          # Avoid cross-drive tar cache restores on windows-11-arm runners.
+          no-cache: ${{ runner.os == 'Windows' }}
       - name: Install UI dependencies
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
