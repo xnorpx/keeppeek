@@ -1,0 +1,28 @@
+[package]
+name = "dahua"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Sans-I/O Dahua HTTP CGI protocol with an optional ureq adapter"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[features]
+default = ["ureq"]
+ureq = ["dep:ureq", "dep:rand"]
+
+[dependencies]
+digest_auth = { workspace = true }
+httparse = { workspace = true }
+mime = { workspace = true }
+rand = { workspace = true, features = ["thread_rng"], optional = true }
+serde_json = { workspace = true }
+ureq = { workspace = true, features = ["native-tls"], optional = true }
+url = { workspace = true }
+
+[dev-dependencies]
+test-dahua = { workspace = true }
+
+[lints]
+workspace = true

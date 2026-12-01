@@ -1,5 +1,7 @@
 //! Test camera servers for RTSP and Reolink Baichuan client integration.
 
+/// Reusable loopback Dahua CGI fixture, shared with protocol and application tests.
+pub use test_dahua as dahua;
 /// Reusable loopback Hikvision ISAPI fixture, shared with the protocol and application tests.
 pub use test_hikvision as hikvision;
 
@@ -122,6 +124,14 @@ impl Protocol {
     }
 }
 
+#[derive(Debug, Clone)]
+struct OnvifIdentity {
+    manufacturer: String,
+    model: String,
+    firmware: String,
+    serial: String,
+}
+
 /// Builds a local test camera from MP4 sources.
 ///
 /// Both sources must contain one H.264 or H.265 video track. They may use
@@ -142,6 +152,8 @@ pub struct TestCameraBuilder {
     realtime_start_at: Option<Duration>,
     metadata: Option<rtsp::Metadata>,
     channel_count: u8,
+    onvif_identity: Option<OnvifIdentity>,
+    dahua_http: Option<test_dahua::Builder>,
 }
 
 impl TestCameraBuilder {
@@ -184,6 +196,8 @@ impl TestCameraBuilder {
             realtime_start_at: None,
             metadata: None,
             channel_count: 1,
+            onvif_identity: None,
+            dahua_http: None,
         }
     }
 
@@ -285,6 +299,29 @@ impl TestCameraBuilder {
         self
     }
 
+    /// Overrides the ONVIF `GetDeviceInformation` identity advertised by this camera.
+    pub fn onvif_identity(
+        mut self,
+        manufacturer: impl Into<String>,
+        model: impl Into<String>,
+        firmware: impl Into<String>,
+        serial: impl Into<String>,
+    ) -> Self {
+        self.onvif_identity = Some(OnvifIdentity {
+            manufacturer: manufacturer.into(),
+            model: model.into(),
+            firmware: firmware.into(),
+            serial: serial.into(),
+        });
+        self
+    }
+
+    /// Attaches a loopback [`test_dahua::FakeDahua`] HTTP CGI server to an RTSP test camera.
+    pub fn dahua_http(mut self, dahua: impl Into<test_dahua::Builder>) -> Self {
+        self.dahua_http = Some(dahua.into());
+        self
+    }
+
     /// Starts the configured camera and its accompanying ONVIF façade.
     ///
     /// # Errors
@@ -313,6 +350,9 @@ impl TestCameraBuilder {
         }
         if self.config_ip.is_some() && self.protocol != Protocol::Rtsp {
             bail!("a separate configuration IP requires the RTSP camera protocol");
+        }
+        if self.dahua_http.is_some() && self.protocol != Protocol::Rtsp {
+            bail!("Dahua HTTP CGI requires the RTSP camera protocol");
         }
 
         let (endpoint_ip, main_stream_url, sub_stream_url, baichuan_port, bcudp_port, transport) =
@@ -368,15 +408,37 @@ impl TestCameraBuilder {
             };
         let config_ip = self.config_ip.unwrap_or(endpoint_ip);
 
-        let manufacturer = match self.protocol {
-            Protocol::Rtsp => "Test Camera",
-            Protocol::ReoProto => "Reolink",
-        };
-        let onvif = OnvifServer::start(
-            SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
-            onvif::CameraDescription {
-                manufacturer: manufacturer.to_owned(),
-                model: if self.battery_wake.is_some() {
+        let dahua_http = self
+            .dahua_http
+            .map(|mut builder| {
+                builder = builder.bind_ip(endpoint_ip);
+                if !builder.has_explicit_credentials() {
+                    builder = builder.credentials(&self.username, &self.password);
+                }
+                builder.start()
+            })
+            .transpose()?;
+        let dahua_profile = dahua_http.as_ref().map(test_dahua::FakeDahua::profile);
+
+        let (manufacturer, model, firmware, serial) = match (&self.onvif_identity, &dahua_profile) {
+            (Some(identity), _) => (
+                identity.manufacturer.clone(),
+                identity.model.clone(),
+                identity.firmware.clone(),
+                identity.serial.clone(),
+            ),
+            (None, Some(profile)) => (
+                profile.manufacturer().to_owned(),
+                profile.model().to_owned(),
+                profile.firmware().to_owned(),
+                profile.serial().to_owned(),
+            ),
+            (None, None) => (
+                match self.protocol {
+                    Protocol::Rtsp => "Test Camera".to_owned(),
+                    Protocol::ReoProto => "Reolink".to_owned(),
+                },
+                if self.battery_wake.is_some() {
                     "Argus-Test".to_owned()
                 } else {
                     match self.protocol {
@@ -384,6 +446,17 @@ impl TestCameraBuilder {
                         Protocol::ReoProto => "RLC-Test".to_owned(),
                     }
                 },
+                "test-camera".to_owned(),
+                "TESTCAMERA0001".to_owned(),
+            ),
+        };
+        let onvif = OnvifServer::start(
+            SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
+            onvif::CameraDescription {
+                manufacturer,
+                model,
+                firmware,
+                serial,
                 main: onvif::ProfileDescription::from_source(
                     "main",
                     "Main",
@@ -411,11 +484,11 @@ impl TestCameraBuilder {
             )?),
         };
         let web_ui = match self.protocol {
-            Protocol::Rtsp => Some(CameraWebUiServer::start(
+            Protocol::Rtsp if dahua_http.is_none() => Some(CameraWebUiServer::start(
                 SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
                 "Fake Retina Camera".to_owned(),
             )?),
-            Protocol::ReoProto => None,
+            Protocol::Rtsp | Protocol::ReoProto => None,
         };
         let connection = ConnectionInfo {
             ip: config_ip,
@@ -424,6 +497,7 @@ impl TestCameraBuilder {
             http_port: reolink_http
                 .as_ref()
                 .map(|server| server.address().port())
+                .or_else(|| dahua_http.as_ref().map(|server| server.address().port()))
                 .or_else(|| web_ui.as_ref().map(|server| server.address().port())),
             protocol: self.protocol,
             username: self.username,
@@ -442,6 +516,7 @@ impl TestCameraBuilder {
             _onvif: onvif,
             _transport: transport,
             _reolink_http: reolink_http,
+            dahua_http,
             _web_ui: web_ui,
             #[cfg(windows)]
             _timer_resolution: timer_resolution,
@@ -455,6 +530,7 @@ pub struct TestCamera {
     _onvif: OnvifServer,
     _transport: ServerTransport,
     _reolink_http: Option<ReolinkHttpServer>,
+    dahua_http: Option<test_dahua::FakeDahua>,
     _web_ui: Option<CameraWebUiServer>,
     #[cfg(windows)]
     _timer_resolution: Option<WindowsTimerResolution>,
@@ -464,6 +540,11 @@ impl TestCamera {
     /// Returns the connection details for this running camera.
     pub const fn connection(&self) -> &ConnectionInfo {
         &self.connection
+    }
+
+    /// Returns the attached fake Dahua HTTP CGI server, if configured.
+    pub const fn dahua_http(&self) -> Option<&test_dahua::FakeDahua> {
+        self.dahua_http.as_ref()
     }
 }
 
