@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5262fa49.js";
+            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-515efa10.js"></script>
@@ -254,7 +254,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Reolink</strong></td><td>Dedicated <code>reo-proto</code> backend for Baichuan over TCP or UDP, with ONVIF and RTSP fallback paths</td><td>First-class discovery, authentication, main/sub media, supported controls (including confirmed-speaker <strong>Talk</strong>), and native camera events</td></tr>
-<tr><td><strong>Dahua and compatible OEM/rebrand models</strong></td><td>ONVIF discovery and profile queries with RTSP media through Retina or explicit stream URLs</td><td>Supported standards-based family covering common H.264/AAC and H.265/G.711 patterns; each OEM model and firmware still requires validation</td></tr>
+<tr><td><strong>Dahua and compatible OEM/rebrand models</strong></td><td>ONVIF discovery and profile queries, RTSP media through Retina, and a plain-Rust Dahua HTTP CGI adapter for capabilities, controls, talkback, and events</td><td>Supported family (including verified EmpireTech models) covering H.264/H.265/AAC/G.711 media, CGI events, PTZ, and capability-gated talkback; each OEM model and firmware still requires validation; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a></td></tr>
 <tr><td><strong>Tapo (supported models)</strong></td><td>ONVIF discovery and profile queries where available, with RTSP media through Retina or explicit stream URLs</td><td>Supported mainstream vendor through the standards path; exact capabilities depend on model and firmware</td></tr>
 <tr><td><strong>Hikvision / Annke</strong></td><td>SADP discovery, ONVIF/RTSP media, and a plain-Rust ISAPI event worker</td><td>Native event support depends on model, firmware, channel mapping, and enabled device rules; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a></td></tr>
 <tr><td><strong>Other ONVIF cameras</strong></td><td>ONVIF discovery and device/profile queries, then RTSP media</td><td>Support depends on the device’s standards implementation and must be validated per model</td></tr>
@@ -277,10 +277,10 @@
 </thead>
 <tbody>
 <tr><td><strong>Discovery</strong></td><td>ONVIF WS-Discovery, Reolink discovery, Hikvision SADP, bounded local port probes</td><td>Find candidate devices and collect safe identity hints</td></tr>
-<tr><td><strong>Device queries and control</strong></td><td>ONVIF SOAP plus supported Reolink HTTP or Baichuan commands</td><td>Read device info, profiles, capabilities, imaging state, PTZ, and supported speaker talkback</td></tr>
+<tr><td><strong>Device queries and control</strong></td><td>ONVIF SOAP plus supported Reolink HTTP/Baichuan, Hikvision ISAPI, and Dahua HTTP CGI commands</td><td>Read device info, profiles, capabilities, imaging state, PTZ, and supported speaker talkback</td></tr>
 <tr><td><strong>Generic media ingest</strong></td><td>RTSP/RTP through Retina (TCP or UDP)</td><td>Receive standards-based media, including explicit main/sub URLs</td></tr>
 <tr><td><strong>Reolink media ingest</strong></td><td>Baichuan through <code>reo-proto</code> (TCP or UDP)</td><td>Receive complete Reolink video and audio frames without requiring RTSP</td></tr>
-<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored/live events using explicit event evidence</td></tr>
+<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, Dahua HTTP CGI, ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored/live events using explicit event evidence</td></tr>
 <tr><td><strong>Viewer and service delivery</strong></td><td>WebRTC (RTP/UDP + SCTP data channels)</td><td>Deliver live/recorded media, protobuf control, and events without exposing camera credentials</td></tr>
 </tbody>
 </table>

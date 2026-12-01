@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5262fa49.js";
+            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-515efa10.js"></script>
@@ -235,7 +235,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <ul>
 <li>Continuous movement belongs to one controlling WebRTC session; transitions are serialized and concurrent commands are rejected while another is in flight.</li>
 <li>KeepPeek sends a stop on disconnect or uncertain movement acknowledgement. If stop cannot be confirmed, KeepPeek reports the error and retains ownership rather than assuming the camera is idle—inspect the camera directly and keep the camera’s own movement timeout enabled.</li>
-<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), while Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
+<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), Dahua/EmpireTech uses Dahua HTTP CGI (1-based <code>ptz.cgi</code> direction/zoom codes with speed <code>1..=8</code> and <code>getPresets</code>), while Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
 </ul>
 <p>For non-mechanical magnification on live views, recordings, or event images, use <a href="./digital-zoom.html">Digital zoom and pan</a>.</p>
 <h2 id="motion-detection-switch"><a class="header" href="#motion-detection-switch">Motion detection switch</a></h2>
@@ -263,6 +263,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <tbody>
 <tr><td><strong>Reolink</strong></td><td>Powered, direct camera on <code>reo-proto</code> TCP (not battery/UDP); channel grants CGI talk permission (<code>talkCfg</code> or <code>talk</code> with <code>ver &gt; 0</code>) AND read-only Baichuan probe confirms compatible mono ADPCM speaker profile at 8 or 16 kHz (<code>FDX</code>/<code>HDX</code>/<code>fullDuplex</code>/<code>halfDuplex</code>).</td><td>Native Baichuan IMA ADPCM (8/16 kHz mono)</td></tr>
 <tr><td><strong>Hikvision / Annke</strong></td><td>ISAPI audio discovery reports an explicit enabled speaker channel (a microphone channel alone never enables <strong>Talk</strong>).</td><td>Raw ISAPI 8 kHz mono G.711 A-law or mu-law (bounded 300 s session)</td></tr>
+<tr><td><strong>Dahua / EmpireTech</strong></td><td><code>devAudioOutput.cgi?action=getCollect</code> reports speaker support AND <code>AudioOutputCaps</code> or <code>EncodeConfig</code> positively confirms a G.711 codec and sample rate (<code>8</code>–<code>48</code> kHz).</td><td>Raw Dahua HTTP chunked G.711 mu-law (<code>G.711Mu</code>) or A-law (<code>G.711A</code>)</td></tr>
 <tr><td><strong>Other ONVIF / RTSP</strong></td><td>Browser <strong>Talk</strong> is unavailable unless a supported speaker adapter confirms a speaker channel.</td><td>Not supported</td></tr>
 </tbody>
 </table>
@@ -290,6 +291,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <p>KeepPeek’s camera control stack is verified with synthetic integration and browser tests rather than physical-device certification across every model and firmware:</p>
 <ul>
 <li><strong>Hikvision/Annke (<code>test-hikvision</code>):</strong> Covers HTTP Digest, motion config read-back, capability updates, PTZ session ownership and original-target disconnect cleanup, ISAPI audio busy/open/close, raw G.711 speaker writes, full-duplex progress, cancellation, expiry, and malformed responses.</li>
+<li><strong>Dahua/EmpireTech (<code>test-dahua</code>):</strong> Covers HTTP Digest (and opt-in Basic policy), 1-based vs 0-based channel mapping, <code>MotionDetect</code> read-back, PTZ ownership and stop cleanup, capability-gated G.711 talkback upload closure, and MCP snapshot/device-settings read-back.</li>
 <li><strong>Reolink:</strong> Covers CGI talk permission + read-only Baichuan speaker-profile verification, talkback routing/retirement on config change or removal, idle activity vs enabled detector state, and channel-0 PTZ behavior.</li>
 <li><strong>Browser E2E:</strong> Verifies Administrator-only Talk/Broadcast gating and User quick-reply/chime permissions in Peek.</li>
 </ul>
@@ -303,8 +305,8 @@ Editing either RTSP URL invalidates prior verification.</li>
 <tbody>
 <tr><td>Controls are missing or disabled</td><td>Role requirement (Administrator vs User), camera grant, active privacy schedule, confirmed capability evidence, and WebRTC connection state.</td></tr>
 <tr><td><strong>Verify streams</strong> fails in <code>/cameras/new</code></td><td>Camera credentials, ONVIF/RTSP port, TCP vs UDP transport, and whether the stream emits a valid video keyframe.</td></tr>
-<tr><td>PTZ works in vendor app only</td><td>Configured HTTP port, device account permissions, channel mapping (Reolink HTTP targets channel 0), and supported adapter; RTSP alone does not verify HTTP controls.</td></tr>
-<tr><td><strong>Talk</strong> button does not appear</td><td>Requires Administrator role plus confirmed speaker evidence (Reolink powered TCP + CGI permission + 8/16 kHz ADPCM profile; Hikvision explicit enabled speaker channel).</td></tr>
+<tr><td>PTZ works in vendor app only</td><td>Configured HTTP port, device account permissions, channel mapping (Reolink HTTP targets channel 0; Dahua CGI uses 1-based <code>ptz.cgi</code> channels), and supported adapter; RTSP alone does not verify HTTP controls.</td></tr>
+<tr><td><strong>Talk</strong> button does not appear</td><td>Requires Administrator role plus confirmed speaker evidence (Reolink powered TCP + CGI permission + 8/16 kHz ADPCM profile; Hikvision explicit enabled speaker channel; Dahua <code>devAudioOutput.cgi</code> + G.711 confirmation).</td></tr>
 <tr><td>Motion is enabled but no events appear</td><td>Camera detector schedule, regions, notification linkage, <code>record_generic_motion_events</code>, and native event status.</td></tr>
 <tr><td>Capability badge shows yes but command fails</td><td>Device reachability and the returned command error; cached discovery evidence does not guarantee current reachability.</td></tr>
 <tr><td>Zoom only crops the picture</td><td>You are using <a href="./digital-zoom.html">Digital zoom</a>; optical zoom is in the PTZ panel.</td></tr>
