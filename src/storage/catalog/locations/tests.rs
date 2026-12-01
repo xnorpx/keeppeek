@@ -1,25 +1,78 @@
 use super::*;
 use crate::storage::catalog::{RecordingCatalog, tests::test_dir};
 
+fn assert_channel_lost_ack_and_disconnect<T: Send + 'static>(
+    handle: &RecordingCatalogHandle,
+    rx: mpsc::Receiver<T>,
+    request: Request,
+    expected_msg: &'static str,
+    drop_reply: impl FnOnce(T) + Send + 'static,
+) {
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let cmd = rx.recv_timeout(Duration::from_secs(2)).expect(expected_msg);
+            drop_reply(cmd);
+        });
+        assert!(
+            handle
+                .volume_location(request.clone())
+                .unwrap_err()
+                .is::<UnconfirmedOutcome>()
+        );
+    });
+    assert!(
+        !handle
+            .volume_location(request)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
+}
+
 #[test]
 fn volume_location_distinguishes_a_lost_acknowledgement_from_an_unavailable_catalog() {
     let (write_tx, write_rx) = mpsc::sync_channel(1);
     let (search_tx, _search_rx) = mpsc::sync_channel(1);
-    let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let Command::VolumeLocation { reply, .. } =
-                write_rx.recv_timeout(Duration::from_secs(2)).unwrap()
-            else {
-                panic!("expected volume location request");
-            };
-            drop(reply);
-        });
-        let error = handle.volume_location(Request::Revision).unwrap_err();
-        assert!(error.is::<UnconfirmedOutcome>());
-    });
-    let unavailable = handle.volume_location(Request::Revision).unwrap_err();
-    assert!(!unavailable.is::<UnconfirmedOutcome>());
+    let (location_read_tx, location_read_rx) = mpsc::sync_channel(1);
+    let handle = RecordingCatalogHandle::test_handle_with_location_reader(
+        write_tx,
+        search_tx,
+        location_read_tx.clone(),
+    );
+    location_read_tx
+        .try_send(crate::storage::catalog::LocationReadCommand::Shutdown)
+        .unwrap();
+    assert!(
+        handle
+            .volume_location(Request::Revision)
+            .unwrap_err()
+            .is::<UnconfirmedOutcome>()
+    );
+    let _ = location_read_rx.recv().unwrap();
+    assert_channel_lost_ack_and_disconnect(
+        &handle,
+        location_read_rx,
+        Request::Revision,
+        "expected location read request",
+        |cmd| match cmd {
+            crate::storage::catalog::LocationReadCommand::Execute { reply, .. } => drop(reply),
+            crate::storage::catalog::LocationReadCommand::Shutdown => unreachable!(),
+        },
+    );
+    let drain = Request::SetDraining {
+        volume: "v1".into(),
+        generation: 1,
+        draining: true,
+    };
+    assert_channel_lost_ack_and_disconnect(
+        &handle,
+        write_rx,
+        drain,
+        "expected mutating volume location request",
+        |cmd| match cmd {
+            crate::storage::catalog::Command::VolumeLocation { reply, .. } => drop(reply),
+            _ => unreachable!(),
+        },
+    );
 }
 
 #[test]
@@ -103,18 +156,26 @@ fn read_only_retry_enforces_attempt_deadline_and_error_boundaries() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let run_case = |outcomes: &[Option<anyhow::Result<Reply>>], deadline: Option<Instant>| {
-        let (write_tx, write_rx) = mpsc::sync_channel(1);
+        let (write_tx, _write_rx) = mpsc::sync_channel(1);
         let (search_tx, _search_rx) = mpsc::sync_channel(1);
-        let handle = RecordingCatalogHandle::test_handle(write_tx, search_tx);
+        let (location_read_tx, location_read_rx) = mpsc::sync_channel(1);
+        let handle = RecordingCatalogHandle::test_handle_with_location_reader(
+            write_tx,
+            search_tx,
+            location_read_tx,
+        );
         let attempts = AtomicUsize::new(0);
         let attempts_ref = &attempts;
         let result = std::thread::scope(|scope| {
             scope.spawn(move || {
-                while let Ok(Command::VolumeLocation { reply, .. }) = write_rx.recv() {
+                while let Ok(crate::storage::catalog::LocationReadCommand::Execute {
+                    reply, ..
+                }) = location_read_rx.recv()
+                {
                     let index = attempts_ref.fetch_add(1, Ordering::AcqRel);
                     match outcomes.get(index) {
                         Some(Some(Ok(value))) => {
-                            let _ = reply.send(Ok(value.clone()));
+                            let _ = reply.send(Ok(Some(value.clone())));
                         }
                         Some(Some(Err(error))) => {
                             let _ = reply.send(Err(anyhow::anyhow!("{error}")));

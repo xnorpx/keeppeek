@@ -10,7 +10,7 @@ pub(super) async fn check(
     if plan.mode == Mode::Seal && plan.original_bytes == plan.evidence.bytes {
         return Ok(());
     }
-    let mut rows = connection.query("SELECT 1 FROM recording_files WHERE id!=?1 AND replace(path,char(92),'/')=replace(?2,char(92),'/') COLLATE NOCASE LIMIT 1",
+    let mut rows = connection.query("SELECT 1 FROM recording_files WHERE id!=?1 AND replace(path,char(92),'/') COLLATE NOCASE=replace(?2,char(92),'/') LIMIT 1",
         turso::params![pending.recording.clone(), pending.path.clone()]).await?;
     anyhow::ensure!(
         rows.next().await?.is_none(),

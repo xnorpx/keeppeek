@@ -1,3 +1,4 @@
+use super::super::{execute_cached, query_optional_row_cached};
 use super::{Reply, bump_revision, to_i64, to_u64};
 
 /// Synchronized bytes already reflected in physical free-space observations.
@@ -29,6 +30,8 @@ pub(super) async fn migrate(connection: &turso::Connection) -> anyhow::Result<()
     Ok(())
 }
 
+pub(in crate::storage::catalog) const MATERIALIZE_ALLOCATION_SQL: &str = "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1";
+
 pub(super) async fn checkpoint(
     connection: &turso::Connection,
     materialized: &Materialization,
@@ -40,14 +43,13 @@ pub(super) async fn checkpoint(
     } else {
         super::export_cleanup::ensure_active_operation(connection, &materialized.operation).await?;
     }
-    let mut rows = connection.query(
+    let row = query_optional_row_cached(
+        connection,
         "SELECT bytes, materialized_bytes, file_identity, state FROM storage_volume_allocations WHERE operation = ?1",
         [materialized.operation.as_str()],
-    ).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
     let reserved = to_u64(row.get::<i64>(0)?, "reserved bytes")?;
     let previous = to_u64(row.get::<i64>(1)?, "materialized bytes")?;
     let identity = row.get::<Option<String>>(2)?;
@@ -66,10 +68,16 @@ pub(super) async fn checkpoint(
         "allocation file identity changed"
     );
     if previous != materialized.bytes || identity.is_none() {
-        connection.execute(
-            "UPDATE storage_volume_allocations SET materialized_bytes = ?2, file_identity = ?3 WHERE operation = ?1",
-            turso::params![materialized.operation.clone(), to_i64(materialized.bytes, "materialized bytes")?, materialized.file_identity.clone()],
-        ).await?;
+        execute_cached(
+            connection,
+            MATERIALIZE_ALLOCATION_SQL,
+            turso::params![
+                materialized.operation.clone(),
+                to_i64(materialized.bytes, "materialized bytes")?,
+                materialized.file_identity.clone(),
+            ],
+        )
+        .await?;
         bump_revision(connection).await?;
     }
     Ok(Reply::Reserved {

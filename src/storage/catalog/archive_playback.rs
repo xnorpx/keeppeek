@@ -232,7 +232,7 @@ async fn source_snapshot(connection: &turso::Connection, id: &str) -> anyhow::Re
                 COALESCE(a.source_retirement_operation,''),r.file_bytes,a.local_evicted
          FROM archive_replicas a JOIN recording_files r ON r.id=a.recording_id
          WHERE a.kind='recording' AND a.recording_id=?1 AND a.state='ready' AND r.finalized=1 AND r.cleanup_pending=0
-           AND replace(r.path,char(92),'/')=replace(a.source_path,char(92),'/') COLLATE NOCASE",
+           AND replace(r.path,char(92),'/') COLLATE NOCASE=replace(a.source_path,char(92),'/')",
         [id],
     ).await?;
     let row = rows

@@ -40,12 +40,17 @@ pub(super) async fn initialize(db: &turso::Connection) -> Result<()> {
         id TEXT PRIMARY KEY REFERENCES recording_files(id) ON DELETE RESTRICT,
         stream TEXT NOT NULL, source TEXT NOT NULL UNIQUE, destination TEXT NOT NULL UNIQUE,
         stage TEXT NOT NULL UNIQUE, source_identity TEXT NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS legacy_relocation_path_insert BEFORE INSERT ON recording_files
-        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id!=NEW.id AND (source=NEW.path OR destination=NEW.path))
+        -- ponytail: Split OR predicates so Turso seeks UNIQUE id/source/destination indexes instead of scanning.
+        DROP TRIGGER IF EXISTS legacy_relocation_path_insert;
+        CREATE TRIGGER legacy_relocation_path_insert BEFORE INSERT ON recording_files
+        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE source=NEW.path AND id!=NEW.id)
+          OR EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE destination=NEW.path AND id!=NEW.id)
         BEGIN SELECT RAISE(ABORT,'recording location is reserved'); END;
-        CREATE TRIGGER IF NOT EXISTS legacy_relocation_path_update BEFORE UPDATE OF path ON recording_files
-        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE (id=NEW.id AND source!=NEW.path AND destination!=NEW.path)
-          OR (id!=NEW.id AND (source=NEW.path OR destination=NEW.path)))
+        DROP TRIGGER IF EXISTS legacy_relocation_path_update;
+        CREATE TRIGGER legacy_relocation_path_update BEFORE UPDATE OF path ON recording_files
+        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id=NEW.id AND source!=NEW.path AND destination!=NEW.path)
+          OR EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE source=NEW.path AND id!=NEW.id)
+          OR EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE destination=NEW.path AND id!=NEW.id)
         BEGIN SELECT RAISE(ABORT,'recording location is reserved'); END;
         CREATE TRIGGER IF NOT EXISTS legacy_relocation_delete BEFORE DELETE ON recording_files
         WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id=OLD.id)
@@ -53,8 +58,11 @@ pub(super) async fn initialize(db: &turso::Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS legacy_relocation_cleanup BEFORE UPDATE OF cleanup_pending ON recording_files
         WHEN NEW.cleanup_pending=1 AND EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id=NEW.id)
         BEGIN SELECT RAISE(ABORT,'recording relocation is pending'); END;
-        CREATE TRIGGER IF NOT EXISTS legacy_relocation_maintenance BEFORE INSERT ON recording_maintenance_claims
-        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id=NEW.recording_id OR source=NEW.path OR destination=NEW.path)
+        DROP TRIGGER IF EXISTS legacy_relocation_maintenance;
+        CREATE TRIGGER legacy_relocation_maintenance BEFORE INSERT ON recording_maintenance_claims
+        WHEN EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE id=NEW.recording_id)
+          OR EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE source=NEW.path)
+          OR EXISTS(SELECT 1 FROM legacy_recording_relocations WHERE destination=NEW.path)
         BEGIN SELECT RAISE(ABORT,'recording relocation is pending'); END;").await?;
     Ok(())
 }

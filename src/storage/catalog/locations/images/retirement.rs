@@ -227,15 +227,12 @@ pub(in crate::storage::catalog::locations) async fn ensure_writable(
     connection: &turso::Connection,
     operation: &str,
 ) -> anyhow::Result<()> {
-    let mut rows = connection
-        .query(
-            "SELECT 1 FROM storage_image_retirements WHERE operation=?1",
-            [operation],
-        )
-        .await?;
-    anyhow::ensure!(
-        rows.next().await?.is_none(),
-        "image retirement owns this allocation"
-    );
+    let row = super::super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_image_retirements WHERE operation=?1",
+        [operation],
+    )
+    .await?;
+    anyhow::ensure!(row.is_none(), "image retirement owns this allocation");
     Ok(())
 }

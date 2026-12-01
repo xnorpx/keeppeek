@@ -123,6 +123,8 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
         acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)),
         CHECK((mode='seal' AND retained_bytes>0 AND last_sequence>0) OR (mode='abandon' AND original_bytes=retained_bytes AND last_sequence=0))
     );
+    CREATE INDEX IF NOT EXISTS storage_recording_recovery_active_recording
+        ON storage_recording_recovery(recording_id) WHERE complete=0;
     CREATE TRIGGER IF NOT EXISTS storage_recording_recovery_update_fence
     BEFORE UPDATE ON recording_files WHEN EXISTS(SELECT 1 FROM storage_recording_recovery WHERE recording_id=OLD.id AND complete=0)
     BEGIN SELECT RAISE(ABORT,'recording recovery owns this object'); END;

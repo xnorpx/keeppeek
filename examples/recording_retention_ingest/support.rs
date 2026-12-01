@@ -335,7 +335,7 @@ fn catalog_stats(path: &Path) -> Result<Stats> {
     drop(rows);
     let pending = if runtime {
         let mut rows = pollster::block_on(connection.query(
-            "SELECT count(*) FROM recording_files INDEXED BY recording_retention_pending_files WHERE retention_pending=1", ()))?;
+            "SELECT count(*) FROM recording_files INDEXED BY recording_retention_pending_generation WHERE retention_pending=1", ()))?;
         let row = pollster::block_on(rows.next())?
             .ok_or_else(|| anyhow::anyhow!("pending count missing"))?;
         Some(u64::try_from(row.get::<i64>(0)?)?)

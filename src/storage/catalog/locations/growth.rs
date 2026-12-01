@@ -1,17 +1,23 @@
+use super::super::{execute_cached, query_cached, query_optional_row_cached};
 use super::{
     Allocation, Growth, MAX_BINDINGS, Object, Reply, Usage, admission, bump_revision, ownership,
     to_i64, to_u64,
 };
 
+pub(in crate::storage::catalog) const GROW_ALLOCATION_SQL: &str =
+    "UPDATE storage_volume_allocations SET bytes = ?2 WHERE operation = ?1 AND state = 'reserved'";
+
 pub(super) async fn grow(connection: &turso::Connection, growth: &Growth) -> anyhow::Result<Reply> {
     super::moves::ensure_writable(connection, &growth.operation).await?;
     super::images::retirement::ensure_writable(connection, &growth.operation).await?;
     super::export_cleanup::ensure_active_operation(connection, &growth.operation).await?;
-    let mut rows = connection.query("SELECT kind, object_id, volume_id, generation, relative_key, bytes, state FROM storage_volume_allocations WHERE operation = ?1", [growth.operation.as_str()]).await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
+    let row = query_optional_row_cached(
+        connection,
+        "SELECT kind, object_id, volume_id, generation, relative_key, bytes, state FROM storage_volume_allocations WHERE operation = ?1",
+        [growth.operation.as_str()],
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("allocation does not exist"))?;
     anyhow::ensure!(
         row.get::<String>(6)? == "reserved",
         "allocation is no longer pending"
@@ -38,7 +44,15 @@ pub(super) async fn grow(connection: &turso::Connection, growth: &Growth) -> any
         capacity: capacity.clone(),
     };
     admission(connection, &allocation, false).await?;
-    connection.execute("UPDATE storage_volume_allocations SET bytes = ?2 WHERE operation = ?1 AND state = 'reserved'", turso::params![growth.operation.clone(), to_i64(growth.bytes, "allocation bytes")?]).await?;
+    execute_cached(
+        connection,
+        GROW_ALLOCATION_SQL,
+        turso::params![
+            growth.operation.clone(),
+            to_i64(growth.bytes, "allocation bytes")?
+        ],
+    )
+    .await?;
     bump_revision(connection).await?;
     Ok(Reply::Reserved {
         operation: growth.operation.clone(),
@@ -46,8 +60,10 @@ pub(super) async fn grow(connection: &turso::Connection, growth: &Growth) -> any
     })
 }
 
+pub(in crate::storage::catalog) const USAGE_SQL: &str = "SELECT id, allocated_bytes, reserved_bytes, filesystem, draining, operator_draining FROM storage_volume_bindings ORDER BY id LIMIT ?1";
+
 pub(super) async fn usage(connection: &turso::Connection) -> anyhow::Result<Reply> {
-    let mut rows = connection.query("SELECT id, allocated_bytes, reserved_bytes, filesystem, draining, operator_draining FROM storage_volume_bindings ORDER BY id LIMIT ?1", [MAX_BINDINGS + 1]).await?;
+    let mut rows = query_cached(connection, USAGE_SQL, [MAX_BINDINGS + 1]).await?;
     let mut usage = Vec::new();
     while let Some(row) = rows.next().await? {
         anyhow::ensure!(
