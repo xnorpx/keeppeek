@@ -10,6 +10,9 @@ pub struct DeviceInfo {
     name: Option<String>,
     serial: Option<String>,
     firmware: Option<String>,
+    hardware_version: Option<String>,
+    mac_address: Option<String>,
+    manufacturer: Option<String>,
 }
 
 impl DeviceInfo {
@@ -27,6 +30,9 @@ impl DeviceInfo {
             name: root.field("deviceName")?,
             serial: root.field("serialNumber")?,
             firmware: root.field("firmwareVersion")?,
+            hardware_version: root.field("hardwareVersion")?,
+            mac_address: root.field("macAddress")?,
+            manufacturer: root.field("manufacturer")?,
             document,
         })
     }
@@ -45,6 +51,18 @@ impl DeviceInfo {
     /// Returns the reported firmware version.
     pub fn firmware(&self) -> Option<&str> {
         self.firmware.as_deref()
+    }
+    /// Returns the reported hardware version.
+    pub fn hardware_version(&self) -> Option<&str> {
+        self.hardware_version.as_deref()
+    }
+    /// Returns the reported MAC address.
+    pub fn mac_address(&self) -> Option<&str> {
+        self.mac_address.as_deref()
+    }
+    /// Returns the reported manufacturer name.
+    pub fn manufacturer(&self) -> Option<&str> {
+        self.manufacturer.as_deref()
     }
     /// Returns unknown identity extensions as well as the typed fields.
     pub const fn document(&self) -> &Document {

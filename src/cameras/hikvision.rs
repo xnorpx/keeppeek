@@ -41,17 +41,74 @@ struct ProbeMatch {
 }
 
 #[derive(Debug)]
-struct SadpDevice {
-    ip: Ipv4Addr,
-    device_type: Option<String>,
-    description: Option<String>,
-    serial_number: Option<String>,
-    mac: Option<String>,
-    dhcp: Option<bool>,
-    command_port: Option<u16>,
-    http_port: Option<u16>,
-    software_version: Option<String>,
-    activated: Option<bool>,
+pub(super) struct SadpDevice {
+    pub(super) ip: Ipv4Addr,
+    pub(super) device_type: Option<String>,
+    pub(super) description: Option<String>,
+    pub(super) serial_number: Option<String>,
+    pub(super) mac: Option<String>,
+    pub(super) dhcp: Option<bool>,
+    pub(super) command_port: Option<u16>,
+    pub(super) http_port: Option<u16>,
+    pub(super) software_version: Option<String>,
+    pub(super) activated: Option<bool>,
+}
+
+pub(super) fn probe_unicast(ip: Ipv4Addr, timeout: Duration) -> Option<SadpDevice> {
+    probe_unicast_on_port(ip, SADP_PORT, timeout)
+}
+
+fn probe_unicast_on_port(ip: Ipv4Addr, port: u16, timeout: Duration) -> Option<SadpDevice> {
+    const PACKETS_MAX: usize = 8;
+    let timeout = timeout.min(Duration::from_millis(1_000));
+    if timeout.is_zero() || ip.is_unspecified() {
+        return None;
+    }
+    let bind_addr = if ip.is_loopback() {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
+    } else {
+        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)
+    };
+    let socket = UdpSocket::bind(bind_addr).ok()?;
+    let target = SocketAddrV4::new(ip, port);
+    let uuid = probe_uuid();
+    for probe in [
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Probe><Uuid>{uuid}</Uuid><Types>inquiry</Types></Probe>"
+        ),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Probe><Uuid>{uuid}</Uuid><Types>inquiry_v32</Types></Probe>"
+        ),
+    ] {
+        let _ = socket.send_to(probe.as_bytes(), target);
+    }
+
+    let mut matched: Option<SadpDevice> = None;
+    let mut buffer = vec![0; MAX_PACKET_SIZE];
+    let deadline = Instant::now() + timeout;
+    for _ in 0..PACKETS_MAX {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || socket.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        let Ok((length, remote)) = socket.recv_from(&mut buffer) else {
+            break;
+        };
+        let Ok(response) = std::str::from_utf8(&buffer[..length]) else {
+            continue;
+        };
+        let Some(device) = parse_response(response, remote) else {
+            continue;
+        };
+        if device.ip != ip {
+            continue;
+        }
+        match &mut matched {
+            Some(existing) => merge_device(existing, &device),
+            None => matched = Some(device),
+        }
+    }
+    matched
 }
 
 pub(super) fn discover(
@@ -319,5 +376,31 @@ mod tests {
         .unwrap();
 
         assert_eq!(device.ip, Ipv4Addr::new(192, 168, 6, 211));
+    }
+
+    #[test]
+    fn probes_single_camera_over_unicast_udp() {
+        let server = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let port = server.local_addr().unwrap().port();
+        let response = RESPONSE.replace("192.168.6.210", "127.0.0.1");
+        let handle = thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            if let Ok((_, peer)) = server.recv_from(&mut buf) {
+                let _ = server.send_to(response.as_bytes(), peer);
+            }
+        });
+
+        let device =
+            probe_unicast_on_port(Ipv4Addr::LOCALHOST, port, Duration::from_millis(500)).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(device.device_type.as_deref(), Some("DS-2CD2043G2-I"));
+        assert_eq!(device.serial_number.as_deref(), Some("serial"));
+        assert_eq!(device.mac.as_deref(), Some("44:19:B6:00:00:01"));
+        assert_eq!(device.http_port, Some(80));
+        assert_eq!(device.software_version.as_deref(), Some("V5.7.0"));
     }
 }

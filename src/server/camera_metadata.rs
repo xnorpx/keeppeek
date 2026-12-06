@@ -1,14 +1,15 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 mod speaker;
 
 use crate::cameras::reolink::ReolinkDoorbellCapabilities;
 
-use super::{
-    CameraConfig, CameraEntry, MAX_CAMERA_METADATA_WORKERS, ServerState, probe_onvif_camera,
-};
+use super::{CameraConfig, CameraEntry, MAX_CAMERA_METADATA_WORKERS, ServerState};
 
 const PENDING_MAX: usize = 128;
+const REPROBE_COOLDOWN: Duration = Duration::from_secs(60);
+const REPROBE_HISTORY_MAX: usize = 1024;
 
 impl CameraEntry {
     pub(super) const fn speaker_available(&self) -> bool {
@@ -45,6 +46,38 @@ pub(super) struct Queue {
 struct Pending {
     entries: VecDeque<CameraEntry>,
     workers: usize,
+    last_attempt: HashMap<String, Instant>,
+}
+
+pub(super) fn enqueue_if_incomplete(state: &ServerState, camera_id: &str) {
+    let Some(entry) = state.camera(camera_id) else {
+        return;
+    };
+    if entry.info.model.is_some() || entry.sleep_when_idle {
+        return;
+    }
+    let now = Instant::now();
+    {
+        let mut pending = state
+            .camera_metadata
+            .state
+            .lock()
+            .expect("camera metadata queue is not poisoned");
+        if pending
+            .last_attempt
+            .get(camera_id)
+            .is_some_and(|at| now.saturating_duration_since(*at) < REPROBE_COOLDOWN)
+        {
+            return;
+        }
+        if pending.last_attempt.len() >= REPROBE_HISTORY_MAX {
+            pending
+                .last_attempt
+                .retain(|_, at| now.saturating_duration_since(*at) < REPROBE_COOLDOWN);
+        }
+        pending.last_attempt.insert(camera_id.to_owned(), now);
+    }
+    enqueue(state, vec![entry.configuration]);
 }
 
 pub(super) fn enqueue(state: &ServerState, configs: Vec<CameraConfig>) {
@@ -101,47 +134,35 @@ fn run(state: &ServerState) {
         if !current(state, &entry) {
             continue;
         }
-        let answered_metadata = match probe_onvif_camera(&entry.configuration) {
-            Ok(probe) => {
-                state.apply_camera_metadata(&entry, &probe);
-                true
-            }
-            Err(_) => {
-                tracing::debug!(ip = %entry.configuration.ip, "configured camera did not provide ONVIF metadata");
-                false
-            }
-        };
         let wake = state
             .battery_wake
             .as_ref()
             .zip(entry.battery_uid.as_deref())
             .map(|(wake, uid)| wake.health(uid));
-        if let Some(control) = entry.control.as_ref()
-            && current(state, &entry)
+        let allow_active_probes = !entry.sleep_when_idle
+            && !wake.is_some_and(|state| state.registered || state.wake_pending_age_ms.is_some());
+        let effective_manufacturer = state.camera_info(&entry).manufacturer;
+        let identified = crate::cameras::identify::identify_camera(
+            &entry.configuration,
+            effective_manufacturer.as_deref(),
+            allow_active_probes,
+        );
+        let answered_metadata = identified.onvif_answered;
+        state.apply_identified_camera(&entry, &identified);
         {
-            let (capabilities, reolink_profiles) =
-                if entry.may_read_audio_outputs(answered_metadata, wake) {
-                    super::logged_in_reolink(control)
-                        .map(|mut client| {
-                            let channel = u32::from(crate::reolink::CONFIGURED_CHANNEL);
-                            let capabilities =
-                                client.get_audio_output_capabilities(channel, &control.username);
-                            let profiles = client.get_enc(channel).ok().unwrap_or_default();
-                            let _ = client.logout();
-                            (capabilities, profiles)
-                        })
-                        .unwrap_or_default()
-                } else {
-                    (ReolinkDoorbellCapabilities::default(), Vec::new())
-                };
-            if !reolink_profiles.is_empty() {
-                state.apply_reolink_profiles(&entry, &reolink_profiles);
+            let mut pending = state
+                .camera_metadata
+                .state
+                .lock()
+                .expect("camera metadata queue is not poisoned");
+            if pending.last_attempt.len() < REPROBE_HISTORY_MAX {
+                pending
+                    .last_attempt
+                    .insert(entry.info.id.clone(), Instant::now());
             }
-            let may_query_speaker = capabilities.talkback;
-            apply_audio_capabilities(state, &entry, capabilities);
-            if may_query_speaker {
-                state.probe_reolink_speaker(&entry);
-            }
+        }
+        if current(state, &entry) {
+            probe_reolink_metadata(state, &entry, answered_metadata, wake);
         }
         if current(state, &entry) {
             state.probe_hikvision_capabilities(entry.configuration.ip);
@@ -149,6 +170,39 @@ fn run(state: &ServerState) {
         if current(state, &entry) {
             state.probe_dahua_capabilities(entry.configuration.ip);
         }
+    }
+}
+
+fn probe_reolink_metadata(
+    state: &ServerState,
+    entry: &CameraEntry,
+    answered_metadata: bool,
+    wake: Option<crate::battery_wake::BatteryWakeHealth>,
+) {
+    let Some(control) = entry.control.as_ref() else {
+        return;
+    };
+    let (capabilities, reolink_profiles) = if entry.may_read_audio_outputs(answered_metadata, wake)
+    {
+        super::logged_in_reolink(control)
+            .map(|mut client| {
+                let channel = u32::from(crate::reolink::CONFIGURED_CHANNEL);
+                let capabilities = client.get_audio_output_capabilities(channel, &control.username);
+                let profiles = client.get_enc(channel).ok().unwrap_or_default();
+                let _ = client.logout();
+                (capabilities, profiles)
+            })
+            .unwrap_or_default()
+    } else {
+        (ReolinkDoorbellCapabilities::default(), Vec::new())
+    };
+    if !reolink_profiles.is_empty() {
+        state.apply_reolink_profiles(entry, &reolink_profiles);
+    }
+    let may_query_speaker = capabilities.talkback;
+    apply_audio_capabilities(state, entry, capabilities);
+    if may_query_speaker {
+        state.probe_reolink_speaker(entry);
     }
 }
 
@@ -285,5 +339,44 @@ mod tests {
         assert!(!replacement.reolink_talk_permitted);
         assert!(replacement.info.capabilities.quick_replies.is_empty());
         assert!(replacement.info.capabilities.chimes.is_empty());
+    }
+
+    #[test]
+    fn enqueue_if_incomplete_skips_known_model_and_sleeping_battery() {
+        let state = super::super::tests::media_test_state();
+        {
+            let mut cameras = state
+                .cameras
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cameras[0].info.model = Some("RLC-820A".to_owned());
+        }
+        enqueue_if_incomplete(&state, "127.0.0.1");
+        {
+            let pending = state
+                .camera_metadata
+                .state
+                .lock()
+                .expect("camera metadata queue is not poisoned");
+            assert!(!pending.last_attempt.contains_key("127.0.0.1"));
+            assert!(pending.entries.is_empty());
+        }
+
+        {
+            let mut cameras = state
+                .cameras
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cameras[0].info.model = None;
+            cameras[0].sleep_when_idle = true;
+        }
+        enqueue_if_incomplete(&state, "127.0.0.1");
+        let pending = state
+            .camera_metadata
+            .state
+            .lock()
+            .expect("camera metadata queue is not poisoned");
+        assert!(!pending.last_attempt.contains_key("127.0.0.1"));
+        assert!(pending.entries.is_empty());
     }
 }

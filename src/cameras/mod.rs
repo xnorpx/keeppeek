@@ -1,6 +1,7 @@
 pub mod dahua;
 pub mod events;
 mod hikvision;
+pub(crate) mod identify;
 mod network;
 mod recorded_audio;
 pub mod reolink;
@@ -487,6 +488,10 @@ pub(crate) struct ProbedStreamUrls {
 pub(crate) struct ProbedOnvifCamera {
     pub(crate) onvif_port: u16,
     pub(crate) device: DeviceInfo,
+    pub(crate) hostname: Option<String>,
+    pub(crate) mac_address: Option<String>,
+    pub(crate) ports: CameraPorts,
+    pub(crate) scopes: Vec<String>,
     pub(crate) event_service: Option<onvif::event::Service>,
     pub(crate) profiles: Vec<MediaProfile>,
     pub(crate) main_rtsp_url: Option<String>,
@@ -1175,6 +1180,21 @@ fn query_onvif_services(
     }
 }
 
+pub(crate) fn clean_identity_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "unknown" | "n/a" | "na" | "none" | "null" | "-" | "--" | "00:00:00:00:00:00"
+    ) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 fn query_onvif(config: &CameraConfig) -> anyhow::Result<Camera> {
     query_onvif_with_deadline(config, None).map_err(anyhow::Error::new)
 }
@@ -1192,63 +1212,111 @@ fn query_onvif_with_deadline(
             error.to_string(),
         )
     })?;
+    query_onvif_at_url(config, &url, port, deadline).map(|(camera, _)| camera)
+}
+
+fn query_onvif_at_url(
+    config: &CameraConfig,
+    url: &Url,
+    port: u16,
+    deadline: Option<Instant>,
+) -> Result<(Camera, Vec<String>), OnvifProbeError> {
     let creds = Some(Credentials {
         username: config.username.clone(),
         password: config.password.clone(),
     });
-    let services_resp = query_onvif_services(&url, creds.clone(), deadline, port)?;
+    let services = match query_onvif_services(url, creds.clone(), deadline, port) {
+        Ok(resp) => resp.service,
+        Err(error)
+            if !matches!(
+                error.kind,
+                OnvifProbeFailureKind::AuthFailed
+                    | OnvifProbeFailureKind::LockoutOrRateLimited
+                    | OnvifProbeFailureKind::RejectedEndpoint
+                    | OnvifProbeFailureKind::Timeout
+            ) =>
+        {
+            tracing::debug!(
+                port,
+                %error,
+                "ONVIF GetServices failed; attempting GetDeviceInformation directly"
+            );
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
     let mut ports = CameraPorts {
         onvif: Some(port),
         ..CameraPorts::default()
     };
-    for service in &services_resp.service {
+    for service in &services {
         record_endpoint_port(&mut ports, &service.x_addr);
     }
-    let dev_client = build_pinned_soap_client(&url, creds.clone(), deadline, port)?;
+    let dev_client = build_pinned_soap_client(url, creds.clone(), deadline, port)?;
     let dev_resp =
         devicemgmt::get_device_information(&dev_client, &devicemgmt::GetDeviceInformation {})
             .map_err(|error| OnvifProbeError::from_soap("get_device_information", port, &error))?;
-    let (mac_address, hostname) = query_optional_device_meta(&url, creds.clone(), deadline, port);
+    let (mac_address, hostname, scopes) =
+        query_optional_device_meta(url, creds.clone(), deadline, port);
+    let model =
+        clean_identity_text(&dev_resp.model).or_else(|| onvif_scope_value(&scopes, "hardware/"));
     let device = DeviceInfo {
-        manufacturer: Some(dev_resp.manufacturer),
-        model: Some(dev_resp.model),
-        firmware_version: Some(dev_resp.firmware_version),
-        serial_number: Some(dev_resp.serial_number),
-        hardware_id: Some(dev_resp.hardware_id),
+        manufacturer: clean_identity_text(&dev_resp.manufacturer),
+        model,
+        firmware_version: clean_identity_text(&dev_resp.firmware_version),
+        serial_number: clean_identity_text(&dev_resp.serial_number),
+        hardware_id: clean_identity_text(&dev_resp.hardware_id),
         p2p_uid: None,
     };
-    let profiles = query_onvif_media_profiles(
-        config.ip,
-        port,
-        &services_resp.service,
-        creds,
-        deadline,
-        &mut ports,
-    )?;
-    let event_service = if deadline.is_none() {
-        query_event_service(config, &services_resp.service)
+    let profiles = if services.is_empty() {
+        Vec::new()
+    } else {
+        query_onvif_media_profiles(config.ip, port, &services, creds, deadline, &mut ports)?
+    };
+    let event_service = if deadline.is_none() && !services.is_empty() {
+        query_event_service(config, &services)
     } else {
         None
     };
-    Ok(Camera {
-        config: config.clone(),
-        reported_manufacturer: device.manufacturer.clone(),
-        device,
-        hostname,
-        mac_address,
-        ports,
-        capabilities: CameraCapabilities {
-            events: event_service
-                .as_ref()
-                .is_some_and(onvif::event::Service::pull_supported),
-            ..CameraCapabilities::default()
+    Ok((
+        Camera {
+            config: config.clone(),
+            reported_manufacturer: device.manufacturer.clone(),
+            device,
+            hostname,
+            mac_address,
+            ports,
+            capabilities: CameraCapabilities {
+                events: event_service
+                    .as_ref()
+                    .is_some_and(onvif::event::Service::pull_supported),
+                ..CameraCapabilities::default()
+            },
+            event_service,
+            profiles,
+            is_reolink: false,
+            ptz: None,
+            imaging: None,
         },
-        event_service,
-        profiles,
-        is_reolink: false,
-        ptz: None,
-        imaging: None,
-    })
+        scopes,
+    ))
+}
+
+fn onvif_scope_value(scopes: &[String], prefix: &str) -> Option<String> {
+    const BASE: &str = "onvif://www.onvif.org/";
+    for scope in scopes {
+        let Some(rest) = scope.strip_prefix(BASE) else {
+            continue;
+        };
+        if rest.len() <= prefix.len() || !rest[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            continue;
+        }
+        let decoded = rest[prefix.len()..].replace("%20", " ");
+        if let Some(clean) = clean_identity_text(&decoded) {
+            return Some(clean);
+        }
+    }
+    None
 }
 
 fn query_optional_device_meta(
@@ -1256,9 +1324,10 @@ fn query_optional_device_meta(
     creds: Option<Credentials>,
     deadline: Option<Instant>,
     port: u16,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Vec<String>) {
+    const SCOPES_MAX: usize = 32;
     let Ok(client) = build_pinned_soap_client(url, creds.clone(), deadline, port) else {
-        return (None, None);
+        return (None, None, Vec::new());
     };
     let mac_address =
         devicemgmt::get_network_interfaces(&client, &devicemgmt::GetNetworkInterfaces {})
@@ -1270,31 +1339,36 @@ fn query_optional_device_meta(
                     .find_map(|interface| {
                         interface
                             .info
-                            .map(|info| info.hw_address.0)
-                            .filter(|address| !address.trim().is_empty())
+                            .and_then(|info| clean_identity_text(&info.hw_address.0))
                     })
             });
     let Ok(client) = build_pinned_soap_client(url, creds.clone(), deadline, port) else {
-        return (mac_address, None);
+        return (mac_address, None, Vec::new());
     };
     let hostname = devicemgmt::get_hostname(&client, &devicemgmt::GetHostname {})
         .ok()
-        .and_then(|r| r.hostname_information.name.filter(|n| !n.is_empty()));
-    let Ok(client) = build_pinned_soap_client(url, creds, deadline, port) else {
-        return (mac_address, hostname);
-    };
-    let scope_name = devicemgmt::get_scopes(&client, &devicemgmt::GetScopes {})
-        .ok()
         .and_then(|r| {
-            r.scopes.iter().find_map(|scope| {
-                scope
-                    .scope_item
-                    .strip_prefix("onvif://www.onvif.org/name/")
-                    .map(|name| name.replace("%20", " "))
-                    .filter(|decoded| !decoded.is_empty())
-            })
+            r.hostname_information
+                .name
+                .and_then(|name| clean_identity_text(&name))
         });
-    (mac_address, scope_name.or(hostname))
+    let Ok(client) = build_pinned_soap_client(url, creds, deadline, port) else {
+        return (mac_address, hostname, Vec::new());
+    };
+    let scopes: Vec<String> = devicemgmt::get_scopes(&client, &devicemgmt::GetScopes {})
+        .ok()
+        .map(|r| {
+            r.scopes
+                .into_iter()
+                .map(|scope| scope.scope_item)
+                .filter(|item| !item.trim().is_empty())
+                .take(SCOPES_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mac_address = mac_address.or_else(|| onvif_scope_value(&scopes, "MAC/"));
+    let scope_name = onvif_scope_value(&scopes, "name/");
+    (mac_address, scope_name.or(hostname), scopes)
 }
 
 fn query_onvif_media_profiles(
@@ -1684,11 +1758,54 @@ fn probe_onvif_streams_on_port(
 ) -> Result<ProbedOnvifCamera, OnvifProbeError> {
     let mut probe_config = config.clone();
     probe_config.onvif_port = Some(port);
-    let camera = query_onvif_with_deadline(&probe_config, deadline)?;
+    let address = SocketAddr::new(probe_config.ip, port);
+    let url = Url::parse(&format!("http://{address}/onvif/device_service")).map_err(|error| {
+        OnvifProbeError::new(
+            OnvifProbeFailureKind::Unreachable,
+            Some(port),
+            error.to_string(),
+        )
+    })?;
+    let (camera, scopes) = query_onvif_at_url(&probe_config, &url, port, deadline)?;
     let streams = probed_stream_urls(&camera.profiles);
     Ok(ProbedOnvifCamera {
         onvif_port: port,
         device: camera.device,
+        hostname: camera.hostname,
+        mac_address: camera.mac_address,
+        ports: camera.ports,
+        scopes,
+        event_service: camera.event_service,
+        profiles: camera.profiles,
+        main_rtsp_url: streams.main_rtsp_url,
+        sub_rtsp_url: streams.sub_rtsp_url,
+    })
+}
+
+pub(crate) fn probe_onvif_device_at_url(
+    config: &CameraConfig,
+    raw_url: &str,
+    deadline: Option<Instant>,
+) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    let parsed = validate_pinned_onvif_endpoint(raw_url, config.ip).map_err(|error| {
+        OnvifProbeError::new(
+            OnvifProbeFailureKind::RejectedEndpoint,
+            None,
+            error.to_string(),
+        )
+    })?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let mut probe_config = config.clone();
+    probe_config.onvif_port = Some(port);
+    let (camera, scopes) = query_onvif_at_url(&probe_config, &parsed, port, deadline)?;
+    let streams = probed_stream_urls(&camera.profiles);
+    Ok(ProbedOnvifCamera {
+        onvif_port: port,
+        device: camera.device,
+        hostname: camera.hostname,
+        mac_address: camera.mac_address,
+        ports: camera.ports,
+        scopes,
         event_service: camera.event_service,
         profiles: camera.profiles,
         main_rtsp_url: streams.main_rtsp_url,

@@ -3432,6 +3432,7 @@ dependencies = [
  "csv",
  "ctrlc",
  "dahua",
+ "digest_auth",
  "flate2",
  "fs4",
  "h264-reader",

@@ -7,6 +7,13 @@ fn typed_queries_validate_the_resource_root_and_device_status() {
     assert_eq!(query.request().resource(), "/ISAPI/System/deviceInfo");
     let info = query.parse("application/xml", b"<DeviceInfo><deviceName>Gate</deviceName><model>I91ET</model><serialNumber>TEST</serialNumber><firmwareVersion>V5.8.10</firmwareVersion></DeviceInfo>").unwrap();
     assert_eq!(info.model(), "I91ET");
+    assert_eq!(info.hardware_version(), None);
+    assert_eq!(info.mac_address(), None);
+    assert_eq!(info.manufacturer(), None);
+    let full = query.parse("application/xml", b"<DeviceInfo><deviceName>Gate</deviceName><model>I91ET</model><serialNumber>TEST</serialNumber><firmwareVersion>V5.8.10</firmwareVersion><hardwareVersion>0x0</hardwareVersion><macAddress>aa:bb:cc:dd:ee:ff</macAddress><manufacturer>ANNKE</manufacturer></DeviceInfo>").unwrap();
+    assert_eq!(full.hardware_version(), Some("0x0"));
+    assert_eq!(full.mac_address(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(full.manufacturer(), Some("ANNKE"));
     assert!(
         query
             .parse("application/xml", b"<Other><model>I91ET</model></Other>")

@@ -8,9 +8,17 @@
 		camera: CameraCatalogCamera;
 		catalogInfo?: CameraCatalogInfo | null;
 		compact?: boolean;
+		statusLabel?: string;
+		footerLabel?: string;
 	};
 
-	let { camera, catalogInfo = null, compact = false }: Props = $props();
+	let {
+		camera,
+		catalogInfo = null,
+		compact = false,
+		statusLabel = 'NOT PROBED',
+		footerLabel = 'REFERENCE ONLY · NO CREDENTIALS'
+	}: Props = $props();
 	let facts = $derived(
 		[
 			camera.camera_type,
@@ -64,7 +72,7 @@
 					{facts.join(' · ')}
 				</p>{/if}
 		</div>
-		<span class="shrink-0 font-mono text-2xs text-activity">NOT PROBED</span>
+		<span class="shrink-0 font-mono text-2xs text-activity">{statusLabel}</span>
 	</div>
 	{#if !compact}
 		<dl class="grid grid-cols-2 divide-x divide-hairline border-y border-hairline text-xs">
@@ -101,7 +109,7 @@
 		{/if}
 	{/if}
 	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-		<span class="font-mono text-2xs text-text-faint">REFERENCE ONLY · NO CREDENTIALS</span>
+		<span class="font-mono text-2xs text-text-faint">{footerLabel}</span>
 		<span class="flex shrink-0 items-center gap-3">
 			{#if modelSourceUrl}
 				<a
