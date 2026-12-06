@@ -480,11 +480,14 @@ pub fn mcp_camera_debugging_warning(mcp: &crate::config::mcp::McpConfig) -> Opti
     ))
 }
 
-/// Returns a warning [`HealthIssue`] when MCP raw camera debugging is active.
+/// Returns a warning [`HealthIssue`] when MCP raw camera debugging is active and not silenced.
 #[must_use]
 pub fn mcp_camera_debugging_health_issue(
     mcp: &crate::config::mcp::McpConfig,
 ) -> Option<HealthIssue> {
+    if mcp.camera_debugging_warning_silenced() {
+        return None;
+    }
     mcp_camera_debugging_warning(mcp).map(|message| HealthIssue {
         severity: "warning".to_owned(),
         scope: "mcp".to_owned(),
@@ -1513,5 +1516,50 @@ mod tests {
                 .message
                 .contains("scoped debug_camera_ids (192.0.2.10, 192.0.2.11)")
         );
+
+        let long_only_silenced_config = McpConfig {
+            enabled: true,
+            allow_camera_debugging: true,
+            long_enabled_warning_silenced: true,
+            ..McpConfig::default()
+        };
+        assert!(
+            mcp_camera_debugging_health_issue(&long_only_silenced_config).is_some(),
+            "7-day warning silence alone must not suppress a newly enabled camera-debugging warning"
+        );
+        assert!(mcp_camera_debugging_warning(&long_only_silenced_config).is_some());
+
+        let mut silenced_config = long_only_silenced_config;
+        assert!(silenced_config.silence_long_enabled_warning());
+        assert!(mcp_camera_debugging_health_issue(&silenced_config).is_none());
+        assert!(mcp_camera_debugging_warning(&silenced_config).is_some());
+
+        // Expanding debug_camera_ids directly (as in a config.toml restart) re-arms the warning.
+        silenced_config.debug_camera_ids = vec!["192.0.2.10".to_owned()];
+        assert!(silenced_config.silence_long_enabled_warning());
+        assert!(mcp_camera_debugging_health_issue(&silenced_config).is_none());
+        silenced_config
+            .debug_camera_ids
+            .push("192.0.2.11".to_owned());
+        assert!(mcp_camera_debugging_health_issue(&silenced_config).is_some());
+
+        let mut re_enabled_debug = McpConfig {
+            enabled: true,
+            allow_camera_debugging: false,
+            debug_camera_ids: vec!["192.0.2.10".to_owned()],
+            long_enabled_warning_silenced: true,
+            ..McpConfig::default()
+        };
+        assert!(mcp_camera_debugging_health_issue(&re_enabled_debug).is_none());
+        re_enabled_debug.apply_camera_debugging_transition(true, vec!["192.0.2.10".to_owned()]);
+        assert!(mcp_camera_debugging_health_issue(&re_enabled_debug).is_some());
+
+        assert!(re_enabled_debug.silence_long_enabled_warning());
+        assert!(mcp_camera_debugging_health_issue(&re_enabled_debug).is_none());
+        re_enabled_debug.apply_camera_debugging_transition(
+            true,
+            vec!["192.0.2.10".to_owned(), "192.0.2.11".to_owned()],
+        );
+        assert!(mcp_camera_debugging_health_issue(&re_enabled_debug).is_some());
     }
 }

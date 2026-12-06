@@ -84,6 +84,17 @@ pub struct AudioPlayInfoData {
     pub enabled: bool,
 }
 
+/// Maximum byte length accepted for a Baichuan `<HaCfg>` webhook URL.
+pub const MAX_HA_CFG_URL_LEN: usize = 2048;
+
+/// Baichuan local webhook configuration (`<HaCfg>`, commands 806 and 807).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaCfgConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub verify_cert: bool,
+}
+
 /// Notification command (client → camera).
 #[derive(Debug, Clone)]
 pub enum NotificationCommand {
@@ -121,6 +132,10 @@ pub enum NotificationCommand {
     SirenControl { channel: u8, enabled: bool },
     /// Get audio play info (ID 264).
     GetAudioPlayInfo { channel: u8 },
+    /// Read Baichuan webhook config (ID 806).
+    GetHaCfg,
+    /// Write Baichuan webhook config (ID 807).
+    SetHaCfg(HaCfgConfig),
 }
 
 /// Notification event (camera → client).
@@ -160,6 +175,10 @@ pub enum NotificationEvent {
     SirenControlAck,
     /// Audio play info response.
     AudioPlayInfo(AudioPlayInfoData),
+    /// Baichuan webhook config response; `None` when the camera returns an empty or non-`<HaCfg>` body.
+    HaCfg(Option<HaCfgConfig>),
+    /// Baichuan webhook config written ack.
+    HaCfgAck,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +200,8 @@ pub enum NotificationResponseKind {
     FloodlightStatusList,
     SirenControl,
     AudioPlayInfo,
+    HaCfgRead,
+    HaCfgWrite,
 }
 
 /// Classify an incoming msg_id as a notification response.
@@ -205,6 +226,8 @@ pub const fn classify_response(msg_id: u32) -> Option<NotificationResponseKind> 
         }
         crate::COMMAND_SIREN_CONTROL => Some(NotificationResponseKind::SirenControl),
         crate::COMMAND_AUDIO_PLAY_INFO => Some(NotificationResponseKind::AudioPlayInfo),
+        crate::COMMAND_HA_CFG_READ => Some(NotificationResponseKind::HaCfgRead),
+        crate::COMMAND_HA_CFG_WRITE => Some(NotificationResponseKind::HaCfgWrite),
         _ => None,
     }
 }
@@ -359,7 +382,35 @@ pub fn build_request(
             })?;
             Ok((make_header(crate::COMMAND_AUDIO_PLAY_INFO, len), len))
         }
+        NotificationCommand::GetHaCfg => Ok((make_header(crate::COMMAND_HA_CFG_READ, 0), 0)),
+        NotificationCommand::SetHaCfg(cfg) => build_ha_cfg_request(cfg, buf),
     }
+}
+
+fn build_ha_cfg_request(
+    cfg: &HaCfgConfig,
+    buf: &mut [u8],
+) -> Result<(PacketHeader, usize), BcError> {
+    let effective_url = if cfg.enabled {
+        let trimmed = cfg.url.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= MAX_HA_CFG_URL_LEN
+            && !trimmed.bytes().any(|b| b.is_ascii_control());
+        if !valid {
+            return Err(BcError::Protocol("invalid HaCfg webhook URL"));
+        }
+        trimmed
+    } else {
+        ""
+    };
+    let len = xml::build_xml(buf, |b| {
+        b.start_versioned("HaCfg", "1.1");
+        b.text_element("enable", if cfg.enabled { "1" } else { "0" });
+        b.text_element("url", effective_url);
+        b.text_element("verify_cert", if cfg.verify_cert { "1" } else { "0" });
+        b.end();
+    })?;
+    Ok((make_header(crate::COMMAND_HA_CFG_WRITE, len), len))
 }
 
 pub fn parse_response(
@@ -558,7 +609,79 @@ pub fn parse_response(
             })?;
             Ok(NotificationEvent::AudioPlayInfo(data))
         }
+        NotificationResponseKind::HaCfgRead => parse_ha_cfg_response(body),
+        NotificationResponseKind::HaCfgWrite => Ok(NotificationEvent::HaCfgAck),
     }
+}
+
+fn parse_ha_cfg_response(body: &[u8]) -> Result<NotificationEvent, BcError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(NotificationEvent::HaCfg(None));
+    }
+
+    let mut in_ha_cfg = false;
+    let mut saw_ha_cfg = false;
+    let mut enabled = false;
+    let mut verify_cert = false;
+    let mut url = String::new();
+    let mut url_overflow = false;
+
+    xml::visit_xml(body, |event| match event {
+        xml::XmlVisit::Start(name) if name.eq_ignore_ascii_case("HaCfg") => {
+            in_ha_cfg = true;
+            saw_ha_cfg = true;
+        }
+        xml::XmlVisit::End(name) if name.eq_ignore_ascii_case("HaCfg") => {
+            in_ha_cfg = false;
+        }
+        xml::XmlVisit::Start("url") if in_ha_cfg => {
+            url.clear();
+            url_overflow = false;
+        }
+        xml::XmlVisit::Text { name, text } if in_ha_cfg => match name {
+            "enable" => {
+                let trimmed = text.trim();
+                enabled = trimmed == "1" || trimmed.eq_ignore_ascii_case("true");
+            }
+            "verify_cert" => {
+                let trimmed = text.trim();
+                verify_cert = trimmed == "1" || trimmed.eq_ignore_ascii_case("true");
+            }
+            "url" if !url_overflow => {
+                let chunk = if url.is_empty() {
+                    text.trim_start()
+                } else {
+                    text
+                };
+                if url.len().saturating_add(chunk.len()) <= MAX_HA_CFG_URL_LEN + 256 {
+                    url.push_str(chunk);
+                } else {
+                    url_overflow = true;
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    })?;
+
+    if !saw_ha_cfg {
+        return Ok(NotificationEvent::HaCfg(None));
+    }
+
+    let trimmed_url = url.trim();
+    if url_overflow
+        || trimmed_url.len() > MAX_HA_CFG_URL_LEN
+        || trimmed_url.bytes().any(|b| b.is_ascii_control())
+        || (enabled && trimmed_url.is_empty())
+    {
+        return Err(BcError::XmlParse("invalid HaCfg webhook URL"));
+    }
+
+    Ok(NotificationEvent::HaCfg(Some(HaCfgConfig {
+        enabled,
+        url: trimmed_url.to_owned(),
+        verify_cert,
+    })))
 }
 
 fn parse_battery_entries(body: &[u8]) -> Result<Vec<BatteryInfoData>, BcError> {
@@ -1120,5 +1243,152 @@ mod tests {
             }
             _ => panic!("wrong event"),
         }
+    }
+
+    #[test]
+    fn classify_and_build_ha_cfg_requests() {
+        assert!(matches!(
+            classify_response(crate::COMMAND_HA_CFG_READ),
+            Some(NotificationResponseKind::HaCfgRead)
+        ));
+        assert!(matches!(
+            classify_response(crate::COMMAND_HA_CFG_WRITE),
+            Some(NotificationResponseKind::HaCfgWrite)
+        ));
+
+        let mut buf = [0u8; 512];
+        let (get_hdr, get_len) = build_request(&NotificationCommand::GetHaCfg, &mut buf).unwrap();
+        assert_eq!(get_hdr.msg_id, crate::COMMAND_HA_CFG_READ);
+        assert_eq!(get_hdr.body_len, 0);
+        assert_eq!(get_len, 0);
+        assert_eq!(get_hdr.extension, Some(0));
+
+        let set_cfg = HaCfgConfig {
+            enabled: true,
+            url: "http://192.168.1.5:8081/hook?a=1&b=2".to_owned(),
+            verify_cert: false,
+        };
+        let (set_hdr, set_len) =
+            build_request(&NotificationCommand::SetHaCfg(set_cfg.clone()), &mut buf).unwrap();
+        assert_eq!(set_hdr.msg_id, crate::COMMAND_HA_CFG_WRITE);
+        let parsed = parse_response(NotificationResponseKind::HaCfgRead, &buf[..set_len]).unwrap();
+        assert!(matches!(parsed, NotificationEvent::HaCfg(Some(ref cfg)) if *cfg == set_cfg));
+
+        let disabled_cfg = HaCfgConfig {
+            enabled: false,
+            url: "http://192.168.1.5:8081/ignored".to_owned(),
+            verify_cert: true,
+        };
+        let (_, disabled_len) =
+            build_request(&NotificationCommand::SetHaCfg(disabled_cfg), &mut buf).unwrap();
+        let disabled_xml = std::str::from_utf8(&buf[..disabled_len]).unwrap();
+        assert!(disabled_xml.contains("<enable>0</enable>"));
+        assert!(disabled_xml.contains("<url />") || disabled_xml.contains("<url></url>"));
+        assert!(disabled_xml.contains("<verify_cert>1</verify_cert>"));
+    }
+
+    #[test]
+    fn ha_cfg_rejects_invalid_urls_and_handles_empty_or_non_ha_cfg_bodies() {
+        let mut buf = [0u8; 4096];
+        for url in [
+            "".to_owned(),
+            "   ".to_owned(),
+            "http://example.com/\npath".to_owned(),
+            format!("http://example.com/{}", "a".repeat(MAX_HA_CFG_URL_LEN)),
+        ] {
+            let err = build_request(
+                &NotificationCommand::SetHaCfg(HaCfgConfig {
+                    enabled: true,
+                    url,
+                    verify_cert: false,
+                }),
+                &mut buf,
+            );
+            assert!(err.is_err());
+        }
+
+        for body in [
+            b"".as_slice(),
+            b"   \n\t ".as_slice(),
+            b"<body><Other>1</Other></body>".as_slice(),
+        ] {
+            let event = parse_response(NotificationResponseKind::HaCfgRead, body).unwrap();
+            assert!(matches!(event, NotificationEvent::HaCfg(None)));
+        }
+
+        let oversized_xml = format!(
+            "<body><HaCfg version=\"1.1\"><enable>1</enable><url>http://example.com/{}</url><verify_cert>0</verify_cert></HaCfg></body>",
+            "x".repeat(MAX_HA_CFG_URL_LEN)
+        );
+        assert!(
+            parse_response(
+                NotificationResponseKind::HaCfgRead,
+                oversized_xml.as_bytes()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ha_cfg_trims_whitespace_resets_repeated_url_and_requires_url_when_enabled() {
+        let mut buf = [0u8; 4096];
+        let max_len_url = format!(
+            "http://example.com/{}",
+            "a".repeat(MAX_HA_CFG_URL_LEN - "http://example.com/".len())
+        );
+        let (_, len) = build_request(
+            &NotificationCommand::SetHaCfg(HaCfgConfig {
+                enabled: true,
+                url: format!("  {max_len_url}\n  "),
+                verify_cert: true,
+            }),
+            &mut buf,
+        )
+        .unwrap();
+        let encoded_xml = std::str::from_utf8(&buf[..len]).unwrap();
+        assert!(encoded_xml.contains(&format!("<url>{max_len_url}</url>")));
+
+        let multiline_xml = b"<body><HaCfg version=\"1.1\">\
+            <enable>1</enable>\
+            <url>\n  https://first.example/ignored\n</url>\
+            <url>\n  https://second.example/hook?a=1&amp;b=2\n</url>\
+            <verify_cert>1</verify_cert>\
+            </HaCfg></body>";
+        let parsed = parse_response(NotificationResponseKind::HaCfgRead, multiline_xml).unwrap();
+        assert!(matches!(
+            parsed,
+            NotificationEvent::HaCfg(Some(HaCfgConfig {
+                enabled: true,
+                ref url,
+                verify_cert: true,
+            })) if url == "https://second.example/hook?a=1&b=2"
+        ));
+
+        for invalid_body in [
+            b"<body><HaCfg><enable>1</enable><url></url></HaCfg></body>".as_slice(),
+            b"<body><HaCfg><enable>1</enable><url>   \n</url></HaCfg></body>".as_slice(),
+            b"<body><HaCfg><enable>1</enable></HaCfg></body>".as_slice(),
+            b"<body><HaCfg><enable>1</enable><url>https://example.com/\ninner</url></HaCfg></body>"
+                .as_slice(),
+        ] {
+            assert!(
+                parse_response(NotificationResponseKind::HaCfgRead, invalid_body).is_err(),
+                "expected error for {}",
+                String::from_utf8_lossy(invalid_body)
+            );
+        }
+
+        let disabled_empty =
+            b"<body><HaCfg><enable>0</enable><url>  \n</url><verify_cert>0</verify_cert></HaCfg></body>";
+        let parsed_disabled =
+            parse_response(NotificationResponseKind::HaCfgRead, disabled_empty).unwrap();
+        assert!(matches!(
+            parsed_disabled,
+            NotificationEvent::HaCfg(Some(HaCfgConfig {
+                enabled: false,
+                ref url,
+                verify_cert: false,
+            })) if url.is_empty()
+        ));
     }
 }

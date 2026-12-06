@@ -52,6 +52,62 @@ export const EVENT_BROWSER_PAGE_SIZE = 18;
 export const EVENT_BROWSER_INITIAL_WINDOW_MS = 5 * 60_000;
 const EVENT_BROWSER_MAX_WINDOW_MS = 6 * 60 * 60_000;
 
+export type EventBrowserWindowPreset = 'day' | '24h' | '7d' | '30d';
+
+const EVENT_BROWSER_PRESET_DURATIONS_MS: Readonly<
+	Record<Exclude<EventBrowserWindowPreset, 'day'>, number>
+> = {
+	'24h': 86_400_000,
+	'7d': 7 * 86_400_000,
+	'30d': 30 * 86_400_000
+};
+
+const EVENT_BROWSER_PRESET_RECENCY_MS = 10 * 60_000;
+
+export function eventBrowserPresetRange(
+	preset: Exclude<EventBrowserWindowPreset, 'day'>,
+	nowMs = Date.now()
+): { rangeStartMs: number; rangeEndMs: number } {
+	const durationMs = Math.min(
+		EVENT_BROWSER_PRESET_DURATIONS_MS[preset],
+		MAX_EVENTS_DRILLDOWN_WINDOW_MS
+	);
+	return {
+		rangeStartMs: nowMs - durationMs,
+		rangeEndMs: nowMs
+	};
+}
+
+export function activeEventBrowserPreset(
+	filters: Pick<EventBrowserFilters, 'rangeStartMs' | 'rangeEndMs'>,
+	nowMs = Date.now()
+): EventBrowserWindowPreset {
+	if (
+		typeof filters.rangeStartMs !== 'number' ||
+		typeof filters.rangeEndMs !== 'number' ||
+		!Number.isFinite(filters.rangeStartMs) ||
+		!Number.isFinite(filters.rangeEndMs) ||
+		Math.abs(nowMs - filters.rangeEndMs) > EVENT_BROWSER_PRESET_RECENCY_MS
+	) {
+		return 'day';
+	}
+	const spanMs = filters.rangeEndMs - filters.rangeStartMs;
+	for (const preset of ['24h', '7d', '30d'] as const) {
+		if (Math.abs(spanMs - EVENT_BROWSER_PRESET_DURATIONS_MS[preset]) <= 60_000) {
+			return preset;
+		}
+	}
+	return 'day';
+}
+
+export function shiftEventBrowserDate(date: string, deltaDays: number): string {
+	const startMs = Date.parse(`${date}T00:00:00Z`);
+	if (!Number.isFinite(startMs) || new Date(startMs).toISOString().slice(0, 10) !== date) {
+		return new Date().toISOString().slice(0, 10);
+	}
+	return new Date(startMs + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
 export type EventBrowserTimeWindow = {
 	startMs: number;
 	endMs: number;
@@ -291,11 +347,20 @@ export function eventBrowserRecordKey(record: EventBrowserRecord): string {
 	return `${encodeURIComponent(record.camera.id)}:${encodeURIComponent(record.event.id)}`;
 }
 
-export function eventFilterSummary(filters: EventBrowserFilters): string {
+export function eventFilterSummary(filters: EventBrowserFilters, nowMs = Date.now()): string {
 	const hasExplicitRange =
 		typeof filters.rangeStartMs === 'number' &&
 		typeof filters.rangeEndMs === 'number' &&
 		filters.rangeStartMs < filters.rangeEndMs;
+	const activePreset = activeEventBrowserPreset(filters, nowMs);
+	const presetLabel =
+		activePreset === '24h'
+			? 'in the last 24 hours'
+			: activePreset === '7d'
+				? 'in the last 7 days'
+				: activePreset === '30d'
+					? 'in the last 30 days'
+					: null;
 	const clauses = [
 		filters.review && filters.review !== 'all' ? filters.review : null,
 		filters.bookmarks === 'mine'
@@ -304,7 +369,8 @@ export function eventFilterSummary(filters: EventBrowserFilters): string {
 				? 'bookmarked'
 				: null,
 		hasExplicitRange
-			? `${new Date(filters.rangeStartMs!).toISOString()} to ${new Date(filters.rangeEndMs!).toISOString()}`
+			? (presetLabel ??
+				`${new Date(filters.rangeStartMs!).toISOString()} to ${new Date(filters.rangeEndMs!).toISOString()}`)
 			: null,
 		!hasExplicitRange && filters.startTime ? `from ${filters.startTime} UTC` : null,
 		!hasExplicitRange && filters.endTime ? `until ${filters.endTime} UTC` : null,

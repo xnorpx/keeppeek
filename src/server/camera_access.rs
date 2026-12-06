@@ -1,6 +1,6 @@
 use super::{
     ApiPrincipal, CameraEntry, ControlCommandError, ServerControlHandler, ServerState,
-    proto_camera_source_session, unix_time_ms,
+    proto_camera_source_session_with_wake, unix_time_ms,
 };
 use crate::{
     access::{AccessRole, CameraAccess, MAX_CAMERA_ACCESS_IDS},
@@ -271,8 +271,12 @@ fn authorize_subscription(
         .iter()
         .any(|camera| {
             policy.allows(&camera.info.id)
-                && proto_camera_source_session(&camera.info, &state.webrtc)
-                    .is_some_and(|source| source.source_session_id == request.source_session_id)
+                && proto_camera_source_session_with_wake(
+                    &camera.info,
+                    &state.webrtc,
+                    camera.sleep_when_idle,
+                )
+                .is_some_and(|source| source.source_session_id == request.source_session_id)
         })
         .then_some(())
         .ok_or_else(denied)
@@ -324,6 +328,9 @@ fn authorize_camera_control(
             require_camera(policy, &request.source_id)
         }
         Some(camera_control_command::Action::PlayChime(request)) => {
+            require_camera(policy, &request.source_id)
+        }
+        Some(camera_control_command::Action::GetSnapshot(request)) => {
             require_camera(policy, &request.source_id)
         }
         None => Ok(()),

@@ -13,6 +13,11 @@ const routeState = vi.hoisted(() => ({
 const peerHooks = vi.hoisted(() => ({
 	emitAccess: (_state: AccessConnectionState) => {},
 	emitCapabilities: (_caps: string[]) => {},
+	emitMcpState: (_state: {
+		enabled: boolean;
+		longEnabledWarningActive: boolean;
+		longEnabledWarningSilenced: boolean;
+	}) => {},
 	health: null as ServerHealthResponse | null
 }));
 
@@ -40,6 +45,12 @@ vi.mock('$lib/control-context', () => ({
 		onCapabilities: (subscribe: typeof peerHooks.emitCapabilities) => {
 			peerHooks.emitCapabilities = subscribe;
 			return () => {};
+		},
+		mcpAccess: {
+			onStateChange: (subscribe: typeof peerHooks.emitMcpState) => {
+				peerHooks.emitMcpState = subscribe;
+				return () => {};
+			}
 		},
 		checkAccess: async () => {},
 		closeOnPageHide: () => {},
@@ -285,6 +296,24 @@ describe('AppShell route headers, active states, and banner contrast', () => {
 		expect(styles.color).toBe('rgb(255, 255, 255)');
 		expect(styles.backgroundColor).toBe('rgb(201, 59, 64)');
 		expect(disableButton.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+
+		peerHooks.health = {
+			...peerHooks.health!,
+			issues: [
+				{
+					severity: 'warning',
+					scope: 'mcp',
+					message: '[mcp].allow_camera_debugging is enabled'
+				}
+			]
+		};
+		peerHooks.emitMcpState({
+			enabled: true,
+			longEnabledWarningActive: false,
+			longEnabledWarningSilenced: false
+		});
+		await tick();
+		await expect.element(page.getByText('[mcp].allow_camera_debugging is enabled')).toBeVisible();
 		await view.unmount();
 	});
 });

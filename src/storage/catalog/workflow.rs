@@ -8,6 +8,8 @@ mod library;
 mod query;
 pub(super) use library::list as list_bookmarks;
 pub(super) use query::{append_filter, counts, hydrate, snapshot};
+#[cfg(test)]
+pub(super) use query::{counts_from_clause, media_paths_batch_sql};
 
 pub(crate) const MAX_BATCH: usize = 128;
 pub(crate) const MAX_NOTE_BYTES: usize = 1_024;

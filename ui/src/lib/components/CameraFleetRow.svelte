@@ -8,6 +8,7 @@
 	type Props = {
 		camera: CameraListItem;
 		presentation: CameraFleetPresentation;
+		batterySleeping?: boolean;
 		selected: boolean;
 		tabindex: number;
 		paperFrame?: boolean;
@@ -20,6 +21,7 @@
 	let {
 		camera,
 		presentation,
+		batterySleeping = false,
 		selected,
 		tabindex,
 		paperFrame = false,
@@ -199,7 +201,7 @@
 			{/if}
 		</div>
 		<div class="flex justify-end pr-2">
-			{#if presentation.state !== 'healthy' && presentation.state !== 'starting'}
+			{#if !batterySleeping && presentation.state !== 'healthy' && presentation.state !== 'starting'}
 				<a
 					href={resolve('/system-health/camera/[cameraId]', { cameraId: camera.id })}
 					class="inline-flex h-6 items-center rounded-sm border border-hairline-strong px-2 text-2xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

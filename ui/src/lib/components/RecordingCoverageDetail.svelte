@@ -28,6 +28,7 @@
 	let selectedStream = $derived(
 		camera.streams.find((stream) => stream.stream_id === requestedStreamId) ??
 			camera.streams.find((stream) => stream.recording_requested) ??
+			camera.streams.find((stream) => stream.playable_fragments > 0) ??
 			camera.streams[0] ??
 			null
 	);
@@ -87,19 +88,26 @@
 		<div class="border-b border-hairline px-4 py-4">
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<span
-					class="size-2 rounded-full {selectedStream.writer_state === 'progressing'
+					class="size-2 rounded-full {selectedStream.writer_state === 'progressing' ||
+					(camera.policy === 'event-only' &&
+						!selectedStream.recording_requested &&
+						selectedStream.writer_state !== 'failed')
 						? 'bg-healthy'
 						: selectedStream.writer_state === 'failed'
 							? 'bg-live'
 							: 'bg-activity'}"
 				></span>
 				<p class="text-sm font-semibold {writerTone(selectedStream.writer_state)}">
-					{writerStateLabel(selectedStream.writer_state)}
+					{camera.policy === 'event-only' && !selectedStream.recording_requested
+						? 'Event-only'
+						: writerStateLabel(selectedStream.writer_state)}
 				</p>
 				<span class="font-mono text-2xs text-text-faint uppercase">
 					{selectedStream.recording_requested
 						? `${camera.policy} policy`
-						: 'No recording requested'}
+						: camera.policy === 'event-only'
+							? 'Event-only policy'
+							: 'No recording requested'}
 				</span>
 			</div>
 		</div>
@@ -163,8 +171,9 @@
 			</header>
 			{#if !selectedStream.recording_requested}
 				<div class="border-b border-hairline px-4 py-4 text-sm text-text-muted">
-					Recording is not requested by the effective policy. This is distinct from an unexpected
-					gap.
+					{camera.policy === 'event-only'
+						? 'Event-only recording is enabled. Clips are saved for motion and AI events rather than continuously.'
+						: 'Recording is not requested by the effective policy. This is distinct from an unexpected gap.'}
 				</div>
 			{:else if selectedStream.gaps.length === 0}
 				<div class="border-b border-hairline px-4 py-4 text-sm text-healthy">

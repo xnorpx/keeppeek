@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { useOptionalAppearanceState } from '$lib/appearance-context';
-	import { rankHealthFindings } from '$lib/health-presentation';
+	import { rankHealthFindings, runningVersion } from '$lib/health-presentation';
+	import { isBatterySleeping } from '$lib/peek-camera';
 	import type { CameraHealth, HealthIssue, ServerHealthResponse } from '$lib/types';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -71,7 +72,7 @@
 		if (!camera) return issue.message;
 		return camera.state === 'degraded'
 			? `${camera.name} ${issue.message}`
-			: `${camera.name} ${camera.state}`;
+			: `${camera.name} ${cameraStateLabel(camera)}`;
 	}
 
 	function findingMetric(camera: CameraHealth | null): string {
@@ -104,10 +105,19 @@
 		return 'text-text-muted';
 	}
 
-	function cameraStateColor(state: CameraHealth['state']): string {
-		if (state === 'healthy') return 'bg-healthy';
-		if (state === 'offline') return 'bg-live';
-		if (state === 'degraded' || state === 'stale' || state === 'reconnecting') {
+	function cameraStateLabel(camera: CameraHealth): string {
+		return isBatterySleeping(camera) ? 'Sleeping' : camera.state;
+	}
+
+	function cameraStateColor(camera: CameraHealth): string {
+		if (isBatterySleeping(camera)) return 'bg-muted-foreground';
+		if (camera.state === 'healthy') return 'bg-healthy';
+		if (camera.state === 'offline') return 'bg-live';
+		if (
+			camera.state === 'degraded' ||
+			camera.state === 'stale' ||
+			camera.state === 'reconnecting'
+		) {
 			return 'bg-activity';
 		}
 		return 'bg-sky-500';
@@ -290,14 +300,13 @@
 							<li class="flex flex-col gap-2 px-3.5 py-3">
 								<div class="flex items-center justify-between gap-2">
 									<div class="flex min-w-0 items-center gap-2">
-										<span class="size-2 shrink-0 rounded-full {cameraStateColor(camera.state)}"
-										></span>
+										<span class="size-2 shrink-0 rounded-full {cameraStateColor(camera)}"></span>
 										<span class="truncate text-sm font-semibold">{camera.name}</span>
 									</div>
 									<span class="shrink-0 font-mono text-2xs text-text-muted uppercase">
 										{camera.transport
-											? `${camera.transport} · ${camera.state}`
-											: `state · ${camera.state}`}
+											? `${camera.transport} · ${cameraStateLabel(camera)}`
+											: `state · ${cameraStateLabel(camera)}`}
 									</span>
 								</div>
 								<p class="text-xs leading-4 break-words text-text-muted">
@@ -333,7 +342,8 @@
 					<div class="flex items-center justify-between gap-3 py-2.5">
 						<dt class="text-text-muted">Host</dt>
 						<dd class="truncate font-mono"
-							>{health.system.host_name ?? 'Local host'} · v{health.version}</dd
+							>{health.system.host_name ?? 'Local host'} · v{runningVersion(health) ??
+								health.version}</dd
 						>
 					</div>
 					<div class="flex items-center justify-between gap-3 py-2.5">

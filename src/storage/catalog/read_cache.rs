@@ -21,22 +21,56 @@ pub(super) struct CachedStreamTimeline {
     pub(super) open_file_spans: BTreeMap<String, (i64, Option<i64>)>,
 }
 
-/// Captures the pre-write `stats_generation` fence for a fragment write transaction.
+/// Captures the pre-write fragment stats generation fence for a fragment write transaction.
 #[derive(Clone, Copy)]
 pub(super) struct FragmentStatsFence {
     previous_generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FileCatalogStats {
+    pub(super) recording_files: u64,
+    pub(super) finalized_files: u64,
+    pub(super) active_files: u64,
+    pub(super) protected_files: u64,
+    pub(super) recording_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FragmentCatalogStats {
+    pub(super) fragments: u64,
+    pub(super) fragment_bytes: u64,
+    pub(super) oldest_recording_at_ms: Option<i64>,
+    pub(super) newest_recording_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EventCatalogStats {
+    pub(super) events: u64,
+    pub(super) open_events: u64,
+    pub(super) event_thumbnails: u64,
+}
+
+#[derive(Default)]
+struct TimelineCacheState {
+    streams: HashMap<String, CachedStreamTimeline>,
+    stream_epochs: HashMap<String, u64>,
 }
 
 /// Bounded in-memory read cache for catalog timelines, day availability, stats, and open alerts.
 /// All SQL queries run outside cache locks; mutations bump generation counters monotonically.
 pub(super) struct CatalogReadCache {
     closed: AtomicBool,
-    stats_generation: AtomicU64,
-    stats: Mutex<Option<(u64, CatalogStats)>>,
+    file_stats_generation: AtomicU64,
+    file_stats: Mutex<Option<(u64, FileCatalogStats)>>,
+    fragment_stats_generation: AtomicU64,
+    fragment_stats: Mutex<Option<(u64, FragmentCatalogStats)>>,
+    event_stats_generation: AtomicU64,
+    event_stats: Mutex<Option<(u64, EventCatalogStats)>>,
     operational_events_generation: AtomicU64,
     open_operational_events: Mutex<Option<(u64, Vec<OperationalEvent>)>>,
-    timeline_epoch: AtomicU64,
-    timelines: RwLock<HashMap<String, CachedStreamTimeline>>,
+    timeline_clear_epoch: AtomicU64,
+    timelines: RwLock<TimelineCacheState>,
 }
 
 impl Default for CatalogReadCache {
@@ -49,12 +83,16 @@ impl CatalogReadCache {
     pub(super) fn new() -> Self {
         Self {
             closed: AtomicBool::new(false),
-            stats_generation: AtomicU64::new(1),
-            stats: Mutex::new(None),
+            file_stats_generation: AtomicU64::new(1),
+            file_stats: Mutex::new(None),
+            fragment_stats_generation: AtomicU64::new(1),
+            fragment_stats: Mutex::new(None),
+            event_stats_generation: AtomicU64::new(1),
+            event_stats: Mutex::new(None),
             operational_events_generation: AtomicU64::new(1),
             open_operational_events: Mutex::new(None),
-            timeline_epoch: AtomicU64::new(1),
-            timelines: RwLock::new(HashMap::new()),
+            timeline_clear_epoch: AtomicU64::new(1),
+            timelines: RwLock::new(TimelineCacheState::default()),
         }
     }
 
@@ -64,17 +102,34 @@ impl CatalogReadCache {
         self.invalidate_open_operational_events();
     }
 
-    pub(super) fn stats_generation(&self) -> u64 {
-        self.stats_generation.load(Ordering::Acquire)
+    pub(super) fn file_stats_generation(&self) -> u64 {
+        self.file_stats_generation.load(Ordering::Acquire)
     }
 
-    pub(super) fn cached_stats(&self) -> Option<CatalogStats> {
+    pub(super) fn fragment_stats_generation(&self) -> u64 {
+        self.fragment_stats_generation.load(Ordering::Acquire)
+    }
+
+    pub(super) fn event_stats_generation(&self) -> u64 {
+        self.event_stats_generation.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats_generation(&self) -> (u64, u64, u64) {
+        (
+            self.file_stats_generation(),
+            self.fragment_stats_generation(),
+            self.event_stats_generation(),
+        )
+    }
+
+    pub(super) fn cached_file_stats(&self) -> Option<FileCatalogStats> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
-        let generation = self.stats_generation.load(Ordering::Acquire);
+        let generation = self.file_stats_generation.load(Ordering::Acquire);
         let guard = self
-            .stats
+            .file_stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
@@ -83,36 +138,155 @@ impl CatalogReadCache {
             .map(|(_, stats)| stats.clone())
     }
 
-    pub(super) fn store_stats(&self, expected_generation: u64, value: CatalogStats) {
-        let mut guard = self
-            .stats
+    pub(super) fn cached_fragment_stats(&self) -> Option<FragmentCatalogStats> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let generation = self.fragment_stats_generation.load(Ordering::Acquire);
+        let guard = self
+            .fragment_stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.stats_generation.load(Ordering::Acquire) == expected_generation {
+        guard
+            .as_ref()
+            .filter(|(cached_generation, _)| *cached_generation == generation)
+            .map(|(_, stats)| stats.clone())
+    }
+
+    pub(super) fn cached_event_stats(&self) -> Option<EventCatalogStats> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let generation = self.event_stats_generation.load(Ordering::Acquire);
+        let guard = self
+            .event_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|(cached_generation, _)| *cached_generation == generation)
+            .map(|(_, stats)| stats.clone())
+    }
+
+    pub(super) fn cached_stats(&self) -> Option<CatalogStats> {
+        let files = self.cached_file_stats()?;
+        let fragments = self.cached_fragment_stats()?;
+        let events = self.cached_event_stats()?;
+        Some(assemble_catalog_stats(&files, &fragments, &events))
+    }
+
+    pub(super) fn store_file_stats(&self, expected_generation: u64, value: FileCatalogStats) {
+        let mut guard = self
+            .file_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.file_stats_generation.load(Ordering::Acquire) == expected_generation {
             *guard = Some((expected_generation, value));
         }
     }
 
-    /// Fences `stats_generation` before committing a fragment write so a concurrent SQL stats scan
-    /// that observes the committed row can never be double-counted on commit.
+    pub(super) fn store_fragment_stats(
+        &self,
+        expected_generation: u64,
+        value: FragmentCatalogStats,
+    ) {
+        let mut guard = self
+            .fragment_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.fragment_stats_generation.load(Ordering::Acquire) == expected_generation {
+            *guard = Some((expected_generation, value));
+        }
+    }
+
+    pub(super) fn store_event_stats(&self, expected_generation: u64, value: EventCatalogStats) {
+        let mut guard = self
+            .event_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.event_stats_generation.load(Ordering::Acquire) == expected_generation {
+            *guard = Some((expected_generation, value));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn store_stats(&self, expected_generation: (u64, u64, u64), value: CatalogStats) {
+        self.store_file_stats(
+            expected_generation.0,
+            FileCatalogStats {
+                recording_files: value.recording_files,
+                finalized_files: value.finalized_files,
+                active_files: value.active_files,
+                protected_files: value.protected_files,
+                recording_bytes: value.recording_bytes,
+            },
+        );
+        self.store_fragment_stats(
+            expected_generation.1,
+            FragmentCatalogStats {
+                fragments: value.fragments,
+                fragment_bytes: value.fragment_bytes,
+                oldest_recording_at_ms: value.oldest_recording_at_ms,
+                newest_recording_at_ms: value.newest_recording_at_ms,
+            },
+        );
+        self.store_event_stats(
+            expected_generation.2,
+            EventCatalogStats {
+                events: value.events,
+                open_events: value.open_events,
+                event_thumbnails: value.event_thumbnails,
+            },
+        );
+    }
+
+    /// Fences `fragment_stats_generation` before committing a fragment write so a concurrent SQL
+    /// stats scan that observes the committed row can never be double-counted on commit.
     pub(super) fn begin_fragment_stats_write(&self) -> FragmentStatsFence {
-        let previous_generation = self.stats_generation.fetch_add(1, Ordering::AcqRel);
+        let previous_generation = self
+            .fragment_stats_generation
+            .fetch_add(1, Ordering::AcqRel);
         FragmentStatsFence {
             previous_generation,
         }
     }
 
     pub(super) fn abort_fragment_stats_write(&self) {
-        self.invalidate_stats();
+        self.invalidate_fragment_stats();
     }
 
-    pub(super) fn invalidate_stats(&self) {
-        self.stats_generation.fetch_add(1, Ordering::AcqRel);
+    pub(super) fn invalidate_file_stats(&self) {
+        self.file_stats_generation.fetch_add(1, Ordering::AcqRel);
         let mut guard = self
-            .stats
+            .file_stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = None;
+    }
+
+    pub(super) fn invalidate_fragment_stats(&self) {
+        self.fragment_stats_generation
+            .fetch_add(1, Ordering::AcqRel);
+        let mut guard = self
+            .fragment_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = None;
+    }
+
+    pub(super) fn invalidate_event_stats(&self) {
+        self.event_stats_generation.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self
+            .event_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = None;
+    }
+
+    pub(super) fn invalidate_stats(&self) {
+        self.invalidate_file_stats();
+        self.invalidate_fragment_stats();
+        self.invalidate_event_stats();
     }
 
     pub(super) fn operational_events_generation(&self) -> u64 {
@@ -158,16 +332,31 @@ impl CatalogReadCache {
         *guard = None;
     }
 
-    pub(super) fn timeline_epoch(&self) -> u64 {
-        self.timeline_epoch.load(Ordering::Acquire)
-    }
-
-    pub(super) fn can_cache_stream(&self, stream_id: &str) -> bool {
-        let timelines = self
+    pub(super) fn timeline_warm_epoch(&self) -> (u64, HashMap<String, u64>) {
+        let clear_epoch = self.timeline_clear_epoch.load(Ordering::Acquire);
+        let guard = self
             .timelines
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        timelines.contains_key(stream_id) || timelines.len() < READ_CACHE_MAX_STREAMS
+        (clear_epoch, guard.stream_epochs.clone())
+    }
+
+    pub(super) fn timeline_stream_epoch(&self, stream_id: &str) -> (u64, u64) {
+        let clear_epoch = self.timeline_clear_epoch.load(Ordering::Acquire);
+        let guard = self
+            .timelines
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stream_epoch = guard.stream_epochs.get(stream_id).copied().unwrap_or(0);
+        (clear_epoch, stream_epoch)
+    }
+
+    pub(super) fn can_cache_stream(&self, stream_id: &str) -> bool {
+        let guard = self
+            .timelines
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.streams.contains_key(stream_id) || guard.streams.len() < READ_CACHE_MAX_STREAMS
     }
 
     pub(super) fn timeline_ranges(
@@ -182,11 +371,11 @@ impl CatalogReadCache {
         if start_ms >= end_ms {
             return Some(Vec::new());
         }
-        let timelines = self
+        let guard = self
             .timelines
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stream = timelines.get(stream_id)?;
+        let stream = guard.streams.get(stream_id)?;
         Some(slice_ranges(&stream.ranges, start_ms, end_ms))
     }
 
@@ -202,25 +391,20 @@ impl CatalogReadCache {
         if start_ms >= end_ms {
             return Some(Vec::new());
         }
-        let timelines = self
+        let guard = self
             .timelines
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stream = timelines.get(stream_id)?;
+        let stream = guard.streams.get(stream_id)?;
         if !stream.day_buckets_ready {
             return None;
         }
-        Some(compute_day_buckets(
-            &stream.finalized_day_buckets,
-            &stream.open_file_spans,
-            start_ms,
-            end_ms,
-        ))
+        Some(day_availability_from_timeline(stream, start_ms, end_ms))
     }
 
     pub(super) fn store_warm_timelines(
         &self,
-        expected_epoch: u64,
+        expected_warm_epoch: &(u64, HashMap<String, u64>),
         streams: HashMap<String, CachedStreamTimeline>,
     ) {
         if streams.len() > READ_CACHE_MAX_STREAMS {
@@ -230,35 +414,45 @@ impl CatalogReadCache {
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.timeline_epoch.load(Ordering::Acquire) != expected_epoch {
+        if self.timeline_clear_epoch.load(Ordering::Acquire) != expected_warm_epoch.0 {
             return;
         }
         for (stream_id, timeline) in streams {
-            if stream_within_bounds(&timeline) && guard.len() < READ_CACHE_MAX_STREAMS {
-                guard.insert(stream_id, timeline);
+            let before_epoch = expected_warm_epoch.1.get(&stream_id).copied().unwrap_or(0);
+            let current_epoch = guard.stream_epochs.get(&stream_id).copied().unwrap_or(0);
+            if current_epoch == before_epoch
+                && stream_within_bounds(&timeline)
+                && (guard.streams.contains_key(&stream_id)
+                    || guard.streams.len() < READ_CACHE_MAX_STREAMS)
+            {
+                guard.streams.insert(stream_id, timeline);
             }
         }
     }
 
     pub(super) fn store_stream_timeline(
         &self,
-        expected_epoch: u64,
+        expected_epoch: (u64, u64),
         stream_id: String,
         timeline: CachedStreamTimeline,
-    ) {
+    ) -> bool {
         if !stream_within_bounds(&timeline) {
-            return;
+            return true;
         }
         let mut guard = self
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.timeline_epoch.load(Ordering::Acquire) != expected_epoch {
-            return;
+        if self.timeline_clear_epoch.load(Ordering::Acquire) != expected_epoch.0 {
+            return false;
         }
-        if guard.contains_key(&stream_id) || guard.len() < READ_CACHE_MAX_STREAMS {
-            guard.insert(stream_id, timeline);
+        if guard.stream_epochs.get(&stream_id).copied().unwrap_or(0) != expected_epoch.1 {
+            return false;
         }
+        if guard.streams.contains_key(&stream_id) || guard.streams.len() < READ_CACHE_MAX_STREAMS {
+            guard.streams.insert(stream_id, timeline);
+        }
+        true
     }
 
     pub(super) fn record_fragments(
@@ -274,14 +468,16 @@ impl CatalogReadCache {
         }
         self.commit_fragment_stats(fence, fragments);
         if force_invalidate_stream {
-            self.timeline_epoch.fetch_add(1, Ordering::AcqRel);
             if let Some(stream_id) = stream_id {
                 let mut guard = self
                     .timelines
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.remove(stream_id);
+                let epoch = guard.stream_epochs.entry(stream_id.to_owned()).or_insert(0);
+                *epoch = epoch.wrapping_add(1);
+                guard.streams.remove(stream_id);
             } else {
+                self.timeline_clear_epoch.fetch_add(1, Ordering::AcqRel);
                 self.clear_timelines();
             }
             return;
@@ -293,8 +489,9 @@ impl CatalogReadCache {
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.timeline_epoch.fetch_add(1, Ordering::AcqRel);
-        let Some(stream) = guard.get_mut(stream_id) else {
+        let epoch = guard.stream_epochs.entry(stream_id.to_owned()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        let Some(stream) = guard.streams.get_mut(stream_id) else {
             return;
         };
         for &(start_ms, end_ms, _) in fragments {
@@ -303,7 +500,7 @@ impl CatalogReadCache {
             }
         }
         if stream.ranges.len() > READ_CACHE_MAX_RANGES_PER_STREAM {
-            guard.remove(stream_id);
+            guard.streams.remove(stream_id);
         }
     }
 
@@ -314,13 +511,17 @@ impl CatalogReadCache {
             self.invalidate_all();
             return;
         }
-        self.invalidate_stats();
-        self.timeline_epoch.fetch_add(1, Ordering::AcqRel);
+        self.invalidate_file_stats();
         let mut guard = self
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(stream) = guard.get_mut(&recording.stream_id) else {
+        let epoch = guard
+            .stream_epochs
+            .entry(recording.stream_id.clone())
+            .or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        let Some(stream) = guard.streams.get_mut(&recording.stream_id) else {
             return;
         };
         stream.open_file_spans.insert(
@@ -328,7 +529,7 @@ impl CatalogReadCache {
             (recording.started_at_ms, recording.ended_at_ms),
         );
         if stream.open_file_spans.len() > READ_CACHE_MAX_OPEN_SPANS_PER_STREAM {
-            guard.remove(&recording.stream_id);
+            guard.streams.remove(&recording.stream_id);
         }
     }
 
@@ -339,13 +540,14 @@ impl CatalogReadCache {
         started_at_ms: i64,
         ended_at_ms: Option<i64>,
     ) {
-        self.invalidate_stats();
-        self.timeline_epoch.fetch_add(1, Ordering::AcqRel);
+        self.invalidate_file_stats();
         let mut guard = self
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(stream) = guard.get_mut(stream_id) else {
+        let epoch = guard.stream_epochs.entry(stream_id.to_owned()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        let Some(stream) = guard.streams.get_mut(stream_id) else {
             return;
         };
         stream.open_file_spans.remove(recording_id);
@@ -353,7 +555,7 @@ impl CatalogReadCache {
             if stream.day_buckets_ready {
                 insert_day_bucket(&mut stream.finalized_day_buckets, started_at_ms, ended);
                 if stream.finalized_day_buckets.len() > READ_CACHE_MAX_DAY_BUCKETS_PER_STREAM {
-                    guard.remove(stream_id);
+                    guard.streams.remove(stream_id);
                 }
             }
         } else {
@@ -361,14 +563,14 @@ impl CatalogReadCache {
                 .open_file_spans
                 .insert(recording_id.to_owned(), (started_at_ms, None));
             if stream.open_file_spans.len() > READ_CACHE_MAX_OPEN_SPANS_PER_STREAM {
-                guard.remove(stream_id);
+                guard.streams.remove(stream_id);
             }
         }
     }
 
     pub(super) fn invalidate_all(&self) {
         self.invalidate_stats();
-        self.timeline_epoch.fetch_add(1, Ordering::AcqRel);
+        self.timeline_clear_epoch.fetch_add(1, Ordering::AcqRel);
         self.clear_timelines();
     }
 
@@ -377,13 +579,16 @@ impl CatalogReadCache {
             .timelines
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.clear();
+        guard.streams.clear();
     }
 
     fn commit_fragment_stats(&self, fence: FragmentStatsFence, fragments: &[(i64, i64, u64)]) {
-        let commit_generation = self.stats_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let commit_generation = self
+            .fragment_stats_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
         let mut guard = self
-            .stats
+            .fragment_stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if fragments.is_empty() {
@@ -426,6 +631,27 @@ impl CatalogReadCache {
                 .map_or(max_end, |prev| prev.max(max_end)),
         );
         *cached_generation = commit_generation;
+    }
+}
+
+pub(super) const fn assemble_catalog_stats(
+    files: &FileCatalogStats,
+    fragments: &FragmentCatalogStats,
+    events: &EventCatalogStats,
+) -> CatalogStats {
+    CatalogStats {
+        recording_files: files.recording_files,
+        finalized_files: files.finalized_files,
+        active_files: files.active_files,
+        protected_files: files.protected_files,
+        recording_bytes: files.recording_bytes,
+        fragments: fragments.fragments,
+        fragment_bytes: fragments.fragment_bytes,
+        events: events.events,
+        open_events: events.open_events,
+        event_thumbnails: events.event_thumbnails,
+        oldest_recording_at_ms: fragments.oldest_recording_at_ms,
+        newest_recording_at_ms: fragments.newest_recording_at_ms,
     }
 }
 
@@ -529,13 +755,47 @@ pub(super) fn compute_day_buckets(
     result.into_iter().collect()
 }
 
-const fn sql_bucket_floor(value: i64, bucket: i64) -> i64 {
-    (value / bucket).saturating_mul(bucket)
+pub(super) fn day_availability_from_timeline(
+    stream: &CachedStreamTimeline,
+    start_ms: i64,
+    end_ms: i64,
+) -> Vec<(i64, i64)> {
+    let is_day_aligned = start_ms.rem_euclid(DAY_MS) == 0 && end_ms.rem_euclid(DAY_MS) == 0;
+    if is_day_aligned {
+        compute_day_buckets(
+            &stream.finalized_day_buckets,
+            &stream.open_file_spans,
+            start_ms,
+            end_ms,
+        )
+    } else {
+        let mut sliced = slice_ranges(&stream.ranges, start_ms, end_ms);
+        for &(span_start, span_end) in stream.open_file_spans.values() {
+            let effective_end = span_end.unwrap_or(end_ms);
+            if span_start < end_ms && effective_end > start_ms {
+                insert_coalesced_range(
+                    &mut sliced,
+                    span_start.max(start_ms),
+                    effective_end.min(end_ms),
+                );
+            }
+        }
+        bucketize_ranges(&sliced, start_ms, end_ms, DAY_MS)
+    }
+}
+
+fn sql_bucket_floor(value: i64, bucket: i64) -> i64 {
+    assert!(bucket > 0, "bucket size must be positive");
+    let bucket_i128 = i128::from(bucket);
+    let bucketed = i128::from(value).div_euclid(bucket_i128) * bucket_i128;
+    i64::try_from(bucketed).unwrap_or(i64::MIN)
 }
 
 fn sql_bucket_ceil(value: i64, bucket: i64) -> i64 {
-    let adjusted = i128::from(value) + i128::from(bucket) - 1;
-    let bucketed = (adjusted / i128::from(bucket)) * i128::from(bucket);
+    assert!(bucket > 0, "bucket size must be positive");
+    let bucket_i128 = i128::from(bucket);
+    let adjusted = i128::from(value) + bucket_i128 - 1;
+    let bucketed = adjusted.div_euclid(bucket_i128) * bucket_i128;
     i64::try_from(bucketed).unwrap_or(i64::MAX)
 }
 
@@ -570,7 +830,8 @@ pub(super) fn record_warm_range(
         return true;
     }
     if !streams.contains_key(&stream_id) && streams.len() >= READ_CACHE_MAX_STREAMS {
-        return false;
+        oversized.insert(stream_id);
+        return true;
     }
     let entry = streams.entry(stream_id.clone()).or_default();
     insert_coalesced_range(&mut entry.ranges, start_ms, end_ms);
@@ -837,7 +1098,11 @@ mod tests {
             day_buckets_ready: true,
             ..Default::default()
         };
-        cache.store_stream_timeline(cache.timeline_epoch(), "cam/main".into(), oversized);
+        cache.store_stream_timeline(
+            cache.timeline_stream_epoch("cam/main"),
+            "cam/main".into(),
+            oversized,
+        );
         assert!(cache.timeline_ranges("cam/main", 0, 10).is_none());
 
         // Fill all READ_CACHE_MAX_STREAMS slots so an extra stream uses ranged SQL fallback.
@@ -883,9 +1148,10 @@ mod tests {
             )
             .unwrap();
         for index in 0..READ_CACHE_MAX_STREAMS {
+            let stream_id = format!("filler-{index}/main");
             handle.read_cache.store_stream_timeline(
-                handle.read_cache.timeline_epoch(),
-                format!("filler-{index}/main"),
+                handle.read_cache.timeline_stream_epoch(&stream_id),
+                stream_id,
                 CachedStreamTimeline {
                     day_buckets_ready: true,
                     ..Default::default()
@@ -922,5 +1188,124 @@ mod tests {
         assert!(handle.open_operational_events().is_err());
         assert!(handle.stats().is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn per_stream_timeline_epoch_isolates_concurrent_stream_writes() {
+        let cache = CatalogReadCache::new();
+        let epoch_a = cache.timeline_stream_epoch("cam-a/main");
+        let epoch_b = cache.timeline_stream_epoch("cam-b/main");
+
+        let fence = cache.begin_fragment_stats_write();
+        cache.record_fragments(fence, Some("cam-b/main"), &[(1_000, 2_000, 128)], false);
+        cache.on_upsert_recording(&CatalogRecording {
+            id: "rec-b".into(),
+            stream_id: "cam-b/main".into(),
+            source_id: Some("cam-b".into()),
+            logical_stream_id: Some("main".into()),
+            started_at_ms: 1_000,
+            ended_at_ms: None,
+            path: "b.mp4".into(),
+            init_offset: 0,
+            init_len: 8,
+            finalized: false,
+        });
+
+        let timeline_a = CachedStreamTimeline {
+            ranges: vec![(100, 900)],
+            day_buckets_ready: true,
+            ..Default::default()
+        };
+        let stale_b = CachedStreamTimeline {
+            ranges: vec![(0, 500)],
+            day_buckets_ready: true,
+            ..Default::default()
+        };
+        cache.store_stream_timeline(epoch_a, "cam-a/main".into(), timeline_a);
+        cache.store_stream_timeline(epoch_b, "cam-b/main".into(), stale_b);
+
+        assert_eq!(
+            cache.timeline_ranges("cam-a/main", 0, 1_000),
+            Some(vec![(100, 900)])
+        );
+        assert_eq!(cache.timeline_ranges("cam-b/main", 0, 1_000), None);
+    }
+
+    #[test]
+    fn sub_caches_isolate_event_and_file_mutations_from_fragment_stats() {
+        let cache = CatalogReadCache::new();
+        cache.store_stats(
+            cache.stats_generation(),
+            CatalogStats {
+                recording_files: 2,
+                finalized_files: 1,
+                active_files: 1,
+                protected_files: 0,
+                recording_bytes: 200,
+                fragments: 10,
+                fragment_bytes: 1_000,
+                events: 3,
+                open_events: 1,
+                event_thumbnails: 2,
+                oldest_recording_at_ms: Some(1_000),
+                newest_recording_at_ms: Some(5_000),
+            },
+        );
+        assert!(cache.cached_stats().is_some());
+
+        cache.invalidate_event_stats();
+        assert!(cache.cached_stats().is_none());
+        assert!(cache.cached_file_stats().is_some());
+        assert!(cache.cached_fragment_stats().is_some());
+        assert!(cache.cached_event_stats().is_none());
+
+        cache.invalidate_file_stats();
+        assert!(cache.cached_file_stats().is_none());
+        assert!(cache.cached_fragment_stats().is_some());
+    }
+
+    #[test]
+    fn sub_day_availability_and_negative_euclidean_bucketing() {
+        assert_eq!(sql_bucket_floor(-500, 1_000), -1_000);
+        assert_eq!(sql_bucket_floor(-1_000, 1_000), -1_000);
+        assert_eq!(sql_bucket_ceil(-1_500, 1_000), -1_000);
+        assert_eq!(sql_bucket_ceil(-500, 1_000), 0);
+
+        let day0 = 1_700_006_400_000_i64; // midnight UTC
+        assert_eq!(day0.rem_euclid(DAY_MS), 0);
+        let hour = 3_600_000_i64;
+        let mut timeline = CachedStreamTimeline {
+            ranges: vec![(day0 + 18 * hour, day0 + 19 * hour)],
+            day_buckets_ready: true,
+            ..Default::default()
+        };
+        insert_day_bucket(
+            &mut timeline.finalized_day_buckets,
+            day0 + 18 * hour,
+            day0 + 19 * hour,
+        );
+
+        let cache = CatalogReadCache::new();
+        assert!(cache.store_stream_timeline(
+            cache.timeline_stream_epoch("cam/main"),
+            "cam/main".into(),
+            timeline,
+        ));
+
+        // Sub-day query before the recording must return empty, not a phantom day bucket.
+        assert_eq!(
+            cache.day_availability_ranges("cam/main", day0, day0 + 6 * hour),
+            Some(Vec::new())
+        );
+        // Sub-day query overlapping the recording returns the clipped window.
+        assert_eq!(
+            cache.day_availability_ranges("cam/main", day0 + 16 * hour, day0 + 20 * hour),
+            Some(vec![(day0 + 16 * hour, day0 + 20 * hour)])
+        );
+        // Full day-aligned query still returns the full day bucket.
+        assert_eq!(
+            cache.day_availability_ranges("cam/main", day0, day0 + DAY_MS),
+            Some(vec![(day0, day0 + DAY_MS)])
+        );
     }
 }

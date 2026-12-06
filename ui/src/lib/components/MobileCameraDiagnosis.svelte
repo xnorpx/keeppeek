@@ -4,6 +4,7 @@
 	import { useCapabilityState } from '$lib/capability-context';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
+	import { isBatterySleeping } from '$lib/peek-camera';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import SunIcon from '@lucide/svelte/icons/sun';
@@ -34,6 +35,7 @@
 		evidence.camera.state === 'degraded' || evidence.camera.state === 'stale'
 	);
 	let healthyMode = $derived(evidence.camera.state === 'healthy');
+	let sleepingMode = $derived(isBatterySleeping(evidence.camera));
 	let dimensions = $derived(evidence.camera.dimensions ?? null);
 
 	function cameraHref(): string {
@@ -60,6 +62,21 @@
 			evidence.camera.last_error ??
 			evidence.relatedIssues[0]?.message ??
 			'Camera health evidence is unavailable'
+		);
+	}
+
+	function secondaryMessage(): string {
+		const primary = primaryMessage();
+		const candidates = [
+			evidence.camera.last_error,
+			evidence.relatedIssues[0]?.message,
+			sleepingMode
+				? 'Stream and recording checks are paused while sleeping.'
+				: `${evidence.camera.ip} · ${evidence.camera.manufacturer ?? 'Camera'}${evidence.camera.model ? ` ${evidence.camera.model}` : ''}`
+		];
+		return (
+			candidates.find((candidate) => candidate && candidate !== primary) ??
+			`${evidence.camera.ip} · ${evidence.camera.transport?.toUpperCase() ?? 'Transport unknown'}`
 		);
 	}
 
@@ -98,7 +115,7 @@
 			<ChevronLeftIcon class="size-[18px]" strokeWidth={2} />
 		</a>
 		<h1 class="min-w-0 flex-1 truncate text-lg leading-5 font-semibold">
-			{evidence.camera.name} · {evidence.camera.state}
+			{evidence.camera.name} · {sleepingMode ? 'Sleeping' : evidence.camera.state}
 		</h1>
 		{#if appearance}
 			<button
@@ -255,12 +272,17 @@
 	{:else}
 		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] p-4">
 			<div class="flex h-[88px] shrink-0 flex-col gap-1.5">
-				<p class="font-mono text-2xs leading-3 tracking-[0.08em] text-live-text uppercase">
-					{evidence.camera.state} · {evidence.camera.reason ?? 'unknown'}
+				<p
+					class="font-mono text-2xs leading-3 tracking-[0.08em] {sleepingMode
+						? 'text-text-muted'
+						: 'text-live-text'} uppercase"
+				>
+					{sleepingMode ? 'sleeping' : evidence.camera.state} · {evidence.camera.reason ??
+						'unknown'}
 				</p>
 				<h2 class="text-xl leading-6 font-semibold">{primaryMessage()}</h2>
 				<p class="line-clamp-2 text-sm leading-[19.5px] text-text-muted">
-					{primaryMessage()}
+					{secondaryMessage()}
 				</p>
 			</div>
 
@@ -271,7 +293,11 @@
 				</div>
 				<div class="flex h-[38px] items-center justify-between border-b border-hairline">
 					<dt class="text-sm leading-4 text-text-muted">Latest stream report</dt>
-					<dd class="font-mono text-xs-plus leading-4 text-live-text">
+					<dd
+						class="font-mono text-xs-plus leading-4 {sleepingMode
+							? 'text-text-muted'
+							: 'text-live-text'}"
+					>
 						{formatAge(evidence.latestStreamReportAtMs)}
 					</dd>
 				</div>
@@ -350,7 +376,7 @@
 					class="min-h-11 w-full justify-center text-sm"
 				/>
 			{/if}
-		{:else if healthyMode}
+		{:else if healthyMode || sleepingMode}
 			<a
 				href={cameraHref()}
 				class="inline-flex min-h-11 w-full items-center justify-center rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary"

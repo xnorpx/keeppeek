@@ -5,6 +5,7 @@ export const playbackPreferencesStorageKey = 'keeppeek-playback-preferences';
 export const playbackPreferencesVersion = 1 as const;
 
 export type FocusedLivePreference = LiveQuality | 'main' | 'sub';
+export type DashboardBatteryPreference = 'sleeping' | 'live';
 
 export type PlaybackPreferenceDocument = {
 	version: typeof playbackPreferencesVersion;
@@ -16,6 +17,7 @@ export type PlaybackPreferenceDocument = {
 		default: FocusedLivePreference;
 		cameras: Record<string, FocusedLivePreference>;
 	};
+	dashboardBattery: Record<string, DashboardBatteryPreference>;
 	media: {
 		muted: boolean;
 		playbackRate: number;
@@ -39,12 +41,14 @@ const focusedLivePreferences = new Set<FocusedLivePreference>([
 	'main',
 	'sub'
 ]);
+const dashboardBatteryPreferences = new Set<DashboardBatteryPreference>(['sleeping', 'live']);
 
 export function defaultPlaybackPreferences(): PlaybackPreferenceDocument {
 	return {
 		version: playbackPreferencesVersion,
 		recorded: { default: 'auto', cameras: {} },
 		focusedLive: { default: 'auto', cameras: {} },
+		dashboardBattery: {},
 		media: { muted: false, playbackRate: 1, playing: true }
 	};
 }
@@ -86,6 +90,13 @@ export function focusedLivePreference(
 	return document.focusedLive.cameras[cameraId] ?? document.focusedLive.default;
 }
 
+export function dashboardBatteryPreference(
+	document: PlaybackPreferenceDocument,
+	cameraId: string
+): DashboardBatteryPreference {
+	return document.dashboardBattery[cameraId] ?? 'sleeping';
+}
+
 export function withRecordedPreference(
 	document: PlaybackPreferenceDocument,
 	cameraId: string,
@@ -111,6 +122,17 @@ export function withFocusedLivePreference(
 			...document.focusedLive,
 			cameras: { ...document.focusedLive.cameras, [cameraId]: preference }
 		}
+	};
+}
+
+export function withDashboardBatteryPreference(
+	document: PlaybackPreferenceDocument,
+	cameraId: string,
+	preference: DashboardBatteryPreference
+): PlaybackPreferenceDocument {
+	return {
+		...document,
+		dashboardBattery: { ...document.dashboardBattery, [cameraId]: preference }
 	};
 }
 
@@ -141,6 +163,7 @@ function parsePlaybackPreferences(value: unknown): PlaybackPreferenceDocument {
 				: fallback.focusedLive.default,
 			cameras: validPreferenceMap(focusedLive.cameras, isFocusedLivePreference)
 		},
+		dashboardBattery: normalizeDashboardBatteryMap(value.dashboardBattery),
 		media: {
 			muted: typeof media.muted === 'boolean' ? media.muted : fallback.media.muted,
 			playbackRate: isPlaybackRate(media.playbackRate)
@@ -149,6 +172,21 @@ function parsePlaybackPreferences(value: unknown): PlaybackPreferenceDocument {
 			playing: typeof media.playing === 'boolean' ? media.playing : fallback.media.playing
 		}
 	};
+}
+
+function normalizeDashboardBatteryMap(value: unknown): Record<string, DashboardBatteryPreference> {
+	if (!isRecord(value)) return {};
+	const normalized: Record<string, DashboardBatteryPreference> = {};
+	for (const [cameraId, candidate] of Object.entries(value)) {
+		if (cameraId.length === 0) continue;
+		// Migrate legacy 'frozen' entries stored before 'sleeping' terminology.
+		if (candidate === 'frozen' || candidate === 'sleeping') {
+			normalized[cameraId] = 'sleeping';
+		} else if (isDashboardBatteryPreference(candidate)) {
+			normalized[cameraId] = candidate;
+		}
+	}
+	return normalized;
 }
 
 function validPreferenceMap<T extends string>(
@@ -169,6 +207,13 @@ function isRecordedPreference(value: unknown): value is RecordedQualityPreferenc
 
 function isFocusedLivePreference(value: unknown): value is FocusedLivePreference {
 	return typeof value === 'string' && focusedLivePreferences.has(value as FocusedLivePreference);
+}
+
+function isDashboardBatteryPreference(value: unknown): value is DashboardBatteryPreference {
+	return (
+		typeof value === 'string' &&
+		dashboardBatteryPreferences.has(value as DashboardBatteryPreference)
+	);
 }
 
 export function isPlaybackRate(value: unknown): value is number {

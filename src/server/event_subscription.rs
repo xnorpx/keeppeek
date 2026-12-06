@@ -1,6 +1,6 @@
 use super::{
     ControlCommandError, PUBLISHED_DETECTION_EVENT_TYPES, ServerState, millis_timestamp,
-    proto_camera_source_session, validate_client_id,
+    proto_camera_source_session_with_wake, validate_client_id,
 };
 use crate::{
     access::CameraAccess,
@@ -411,7 +411,14 @@ fn validate_subscription(
         let available = state
             .camera_entries()
             .into_iter()
-            .filter(|camera| proto_camera_source_session(&camera.info, &state.webrtc).is_some())
+            .filter(|camera| {
+                proto_camera_source_session_with_wake(
+                    &camera.info,
+                    &state.webrtc,
+                    camera.sleep_when_idle,
+                )
+                .is_some()
+            })
             .map(|camera| camera.info.id)
             .collect::<HashSet<_>>();
         if source_ids
@@ -441,6 +448,15 @@ fn validate_subscription(
                     .into_iter()
                     .map(|kind| kind.event_type),
             );
+            if camera.sleep_when_idle {
+                available_types.extend(
+                    [
+                        "motion", "person", "vehicle", "animal", "package", "doorbell",
+                    ]
+                    .into_iter()
+                    .map(str::to_owned),
+                );
+            }
         }
     }
     if event_types
@@ -561,7 +577,9 @@ pub(super) fn publish_native_images(
     {
         return;
     }
-    let live = !state.webrtc.live_video_sources(ip).is_empty()
+    let has_live_session =
+        !state.webrtc.live_video_sources(ip).is_empty() || state.camera_is_sleep_when_idle(ip);
+    let live = has_live_session
         && event.source_session_id.as_deref()
             == Some(
                 super::camera_source_session_id(&camera.id, state.webrtc.camera_generation(ip))

@@ -826,3 +826,252 @@ it('selects recorded sub stream immediately when health reports main is unrecord
 		subCursor.dispose();
 	}
 });
+
+function timeRanges(ranges: ReadonlyArray<readonly [number, number]>): TimeRanges {
+	return {
+		length: ranges.length,
+		start: (index) => ranges[index]![0],
+		end: (index) => ranges[index]![1]
+	};
+}
+
+it('retries deferred initial seek after unseekable loadedmetadata and advances playhead', async () => {
+	const previous = loadPlaybackPreferences(window.localStorage);
+	savePlaybackPreferences(window.localStorage, withMediaPreferences(previous, { playing: true }));
+	const fixture = keepFixture(false);
+	fixture.first.playback.initialOffsetSeconds = 2.5;
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=front&stream=sub&date=2026-10-15&at=${start + 2_500}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());
+		const video = document.querySelector('video')!;
+		let bufferedRanges: TimeRanges = timeRanges([]);
+		let seekable = false;
+		let mediaTime = 0;
+		Object.defineProperty(video, 'buffered', {
+			configurable: true,
+			get: () => bufferedRanges
+		});
+		Object.defineProperty(video, 'currentTime', {
+			configurable: true,
+			get: () => mediaTime,
+			set: (value: number) => {
+				if (seekable) mediaTime = value;
+			}
+		});
+		Object.defineProperty(video, 'duration', {
+			configurable: true,
+			value: Number.POSITIVE_INFINITY
+		});
+		Object.defineProperty(video, 'currentSrc', { configurable: true, value: video.src });
+		Object.defineProperty(video, 'readyState', {
+			configurable: true,
+			value: HTMLMediaElement.HAVE_METADATA,
+			writable: true
+		});
+		video.dispatchEvent(new Event('loadedmetadata'));
+		expect(fixture.first.playback.observe).not.toHaveBeenCalled();
+
+		bufferedRanges = timeRanges([[0, 5]]);
+		seekable = true;
+		Object.defineProperty(video, 'readyState', {
+			configurable: true,
+			value: HTMLMediaElement.HAVE_CURRENT_DATA,
+			writable: true
+		});
+		Object.defineProperty(video, 'videoWidth', { configurable: true, value: 640 });
+		Object.defineProperty(video, 'videoHeight', { configurable: true, value: 360 });
+		video.dispatchEvent(new Event('loadeddata'));
+		expect(mediaTime).toBe(2.5);
+		expect(fixture.first.playback.observe).toHaveBeenCalledWith(2.5);
+
+		mediaTime = 3.1;
+		video.dispatchEvent(new Event('timeupdate'));
+		expect(fixture.first.playback.observe).toHaveBeenLastCalledWith(3.1);
+		await vi.waitFor(() =>
+			expect(
+				document.querySelector('[data-keep-player]')?.getAttribute('data-recording-playhead-ms')
+			).toBe(String(start + 3_100))
+		);
+	} finally {
+		savePlaybackPreferences(window.localStorage, previous);
+		fixture.dispose();
+	}
+});
+
+it('bridges bounded buffered gaps on waiting without skipping multi-second outages', async () => {
+	const previous = loadPlaybackPreferences(window.localStorage);
+	savePlaybackPreferences(window.localStorage, withMediaPreferences(previous, { playing: true }));
+	const fixture = keepFixture(false);
+	try {
+		await fixture.mount();
+		await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());
+		const video = document.querySelector('video')!;
+		let bufferedRanges = timeRanges([
+			[0, 5.0],
+			[5.3, 10.0]
+		]);
+		let mediaTime = 0;
+		Object.defineProperty(video, 'buffered', {
+			configurable: true,
+			get: () => bufferedRanges
+		});
+		Object.defineProperty(video, 'currentTime', {
+			configurable: true,
+			get: () => mediaTime,
+			set: (value: number) => {
+				mediaTime = value;
+			}
+		});
+		Object.defineProperty(video, 'currentSrc', { configurable: true, value: video.src });
+		Object.defineProperty(video, 'paused', { configurable: true, value: false });
+		Object.defineProperty(video, 'seeking', { configurable: true, value: false });
+		Object.defineProperty(video, 'readyState', {
+			configurable: true,
+			value: HTMLMediaElement.HAVE_FUTURE_DATA
+		});
+		video.dispatchEvent(new Event('loadedmetadata'));
+		video.dispatchEvent(new Event('play'));
+
+		mediaTime = 4.95;
+		video.dispatchEvent(new Event('waiting'));
+		expect(mediaTime).toBeCloseTo(5.301, 3);
+		expect(fixture.first.playback.observe).toHaveBeenLastCalledWith(mediaTime);
+		await vi.waitFor(() =>
+			expect(
+				Number(
+					document.querySelector('[data-keep-player]')?.getAttribute('data-recording-playhead-ms')
+				)
+			).toBeCloseTo(start + 5_301, 0)
+		);
+
+		bufferedRanges = timeRanges([
+			[0, 5.0],
+			[8.5, 12.0]
+		]);
+		mediaTime = 4.95;
+		video.dispatchEvent(new Event('waiting'));
+		expect(mediaTime).toBe(4.95);
+	} finally {
+		savePlaybackPreferences(window.localStorage, previous);
+		fixture.dispose();
+	}
+});
+
+it('allows unmuting when recordedAudio reports audioPresent despite silent camera metadata', async () => {
+	const previous = loadPlaybackPreferences(window.localStorage);
+	savePlaybackPreferences(window.localStorage, withMediaPreferences(previous, { muted: false }));
+	const subCursor = cursor('audio-present');
+	subCursor.playback.recordedAudio = create(RecordedAudioTimingSchema, {
+		appliedOffsetMs: 0,
+		audioPresent: true
+	});
+	const original = window.location.pathname + window.location.search;
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{
+				id: 'argus-solar',
+				name: 'Argus Solar',
+				capabilities: { audio: false, ptz: false, two_way_audio: false },
+				profiles: [{ name: 'main', stream: 'main', encoding: 'h264', audio: null }]
+			}
+		],
+		getHealth: async () => ({
+			cameras: [{ id: 'argus-solar', configured_profiles: [], streams: [] }]
+		}),
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async () => [{ segments: [recording], events: [] }],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: vi.fn(async () => subCursor.playback)
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=argus-solar&stream=sub&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		const muteButton = page.getByRole('button', { name: 'Mute recording', exact: true });
+		await expect.element(muteButton).toBeEnabled();
+	} finally {
+		window.history.replaceState(null, '', original);
+		savePlaybackPreferences(window.localStorage, previous);
+		subCursor.dispose();
+	}
+});
+
+it('keeps saved main preference selected on sub fallback so selecting Sub exact switches and saves sub', async () => {
+	const previous = loadPlaybackPreferences(window.localStorage);
+	savePlaybackPreferences(window.localStorage, {
+		...previous,
+		recorded: { default: 'auto', cameras: { front: 'main' } }
+	});
+	const subCursor = cursor('sub-fallback');
+	const subSwitchCursor = cursor('sub-selected');
+	const open = vi.fn(async () =>
+		open.mock.calls.length <= 1 ? subCursor.playback : subSwitchCursor.playback
+	);
+	const original = window.location.pathname + window.location.search;
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{
+				id: 'front',
+				name: 'Front',
+				profiles: [
+					{ name: 'main', stream: 'main', encoding: 'h264' },
+					{ name: 'sub', stream: 'sub', encoding: 'h264' }
+				]
+			}
+		],
+		getHealth: async () => ({ cameras: [] }),
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async () => [{ segments: [recording], events: [] }],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: open
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=front&stream=main&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+
+		const qualitySelect = page.getByLabelText('Quality');
+		await expect.element(qualitySelect).toHaveValue('main');
+		await expect.element(page.getByText('Main exact (Sub)')).toBeInTheDocument();
+
+		await qualitySelect.selectOptions('sub');
+		await expect.element(qualitySelect).toHaveValue('sub');
+		expect(loadPlaybackPreferences(window.localStorage).recorded.cameras.front).toBe('sub');
+	} finally {
+		window.history.replaceState(null, '', original);
+		savePlaybackPreferences(window.localStorage, previous);
+		subCursor.dispose();
+		subSwitchCursor.dispose();
+	}
+});

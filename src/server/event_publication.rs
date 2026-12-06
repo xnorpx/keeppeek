@@ -1,6 +1,8 @@
+#[cfg(test)]
+use super::proto_camera_source_session;
 use super::{
     ControlCommandError, PUBLISHED_DETECTION_EVENT_TYPES, ServerState, millis_timestamp,
-    proto_camera_source_session, required_timestamp_ms, validate_client_id,
+    proto_camera_source_session_with_wake, required_timestamp_ms, validate_client_id,
 };
 use crate::{
     api::proto::{self, event_publication_command},
@@ -1278,7 +1280,7 @@ fn validate_event_identity(
             "camera privacy is active",
         ));
     }
-    if proto_camera_source_session(&camera.info, &state.webrtc)
+    if proto_camera_source_session_with_wake(&camera.info, &state.webrtc, camera.sleep_when_idle)
         .is_none_or(|source| source.source_session_id != source_session_id)
     {
         return Err(publication_error(

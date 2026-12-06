@@ -27,6 +27,50 @@ export function peekCameraStateColorClass(state: PeekCameraState): string {
 	return 'bg-text-muted';
 }
 
+export function isBatterySleeping(health: CameraHealth | null): boolean {
+	return health?.reason === 'battery_sleeping' || health?.dimensions?.battery_sleeping === true;
+}
+
+export function isBatteryCamera(health: CameraHealth | null): boolean {
+	return health?.dimensions?.battery_configured === true || isBatterySleeping(health);
+}
+
+export function cameraUiHref(
+	camera: {
+		ip: string;
+		backend?: string;
+		transport?: string;
+		web_url?: string | null;
+		ports?: { http?: number | null; https?: number | null } | null;
+	} | null
+): string | null {
+	if (camera === null) return null;
+	const host = camera.ip.includes(':') ? `[${camera.ip}]` : camera.ip;
+	const defaultHttpUrl = `http://${host}`;
+	const rawWebUrl = camera.web_url?.trim();
+	let webUrl: string | null = null;
+	if (rawWebUrl) {
+		try {
+			const parsed = new URL(rawWebUrl);
+			if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+				webUrl = rawWebUrl;
+			}
+		} catch {
+			webUrl = null;
+		}
+	}
+	if (camera.backend === 'reo-proto' && camera.transport === 'udp') {
+		const hasExplicitHttpPort = camera.ports?.http != null || camera.ports?.https != null;
+		if (!hasExplicitHttpPort) {
+			if (!webUrl) return null;
+			const normalizedDefault = new URL(defaultHttpUrl).href;
+			if (new URL(webUrl).href === normalizedDefault) return null;
+		}
+		return webUrl ?? (hasExplicitHttpPort ? defaultHttpUrl : null);
+	}
+	return webUrl ?? defaultHttpUrl;
+}
+
 function latestStream(streams: readonly StreamHealth[]): StreamHealth | null {
 	return streams.reduce<StreamHealth | null>((latest, stream) => {
 		if (latest === null || stream.report_age_ms < latest.report_age_ms) return stream;

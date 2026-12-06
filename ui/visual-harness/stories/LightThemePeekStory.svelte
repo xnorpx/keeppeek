@@ -184,7 +184,7 @@
 			<a
 				href={index === 0 ? '/viewer' : '/'}
 				class="relative grid h-11 w-16 shrink-0 place-items-center border-l-2 border-transparent text-text-faint"
-				aria-label={['Viewer', 'Keep', 'Events', 'Cameras', 'Health'][index]}
+				aria-label={['Peek', 'Keep', 'Events', 'Cameras', 'Health'][index]}
 			>
 				<Icon class="size-5" strokeWidth={1.75} />
 			</a>

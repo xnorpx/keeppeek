@@ -122,7 +122,7 @@
 	let selectedDate = $state('');
 	let segments: RecordingSegment[] = $state([]);
 	let storyModeEvents = $state.raw<RecordingEvent[]>([]);
-	let selected: RecordingSegment | null = $state(null);
+	let selected = $state<RecordingSegment | null>(null);
 	let playheadMs: number | null = $state(null);
 	let loading = $state(true);
 	let error: string | null = $state(null);
@@ -212,6 +212,7 @@
 	let recordedStreamsByCamera = $state.raw<ReadonlyMap<string, ReadonlySet<RecordedStreamId>>>(
 		new Map()
 	);
+	let healthAudioByCamera = $state.raw<ReadonlyMap<string, boolean>>(new Map());
 	let coldSeekTimestampMs: number | null = $state(null);
 	let coldSeekElapsedMs = $state(0);
 	let coldSeekStartedAt = 0;
@@ -346,6 +347,37 @@
 	);
 	let availableStreams = $derived(new Set(allSegments.map((segment) => segment.stream)));
 	let selectedCamera = $derived(cameras.find((camera) => camera.id === cameraId) ?? null);
+	let selectedCameraHasAudio = $derived.by(() => {
+		const camera = selectedCamera;
+		if (!camera) return false;
+		if (recordedAudio?.audioPresent === true) return true;
+		const healthAudio = healthAudioByCamera.get(camera.id);
+		if (healthAudio === true) return true;
+		if (camera.profiles.some((profile) => Boolean(profile.audio))) return true;
+		if (camera.capabilities !== undefined) return camera.capabilities.audio;
+		if (healthAudio === false) return false;
+		return true;
+	});
+	let activeRecordedStream = $derived<RecordedStreamId | null>(
+		selected?.stream ?? selectedPlaybackVariant ?? null
+	);
+	let displayedQualityPreference = $derived(recordedPreference(playbackPreferences, cameraId));
+	let effectiveQualityOptions = $derived(
+		recordedQualityOptions.map((option) => {
+			if (
+				(option.value === 'main' || option.value === 'sub') &&
+				option.value === displayedQualityPreference &&
+				activeRecordedStream !== null &&
+				activeRecordedStream !== option.value
+			) {
+				return {
+					...option,
+					label: `${option.label} (${streamLabel(activeRecordedStream)})`
+				};
+			}
+			return option;
+		})
+	);
 	let selectedBitrateKbps = $derived(
 		selectedCamera?.profiles.find((profile) => profile.stream === stream)?.bitrate_kbps ?? null
 	);
@@ -684,7 +716,18 @@
 			)
 		);
 		const recordedMap = new Map<string, ReadonlySet<RecordedStreamId>>();
+		const audioMap = new Map<string, boolean>();
 		for (const camera of health?.cameras ?? []) {
+			if (camera.streams && camera.streams.length > 0) {
+				audioMap.set(
+					camera.id,
+					camera.streams.some(
+						(candidate) =>
+							candidate.type.toLowerCase().includes('audio') ||
+							candidate.codec?.toLowerCase() === 'aac'
+					)
+				);
+			}
 			const dimensions = camera.dimensions;
 			if (!dimensions || dimensions.recording_video_stream_ids.length === 0) continue;
 			const recorded = new Set<RecordedStreamId>();
@@ -703,6 +746,7 @@
 			if (recorded.size > 0) recordedMap.set(camera.id, recorded);
 		}
 		recordedStreamsByCamera = recordedMap;
+		healthAudioByCamera = audioMap;
 	}
 
 	async function loadRouteRecordings(route: KeepRoute, version: number): Promise<void> {
@@ -1677,6 +1721,7 @@
 		clearPlaybackStartupTimer();
 		playbackStartupPhase = 'first-frame';
 		playerError = null;
+		if (pendingSeekSeconds !== null) applyPendingSeek();
 		const shouldAnimate = cameraSwitchPending;
 		clearStillPreview();
 		if (!shouldAnimate) return;
@@ -1759,7 +1804,9 @@
 		playbackFrameClockUnsubscribe =
 			playback.onFrameClockUpdate?.(() => {
 				if (version === playbackVersion && playback === storedPlayback) {
+					if (pendingSeekSeconds !== null) applyPendingSeek();
 					alignVideoToBufferedStart();
+					bridgeBufferedGap();
 				}
 			}) ?? null;
 		playbackStartupUnsubscribe = playback.onStartup((event) => {
@@ -2049,10 +2096,13 @@
 		}
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
-			if (!playbackNotice) {
+			if (!selection.rejectedStreams.some((candidate) => candidate.stream === next)) {
 				playbackNotice = `${streamLabel(next)} has no indexed recording on this date. Playing ${streamLabel(selection.selectedStream)} instead.`;
 			}
 			return;
+		}
+		if (playbackNotice?.includes('has no indexed recording on this date.')) {
+			playbackNotice = null;
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
 		savePlaybackPreferences(window.localStorage, playbackPreferences);
@@ -2075,9 +2125,9 @@
 	function handleRecordedQualityChange(event: Event): void {
 		const target = event.currentTarget;
 		if (!(target instanceof HTMLSelectElement)) return;
-		const option = recordedQualityOptions.find((candidate) => candidate.value === target.value);
+		const option = effectiveQualityOptions.find((candidate) => candidate.value === target.value);
 		if (option) changeRecordedQuality(option.value);
-		target.value = recordedPreference(playbackPreferences, cameraId);
+		target.value = displayedQualityPreference;
 	}
 
 	function handlePlayerError(event: Event) {
@@ -2531,6 +2581,7 @@
 	}
 
 	function openRecordedAudioPreview(): void {
+		if (!selectedCameraHasAudio) return;
 		closeMobilePanel();
 		audioPreviewOpen = true;
 	}
@@ -2946,6 +2997,8 @@
 		event.preventDefault();
 	}
 
+	const maxBufferedGapBridgeSeconds = 2;
+
 	function applyPendingSeek() {
 		if (playbackSourceCommitVersion === playbackVersion) return;
 		if (!video || !selected || video.getAttribute('src') !== playbackUrl) return;
@@ -2954,14 +3007,26 @@
 		video.playbackRate = playbackRate;
 		video.muted = scrubbing || playbackMuted;
 		if (pendingSeekSeconds !== null) {
-			const requestedTime = hasMetadata
-				? Math.max(0, Math.min(pendingSeekSeconds, video.duration || pendingSeekSeconds))
-				: pendingSeekSeconds;
+			const finiteDuration =
+				Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+			const requestedTime =
+				hasMetadata && finiteDuration !== null
+					? Math.max(0, Math.min(pendingSeekSeconds, finiteDuration))
+					: pendingSeekSeconds;
+			const targetTime =
+				hasMetadata && video.buffered.length > 0
+					? Math.max(video.buffered.start(0), requestedTime)
+					: requestedTime;
 			// Before metadata, currentTime sets the new source's default playback start.
-			if (video.currentTime !== requestedTime) video.currentTime = requestedTime;
-			if (hasMetadata && Math.abs(video.currentTime - requestedTime) < 0.001) {
+			if (Math.abs(video.currentTime - targetTime) >= 0.001) video.currentTime = targetTime;
+			if (
+				hasMetadata &&
+				(Math.abs(video.currentTime - targetTime) < 0.001 ||
+					(video.buffered.length > 0 && video.currentTime >= targetTime - 0.001)) &&
+				(finiteDuration === null || requestedTime >= pendingSeekSeconds)
+			) {
+				pendingSeekSeconds = null;
 				playheadMs = playbackAnchorMs + video.currentTime * 1_000;
-				if (requestedTime >= pendingSeekSeconds) pendingSeekSeconds = null;
 				storedPlayback?.observe(video.currentTime);
 			}
 		}
@@ -2969,6 +3034,45 @@
 		if (pendingPlay) {
 			pendingPlay = false;
 			void startReplay();
+		}
+	}
+
+	function bridgeBufferedGap(): void {
+		if (
+			!video ||
+			!selected ||
+			scrubbing ||
+			selectedPicture ||
+			pendingSeekSeconds !== null ||
+			playbackSourceCommitVersion !== null ||
+			!playing ||
+			video.paused ||
+			video.seeking ||
+			video.readyState < HTMLMediaElement.HAVE_METADATA ||
+			video.buffered.length === 0 ||
+			video.getAttribute('src') !== playbackUrl
+		) {
+			return;
+		}
+		const currentTime = video.currentTime;
+		for (let index = 0; index < video.buffered.length; index += 1) {
+			const start = video.buffered.start(index);
+			const end = video.buffered.end(index);
+			if (start <= currentTime + 0.001 && currentTime + 0.15 < end) {
+				return;
+			}
+		}
+		// ponytail: Bridge bounded MSE A/V and codec-transition micro-gaps without skipping real outages.
+		for (let index = 0; index < video.buffered.length; index += 1) {
+			const start = video.buffered.start(index);
+			const end = video.buffered.end(index);
+			if (start > currentTime && start - currentTime <= maxBufferedGapBridgeSeconds) {
+				const targetTime = Math.min(start + 0.001, end);
+				video.currentTime = targetTime;
+				playheadMs = playbackAnchorMs + targetTime * 1_000;
+				storedPlayback?.observe(targetTime);
+				return;
+			}
 		}
 	}
 
@@ -2991,10 +3095,15 @@
 	}
 
 	function updatePlayhead() {
-		if (selectedPicture || pendingSeekSeconds !== null) return;
+		if (selectedPicture) return;
+		if (pendingSeekSeconds !== null) {
+			applyPendingSeek();
+			if (pendingSeekSeconds !== null) return;
+		}
 		if (!video || !selected || playbackSourceCommitVersion !== null) return;
 		playheadMs = playbackAnchorMs + video.currentTime * 1_000;
 		storedPlayback?.observe(video.currentTime);
+		bridgeBufferedGap();
 	}
 
 	function updatePlaybackRate() {
@@ -3322,12 +3431,12 @@
 							<ChevronLeftIcon class="size-4" />
 						</a>
 					{/if}
-					<ArchiveIcon class="size-5 text-primary" />
-					<h1 class="text-xl font-semibold">Keep</h1>
+					<ArchiveIcon class="size-5 text-primary md:size-4" />
+					<h1 class="text-xl font-semibold md:text-base">Keep</h1>
 				</div>
 				<div
 					data-keep-mode-switcher
-					class="flex overflow-x-auto rounded-sm border border-hairline bg-raised p-0.5"
+					class="flex overflow-x-auto rounded-sm border border-hairline bg-raised p-0.5 md:overflow-visible"
 					aria-label="Keep modes"
 				>
 					<a
@@ -3353,11 +3462,12 @@
 			</div>
 
 			{#if cameras.length > 1 && cameraId && playheadMs !== null}
-				<label class="inline-flex min-h-11 shrink-0 items-center gap-2 text-sm whitespace-nowrap"
+				<label
+					class="inline-flex min-h-11 shrink-0 items-center gap-2 text-sm whitespace-nowrap md:min-h-0 md:gap-1.5 md:text-xs"
 					>Compare with
 					<select
 						value=""
-						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
+						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9 md:w-24 md:text-xs"
 						onchange={(event) => {
 							const id = event.currentTarget.value;
 							event.currentTarget.value = '';
@@ -3394,8 +3504,8 @@
 				returnFocus={mobileReturnFocus}
 				volume={playbackVolume}
 				rate={playbackRate}
-				quality={recordedPreference(playbackPreferences, cameraId)}
-				qualityOptions={availableStreams.size > 0 ? recordedQualityOptions : []}
+				quality={displayedQualityPreference}
+				qualityOptions={availableStreams.size > 0 ? effectiveQualityOptions : []}
 				mediaDisabled={!selected}
 				{loading}
 				copyDisabled={!cameraId || playheadMs === null || loading}
@@ -3410,7 +3520,7 @@
 				onquality={handleRecordedQualityChange}
 				onrefresh={() =>
 					void loadRecordings(selectedDate || undefined, undefined, playbackIntent())}
-				oncalibrate={recordedAudio ? openRecordedAudioPreview : undefined}
+				oncalibrate={recordedAudio && selectedCameraHasAudio ? openRecordedAudioPreview : undefined}
 			/>
 			{#if !mobilePortrait}<div class="keep-command-secondary">
 					<KeepCameraSwitcher
@@ -3434,13 +3544,13 @@
 								<ChevronLeftIcon />
 							</Button>
 							<label
-								class="relative flex h-11 min-w-0 flex-1 items-center gap-2 border-x px-2 md:h-9"
+								class="relative flex h-11 min-w-0 flex-1 items-center gap-2 border-x px-2 md:h-[2.125rem]"
 							>
 								<CalendarDaysIcon class="size-4 text-muted-foreground" />
 								<select
 									value={selectedDate}
 									disabled={dates.length === 0}
-									class="min-w-0 flex-1 appearance-none bg-background pr-4 text-sm text-foreground outline-none"
+									class="min-w-0 flex-1 appearance-none bg-background px-1 text-sm whitespace-nowrap text-foreground outline-none md:text-xs"
 									onchange={(event) => changeDate(event.currentTarget.value)}
 								>
 									{#each dates as date (date)}
@@ -3468,11 +3578,11 @@
 							</label>
 							<select
 								id="recorded-quality"
-								value={recordedPreference(playbackPreferences, cameraId)}
-								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9"
+								value={displayedQualityPreference}
+								class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9 md:text-xs"
 								onchange={handleRecordedQualityChange}
 							>
-								{#each recordedQualityOptions as option (option.value)}
+								{#each effectiveQualityOptions as option (option.value)}
 									<option value={option.value}>{option.label}</option>
 								{/each}
 							</select>
@@ -3629,13 +3739,23 @@
 													: ''}"
 												onloadedmetadata={applyPendingSeek}
 												ondurationchange={applyPendingSeek}
-												onprogress={alignVideoToBufferedStart}
+												onprogress={() => {
+													if (pendingSeekSeconds !== null) applyPendingSeek();
+													alignVideoToBufferedStart();
+													bridgeBufferedGap();
+												}}
 												onloadeddata={handlePlayerLoadedData}
 												oncanplay={() => {
+													if (pendingSeekSeconds !== null) applyPendingSeek();
 													if (videoHasDecodedFrame()) handlePlayerLoadedData();
 												}}
-												onseeked={clearStillPreview}
+												onseeked={() => {
+													if (pendingSeekSeconds !== null) applyPendingSeek();
+													clearStillPreview();
+												}}
 												ontimeupdate={updatePlayhead}
+												onwaiting={bridgeBufferedGap}
+												onstalled={bridgeBufferedGap}
 												onended={handleEnded}
 												onplay={handlePlay}
 												onpause={handlePause}
@@ -3773,7 +3893,7 @@
 							onvolumechange={(volume) => (playbackVolume = volume)}
 							onratechange={setPlaybackSpeed}
 						/>
-						{#if recordedAudio && !mobilePortrait}
+						{#if recordedAudio && selectedCameraHasAudio && !mobilePortrait}
 							<Button
 								variant="outline"
 								class="min-h-11 self-start text-xs"
@@ -3967,6 +4087,10 @@
 			gap: 0.375rem;
 		}
 
+		.keep-command-primary {
+			flex-shrink: 0;
+		}
+
 		.keep-command-primary [data-keep-mode-switcher] {
 			display: flex;
 		}
@@ -3988,11 +4112,13 @@
 		}
 
 		.keep-command-secondary :global([data-camera-switcher]) {
-			width: clamp(8.5rem, calc(24vw - 5.5rem), 17.5rem);
+			width: clamp(8.5rem, calc(24vw - 5.5rem), 18.5rem);
 		}
 
 		.keep-command-secondary [data-keep-date-control] {
-			width: clamp(7.5rem, calc(22vw - 5.5rem), 15.5rem);
+			width: auto;
+			min-width: 10.25rem;
+			flex-shrink: 0;
 		}
 
 		.keep-command-secondary [data-keep-date-control] > div {
@@ -4000,8 +4126,8 @@
 		}
 
 		.keep-command-secondary [data-keep-date-control] > div > :global(button) {
-			width: 2rem;
-			height: 2rem;
+			width: 1.75rem;
+			height: 2.125rem;
 		}
 
 		.keep-command-secondary [data-keep-date-control] > div > label {
@@ -4023,7 +4149,8 @@
 
 		.keep-command-secondary [data-keep-quality-control] {
 			width: auto;
-			min-width: 7rem;
+			min-width: 6.25rem;
+			flex-shrink: 0;
 		}
 
 		.keep-view-content {
@@ -4079,6 +4206,23 @@
 
 		.keep-command-secondary :global([data-camera-switcher]) {
 			flex: 1;
+		}
+	}
+
+	@media (min-width: 64rem) {
+		.keep-command-secondary :global([data-camera-switcher]) {
+			width: auto;
+			min-width: 8.5rem;
+			max-width: 19rem;
+			flex: 1 1 12rem;
+		}
+	}
+
+	@media (min-width: 80rem) {
+		.keep-command-secondary :global([data-camera-switcher]) {
+			min-width: 16.5rem;
+			width: clamp(16.5rem, 23vw, 19rem);
+			flex: 0 1 auto;
 		}
 	}
 

@@ -6,15 +6,21 @@
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
+use std::collections::BTreeMap;
 
 const NAME_CAP: usize = 64;
 const DETAIL_CAP: usize = 128;
+
+/// Upper bound on capability entries parsed from a `<Support>` response.
+pub const MAX_SUPPORT_ENTRIES: usize = 512;
 
 /// Device command (client → camera).
 #[derive(Debug, Clone, Copy)]
 pub enum DeviceCommand {
     /// Query firmware version and device info (ID 80).
     GetFirmwareDetails,
+    /// Query full Baichuan capability flags (ID 199).
+    GetSupport,
     /// Query ability support flags (ID 58).
     GetAbilitySupport,
     /// Query detailed ability info for a channel (ID 151).
@@ -36,6 +42,7 @@ pub enum DeviceCommand {
 #[allow(clippy::large_enum_variant)]
 pub enum DeviceEvent {
     FirmwareDetails(FirmwareDetails),
+    Support(SupportCapabilities),
     AbilitySupport(AbilitySupport),
     CapabilityDetails(CapabilityDetails),
     SystemSettings(SystemSettings),
@@ -48,6 +55,8 @@ pub enum DeviceEvent {
 /// Version / device info parsed from response to ID 80.
 #[derive(Debug, Clone)]
 pub struct FirmwareDetails {
+    pub model: ArrayString<NAME_CAP>,
+    pub item_no: ArrayString<NAME_CAP>,
     pub firmware_version: ArrayString<NAME_CAP>,
     pub hardware_version: ArrayString<NAME_CAP>,
     pub device_name: ArrayString<NAME_CAP>,
@@ -55,6 +64,12 @@ pub struct FirmwareDetails {
     pub build_day: ArrayString<NAME_CAP>,
     pub config_version: ArrayString<NAME_CAP>,
     pub detail: ArrayString<DETAIL_CAP>,
+}
+
+/// Full capability flags parsed from response to ID 199 (`<Support>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportCapabilities {
+    pub capabilities: BTreeMap<String, String>,
 }
 
 /// Ability support flags from response to ID 58.
@@ -119,6 +134,7 @@ pub struct ConfigFileInfo {
 #[derive(Debug, Clone, Copy)]
 pub enum DeviceResponseKind {
     FirmwareDetails,
+    Support,
     AbilitySupport,
     CapabilityDetails,
     SystemSettings,
@@ -132,6 +148,7 @@ pub enum DeviceResponseKind {
 pub const fn classify_response(msg_id: u32) -> Option<DeviceResponseKind> {
     match msg_id {
         crate::COMMAND_FIRMWARE_DETAILS => Some(DeviceResponseKind::FirmwareDetails),
+        crate::COMMAND_SUPPORT => Some(DeviceResponseKind::Support),
         crate::COMMAND_ABILITY_SUPPORT => Some(DeviceResponseKind::AbilitySupport),
         crate::COMMAND_CAPABILITY_DETAILS => Some(DeviceResponseKind::CapabilityDetails),
         crate::COMMAND_SYSTEM_SETTINGS => Some(DeviceResponseKind::SystemSettings),
@@ -157,6 +174,7 @@ pub fn build_request(
             })?;
             Ok((make_header(crate::COMMAND_FIRMWARE_DETAILS, len), len))
         }
+        DeviceCommand::GetSupport => Ok((make_header(crate::COMMAND_SUPPORT, 0), 0)),
         DeviceCommand::GetAbilitySupport => {
             let len = xml::build_xml(buf, |b| {
                 b.start_versioned("AbilitySupport", "1.1");
@@ -220,41 +238,9 @@ pub fn build_request(
 pub fn parse_response(kind: DeviceResponseKind, body: &[u8]) -> Result<DeviceEvent, BcError> {
     match kind {
         DeviceResponseKind::FirmwareDetails => {
-            let mut info = FirmwareDetails {
-                firmware_version: ArrayString::new(),
-                hardware_version: ArrayString::new(),
-                device_name: ArrayString::new(),
-                serial: ArrayString::new(),
-                build_day: ArrayString::new(),
-                config_version: ArrayString::new(),
-                detail: ArrayString::new(),
-            };
-            xml::parse_xml(body, |name, text| match name {
-                "firmVer" | "firmwareVersion" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.firmware_version = s);
-                }
-                "hardVer" | "hardwareVersion" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.hardware_version = s);
-                }
-                "name" | "deviceName" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.device_name = s);
-                }
-                "serial" | "serialNumber" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.serial = s);
-                }
-                "buildDay" | "buildDate" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.build_day = s);
-                }
-                "cfgVer" | "configVersion" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.config_version = s);
-                }
-                "detail" => {
-                    let _ = ArrayString::try_from(text).map(|s| info.detail = s);
-                }
-                _ => {}
-            })?;
-            Ok(DeviceEvent::FirmwareDetails(info))
+            Ok(DeviceEvent::FirmwareDetails(parse_firmware_details(body)?))
         }
+        DeviceResponseKind::Support => Ok(DeviceEvent::Support(parse_support_capabilities(body)?)),
         DeviceResponseKind::AbilitySupport => {
             let mut ability = AbilitySupport {
                 support_ptz: false,
@@ -386,6 +372,70 @@ pub fn parse_response(kind: DeviceResponseKind, body: &[u8]) -> Result<DeviceEve
             Ok(DeviceEvent::ConfigFileInfo(info))
         }
     }
+}
+
+fn parse_firmware_details(body: &[u8]) -> Result<FirmwareDetails, BcError> {
+    let mut info = FirmwareDetails {
+        model: ArrayString::new(),
+        item_no: ArrayString::new(),
+        firmware_version: ArrayString::new(),
+        hardware_version: ArrayString::new(),
+        device_name: ArrayString::new(),
+        serial: ArrayString::new(),
+        build_day: ArrayString::new(),
+        config_version: ArrayString::new(),
+        detail: ArrayString::new(),
+    };
+    xml::parse_xml(body, |name, text| match name {
+        "type" | "model" => {
+            let _ = ArrayString::try_from(text).map(|s| info.model = s);
+        }
+        "itemNo" => {
+            let _ = ArrayString::try_from(text).map(|s| info.item_no = s);
+        }
+        "firmVer" | "firmwareVersion" => {
+            let _ = ArrayString::try_from(text).map(|s| info.firmware_version = s);
+        }
+        "hardVer" | "hardwareVersion" => {
+            let _ = ArrayString::try_from(text).map(|s| info.hardware_version = s);
+        }
+        "name" | "deviceName" => {
+            let _ = ArrayString::try_from(text).map(|s| info.device_name = s);
+        }
+        "serial" | "serialNumber" => {
+            let _ = ArrayString::try_from(text).map(|s| info.serial = s);
+        }
+        "buildDay" | "buildDate" => {
+            let _ = ArrayString::try_from(text).map(|s| info.build_day = s);
+        }
+        "cfgVer" | "configVersion" => {
+            let _ = ArrayString::try_from(text).map(|s| info.config_version = s);
+        }
+        "detail" => {
+            let _ = ArrayString::try_from(text).map(|s| info.detail = s);
+        }
+        _ => {}
+    })?;
+    Ok(info)
+}
+
+fn parse_support_capabilities(body: &[u8]) -> Result<SupportCapabilities, BcError> {
+    let mut capabilities = BTreeMap::<String, String>::new();
+    xml::parse_xml(body, |name, text| {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(existing) = capabilities.get_mut(name) {
+            // Preserve a non-zero capability flag when another section reports "0".
+            if existing == "0" && trimmed != "0" {
+                *existing = trimmed.to_owned();
+            }
+        } else if capabilities.len() < MAX_SUPPORT_ENTRIES {
+            capabilities.insert(name.to_owned(), trimmed.to_owned());
+        }
+    })?;
+    Ok(SupportCapabilities { capabilities })
 }
 
 const fn make_header(msg_id: u32, body_len: usize) -> PacketHeader {
@@ -567,5 +617,81 @@ mod tests {
             }
             _ => panic!("wrong event"),
         }
+    }
+
+    #[test]
+    fn parse_firmware_details_model_and_item_no() {
+        let xml = b"<body>\
+            <DeviceInfo version=\"1.1\">\
+                <type>Argus 3 Pro</type>\
+                <itemNo>Argus3Pro</itemNo>\
+                <hardwareVersion>BIPC_523</hardwareVersion>\
+                <firmwareVersion>v3.0.0.1</firmwareVersion>\
+            </DeviceInfo>\
+        </body>";
+        let event = parse_response(DeviceResponseKind::FirmwareDetails, xml).unwrap();
+        match event {
+            DeviceEvent::FirmwareDetails(info) => {
+                assert_eq!(info.model.as_str(), "Argus 3 Pro");
+                assert_eq!(info.item_no.as_str(), "Argus3Pro");
+                assert_eq!(info.hardware_version.as_str(), "BIPC_523");
+                assert_eq!(info.firmware_version.as_str(), "v3.0.0.1");
+            }
+            _ => panic!("wrong event"),
+        }
+    }
+
+    #[test]
+    fn build_and_classify_get_support() {
+        assert!(matches!(
+            classify_response(crate::COMMAND_SUPPORT),
+            Some(DeviceResponseKind::Support)
+        ));
+        let mut buf = [0u8; 64];
+        let (header, len) = build_request(&DeviceCommand::GetSupport, &mut buf).unwrap();
+        assert_eq!(header.msg_id, crate::COMMAND_SUPPORT);
+        assert_eq!(header.body_len, 0);
+        assert_eq!(len, 0);
+        assert!(header.is_modern());
+    }
+
+    #[test]
+    fn parse_support_prefers_nonzero_and_enforces_cap() {
+        let xml = b"<body>\
+            <Support version=\"1.1\">\
+                <ftp>0</ftp>\
+                <email>1</email>\
+                <empty>   </empty>\
+                <item>\
+                    <chnID>0</chnID>\
+                    <ftp>2</ftp>\
+                    <battery>1</battery>\
+                </item>\
+                <item2><ftp>0</ftp></item2>\
+            </Support>\
+        </body>";
+        let event = parse_response(DeviceResponseKind::Support, xml).unwrap();
+        let DeviceEvent::Support(cap) = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(cap.capabilities.get("ftp").map(String::as_str), Some("2"));
+        assert_eq!(cap.capabilities.get("email").map(String::as_str), Some("1"));
+        assert_eq!(
+            cap.capabilities.get("battery").map(String::as_str),
+            Some("1")
+        );
+        assert!(!cap.capabilities.contains_key("empty"));
+
+        use std::fmt::Write;
+        let mut big_xml = String::from("<body><Support>");
+        for idx in 0..(MAX_SUPPORT_ENTRIES + 25) {
+            let _ = write!(big_xml, "<k{idx}>1</k{idx}>");
+        }
+        big_xml.push_str("</Support></body>");
+        let event = parse_response(DeviceResponseKind::Support, big_xml.as_bytes()).unwrap();
+        let DeviceEvent::Support(cap) = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(cap.capabilities.len(), MAX_SUPPORT_ENTRIES);
     }
 }

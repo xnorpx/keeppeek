@@ -364,7 +364,8 @@ pub(super) async fn read_status(
     })
 }
 
-pub(super) async fn execute_write(connection: &turso::Connection, command: WriteCommand) {
+pub(super) async fn execute_write(connection: &turso::Connection, command: WriteCommand) -> bool {
+    let mut deleted_events = false;
     match command {
         WriteCommand::StartRebuild { reply } => {
             let _ = reply.send(rebuild::start(connection).await);
@@ -377,7 +378,9 @@ pub(super) async fn execute_write(connection: &turso::Connection, command: Write
             reason,
             reply,
         } => {
-            let _ = reply.send(delete_event_tx(connection, &event_id, &reason).await);
+            let outcome = delete_event_tx(connection, &event_id, &reason).await;
+            deleted_events = matches!(outcome, Ok(true));
+            let _ = reply.send(outcome);
         }
         WriteCommand::DeleteEventsBefore {
             camera_id,
@@ -386,9 +389,10 @@ pub(super) async fn execute_write(connection: &turso::Connection, command: Write
             reason,
             reply,
         } => {
-            let _ = reply.send(
-                delete_events_before_tx(connection, &camera_id, cutoff_ms, limit, &reason).await,
-            );
+            let outcome =
+                delete_events_before_tx(connection, &camera_id, cutoff_ms, limit, &reason).await;
+            deleted_events = matches!(outcome, Ok(count) if count > 0);
+            let _ = reply.send(outcome);
         }
         WriteCommand::RecordSourceHealth {
             camera_id,
@@ -410,6 +414,7 @@ pub(super) async fn execute_write(connection: &turso::Connection, command: Write
             let _ = reply.send(read_status(connection, &site_timezone, week_start).await);
         }
     }
+    deleted_events
 }
 
 pub(super) async fn execute_read(connection: &turso::Connection, command: ReadCommand) {

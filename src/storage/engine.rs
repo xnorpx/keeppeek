@@ -46,6 +46,7 @@ const QUEUED_MEDIA_BYTES_CAPACITY: usize = 64 * 1_048_576;
 const INGEST_COALESCE_BATCH_MAX: usize = 256;
 const FINALIZER_QUEUE_CAPACITY: usize = 128;
 const FINALIZER_FAILED_STREAMS_LIMIT: usize = 4_096;
+const MAX_CLIP_INGEST_BYTES: usize = 64 * 1_048_576;
 
 #[derive(Clone)]
 pub struct StorageConfig {
@@ -209,6 +210,8 @@ impl StorageConfig {
     }
 }
 
+const EVENT_LIVE_FLUSH_WINDOW: Duration = Duration::from_secs(30);
+
 enum Command {
     ConfigureEventRecording {
         source: String,
@@ -237,6 +240,15 @@ enum Command {
         identity: RecordingStreamIdentity,
         frame: RecordingFrame,
         discontinuity: bool,
+    },
+    IngestClip {
+        identity: RecordingStreamIdentity,
+        frames: Vec<RecordingFrame>,
+    },
+    FlushSource {
+        source: String,
+        live_window: Duration,
+        reply: Option<mpsc::SyncSender<()>>,
     },
     FlushAll,
     Shutdown,
@@ -284,30 +296,23 @@ fn storage_command_channel(
 }
 
 impl StorageCommandSender {
-    fn try_ingest(
-        &self,
-        identity: RecordingStreamIdentity,
-        frame: RecordingFrame,
-        discontinuity: bool,
-    ) -> Result<(), StorageEnqueueError> {
-        let media_bytes = frame.byte_len();
-        if self
-            .queued_media_bytes
+    fn reserve_media_bytes(&self, media_bytes: usize) -> Result<(), StorageEnqueueError> {
+        self.queued_media_bytes
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
                 queued
                     .checked_add(media_bytes)
                     .filter(|total| *total <= self.media_bytes_capacity)
             })
-            .is_err()
-        {
-            return Err(StorageEnqueueError::Full);
-        }
+            .map(|_| ())
+            .map_err(|_| StorageEnqueueError::Full)
+    }
 
-        match self.tx.try_send(Command::Ingest {
-            identity,
-            frame,
-            discontinuity,
-        }) {
+    fn send_with_reserved_bytes(
+        &self,
+        command: Command,
+        media_bytes: usize,
+    ) -> Result<(), StorageEnqueueError> {
+        match self.tx.try_send(command) {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(_)) => {
                 self.queued_media_bytes
@@ -322,8 +327,39 @@ impl StorageCommandSender {
         }
     }
 
+    fn try_ingest(
+        &self,
+        identity: RecordingStreamIdentity,
+        frame: RecordingFrame,
+        discontinuity: bool,
+    ) -> Result<(), StorageEnqueueError> {
+        let media_bytes = frame.byte_len();
+        self.reserve_media_bytes(media_bytes)?;
+        self.send_with_reserved_bytes(
+            Command::Ingest {
+                identity,
+                frame,
+                discontinuity,
+            },
+            media_bytes,
+        )
+    }
+
+    fn try_ingest_clip(
+        &self,
+        identity: RecordingStreamIdentity,
+        frames: Vec<RecordingFrame>,
+        media_bytes: usize,
+    ) -> Result<(), StorageEnqueueError> {
+        self.reserve_media_bytes(media_bytes)?;
+        self.send_with_reserved_bytes(Command::IngestClip { identity, frames }, media_bytes)
+    }
+
     fn send_control(&self, command: Command) {
-        debug_assert!(!matches!(&command, Command::Ingest { .. }));
+        debug_assert!(!matches!(
+            &command,
+            Command::Ingest { .. } | Command::IngestClip { .. }
+        ));
         let _ = self.tx.send(command);
     }
 }
@@ -348,10 +384,12 @@ impl StorageCommandReceiver {
     }
 
     fn release_media_bytes(&self, command: &Command) {
-        if let Command::Ingest { frame, .. } = command {
-            self.queued_media_bytes
-                .fetch_sub(frame.byte_len(), Ordering::Relaxed);
-        }
+        let bytes = match command {
+            Command::Ingest { frame, .. } => frame.byte_len(),
+            Command::IngestClip { frames, .. } => frames.iter().map(RecordingFrame::byte_len).sum(),
+            _ => return,
+        };
+        self.queued_media_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 struct CameraPipeline {
@@ -359,6 +397,7 @@ struct CameraPipeline {
     short_term: ShortTermBuffer,
     medium_term: Option<MediumTermWriter>,
     last_flush: Instant,
+    live_flush_until: Option<Instant>,
 }
 
 impl WriteProgress {
@@ -465,6 +504,35 @@ impl RecordingAdmission {
             return;
         };
         policy.policy.note_event(now);
+    }
+
+    fn allows_clip_ingest(&self, identity: &RecordingStreamIdentity) -> bool {
+        if self.privacy_active(&identity.source_id) {
+            return false;
+        }
+        if self.events_enabled.load(Ordering::Acquire) {
+            let events = self
+                .events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = events.get(&identity.source_id) {
+                return entry.allows_clip_stream(&identity.stream_id);
+            }
+        }
+        let policies = self
+            .policies
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        policies
+            .get(&identity.source_id)
+            .is_none_or(|policy| match policy.policy.mode() {
+                CameraRecordingMode::Off => false,
+                CameraRecordingMode::Sub => identity.stream_id == "sub",
+                CameraRecordingMode::Main => identity.stream_id == "main",
+                CameraRecordingMode::Both
+                | CameraRecordingMode::EventBoost
+                | CameraRecordingMode::EventOnly => true,
+            })
     }
 
     #[cfg(test)]
@@ -742,6 +810,30 @@ impl StorageHandle {
             .ingest_at(&self.tx, identity, frame, Instant::now());
     }
 
+    /// Writes a self-contained uploaded video clip directly into its own finalized segment.
+    pub fn ingest_clip_frames(
+        &self,
+        identity: RecordingStreamIdentity,
+        frames: Vec<RecordingFrame>,
+    ) -> bool {
+        if frames.is_empty() {
+            return false;
+        }
+        let mut total_bytes = 0usize;
+        for frame in &frames {
+            let Some(next) = total_bytes.checked_add(frame.byte_len()) else {
+                return false;
+            };
+            total_bytes = next;
+        }
+        if total_bytes > MAX_CLIP_INGEST_BYTES || !self.admission.allows_clip_ingest(&identity) {
+            return false;
+        }
+        self.tx
+            .try_ingest_clip(identity, frames, total_bytes)
+            .is_ok()
+    }
+
     pub fn configure_camera_recording(
         &self,
         camera_id: &str,
@@ -754,6 +846,23 @@ impl StorageHandle {
     pub fn note_camera_event(&self, camera_id: &str) {
         self.admission
             .note_event(&self.tx, camera_id, Instant::now());
+    }
+
+    pub fn flush_source_sync(&self, source: &str, timeout: Duration) -> bool {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if self
+            .tx
+            .tx
+            .try_send(Command::FlushSource {
+                source: source.to_owned(),
+                live_window: EVENT_LIVE_FLUSH_WINDOW,
+                reply: Some(reply_tx),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.recv_timeout(timeout).is_ok()
     }
 
     pub fn preferred_audio_stream(&self, camera_id: &str) -> &'static str {
@@ -1307,6 +1416,21 @@ impl WriterWorker {
                     self.ingest(identity, frame);
                 }
             }
+            Command::IngestClip { identity, frames } => {
+                if !self.is_private_stream(&identity.source_id) {
+                    self.handle_ingest_clip(identity, frames);
+                }
+            }
+            Command::FlushSource {
+                source,
+                live_window,
+                reply,
+            } => {
+                self.handle_flush_source(&source, live_window);
+                if let Some(reply) = reply {
+                    let _ = reply.try_send(());
+                }
+            }
             Command::FlushAll => self.flush_all(false),
             Command::Shutdown => {
                 self.stop_event_recordings();
@@ -1401,6 +1525,42 @@ impl WriterWorker {
         }
     }
 
+    fn pipeline_live_flush_active(&mut self, storage_key: &str, now: Instant) -> bool {
+        if self.demand.is_active(storage_key) {
+            return true;
+        }
+        let Some(pipeline) = self.pipelines.get_mut(storage_key) else {
+            return false;
+        };
+        let Some(until) = pipeline.live_flush_until else {
+            return false;
+        };
+        if now < until {
+            return true;
+        }
+        pipeline.live_flush_until = None;
+        false
+    }
+
+    fn handle_flush_source(&mut self, source_id: &str, live_window: Duration) {
+        let now = Instant::now();
+        let until = now.checked_add(live_window).unwrap_or(now);
+        let mut matching_keys = Vec::new();
+        for (storage_key, pipeline) in &mut self.pipelines {
+            if pipeline.identity.source_id == source_id {
+                pipeline.live_flush_until = Some(
+                    pipeline
+                        .live_flush_until
+                        .map_or(until, |prev| prev.max(until)),
+                );
+                matching_keys.push(storage_key.clone());
+            }
+        }
+        for storage_key in matching_keys {
+            self.flush_dirty_stream(&storage_key, source_id, now);
+        }
+    }
+
     fn ingest_buffered(
         &mut self,
         identity: RecordingStreamIdentity,
@@ -1410,7 +1570,7 @@ impl WriterWorker {
             return false;
         }
         let storage_key = identity.storage_key.clone();
-        let active = self.demand.is_active(&storage_key);
+        let active = self.pipeline_live_flush_active(&storage_key, Instant::now());
         let pipeline = self.pipeline_for(&identity);
         let expires = pipeline.short_term.push_for_recording(frame);
         active || expires || pipeline.last_flush.elapsed() >= self.config.flush_interval
@@ -1420,7 +1580,7 @@ impl WriterWorker {
         if !self.pipelines.contains_key(storage_key) {
             return;
         }
-        let active = self.demand.is_active(storage_key);
+        let active = self.pipeline_live_flush_active(storage_key, Instant::now());
         self.health.note_attempt(storage_key);
         match self.flush_camera_at(storage_key, active, Instant::now().max(received_at)) {
             Ok(progress) => progress.report(&self.health, storage_key),
@@ -1438,6 +1598,90 @@ impl WriterWorker {
         frame: RecordingFrame,
     ) -> std::io::Result<WriteProgress> {
         self.write_frame_to_pipeline(camera_id, frame, false, false)
+    }
+
+    fn handle_ingest_clip(
+        &mut self,
+        identity: RecordingStreamIdentity,
+        frames: Vec<RecordingFrame>,
+    ) {
+        if !self.ingest_allows_frame(&identity) {
+            return;
+        }
+        let storage_key = identity.storage_key.clone();
+        self.health.note_attempt(&storage_key);
+        let mut writer: Option<MediumTermWriter> = None;
+        let mut progress = WriteProgress::default();
+        let mut first_error = None;
+        for frame in frames {
+            match self.append_clip_frame(&identity, &mut writer, frame) {
+                Ok(written) => {
+                    progress.accepted |= written.accepted;
+                    progress.recorded_duration = progress
+                        .recorded_duration
+                        .saturating_add(written.recorded_duration);
+                    progress.keyframe_gap |= written.keyframe_gap;
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    break;
+                }
+            }
+        }
+        if let Some(mut active) = writer.take() {
+            active.set_catalog_batching(false);
+            if let Err(error) = self.finish_segment(&storage_key, active) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            self.health.note_failure(&storage_key, &error.to_string());
+            self.admission.note_writer_failure(&identity.source_id);
+            tracing::error!(camera = %storage_key, %error, "clip ingest failed");
+        } else {
+            progress.report(&self.health, &storage_key);
+        }
+    }
+
+    fn append_clip_frame(
+        &mut self,
+        identity: &RecordingStreamIdentity,
+        writer: &mut Option<MediumTermWriter>,
+        frame: RecordingFrame,
+    ) -> std::io::Result<WriteProgress> {
+        if frame.is_video_keyframe()
+            && let Some(active) = writer.as_mut()
+        {
+            active.set_catalog_batching(true);
+            let activated = active.activate_for_rotation()?;
+            if !activated.is_zero() {
+                self.health.note_progress(&identity.storage_key, activated);
+            }
+            if active.needs_rotation(frame.received_at, self.config.medium_term_duration) {
+                let old = writer.take().unwrap();
+                self.finish_segment(&identity.storage_key, old)?;
+            }
+        }
+        if writer.is_none() {
+            if !frame.is_video_keyframe() {
+                return Ok(WriteProgress::default());
+            }
+            let mut created = create_medium_term_writer(
+                &self.config,
+                self.catalog.as_ref(),
+                identity,
+                frame.received_at,
+                self.safety.recording_paused(),
+            )?;
+            created.set_catalog_batching(true);
+            *writer = Some(created);
+        }
+        let active = writer.as_mut().unwrap();
+        let result = active.append_bounded(frame);
+        if result.is_err() && active.is_broken() {
+            *writer = None;
+        }
+        result
     }
 
     fn uses_named_storage(&self, identity: &RecordingStreamIdentity) -> anyhow::Result<bool> {
@@ -1735,6 +1979,7 @@ impl WriterWorker {
                 short_term: ShortTermBuffer::new(buffer_window),
                 medium_term: None,
                 last_flush: Instant::now(),
+                live_flush_until: None,
             })
     }
 }
@@ -2159,6 +2404,83 @@ mod tests {
             })
             .unwrap();
         catalog.update_recording_path(id, path, true).unwrap();
+    }
+
+    #[test]
+    fn event_notification_and_sync_flush_drain_short_term_buffer_immediately() {
+        let mut config = storage_config("event-flush-short-term-120s");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(120);
+        config.flush_interval = Duration::from_secs(60);
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let catalog_handle = catalog.handle();
+        let engine = StorageEngine::start_with_catalog(config, catalog_handle.clone());
+        let handle = engine.handle();
+
+        handle.configure_camera_recording(
+            "front-door",
+            CameraRecordingMode::EventBoost,
+            Duration::from_secs(30),
+        );
+        let started = Instant::now();
+        for offset_secs in 0..3 {
+            handle.ingest_stream(
+                RecordingStreamIdentity::new("front-door", "sub", "front-door"),
+                key_frame(started + Duration::from_secs(offset_secs)),
+            );
+            handle.ingest_stream(
+                RecordingStreamIdentity::new("side-door", "sub", "side-door"),
+                key_frame(started + Duration::from_secs(offset_secs)),
+            );
+        }
+        assert!(handle.flush_source_sync("idle-sync", Duration::from_secs(2)));
+        assert!(
+            catalog_handle
+                .media_fragments_in_range("front-door/sub", 0, i64::MAX)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            catalog_handle
+                .media_fragments_in_range("side-door/sub", 0, i64::MAX)
+                .unwrap()
+                .is_empty()
+        );
+
+        handle.note_camera_event("front-door");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let front_fragments = loop {
+            let fragments = catalog_handle
+                .media_fragments_in_range("front-door/sub", 0, i64::MAX)
+                .unwrap();
+            if fragments.len() >= 2 || Instant::now() >= deadline {
+                break fragments;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            front_fragments.len() >= 2,
+            "expected note_camera_event to flush buffered GOPs immediately, got {}",
+            front_fragments.len()
+        );
+
+        assert!(handle.flush_source_sync("side-door", Duration::from_secs(2)));
+        let side_fragments = catalog_handle
+            .media_fragments_in_range("side-door/sub", 0, i64::MAX)
+            .unwrap();
+        assert!(
+            side_fragments.len() >= 2,
+            "expected flush_source_sync to commit buffered GOPs, got {}",
+            side_fragments.len()
+        );
+
+        drop(handle);
+        engine.shutdown();
+        drop(catalog_handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3584,5 +3906,121 @@ mod tests {
         drop(_held_owner);
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn handle_ingest_clip_uses_dedicated_writer_without_disturbing_live_pipeline() {
+        let root = std::env::temp_dir().join(format!("keeppeek-clip-{}", uuid::Uuid::new_v4()));
+        let mut config = storage_config("clip-dedicated-writer");
+        config.medium_term_path = root.join("medium");
+        config.long_term_path = root.join("long");
+        config.recording_catalog_path = root.join("catalog.db");
+        std::fs::create_dir_all(&config.medium_term_path).unwrap();
+        std::fs::create_dir_all(&config.long_term_path).unwrap();
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let mut worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(catalog.handle()),
+        );
+        let now = Instant::now();
+        let identity = RecordingStreamIdentity::new("front", "main", "front/main");
+        worker.ingest(identity.clone(), key_frame(now));
+        worker.flush_all(true);
+        let live_id = worker
+            .pipelines
+            .get(&identity.storage_key)
+            .and_then(|pipeline| pipeline.medium_term.as_ref())
+            .expect("live pipeline writer stays open")
+            .recording_id()
+            .to_owned();
+
+        let clip_start = now.checked_sub(Duration::from_secs(10)).unwrap_or_else(|| {
+            std::thread::sleep(Duration::from_millis(5));
+            Instant::now()
+        });
+        worker.handle_ingest_clip(
+            identity.clone(),
+            vec![
+                key_frame(clip_start),
+                key_frame(clip_start + Duration::from_millis(40)),
+            ],
+        );
+
+        let still_live_id = worker
+            .pipelines
+            .get(&identity.storage_key)
+            .and_then(|pipeline| pipeline.medium_term.as_ref())
+            .expect("live writer was not replaced by clip ingest")
+            .recording_id()
+            .to_owned();
+        assert_eq!(still_live_id, live_id);
+
+        worker.finalize_all();
+        let stats = catalog.handle().stats().unwrap();
+        assert_eq!(stats.recording_files, 2);
+
+        drop(worker);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ingest_clip_frames_accounts_queued_bytes_backpressures_and_enforces_event_only_stream() {
+        let now = Instant::now();
+        let frame_bytes = key_frame(now).byte_len();
+        let (tx, rx) = storage_command_channel(4, frame_bytes);
+        let handle = StorageHandle {
+            tx: tx.clone(),
+            admission: RecordingAdmission::default(),
+        };
+        handle
+            .configure_camera_event_recording(
+                "cam1",
+                CameraRecordingMode::EventOnly,
+                crate::cameras::EventRecordingStream::Main,
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let _config_cmd = rx.try_recv().unwrap();
+
+        let wrong_stream = RecordingStreamIdentity::new("cam1", "sub", "cam1/sub");
+        assert!(!handle.ingest_clip_frames(wrong_stream, vec![key_frame(now)]));
+        assert_eq!(tx.queued_media_bytes.load(Ordering::Relaxed), 0);
+
+        let right_stream = RecordingStreamIdentity::new("cam1", "main", "cam1/main");
+        assert!(handle.ingest_clip_frames(right_stream.clone(), vec![key_frame(now)]));
+        assert_eq!(tx.queued_media_bytes.load(Ordering::Relaxed), frame_bytes);
+
+        // Second clip exceeds media_bytes_capacity -> non-blocking false without inflating bytes.
+        assert!(!handle.ingest_clip_frames(right_stream, vec![key_frame(now)]));
+        assert_eq!(tx.queued_media_bytes.load(Ordering::Relaxed), frame_bytes);
+
+        let _clip_cmd = rx.try_recv().unwrap();
+        assert_eq!(tx.queued_media_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn allows_clip_ingest_enforces_stream_specific_continuous_modes() {
+        let admission = RecordingAdmission::default();
+        let main = RecordingStreamIdentity::new("cam1", "main", "cam1/main");
+        let sub = RecordingStreamIdentity::new("cam1", "sub", "cam1/sub");
+
+        admission.configure("cam1", CameraRecordingMode::Sub, Duration::from_secs(60));
+        assert!(admission.allows_clip_ingest(&sub));
+        assert!(!admission.allows_clip_ingest(&main));
+
+        admission.configure("cam1", CameraRecordingMode::Main, Duration::from_secs(60));
+        assert!(admission.allows_clip_ingest(&main));
+        assert!(!admission.allows_clip_ingest(&sub));
+
+        admission.configure("cam1", CameraRecordingMode::Both, Duration::from_secs(60));
+        assert!(admission.allows_clip_ingest(&main));
+        assert!(admission.allows_clip_ingest(&sub));
+
+        admission.configure("cam1", CameraRecordingMode::Off, Duration::from_secs(60));
+        assert!(!admission.allows_clip_ingest(&main));
+        assert!(!admission.allows_clip_ingest(&sub));
     }
 }

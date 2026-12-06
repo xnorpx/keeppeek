@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
+	import { cameraUiHref, isBatterySleeping } from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
@@ -36,6 +37,8 @@
 			'Camera health evidence is unavailable'
 	);
 	let dimensions = $derived(evidence.camera.dimensions ?? null);
+	let sleeping = $derived(isBatterySleeping(evidence.camera));
+	let deviceUrl = $derived(cameraUiHref(evidence.camera));
 	let configuredStreams = $derived(
 		evidence.camera.configured_profiles.map((profile) => profile.stream).join(' + ') ||
 			'profiles unavailable'
@@ -43,11 +46,6 @@
 
 	function cameraHref(): string {
 		return `${resolve('/camera')}?camera=${encodeURIComponent(evidence.camera.id)}`;
-	}
-
-	function deviceHref(): string {
-		const { ip } = evidence.camera;
-		return `http://${ip.includes(':') ? `[${ip}]` : ip}`;
 	}
 
 	function formatCounter(value: number | null): string {
@@ -109,7 +107,7 @@
 		<ChevronRightIcon class="size-3 shrink-0 text-text-faint" strokeWidth={1.75} />
 		<h1 class="truncate text-xl leading-6 font-semibold">{evidence.camera.name}</h1>
 		<span class="rounded-full border px-2.5 py-1 font-mono text-2xs uppercase {stateClasses()}"
-			>{evidence.camera.state}</span
+			>{sleeping ? 'Sleeping' : evidence.camera.state}</span
 		>
 		<p
 			class="hidden truncate font-mono text-xs leading-[14px] tracking-caps text-text-faint uppercase lg:block"
@@ -170,16 +168,20 @@
 					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
 						<dt class="font-mono text-2xs tracking-caps text-text-faint">TRANSPORT</dt>
 						<dd class="mt-1 text-sm font-medium">
-							{evidenceLabel(dimensions?.transport_connected)}
+							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.transport_connected)}
 						</dd>
 					</div>
 					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
 						<dt class="font-mono text-2xs tracking-caps text-text-faint">FRAMES</dt>
-						<dd class="mt-1 text-sm font-medium">{evidenceLabel(dimensions?.frames_fresh)}</dd>
+						<dd class="mt-1 text-sm font-medium">
+							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.frames_fresh)}
+						</dd>
 					</div>
 					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
 						<dt class="font-mono text-2xs tracking-caps text-text-faint">DECODABLE</dt>
-						<dd class="mt-1 text-sm font-medium">{evidenceLabel(dimensions?.decodable)}</dd>
+						<dd class="mt-1 text-sm font-medium">
+							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.decodable)}
+						</dd>
 					</div>
 					<div class="px-4 py-3">
 						<dt class="font-mono text-2xs tracking-caps text-text-faint">RECORDING</dt>
@@ -214,14 +216,24 @@
 								Confirms power and address before changing KeepPeek configuration.
 							</p>
 						</div>
-						<a
-							href={deviceHref()}
-							target="_blank"
-							rel="noreferrer"
-							class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
-						>
-							<ExternalLinkIcon class="size-3.5" /> Open {evidence.camera.ip}
-						</a>
+						{#if deviceUrl}
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={deviceUrl}
+								target="_blank"
+								rel="noreferrer"
+								class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium"
+							>
+								<ExternalLinkIcon class="size-3.5" /> Open {evidence.camera.ip}
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						{:else}
+							<span
+								class="inline-flex h-8 items-center rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted"
+							>
+								No web UI
+							</span>
+						{/if}
 					</li>
 					<li
 						class="grid min-h-[95px] gap-3 px-5 py-4 sm:grid-cols-[24px_minmax(0,1fr)_auto] sm:items-start"

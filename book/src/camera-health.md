@@ -98,6 +98,7 @@ All evidence ages use **server monotonic clocks** (wall timestamps are for displ
 | Frame freshness            | `max(20 s, 3 / expected_fps)`, capped at `120 s`; also requires a fresh stream report.                                                                        |
 | Keyframe freshness         | `3 × configured GOP` (or `3 × observed keyframe interval`), clamped to `30`–`120 s`.                                                                          |
 | Recording progress fresh   | `short_term_buffer + flush_interval + 30 s`.                                                                                                                  |
+| Minimum frame rate         | `>= 40%` of `expected_fps` (accommodates automatic half-rate night shutter).                                                                                  |
 | Frame-arrival jitter (P99) | Absolute deviation from configured frame interval over `10 s` window (not WebRTC jitter); diagnostic only. Max observed frame gap `> 2 s` remains actionable. |
 
 **Asymmetric recovery:** Failing states wait through the bounded debounce thresholds above, while positive evidence recovers immediately—an advancing frame or keyframe counter refreshes age, a successful MP4 append clears a bounded writer error, per-report deltas clear prior drop/error/reconnect penalties, and a fresh report clears stale state.

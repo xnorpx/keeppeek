@@ -170,6 +170,7 @@ import {
 	GetCameraConfigurationsSchema,
 	GetCameraDiscoverySchema,
 	GetCameraOnboardingDefaultsSchema,
+	GetCameraSnapshotSchema,
 	GetExportJobSchema,
 	GetMotionDetectionSchema,
 	ListAccessAuditSchema,
@@ -209,6 +210,7 @@ import {
 	StoredMediaMode,
 	StoredMediaObjectRepresentation,
 	StoredMediaStatus,
+	SubscribeEventsSchema,
 	CancelTimelapseSamplesSchema,
 	ExportArtifactKind,
 	FetchTimelapseSamplesSchema,
@@ -216,6 +218,7 @@ import {
 	TimelapseExportOptionsSchema,
 	TimelapseGapReason as ProtoTimelapseGapReason,
 	TimelapseOutputPreviewSchema,
+	UnsubscribeSchema,
 	UpdateCameraConfigurationSchema,
 	type AccessAuditEvent as ProtoAccessAuditEvent,
 	type AccessCredential as ProtoAccessCredential,
@@ -617,6 +620,29 @@ type CapabilityWaiter = {
 	timeout: ReturnType<typeof setTimeout>;
 };
 
+export type LiveEventNotification = {
+	eventId: string;
+	revision: number;
+	sourceId: string;
+	origin: 'camera' | 'keeppeek';
+	eventType: string;
+	startTimeMs: number;
+	endTimeMs: number | null;
+	text: string | null;
+	canonicalAttachmentId: string | null;
+	hasImageAttachment: boolean;
+	subscriptionId: string;
+};
+
+type EventSubscriptionEntry = {
+	subscriptionId: string;
+	sourceIds: string[];
+	eventTypes: string[];
+	onEvent: (event: LiveEventNotification) => void;
+	abort: AbortController;
+	subscribedGeneration: number | null;
+};
+
 export class ControlClient {
 	#peer: RTCPeerConnection | null = null;
 	#controlChannel: RTCDataChannel | null = null;
@@ -635,7 +661,9 @@ export class ControlClient {
 	#playbacks = new Map<string, StoredMediaPlayback>();
 	#exportDownloads = new Map<string, ExportDownloadPending>();
 	#timelapseTransfers = new Map<string, TimelapseTransferPending>();
+	#eventSubscriptions = new Map<string, EventSubscriptionEntry>();
 	#nextStoredId = 1;
+	#nextEventSubscriptionId = 1;
 	#serverCapabilities: ServerCapabilities | null = null;
 	#capabilityWaiters: CapabilityWaiter[] = [];
 	#objectUrls = new Set<string>();
@@ -798,6 +826,98 @@ export class ControlClient {
 		this.#accessStateListeners.add(listener);
 		listener(this.#accessState);
 		return () => this.#accessStateListeners.delete(listener);
+	}
+
+	subscribeEvents(options: {
+		sourceIds?: readonly string[];
+		eventTypes?: readonly string[];
+		onEvent: (event: LiveEventNotification) => void;
+	}): () => void {
+		const subscriptionId = `ui-events-${this.#nextEventSubscriptionId++}`;
+		const entry: EventSubscriptionEntry = {
+			subscriptionId,
+			sourceIds: [...new Set((options.sourceIds ?? []).map((id) => id.trim()).filter(Boolean))],
+			eventTypes: [
+				...new Set((options.eventTypes ?? []).map((kind) => kind.trim()).filter(Boolean))
+			],
+			onEvent: options.onEvent,
+			abort: new AbortController(),
+			subscribedGeneration: null
+		};
+		this.#eventSubscriptions.set(subscriptionId, entry);
+		void this.dispatchSubscribeEvents(entry);
+		return () => {
+			if (!this.#eventSubscriptions.delete(subscriptionId)) return;
+			entry.abort.abort();
+			if (this.#controlChannel?.readyState !== 'open') return;
+			void this.request({
+				case: 'unsubscribe',
+				value: create(UnsubscribeSchema, { subscriptionIds: [subscriptionId] })
+			}).catch(() => undefined);
+		};
+	}
+
+	private async dispatchSubscribeEvents(entry: EventSubscriptionEntry): Promise<void> {
+		if (!this.#eventSubscriptions.has(entry.subscriptionId) || entry.abort.signal.aborted) {
+			return;
+		}
+		if (entry.subscribedGeneration === this.#transportGeneration) return;
+		let sentGeneration: number | null = null;
+		try {
+			await this.request(
+				{
+					case: 'subscribeEvents',
+					value: create(SubscribeEventsSchema, {
+						subscriptionId: entry.subscriptionId,
+						sourceIds: entry.sourceIds,
+						eventTypes: entry.eventTypes,
+						attachmentRoutes: [],
+						mediaKinds: []
+					})
+				},
+				controlTimeoutMs,
+				{
+					signal: entry.abort.signal,
+					admit: () => {
+						if (entry.subscribedGeneration === this.#transportGeneration) {
+							throw new DOMException('Already subscribed for transport generation', 'AbortError');
+						}
+					},
+					onSent: () => {
+						sentGeneration = this.#transportGeneration;
+						entry.subscribedGeneration = sentGeneration;
+					}
+				}
+			);
+		} catch {
+			if (sentGeneration !== null && entry.subscribedGeneration === sentGeneration) {
+				entry.subscribedGeneration = null;
+			}
+			// Best-effort subscription: transient disconnects re-subscribe on initialCapabilities.
+		}
+	}
+
+	private dispatchLiveEvent(protoEvent: ProtoEvent): void {
+		const event = liveEventFromProto(protoEvent);
+		if (!event) return;
+		for (const subscription of Array.from(this.#eventSubscriptions.values())) {
+			if (event.subscriptionId && event.subscriptionId !== subscription.subscriptionId) continue;
+			if (
+				!event.subscriptionId &&
+				subscription.sourceIds.length > 0 &&
+				!subscription.sourceIds.includes(event.sourceId)
+			) {
+				continue;
+			}
+			if (
+				!event.subscriptionId &&
+				subscription.eventTypes.length > 0 &&
+				!subscription.eventTypes.includes(event.eventType)
+			) {
+				continue;
+			}
+			subscription.onEvent(event);
+		}
 	}
 
 	eventWorkflowIdentity(): EventWorkflowIdentity {
@@ -2144,6 +2264,44 @@ export class ControlClient {
 		return motionDetection(result.value);
 	}
 
+	async getCameraSnapshot(
+		sourceId: string,
+		maxDimension = 640
+	): Promise<{
+		dataUrl: string;
+		width: number;
+		height: number;
+		capturedAtMs: number;
+		cached: boolean;
+	}> {
+		const command = create(CameraControlCommandSchema, {
+			action: {
+				case: 'getSnapshot',
+				value: create(GetCameraSnapshotSchema, { sourceId, maxDimension })
+			}
+		});
+		const result = await this.request({ case: 'cameraControlCommand', value: command });
+		if (result.case !== 'cameraSnapshotResult') {
+			throw new Error('Server returned an unexpected camera snapshot response.');
+		}
+		const rawContentType = result.value.contentType?.trim().toLowerCase() ?? '';
+		const contentType = rawContentType || 'image/jpeg';
+		if (
+			contentType !== 'image/jpeg' &&
+			contentType !== 'image/png' &&
+			contentType !== 'image/webp'
+		) {
+			throw new Error('Server returned an unsupported camera snapshot content type.');
+		}
+		return {
+			dataUrl: `data:${contentType};base64,${encodeBytesToBase64(result.value.payload)}`,
+			width: result.value.width,
+			height: result.value.height,
+			capturedAtMs: numeric(result.value.capturedAtMs),
+			cached: result.value.cached
+		};
+	}
+
 	async movePtz(
 		sourceId: string,
 		movement: { pan: number; tilt: number; zoom: number }
@@ -2746,6 +2904,7 @@ export class ControlClient {
 	}
 
 	async close(): Promise<void> {
+		this.#eventSubscriptions.clear();
 		const sessionId = this.release();
 		if (sessionId !== null) await deleteSession(sessionId, this.#accessKey);
 	}
@@ -3304,6 +3463,14 @@ export class ControlClient {
 				}
 				void this.#stateStore.handleConnectionOpened();
 				void this.#runtimeProfiles.handleConnectionOpened();
+				for (const subscription of this.#eventSubscriptions.values()) {
+					if (subscription.subscribedGeneration === this.#transportGeneration) continue;
+					void this.dispatchSubscribeEvents(subscription);
+				}
+			}
+			if (envelope.message.value.event.case === 'liveEvent') {
+				this.dispatchLiveEvent(envelope.message.value.event.value);
+				return;
 			}
 			if (envelope.message.value.event.case === 'storedMediaState') {
 				const state = envelope.message.value.event.value;
@@ -3888,6 +4055,7 @@ export class ControlClient {
 		if (error instanceof ApiRequestError && error.status === 401) {
 			const hadCredential = this.#accessKey !== null;
 			const cookieSession = Boolean(this.#accessKey && typeof this.#accessKey !== 'string');
+			this.#previousSession = undefined;
 			this.#accessKey = null;
 			this.publishAccessState({
 				status: 'sign-in-required',
@@ -4373,9 +4541,7 @@ export class StoredMediaPlayback {
 		}
 		this.#completed = [];
 		if (this.#mode === StoredMediaMode.PLAYBACK) this.initializeSourceBuffer();
-		if (this.#endTimeMs !== null && this.#mediaSource.readyState === 'open') {
-			this.#mediaSource.duration = Math.max(0, (this.#endTimeMs - this.anchorTimeMs) / 1_000);
-		}
+		this.syncMediaSourceDuration();
 		this.flushAppendQueue();
 		this.finishIfEnded();
 		this.publishRecordedAudio();
@@ -5013,10 +5179,22 @@ export class StoredMediaPlayback {
 				this.#frameClock.reset();
 				this.fail('Browser rejected stored media bytes.');
 			});
+			this.syncMediaSourceDuration();
 			this.flushAppendQueue();
 		} catch (error) {
 			this.fail(error instanceof Error ? error.message : 'Unable to initialize stored playback.');
 		}
+	}
+
+	private syncMediaSourceDuration(): void {
+		if (
+			this.#endTimeMs === null ||
+			this.#mediaSource.readyState !== 'open' ||
+			this.#sourceBuffer?.updating
+		) {
+			return;
+		}
+		this.#mediaSource.duration = Math.max(0, (this.#endTimeMs - this.anchorTimeMs) / 1_000);
 	}
 
 	private flushAppendQueue(): void {
@@ -5892,5 +6070,35 @@ function timelapsePlanFromProto(plan: ProtoTimelapsePlanResult): TimelapsePlanRe
 		items,
 		totalSamples: plan.totalSamples,
 		nextPageToken: plan.nextPageToken
+	};
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+	const chunkSize = 0x8000;
+	const parts: string[] = [];
+	for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+		const slice = bytes.subarray(offset, offset + chunkSize);
+		parts.push(String.fromCharCode(...slice));
+	}
+	return btoa(parts.join(''));
+}
+
+function liveEventFromProto(event: ProtoEvent): LiveEventNotification | null {
+	if (!event.startTime || !event.sourceId || !event.eventId) return null;
+	const subscriptionId = event.subscriptionId?.trim() ?? '';
+	return {
+		eventId: event.eventId,
+		revision: numeric(event.revision),
+		sourceId: event.sourceId,
+		origin: event.origin === EventOrigin.CAMERA ? 'camera' : 'keeppeek',
+		eventType: event.eventType,
+		startTimeMs: timestampDate(event.startTime).getTime(),
+		endTimeMs: event.endTime ? timestampDate(event.endTime).getTime() : null,
+		text: event.text ?? null,
+		canonicalAttachmentId: event.canonicalAttachmentId ?? null,
+		hasImageAttachment:
+			Boolean(event.canonicalAttachmentId) ||
+			event.attachments.some((attachment) => attachment.contentType.startsWith('image/')),
+		subscriptionId
 	};
 }

@@ -24,6 +24,10 @@ pub(super) enum AdmissionDecision {
 }
 
 impl CameraRecordingPolicy {
+    pub(super) const fn mode(&self) -> CameraRecordingMode {
+        self.mode
+    }
+
     pub(super) const fn new(mode: CameraRecordingMode, event_duration: Duration) -> Self {
         Self {
             mode,

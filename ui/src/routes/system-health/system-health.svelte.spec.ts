@@ -298,4 +298,90 @@ describe('SystemHealthPage 64-bit session keys and responsive overview', () => {
 			.toBeVisible();
 		await view.unmount();
 	});
+
+	it('shows Sleeping without Transport Missing for sleeping battery cameras and derives supervisor version', async () => {
+		await page.viewport(1280, 800);
+		const health = createMultiSessionHealth();
+		health.version = '0.1.0';
+		health.system.process.executable =
+			'C:\\Users\\xnorp\\AppData\\Local\\KeepPeek\\versions\\local-0.1.32-0123456789abcdef\\keeppeek.exe';
+		health.cameras = [
+			...health.cameras,
+			{
+				id: 'argus-solar',
+				ip: '192.0.2.35',
+				name: 'Argus Solar',
+				manufacturer: 'Reolink',
+				model: 'Argus',
+				firmware_version: null,
+				backend: 'reo-proto',
+				transport: 'udp',
+				state: 'stopped',
+				reason: 'battery_sleeping',
+				reason_codes: ['battery_sleeping'],
+				detail: 'Battery camera is registered and sleeping',
+				lifecycle: null,
+				last_error: null,
+				configured_profiles: [],
+				dimensions: {
+					configured: true,
+					expected: true,
+					configured_video_streams: 2,
+					connected_video_streams: 0,
+					reporting_video_streams: 0,
+					fresh_video_streams: 0,
+					decodable_video_streams: 0,
+					configured_video_stream_ids: ['main', 'sub'],
+					connected_video_stream_ids: [],
+					reporting_video_stream_ids: [],
+					fresh_video_stream_ids: [],
+					decodable_video_stream_ids: [],
+					transport_connected: false,
+					latest_report_at_ms: null,
+					report_age_ms: null,
+					frames_fresh: false,
+					decodable: false,
+					recent_reconnects: 0,
+					recent_drops: 0,
+					recent_errors: 0,
+					recording_requested: false,
+					recording_video_streams: 0,
+					recording_streams_progressing: 0,
+					recording_video_stream_ids: [],
+					recording_progressing_stream_ids: [],
+					recording_progressing: null,
+					recording_progress_age_ms: null,
+					session_duration_ms: null,
+					recorded_main_duration_ms: 0,
+					recorded_sub_duration_ms: 0,
+					recorded_total_duration_ms: 0,
+					battery_configured: true,
+					battery_registered: true,
+					battery_last_seen_age_ms: 10_000,
+					battery_wake_pending_age_ms: null,
+					battery_sleeping: true
+				},
+				streams: []
+			}
+		];
+		healthFixture.value = health;
+
+		const view = await render(SystemHealthPage);
+
+		await expect.element(page.getByText(/· v0\.1\.32/).first()).toBeVisible();
+		await expect
+			.element(page.getByRole('cell', { name: /Battery camera is registered and sleeping/ }))
+			.toBeVisible();
+		expect(view.container.textContent).not.toContain('Transport Missing');
+		const panel = view.container.querySelector<HTMLElement>('#server-health-panel');
+		expect(panel?.className).toContain('min-w-0');
+		const streamsTable = view.container.querySelector('#streams-heading')?.closest('section');
+		expect(streamsTable?.querySelector('.overflow-x-auto')).not.toBeNull();
+		const argusRow = [...view.container.querySelectorAll('tbody tr')].find((row) =>
+			row.textContent?.includes('Argus Solar')
+		);
+		expect(argusRow?.textContent).toContain('Sleeping');
+
+		await view.unmount();
+	});
 });

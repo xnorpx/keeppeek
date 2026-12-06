@@ -14,7 +14,19 @@
 		type MobileRecentEvent
 	} from '$lib/components/MobileCameraPage.svelte';
 	import { exactCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
-	import { presentPeekRecordingDiagnostics } from '$lib/peek-camera';
+	import {
+		cameraUiHref as resolveCameraUiHref,
+		isBatteryCamera as isBatteryCameraHealth,
+		isBatterySleeping,
+		presentPeekRecordingDiagnostics
+	} from '$lib/peek-camera';
+	import {
+		dashboardBatteryPreference,
+		defaultPlaybackPreferences,
+		loadPlaybackPreferences,
+		savePlaybackPreferences,
+		withDashboardBatteryPreference
+	} from '$lib/playback-preferences';
 	import { useControlClient } from '$lib/control-context';
 	import { ConfigurationRequestError } from '$lib/configuration-error';
 	import { useLivePeer } from '$lib/stream-peer-context';
@@ -36,6 +48,7 @@
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PencilIcon from '@lucide/svelte/icons/pencil';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SettingsIcon from '@lucide/svelte/icons/settings-2';
@@ -97,10 +110,17 @@
 	let privacyStatus = $derived(
 		liveHealth?.privacy ?? effectiveConfiguration?.privacy_status ?? null
 	);
+	let playbackPreferences = $state.raw(defaultPlaybackPreferences());
+	let isBatteryCamera = $derived(isBatteryCameraHealth(liveHealth));
+	let batterySleeping = $derived(
+		isBatteryCamera && dashboardBatteryPreference(playbackPreferences, cameraId) === 'sleeping'
+	);
+	let cameraUiHref = $derived(resolveCameraUiHref(camera));
 	let previewAvailable = $derived(
 		camera !== null &&
 			liveHealth !== null &&
 			privacyStatus?.active !== true &&
+			!batterySleeping &&
 			liveHealth.state !== 'offline' &&
 			liveHealth.configured_profiles.length > 0
 	);
@@ -117,6 +137,31 @@
 	});
 	type LivePreview = { cameraId: string; stream: 'main' | 'sub'; offset: number };
 	let livePreview = $state.raw<LivePreview | null>(null);
+	let activePreviewStream = $derived.by<'main' | 'sub'>(() => {
+		if (livePreview?.cameraId === cameraId) return livePreview.stream;
+		const track = livePeer.track(cameraId);
+		const activeVariant = track?.liveQuality?.activeVariantId;
+		if (activeVariant === 'main' || activeVariant === 'sub') return activeVariant;
+		if (track?.confirmedVideoVariant) return track.confirmedVideoVariant;
+		if (track?.status === 'live') return track.activeStream;
+		return previewStream;
+	});
+	let liveAudioStreams = $derived(
+		(liveHealth?.streams ?? []).filter(
+			(stream) =>
+				stream.type.toLowerCase().startsWith('audio') || stream.codec?.toLowerCase() === 'aac'
+		)
+	);
+	let configuredAudioProfiles = $derived(
+		(camera?.profiles ?? []).filter(
+			(profile) => profile.audio !== null && profile.audio !== undefined
+		)
+	);
+	let hasAudio = $derived(
+		camera?.capabilities?.audio === true ||
+			configuredAudioProfiles.length > 0 ||
+			liveAudioStreams.length > 0
+	);
 	let listenMuted = $state(false);
 	let talkbackSupported = $derived(
 		livePeer.canUseMicrophone &&
@@ -155,11 +200,26 @@
 		)
 			livePreview = null;
 	});
+	function toggleBatterySleep(): void {
+		if (!cameraId || !isBatteryCamera) return;
+		const nextPreference = batterySleeping ? 'live' : 'sleeping';
+		playbackPreferences = withDashboardBatteryPreference(
+			playbackPreferences,
+			cameraId,
+			nextPreference
+		);
+		try {
+			savePlaybackPreferences(window.localStorage, playbackPreferences);
+		} catch {
+			// Keep in-memory state when localStorage is unavailable.
+		}
+	}
+
 	function cameraPlan(id: string, preview: LivePreview | null) {
 		return {
 			cameraId: id,
 			quality: 'auto' as const,
-			audio: !listenMuted,
+			audio: !listenMuted && hasAudio,
 			...(preview?.cameraId === id
 				? { variantId: preview.stream, liveAudioPreviewOffsetMs: preview.offset }
 				: {})
@@ -223,6 +283,11 @@
 	});
 
 	onMount(() => {
+		try {
+			playbackPreferences = loadPlaybackPreferences(window.localStorage);
+		} catch {
+			playbackPreferences = defaultPlaybackPreferences();
+		}
 		const releasePeer = livePeer.hold();
 		const media = window.matchMedia('(max-width: 767px)');
 		const update = () => (mobileViewport = media.matches);
@@ -652,10 +717,12 @@
 	}
 
 	function isAudioStream(stream: StreamHealth): boolean {
-		return stream.type === 'audio';
+		return stream.type === 'audio' || stream.type.toLowerCase().startsWith('audio');
 	}
 
-	function stateClass(state: CameraHealth['state'] | undefined): string {
+	function stateClass(health: CameraHealth | null): string {
+		if (isBatterySleeping(health)) return 'bg-muted-foreground';
+		const state = health?.state;
 		if (state === 'healthy') return 'bg-emerald-500';
 		if (state === 'starting') return 'bg-sky-500';
 		if (state === 'degraded' || state === 'stale') return 'bg-amber-500';
@@ -717,18 +784,20 @@
 		{/if}
 	</header>
 
-	{#if camera}
+	{#if camera && (cameraUiHref || catalogUrl || isBatteryCamera)}
 		<div class="-mt-4 hidden flex-wrap items-center gap-3 text-xs text-muted-foreground md:flex">
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a
-				href={camera.web_url ?? `http://${camera.ip}`}
-				target="_blank"
-				rel="noopener noreferrer"
-				class="inline-flex h-8 items-center gap-2 rounded-md border px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-			>
-				<ExternalLinkIcon class="size-3.5" />
-				Open camera UI
-			</a>
+			{#if cameraUiHref}
+				<a
+					href={cameraUiHref}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="inline-flex h-8 items-center gap-2 rounded-md border px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				>
+					<ExternalLinkIcon class="size-3.5" />
+					Open camera UI
+				</a>
+			{/if}
 			{#if catalogUrl}
 				<a
 					href={catalogUrl}
@@ -742,7 +811,27 @@
 				</a>
 			{/if}
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-			<p>The camera UI link works only from a device on the same network as the camera.</p>
+			{#if isBatteryCamera && privacyStatus?.active !== true}
+				<button
+					type="button"
+					data-camera-battery-toggle={camera.id}
+					class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {batterySleeping
+						? 'border-primary bg-primary text-on-primary hover:bg-primary/90'
+						: 'text-foreground hover:bg-muted'}"
+					onclick={toggleBatterySleep}
+				>
+					{#if batterySleeping}
+						<PlayIcon class="size-3.5" />
+						Wake camera
+					{:else}
+						<MoonIcon class="size-3.5" />
+						Sleep camera
+					{/if}
+				</button>
+			{/if}
+			{#if cameraUiHref}
+				<p>The camera UI link works only from a device on the same network as the camera.</p>
+			{/if}
 		</div>
 	{/if}
 
@@ -826,29 +915,31 @@
 							oncancel={closeConfiguration}
 							onsave={saveConfiguration}
 						/>
-						<div class="mt-4 space-y-4">
-							{#key cameraSettings.id}
-								<RecordedAudioSettings
-									camera={cameraSettings}
-									disabled={savingConfiguration || savingPrivacy || savingRecordedAudio}
-									onsave={saveRecordedAudio}
-								/>
-								{#if serverCapabilities.supports('keeppeek.live-audio-timing.v1')}
+						{#if hasAudio}
+							<div class="mt-4 space-y-4">
+								{#key cameraSettings.id}
 									<RecordedAudioSettings
-										kind="live"
 										camera={cameraSettings}
 										disabled={savingConfiguration || savingPrivacy || savingRecordedAudio}
-										appliedPreview={livePeer.track(cameraSettings.id)?.liveAudioPreviewOffsetMs}
-										previewRequested={livePreview?.cameraId === cameraSettings.id}
-										onpreview={previewAvailable || livePreview?.cameraId === cameraSettings.id
-											? previewLiveAudio
-											: undefined}
-										onsave={(settings, revision) =>
-											saveRecordedAudio(settings, revision, 'live_audio')}
+										onsave={saveRecordedAudio}
 									/>
-								{/if}
-							{/key}
-						</div>
+									{#if serverCapabilities.supports('keeppeek.live-audio-timing.v1')}
+										<RecordedAudioSettings
+											kind="live"
+											camera={cameraSettings}
+											disabled={savingConfiguration || savingPrivacy || savingRecordedAudio}
+											appliedPreview={livePeer.track(cameraSettings.id)?.liveAudioPreviewOffsetMs}
+											previewRequested={livePreview?.cameraId === cameraSettings.id}
+											onpreview={previewAvailable || livePreview?.cameraId === cameraSettings.id
+												? previewLiveAudio
+												: undefined}
+											onsave={(settings, revision) =>
+												saveRecordedAudio(settings, revision, 'live_audio')}
+										/>
+									{/if}
+								{/key}
+							</div>
+						{/if}
 						<div id="privacy" class="mt-4">
 							{#if editingPrivacy}
 								<PrivacyScheduleEditor
@@ -886,11 +977,40 @@
 				</div>
 			{:else}
 				{@const resolvedDetails = details}
+				{#if isBatteryCamera && privacyStatus?.active !== true && mobileMode === 'live'}
+					<div
+						data-mobile-camera-battery
+						class="mx-3 mt-2 flex items-center justify-between gap-3 rounded-sm border border-hairline bg-surface px-3 py-2 text-xs md:hidden"
+					>
+						<div class="flex items-center gap-2 text-text-muted">
+							<MoonIcon class="size-3.5 shrink-0" />
+							<span>{batterySleeping ? 'Sleeping to save battery' : 'Battery camera awake'}</span>
+						</div>
+						<button
+							type="button"
+							data-camera-battery-toggle={camera.id}
+							class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-sm px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {batterySleeping
+								? 'bg-primary text-on-primary'
+								: 'border border-hairline-strong bg-raised text-foreground'}"
+							onclick={toggleBatterySleep}
+						>
+							{#if batterySleeping}
+								<PlayIcon class="size-3.5" />
+								Wake
+							{:else}
+								<MoonIcon class="size-3.5" />
+								Sleep
+							{/if}
+						</button>
+					</div>
+				{/if}
 				<MobileCameraPage
 					{camera}
 					health={liveHealth}
-					stream={previewStream}
+					stream={activePreviewStream}
 					{previewAvailable}
+					{batterySleeping}
+					recordingMode={cameraSettings?.recording_mode ?? null}
 					privacyActive={privacyStatus?.active === true}
 					{catalogUrl}
 					{recentEvents}
@@ -930,15 +1050,54 @@
 					</div>
 				</aside>
 				<div class="min-w-0 space-y-4">
-					<CameraOverview
-						{camera}
-						health={liveHealth}
-						stream={previewStream}
-						{previewAvailable}
-						privacyActive={privacyStatus?.active === true}
-						{listenMuted}
-						commandTransportAvailable
-					/>
+					{#if batterySleeping && privacyStatus?.active !== true}
+						<section
+							id="overview"
+							data-camera-battery-sleeping={camera.id}
+							class="scroll-mt-16 overflow-hidden rounded-md border border-hairline bg-surface"
+							aria-labelledby="overview-heading"
+						>
+							<header class="flex min-h-12 items-center gap-2 border-b border-hairline px-4">
+								<MoonIcon class="size-4 shrink-0 text-text-muted" />
+								<h2 id="overview-heading" class="shrink-0 text-sm font-semibold">Live preview</h2>
+								<span class="min-w-0 truncate text-xs text-text-muted"
+									>· {camera.name ?? camera.id}</span
+								>
+								<span class="ml-auto shrink-0 font-mono text-2xs tracking-caps text-text-faint"
+									>SLEEPING</span
+								>
+							</header>
+							<div class="grid aspect-video place-items-center bg-surface px-6 text-center">
+								<div class="space-y-3">
+									<MoonIcon class="mx-auto size-6 text-text-muted" />
+									<div class="space-y-1">
+										<p class="text-sm font-semibold text-foreground">Sleeping</p>
+										<p class="text-xs text-text-muted">
+											Sleeping to save battery. Wake to start a live preview.
+										</p>
+									</div>
+									<button
+										type="button"
+										class="inline-flex h-8 items-center gap-1.5 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+										onclick={toggleBatterySleep}
+									>
+										<PlayIcon class="size-3.5" />
+										Wake
+									</button>
+								</div>
+							</div>
+						</section>
+					{:else}
+						<CameraOverview
+							{camera}
+							health={liveHealth}
+							stream={activePreviewStream}
+							{previewAvailable}
+							privacyActive={privacyStatus?.active === true}
+							{listenMuted}
+							commandTransportAvailable
+						/>
+					{/if}
 					{#if editingConfiguration && cameraSettings}
 						<div id="configuration">
 							<CameraConfigurationEditor
@@ -1018,9 +1177,9 @@
 			>
 				<div>
 					<div class="mb-3 flex items-center gap-2">
-						<span class="size-2 rounded-full {stateClass(liveHealth?.state)}"></span>
+						<span class="size-2 rounded-full {stateClass(liveHealth)}"></span>
 						<h2 id="camera-identity-heading" class="text-sm font-semibold capitalize">
-							{liveHealth?.state ?? 'Unknown'}
+							{isBatterySleeping(liveHealth) ? 'Sleeping' : (liveHealth?.state ?? 'Unknown')}
 						</h2>
 						{#if liveHealth?.lifecycle}
 							<span class="text-xs text-muted-foreground">{liveHealth.lifecycle}</span>
@@ -1363,27 +1522,36 @@
 						</p>
 					</div>
 					<span
-						class="font-mono text-2xs tracking-caps {camera.capabilities?.audio
-							? 'text-healthy'
-							: 'text-text-faint'}"
-						>{camera.capabilities?.audio ? 'SUPPORTED' : 'NOT REPORTED'}</span
+						class="font-mono text-2xs tracking-caps {hasAudio ? 'text-healthy' : 'text-text-faint'}"
+						>{hasAudio ? 'SUPPORTED' : 'NOT REPORTED'}</span
 					>
 				</div>
 				<div class="grid gap-2 sm:grid-cols-2">
-					{#each camera.profiles.filter((profile) => profile.audio !== null && profile.audio !== undefined) as profile (`audio-${profile.stream}-${profile.name}`)}
-						<div class="rounded-sm border border-hairline bg-raised p-3 text-xs">
-							<p class="font-medium capitalize">{profile.stream} stream</p>
-							<p class="mt-1 font-mono text-2xs text-text-muted">
-								{profile.audio?.encoding} · {profile.audio?.sample_rate ?? '—'} Hz · {formatBitrate(
-									profile.audio?.bitrate_kbps
-								)}
-							</p>
-						</div>
+					{#if configuredAudioProfiles.length > 0}
+						{#each configuredAudioProfiles as profile (`audio-${profile.stream}-${profile.name}`)}
+							<div class="rounded-sm border border-hairline bg-raised p-3 text-xs">
+								<p class="font-medium capitalize">{profile.stream} stream</p>
+								<p class="mt-1 font-mono text-2xs text-text-muted">
+									{profile.audio?.encoding} · {profile.audio?.sample_rate ?? '—'} Hz · {formatBitrate(
+										profile.audio?.bitrate_kbps
+									)}
+								</p>
+							</div>
+						{/each}
+					{:else if liveAudioStreams.length > 0}
+						{#each liveAudioStreams as stream (`audio-live-${stream.type}-${stream.updated_at_ms}`)}
+							<div class="rounded-sm border border-hairline bg-raised p-3 text-xs">
+								<p class="font-medium">{streamLabel(stream)}</p>
+								<p class="mt-1 font-mono text-2xs text-text-muted">
+									{stream.codec?.toUpperCase() ?? 'AUDIO'} · {formatBitrate(stream.kbps)}
+								</p>
+							</div>
+						{/each}
 					{:else}
 						<p class="text-xs text-text-muted">No audio profile was reported.</p>
-					{/each}
+					{/if}
 				</div>
-				{#if cameraSettings}
+				{#if hasAudio && cameraSettings}
 					<div class="mt-4 space-y-4">
 						{#key cameraSettings.id}
 							<RecordedAudioSettings

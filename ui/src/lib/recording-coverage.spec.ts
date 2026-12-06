@@ -75,4 +75,32 @@ describe('recording coverage presentation', () => {
 		);
 		expect(formatTimestamp(Date.UTC(2026, 10, 29, 6, 38, 5))).toContain('UTC');
 	});
+
+	it('summarizes event-only playable streams without requiring continuous recording_requested', () => {
+		const camera = {
+			state: 'healthy',
+			policy: 'event-only',
+			streams: [
+				{
+					recording_requested: false,
+					playable_fragments: 5,
+					coverage_percent: 0.36,
+					recording_bytes: 21_300_000,
+					estimated_bytes_per_day: 21_300_000,
+					effective_retention_ms: 312_000,
+					gap_count: 0,
+					largest_gap_ms: 0
+				}
+			]
+		} as CameraRecordingCoverage;
+
+		expect(summarizeCamera(camera)).toEqual({
+			coveragePercent: 0.36,
+			recordingBytes: 21_300_000,
+			estimatedBytesPerDay: 21_300_000,
+			effectiveRetentionMs: 312_000,
+			gapCount: 0,
+			largestGapMs: 0
+		});
+	});
 });

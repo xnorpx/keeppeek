@@ -5,7 +5,13 @@
 	import { presentCameraControl } from '$lib/camera-control';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
-	import type { CameraHealth, CameraListItem, RecordingEvent } from '$lib/types';
+	import { isBatteryCamera, isBatterySleeping } from '$lib/peek-camera';
+	import type {
+		CameraHealth,
+		CameraListItem,
+		CameraRecordingMode,
+		RecordingEvent
+	} from '$lib/types';
 
 	export type MobileRecentEvent = Pick<RecordingEvent, 'id' | 'kind' | 'start_time_ms'>;
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
@@ -28,6 +34,8 @@
 		health: CameraHealth | null;
 		stream: 'main' | 'sub';
 		previewAvailable: boolean;
+		batterySleeping?: boolean;
+		recordingMode?: CameraRecordingMode | null;
 		privacyActive?: boolean;
 		catalogUrl?: string | null;
 		recentEvents?: readonly MobileRecentEvent[];
@@ -49,6 +57,8 @@
 		health,
 		stream,
 		previewAvailable,
+		batterySleeping = false,
+		recordingMode = null,
 		privacyActive = false,
 		catalogUrl = null,
 		recentEvents = [],
@@ -87,6 +97,21 @@
 	);
 	let activeResolutionLabel = $derived(
 		videoStream?.resolution ?? profile(stream)?.resolution ?? null
+	);
+	let sleeping = $derived(batterySleeping || (!previewAvailable && isBatterySleeping(health)));
+	let eventOnlyRecording = $derived(
+		recordingMode === 'event-only' ||
+			(recordingMode as string | null | undefined) === 'event_only' ||
+			(recordingMode === null &&
+				isBatteryCamera(health) &&
+				health?.dimensions?.recording_requested === false)
+	);
+	let stateLabel = $derived(sleeping ? 'Sleeping' : (health?.state ?? 'unknown'));
+	let recordingSummaryLabel = $derived(
+		eventOnlyRecording ? 'Event-only' : recordingMode === 'off' ? 'Off' : 'Server managed'
+	);
+	let recordingStatusHeaderLabel = $derived(
+		eventOnlyRecording ? 'Event-only' : recordingMode === 'off' ? 'Recording off' : 'Recording'
 	);
 
 	function profile(streamId: 'main' | 'sub') {
@@ -164,7 +189,7 @@
 					<p class="mt-0.5 font-mono text-2xs leading-3 text-text-faint uppercase">
 						{mode === 'ptz'
 							? 'Manual control · User allowed'
-							: `${health?.state ?? 'unknown'} · Recording`}
+							: `${stateLabel} · ${recordingStatusHeaderLabel}`}
 					</p>
 				{:else}
 					<p class="mt-0.5 font-mono text-2xs leading-3 text-healthy">READ ONLY · API EVIDENCE</p>
@@ -248,6 +273,16 @@
 							<p class="mt-1 text-2xs text-text-muted">Media delivery is blocked by the server.</p>
 						</div>
 					</div>
+				{:else if sleeping}
+					<div class="grid size-full place-items-center bg-surface px-6 text-center">
+						<div class="space-y-1.5">
+							<MoonIcon class="mx-auto size-5 text-text-muted" />
+							<p class="text-xs font-semibold text-foreground">Sleeping</p>
+							<p class="text-2xs text-text-muted">
+								Sleeping to save battery. Wake to start a live preview.
+							</p>
+						</div>
+					</div>
 				{:else if previewAvailable}
 					<LiveVideo
 						cameraId={camera.id}
@@ -256,6 +291,16 @@
 						audioEnabled={!listenMuted}
 						class="size-full overflow-hidden"
 					/>
+					<div
+						class="pointer-events-none absolute inset-x-2 bottom-2 flex items-center gap-1.5 font-mono text-2xs leading-3 text-white/85"
+					>
+						<span class="shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5">● LIVE</span>
+						<span class="min-w-0 truncate rounded-sm bg-video/85 px-1.5 py-0.5">{videoLabel()}</span
+						>
+						<span class="ml-auto shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5 text-white/75"
+							>{formatBitrate(videoStream?.kbps)}</span
+						>
+					</div>
 				{:else}
 					<div class="grid size-full place-items-center text-center">
 						<div>
@@ -264,15 +309,6 @@
 						</div>
 					</div>
 				{/if}
-				<div
-					class="pointer-events-none absolute inset-x-2 bottom-2 flex items-center gap-1.5 font-mono text-2xs leading-3 text-white/85"
-				>
-					<span class="shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5">● LIVE</span>
-					<span class="min-w-0 truncate rounded-sm bg-video/85 px-1.5 py-0.5">{videoLabel()}</span>
-					<span class="ml-auto shrink-0 rounded-sm bg-video/85 px-1.5 py-0.5 text-white/75"
-						>{formatBitrate(videoStream?.kbps)}</span
-					>
-				</div>
 			</div>
 
 			<div
@@ -286,7 +322,9 @@
 				</div>
 				<div class="flex min-w-0 flex-col gap-[3px] bg-surface p-2.5">
 					<span class="font-mono text-2xs leading-3 text-text-faint">RECORDING</span><span
-						class="truncate text-xs-plus leading-4 text-healthy">Server managed</span
+						class="truncate text-xs-plus leading-4 {recordingMode === 'off'
+							? 'text-text-muted'
+							: 'text-healthy'}">{recordingSummaryLabel}</span
 					>
 				</div>
 				<div class="flex min-w-0 flex-col gap-[3px] bg-surface p-2.5">
@@ -470,9 +508,21 @@
 				<div
 					class="mt-2 grid h-[34px] grid-cols-3 overflow-hidden rounded-sm border border-hairline text-center text-xs leading-4"
 				>
-					<span class="grid place-items-center bg-raised">Continuous</span><span
-						class="grid place-items-center text-text-faint">Events</span
-					><span class="grid place-items-center text-text-faint">Off</span>
+					<span
+						class="grid place-items-center {!eventOnlyRecording &&
+						recordingMode !== 'event-boost' &&
+						recordingMode !== 'off'
+							? 'bg-raised'
+							: 'text-text-faint'}">Continuous</span
+					><span
+						class="grid place-items-center {eventOnlyRecording || recordingMode === 'event-boost'
+							? 'bg-raised'
+							: 'text-text-faint'}">Events</span
+					><span
+						class="grid place-items-center {recordingMode === 'off'
+							? 'bg-raised'
+							: 'text-text-faint'}">Off</span
+					>
 				</div>
 				<p class="mt-2 text-xs leading-4 text-text-faint">
 					Per-camera retention and inheritance are not exposed.

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CameraHealth, CameraHealthDimensions, CameraListItem, StreamHealth } from './types';
-import { peekCameraStateColorClass, presentPeekCamera } from './peek-camera';
+import {
+	cameraUiHref,
+	isBatteryCamera,
+	isBatterySleeping,
+	peekCameraStateColorClass,
+	presentPeekCamera
+} from './peek-camera';
 
 const camera: CameraListItem = {
 	id: 'front-door',
@@ -164,5 +170,84 @@ describe('Peek camera presentation', () => {
 			state: 'degraded',
 			detail: 'Camera stream degraded; recovering'
 		});
+	});
+
+	it('identifies battery cameras and sleeping state strictly from health evidence', () => {
+		expect(isBatteryCamera(null)).toBe(false);
+		expect(isBatterySleeping(null)).toBe(false);
+		expect(
+			isBatteryCamera(
+				health('healthy', {
+					dimensions: {
+						battery_configured: false,
+						battery_sleeping: null
+					} as CameraHealthDimensions
+				})
+			)
+		).toBe(false);
+		expect(
+			isBatteryCamera(
+				health('healthy', {
+					dimensions: {
+						battery_configured: true,
+						battery_sleeping: false
+					} as CameraHealthDimensions
+				})
+			)
+		).toBe(true);
+		expect(isBatterySleeping(health('stopped', { reason: 'battery_sleeping' }))).toBe(true);
+		expect(isBatteryCamera(health('stopped', { reason: 'battery_sleeping' }))).toBe(true);
+		expect(
+			isBatterySleeping(
+				health('stopped', {
+					dimensions: { battery_configured: true, battery_sleeping: true } as CameraHealthDimensions
+				})
+			)
+		).toBe(true);
+	});
+
+	it('suppresses default http:// UI links for reo-proto UDP cameras unless explicit ports or non-default http(s) web_url exist', () => {
+		expect(cameraUiHref(null)).toBeNull();
+		expect(cameraUiHref({ ip: '192.0.2.35', backend: 'reo-proto', transport: 'udp' })).toBeNull();
+		expect(
+			cameraUiHref({
+				ip: '192.0.2.35',
+				backend: 'reo-proto',
+				transport: 'udp',
+				web_url: 'http://192.0.2.35',
+				ports: { http: null, https: null }
+			})
+		).toBeNull();
+		expect(
+			cameraUiHref({
+				ip: '192.0.2.35',
+				backend: 'reo-proto',
+				transport: 'udp',
+				web_url: 'http://192.0.2.35',
+				ports: { http: 80, https: null }
+			})
+		).toBe('http://192.0.2.35');
+		expect(
+			cameraUiHref({
+				ip: '192.0.2.35',
+				backend: 'reo-proto',
+				transport: 'udp',
+				web_url: 'https://cam.local'
+			})
+		).toBe('https://cam.local');
+		expect(
+			cameraUiHref({
+				ip: '192.0.2.35',
+				backend: 'reo-proto',
+				transport: 'udp',
+				web_url: 'javascript:alert(1)'
+			})
+		).toBeNull();
+		expect(cameraUiHref({ ip: '192.0.2.10', backend: 'retina', transport: 'tcp' })).toBe(
+			'http://192.0.2.10'
+		);
+		expect(cameraUiHref({ ip: 'fd00::10', backend: 'retina', transport: 'tcp' })).toBe(
+			'http://[fd00::10]'
+		);
 	});
 });

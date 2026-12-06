@@ -598,7 +598,7 @@ fn has_credential_query_param(url: &Url) -> bool {
     .any(|marker| lower_path.contains(marker))
 }
 
-const NON_CAMERA_CONFIG_SECTIONS: [&str; 25] = [
+const NON_CAMERA_CONFIG_SECTIONS: [&str; 26] = [
     "access_key",
     "access",
     "sharing",
@@ -618,6 +618,7 @@ const NON_CAMERA_CONFIG_SECTIONS: [&str; 25] = [
     "runtime_profiles",
     "event_forwarder",
     "isapi_callbacks",
+    "camera_ingest",
     "mqtt",
     "notifications",
     "home_assistant",

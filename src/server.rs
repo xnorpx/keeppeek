@@ -96,6 +96,7 @@ mod camera_control;
 mod camera_discovery;
 mod camera_metadata;
 mod camera_permissions;
+mod camera_snapshot;
 mod cloud_notifications;
 mod configuration;
 mod event_publication;
@@ -388,6 +389,7 @@ struct CameraEntry {
     configuration: CameraConfig,
     groups: Vec<String>,
     battery_uid: Option<String>,
+    sleep_when_idle: bool,
     recording_label: String,
     control: Option<CameraControl>,
     control_revision: Arc<()>,
@@ -476,7 +478,8 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
             Some(camera_control_command::Action::Ptz(_))
             | Some(camera_control_command::Action::GetMotionDetection(_))
             | Some(camera_control_command::Action::PlayQuickReply(_))
-            | Some(camera_control_command::Action::PlayChime(_)) => AccessRole::User,
+            | Some(camera_control_command::Action::PlayChime(_))
+            | Some(camera_control_command::Action::GetSnapshot(_)) => AccessRole::User,
             _ => AccessRole::Administrator,
         },
         Some(control_request::Command::EventSearchCommand(command)) => match command.action {
@@ -845,9 +848,9 @@ impl ControlRequestHandler for ServerControlHandler {
             }
             Ok(principal) => {
                 let result = match request.command {
-                    Some(control_request::Command::CameraControlCommand(command)) => {
-                        self.handle_camera_control(session_id, command).map(Some)
-                    }
+                    Some(control_request::Command::CameraControlCommand(command)) => self
+                        .handle_camera_control(session_id, &principal, command)
+                        .map(Some),
                     Some(control_request::Command::CameraConfigurationCommand(command)) => self
                         .handle_camera_configuration(session_id, command)
                         .map(Some),
@@ -1146,8 +1149,12 @@ impl ControlRequestHandler for ServerControlHandler {
             .camera_entries()
             .into_iter()
             .find(|camera| {
-                proto_camera_source_session(&camera.info, &self.state.webrtc)
-                    .is_some_and(|source| source.source_session_id == request.source_session_id)
+                proto_camera_source_session_with_wake(
+                    &camera.info,
+                    &self.state.webrtc,
+                    camera.sleep_when_idle,
+                )
+                .is_some_and(|source| source.source_session_id == request.source_session_id)
             })
             .ok_or_else(|| {
                 ControlHandlerError::new(
@@ -1178,13 +1185,17 @@ impl ControlRequestHandler for ServerControlHandler {
             )
         })?;
         if media_kind == proto::MediaKind::Audio {
-            let source_session = proto_camera_source_session(&camera.info, &self.state.webrtc)
-                .ok_or_else(|| {
-                    ControlHandlerError::new(
-                        proto::ErrorCode::NotFound,
-                        "camera audio source session not found",
-                    )
-                })?;
+            let source_session = proto_camera_source_session_with_wake(
+                &camera.info,
+                &self.state.webrtc,
+                camera.sleep_when_idle,
+            )
+            .ok_or_else(|| {
+                ControlHandlerError::new(
+                    proto::ErrorCode::NotFound,
+                    "camera audio source session not found",
+                )
+            })?;
             let audio = source_session.audio.ok_or_else(|| {
                 ControlHandlerError::new(
                     proto::ErrorCode::NotFound,
@@ -1257,12 +1268,20 @@ impl ControlRequestHandler for ServerControlHandler {
             });
         }
         let live_sources = self.state.webrtc.live_video_sources(camera_ip);
-        let has_main_stream = live_sources
-            .iter()
-            .any(|source| source.stream == StreamKind::Main);
-        let has_sub_stream = live_sources
-            .iter()
-            .any(|source| source.stream == StreamKind::Sub);
+        let (has_main_stream, has_sub_stream) = if live_sources.is_empty() && camera.sleep_when_idle
+        {
+            // Expose configured streams for sleeping cameras so acquiring a viewer wakes the camera.
+            wake_stream_presence(&camera.info)
+        } else {
+            (
+                live_sources
+                    .iter()
+                    .any(|source| source.stream == StreamKind::Main),
+                live_sources
+                    .iter()
+                    .any(|source| source.stream == StreamKind::Sub),
+            )
+        };
         if !has_main_stream && !has_sub_stream {
             return Err(ControlHandlerError::new(
                 proto::ErrorCode::NotFound,
@@ -1318,20 +1337,24 @@ impl ControlRequestHandler for ServerControlHandler {
                 }
             }
         };
-        let selected_variant = proto_camera_source_session(&camera.info, &self.state.webrtc)
-            .and_then(|source| source.video)
-            .and_then(|video| {
-                video
-                    .variants
-                    .into_iter()
-                    .find(|variant| variant.variant_id == selected_variant_id)
-            })
-            .ok_or_else(|| {
-                ControlHandlerError::new(
-                    proto::ErrorCode::NotFound,
-                    "selected video variant is no longer available",
-                )
-            })?;
+        let selected_variant = proto_camera_source_session_with_wake(
+            &camera.info,
+            &self.state.webrtc,
+            camera.sleep_when_idle,
+        )
+        .and_then(|source| source.video)
+        .and_then(|video| {
+            video
+                .variants
+                .into_iter()
+                .find(|variant| variant.variant_id == selected_variant_id)
+        })
+        .ok_or_else(|| {
+            ControlHandlerError::new(
+                proto::ErrorCode::NotFound,
+                "selected video variant is no longer available",
+            )
+        })?;
         if !selected_variant
             .delivery_transports
             .contains(&(delivery_transport as i32))
@@ -1469,15 +1492,18 @@ fn server_capabilities(
         .zip(camera_info.iter())
         .map(|(entry, info)| camera_capability(state, entry, info))
         .collect();
-    let source_sessions = camera_info
+    let source_sessions = camera_entries
         .iter()
-        .filter_map(|camera| {
-            proto_camera_source_session(camera, &state.webrtc).map(|mut source| {
-                source.event_types = native_events::with_publication_types(
-                    native_events::reported_types(camera, &state.health.events),
-                );
-                source
-            })
+        .zip(camera_info.iter())
+        .filter_map(|(entry, camera)| {
+            proto_camera_source_session_with_wake(camera, &state.webrtc, entry.sleep_when_idle).map(
+                |mut source| {
+                    source.event_types = native_events::with_publication_types(
+                        native_events::reported_types(camera, &state.health.events),
+                    );
+                    source
+                },
+            )
         })
         .collect();
     let stored_media_sources = camera_info
@@ -1582,14 +1608,89 @@ fn camera_source_session_id(source_id: &str, generation: u64) -> String {
     format!("camera:{source_id}:{generation}")
 }
 
+#[cfg(test)]
 fn proto_camera_source_session(
     camera: &CameraInfo,
     webrtc: &WebRtc,
 ) -> Option<proto::SourceSession> {
+    proto_camera_source_session_with_wake(camera, webrtc, false)
+}
+
+fn wake_stream_presence(camera: &CameraInfo) -> (bool, bool) {
+    let has_main = camera
+        .profiles
+        .iter()
+        .any(|profile| profile.stream == "main");
+    let has_sub = camera
+        .profiles
+        .iter()
+        .any(|profile| profile.stream == "sub");
+    if !has_main && !has_sub {
+        (true, true)
+    } else {
+        (has_main, has_sub)
+    }
+}
+
+fn wake_video_variants(camera: &CameraInfo) -> Vec<proto::MediaVariantCapability> {
+    let (has_main, has_sub) = wake_stream_presence(camera);
+    let mut variants = Vec::new();
+    for (stream, enabled) in [("main", has_main), ("sub", has_sub)] {
+        if !enabled {
+            continue;
+        }
+        let profile = camera
+            .profiles
+            .iter()
+            .find(|profile| profile.stream == stream);
+        let codec = profile
+            .and_then(|profile| profile.encoding.as_deref())
+            .map(str::to_ascii_lowercase)
+            .filter(|encoding| encoding.contains("265") || encoding.contains("hevc"))
+            .map_or_else(|| "h264".to_owned(), |_| "h265".to_owned());
+        let (width, height) = profile
+            .and_then(|profile| profile.resolution.as_deref())
+            .and_then(|resolution| resolution.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .unwrap_or((0, 0));
+        variants.push(proto::MediaVariantCapability {
+            variant_id: stream.to_owned(),
+            codec: Some(proto::CodecDescriptor {
+                name: codec,
+                parameters: HashMap::new(),
+            }),
+            format: Some(proto::MediaDataFormat {
+                format: Some(proto::media_data_format::Format::Video(
+                    proto::VideoDataFormat {
+                        width,
+                        height,
+                        decoder_config: Vec::new(),
+                    },
+                )),
+            }),
+            delivery_transports: vec![proto::DeliveryTransport::Rtp as i32],
+            nominal_bitrate_bps: u64::from(
+                profile
+                    .and_then(|profile| profile.bitrate_kbps)
+                    .unwrap_or(0),
+            ) * 1_000,
+            quality_rank: if stream == "main" { 2 } else { 1 },
+            origin: proto::MediaVariantOrigin::Native as i32,
+            lineage: Vec::new(),
+        });
+    }
+    variants
+}
+
+pub(super) fn proto_camera_source_session_with_wake(
+    camera: &CameraInfo,
+    webrtc: &WebRtc,
+    sleep_when_idle: bool,
+) -> Option<proto::SourceSession> {
     let camera_ip = camera.ip.parse().ok()?;
     let live_sources = webrtc.live_video_sources(camera_ip);
     let live_audio_sources = webrtc.live_audio_sources(camera_ip);
-    let variants = ["main", "sub"]
+    let mut variants = ["main", "sub"]
         .into_iter()
         .filter_map(|stream| {
             let live_source = live_sources
@@ -1641,6 +1742,10 @@ fn proto_camera_source_session(
             })
         })
         .collect::<Vec<_>>();
+    if variants.is_empty() && sleep_when_idle {
+        // Advertise RTP variants while sleeping so viewers can subscribe and trigger wake.
+        variants = wake_video_variants(camera);
+    }
     let audio_variants = live_audio_sources
         .into_iter()
         .map(|source| {
@@ -2217,8 +2322,12 @@ impl ServerControlHandler {
                     "published event source was not found",
                 )
             })?;
-        if proto_camera_source_session(&camera.info, &self.state.webrtc)
-            .is_none_or(|source| source.source_session_id != source_session_id)
+        if proto_camera_source_session_with_wake(
+            &camera.info,
+            &self.state.webrtc,
+            camera.sleep_when_idle,
+        )
+        .is_none_or(|source| source.source_session_id != source_session_id)
         {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::NotFound,
@@ -2656,6 +2765,7 @@ impl ServerControlHandler {
     fn handle_camera_control(
         &self,
         session_id: SessionId,
+        principal: &ApiPrincipal,
         command: proto::CameraControlCommand,
     ) -> Result<control_ok::Result, ControlCommandError> {
         match command.action {
@@ -2719,6 +2829,9 @@ impl ServerControlHandler {
                         kind: "chime".to_owned(),
                     },
                 ))
+            }
+            Some(camera_control_command::Action::GetSnapshot(request)) => {
+                camera_snapshot::handle_get_camera_snapshot(&self.state, principal, request)
             }
             None => Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
@@ -5766,6 +5879,11 @@ fn normalize_camera_query_text(raw: &str) -> String {
         .to_lowercase()
 }
 
+const RESERVED_EVENT_KIND_QUERY_TOKENS: &[&str] = &[
+    "animal", "audio", "doorbell", "face", "human", "motion", "package", "person", "pet", "sound",
+    "story", "vehicle",
+];
+
 fn camera_name_matches_query(name: &str, normalized_query: &str) -> bool {
     let normalized_name = normalize_camera_query_text(name);
     if normalized_name == normalized_query {
@@ -5793,11 +5911,14 @@ fn camera_name_matches_query(name: &str, normalized_query: &str) -> bool {
         }
         return true;
     }
-    // Single-token matches only trigger unambiguously on full-word single-word camera names (e.g. "deck").
+    // Single-token camera queries match whole words or prefixes (e.g. "argus" -> "Argus Solar"),
+    // except generic event kinds (e.g. "person", "vehicle") so event-type searches stay unfiltered.
     query_words.len() == 1
         && normalized_query.len() >= 3
-        && name_words.len() == 1
-        && name_words[0] == normalized_query
+        && !RESERVED_EVENT_KIND_QUERY_TOKENS.contains(&normalized_query)
+        && name_words
+            .iter()
+            .any(|word| word.starts_with(normalized_query))
 }
 
 fn matching_camera_source_ids(
@@ -8738,6 +8859,7 @@ fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> Camera
         configuration: camera_config.clone(),
         groups: Vec::new(),
         battery_uid,
+        sleep_when_idle: false,
         recording_label: camera_config
             .name
             .clone()
@@ -9429,15 +9551,18 @@ pub struct ServerState {
     event_page_token_key: Arc<[u8; 32]>,
     camera_discovery_tasks: camera_discovery::Registry,
     camera_metadata: Arc<camera_metadata::Queue>,
+    camera_snapshots: Arc<camera_snapshot::CameraSnapshotCache>,
     configuration_plans: configuration::Registry,
     state_store: Arc<Mutex<state_store::Registry>>,
     durable_state_store: Option<Arc<Mutex<state_store_durable::DurableStore>>>,
     state_store_watches: Arc<state_store_watch::WatchRegistry>,
     state_store_generic_enabled: bool,
     cameras: Arc<RwLock<Vec<CameraEntry>>>,
+    sleep_when_idle_ips: Arc<HashSet<IpAddr>>,
     events: Option<EventStore>,
     recording_demand: RecordingDemand,
     recording_health: RecordingHealthRegistry,
+    storage_handle: Option<crate::storage::StorageHandle>,
     battery_wake: Option<BatteryWakeHandle>,
     config: SanitizedConfig,
     manufacturer_overrides: Arc<Mutex<HashMap<String, String>>>,
@@ -9525,7 +9650,22 @@ impl ServerState {
             .privacy_sources
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = sources;
+        let now = chrono::Utc::now();
+        for camera in self.camera_entries() {
+            if !matches!(self.privacy.decision(&camera.info.id, now), Ok((false, _)))
+                || !matches!(self.privacy.decision(&camera.info.ip, now), Ok((false, _)))
+            {
+                self.camera_snapshots.evict(&camera.info.id);
+            }
+        }
         Ok(())
+    }
+
+    fn is_reolink_battery_capable(entry: &CameraEntry) -> bool {
+        crate::keeppeek::is_reolink_battery_sleep_eligible(
+            &entry.configuration,
+            entry.runtime_camera.as_ref(),
+        )
     }
 
     pub fn new(
@@ -9536,7 +9676,27 @@ impl ServerState {
         recording_demand: RecordingDemand,
         webrtc: WebRtc,
     ) -> Self {
-        let (entries, manufacturer_overrides) = configured_camera_entries(camera_configs, cameras);
+        let (mut entries, manufacturer_overrides) =
+            configured_camera_entries(camera_configs, cameras);
+        let sleep_ips = config
+            .camera_ingest
+            .as_ref()
+            .map(|ingest| {
+                ingest
+                    .sources
+                    .iter()
+                    .filter(|source| source.sleep_when_idle)
+                    .map(|source| source.ip)
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        for entry in &mut entries {
+            if sleep_ips.contains(&entry.configuration.ip)
+                && Self::is_reolink_battery_capable(entry)
+            {
+                entry.sleep_when_idle = true;
+            }
+        }
         let camera_count = entries.len();
         let sanitized_config = sanitized_config(config, storage, camera_count, &entries);
         let access_manager = initial_access_manager(config);
@@ -9649,15 +9809,18 @@ impl ServerState {
             event_page_token_key: Arc::new(rand::random()),
             camera_discovery_tasks: camera_discovery::Registry::default(),
             camera_metadata: Arc::new(camera_metadata::Queue::default()),
+            camera_snapshots: Arc::new(camera_snapshot::CameraSnapshotCache::default()),
             configuration_plans: configuration::Registry::default(),
             state_store: Arc::new(Mutex::new(state_store::Registry::default())),
             durable_state_store: None,
             state_store_watches: Arc::new(state_store_watch::WatchRegistry::default()),
             state_store_generic_enabled: false,
             cameras: Arc::new(RwLock::new(entries)),
+            sleep_when_idle_ips: Arc::new(sleep_ips),
             events: None,
             recording_demand,
             recording_health: RecordingHealthRegistry::default(),
+            storage_handle: None,
             battery_wake: None,
             config: sanitized_config,
             manufacturer_overrides: Arc::new(Mutex::new(manufacturer_overrides)),
@@ -9769,6 +9932,7 @@ impl ServerState {
                 continue;
             };
             let Ok((active, epoch)) = self.privacy.decision(&camera.info.id, now) else {
+                self.camera_snapshots.evict(&camera.info.id);
                 self.webrtc.live().reset_camera(camera_ip);
                 let first_failure = self
                     .privacy_epochs
@@ -9844,6 +10008,7 @@ impl ServerState {
                 );
             }
             if active {
+                self.camera_snapshots.evict(&camera.info.id);
                 if changed {
                     self.webrtc.live().reset_camera(camera_ip);
                 }
@@ -9958,6 +10123,10 @@ impl ServerState {
     fn upsert_camera(&self, mut entry: CameraEntry) {
         let inventory = self.state_store_watches.lock_profile_views();
         let source_ip = entry.configuration.ip;
+        let battery_capable = Self::is_reolink_battery_capable(&entry);
+        if battery_capable && self.sleep_when_idle_ips.contains(&source_ip) {
+            entry.sleep_when_idle = true;
+        }
         let mut cameras = self
             .cameras
             .write()
@@ -9972,6 +10141,9 @@ impl ServerState {
         {
             if !Arc::ptr_eq(&existing.control_revision, &entry.control_revision) {
                 self.talkback.retire_source(&existing.info.id, &self.webrtc);
+            }
+            if battery_capable && existing.sleep_when_idle {
+                entry.sleep_when_idle = true;
             }
             if entry.groups.is_empty() {
                 entry.groups.clone_from(&existing.groups);
@@ -10037,6 +10209,9 @@ impl ServerState {
                 });
             }
         }
+        if camera.sleep_when_idle {
+            info.capabilities.events = true;
+        }
         if camera.configuration.events.mode == crate::cameras::events::EventMode::Disabled
             || !self.health.events.enabled(camera.configuration.ip)
         {
@@ -10051,6 +10226,45 @@ impl ServerState {
             .cloned();
         info.manufacturer = manufacturer_override.or_else(|| camera.reported_manufacturer.clone());
         info
+    }
+
+    pub(super) fn camera_is_sleep_when_idle(&self, ip: IpAddr) -> bool {
+        self.camera_entries()
+            .into_iter()
+            .any(|camera| camera.configuration.ip == ip && camera.sleep_when_idle)
+    }
+
+    pub(super) fn shutdown_token(&self) -> Option<&Shutdown> {
+        self.restart_control
+            .as_ref()
+            .map(|control| &control.shutdown)
+    }
+
+    pub(super) fn active_snapshot_session_camera_access(&self) -> Vec<crate::access::CameraAccess> {
+        let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
+        let principals = {
+            let owners = self
+                .api_session_owners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owners
+                .values()
+                .filter(|session| {
+                    now_ms < session.absolute_expires_at_ms
+                        && !session
+                            .lifecycle
+                            .closed
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        && session.last_activity.elapsed() < self.api_session_policy.idle_timeout
+                        && session.principal.role.permits(AccessRole::User)
+                })
+                .map(|session| session.principal.clone())
+                .collect::<Vec<_>>()
+        };
+        principals
+            .into_iter()
+            .filter_map(|principal| camera_access::for_principal(self, &principal).ok())
+            .collect()
     }
 
     pub(crate) fn enrich_camera_metadata_in_background(&self, configs: Vec<CameraConfig>) {
@@ -10232,6 +10446,11 @@ impl ServerState {
         self
     }
 
+    pub(crate) fn with_storage_handle(mut self, handle: crate::storage::StorageHandle) -> Self {
+        self.storage_handle = Some(handle);
+        self
+    }
+
     pub(crate) fn with_battery_wake(mut self, battery_wake: Option<BatteryWakeHandle>) -> Self {
         self.battery_wake = battery_wake;
         self
@@ -10335,6 +10554,12 @@ fn privacy_denial_target(
     command: Option<&control_request::Command>,
 ) -> Option<String> {
     match command {
+        Some(control_request::Command::CameraControlCommand(command)) => match &command.action {
+            Some(camera_control_command::Action::GetSnapshot(request)) => {
+                Some(request.source_id.clone())
+            }
+            _ => None,
+        },
         Some(control_request::Command::ExportCommand(command)) => match &command.action {
             Some(proto::export_command::Action::Create(request)) => Some(request.source_id.clone()),
             _ => None,
@@ -10343,8 +10568,12 @@ fn privacy_denial_target(
             .camera_entries()
             .into_iter()
             .find(|camera| {
-                proto_camera_source_session(&camera.info, &state.webrtc)
-                    .is_some_and(|source| source.source_session_id == command.source_session_id)
+                proto_camera_source_session_with_wake(
+                    &camera.info,
+                    &state.webrtc,
+                    camera.sleep_when_idle,
+                )
+                .is_some_and(|source| source.source_session_id == command.source_session_id)
             })
             .map(|camera| camera.info.id),
         Some(control_request::Command::EventPublicationCommand(command)) => match &command.action {
@@ -10928,6 +11157,10 @@ fn serve_with_state_on_listener_inner(
     let guest_watchdog = session_reaper_state
         .guest_review
         .start_deadline_watchdog(shutdown.clone())?;
+    let battery_snapshot_refresher = camera_snapshot::spawn_battery_snapshot_refresher(
+        session_reaper_state.clone(),
+        shutdown.clone(),
+    )?;
     let addr = server.server_addr();
     tracing::info!(%addr, port = addr.port(), "KeepPeek is up and listening on http://{addr}");
     session_reaper_state.mcp.emit_startup_warning();
@@ -10950,6 +11183,7 @@ fn serve_with_state_on_listener_inner(
         tracing::warn!(%error, "unable to flush access audit events during shutdown");
     }
     guest_review::stop(&session_reaper_state, guest_watchdog);
+    let _ = battery_snapshot_refresher.join();
     server.poll_timeout(Duration::ZERO);
     if let Some(logging) = logging {
         logging.close_streams();
@@ -12245,6 +12479,15 @@ struct StreamProjectionContext<'a> {
     battery_sleeping: Option<bool>,
 }
 
+// Cameras with automatic low-light slow shutter routinely halve their configured frame rate at night.
+const MIN_HEALTHY_FRAME_RATE_RATIO: f64 = 0.4;
+
+fn is_frame_rate_healthy(fps: f64, expected_fps: f64) -> bool {
+    !expected_fps.is_finite()
+        || expected_fps <= 0.0
+        || (fps.is_finite() && fps >= expected_fps * MIN_HEALTHY_FRAME_RATE_RATIO)
+}
+
 fn project_stream_snapshot(
     context: &StreamProjectionContext<'_>,
     stream: StreamHealthReport,
@@ -12295,8 +12538,7 @@ fn project_stream_snapshot(
     } else {
         frames_fresh
     };
-    let frame_rate_healthy =
-        stream.report.expected_fps <= 0.0 || stream.report.fps >= stream.report.expected_fps * 0.7;
+    let frame_rate_healthy = is_frame_rate_healthy(stream.report.fps, stream.report.expected_fps);
     let recording_requested = stream_id.is_some_and(|stream_id| {
         recording_mode_includes_stream(context.camera.configuration.recording_mode, stream_id)
     });
@@ -12370,6 +12612,7 @@ struct CameraProjectionContext<'a> {
     battery_wake: Option<&'a BatteryWakeHandle>,
     storage_config: &'a StorageConfig,
     uptime_seconds: u64,
+    session_grace: bool,
 }
 
 fn project_camera_snapshot(
@@ -12381,16 +12624,28 @@ fn project_camera_snapshot(
     let expected_streams = expected_video_stream_ids(camera, context.router_status, &streams);
     let connected_streams = connected_video_stream_ids(context.router_status);
     let uptime_ms = context.uptime_seconds.saturating_mul(1_000);
-    let startup_grace = crate::health::in_startup_grace(context.uptime_seconds);
-    let battery_configured = camera.battery_uid.is_some();
+    let startup_grace =
+        crate::health::in_startup_grace(context.uptime_seconds) || context.session_grace;
+    let battery_configured = camera.battery_uid.is_some() || camera.sleep_when_idle;
     let battery_source = context.battery_wake.zip(camera.battery_uid.as_deref());
     let battery_health = battery_source.map(|(wake, uid)| wake.health(uid));
-    let battery_sleeping = battery_health.map(|battery| {
-        battery.sleeping
-            && !context
-                .router_status
-                .is_some_and(|status| status.lifecycle == CameraLifecycle::Connected)
-    });
+    let lifecycle = context.router_status.map(|status| status.lifecycle);
+    let is_active_session = matches!(
+        lifecycle,
+        Some(
+            CameraLifecycle::Connected | CameraLifecycle::Degraded | CameraLifecycle::Reconnecting
+        )
+    );
+    let battery_sleeping = if (camera.sleep_when_idle
+        || battery_health.is_some_and(|battery| battery.sleeping))
+        && !is_active_session
+    {
+        Some(true)
+    } else if (camera.sleep_when_idle || battery_health.is_some()) && is_active_session {
+        Some(false)
+    } else {
+        None
+    };
     let recording_threshold_ms = recording_freshness_threshold_ms(context.storage_config);
     let stream_context = StreamProjectionContext {
         camera,
@@ -12510,8 +12765,10 @@ fn project_camera_snapshot(
     let frame_rate_healthy = (expected_count > 0).then_some(
         video_streams.len() == expected_count
             && video_streams.iter().all(|stream| {
-                stream.ingress.report.expected_fps <= 0.0
-                    || stream.ingress.report.fps >= stream.ingress.report.expected_fps * 0.7
+                is_frame_rate_healthy(
+                    stream.ingress.report.fps,
+                    stream.ingress.report.expected_fps,
+                )
             }),
     );
     let recent_reconnects = video_streams
@@ -12715,11 +12972,8 @@ pub(crate) fn camera_health_snapshots(
         .into_iter()
         .map(|camera| {
             let info = state.camera_info(&camera);
-            let streams = camera
-                .info
-                .ip
-                .parse::<IpAddr>()
-                .ok()
+            let ip = camera.info.ip.parse::<IpAddr>().ok();
+            let streams = ip
                 .and_then(|ip| ingress.remove(&ip))
                 .map_or_else(Vec::new, |report| report.streams);
             let context = CameraProjectionContext {
@@ -12728,6 +12982,7 @@ pub(crate) fn camera_health_snapshots(
                 battery_wake: state.battery_wake.as_ref(),
                 storage_config: &state.storage_config,
                 uptime_seconds,
+                session_grace: ip.is_some_and(|ip| state.health.in_session_grace(ip)),
             };
             project_camera_snapshot(&camera, info, streams, &context)
         })
@@ -12939,6 +13194,7 @@ fn collect_camera_health(
             battery_wake: state.battery_wake.as_ref(),
             storage_config: &state.storage_config,
             uptime_seconds,
+            session_grace: ip.is_some_and(|ip| state.health.in_session_grace(ip)),
         };
         let camera_health = project_camera_snapshot(camera, info, streams, &projection_context);
         let dimensions = &camera_health.dimensions;
@@ -14290,6 +14546,11 @@ fn start_runtime_camera(
     }
     let mut entry = camera_entry(&camera.config, Some(&camera));
     entry.groups = groups;
+    if state.sleep_when_idle_ips.contains(&entry.configuration.ip)
+        && ServerState::is_reolink_battery_capable(&entry)
+    {
+        entry.sleep_when_idle = true;
+    }
     // A queued start may outlive this request. Future schedule transitions need the saved endpoints.
     state.activate_camera_entry(entry);
     let runtime_result = if restart {
@@ -15673,6 +15934,7 @@ mod tests {
             battery_wake: None,
             storage_config: &state.storage_config,
             uptime_seconds: 60,
+            session_grace: false,
         };
         let camera = state.camera_entries().remove(0);
         let project = |mut reports: Vec<crate::stats::CameraHealthReport>| {
@@ -15710,6 +15972,89 @@ mod tests {
             public.streams[0].dimensions.transport_connected,
             Some(false)
         );
+    }
+
+    #[test]
+    fn woken_battery_camera_projects_starting_then_healthy_without_stale_flash() {
+        let state = media_test_state();
+        let mut camera = state.camera_entries().remove(0);
+        camera.sleep_when_idle = true;
+        camera.configuration.recording_mode = CameraRecordingMode::EventOnly;
+        camera.info.profiles = vec![crate::api::ProfileSummary {
+            name: "mainStream".into(),
+            stream: "main".into(),
+            encoding: Some("h265".into()),
+            resolution: Some("2880x1616".into()),
+            framerate: Some(15.0),
+            bitrate_kbps: None,
+            gop: None,
+            h264_profile: None,
+            audio: None,
+        }];
+        let ip = camera.info.ip.parse::<IpAddr>().unwrap();
+        state.health.note_session_started(ip);
+
+        let router_status = CameraStatus {
+            id: crate::api::CameraId::new("front-door"),
+            lifecycle: CameraLifecycle::Connected,
+            expected_streams: vec!["main".into()],
+            connected_streams: vec!["main".into()],
+            last_error: None,
+        };
+        let context = CameraProjectionContext {
+            router_status: Some(&router_status),
+            recording_health: &HashMap::new(),
+            battery_wake: None,
+            storage_config: &state.storage_config,
+            uptime_seconds: 3_600,
+            session_grace: state.health.in_session_grace(ip),
+        };
+        assert!(context.session_grace);
+
+        let starting =
+            project_camera_snapshot(&camera, state.camera_info(&camera), Vec::new(), &context);
+        assert_eq!(starting.state, CameraHealthState::Starting);
+        assert_eq!(starting.dimensions.battery_sleeping, Some(false));
+
+        state.health.publish_from(
+            crate::stats::CameraReport {
+                ip,
+                name: Some("Front Door".into()),
+                brand: Some("Reolink".into()),
+                port: 9000,
+                streams: vec![crate::stats::StreamReport {
+                    kind: "video_main".into(),
+                    session_duration_ms: 2_000,
+                    codec: Some("h265".into()),
+                    resolution: Some("2880x1616".into()),
+                    fps: 15.0,
+                    expected_fps: 15.0,
+                    kf_fps: 0.5,
+                    kbps: 360.0,
+                    max_frame_kb: 80.0,
+                    gap_min_ms: 0.0,
+                    gap_avg_ms: 67.0,
+                    gap_max_ms: 100.0,
+                    jitter_samples: 30,
+                    jitter_p50_ms: 15.0,
+                    jitter_p99_ms: 40.0,
+                    frames: Some(30),
+                    bytes: Some(90_000),
+                    keyframes: Some(1),
+                    reconnects: Some(1),
+                    drops: Some(0),
+                    errors: Some(0),
+                }],
+            },
+            crate::keeppeek::StreamKind::Main,
+        );
+        let healthy = project_camera_snapshot(
+            &camera,
+            state.camera_info(&camera),
+            state.health.snapshot().remove(0).streams,
+            &context,
+        );
+        assert_eq!(healthy.state, CameraHealthState::Healthy);
     }
 
     #[test]
@@ -15777,6 +16122,261 @@ mod tests {
         assert!(mcp_issue.message.contains("PCAPNG"));
         assert!(mcp_issue.message.contains("camera credentials"));
         assert!(mcp_issue.message.contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn proto_camera_source_session_with_wake_advertises_rtp_variants_while_sleeping() {
+        let state = media_test_state();
+        let camera = state.cameras.read().unwrap()[0].info.clone();
+        assert!(proto_camera_source_session(&camera, &state.webrtc).is_none());
+        let wake_session = proto_camera_source_session_with_wake(&camera, &state.webrtc, true)
+            .expect("sleep_when_idle camera must advertise a wakeable source session");
+        assert_eq!(wake_session.source_id, camera.id);
+        let variants = wake_session
+            .video
+            .expect("video capability present")
+            .variants;
+        let ids = variants
+            .iter()
+            .map(|variant| variant.variant_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["main", "sub"]);
+        for variant in variants {
+            assert_eq!(
+                variant.delivery_transports,
+                vec![proto::DeliveryTransport::Rtp as i32]
+            );
+        }
+    }
+
+    #[test]
+    fn sleep_when_idle_gates_to_reolink_battery_capable_and_survives_upsert() {
+        let battery_ip: IpAddr = "192.0.2.21".parse().unwrap();
+        let wired_ip: IpAddr = "192.0.2.22".parse().unwrap();
+        let config = Config {
+            camera_ingest: Some(crate::camera_ingest::Config {
+                sources: vec![
+                    crate::camera_ingest::SourceConfig {
+                        ip: battery_ip,
+                        username: "admin".to_owned(),
+                        password: "secret".to_owned(),
+                        protocols: vec![crate::camera_ingest::IngestProtocol::Ftp],
+                        sleep_when_idle: true,
+                        smtp_wake_snapshot: true,
+                        smtp_wake_record_secs: 0,
+                    },
+                    crate::camera_ingest::SourceConfig {
+                        ip: wired_ip,
+                        username: "admin".to_owned(),
+                        password: "secret".to_owned(),
+                        protocols: vec![crate::camera_ingest::IngestProtocol::Ftp],
+                        sleep_when_idle: true,
+                        smtp_wake_snapshot: true,
+                        smtp_wake_record_secs: 0,
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let make_camera =
+            |ip: IpAddr,
+             backend: CameraBackend,
+             transport: CameraTransport,
+             recording_mode: CameraRecordingMode| CameraConfig {
+                events: Default::default(),
+                ip,
+                name: None,
+                display_name: None,
+                manufacturer: None,
+                username: "admin".to_owned(),
+                password: "secret".to_owned(),
+                onvif_port: None,
+                http_port: None,
+                main_rtsp_url: None,
+                sub_rtsp_url: None,
+                uid: None,
+                backend,
+                transport,
+                record_generic_motion_events: false,
+                recording_mode,
+                event_recording_duration_secs: 60,
+                event_pre_recording_duration_secs: 0,
+                event_recording_stream: Default::default(),
+                recorded_audio: Default::default(),
+                live_audio: Default::default(),
+            };
+        let battery_cfg = make_camera(
+            battery_ip,
+            CameraBackend::ReoProto,
+            CameraTransport::Udp,
+            CameraRecordingMode::EventOnly,
+        );
+        let wired_cfg = make_camera(
+            wired_ip,
+            CameraBackend::Retina,
+            CameraTransport::Tcp,
+            CameraRecordingMode::EventOnly,
+        );
+        let camera_configs =
+            HashMap::from([("cameras".to_owned(), vec![battery_cfg.clone(), wired_cfg])]);
+        let state = ServerState::new(
+            &config,
+            &camera_configs,
+            &HashMap::new(),
+            &StorageConfig::default(),
+            RecordingDemand::new(TEST_RECORDING_DEMAND_GRACE),
+            WebRtc::new(),
+        );
+
+        let battery_entry = state.camera(&battery_ip.to_string()).unwrap();
+        assert!(battery_entry.sleep_when_idle);
+        let wired_entry = state.camera(&wired_ip.to_string()).unwrap();
+        assert!(!wired_entry.sleep_when_idle);
+
+        // Runtime camera rebuild (as in start_runtime_camera) preserves sleep_when_idle on Reolink battery.
+        let rebuilt_battery = camera_entry(&battery_cfg, None);
+        assert!(!rebuilt_battery.sleep_when_idle);
+        state.upsert_camera(rebuilt_battery);
+        assert!(
+            state
+                .camera(&battery_ip.to_string())
+                .unwrap()
+                .sleep_when_idle
+        );
+
+        // Default backend="auto", transport="tcp" Reolink camera is eligible when not continuously recording.
+        let mut auto_tcp_cfg = make_camera(
+            battery_ip,
+            CameraBackend::Auto,
+            CameraTransport::Tcp,
+            CameraRecordingMode::EventOnly,
+        );
+        auto_tcp_cfg.manufacturer = Some("Reolink".to_owned());
+        let auto_tcp_entry = camera_entry(&auto_tcp_cfg, None);
+        assert!(ServerState::is_reolink_battery_capable(&auto_tcp_entry));
+
+        // Manual RTSP URL on backend="auto" routes to Retina, so it must NOT be sleep-eligible.
+        let mut manual_rtsp_cfg = auto_tcp_cfg;
+        manual_rtsp_cfg.main_rtsp_url = Some("rtsp://192.0.2.21/h264Preview_01_main".to_owned());
+        let manual_rtsp_entry = camera_entry(&manual_rtsp_cfg, None);
+        assert!(!ServerState::is_reolink_battery_capable(&manual_rtsp_entry));
+
+        // backend="retina", transport="udp" Reolink camera must NOT be sleep-eligible.
+        let mut retina_udp_cfg = make_camera(
+            battery_ip,
+            CameraBackend::Retina,
+            CameraTransport::Udp,
+            CameraRecordingMode::EventOnly,
+        );
+        retina_udp_cfg.manufacturer = Some("Reolink".to_owned());
+        let retina_udp_entry = camera_entry(&retina_udp_cfg, None);
+        assert!(!ServerState::is_reolink_battery_capable(&retina_udp_entry));
+
+        // Continuous recording modes must never enable sleep_when_idle.
+        for continuous_mode in [
+            CameraRecordingMode::Sub,
+            CameraRecordingMode::Main,
+            CameraRecordingMode::Both,
+            CameraRecordingMode::EventBoost,
+        ] {
+            let continuous_cfg = make_camera(
+                battery_ip,
+                CameraBackend::ReoProto,
+                CameraTransport::Udp,
+                continuous_mode,
+            );
+            assert!(
+                !ServerState::is_reolink_battery_capable(&camera_entry(&continuous_cfg, None)),
+                "continuous mode {continuous_mode:?} must not enable sleep_when_idle"
+            );
+        }
+
+        // Converting a camera to wired RTSP clears sleep_when_idle.
+        let converted_to_wired = make_camera(
+            battery_ip,
+            CameraBackend::Retina,
+            CameraTransport::Tcp,
+            CameraRecordingMode::EventOnly,
+        );
+        state.upsert_camera(camera_entry(&converted_to_wired, None));
+        assert!(
+            !state
+                .camera(&battery_ip.to_string())
+                .unwrap()
+                .sleep_when_idle
+        );
+    }
+
+    #[test]
+    fn reconnecting_and_degraded_battery_cameras_do_not_mask_as_sleeping() {
+        let state = media_test_state();
+        let mut camera = state.camera_entries().remove(0);
+        camera.sleep_when_idle = true;
+        camera.configuration.recording_mode = CameraRecordingMode::EventOnly;
+
+        for (lifecycle, last_error, expected_state) in [
+            (
+                CameraLifecycle::Reconnecting,
+                Some("401 unauthorized".to_owned()),
+                CameraHealthState::Offline,
+            ),
+            (
+                CameraLifecycle::Degraded,
+                Some("sub stream failed".to_owned()),
+                CameraHealthState::Stale,
+            ),
+        ] {
+            let router_status = CameraStatus {
+                id: crate::api::CameraId::new("front-door"),
+                lifecycle,
+                expected_streams: vec!["main".into()],
+                connected_streams: if lifecycle == CameraLifecycle::Degraded {
+                    vec!["main".into()]
+                } else {
+                    Vec::new()
+                },
+                last_error,
+            };
+            let context = CameraProjectionContext {
+                router_status: Some(&router_status),
+                recording_health: &HashMap::new(),
+                battery_wake: None,
+                storage_config: &state.storage_config,
+                uptime_seconds: 3_600,
+                session_grace: false,
+            };
+            let snapshot =
+                project_camera_snapshot(&camera, state.camera_info(&camera), Vec::new(), &context);
+            assert_eq!(snapshot.dimensions.battery_sleeping, Some(false));
+            assert_ne!(
+                snapshot.reason,
+                crate::health::CameraHealthReason::BatterySleeping
+            );
+            assert_eq!(snapshot.state, expected_state);
+        }
+
+        let idle_context = CameraProjectionContext {
+            router_status: None,
+            recording_health: &HashMap::new(),
+            battery_wake: None,
+            storage_config: &state.storage_config,
+            uptime_seconds: 3_600,
+            session_grace: false,
+        };
+        let sleeping = project_camera_snapshot(
+            &camera,
+            state.camera_info(&camera),
+            Vec::new(),
+            &idle_context,
+        );
+        assert_eq!(sleeping.dimensions.battery_sleeping, Some(true));
+        assert_eq!(sleeping.state, CameraHealthState::Stopped);
+        assert_eq!(
+            sleeping.reason,
+            crate::health::CameraHealthReason::BatterySleeping
+        );
     }
 
     #[test]
@@ -15999,6 +16599,16 @@ mod tests {
                 .iter()
                 .any(|issue| issue.message.contains("maximum frame gap is 2501 ms"))
         );
+    }
+
+    #[test]
+    fn frame_rate_health_tolerates_night_shutter_halving_and_flags_severe_drops() {
+        assert!(is_frame_rate_healthy(12.5, 25.0));
+        assert!(is_frame_rate_healthy(10.0, 25.0));
+        assert!(!is_frame_rate_healthy(9.9, 25.0));
+        assert!(is_frame_rate_healthy(0.0, 0.0));
+        assert!(is_frame_rate_healthy(0.0, f64::NAN));
+        assert!(!is_frame_rate_healthy(f64::NAN, 25.0));
     }
 
     #[test]
@@ -25647,6 +26257,7 @@ mod tests {
             battery_wake: None,
             storage_config: &storage,
             uptime_seconds: 10,
+            session_grace: false,
         };
         let info = state.camera_info(&refreshed);
         let health = project_camera_snapshot(&refreshed, info, vec![stream], &context);
@@ -25870,6 +26481,36 @@ mod tests {
                 "free-text search '{non_camera_query}' should not match untagged events"
             );
         }
+
+        // Single-word camera tokens ("argus" -> "Argus Solar") match camera names without
+        // letting generic event kinds ("person") hijack cross-camera event queries.
+        let argus = test_camera_config("192.0.2.30", Some("Argus Solar"), CameraBackend::Auto);
+        let person_named =
+            test_camera_config("192.0.2.31", Some("Person Porch"), CameraBackend::Auto);
+        let name_state = ServerState::new(
+            &config,
+            &HashMap::from([("cameras".to_owned(), vec![argus, person_named])]),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        );
+        assert_eq!(
+            matching_camera_source_ids(
+                &name_state,
+                &["192.0.2.30".to_owned(), "192.0.2.31".to_owned()],
+                &normalize_camera_query_text("Argus"),
+            ),
+            vec!["192.0.2.30".to_owned()]
+        );
+        assert!(
+            matching_camera_source_ids(
+                &name_state,
+                &["192.0.2.30".to_owned(), "192.0.2.31".to_owned()],
+                &normalize_camera_query_text("person"),
+            )
+            .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&directory);
     }
@@ -26114,6 +26755,7 @@ mod tests {
             },
             groups: vec!["cameras".to_owned()],
             battery_uid: None,
+            sleep_when_idle: false,
             recording_label: "back-yard".to_owned(),
             control: None,
             control_revision: Arc::new(()),

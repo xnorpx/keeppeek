@@ -2094,3 +2094,15 @@ When `[mcp].enabled` remains `true` for at least 7 days (`604,800` seconds) with
 `long_enabled_warning_silenced = true`, `ServerHealthSnapshot.issues` includes an Administrator-only
 warning issue (`severity = "warning"`, `scope = "mcp"`). Non-admin `User` health snapshots omit
 `scope = "mcp"` issues and recompute `status` without them.
+
+## Camera Still Snapshot (`CameraControlCommand.get_snapshot`)
+
+Clients with `AccessRole::User` permission for a camera may request a bounded still image over the
+WebRTC control channel using `CameraControlCommand.get_snapshot` (tag `7`), addressed by stable
+`source_id` and optional `max_dimension` (`160..=1280`, default `640`). KeepPeek enforces
+camera-access authorization and fail-closed privacy checks before and after capture, returns
+`Ok.camera_snapshot_result` (tag `54`) with an encoded `image/jpeg` `payload` bounded to `<= 48 KiB`
+so the serialized `ControlEnvelope` fits comfortably inside the 64 KiB control-channel limit, and
+coalesces concurrent or repeated requests within a single-flight server cache (`605` seconds for
+battery-powered `sleep_when_idle` cameras and `10` seconds for wired cameras) so periodic
+dashboard polling wakes a sleeping camera at most once every ~10 minutes.

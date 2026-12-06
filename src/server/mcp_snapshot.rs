@@ -26,6 +26,7 @@ const RAW_SNAPSHOT_BYTES_MAX: usize = 8 * 1_024 * 1_024;
 const DECODE_DIMENSION_MAX: u32 = 8_192;
 const DECODE_ALLOC_BYTES_MAX: u64 = 64 * 1_024 * 1_024;
 const SNAPSHOT_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const SNAPSHOT_BCUDP_TIMEOUT: Duration = Duration::from_secs(12);
 const LATEST_EVENT_LOOKBACK_MS: i64 = 7 * 86_400_000;
 const LATEST_EVENT_SCAN_MAX: usize = 64;
 const JPEG_QUALITY_STEPS: [u8; 5] = [85, 70, 55, 40, 25];
@@ -142,9 +143,9 @@ pub(super) struct ProcessedSnapshot {
     pub(super) jpeg_bytes: Vec<u8>,
 }
 
-struct CapturedFrame {
-    jpeg_bytes: Vec<u8>,
-    source: &'static str,
+pub(super) struct CapturedFrame {
+    pub(super) jpeg_bytes: Vec<u8>,
+    pub(super) source: &'static str,
 }
 
 /// Captures one privacy-gated, resized JPEG snapshot for an authorized camera.
@@ -284,7 +285,7 @@ fn privacy_denied_error() -> ControlCommandError {
     )
 }
 
-fn remaining_budget(deadline: Instant) -> Result<Duration, ControlCommandError> {
+pub(super) fn remaining_budget(deadline: Instant) -> Result<Duration, ControlCommandError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(ControlCommandError::new(
@@ -303,14 +304,15 @@ fn acquire_frame(
     deadline: Instant,
 ) -> Result<CapturedFrame, ControlCommandError> {
     remaining_budget(deadline)?;
+    let shutdown = state.shutdown_token();
     match preference {
-        SourcePreference::Isapi => capture_isapi_frame(camera, deadline),
-        SourcePreference::Dahua => capture_dahua_frame(camera, deadline),
-        SourcePreference::Reolink => capture_reolink_frame(camera, deadline),
+        SourcePreference::Isapi => capture_isapi_frame(camera, deadline, shutdown),
+        SourcePreference::Dahua => capture_dahua_frame(camera, deadline, shutdown),
+        SourcePreference::Reolink => capture_reolink_frame(state, camera, deadline, shutdown),
         SourcePreference::Onvif => capture_onvif_frame(camera, deadline),
         SourcePreference::LatestEvent => capture_latest_event_frame(state, &camera.info.id),
-        SourcePreference::Live => capture_live_frame(camera, deadline),
-        SourcePreference::Auto => match capture_live_frame(camera, deadline) {
+        SourcePreference::Live => capture_live_frame(state, camera, deadline, shutdown),
+        SourcePreference::Auto => match capture_live_frame(state, camera, deadline, shutdown) {
             Ok(frame) => Ok(frame),
             Err(error) if error._http_status == 504 => Err(error),
             Err(_) => {
@@ -321,21 +323,31 @@ fn acquire_frame(
     }
 }
 
-fn capture_live_frame(
+pub(super) fn capture_live_frame(
+    state: &ServerState,
     camera: &CameraEntry,
     deadline: Instant,
+    shutdown: Option<&crate::shutdown::Shutdown>,
 ) -> Result<CapturedFrame, ControlCommandError> {
-    for capture in [
-        capture_isapi_frame,
-        capture_dahua_frame,
-        capture_reolink_frame,
-        capture_onvif_frame,
-    ] {
-        match capture(camera, deadline) {
-            Ok(frame) => return Ok(frame),
-            Err(error) if error._http_status == 504 => return Err(error),
-            Err(_) => {}
-        }
+    match capture_isapi_frame(camera, deadline, shutdown) {
+        Ok(frame) => return Ok(frame),
+        Err(error) if error._http_status == 504 => return Err(error),
+        Err(_) => {}
+    }
+    match capture_dahua_frame(camera, deadline, shutdown) {
+        Ok(frame) => return Ok(frame),
+        Err(error) if error._http_status == 504 => return Err(error),
+        Err(_) => {}
+    }
+    match capture_reolink_frame(state, camera, deadline, shutdown) {
+        Ok(frame) => return Ok(frame),
+        Err(error) if error._http_status == 504 => return Err(error),
+        Err(_) => {}
+    }
+    match capture_onvif_frame(camera, deadline) {
+        Ok(frame) => return Ok(frame),
+        Err(error) if error._http_status == 504 => return Err(error),
+        Err(_) => {}
     }
     Err(ControlCommandError::new(
         proto::ErrorCode::Unavailable,
@@ -347,6 +359,7 @@ fn capture_live_frame(
 fn capture_dahua_frame(
     camera: &CameraEntry,
     deadline: Instant,
+    shutdown: Option<&crate::shutdown::Shutdown>,
 ) -> Result<CapturedFrame, ControlCommandError> {
     let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     let route = super::camera_control::dahua_route(camera).ok_or_else(|| {
@@ -356,6 +369,7 @@ fn capture_dahua_frame(
             "Dahua snapshot is not available for this camera",
         )
     })?;
+    let shutdown_flag = shutdown.cloned();
     let mut client = ::dahua::blocking::Client::builder(
         &route.origin,
         ::dahua::Credentials::new(
@@ -364,7 +378,12 @@ fn capture_dahua_frame(
         ),
     )
     .idle_timeout(timeout)
-    .cancelled(move || Instant::now() >= deadline)
+    .cancelled(move || {
+        Instant::now() >= deadline
+            || shutdown_flag
+                .as_ref()
+                .is_some_and(crate::shutdown::Shutdown::is_cancelled)
+    })
     .build()
     .map_err(|_| {
         ControlCommandError::new(
@@ -397,6 +416,7 @@ fn capture_dahua_frame(
 fn capture_isapi_frame(
     camera: &CameraEntry,
     deadline: Instant,
+    shutdown: Option<&crate::shutdown::Shutdown>,
 ) -> Result<CapturedFrame, ControlCommandError> {
     let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     let route = crate::isapi::Route::for_control(
@@ -411,6 +431,7 @@ fn capture_isapi_frame(
             "ISAPI snapshot is not available for this camera",
         )
     })?;
+    let shutdown_flag = shutdown.cloned();
     let mut client = ::isapi::blocking::Client::builder(
         &route.origin,
         ::isapi::Credentials::new(
@@ -419,7 +440,12 @@ fn capture_isapi_frame(
         ),
     )
     .idle_timeout(timeout)
-    .cancelled(move || Instant::now() >= deadline)
+    .cancelled(move || {
+        Instant::now() >= deadline
+            || shutdown_flag
+                .as_ref()
+                .is_some_and(crate::shutdown::Shutdown::is_cancelled)
+    })
     .build()
     .map_err(|_| {
         ControlCommandError::new(
@@ -447,10 +473,11 @@ fn capture_isapi_frame(
 }
 
 fn capture_reolink_frame(
+    state: &ServerState,
     camera: &CameraEntry,
     deadline: Instant,
+    shutdown: Option<&crate::shutdown::Shutdown>,
 ) -> Result<CapturedFrame, ControlCommandError> {
-    let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     if !camera.info.is_reolink {
         return Err(ControlCommandError::new(
             proto::ErrorCode::Unavailable,
@@ -458,6 +485,48 @@ fn capture_reolink_frame(
             "Reolink snapshot is not available for this camera",
         ));
     }
+    if shutdown.is_some_and(crate::shutdown::Shutdown::is_cancelled) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Reolink snapshot cancelled during shutdown",
+        ));
+    }
+    if super::camera_control::is_reolink_bcudp(camera) {
+        let timeout = remaining_budget(deadline)?.min(SNAPSHOT_BCUDP_TIMEOUT);
+        let mut options = crate::reolink::ReolinkProbeOptions::new(
+            camera.configuration.ip,
+            camera.configuration.transport,
+            camera.configuration.username.clone(),
+            camera.configuration.password.clone(),
+        );
+        options.uid = camera
+            .battery_uid
+            .clone()
+            .or_else(|| camera.configuration.uid.clone());
+        options.timeout = timeout;
+        let fallback_shutdown = shutdown.is_none().then(crate::shutdown::Shutdown::new);
+        let shutdown_ref = shutdown
+            .or(fallback_shutdown.as_ref())
+            .expect("fallback shutdown initialized when caller shutdown is None");
+        let bytes = crate::reolink::grab_baichuan_snapshot(
+            &options,
+            state.battery_wake.as_ref(),
+            shutdown_ref,
+        )
+        .map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                503,
+                "Reolink BCUDP snapshot capture failed",
+            )
+        })?;
+        return Ok(CapturedFrame {
+            jpeg_bytes: bytes,
+            source: "reolink_bcudp",
+        });
+    }
+    let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     let (ip, http_port, username, password) = camera.control.as_ref().map_or_else(
         || {
             (
@@ -566,7 +635,7 @@ fn capture_onvif_frame(
     })
 }
 
-fn capture_latest_event_frame(
+pub(super) fn capture_latest_event_frame(
     state: &ServerState,
     camera_id: &str,
 ) -> Result<CapturedFrame, ControlCommandError> {

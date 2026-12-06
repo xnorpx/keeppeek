@@ -148,10 +148,20 @@ pub enum Command {
     Recording(crate::recording::RecordingCommand),
     /// Notification / output device command.
     Notification(crate::notification::NotificationCommand),
+    /// Raw XML command (for channel-scoped or untyped modern Baichuan reads/writes).
+    RawXml {
+        msg_id: u32,
+        channel: Option<u8>,
+        body: Vec<u8>,
+    },
 }
 
 /// Events emitted by the session.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "preserving existing Event variants without extra indirection"
+)]
 pub enum Event<'buf> {
     /// Keepalive timer expired with no activity (stream watchdog).
     SessionTimeout,
@@ -232,6 +242,12 @@ pub enum Event<'buf> {
     Recording(crate::recording::RecordingEvent),
     /// Notification / output device event from domain module.
     Notification(crate::notification::NotificationEvent),
+    /// Raw XML response payload correlated to a `Command::RawXml` request.
+    RawXml {
+        msg_id: u32,
+        msg_num: u16,
+        body: &'buf [u8],
+    },
     /// Binary file data from recording playback.
     FileData { data: &'buf [u8] },
     /// Binary thumbnail data from recording thumbnail request.
@@ -315,6 +331,42 @@ fn snapshot_extension_is_binary(extension: &[u8]) -> Result<bool, BcError> {
         }
     })?;
     Ok(binary)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct StreamExtensionMeta {
+    encrypt_len: Option<usize>,
+    binary_data: bool,
+    has_check_pos: bool,
+}
+
+impl StreamExtensionMeta {
+    const fn is_media_extension(self) -> bool {
+        self.binary_data || self.encrypt_len.is_some() || self.has_check_pos
+    }
+}
+
+fn parse_stream_extension(extension: &[u8]) -> StreamExtensionMeta {
+    let mut meta = StreamExtensionMeta::default();
+    if extension.is_empty() {
+        return meta;
+    }
+    // Ignore parse errors when cameras include trailing bytes after </Extension>.
+    let _ = crate::xml::parse_xml(extension, |name, text| match name {
+        "encryptLen" => {
+            if let Ok(len) = text.trim().parse::<usize>() {
+                meta.encrypt_len = Some(len);
+            }
+        }
+        "binaryData" | "binary" => {
+            meta.binary_data = text.trim() == "1" || text.trim().eq_ignore_ascii_case("true");
+        }
+        "checkPos" => {
+            meta.has_check_pos = true;
+        }
+        _ => {}
+    });
+    meta
 }
 
 fn payload_range(
@@ -436,6 +488,11 @@ enum EventKind {
     RecordingResponse(crate::recording::RecordingResponseKind),
     /// Notification domain response (lazy-parsed at poll_output time).
     NotificationResponse(crate::notification::NotificationResponseKind),
+    /// Raw XML payload correlated to a `Command::RawXml` request.
+    RawXml {
+        msg_id: u32,
+        msg_num: u16,
+    },
     /// Binary file data from recording playback.
     FileData,
     /// Binary thumbnail data.
@@ -448,6 +505,7 @@ enum PendingCommandKind {
     ReadTalkAbility(u8),
     Ping,
     Snapshot,
+    RawXml,
 }
 
 /// Diagnostic counters for tracking frame delivery and losses.
@@ -553,7 +611,7 @@ pub struct BcSession {
     video_accums: HashMap<u32, VideoAccum>,
     video_timestamps: HashMap<u32, MicrosecondTimeline>,
     audio_accums: HashMap<u32, AudioAccum>,
-    header_carry: Vec<u8>,
+    header_carry: HashMap<u32, Vec<u8>>,
     /// Staging buffer for completed media and snapshot data (referenced by
     /// PendingEvents that have from_media=true). Cleared when all pending events are drained.
     media_out: Vec<u8>,
@@ -611,7 +669,7 @@ impl BcSession {
             video_accums: HashMap::new(),
             video_timestamps: HashMap::new(),
             audio_accums: HashMap::new(),
-            header_carry: Vec::new(),
+            header_carry: HashMap::new(),
             media_out: Vec::new(),
             snapshot_accum: None,
             snapshot_in_flight: false,
@@ -685,6 +743,7 @@ impl BcSession {
             let needs_buf = matches!(
                 ev.kind,
                 EventKind::Unhandled { .. }
+                    | EventKind::RawXml { .. }
                     | EventKind::VideoFrame { .. }
                     | EventKind::AudioFrame { .. }
                     | EventKind::SnapshotData
@@ -843,6 +902,18 @@ impl BcSession {
                     let body = &self.recv_buf[ev.body_start..ev.body_start + ev.body_len];
                     Event::Notification(crate::notification::parse_response(nk, body)?)
                 }
+                EventKind::RawXml { msg_id, msg_num } => {
+                    if ev.body_len > 0 {
+                        buf[..ev.body_len].copy_from_slice(
+                            &self.recv_buf[ev.body_start..ev.body_start + ev.body_len],
+                        );
+                    }
+                    Event::RawXml {
+                        msg_id,
+                        msg_num,
+                        body: &buf[..ev.body_len],
+                    }
+                }
                 EventKind::FileData => {
                     buf[..ev.body_len].copy_from_slice(
                         &self.recv_buf[ev.body_start..ev.body_start + ev.body_len],
@@ -932,6 +1003,11 @@ impl BcSession {
             Command::Alarm(ac) => self.send_alarm_command(&ac),
             Command::Recording(rc) => self.send_recording_command(&rc),
             Command::Notification(nc) => self.send_notification_command(&nc),
+            Command::RawXml {
+                msg_id,
+                channel,
+                body,
+            } => self.send_raw_xml_command(msg_id, channel, &body),
         }
     }
 
@@ -1014,32 +1090,66 @@ impl BcSession {
         //    — same FullAes exception
         // Note: stream XML ack responses ARE encrypted and must be decrypted.
         let full_aes = matches!(self.encryption, EncryptionMode::FullAes);
-        let skip_decrypt = header.msg_id == crate::COMMAND_LOGIN
-            || (is_media_body && !full_aes)
-            || (header.msg_id == crate::COMMAND_SNAP && header.is_binary() && !full_aes)
-            || (header.msg_id == crate::COMMAND_STREAM
-                && !(self.video_accums.is_empty()
-                    && self.audio_accums.is_empty()
-                    && self.header_carry.is_empty())
-                && !full_aes);
-        if body_len > 0 && !skip_decrypt {
+        let stream_ext_len = if header.msg_id == crate::COMMAND_STREAM {
+            header
+                .extension
+                .map(|v| v as usize)
+                .filter(|&len| len > 0 && len < body_len)
+        } else {
+            None
+        };
+        let mut skip_decrypt = false;
+        if let Some(ext_len) = stream_ext_len {
             let channel_id = (header.encryption_offset & 0xFF) as u8;
-            if header.msg_id == crate::COMMAND_SNAP
-                && !header.is_binary()
-                && !full_aes
-                && self.snapshot_accum.is_some()
-                && header.extension.unwrap_or(0) == 0
-            {
-            } else if header.msg_id == crate::COMMAND_SNAP
-                && !header.is_binary()
-                && !full_aes
-                && let Some(offset) = header.extension
-                && offset > 0
-                && offset < body_len as u32
-            {
-                self.decrypt_body(body_start, offset as usize, channel_id, None);
-            } else {
-                self.decrypt_body(body_start, body_len, channel_id, header.extension);
+            // Decrypt only the Extension XML first so <encryptLen> governs payload decryption.
+            self.decrypt_body(body_start, ext_len, channel_id, None);
+            let ext_meta = parse_stream_extension(&self.recv_buf[body_start..body_start + ext_len]);
+            let payload_start = body_start + ext_len;
+            let payload_len = body_len - ext_len;
+            if let Some(enc_len) = ext_meta.encrypt_len {
+                let to_decrypt = enc_len.min(payload_len);
+                if to_decrypt > 0 {
+                    self.decrypt_body(payload_start, to_decrypt, channel_id, None);
+                }
+            } else if !ext_meta.is_media_extension() {
+                let payload_is_media =
+                    media_frame_offset(&self.recv_buf[payload_start..payload_start + payload_len])
+                        .is_some();
+                if !payload_is_media || full_aes {
+                    self.decrypt_body(payload_start, payload_len, channel_id, None);
+                }
+            }
+            if ext_meta.is_media_extension() {
+                skip_decrypt = true;
+            }
+        } else {
+            skip_decrypt = header.msg_id == crate::COMMAND_LOGIN
+                || (is_media_body && !full_aes)
+                || (header.msg_id == crate::COMMAND_SNAP && header.is_binary() && !full_aes)
+                || (header.msg_id == crate::COMMAND_STREAM
+                    && !(self.video_accums.is_empty()
+                        && self.audio_accums.is_empty()
+                        && self.header_carry.is_empty())
+                    && !full_aes);
+            if body_len > 0 && !skip_decrypt {
+                let channel_id = (header.encryption_offset & 0xFF) as u8;
+                if header.msg_id == crate::COMMAND_SNAP
+                    && !header.is_binary()
+                    && !full_aes
+                    && self.snapshot_accum.is_some()
+                    && header.extension.unwrap_or(0) == 0
+                {
+                } else if header.msg_id == crate::COMMAND_SNAP
+                    && !header.is_binary()
+                    && !full_aes
+                    && let Some(offset) = header.extension
+                    && offset > 0
+                    && offset < body_len as u32
+                {
+                    self.decrypt_body(body_start, offset as usize, channel_id, None);
+                } else {
+                    self.decrypt_body(body_start, body_len, channel_id, header.extension);
+                }
             }
         }
         if tracing::enabled!(tracing::Level::TRACE)
@@ -1092,6 +1202,18 @@ impl BcSession {
                     payload_len,
                 ));
             }
+            return Ok(());
+        }
+
+        if matches!(pending_command, Some(PendingCommandKind::RawXml)) {
+            self.pending.push(PendingEvent::new(
+                EventKind::RawXml {
+                    msg_id: header.msg_id,
+                    msg_num: header.message_number(),
+                },
+                payload_start,
+                payload_len,
+            ));
             return Ok(());
         }
 
@@ -1356,6 +1478,16 @@ impl BcSession {
             .retain(|_, kind| *kind != PendingCommandKind::Snapshot);
     }
 
+    fn has_active_stream_state(&self, stream_id: u32) -> bool {
+        let has_carry = self.header_carry.contains_key(&stream_id)
+            || (stream_id == 0 && self.header_carry.len() == 1);
+        let has_video = self.video_accums.contains_key(&stream_id)
+            || (stream_id == 0 && self.video_accums.len() == 1);
+        let has_audio = self.audio_accums.contains_key(&stream_id)
+            || (stream_id == 0 && self.audio_accums.len() == 1);
+        has_carry || has_video || has_audio
+    }
+
     /// Route a COMMAND_STREAM message body: detect media frames, XML acks,
     /// or continuation data for an in-progress chunked video frame.
     fn dispatch_stream(
@@ -1369,10 +1501,27 @@ impl BcSession {
             return Ok(());
         }
 
+        // Strip leading <Extension> XML before checking carry, media magic, or continuations.
+        if let Some(offset) = payload_offset.map(|v| v as usize)
+            && offset > 0
+            && offset < body_len
+            && self.recv_buf[body_start] == b'<'
+        {
+            let ext_meta = parse_stream_extension(&self.recv_buf[body_start..body_start + offset]);
+            let payload_start = body_start + offset;
+            let payload_len = body_len - offset;
+            if ext_meta.is_media_extension()
+                || self.recv_buf[payload_start] != b'<'
+                || self.has_active_stream_state(stream_id)
+            {
+                return self.dispatch_stream(payload_start, payload_len, stream_id, None);
+            }
+        }
+
         // A header that ran past the end of the previous message must be completed
         // before anything else: the bytes in front of this body are its remainder.
-        if !self.header_carry.is_empty() {
-            return self.resume_header_carry(body_start, body_len, stream_id, payload_offset);
+        if let Some(carry_key) = self.header_carry_key(stream_id, body_start) {
+            return self.resume_header_carry(carry_key, body_start, body_len, stream_id);
         }
 
         // Check for media frame magic at start of body. A new frame outranks the
@@ -1394,13 +1543,7 @@ impl BcSession {
         // priority — raw H264 bytes can start with 0x3C ('<', NAL FU-A) which
         // would otherwise be misidentified as XML.
         if let Some(key) = self.pending_audio_key() {
-            return self.append_audio_continuation(
-                key,
-                body_start,
-                body_len,
-                stream_id,
-                payload_offset,
-            );
+            return self.append_audio_continuation(key, body_start, body_len, stream_id);
         }
         let accum_key = if self.video_accums.contains_key(&stream_id) {
             Some(stream_id)
@@ -1419,27 +1562,7 @@ impl BcSession {
             None
         };
         if let Some(accum_key) = accum_key {
-            let accum = self.video_accums.get_mut(&accum_key).unwrap();
-            let needed = accum.expected_data_len.saturating_sub(accum.data.len());
-            let padding = padding_len(accum.expected_data_len);
-            let to_copy = body_len.min(needed);
-            accum
-                .data
-                .extend_from_slice(&self.recv_buf[body_start..body_start + to_copy]);
-            self.stats.continuation_chunks += 1;
-            self.try_complete_video_accum(accum_key)?;
-
-            // If the continuation chunk had more data than needed to complete
-            // the frame, the excess contains the next frame(s). Dispatch them.
-            if to_copy < body_len {
-                let padding_to_skip = padding.min(body_len - to_copy);
-                let rest_start = body_start + to_copy + padding_to_skip;
-                let rest_len = body_len - to_copy - padding_to_skip;
-                if rest_len > 0 {
-                    return self.dispatch_stream(rest_start, rest_len, stream_id, payload_offset);
-                }
-            }
-            return Ok(());
+            return self.append_video_continuation(accum_key, body_start, body_len, stream_id);
         }
 
         // Check for XML ack (e.g. stream started response) — only when NOT
@@ -1464,12 +1587,7 @@ impl BcSession {
         }
 
         if let Some(offset) = find_media_magic(&self.recv_buf[body_start..body_start + body_len]) {
-            return self.dispatch_stream(
-                body_start + offset,
-                body_len - offset,
-                stream_id,
-                payload_offset,
-            );
+            return self.dispatch_stream(body_start + offset, body_len - offset, stream_id, None);
         }
 
         self.stats.stream_bodies_unrecognized += 1;
@@ -1502,7 +1620,7 @@ impl BcSession {
                 let (info, consumed) = match crate::media::parse_stream_metadata(body) {
                     Ok(v) => v,
                     Err(BcError::Incomplete) => {
-                        self.stash_header_carry(body_start, body_len);
+                        self.stash_header_carry(stream_id, body_start, body_len);
                         return Ok(());
                     }
                     Err(e) => return Err(e),
@@ -1531,7 +1649,7 @@ impl BcSession {
                     match crate::media::parse_video_header(body) {
                         Ok(v) => v,
                         Err(BcError::Incomplete) => {
-                            self.stash_header_carry(body_start, body_len);
+                            self.stash_header_carry(stream_id, body_start, body_len);
                             return Ok(());
                         }
                         Err(e) => return Err(e),
@@ -1541,7 +1659,7 @@ impl BcSession {
                 // includes the variable-length extension, which can land in the next
                 // message. Consuming it here would splice header bytes into the payload.
                 if body_len < header_total {
-                    self.stash_header_carry(body_start, body_len);
+                    self.stash_header_carry(stream_id, body_start, body_len);
                     return Ok(());
                 }
 
@@ -1615,7 +1733,7 @@ impl BcSession {
                 let (codec, data_len, header_len) = match parsed {
                     Ok(v) => v,
                     Err(BcError::Incomplete) => {
-                        self.stash_header_carry(body_start, body_len);
+                        self.stash_header_carry(stream_id, body_start, body_len);
                         return Ok(());
                     }
                     Err(e) => return Err(e),
@@ -1781,33 +1899,49 @@ impl BcSession {
             self.stats.video_accum_abandoned += 1;
         }
         self.audio_accums.remove(&key);
+        self.header_carry.remove(&key);
+    }
+
+    fn header_carry_key(&self, stream_id: u32, body_start: usize) -> Option<u32> {
+        if stream_id == 0 && self.recv_buf[body_start] == b'<' {
+            return None;
+        }
+        if self.header_carry.contains_key(&stream_id) {
+            Some(stream_id)
+        } else if stream_id == 0 && self.header_carry.len() == 1 {
+            self.header_carry.keys().next().copied()
+        } else {
+            None
+        }
     }
 
     /// Retain a frame header that ran past the end of its message so it can be
     /// completed once the next message arrives.
-    fn stash_header_carry(&mut self, body_start: usize, body_len: usize) {
+    fn stash_header_carry(&mut self, stream_id: u32, body_start: usize, body_len: usize) {
         if body_len == 0 || body_len > MAX_MEDIA_HEADER {
             self.stats.stream_bodies_unrecognized += 1;
             return;
         }
-        self.header_carry.clear();
-        self.header_carry
-            .extend_from_slice(&self.recv_buf[body_start..body_start + body_len]);
+        let mut carry = Vec::with_capacity(body_len);
+        carry.extend_from_slice(&self.recv_buf[body_start..body_start + body_len]);
+        self.header_carry.insert(stream_id, carry);
         self.stats.split_headers += 1;
     }
 
-    /// Complete a frame header that straddled a message boundary, then hand the
-    /// rest of the body back to the normal continuation path.
+    /// Complete a frame header that straddled a message boundary and route its
+    /// post-header bytes directly to the matching accumulator.
     fn resume_header_carry(
         &mut self,
+        carry_key: u32,
         body_start: usize,
         body_len: usize,
         stream_id: u32,
-        payload_offset: Option<u32>,
     ) -> Result<(), BcError> {
         use crate::media::MediaMagic;
 
-        let mut carry = std::mem::take(&mut self.header_carry);
+        let Some(mut carry) = self.header_carry.remove(&carry_key) else {
+            return Ok(());
+        };
         let carry_len = carry.len();
         let take = body_len.min(MAX_MEDIA_HEADER.saturating_sub(carry_len));
         carry.extend_from_slice(&self.recv_buf[body_start..body_start + take]);
@@ -1818,120 +1952,211 @@ impl BcSession {
         };
 
         match magic {
-            MediaMagic::IFrame(channel) | MediaMagic::PFrame(channel) => {
-                let (codec, data_len, microseconds, header_total, stream_handle_hint) =
-                    match crate::media::parse_video_header(&carry) {
-                        Ok(v) => v,
-                        Err(BcError::Incomplete) => return self.keep_carry(carry),
-                        Err(e) => return Err(e),
-                    };
-                if header_total > MAX_MEDIA_HEADER {
-                    self.stats.stream_bodies_unrecognized += 1;
-                    return Ok(());
-                }
-                if carry.len() < header_total {
-                    return self.keep_carry(carry);
-                }
-
-                let resolved_stream_id =
-                    self.resolve_video_stream_id(stream_id, stream_handle_hint, channel, codec);
-                let accum_key = if stream_id != 0 {
-                    stream_id
-                } else {
-                    resolved_stream_id
-                };
-                self.discard_accums(accum_key);
-                self.video_accums.insert(
-                    accum_key,
-                    VideoAccum {
-                        stream_id: resolved_stream_id,
-                        channel,
-                        is_keyframe: matches!(magic, MediaMagic::IFrame(_)),
-                        codec,
-                        microseconds,
-                        expected_data_len: data_len as usize,
-                        data: Vec::new(),
-                    },
-                );
-                self.stats.video_accum_started += 1;
-
-                let consumed = header_total - carry_len;
-                self.dispatch_stream(
-                    body_start + consumed,
-                    body_len - consumed,
-                    stream_id,
-                    payload_offset,
-                )
-            }
-            MediaMagic::AacAudio | MediaMagic::AdpcmAudio => {
-                let parsed = if matches!(magic, MediaMagic::AacAudio) {
-                    crate::media::parse_aac_header(&carry).map(|(data_len, header_len)| {
-                        (crate::media::AudioCodec::Aac, data_len, header_len)
-                    })
-                } else {
-                    crate::media::parse_adpcm_header(&carry).map(|(data_len, header_len)| {
-                        (crate::media::AudioCodec::Adpcm, data_len, header_len)
-                    })
-                };
-                let (codec, data_len, header_len) = match parsed {
-                    Ok(v) => v,
-                    Err(BcError::Incomplete) => return self.keep_carry(carry),
-                    Err(e) => return Err(e),
-                };
-
-                self.discard_accums(stream_id);
-                let frame_end = header_len + data_len;
-                self.audio_accums.insert(
-                    stream_id,
-                    AudioAccum {
-                        stream_id,
-                        codec,
-                        expected_data_len: data_len,
-                        padding: crate::media::align8(frame_end) - frame_end,
-                        data: Vec::with_capacity(data_len),
-                    },
-                );
-                self.stats.audio_accum_started += 1;
-
-                let consumed = header_len - carry_len;
-                self.dispatch_stream(
-                    body_start + consumed,
-                    body_len - consumed,
-                    stream_id,
-                    payload_offset,
-                )
-            }
+            MediaMagic::IFrame(channel) | MediaMagic::PFrame(channel) => self.resume_video_carry(
+                carry_key,
+                carry,
+                carry_len,
+                matches!(magic, MediaMagic::IFrame(_)),
+                channel,
+                body_start,
+                body_len,
+                stream_id,
+            ),
+            MediaMagic::AacAudio | MediaMagic::AdpcmAudio => self.resume_audio_carry(
+                carry_key,
+                carry,
+                carry_len,
+                matches!(magic, MediaMagic::AacAudio),
+                body_start,
+                body_len,
+                stream_id,
+            ),
             MediaMagic::InfoV1 | MediaMagic::InfoV2 => {
-                let (info, consumed_total) = match crate::media::parse_stream_metadata(&carry) {
-                    Ok(v) => v,
-                    Err(BcError::Incomplete) => return self.keep_carry(carry),
-                    Err(e) => return Err(e),
-                };
-                self.last_stream_metadata = Some(info);
-                if !self.pending.is_full() {
-                    self.pending.push(PendingEvent::new(
-                        EventKind::MediaInfo { stream_id, info },
-                        0,
-                        0,
-                    ));
-                }
-                let consumed = crate::media::align8(consumed_total).saturating_sub(carry_len);
-                if consumed >= body_len {
-                    return Ok(());
-                }
-                self.dispatch_stream(
-                    body_start + consumed,
-                    body_len - consumed,
-                    stream_id,
-                    payload_offset,
-                )
+                self.resume_info_carry(carry_key, carry, carry_len, body_start, body_len, stream_id)
             }
         }
     }
 
-    fn keep_carry(&mut self, carry: Vec<u8>) -> Result<(), BcError> {
+    #[allow(clippy::too_many_arguments)]
+    fn resume_video_carry(
+        &mut self,
+        carry_key: u32,
+        carry: Vec<u8>,
+        carry_len: usize,
+        is_keyframe: bool,
+        channel: u8,
+        body_start: usize,
+        body_len: usize,
+        stream_id: u32,
+    ) -> Result<(), BcError> {
+        let (codec, data_len, microseconds, header_total, stream_handle_hint) =
+            match crate::media::parse_video_header(&carry) {
+                Ok(v) => v,
+                Err(BcError::Incomplete) => return self.keep_carry(carry_key, carry),
+                Err(_) => {
+                    self.stats.stream_bodies_unrecognized += 1;
+                    return Ok(());
+                }
+            };
+        if header_total > MAX_MEDIA_HEADER {
+            self.stats.stream_bodies_unrecognized += 1;
+            return Ok(());
+        }
+        if carry.len() < header_total {
+            return self.keep_carry(carry_key, carry);
+        }
+
+        let resolved_stream_id =
+            self.resolve_video_stream_id(stream_id, stream_handle_hint, channel, codec);
+        let accum_key = if stream_id != 0 {
+            stream_id
+        } else {
+            resolved_stream_id
+        };
+        self.discard_accums(accum_key);
+        self.video_accums.insert(
+            accum_key,
+            VideoAccum {
+                stream_id: resolved_stream_id,
+                channel,
+                is_keyframe,
+                codec,
+                microseconds,
+                expected_data_len: data_len as usize,
+                data: Vec::new(),
+            },
+        );
+        self.stats.video_accum_started += 1;
+
+        let consumed = header_total - carry_len;
+        self.append_video_continuation(
+            accum_key,
+            body_start + consumed,
+            body_len - consumed,
+            resolved_stream_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resume_audio_carry(
+        &mut self,
+        carry_key: u32,
+        carry: Vec<u8>,
+        carry_len: usize,
+        is_aac: bool,
+        body_start: usize,
+        body_len: usize,
+        stream_id: u32,
+    ) -> Result<(), BcError> {
+        let parsed = if is_aac {
+            crate::media::parse_aac_header(&carry)
+                .map(|(data_len, header_len)| (crate::media::AudioCodec::Aac, data_len, header_len))
+        } else {
+            crate::media::parse_adpcm_header(&carry).map(|(data_len, header_len)| {
+                (crate::media::AudioCodec::Adpcm, data_len, header_len)
+            })
+        };
+        let (codec, data_len, header_len) = match parsed {
+            Ok(v) => v,
+            Err(BcError::Incomplete) => return self.keep_carry(carry_key, carry),
+            Err(_) => {
+                self.stats.stream_bodies_unrecognized += 1;
+                return Ok(());
+            }
+        };
+
+        self.discard_accums(stream_id);
+        let frame_end = header_len + data_len;
+        self.audio_accums.insert(
+            stream_id,
+            AudioAccum {
+                stream_id,
+                codec,
+                expected_data_len: data_len,
+                padding: crate::media::align8(frame_end) - frame_end,
+                data: Vec::with_capacity(data_len),
+            },
+        );
+        self.stats.audio_accum_started += 1;
+
+        let consumed = header_len - carry_len;
+        self.append_audio_continuation(
+            stream_id,
+            body_start + consumed,
+            body_len - consumed,
+            stream_id,
+        )
+    }
+
+    fn resume_info_carry(
+        &mut self,
+        carry_key: u32,
+        carry: Vec<u8>,
+        carry_len: usize,
+        body_start: usize,
+        body_len: usize,
+        stream_id: u32,
+    ) -> Result<(), BcError> {
+        let (info, consumed_total) = match crate::media::parse_stream_metadata(&carry) {
+            Ok(v) => v,
+            Err(BcError::Incomplete) => return self.keep_carry(carry_key, carry),
+            Err(_) => {
+                self.stats.stream_bodies_unrecognized += 1;
+                return Ok(());
+            }
+        };
+        self.last_stream_metadata = Some(info);
+        if !self.pending.is_full() {
+            self.pending.push(PendingEvent::new(
+                EventKind::MediaInfo { stream_id, info },
+                0,
+                0,
+            ));
+        }
+        let consumed = crate::media::align8(consumed_total).saturating_sub(carry_len);
+        if consumed >= body_len {
+            return Ok(());
+        }
+        self.dispatch_stream(body_start + consumed, body_len - consumed, stream_id, None)
+    }
+
+    fn append_video_continuation(
+        &mut self,
+        accum_key: u32,
+        body_start: usize,
+        body_len: usize,
+        next_stream_id: u32,
+    ) -> Result<(), BcError> {
+        let Some(accum) = self.video_accums.get_mut(&accum_key) else {
+            return Ok(());
+        };
+        let needed = accum.expected_data_len.saturating_sub(accum.data.len());
+        let padding = padding_len(accum.expected_data_len);
+        let to_copy = body_len.min(needed);
+        if body_len > 0 {
+            accum
+                .data
+                .extend_from_slice(&self.recv_buf[body_start..body_start + to_copy]);
+            self.stats.continuation_chunks += 1;
+        }
+        self.try_complete_video_accum(accum_key)?;
+
+        // If the continuation chunk had more data than needed to complete
+        // the frame, the excess contains the next frame(s). Dispatch them.
+        if to_copy < body_len {
+            let padding_to_skip = padding.min(body_len - to_copy);
+            let rest_start = body_start + to_copy + padding_to_skip;
+            let rest_len = body_len - to_copy - padding_to_skip;
+            if rest_len > 0 {
+                return self.dispatch_stream(rest_start, rest_len, next_stream_id, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn keep_carry(&mut self, carry_key: u32, carry: Vec<u8>) -> Result<(), BcError> {
         if carry.len() < MAX_MEDIA_HEADER {
-            self.header_carry = carry;
+            self.header_carry.insert(carry_key, carry);
         } else {
             self.stats.stream_bodies_unrecognized += 1;
         }
@@ -1957,7 +2182,6 @@ impl BcSession {
         body_start: usize,
         body_len: usize,
         stream_id: u32,
-        payload_offset: Option<u32>,
     ) -> Result<(), BcError> {
         let Some(accum) = self.audio_accums.get_mut(&key) else {
             return Ok(());
@@ -1982,7 +2206,7 @@ impl BcSession {
             let rest_start = body_start + to_copy + padding_to_skip;
             let rest_len = body_len - to_copy - padding_to_skip;
             if rest_len > 0 {
-                return self.dispatch_stream(rest_start, rest_len, stream_id, payload_offset);
+                return self.dispatch_stream(rest_start, rest_len, stream_id, None);
             }
         }
         Ok(())
@@ -2482,6 +2706,54 @@ impl BcSession {
             .map(|_| ())
     }
 
+    fn send_raw_xml_command(
+        &mut self,
+        msg_id: u32,
+        channel: Option<u8>,
+        body: &[u8],
+    ) -> Result<(), BcError> {
+        if self.role != Role::Client {
+            return Err(BcError::WrongRole);
+        }
+        let mut ext_buf = [0u8; crate::MAX_XML_BODY];
+        let ext_len = if let Some(ch) = channel {
+            crate::xml::build_versioned_document(&mut ext_buf, "Extension", "1.1", |builder| {
+                builder.u8_element("channelId", ch);
+            })?
+        } else {
+            0
+        };
+        let total_len = ext_len
+            .checked_add(body.len())
+            .ok_or(BcError::Protocol("raw xml message length overflow"))?;
+        let ch_id = match channel {
+            Some(ch) if ch >= 249 => {
+                return Err(BcError::Protocol("raw xml channel exceeds supported range"));
+            }
+            Some(ch) => ch + 1,
+            None => 250,
+        };
+        let header = PacketHeader {
+            msg_id,
+            body_len: u32::try_from(total_len)
+                .map_err(|_| BcError::Protocol("raw xml message exceeds protocol limit"))?,
+            encryption_offset: u32::from(ch_id),
+            status_class: make_status(BC_CLASS_MODERN_EXT, 0),
+            extension: Some(
+                u32::try_from(ext_len)
+                    .map_err(|_| BcError::Protocol("raw xml extension exceeds protocol limit"))?,
+            ),
+        };
+        self.queue_correlated_send_parts(
+            header,
+            &ext_buf[..ext_len],
+            body,
+            false,
+            PendingCommandKind::RawXml,
+        )
+        .map(|_| ())
+    }
+
     fn dispatch_login(
         &mut self,
         header: PacketHeader,
@@ -2552,6 +2824,19 @@ impl BcSession {
                 Ok(None)
             }
             SessionState::AwaitingLoginConfirm => {
+                if !response_status_is_success(header.response_code()) {
+                    tracing::debug!(
+                        status_class = header.status_class,
+                        response_code = header.response_code(),
+                        "baichuan login rejected by response code"
+                    );
+                    self.state = SessionState::Disconnected;
+                    self.nonce = ArrayString::new();
+                    return Ok(Some(EventKind::LoginFailed {
+                        status: header.status_class,
+                    }));
+                }
+
                 // Step 4: parse login confirmation (BCEncrypt-encrypted body)
                 if body_len > 0 {
                     crate::encryption::bc_xor(
@@ -4695,6 +4980,38 @@ mod tests {
     }
 
     #[test]
+    fn login_rejects_empty_body_with_http_401_status() {
+        let now = Instant::now();
+        let mut s = BcSession::default_client(now);
+        let params = test_login_params();
+        s.handle_input(Input::Command(Command::Login(params)))
+            .unwrap();
+
+        let mut buf = [0u8; 2048];
+        s.poll_output(&mut buf).unwrap();
+
+        let nonce_xml = br#"<body><Encryption version="2"><type>aes</type><nonce>N1</nonce></Encryption></body>"#;
+        let mut enc_nonce = nonce_xml.to_vec();
+        crate::encryption::bc_xor(&mut enc_nonce, 0);
+        let nonce_wire = make_wire_ext(crate::COMMAND_LOGIN, &enc_nonce, make_status(0, 0xDD02));
+        s.handle_input(Input::TcpData(now, &nonce_wire)).unwrap();
+        while let Ok(Output::TcpSend { .. }) = s.poll_output(&mut buf) {}
+
+        let reject_wire = make_wire_ext(
+            crate::COMMAND_LOGIN,
+            b"",
+            make_status(BC_CLASS_MODERN_EXT, 401),
+        );
+        s.handle_input(Input::TcpData(now, &reject_wire)).unwrap();
+
+        assert_eq!(s.state(), SessionState::Disconnected);
+        match s.poll_output(&mut buf).unwrap() {
+            Output::Event(Event::LoginFailed(status)) => assert_eq!(status & 0xFFFF, 401),
+            other => panic!("expected LoginFailed(401), got {other:?}"),
+        }
+    }
+
+    #[test]
     fn encryption_downgrade_on_nonce() {
         let now = Instant::now();
         let mut s = BcSession::default_client(now);
@@ -4828,5 +5145,471 @@ mod tests {
         s.snapshot_accum = None;
         s.recv_buf[..4].copy_from_slice(b"\xff\xd8\xff\xe0");
         assert!(!s.should_trace_rx_xml(&cont_snap_hdr, 0, 4, false, false));
+    }
+
+    fn make_full_aes_stream_msg(
+        cipher: &crate::encryption::AesCipherState,
+        ext_xml: &[u8],
+        payload: &[u8],
+        encrypt_len: Option<usize>,
+        stream_type_id: u32,
+        msg_num: u16,
+    ) -> Vec<u8> {
+        let mut enc_ext = ext_xml.to_vec();
+        cipher.encrypt(&mut enc_ext);
+
+        let mut enc_payload = payload.to_vec();
+        if let Some(n) = encrypt_len {
+            let n = n.min(enc_payload.len());
+            if n > 0 {
+                cipher.encrypt(&mut enc_payload[..n]);
+            }
+        }
+
+        let mut body = Vec::with_capacity(enc_ext.len() + enc_payload.len());
+        body.extend_from_slice(&enc_ext);
+        body.extend_from_slice(&enc_payload);
+
+        let header = PacketHeader {
+            msg_id: crate::COMMAND_STREAM,
+            body_len: body.len() as u32,
+            encryption_offset: stream_type_id & 0x0300_0000,
+            status_class: make_status(BC_CLASS_MODERN_EXT, 200),
+            extension: Some(enc_ext.len() as u32),
+        }
+        .with_message_number(msg_num);
+        let mut hdr_buf = [0u8; HEADER_LEN_EXTENDED];
+        let hdr_len = header.serialize(&mut hdr_buf);
+        let mut wire = Vec::with_capacity(hdr_len + body.len());
+        wire.extend_from_slice(&hdr_buf[..hdr_len]);
+        wire.extend_from_slice(&body);
+        wire
+    }
+
+    #[test]
+    fn full_aes_extension_stream_decodes_infov2_partial_encrypt_len_and_interleaved_carry() {
+        let now = Instant::now();
+        let mut s = BcSession::default_client(now);
+        s.set_state(SessionState::Connected);
+        s.encryption = EncryptionMode::FullAes;
+        let cipher = crate::encryption::AesCipherState::from_credentials("NONCE123", "pass");
+        s.aes_key = Some(*cipher.key());
+
+        s.stream_ids_by_key
+            .insert(stream_key(0, crate::stream::StreamType::Main), 1);
+        s.stream_ids_by_key
+            .insert(stream_key(0, crate::stream::StreamType::Sub), 2);
+        s.stream_id_by_msg_num.insert(1, 1);
+        s.stream_id_by_msg_num.insert(2, 2);
+
+        let mut out_buf = vec![0u8; 4096];
+
+        // 1. Plaintext InfoV2 ("1002") behind <Extension><binaryData>1</binaryData></Extension>.
+        let mut info = vec![0u8; 32];
+        info[..4].copy_from_slice(&crate::media::MEDIA_MAGIC_INFO_V2.to_le_bytes());
+        info[4..8].copy_from_slice(&32u32.to_le_bytes());
+        info[8..12].copy_from_slice(&896u32.to_le_bytes());
+        info[12..16].copy_from_slice(&512u32.to_le_bytes());
+        info[17] = 15;
+        let wire1 = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><binaryData>1</binaryData></Extension>",
+            &info,
+            None,
+            1 << 24,
+            2,
+        );
+        s.handle_input(Input::TcpData(now, &wire1)).unwrap();
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::StreamMetadata { stream_id: 2, info }) => {
+                assert_eq!((info.width, info.height, info.fps), (896, 512, 15));
+            }
+            other => panic!("expected StreamMetadata, got {other:?}"),
+        }
+
+        // 2. Partial encryptLen I-frame (<encryptLen>16</encryptLen>) + plaintext continuation.
+        let iframe_hdr = video_body(
+            crate::media::MEDIA_MAGIC_IFRAME_BASE,
+            b"H264",
+            &[0xaa; 10],
+            16,
+        );
+        let wire2 = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><encryptLen>16</encryptLen><binaryData>1</binaryData><checkPos>0</checkPos><checkValue>1667510320</checkValue></Extension>",
+            &iframe_hdr,
+            Some(16),
+            1 << 24,
+            2,
+        );
+        let wire3 = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><checkPos>0</checkPos><checkValue>1147952896</checkValue></Extension>",
+            &[0xbb; 6],
+            None,
+            1 << 24,
+            2,
+        );
+        s.handle_input(Input::TcpData(now, &wire2)).unwrap();
+        s.handle_input(Input::TcpData(now, &wire3)).unwrap();
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::VideoFrame {
+                stream_id: 2,
+                is_keyframe: true,
+                codec: crate::media::VideoCodec::H264,
+                data,
+                ..
+            }) => {
+                assert_eq!(data.len(), 16);
+                assert!(data[..10].iter().all(|&b| b == 0xaa));
+                assert!(data[10..].iter().all(|&b| b == 0xbb));
+            }
+            other => {
+                panic!("expected IFrame from partial encryptLen + continuation, got {other:?}")
+            }
+        }
+
+        // 3. Split header_carry on stream 2 (32B header with additional=16 -> total 40B), interleaved
+        // with an encrypted AAC frame on stream 1, then stream 2 finishes its split header cleanly.
+        let mut pframe = Vec::new();
+        pframe.extend_from_slice(&crate::media::MEDIA_MAGIC_PFRAME_BASE.to_le_bytes());
+        pframe.extend_from_slice(b"H264");
+        pframe.extend_from_slice(&12u32.to_le_bytes());
+        pframe.extend_from_slice(&16u32.to_le_bytes()); // total header = 40
+        pframe.extend_from_slice(&2_000u32.to_le_bytes());
+        pframe.extend_from_slice(&0u32.to_le_bytes());
+        pframe.extend_from_slice(&[0x55; 16]); // additional header
+        pframe.extend_from_slice(&[0xcc; 12]); // H264 payload
+        let wire_p_head = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><encryptLen>32</encryptLen><binaryData>1</binaryData><checkPos>0</checkPos><checkValue>1667510576</checkValue></Extension>",
+            &pframe[..32],
+            Some(32),
+            1 << 24,
+            2,
+        );
+        let aac = aac_body(&[0xff, 0xf1, 0x60, 0x40, 0x11, 0x22], 6);
+        let wire_aac = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><encryptLen>14</encryptLen><binaryData>1</binaryData><checkPos>0</checkPos><checkValue>1651979568</checkValue></Extension>",
+            &aac,
+            Some(aac.len()),
+            0,
+            1,
+        );
+        let wire_p_tail = make_full_aes_stream_msg(
+            &cipher,
+            b"<Extension version=\"1.1\"><checkPos>0</checkPos><checkValue>1165021184</checkValue></Extension>",
+            &pframe[32..],
+            None,
+            1 << 24,
+            2,
+        );
+
+        s.handle_input(Input::TcpData(now, &wire_p_head)).unwrap();
+        s.handle_input(Input::TcpData(now, &wire_aac)).unwrap();
+        s.handle_input(Input::TcpData(now, &wire_p_tail)).unwrap();
+
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::AudioFrame {
+                stream_id: 1,
+                codec: crate::media::AudioCodec::Aac,
+                data,
+                ..
+            }) => assert_eq!(data, &[0xff, 0xf1, 0x60, 0x40, 0x11, 0x22]),
+            other => panic!("expected interleaved AudioFrame on stream 1, got {other:?}"),
+        }
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::VideoFrame {
+                stream_id: 2,
+                is_keyframe: false,
+                codec: crate::media::VideoCodec::H264,
+                data,
+                ..
+            }) => assert_eq!(data, &[0xcc; 12]),
+            other => panic!("expected PFrame on stream 2 after split header, got {other:?}"),
+        }
+        assert_eq!(s.stats().stream_bodies_unrecognized, 0);
+    }
+
+    #[test]
+    fn raw_xml_command_encodes_extension_and_strips_response_extension() {
+        let now = Instant::now();
+        let mut s = BcSession::default_client(now);
+        s.set_state(SessionState::Connected);
+        s.encryption = EncryptionMode::None;
+
+        s.handle_input(Input::Command(Command::RawXml {
+            msg_id: crate::COMMAND_PIR_READ,
+            channel: Some(0),
+            body: Vec::new(),
+        }))
+        .unwrap();
+
+        let mut out_buf = [0u8; 4096];
+        let (msg_num, ext_len) = match s.poll_output(&mut out_buf).unwrap() {
+            Output::TcpSend { data } => {
+                let (hdr, hdr_len) = PacketHeader::parse(data).unwrap();
+                assert_eq!(hdr.msg_id, crate::COMMAND_PIR_READ);
+                assert_eq!(hdr.channel_id(), 1);
+                let ext_len = hdr.extension.expect("extension length") as usize;
+                assert_eq!(hdr.body_len as usize, ext_len);
+                let ext = std::str::from_utf8(&data[hdr_len..hdr_len + ext_len]).unwrap();
+                assert!(ext.contains("<Extension version=\"1.1\">"));
+                assert!(ext.contains("<channelId>0</channelId>"));
+                (hdr.message_number(), ext_len)
+            }
+            other => panic!("expected TcpSend, got {other:?}"),
+        };
+        assert!(ext_len > 0);
+
+        let resp_ext = b"<Extension version=\"1.1\"><channelId>0</channelId></Extension>";
+        let resp_payload = b"<body><PirInfo version=\"1.1\"><enable>1</enable></PirInfo></body>";
+        let mut wire = Vec::new();
+        let resp_hdr = PacketHeader {
+            msg_id: crate::COMMAND_PIR_READ,
+            body_len: (resp_ext.len() + resp_payload.len()) as u32,
+            encryption_offset: (1u32) | ((msg_num as u32) << 16),
+            status_class: make_status(BC_CLASS_MODERN_EXT, 200),
+            extension: Some(resp_ext.len() as u32),
+        };
+        let mut hdr_buf = [0u8; HEADER_LEN_EXTENDED];
+        let hdr_len = resp_hdr.serialize(&mut hdr_buf);
+        wire.extend_from_slice(&hdr_buf[..hdr_len]);
+        wire.extend_from_slice(resp_ext);
+        wire.extend_from_slice(resp_payload);
+
+        s.handle_input(Input::TcpData(now, &wire)).unwrap();
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::RawXml {
+                msg_id,
+                msg_num: ev_num,
+                body,
+            }) => {
+                assert_eq!(msg_id, crate::COMMAND_PIR_READ);
+                assert_eq!(ev_num, msg_num);
+                assert_eq!(body, resp_payload);
+            }
+            other => panic!("expected Event::RawXml, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_xml_device_scoped_and_error_response() {
+        let now = Instant::now();
+        let mut s = BcSession::default_client(now);
+        s.set_state(SessionState::Connected);
+        s.encryption = EncryptionMode::None;
+
+        s.handle_input(Input::Command(Command::RawXml {
+            msg_id: crate::COMMAND_EMAIL_READ,
+            channel: None,
+            body: Vec::new(),
+        }))
+        .unwrap();
+
+        let mut out_buf = [0u8; 4096];
+        let msg_num = match s.poll_output(&mut out_buf).unwrap() {
+            Output::TcpSend { data } => {
+                let (hdr, _) = PacketHeader::parse(data).unwrap();
+                assert_eq!(hdr.msg_id, crate::COMMAND_EMAIL_READ);
+                assert_eq!(hdr.channel_id(), 250);
+                assert_eq!(hdr.extension, Some(0));
+                assert_eq!(hdr.body_len, 0);
+                hdr.message_number()
+            }
+            other => panic!("expected TcpSend, got {other:?}"),
+        };
+
+        let err_hdr = PacketHeader {
+            msg_id: crate::COMMAND_EMAIL_READ,
+            body_len: 0,
+            encryption_offset: (250u32) | ((msg_num as u32) << 16),
+            status_class: make_status(BC_CLASS_MODERN_EXT, 400),
+            extension: Some(0),
+        };
+        let mut wire = [0u8; HEADER_LEN_EXTENDED];
+        let hdr_len = err_hdr.serialize(&mut wire);
+        s.handle_input(Input::TcpData(now, &wire[..hdr_len]))
+            .unwrap();
+
+        match s.poll_output(&mut out_buf).unwrap() {
+            Output::Event(Event::CommandFailed {
+                msg_id,
+                msg_num: ev_num,
+                status,
+            }) => {
+                assert_eq!(msg_id, crate::COMMAND_EMAIL_READ);
+                assert_eq!(ev_num, msg_num);
+                assert_eq!(status, 400);
+            }
+            other => panic!("expected CommandFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resume_header_carry_routes_video_tail_to_video_accum_not_active_audio_or_ambiguous_streams()
+    {
+        let now = Instant::now();
+        let mut session = BcSession::default_client(now);
+        session
+            .stream_id_by_channel_codec
+            .insert((0, crate::media::VideoCodec::H265), 10);
+
+        // Active audio accum on stream 2 and two video accums on streams 20 and 30.
+        let audio_head = aac_body(b"aa", 4);
+        session.recv_buf[..audio_head.len()].copy_from_slice(&audio_head);
+        session
+            .dispatch_stream(0, audio_head.len(), 2, None)
+            .unwrap();
+        let v20 = video_body(crate::media::MEDIA_MAGIC_PFRAME_BASE, b"H264", b"v20", 6);
+        session.recv_buf[128..128 + v20.len()].copy_from_slice(&v20);
+        session.dispatch_stream(128, v20.len(), 20, None).unwrap();
+        let v30 = video_body(crate::media::MEDIA_MAGIC_PFRAME_BASE, b"H264", b"v30", 6);
+        session.recv_buf[256..256 + v30.len()].copy_from_slice(&v30);
+        session.dispatch_stream(256, v30.len(), 30, None).unwrap();
+
+        // Split video header on stream_id == 0 (resolved to stream 10).
+        let frame = video_body_with_ext(
+            crate::media::MEDIA_MAGIC_IFRAME_BASE,
+            b"H265",
+            b"vid-ok!!",
+            80,
+        );
+        let split = 40;
+        session.recv_buf[512..512 + split].copy_from_slice(&frame[..split]);
+        session.dispatch_stream(512, split, 0, None).unwrap();
+        assert!(session.header_carry.contains_key(&0));
+
+        // Remainder arrives on stream_id == 0 with trailing audio bytes that must NOT be
+        // misrouted or use stale payload_offset.
+        let rest = &frame[split..];
+        session.recv_buf[1024..1024 + rest.len()].copy_from_slice(rest);
+        session
+            .dispatch_stream(1024, rest.len(), 0, Some(0))
+            .unwrap();
+
+        let mut output = [0u8; 64];
+        match session.poll_output(&mut output).unwrap() {
+            Output::Event(Event::VideoFrame {
+                stream_id, data, ..
+            }) => {
+                assert_eq!(stream_id, 10);
+                assert_eq!(data, b"vid-ok!!");
+            }
+            other => panic!("expected VideoFrame for stream 10, got {other:?}"),
+        }
+        assert_eq!(session.audio_accums[&2].data, b"aa");
+        assert_eq!(session.video_accums[&20].data, b"v20");
+        assert_eq!(session.video_accums[&30].data, b"v30");
+    }
+
+    #[test]
+    fn extension_stripping_and_xml_carry_protection_with_leading_0x3c() {
+        let now = Instant::now();
+        let mut session = BcSession::default_client(now);
+
+        // 1. Active video accum on stream 1: <Extension> followed by raw media starting with '<'.
+        let start = video_body(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"H265", b"hd", 5);
+        session.recv_buf[..start.len()].copy_from_slice(&start);
+        session.dispatch_stream(0, start.len(), 1, None).unwrap();
+
+        let ext = b"<Extension version=\"1.1\"><channelId>0</channelId></Extension>";
+        let raw_tail = b"<xy";
+        let mut packet = Vec::new();
+        packet.extend_from_slice(ext);
+        packet.extend_from_slice(raw_tail);
+        session.recv_buf[256..256 + packet.len()].copy_from_slice(&packet);
+        session
+            .dispatch_stream(256, packet.len(), 1, Some(ext.len() as u32))
+            .unwrap();
+
+        let mut output = [0u8; 64];
+        match session.poll_output(&mut output).unwrap() {
+            Output::Event(Event::VideoFrame { data, .. }) => assert_eq!(data, b"hd<xy"),
+            other => panic!("expected VideoFrame with '<' byte, got {other:?}"),
+        }
+
+        // 2. Active split header on stream 1: XML packet on stream 0 must NOT hijack it.
+        let frame =
+            video_body_with_ext(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"H265", b"good", 80);
+        let split = 40;
+        session.recv_buf[..split].copy_from_slice(&frame[..split]);
+        session.dispatch_stream(0, split, 1, None).unwrap();
+        assert!(session.header_carry.contains_key(&1));
+
+        let xml_ack = b"<body><Preview version=\"1.1\"></Preview></body>";
+        session.recv_buf[512..512 + xml_ack.len()].copy_from_slice(xml_ack);
+        session
+            .dispatch_stream(512, xml_ack.len(), 0, None)
+            .unwrap();
+        assert!(session.header_carry.contains_key(&1));
+
+        let rest = &frame[split..];
+        session.recv_buf[1024..1024 + rest.len()].copy_from_slice(rest);
+        session.dispatch_stream(1024, rest.len(), 1, None).unwrap();
+
+        let mut saw_video = false;
+        while let Ok(out) = session.poll_output(&mut output) {
+            match out {
+                Output::Event(Event::VideoFrame { data, .. }) => {
+                    assert_eq!(data, b"good");
+                    saw_video = true;
+                }
+                Output::Event(_) => {}
+                Output::Timeout(_) => break,
+                Output::TcpSend { .. } => {}
+            }
+        }
+        assert!(saw_video);
+    }
+
+    #[test]
+    fn resume_header_carry_recovers_from_invalid_header_and_raw_xml_rejects_high_channel() {
+        let now = Instant::now();
+        let mut session = BcSession::default_client(now);
+        session.set_state(SessionState::Connected);
+
+        // Video header with invalid codec bytes split across two messages.
+        let mut bad = video_body_with_ext(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"XXXX", b"z", 0);
+        let split = 6;
+        session.recv_buf[..split].copy_from_slice(&bad[..split]);
+        session.dispatch_stream(0, split, 1, None).unwrap();
+        assert!(session.header_carry.contains_key(&1));
+
+        let rest = &bad.split_off(split);
+        session.recv_buf[64..64 + rest.len()].copy_from_slice(rest);
+        assert!(session.dispatch_stream(64, rest.len(), 1, None).is_ok());
+        assert!(!session.header_carry.contains_key(&1));
+        assert_eq!(session.stats().stream_bodies_unrecognized, 1);
+
+        // InfoV1 with invalid header_size (< 8) split across two messages recovers cleanly.
+        let mut bad_info = Vec::new();
+        bad_info.extend_from_slice(&crate::media::MEDIA_MAGIC_INFO_V1.to_le_bytes());
+        bad_info.extend_from_slice(&0u32.to_le_bytes());
+        let split_info = 6;
+        session.recv_buf[128..128 + split_info].copy_from_slice(&bad_info[..split_info]);
+        session.dispatch_stream(128, split_info, 1, None).unwrap();
+        assert!(session.header_carry.contains_key(&1));
+
+        let rest_info = &bad_info[split_info..];
+        session.recv_buf[192..192 + rest_info.len()].copy_from_slice(rest_info);
+        assert!(
+            session
+                .dispatch_stream(192, rest_info.len(), 1, None)
+                .is_ok()
+        );
+        assert!(!session.header_carry.contains_key(&1));
+        assert_eq!(session.stats().stream_bodies_unrecognized, 2);
+
+        // Verify channel >= 249 rejection in send_raw_xml_command.
+        for ch in [249u8, 250, 255] {
+            let res = session.handle_input(Input::Command(Command::RawXml {
+                msg_id: crate::COMMAND_PIR_READ,
+                channel: Some(ch),
+                body: Vec::new(),
+            }));
+            assert!(matches!(res, Err(BcError::Protocol(_))));
+        }
     }
 }

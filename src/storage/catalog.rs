@@ -148,6 +148,8 @@ enum EventSearchCursor {
         fingerprint: String,
         event_snapshot_rowid: i64,
         search_revision: i64,
+        #[serde(default)]
+        global_search_mutation_revision: i64,
         last_start_time_ms: i64,
         last_event_id: String,
     },
@@ -155,6 +157,8 @@ enum EventSearchCursor {
         fingerprint: String,
         event_snapshot_rowid: i64,
         search_revision: i64,
+        #[serde(default)]
+        global_search_mutation_revision: i64,
         last_start_time_ms: i64,
         last_event_id: String,
     },
@@ -163,6 +167,8 @@ enum EventSearchCursor {
         event_snapshot_rowid: i64,
         embedding_snapshot_rowid: i64,
         search_revision: i64,
+        #[serde(default)]
+        global_search_mutation_revision: i64,
         last_distance_bits: u64,
         last_start_time_ms: i64,
         last_event_id: String,
@@ -2487,7 +2493,7 @@ fn run_catalog(
             } => {
                 let result = pollster::block_on(insert_event(&connection, event, publication));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2498,14 +2504,14 @@ fn run_catalog(
             } => {
                 let result = pollster::block_on(close_event(&connection, &id, end_time_ms));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
             Command::CloseNativeEvents { endings, reply } => {
                 let result = pollster::block_on(close_native_events(&connection, &endings));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2522,14 +2528,14 @@ fn run_catalog(
                     byte_len,
                 ));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
             Command::DetachEventThumbnail { id, reply } => {
                 let result = pollster::block_on(detach_event_thumbnail(&connection, &id));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2542,7 +2548,7 @@ fn run_catalog(
                     &thumbnail_filename,
                 ));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_event_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2682,7 +2688,7 @@ fn run_catalog(
             } => {
                 let result = pollster::block_on(cancel_cleanup(&connection, &recording_id));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_file_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2697,7 +2703,7 @@ fn run_catalog(
                     protected,
                 ));
                 if result.is_ok() {
-                    read_cache.invalidate_stats();
+                    read_cache.invalidate_file_stats();
                 }
                 let _ = reply.send(result);
             }
@@ -2747,7 +2753,9 @@ fn run_catalog(
                 let _ = reply.send(outcome);
             }
             Command::Analytics(command) => {
-                pollster::block_on(analytics::execute_write(&connection, command));
+                if pollster::block_on(analytics::execute_write(&connection, command)) {
+                    read_cache.invalidate_event_stats();
+                }
             }
             #[cfg(test)]
             Command::Snapshot {
@@ -2913,11 +2921,7 @@ fn run_search_catalog(
                 )));
             }
             SearchCommand::Stats { reply } => {
-                let generation = read_cache.stats_generation();
-                let result = pollster::block_on(catalog_stats(&connection));
-                if let Ok(ref stats) = result {
-                    read_cache.store_stats(generation, stats.clone());
-                }
+                let result = pollster::block_on(load_catalog_stats(&connection, read_cache));
                 let _ = reply.send(result);
             }
             SearchCommand::Shutdown => break,
@@ -3764,6 +3768,10 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  ON recording_events(camera_id, start_time_ms, end_time_ms);
              CREATE INDEX IF NOT EXISTS recording_events_time
                  ON recording_events(start_time_ms, id);
+             CREATE INDEX IF NOT EXISTS recording_events_time_desc
+                 ON recording_events(start_time_ms DESC, id ASC);
+             CREATE INDEX IF NOT EXISTS recording_events_camera_time_desc
+                 ON recording_events(camera_id, start_time_ms DESC, id ASC);
              CREATE TABLE IF NOT EXISTS operational_events (
                  id TEXT PRIMARY KEY,
                  camera_id TEXT NOT NULL,
@@ -3921,16 +3929,62 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
         "INTEGER NOT NULL DEFAULT 0",
     )
     .await?;
+    ensure_column(
+        connection,
+        "recording_event_search_state",
+        "max_event_span_ms",
+        "INTEGER NOT NULL DEFAULT -1",
+    )
+    .await?;
+    ensure_column(
+        connection,
+        "recording_event_search_state",
+        "global_search_mutation_revision",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     connection
         .execute_batch(
-            "CREATE INDEX IF NOT EXISTS recording_files_source_stream_time
+            "CREATE TRIGGER IF NOT EXISTS recording_event_search_event_delete
+             AFTER DELETE ON recording_events BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_event_update
+             AFTER UPDATE OF start_time_ms, end_time_ms, camera_id ON recording_events
+             WHEN NEW.start_time_ms <> OLD.start_time_ms
+               OR NEW.camera_id <> OLD.camera_id
+               OR (OLD.end_time_ms IS NOT NULL
+                   AND (NEW.end_time_ms IS NULL OR NEW.end_time_ms < OLD.end_time_ms))
+             BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;",
+        )
+        .await?;
+    connection
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS recording_events_search_revision
+                 ON recording_events(search_revision, start_time_ms, id);
+             CREATE INDEX IF NOT EXISTS recording_files_source_stream_time
                  ON recording_files(source_id, logical_stream_id, started_at_ms);
+             CREATE INDEX IF NOT EXISTS recording_files_stream_finalized_end
+                 ON recording_files(stream_id, finalized, ended_at_ms, started_at_ms);
+             CREATE INDEX IF NOT EXISTS recording_files_source_stream_finalized_end
+                 ON recording_files(source_id, logical_stream_id, finalized, ended_at_ms, started_at_ms);
+             CREATE INDEX IF NOT EXISTS recording_files_source_finalized_end
+                 ON recording_files(source_id, finalized, ended_at_ms, started_at_ms, logical_stream_id);
              CREATE INDEX IF NOT EXISTS recording_files_cleanup
                  ON recording_files(finalized, protected, cleanup_pending, started_at_ms);",
         )
         .await?;
+    backfill_max_event_span(connection).await?;
+    initialize_fragment_totals(connection).await?;
     backfill_event_presentation(connection, icon_key_added).await?;
     apply_event_search_backfill(connection).await?;
+    apply_event_text_token_backfill(connection).await?;
     backfill_recording_coverage(connection).await?;
     initialize_operational_schema(connection).await?;
     archive::initialize(connection).await?;
@@ -4094,6 +4148,46 @@ async fn prepare_legacy_backfill(
 
 async fn initialize_operational_schema(connection: &turso::Connection) -> anyhow::Result<()> {
     workflow::initialize(connection).await?;
+    connection
+        .execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS recording_event_search_review_insert
+             AFTER INSERT ON event_reviews BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_review_update
+             AFTER UPDATE ON event_reviews BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_review_delete
+             AFTER DELETE ON event_reviews BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_bookmark_insert
+             AFTER INSERT ON event_bookmarks BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_bookmark_update
+             AFTER UPDATE ON event_bookmarks BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS recording_event_search_bookmark_delete
+             AFTER DELETE ON event_bookmarks BEGIN
+                 UPDATE recording_event_search_state
+                 SET global_search_mutation_revision = global_search_mutation_revision + 1
+                 WHERE id = 1;
+             END;",
+        )
+        .await?;
     maintenance::jobs::initialize(connection).await?;
     locations::initialize(connection).await?;
     retention::initialize(connection).await?;
@@ -4205,6 +4299,125 @@ async fn apply_event_search_backfill(connection: &turso::Connection) -> anyhow::
                 .execute(
                     "INSERT INTO catalog_schema_migrations (version, applied_at_ms)
                      VALUES (2, unixepoch('subsec') * 1000)",
+                    (),
+                )
+                .await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK").await;
+            Err(error)
+        }
+    }
+}
+
+async fn backfill_max_event_span(connection: &turso::Connection) -> anyhow::Result<()> {
+    connection
+        .execute(
+            "UPDATE recording_event_search_state
+             SET max_event_span_ms = COALESCE(
+                 (SELECT MAX(end_time_ms - start_time_ms)
+                  FROM recording_events
+                  WHERE end_time_ms IS NOT NULL AND end_time_ms >= start_time_ms),
+                 0
+             )
+             WHERE id = 1 AND max_event_span_ms < 0",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn update_max_event_span(
+    connection: &turso::Connection,
+    start_time_ms: i64,
+    end_time_ms: Option<i64>,
+) -> anyhow::Result<()> {
+    let Some(span_ms) = end_time_ms.map(|end| end.saturating_sub(start_time_ms)) else {
+        return Ok(());
+    };
+    if span_ms <= 0 {
+        return Ok(());
+    }
+    execute_cached(
+        connection,
+        "UPDATE recording_event_search_state
+         SET max_event_span_ms = MAX(max_event_span_ms, ?1)
+         WHERE id = 1 AND max_event_span_ms < ?1",
+        turso::params![span_ms],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn read_search_state(connection: &turso::Connection) -> anyhow::Result<(i64, i64, i64)> {
+    let mut rows = connection
+        .query(
+            "SELECT revision, max_event_span_ms, global_search_mutation_revision
+             FROM recording_event_search_state
+             WHERE id = 1",
+            (),
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("event search revision query returned no row"))?;
+    let revision = row.get::<i64>(0)?;
+    let max_span_ms = row.get::<i64>(1)?.max(0);
+    let global_mutation_revision = row.get::<i64>(2)?;
+    Ok((revision, max_span_ms, global_mutation_revision))
+}
+
+const EVENT_TEXT_BACKFILL_BATCH_SIZE: i64 = 1_000;
+
+async fn apply_event_text_token_backfill(connection: &turso::Connection) -> anyhow::Result<()> {
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        let applied = connection
+            .query(
+                "SELECT 1 FROM catalog_schema_migrations WHERE version = 5",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !applied {
+            let mut last_rowid = 0_i64;
+            loop {
+                let mut rows = connection
+                    .query(
+                        "SELECT rowid, id, text FROM recording_events
+                         WHERE rowid > ?1
+                           AND text IS NOT NULL
+                           AND trim(text) <> ''
+                         ORDER BY rowid ASC
+                         LIMIT ?2",
+                        turso::params![last_rowid, EVENT_TEXT_BACKFILL_BATCH_SIZE],
+                    )
+                    .await?;
+                let mut events = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    last_rowid = row.get::<i64>(0)?;
+                    events.push((row.get::<String>(1)?, row.get::<String>(2)?));
+                }
+                drop(rows);
+                if events.is_empty() {
+                    break;
+                }
+                for (event_id, text) in events {
+                    insert_event_text_terms(connection, &event_id, &text).await?;
+                }
+            }
+            connection
+                .execute(
+                    "INSERT INTO catalog_schema_migrations (version, applied_at_ms)
+                     VALUES (5, unixepoch('subsec') * 1000)",
                     (),
                 )
                 .await?;
@@ -4611,6 +4824,40 @@ const UPSERT_EVENT_KEYFRAME_SQL: &str = "INSERT INTO recording_event_keyframes (
      recording_id = excluded.recording_id,
      fragment_sequence = excluded.fragment_sequence";
 
+const FIRST_KEYFRAME_FRAGMENT_SQL: &str = "SELECT f.sequence, f.start_ms, r.started_at_ms
+ FROM recording_fragments AS f
+ JOIN recording_keyframes AS k
+   ON k.recording_id = f.recording_id
+  AND k.fragment_sequence = f.sequence
+ JOIN recording_files AS r
+   ON r.id = f.recording_id
+ WHERE f.recording_id = ?1
+   AND f.duration_ms > 0
+   AND NOT EXISTS (
+       SELECT 1 FROM recording_maintenance_claims
+       WHERE recording_id = f.recording_id AND active = 1
+   )
+ ORDER BY f.start_ms ASC, f.sequence ASC
+ LIMIT 1";
+
+const RECONCILE_LOOKAHEAD_EVENTS_SQL: &str = "SELECT e.id,
+        e.start_time_ms,
+        cur_f.start_ms,
+        cur_r.started_at_ms
+ FROM recording_events AS e
+ LEFT JOIN recording_event_keyframes AS k
+   ON k.event_id = e.id
+  AND k.stream_id = ?2
+ LEFT JOIN recording_fragments AS cur_f
+   ON cur_f.recording_id = k.recording_id
+  AND cur_f.sequence = k.fragment_sequence
+ LEFT JOIN recording_files AS cur_r
+   ON cur_r.id = k.recording_id
+ WHERE e.camera_id = ?1
+   AND (e.stream IS NULL OR e.stream = ?2)
+   AND e.start_time_ms >= ?3
+   AND e.start_time_ms < ?4";
+
 async fn reconcile_events_batch(
     connection: &turso::Connection,
     source_id: &str,
@@ -4647,31 +4894,78 @@ async fn reconcile_events_batch(
             )
             .await?;
         }
+    } else {
+        let mut events = query_cached(
+            connection,
+            RECONCILE_EVENTS_SQL,
+            turso::params![source_id, stream_id, min_start, max_end],
+        )
+        .await?;
+        let mut matches = Vec::new();
+        while let Some(event) = events.next().await? {
+            let event_start_ms = event.get::<i64>(1)?;
+            // Search reversed windows so overlapping fragments preserve last-write wins.
+            if let Some((sequence, _, _)) = windows
+                .iter()
+                .rev()
+                .find(|(_, start, end)| event_start_ms >= *start && event_start_ms < *end)
+            {
+                matches.push((
+                    event.get::<String>(0)?,
+                    to_i64(*sequence, "fragment sequence")?,
+                ));
+            }
+        }
+        drop(events);
+        upsert_event_keyframes(connection, stream_id, recording_id, matches).await?;
+    }
+
+    reconcile_first_fragment_lookahead(connection, source_id, stream_id, recording_id).await
+}
+
+async fn reconcile_first_fragment_lookahead(
+    connection: &turso::Connection,
+    source_id: &str,
+    stream_id: &str,
+    recording_id: &str,
+) -> anyhow::Result<()> {
+    let Some(first_row) =
+        query_optional_row_cached(connection, FIRST_KEYFRAME_FRAGMENT_SQL, [recording_id]).await?
+    else {
+        return Ok(());
+    };
+    let first_seq = first_row.get::<i64>(0)?;
+    let first_start_ms = first_row.get::<i64>(1)?;
+    let rec_started_at_ms = first_row.get::<i64>(2)?;
+    let lookahead_start_ms = first_start_ms.saturating_sub(EVENT_KEYFRAME_LOOKAHEAD_MS);
+    if lookahead_start_ms >= first_start_ms {
         return Ok(());
     }
     let mut events = query_cached(
         connection,
-        RECONCILE_EVENTS_SQL,
-        turso::params![source_id, stream_id, min_start, max_end],
+        RECONCILE_LOOKAHEAD_EVENTS_SQL,
+        turso::params![source_id, stream_id, lookahead_start_ms, first_start_ms],
     )
     .await?;
-    let mut matches = Vec::new();
+    let mut upserts = Vec::new();
     while let Some(event) = events.next().await? {
+        let event_id = event.get::<String>(0)?;
         let event_start_ms = event.get::<i64>(1)?;
-        // Search reversed windows so overlapping fragments preserve last-write wins.
-        if let Some((sequence, _, _)) = windows
-            .iter()
-            .rev()
-            .find(|(_, start, end)| event_start_ms >= *start && event_start_ms < *end)
-        {
-            matches.push((
-                event.get::<String>(0)?,
-                to_i64(*sequence, "fragment sequence")?,
-            ));
+        let existing_frag_start_ms = event.get::<Option<i64>>(2)?;
+        let existing_rec_started_at_ms = event.get::<Option<i64>>(3)?;
+        // Never replace an in-window match; only replace a further-away lookahead link.
+        let should_link = existing_frag_start_ms.is_none_or(|cur_frag_start_ms| {
+            cur_frag_start_ms > event_start_ms
+                && (first_start_ms < cur_frag_start_ms
+                    || (first_start_ms == cur_frag_start_ms
+                        && rec_started_at_ms < existing_rec_started_at_ms.unwrap_or(i64::MAX)))
+        });
+        if should_link {
+            upserts.push((event_id, first_seq));
         }
     }
     drop(events);
-    upsert_event_keyframes(connection, stream_id, recording_id, matches).await
+    upsert_event_keyframes(connection, stream_id, recording_id, upserts).await
 }
 
 async fn upsert_event_keyframes(
@@ -4834,11 +5128,66 @@ impl std::fmt::Display for FragmentWindowLimit {
 impl std::error::Error for FragmentWindowLimit {}
 
 const MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS: usize = 32;
-const FRAGMENT_MEDIA_COLUMNS: &str =
-    "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+
+fn candidate_fragments_union_sql(
+    extra_select: &str,
+    start_op: &str,
+    max_start_param: &str,
+    min_end_param: &str,
+    open_end_param: &str,
+    fragment_where: &str,
+    order_limit: &str,
+) -> String {
+    // ponytail: Put the recording_fragments join inside each mutually exclusive
+    // UNION ALL arm so Turso seeks recording_files_stream_finalized_end without scanning r.
+    let prefix = format!(
+        "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len{extra_select}
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE"
+    );
+    let shared_tail = format!(
+        "AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+         {fragment_where}"
+    );
+    format!(
+        "{prefix} r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > {min_end_param} AND r.started_at_ms {start_op} {max_start_param}
+         {shared_tail}
+         UNION ALL
+         {prefix} r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms {start_op} {max_start_param}
+         {shared_tail}
+         UNION ALL
+         {prefix} r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms {start_op} {max_start_param} AND COALESCE(r.ended_at_ms, {open_end_param}) > {min_end_param}
+         {shared_tail}
+         {order_limit}"
+    )
+}
+
+const MEDIA_FRAGMENTS_RANGE_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
                     f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id";
+             FROM recording_files AS r
+             JOIN recording_fragments AS f ON f.recording_id = r.id
+             WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?2 AND r.started_at_ms < ?3
+               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+             UNION ALL
+             SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+             FROM recording_files AS r
+             JOIN recording_fragments AS f ON f.recording_id = r.id
+             WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms < ?3
+               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+             UNION ALL
+             SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+             FROM recording_files AS r
+             JOIN recording_fragments AS f ON f.recording_id = r.id
+             WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms < ?3 AND COALESCE(r.ended_at_ms, ?3) > ?2
+               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+             ORDER BY 7, 6 LIMIT ?4";
 
 fn catalog_media_fragment_from_row(row: &turso::Row) -> anyhow::Result<CatalogMediaFragment> {
     Ok(CatalogMediaFragment {
@@ -4897,15 +5246,14 @@ pub(super) async fn frame_step_fragments_in_window(
     end_ms: i64,
 ) -> anyhow::Result<Vec<CatalogMediaFragment>> {
     let covering_limit = i64::try_from(MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS + 1)?;
-    let covering_sql = format!(
-        "{FRAGMENT_MEDIA_COLUMNS}
-         WHERE r.stream_id = ?1
-           AND r.started_at_ms <= ?2
-           AND COALESCE(r.ended_at_ms, ?3) > ?2
-           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-           AND f.start_ms <= ?2
-           AND f.start_ms + f.duration_ms > ?2
-         ORDER BY f.start_ms, f.sequence LIMIT ?4"
+    let covering_sql = candidate_fragments_union_sql(
+        "",
+        "<=",
+        "?2",
+        "?2",
+        "?3",
+        "AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms > ?2",
+        "ORDER BY 7, 6 LIMIT ?4",
     );
     let covering = query_media_fragments(
         connection,
@@ -4917,16 +5265,14 @@ pub(super) async fn frame_step_fragments_in_window(
         return Err(FragmentWindowLimit.into());
     }
 
-    let previous_sql = format!(
-        "{FRAGMENT_MEDIA_COLUMNS}
-         WHERE r.stream_id = ?1
-           AND r.started_at_ms <= ?2
-           AND COALESCE(r.ended_at_ms, ?3) > ?4
-           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-           AND f.start_ms <= ?2
-           AND f.start_ms + f.duration_ms <= ?2
-           AND f.start_ms + f.duration_ms > ?4
-         ORDER BY f.start_ms + f.duration_ms DESC, f.start_ms DESC, f.sequence DESC LIMIT 1"
+    let previous_sql = candidate_fragments_union_sql(
+        ", f.start_ms + f.duration_ms",
+        "<=",
+        "?2",
+        "?4",
+        "?3",
+        "AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms <= ?2 AND f.start_ms + f.duration_ms > ?4",
+        "ORDER BY 11 DESC, 7 DESC, 6 DESC LIMIT 1",
     );
     let mut fragments = query_media_fragments(
         connection,
@@ -4936,15 +5282,14 @@ pub(super) async fn frame_step_fragments_in_window(
     .await?;
     fragments.extend(covering);
 
-    let next_sql = format!(
-        "{FRAGMENT_MEDIA_COLUMNS}
-         WHERE r.stream_id = ?1
-           AND r.started_at_ms < ?3
-           AND COALESCE(r.ended_at_ms, ?3) > ?2
-           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-           AND f.start_ms > ?2
-           AND f.start_ms < ?3
-         ORDER BY f.start_ms ASC, f.sequence ASC LIMIT 1"
+    let next_sql = candidate_fragments_union_sql(
+        "",
+        "<",
+        "?3",
+        "?2",
+        "?3",
+        "AND f.start_ms > ?2 AND f.start_ms < ?3",
+        "ORDER BY 7 ASC, 6 ASC LIMIT 1",
     );
     fragments.extend(
         query_media_fragments(connection, &next_sql, (stream_id, anchor_ms, end_ms)).await?,
@@ -4965,19 +5310,12 @@ pub(super) async fn media_fragments_in_range_with_limit(
         "invalid bounded fragment limit"
     );
     let row_limit = maximum.map_or(-1, |maximum| i64::from(maximum) + 1);
-    let sql = format!(
-        "{FRAGMENT_MEDIA_COLUMNS}
-         WHERE r.stream_id = ?1
-           AND r.started_at_ms < ?3
-           AND COALESCE(r.ended_at_ms, ?3) > ?2
-           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-           AND f.start_ms < ?3
-           AND f.start_ms + f.duration_ms > ?2
-         ORDER BY f.start_ms, f.sequence LIMIT ?4"
-    );
-    let mut rows = connection
-        .query(&sql, (stream_id, start_ms, end_ms, row_limit))
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        MEDIA_FRAGMENTS_RANGE_SQL,
+        (stream_id, start_ms, end_ms, row_limit),
+    )
+    .await?;
     let mut fragments = Vec::new();
     while let Some(row) = rows.next().await? {
         fragments.push(catalog_media_fragment_from_row(&row)?);
@@ -5260,9 +5598,16 @@ async fn availability_ranges_in_range(
     let sql = if bucket_ms >= 86_400_000 {
         "SELECT bucket_start, MAX(bucket_end)
          FROM (
-             SELECT MAX(?2, (r.started_at_ms / ?4) * ?4) AS bucket_start,
-                    MIN(?3, ((COALESCE(r.ended_at_ms, ?3) + ?4 - 1) / ?4) * ?4)
-                        AS bucket_end
+             SELECT MAX(?2, r.started_at_ms - (r.started_at_ms % ?4) - CASE WHEN r.started_at_ms % ?4 < 0 THEN ?4 ELSE 0 END) AS bucket_start,
+                    MIN(?3, CASE
+                        WHEN MIN(?3, COALESCE(r.ended_at_ms, ?3)) % ?4 = 0
+                            THEN MIN(?3, COALESCE(r.ended_at_ms, ?3))
+                        WHEN MIN(?3, COALESCE(r.ended_at_ms, ?3)) % ?4 < 0
+                            THEN MIN(?3, COALESCE(r.ended_at_ms, ?3)) - (MIN(?3, COALESCE(r.ended_at_ms, ?3)) % ?4)
+                        WHEN 9223372036854775807 - MIN(?3, COALESCE(r.ended_at_ms, ?3)) < (?4 - (MIN(?3, COALESCE(r.ended_at_ms, ?3)) % ?4))
+                            THEN ?3
+                        ELSE MIN(?3, COALESCE(r.ended_at_ms, ?3)) + (?4 - (MIN(?3, COALESCE(r.ended_at_ms, ?3)) % ?4))
+                    END) AS bucket_end
              FROM recording_files AS r
              WHERE r.stream_id = ?1
                              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
@@ -5274,9 +5619,16 @@ async fn availability_ranges_in_range(
     } else {
         "SELECT bucket_start, MAX(bucket_end)
          FROM (
-             SELECT MAX(?2, (f.start_ms / ?4) * ?4) AS bucket_start,
-                    MIN(?3, ((f.start_ms + f.duration_ms + ?4 - 1) / ?4) * ?4)
-                        AS bucket_end
+             SELECT MAX(?2, f.start_ms - (f.start_ms % ?4) - CASE WHEN f.start_ms % ?4 < 0 THEN ?4 ELSE 0 END) AS bucket_start,
+                    MIN(?3, CASE
+                        WHEN MIN(?3, f.start_ms + f.duration_ms) % ?4 = 0
+                            THEN MIN(?3, f.start_ms + f.duration_ms)
+                        WHEN MIN(?3, f.start_ms + f.duration_ms) % ?4 < 0
+                            THEN MIN(?3, f.start_ms + f.duration_ms) - (MIN(?3, f.start_ms + f.duration_ms) % ?4)
+                        WHEN 9223372036854775807 - MIN(?3, f.start_ms + f.duration_ms) < (?4 - (MIN(?3, f.start_ms + f.duration_ms) % ?4))
+                            THEN ?3
+                        ELSE MIN(?3, f.start_ms + f.duration_ms) + (?4 - (MIN(?3, f.start_ms + f.duration_ms) % ?4))
+                    END) AS bucket_end
              FROM recording_fragments AS f
              JOIN recording_files AS r ON r.id = f.recording_id
              WHERE r.stream_id = ?1
@@ -5300,14 +5652,11 @@ async fn availability_ranges_in_range(
 }
 
 async fn warm_read_cache(connection: &turso::Connection, cache: &CatalogReadCache) {
-    let timeline_epoch = cache.timeline_epoch();
+    let timeline_epoch = cache.timeline_warm_epoch();
     if let Ok(Some(streams)) = load_all_stream_timelines(connection).await {
-        cache.store_warm_timelines(timeline_epoch, streams);
+        cache.store_warm_timelines(&timeline_epoch, streams);
     }
-    let stats_gen = cache.stats_generation();
-    if let Ok(stats) = catalog_stats(connection).await {
-        cache.store_stats(stats_gen, stats);
-    }
+    let _ = load_catalog_stats(connection, cache).await;
     let op_gen = cache.operational_events_generation();
     if let Ok(events) = open_operational_events(connection).await {
         cache.store_open_operational_events(op_gen, events);
@@ -5345,11 +5694,8 @@ async fn day_availability_with_cache(
     if cache.can_cache_stream(stream_id)
         && let Some(timeline) = load_and_store_stream_timeline(connection, cache, stream_id).await?
     {
-        return Ok(read_cache::compute_day_buckets(
-            &timeline.finalized_day_buckets,
-            &timeline.open_file_spans,
-            start_ms,
-            end_ms,
+        return Ok(read_cache::day_availability_from_timeline(
+            &timeline, start_ms, end_ms,
         ));
     }
     availability_ranges_in_range(
@@ -5367,15 +5713,29 @@ async fn load_and_store_stream_timeline(
     cache: &CatalogReadCache,
     stream_id: &str,
 ) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
-    let epoch_before = cache.timeline_epoch();
-    let Some(timeline) = load_stream_timeline(connection, stream_id).await? else {
-        return Ok(None);
-    };
-    cache.store_stream_timeline(epoch_before, stream_id.to_owned(), timeline.clone());
-    Ok(Some(timeline))
+    for _ in 0..3 {
+        let epoch_before = cache.timeline_stream_epoch(stream_id);
+        let Some(timeline) = load_stream_timeline(connection, stream_id).await? else {
+            return Ok(None);
+        };
+        if cache.store_stream_timeline(epoch_before, stream_id.to_owned(), timeline.clone()) {
+            return Ok(Some(timeline));
+        }
+    }
+    Ok(None)
 }
 
 async fn load_all_stream_timelines(
+    connection: &turso::Connection,
+) -> anyhow::Result<Option<std::collections::HashMap<String, read_cache::CachedStreamTimeline>>> {
+    if connection.is_autocommit()? {
+        workflow::snapshot(connection, load_all_stream_timelines_inner(connection)).await
+    } else {
+        load_all_stream_timelines_inner(connection).await
+    }
+}
+
+async fn load_all_stream_timelines_inner(
     connection: &turso::Connection,
 ) -> anyhow::Result<Option<std::collections::HashMap<String, read_cache::CachedStreamTimeline>>> {
     let mut streams = std::collections::HashMap::new();
@@ -5428,25 +5788,55 @@ async fn load_all_pending_fragments(
     streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
     oversized: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
+    let mut pending_rows = connection
         .query(
-            "SELECT r.stream_id, f.start_ms, f.start_ms + f.duration_ms
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
-             WHERE (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+            "SELECT r.id, r.stream_id
+             FROM recording_files AS r
+             WHERE r.finalized = 0
                AND NOT EXISTS (
                    SELECT 1 FROM recording_maintenance_claims
                    WHERE recording_id = r.id AND active = 1
                )
-             ORDER BY r.stream_id, f.start_ms, f.sequence",
+             UNION ALL
+             SELECT r.id, r.stream_id
+             FROM recording_files AS r
+             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+             WHERE r.finalized = 1
+               AND (cf.recording_id IS NULL OR cf.fragment_count = 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_maintenance_claims
+                   WHERE recording_id = r.id AND active = 1
+               )
+             ORDER BY 2, 1",
             (),
         )
         .await?;
-    while let Some(row) = rows.next().await? {
-        let stream_id: String = row.get(0)?;
-        if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
-            return Ok(false);
+    let mut pending_files = Vec::new();
+    while let Some(row) = pending_rows.next().await? {
+        pending_files.push((row.get::<String>(0)?, row.get::<String>(1)?));
+    }
+    drop(pending_rows);
+
+    for (recording_id, stream_id) in pending_files {
+        let mut rows = query_cached(
+            connection,
+            "SELECT start_ms, start_ms + duration_ms
+             FROM recording_fragments
+             WHERE recording_id = ?1
+             ORDER BY start_ms, sequence",
+            [recording_id.as_str()],
+        )
+        .await?;
+        while let Some(row) = rows.next().await? {
+            if !read_cache::record_warm_range(
+                streams,
+                oversized,
+                stream_id.clone(),
+                row.get(0)?,
+                row.get(1)?,
+            ) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -5475,7 +5865,8 @@ async fn load_all_file_spans(
         }
         if !streams.contains_key(&stream_id) && streams.len() >= read_cache::READ_CACHE_MAX_STREAMS
         {
-            return Ok(false);
+            oversized.insert(stream_id);
+            continue;
         }
         let entry = streams.entry(stream_id.clone()).or_default();
         read_cache::record_file_span(
@@ -5494,6 +5885,21 @@ async fn load_all_file_spans(
 }
 
 async fn load_stream_timeline(
+    connection: &turso::Connection,
+    stream_id: &str,
+) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
+    if connection.is_autocommit()? {
+        workflow::snapshot(
+            connection,
+            load_stream_timeline_inner(connection, stream_id),
+        )
+        .await
+    } else {
+        load_stream_timeline_inner(connection, stream_id).await
+    }
+}
+
+async fn load_stream_timeline_inner(
     connection: &turso::Connection,
     stream_id: &str,
 ) -> anyhow::Result<Option<read_cache::CachedStreamTimeline>> {
@@ -5545,26 +5951,51 @@ async fn load_stream_pending_fragments(
     stream_id: &str,
     ranges: &mut Vec<(i64, i64)>,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
-        .query(
-            "SELECT f.start_ms, f.start_ms + f.duration_ms
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
-             WHERE r.stream_id = ?1
-               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY f.start_ms, f.sequence",
-            [stream_id],
+    let mut pending_rows = query_cached(
+        connection,
+        "SELECT r.id
+         FROM recording_files AS r
+         WHERE r.stream_id = ?1
+           AND r.finalized = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         UNION ALL
+         SELECT r.id
+         FROM recording_files AS r
+         LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+         WHERE r.stream_id = ?1
+           AND r.finalized = 1
+           AND (cf.recording_id IS NULL OR cf.fragment_count = 0)
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )",
+        [stream_id],
+    )
+    .await?;
+    let mut recording_ids = Vec::new();
+    while let Some(row) = pending_rows.next().await? {
+        recording_ids.push(row.get::<String>(0)?);
+    }
+    drop(pending_rows);
+
+    for recording_id in recording_ids {
+        let mut rows = query_cached(
+            connection,
+            "SELECT start_ms, start_ms + duration_ms
+             FROM recording_fragments
+             WHERE recording_id = ?1
+             ORDER BY start_ms, sequence",
+            [recording_id.as_str()],
         )
         .await?;
-    while let Some(row) = rows.next().await? {
-        read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
-        if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
-            return Ok(false);
+        while let Some(row) = rows.next().await? {
+            read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
+            if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -5679,6 +6110,126 @@ pub(super) async fn catalog_coverage(
     }
 }
 
+struct OwnershipGroup {
+    physical_bytes: u64,
+    owners: u64,
+    remainder_owner: String,
+}
+
+fn update_max_opt_text(slot: &mut Option<String>, candidate: Option<String>) {
+    if let Some(candidate) = candidate
+        && slot.as_ref().is_none_or(|existing| candidate > *existing)
+    {
+        *slot = Some(candidate);
+    }
+}
+
+async fn load_stream_coverage_and_bytes(
+    connection: &turso::Connection,
+    bucket_ms: u64,
+) -> anyhow::Result<(
+    BTreeMap<String, CatalogStreamCoverage>,
+    std::collections::HashMap<String, u64>,
+)> {
+    // Compute hard-link byte attribution in Rust in O(N) time instead of joining unindexed CTEs.
+    let mut streams = BTreeMap::<String, CatalogStreamCoverage>::new();
+    let mut ownership = std::collections::HashMap::<String, OwnershipGroup>::new();
+    let mut finalized_records = Vec::<(String, String, String)>::new();
+    let mut file_rows = connection
+        .query(
+            "SELECT id, stream_id, source_id, logical_stream_id, finalized,
+                    file_bytes, COALESCE(file_identity, 'path:' || path),
+                    COALESCE(finalized_at_ms, ended_at_ms, started_at_ms)
+             FROM recording_files",
+            (),
+        )
+        .await?;
+    while let Some(row) = file_rows.next().await? {
+        let id = row.get::<String>(0)?;
+        let stream_id = row.get::<String>(1)?;
+        let source_id = row.get::<Option<String>>(2)?;
+        let logical_stream_id = row.get::<Option<String>>(3)?;
+        let finalized = row.get::<i64>(4)?;
+        let file_bytes = to_u64(row.get(5)?, "recording bytes")?;
+        let attribution_key = row.get::<String>(6)?;
+        let finalized_at_candidate = row.get::<i64>(7)?;
+
+        let stream = streams
+            .entry(stream_id.clone())
+            .or_insert_with(|| CatalogStreamCoverage {
+                stream_id: stream_id.clone(),
+                source_id: None,
+                logical_stream_id: None,
+                finalized_files: 0,
+                active_files: 0,
+                recording_bytes: 0,
+                playable_fragments: 0,
+                fragment_bytes: 0,
+                oldest_recording_at_ms: None,
+                newest_recording_at_ms: None,
+                retained_coverage_ms: 0,
+                selected_coverage_ms: 0,
+                selected_fragment_bytes: 0,
+                selected_first_start_ms: None,
+                selected_last_end_ms: None,
+                largest_gap_ms: 0,
+                last_finalized_at_ms: None,
+                last_catalog_commit_at_ms: None,
+                ranges: Vec::new(),
+                range_count: 0,
+                bucket_ms,
+                buckets: Vec::new(),
+                deletions: Vec::new(),
+            });
+        update_max_opt_text(&mut stream.source_id, source_id);
+        update_max_opt_text(&mut stream.logical_stream_id, logical_stream_id);
+        if finalized == 1 {
+            stream.finalized_files = stream.finalized_files.saturating_add(1);
+            if stream
+                .last_finalized_at_ms
+                .is_none_or(|existing| finalized_at_candidate > existing)
+            {
+                stream.last_finalized_at_ms = Some(finalized_at_candidate);
+            }
+            ownership
+                .entry(attribution_key.clone())
+                .and_modify(|group| {
+                    group.physical_bytes = group.physical_bytes.max(file_bytes);
+                    group.owners = group.owners.saturating_add(1);
+                    if id < group.remainder_owner {
+                        group.remainder_owner.clone_from(&id);
+                    }
+                })
+                .or_insert_with(|| OwnershipGroup {
+                    physical_bytes: file_bytes,
+                    owners: 1,
+                    remainder_owner: id.clone(),
+                });
+            finalized_records.push((id, stream_id, attribution_key));
+        } else if finalized == 0 {
+            stream.active_files = stream.active_files.saturating_add(1);
+        }
+    }
+    drop(file_rows);
+
+    let mut attributed_by_recording =
+        std::collections::HashMap::with_capacity(finalized_records.len());
+    for (id, stream_id, attribution_key) in finalized_records {
+        let group = &ownership[&attribution_key];
+        let attributed = group.physical_bytes / group.owners
+            + if id == group.remainder_owner {
+                group.physical_bytes % group.owners
+            } else {
+                0
+            };
+        if let Some(stream) = streams.get_mut(&stream_id) {
+            stream.recording_bytes = stream.recording_bytes.saturating_add(attributed);
+        }
+        attributed_by_recording.insert(id, attributed);
+    }
+    Ok((streams, attributed_by_recording))
+}
+
 async fn catalog_coverage_in_transaction(
     connection: &turso::Connection,
     window: std::ops::Range<i64>,
@@ -5697,72 +6248,8 @@ async fn catalog_coverage_in_transaction(
     let updated_at_ms = state.get(1)?;
     drop(state_rows);
 
-    let mut streams = BTreeMap::<String, CatalogStreamCoverage>::new();
-    let mut file_rows = connection
-        .query(
-            "WITH finalized AS (
-                 SELECT id, COALESCE(file_identity, 'path:' || path) AS attribution_key,
-                        file_bytes
-                 FROM recording_files
-                 WHERE finalized = 1
-             ), ownership AS (
-                 SELECT attribution_key, MAX(file_bytes) AS physical_bytes,
-                        COUNT(*) AS owners, MIN(id) AS remainder_owner
-                 FROM finalized
-                 GROUP BY attribution_key
-             ), allocated AS (
-                 SELECT f.id,
-                        o.physical_bytes / o.owners
-                        + CASE WHEN f.id = o.remainder_owner
-                            THEN o.physical_bytes % o.owners ELSE 0 END AS attributed_bytes
-                 FROM finalized AS f
-                 JOIN ownership AS o ON o.attribution_key = f.attribution_key
-             )
-             SELECT r.stream_id, MAX(r.source_id), MAX(r.logical_stream_id),
-                    SUM(CASE WHEN r.finalized = 1 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN r.finalized = 0 THEN 1 ELSE 0 END),
-                    COALESCE(SUM(a.attributed_bytes), 0),
-                    MAX(CASE WHEN r.finalized = 1
-                        THEN COALESCE(r.finalized_at_ms, r.ended_at_ms, r.started_at_ms) END)
-             FROM recording_files AS r
-             LEFT JOIN allocated AS a ON a.id = r.id
-             GROUP BY r.stream_id
-             ORDER BY r.stream_id",
-            (),
-        )
-        .await?;
-    while let Some(row) = file_rows.next().await? {
-        let stream_id = row.get::<String>(0)?;
-        streams.insert(
-            stream_id.clone(),
-            CatalogStreamCoverage {
-                stream_id,
-                source_id: row.get(1)?,
-                logical_stream_id: row.get(2)?,
-                finalized_files: to_u64(row.get(3)?, "finalized recording count")?,
-                active_files: to_u64(row.get(4)?, "active recording count")?,
-                recording_bytes: to_u64(row.get(5)?, "recording bytes")?,
-                playable_fragments: 0,
-                fragment_bytes: 0,
-                oldest_recording_at_ms: None,
-                newest_recording_at_ms: None,
-                retained_coverage_ms: 0,
-                selected_coverage_ms: 0,
-                selected_fragment_bytes: 0,
-                selected_first_start_ms: None,
-                selected_last_end_ms: None,
-                largest_gap_ms: 0,
-                last_finalized_at_ms: row.get(6)?,
-                last_catalog_commit_at_ms: None,
-                ranges: Vec::new(),
-                range_count: 0,
-                bucket_ms: coverage_bucket_ms(&window),
-                buckets: Vec::new(),
-                deletions: Vec::new(),
-            },
-        );
-    }
-    drop(file_rows);
+    let (mut streams, attributed_by_recording) =
+        load_stream_coverage_and_bytes(connection, coverage_bucket_ms(&window)).await?;
 
     let mut playable_rows = connection
         .query(
@@ -5809,29 +6296,10 @@ async fn catalog_coverage_in_transaction(
         }
     }
 
-    let selected_sql = "WITH finalized AS (
-              SELECT id, COALESCE(file_identity, 'path:' || path) AS attribution_key,
-                  file_bytes
-              FROM recording_files
-              WHERE finalized = 1
-          ), ownership AS (
-              SELECT attribution_key, MAX(file_bytes) AS physical_bytes,
-                  COUNT(*) AS owners, MIN(id) AS remainder_owner
-              FROM finalized
-              GROUP BY attribution_key
-          ), allocated AS (
-              SELECT f.id,
-                  o.physical_bytes / o.owners
-                  + CASE WHEN f.id = o.remainder_owner
-                   THEN o.physical_bytes % o.owners ELSE 0 END AS attributed_bytes
-              FROM finalized AS f
-              JOIN ownership AS o ON o.attribution_key = f.attribution_key
-          )
-          SELECT s.recording_id, s.stream_id, MAX(?1, c.start_ms), MIN(?2, c.end_ms),
-              s.coverage_ms, a.attributed_bytes
+    let selected_sql = "SELECT s.recording_id, s.stream_id, MAX(?1, c.start_ms), MIN(?2, c.end_ms),
+              s.coverage_ms
          FROM recording_coverage_ranges AS c
          JOIN recording_coverage_files AS s ON s.recording_id = c.recording_id
-          JOIN allocated AS a ON a.id = s.recording_id
          WHERE c.start_ms < ?2 AND c.end_ms > ?1
          ORDER BY s.stream_id, c.start_ms, c.end_ms";
     let mut selected_rows = connection
@@ -5844,12 +6312,13 @@ async fn catalog_coverage_in_transaction(
     while let Some(row) = selected_rows.next().await? {
         let recording_id = row.get::<String>(0)?;
         let stream_id = row.get::<String>(1)?;
-        if streams.contains_key(&stream_id) {
+        if streams.contains_key(&stream_id)
+            && let Some(&file_bytes) = attributed_by_recording.get(&recording_id)
+        {
             let start_ms = row.get::<i64>(2)?;
             let end_ms = row.get::<i64>(3)?;
             let selected_ms = u64::try_from(end_ms.saturating_sub(start_ms)).unwrap_or(0);
             let coverage_ms = to_u64(row.get(4)?, "recording coverage duration")?;
-            let file_bytes = to_u64(row.get(5)?, "recording file bytes")?;
             let selected =
                 selected_recordings
                     .entry(recording_id)
@@ -6480,6 +6949,84 @@ mod coverage_tests {
         catalog.shutdown();
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn coverage_attributes_hard_linked_remainder_to_min_id_and_skips_active_selected_bytes() {
+        let root = coverage_dir("turso-recording-hard-links-active");
+        let a_path = root.join("cam_a.mp4");
+        let b_path = root.join("cam_b.mp4");
+        let c_path = root.join("cam_c.mp4");
+        let active_path = root.join("active.mp4");
+        std::fs::write(&a_path, vec![0; 65]).unwrap();
+        std::fs::hard_link(&a_path, &b_path).unwrap();
+        std::fs::hard_link(&a_path, &c_path).unwrap();
+        std::fs::write(&active_path, vec![0; 100]).unwrap();
+
+        let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        for (recording_id, stream_id, path, finalized) in [
+            ("rec-1", "cam/a", &b_path, true),
+            ("rec-2", "cam/b", &a_path, true),
+            ("rec-3", "cam/c", &c_path, true),
+            ("rec-4", "cam/d", &active_path, false),
+        ] {
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: recording_id.to_owned(),
+                    stream_id: stream_id.to_owned(),
+                    source_id: Some("cam".to_owned()),
+                    logical_stream_id: stream_id.rsplit('/').next().map(str::to_owned),
+                    started_at_ms: 1_000,
+                    ended_at_ms: finalized.then_some(2_000),
+                    path: path.to_string_lossy().into_owned(),
+                    init_offset: 0,
+                    init_len: 8,
+                    finalized: false,
+                })
+                .unwrap();
+            handle
+                .insert_fragment_with_keyframe(
+                    CatalogFragment {
+                        recording_id: recording_id.to_owned(),
+                        sequence: 1,
+                        start_ms: 1_000,
+                        duration_ms: 1_000,
+                        byte_offset: 8,
+                        byte_len: 40,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: recording_id.to_owned(),
+                        fragment_sequence: 1,
+                        byte_offset: 8,
+                        byte_len: 4,
+                    },
+                )
+                .unwrap();
+            if finalized {
+                handle
+                    .update_recording_path(recording_id, path, true)
+                    .unwrap();
+            }
+        }
+
+        let coverage = handle.coverage(1_000..2_000).unwrap();
+        assert_eq!(coverage.streams.len(), 4);
+        assert_eq!(coverage.streams[0].recording_bytes, 23);
+        assert_eq!(coverage.streams[0].selected_fragment_bytes, 23);
+        assert_eq!(coverage.streams[1].recording_bytes, 21);
+        assert_eq!(coverage.streams[1].selected_fragment_bytes, 21);
+        assert_eq!(coverage.streams[2].recording_bytes, 21);
+        assert_eq!(coverage.streams[2].selected_fragment_bytes, 21);
+        assert_eq!(coverage.streams[3].active_files, 1);
+        assert_eq!(coverage.streams[3].finalized_files, 0);
+        assert_eq!(coverage.streams[3].recording_bytes, 0);
+        assert_eq!(coverage.streams[3].selected_fragment_bytes, 0);
+
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 async fn insert_event(
@@ -6488,6 +7035,51 @@ async fn insert_event(
     publication: Option<EventPublicationIdentity>,
 ) -> anyhow::Result<()> {
     event_write::insert(connection, event, publication).await
+}
+
+async fn insert_event_text_terms(
+    connection: &turso::Connection,
+    event_id: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    const MAX_EVENT_TEXT_TOKENS: usize = 32;
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let normalized = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    execute_cached(
+        connection,
+        "INSERT OR IGNORE INTO recording_event_search_terms (
+             event_id, field, normalized_value, display_value
+         ) VALUES (?1, 'event_text', ?2, ?3)",
+        turso::params![event_id, normalized.clone(), text],
+    )
+    .await?;
+    let mut seen_tokens = std::collections::HashSet::new();
+    for token in normalized
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| token.len() >= 2 && *token != normalized)
+    {
+        if seen_tokens.len() >= MAX_EVENT_TEXT_TOKENS {
+            break;
+        }
+        if !seen_tokens.insert(token) {
+            continue;
+        }
+        execute_cached(
+            connection,
+            "INSERT OR IGNORE INTO recording_event_search_terms (
+                 event_id, field, normalized_value, display_value
+             ) VALUES (?1, 'event_text', ?2, ?3)",
+            turso::params![event_id, token, text],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn replace_intrinsic_event_terms(
@@ -6511,21 +7103,167 @@ async fn replace_intrinsic_event_terms(
             turso::params![event_id, event_type, event_type],
         )
         .await?;
-    if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-        let normalized = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        connection
-            .execute(
-                "INSERT INTO recording_event_search_terms (
-                     event_id, field, normalized_value, display_value
-                 ) VALUES (?1, 'event_text', ?2, ?3)",
-                turso::params![event_id, normalized, text],
-            )
-            .await?;
+    if let Some(text) = text {
+        insert_event_text_terms(connection, event_id, text).await?;
     }
+    Ok(())
+}
+
+const RECONCILE_KEYFRAMES_FOR_EVENT_SQL: &str = "SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     JOIN recording_fragments AS f ON f.recording_id = r.id
+     JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 1
+       AND r.ended_at_ms > ?4
+       AND r.started_at_ms <= ?4
+       AND f.start_ms <= ?4
+       AND f.start_ms + f.duration_ms > ?4
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     UNION ALL
+     SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     JOIN recording_fragments AS f ON f.recording_id = r.id
+     JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 1
+       AND r.ended_at_ms IS NULL
+       AND r.started_at_ms <= ?4
+       AND f.start_ms <= ?4
+       AND f.start_ms + f.duration_ms > ?4
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     UNION ALL
+     SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     JOIN recording_fragments AS f ON f.recording_id = r.id
+     JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 0
+       AND r.started_at_ms <= ?4
+       AND COALESCE(r.ended_at_ms, ?4 + 1) > ?4
+       AND f.start_ms <= ?4
+       AND f.start_ms + f.duration_ms > ?4
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     ORDER BY 1, 4 DESC, 5 DESC, 3 DESC";
+
+const EVENT_KEYFRAME_LOOKAHEAD_MS: i64 = 10_000;
+
+const RECONCILE_KEYFRAMES_LOOKAHEAD_SQL: &str = "SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 1
+       AND r.ended_at_ms >= ?4
+       AND r.started_at_ms <= ?5
+       AND f.start_ms >= ?4
+       AND f.start_ms <= ?5
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     UNION ALL
+     SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 1
+       AND r.ended_at_ms IS NULL
+       AND r.started_at_ms <= ?5
+       AND f.start_ms >= ?4
+       AND f.start_ms <= ?5
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     UNION ALL
+     SELECT r.logical_stream_id,
+            f.recording_id,
+            f.sequence,
+            f.start_ms,
+            r.started_at_ms
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id
+      AND k.fragment_sequence = f.sequence
+     WHERE r.source_id = ?1
+       AND r.logical_stream_id IS NOT NULL
+       AND (?2 IS NULL OR r.logical_stream_id = ?3)
+       AND r.finalized = 0
+       AND COALESCE(r.ended_at_ms, ?4) >= ?4
+       AND r.started_at_ms <= ?5
+       AND f.start_ms >= ?4
+       AND f.start_ms <= ?5
+       AND NOT EXISTS (
+           SELECT 1 FROM recording_maintenance_claims
+           WHERE recording_id = r.id AND active = 1
+       )
+     ORDER BY 4 ASC, 5 ASC, 3 ASC";
+
+async fn upsert_event_keyframe(
+    connection: &turso::Connection,
+    event_id: &str,
+    stream_id: &str,
+    recording_id: &str,
+    fragment_sequence: i64,
+) -> anyhow::Result<()> {
+    connection
+        .execute(
+            UPSERT_EVENT_KEYFRAME_SQL,
+            turso::params![event_id, stream_id, recording_id, fragment_sequence],
+        )
+        .await?;
     Ok(())
 }
 
@@ -6536,45 +7274,61 @@ async fn reconcile_keyframes_for_event(
     stream_id: Option<&str>,
     event_time_ms: i64,
 ) -> anyhow::Result<()> {
-    let mut rows = connection
-        .query(
-            "SELECT r.logical_stream_id, f.recording_id, f.sequence
-             FROM recording_files AS r
-             JOIN recording_fragments AS f ON f.recording_id = r.id
-             JOIN recording_keyframes AS k
-               ON k.recording_id = f.recording_id
-              AND k.fragment_sequence = f.sequence
-             WHERE r.source_id = ?1
-               AND r.logical_stream_id IS NOT NULL
-               AND (?2 IS NULL OR r.logical_stream_id = ?3)
-               AND f.start_ms <= ?4
-               AND f.start_ms + f.duration_ms > ?4
-             ORDER BY r.logical_stream_id, f.start_ms DESC, r.started_at_ms DESC, f.sequence DESC",
-            turso::params![source_id, stream_id, stream_id, event_time_ms],
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        RECONCILE_KEYFRAMES_FOR_EVENT_SQL,
+        turso::params![source_id, stream_id, stream_id, event_time_ms],
+    )
+    .await?;
     let mut linked_streams = std::collections::HashSet::new();
     while let Some(row) = rows.next().await? {
         let logical_stream_id = row.get::<String>(0)?;
         if !linked_streams.insert(logical_stream_id.clone()) {
             continue;
         }
-        connection
-            .execute(
-                "INSERT INTO recording_event_keyframes (
-                     event_id, stream_id, recording_id, fragment_sequence
-                 ) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(event_id, stream_id) DO UPDATE SET
-                     recording_id = excluded.recording_id,
-                     fragment_sequence = excluded.fragment_sequence",
-                turso::params![
-                    event_id,
-                    logical_stream_id,
-                    row.get::<String>(1)?,
-                    row.get::<i64>(2)?,
-                ],
-            )
-            .await?;
+        upsert_event_keyframe(
+            connection,
+            event_id,
+            &logical_stream_id,
+            &row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )
+        .await?;
+    }
+    drop(rows);
+    if stream_id.is_some_and(|target| linked_streams.contains(target))
+        || (stream_id.is_none()
+            && linked_streams.contains("main")
+            && linked_streams.contains("sub"))
+    {
+        return Ok(());
+    }
+    let lookahead_end_ms = event_time_ms.saturating_add(EVENT_KEYFRAME_LOOKAHEAD_MS);
+    let mut lookahead_rows = query_cached(
+        connection,
+        RECONCILE_KEYFRAMES_LOOKAHEAD_SQL,
+        turso::params![
+            source_id,
+            stream_id,
+            stream_id,
+            event_time_ms,
+            lookahead_end_ms,
+        ],
+    )
+    .await?;
+    while let Some(row) = lookahead_rows.next().await? {
+        let logical_stream_id = row.get::<String>(0)?;
+        if !linked_streams.insert(logical_stream_id.clone()) {
+            continue;
+        }
+        upsert_event_keyframe(
+            connection,
+            event_id,
+            &logical_stream_id,
+            &row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -6617,7 +7371,12 @@ async fn reconcile_events_for_fragment(
         start_ms,
         duration_ms,
     )
-    .await
+    .await?;
+    if duration_ms > 0 {
+        reconcile_first_fragment_lookahead(connection, &source_id, &stream_id, recording_id)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn reconcile_events_for_window(
@@ -6683,6 +7442,16 @@ async fn close_event_in_transaction(
         .await?;
     if changed == 0 {
         anyhow::bail!("event was not found or its end precedes its start");
+    }
+    let mut rows = connection
+        .query(
+            "SELECT start_time_ms FROM recording_events WHERE id = ?1",
+            turso::params![id],
+        )
+        .await?;
+    if let Some(row) = rows.next().await? {
+        let start_time_ms: i64 = row.get(0)?;
+        update_max_event_span(connection, start_time_ms, Some(end_time_ms)).await?;
     }
     analytics::delta::sync_event_by_id(connection, id).await?;
     record_event_search_mutation(connection, id).await
@@ -6861,7 +7630,8 @@ async fn event_thumbnail_filenames(connection: &turso::Connection) -> anyhow::Re
         .query(
             "SELECT id, source, thumbnail_filename, attachments_json
              FROM recording_events
-             WHERE (thumbnail_filename IS NOT NULL OR (source = 'camera' AND attachments_json LIKE '%isapi-%'))
+             WHERE (thumbnail_filename IS NOT NULL
+                 OR (source = 'camera' AND (attachments_json LIKE '%isapi-%' OR attachments_json LIKE '%ingest-%')))
              AND NOT EXISTS (SELECT 1 FROM storage_event_images i WHERE i.event_id=recording_events.id AND i.active=1)
              ORDER BY thumbnail_filename",
             (),
@@ -6876,7 +7646,7 @@ async fn event_thumbnail_filenames(connection: &turso::Connection) -> anyhow::Re
             let event_id = row.get::<String>(0)?;
             let attachments: Vec<EventAttachment> = serde_json::from_str(&row.get::<String>(3)?)?;
             for attachment in attachments {
-                if attachment.id.starts_with("isapi-") {
+                if attachment.id.starts_with("isapi-") || attachment.id.starts_with("ingest-") {
                     filenames.push(format!("{event_id}--{}.jpg", attachment.id));
                 }
             }
@@ -6962,6 +7732,8 @@ async fn events_in_range(
     start_ms: i64,
     end_ms: i64,
 ) -> anyhow::Result<Vec<TimelineEvent>> {
+    let (_, max_event_span_ms, _) = read_search_state(connection).await?;
+    let lower_start_ms = start_ms.saturating_sub(max_event_span_ms);
     let mut rows = connection
         .query(
             "SELECT id, camera_id, stream, source, kind, start_time_ms,
@@ -6971,10 +7743,11 @@ async fn events_in_range(
                     text, payload_json
              FROM recording_events
              WHERE camera_id = ?1
+               AND start_time_ms >= ?4
                AND start_time_ms < ?3
-               AND COALESCE(end_time_ms, start_time_ms + 1) > ?2
+               AND CASE WHEN end_time_ms > start_time_ms THEN end_time_ms ELSE start_time_ms + 1 END > ?2
              ORDER BY start_time_ms, id",
-            turso::params![camera_id, start_ms, end_ms],
+            turso::params![camera_id, start_ms, end_ms, lower_start_ms],
         )
         .await?;
     let mut events = Vec::new();
@@ -7221,7 +7994,7 @@ async fn replace_event_search_terms(
         connection
             .execute(
                 "DELETE FROM recording_event_search_terms
-                 WHERE event_id = ?1 AND field <> 'event_type'",
+                 WHERE event_id = ?1 AND field NOT IN ('event_type', 'event_text')",
                 turso::params![event_id],
             )
             .await?;
@@ -7408,6 +8181,18 @@ async fn record_event_search_mutation(
     Ok(())
 }
 
+async fn record_global_search_mutation(connection: &turso::Connection) -> anyhow::Result<()> {
+    connection
+        .execute(
+            "UPDATE recording_event_search_state
+             SET global_search_mutation_revision = global_search_mutation_revision + 1
+             WHERE id = 1",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn search_event_metadata(
     connection: &turso::Connection,
     query: EventMetadataQuery,
@@ -7429,34 +8214,63 @@ async fn search_event_metadata_snapshot(
         .as_deref()
         .map(decode_search_cursor)
         .transpose()?;
-    let (event_snapshot_rowid, search_revision, last_start_time_ms, last_event_id) = match cursor {
+    let (search_revision, max_event_span_ms, global_search_mutation_revision) =
+        read_search_state(connection).await?;
+    let (
+        event_snapshot_rowid,
+        search_revision,
+        global_search_mutation_revision,
+        last_start_time_ms,
+        last_event_id,
+    ) = match cursor {
         Some(EventSearchCursor::Metadata {
             fingerprint: token_fingerprint,
             event_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             last_start_time_ms,
             last_event_id,
         }) if token_fingerprint == fingerprint => (
             event_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             Some(last_start_time_ms),
             Some(last_event_id),
         ),
         Some(_) => anyhow::bail!("event search page token does not match the metadata query"),
         None => (
             maximum_rowid(connection, "recording_events").await?,
-            maximum_search_revision(connection).await?,
+            search_revision,
+            global_search_mutation_revision,
             None,
             None,
         ),
     };
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    let snapshot_scope = SearchSnapshotScope {
+        start_time_ms: query.start_time_ms,
+        end_time_ms: query.end_time_ms,
+        max_event_span_ms,
+        cursor_start_time_ms: last_start_time_ms,
+        global_search_mutation_revision,
+        source_ids: &query.source_ids,
+    };
+    if last_start_time_ms.is_some() {
+        ensure_search_snapshot_current(
+            connection,
+            search_revision,
+            event_snapshot_rowid,
+            &snapshot_scope,
+        )
+        .await?;
+    }
 
+    let lower_start_ms = query.start_time_ms.saturating_sub(max_event_span_ms);
     let mut sql = String::from(
         "FROM recording_events AS e
                  WHERE (e.stream IS NULL OR e.stream = ?1)
+                     AND e.start_time_ms >= ?5
                      AND e.start_time_ms < ?2
-                     AND COALESCE(e.end_time_ms, e.start_time_ms + 1) > ?3
+                     AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?3
                      AND e.rowid <= ?4",
     );
     let mut params = vec![
@@ -7464,6 +8278,7 @@ async fn search_event_metadata_snapshot(
         turso::Value::Integer(query.end_time_ms),
         turso::Value::Integer(query.start_time_ms),
         turso::Value::Integer(event_snapshot_rowid),
+        turso::Value::Integer(lower_start_ms),
     ];
     append_text_filter(&mut sql, "e.camera_id", &query.source_ids, &mut params);
     append_text_filter(&mut sql, "e.id", &query.event_ids, &mut params);
@@ -7508,14 +8323,17 @@ async fn search_event_metadata_snapshot(
         workflow::counts(connection, query.workflow.as_ref(), &sql, &params).await?;
     if let (Some(last_start_time_ms), Some(last_event_id)) = (last_start_time_ms, last_event_id) {
         sql.push_str(&format!(
-            " AND (
-                 e.start_time_ms < ?{}
-                 OR (e.start_time_ms = ?{} AND e.id > ?{})
-             )",
+            " AND e.start_time_ms <= ?{}
+              AND (
+                  e.start_time_ms < ?{}
+                  OR (e.start_time_ms = ?{} AND e.id > ?{})
+              )",
             params.len() + 1,
             params.len() + 2,
             params.len() + 3,
+            params.len() + 4,
         ));
+        params.push(turso::Value::Integer(last_start_time_ms));
         params.push(turso::Value::Integer(last_start_time_ms));
         params.push(turso::Value::Integer(last_start_time_ms));
         params.push(turso::Value::Text(last_event_id));
@@ -7546,11 +8364,18 @@ async fn search_event_metadata_snapshot(
             query.preview_after_ms,
         )?);
     }
+    drop(rows);
     workflow::hydrate(connection, query.workflow.as_ref(), &mut hits).await?;
     if query.include_preview_keyframes {
         attach_default_previews(connection, &mut hits, &query.stream_id).await?;
     }
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    ensure_search_snapshot_current(
+        connection,
+        search_revision,
+        event_snapshot_rowid,
+        &snapshot_scope,
+    )
+    .await?;
     let next_page_token = has_more
         .then(|| {
             let last = hits
@@ -7560,6 +8385,7 @@ async fn search_event_metadata_snapshot(
                 fingerprint,
                 event_snapshot_rowid,
                 search_revision,
+                global_search_mutation_revision,
                 last_start_time_ms: last.start_time_ms,
                 last_event_id: last.event_id.clone(),
             })
@@ -7672,35 +8498,61 @@ async fn search_event_text_snapshot(
         .as_deref()
         .map(decode_search_cursor)
         .transpose()?;
-    let (event_snapshot_rowid, search_revision, last_start_time_ms, last_event_id) = match cursor {
+    let (current_revision, max_event_span_ms, current_global_revision) =
+        read_search_state(connection).await?;
+    let (
+        event_snapshot_rowid,
+        search_revision,
+        global_search_mutation_revision,
+        last_start_time_ms,
+        last_event_id,
+    ) = match cursor {
         Some(EventSearchCursor::Text {
             fingerprint: token_fingerprint,
             event_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             last_start_time_ms,
             last_event_id,
         }) if token_fingerprint == fingerprint => (
             event_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             Some(last_start_time_ms),
             Some(last_event_id),
         ),
         Some(_) => anyhow::bail!("event search page token does not match the text query"),
-        None => {
-            let search_revision = maximum_search_revision(connection).await?;
-            (
-                maximum_rowid(connection, "recording_events").await?,
-                search_revision,
-                None,
-                None,
-            )
-        }
+        None => (
+            maximum_rowid(connection, "recording_events").await?,
+            current_revision,
+            current_global_revision,
+            None,
+            None,
+        ),
     };
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    let scoped_sources = query.source_id.iter().cloned().collect::<Vec<_>>();
+    let snapshot_scope = SearchSnapshotScope {
+        start_time_ms: query.start_time_ms,
+        end_time_ms: query.end_time_ms,
+        max_event_span_ms,
+        cursor_start_time_ms: last_start_time_ms,
+        global_search_mutation_revision,
+        source_ids: &scoped_sources,
+    };
+    if last_start_time_ms.is_some() {
+        ensure_search_snapshot_current(
+            connection,
+            search_revision,
+            event_snapshot_rowid,
+            &snapshot_scope,
+        )
+        .await?;
+    }
     let prefix_end = format!("{}\u{10ffff}", query.query);
     let field = query.field.map(|field| field.as_str().to_owned());
     let include_event_text = i64::from(query.field == Some(crate::storage::EventSearchField::Text));
     let source_id = query.source_id;
+    let lower_start_ms = query.start_time_ms.saturating_sub(max_event_span_ms);
     let mut sql = String::from(
         "FROM recording_events AS e
              WHERE EXISTS (SELECT 1 FROM recording_event_search_terms AS t
@@ -7709,8 +8561,9 @@ async fn search_event_text_snapshot(
              )
                AND (?6 IS NULL OR e.camera_id = ?7)
                    AND (e.stream IS NULL OR e.stream = ?8)
+                   AND e.start_time_ms >= ?12
                    AND e.start_time_ms < ?10
-                   AND COALESCE(e.end_time_ms, e.start_time_ms + 1) > ?9
+                   AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?9
                          AND e.rowid <= ?11",
     );
     let mut params = turso::params![
@@ -7725,29 +8578,35 @@ async fn search_event_text_snapshot(
         query.start_time_ms,
         query.end_time_ms,
         event_snapshot_rowid,
+        lower_start_ms,
     ]
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
     workflow::append_filter(query.workflow.as_ref(), &mut sql, &mut params)?;
     let workflow_counts =
         workflow::counts(connection, query.workflow.as_ref(), &sql, &params).await?;
-    let cursor_parameter = params.len() + 1;
+    if let (Some(last_start_time_ms), Some(last_event_id)) = (last_start_time_ms, last_event_id) {
+        sql.push_str(&format!(
+            " AND e.start_time_ms <= ?{}
+              AND (e.start_time_ms < ?{}
+                OR (e.start_time_ms = ?{} AND e.id > ?{}))",
+            params.len() + 1,
+            params.len() + 2,
+            params.len() + 3,
+            params.len() + 4,
+        ));
+        params.extend([
+            turso::Value::Integer(last_start_time_ms),
+            turso::Value::Integer(last_start_time_ms),
+            turso::Value::Integer(last_start_time_ms),
+            turso::Value::Text(last_event_id),
+        ]);
+    }
     sql.push_str(&format!(
-        " AND (?{cursor_parameter} IS NULL OR e.start_time_ms < ?{cursor_parameter}
-        OR (e.start_time_ms = ?{cursor_parameter} AND e.id > ?{}))
-        ORDER BY e.start_time_ms DESC, e.id LIMIT ?{}",
-        cursor_parameter + 1,
-        cursor_parameter + 2
+        " ORDER BY e.start_time_ms DESC, e.id LIMIT ?{}",
+        params.len() + 1
     ));
-    params.extend(
-        turso::params![
-            last_start_time_ms,
-            last_event_id,
-            i64::from(query.page_size) + 1
-        ]
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?,
-    );
+    params.push(turso::Value::Integer(i64::from(query.page_size) + 1));
     let mut rows = connection
         .query(
             format!("SELECT {EVENT_SEARCH_COLUMNS} {sql}"),
@@ -7768,9 +8627,16 @@ async fn search_event_text_snapshot(
             query.preview_after_ms,
         )?);
     }
+    drop(rows);
     attach_default_previews(connection, &mut hits, &query.stream_id).await?;
     workflow::hydrate(connection, query.workflow.as_ref(), &mut hits).await?;
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    ensure_search_snapshot_current(
+        connection,
+        search_revision,
+        event_snapshot_rowid,
+        &snapshot_scope,
+    )
+    .await?;
     let next_page_token = has_more
         .then(|| {
             let last = hits
@@ -7780,6 +8646,7 @@ async fn search_event_text_snapshot(
                 fingerprint,
                 event_snapshot_rowid,
                 search_revision,
+                global_search_mutation_revision,
                 last_start_time_ms: last.start_time_ms,
                 last_event_id: last.event_id.clone(),
             })
@@ -7817,10 +8684,13 @@ async fn search_event_semantic_snapshot(
         .as_deref()
         .map(decode_search_cursor)
         .transpose()?;
+    let (current_revision, max_event_span_ms, current_global_revision) =
+        read_search_state(connection).await?;
     let (
         event_snapshot_rowid,
         embedding_snapshot_rowid,
         search_revision,
+        global_search_mutation_revision,
         last_distance,
         last_start_time_ms,
         last_event_id,
@@ -7830,6 +8700,7 @@ async fn search_event_semantic_snapshot(
             event_snapshot_rowid,
             embedding_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             last_distance_bits,
             last_start_time_ms,
             last_event_id,
@@ -7837,34 +8708,49 @@ async fn search_event_semantic_snapshot(
             event_snapshot_rowid,
             embedding_snapshot_rowid,
             search_revision,
+            global_search_mutation_revision,
             Some(f64::from_bits(last_distance_bits)),
             Some(last_start_time_ms),
             Some(last_event_id),
         ),
         Some(_) => anyhow::bail!("event search page token does not match the semantic query"),
-        None => {
-            let search_revision = maximum_search_revision(connection).await?;
-            (
-                maximum_rowid(connection, "recording_events").await?,
-                maximum_rowid(connection, "recording_event_embeddings").await?,
-                search_revision,
-                None,
-                None,
-                None,
-            )
-        }
+        None => (
+            maximum_rowid(connection, "recording_events").await?,
+            maximum_rowid(connection, "recording_event_embeddings").await?,
+            current_revision,
+            current_global_revision,
+            None,
+            None,
+            None,
+        ),
     };
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    let scoped_sources = query.source_id.iter().cloned().collect::<Vec<_>>();
+    let snapshot_scope = SearchSnapshotScope {
+        start_time_ms: query.start_time_ms,
+        end_time_ms: query.end_time_ms,
+        max_event_span_ms,
+        cursor_start_time_ms: None,
+        global_search_mutation_revision,
+        source_ids: &scoped_sources,
+    };
+    ensure_search_snapshot_current(
+        connection,
+        search_revision,
+        event_snapshot_rowid,
+        &snapshot_scope,
+    )
+    .await?;
     let dimensions = i64::try_from(query.embedding.values.len())?;
     let encoded = serde_json::to_string(&query.embedding.values)?;
     let source_id = query.source_id;
+    let lower_start_ms = query.start_time_ms.saturating_sub(max_event_span_ms);
     // A legacy embedding without a revision is valid only for an event that has never changed.
     let mut from_sql = String::from(
         "FROM recording_event_embeddings AS s JOIN recording_events AS e ON e.id = s.event_id
          WHERE COALESCE(s.event_revision, 1) = e.revision
              AND s.model_id = ?2 AND s.model_version = '' AND s.dimensions = ?3 AND (?4 IS NULL OR e.camera_id = ?5)
-             AND (e.stream IS NULL OR e.stream = ?6) AND e.start_time_ms < ?8
-             AND COALESCE(e.end_time_ms, e.start_time_ms + 1) > ?7
+             AND (e.stream IS NULL OR e.stream = ?6) AND e.start_time_ms >= ?11 AND e.start_time_ms < ?8
+             AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?7
              AND e.rowid <= ?9 AND s.rowid <= ?10",
     );
     let mut params = turso::params![
@@ -7878,6 +8764,7 @@ async fn search_event_semantic_snapshot(
         query.end_time_ms,
         event_snapshot_rowid,
         embedding_snapshot_rowid,
+        lower_start_ms,
     ]
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
@@ -7949,7 +8836,13 @@ async fn search_event_semantic_snapshot(
     }
     attach_default_previews(connection, &mut hits, &query.stream_id).await?;
     workflow::hydrate(connection, query.workflow.as_ref(), &mut hits).await?;
-    ensure_search_snapshot_current(connection, search_revision, event_snapshot_rowid).await?;
+    ensure_search_snapshot_current(
+        connection,
+        search_revision,
+        event_snapshot_rowid,
+        &snapshot_scope,
+    )
+    .await?;
     let next_page_token = has_more
         .then(|| {
             let last = hits
@@ -7963,6 +8856,7 @@ async fn search_event_semantic_snapshot(
                 event_snapshot_rowid,
                 embedding_snapshot_rowid,
                 search_revision,
+                global_search_mutation_revision,
                 last_distance_bits: distance.to_bits(),
                 last_start_time_ms: last.start_time_ms,
                 last_event_id: last.event_id.clone(),
@@ -8192,26 +9086,52 @@ async fn maximum_search_revision(connection: &turso::Connection) -> anyhow::Resu
         .map_err(Into::into)
 }
 
+struct SearchSnapshotScope<'a> {
+    start_time_ms: i64,
+    end_time_ms: i64,
+    max_event_span_ms: i64,
+    cursor_start_time_ms: Option<i64>,
+    global_search_mutation_revision: i64,
+    source_ids: &'a [String],
+}
+
 async fn ensure_search_snapshot_current(
     connection: &turso::Connection,
     search_revision: i64,
     event_snapshot_rowid: i64,
+    scope: &SearchSnapshotScope<'_>,
 ) -> anyhow::Result<()> {
+    let (_, _, current_global_revision) = read_search_state(connection).await?;
+    if current_global_revision != scope.global_search_mutation_revision {
+        anyhow::bail!("event search snapshot changed; restart the query");
+    }
+    let lower_start_ms = scope.start_time_ms.saturating_sub(scope.max_event_span_ms);
+    let mut sql = String::from(
+        "SELECT 1 FROM recording_events AS e
+         WHERE e.search_revision > ?1
+           AND e.rowid <= ?2
+           AND e.start_time_ms >= ?3
+           AND e.start_time_ms < ?4
+           AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?5",
+    );
+    let mut params = vec![
+        turso::Value::Integer(search_revision),
+        turso::Value::Integer(event_snapshot_rowid),
+        turso::Value::Integer(lower_start_ms),
+        turso::Value::Integer(scope.end_time_ms),
+        turso::Value::Integer(scope.start_time_ms),
+    ];
+    if let Some(cursor_start_time_ms) = scope.cursor_start_time_ms {
+        sql.push_str(&format!(" AND e.start_time_ms <= ?{}", params.len() + 1));
+        params.push(turso::Value::Integer(cursor_start_time_ms));
+    }
+    append_text_filter(&mut sql, "e.camera_id", scope.source_ids, &mut params);
+    sql.push_str(" LIMIT 1");
     let mut rows = connection
-        .query(
-            "SELECT EXISTS (
-                 SELECT 1 FROM recording_events
-                 WHERE search_revision > ?1 AND rowid <= ?2
-             )",
-            turso::params![search_revision, event_snapshot_rowid],
-        )
+        .query(sql, turso::params_from_iter(params))
         .await?;
-    let changed = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("event search revision check returned no row"))?
-        .get::<i64>(0)?
-        != 0;
+    let changed = rows.next().await?.is_some();
+    drop(rows);
     if changed {
         anyhow::bail!("event search snapshot changed; restart the query");
     }
@@ -8302,14 +9222,17 @@ async fn resolve_event_preview_batch(
                                         r.id AS recording_id, f.sequence, f.start_ms, r.path,
                                         k.byte_offset, k.byte_len
                          FROM requested AS q
-                         JOIN recording_files AS r
+                         CROSS JOIN recording_files AS r
                              ON r.source_id = q.source_id
                             AND r.logical_stream_id = q.stream_id
-                         JOIN recording_fragments AS f ON f.recording_id = r.id
-                         JOIN recording_keyframes AS k
+                         CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+                         CROSS JOIN recording_keyframes AS k
                              ON k.recording_id = f.recording_id
                             AND k.fragment_sequence = f.sequence
-                         WHERE f.start_ms < q.end_time_ms
+                         WHERE r.finalized = 1
+                             AND r.ended_at_ms > q.start_time_ms
+                             AND r.started_at_ms < q.end_time_ms
+                             AND f.start_ms < q.end_time_ms
                              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
                              AND f.start_ms + f.duration_ms > q.start_time_ms
                          UNION ALL
@@ -8317,14 +9240,34 @@ async fn resolve_event_preview_batch(
                                         r.id AS recording_id, f.sequence, f.start_ms, r.path,
                                         k.byte_offset, k.byte_len
                          FROM requested AS q
-                         JOIN recording_files AS r
-                             ON r.source_id IS NULL
-                            AND r.stream_id = q.recording_stream_id
-                         JOIN recording_fragments AS f ON f.recording_id = r.id
-                         JOIN recording_keyframes AS k
+                         CROSS JOIN recording_files AS r
+                             ON r.source_id = q.source_id
+                            AND r.logical_stream_id = q.stream_id
+                         CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+                         CROSS JOIN recording_keyframes AS k
                              ON k.recording_id = f.recording_id
                             AND k.fragment_sequence = f.sequence
-                         WHERE f.start_ms < q.end_time_ms
+                         WHERE ((r.finalized = 1 AND r.ended_at_ms IS NULL)
+                                OR (r.finalized = 0 AND COALESCE(r.ended_at_ms, q.end_time_ms) > q.start_time_ms))
+                             AND r.started_at_ms < q.end_time_ms
+                             AND f.start_ms < q.end_time_ms
+                             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+                             AND f.start_ms + f.duration_ms > q.start_time_ms
+                         UNION ALL
+                         SELECT q.request_index, q.event_id, q.stream_id, q.event_time_ms,
+                                        r.id AS recording_id, f.sequence, f.start_ms, r.path,
+                                        k.byte_offset, k.byte_len
+                         FROM requested AS q
+                         CROSS JOIN recording_files AS r
+                             ON r.source_id IS NULL
+                            AND r.stream_id = q.recording_stream_id
+                         CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+                         CROSS JOIN recording_keyframes AS k
+                             ON k.recording_id = f.recording_id
+                            AND k.fragment_sequence = f.sequence
+                         WHERE r.started_at_ms < q.end_time_ms
+                             AND COALESCE(r.ended_at_ms, q.end_time_ms) > q.start_time_ms
+                             AND f.start_ms < q.end_time_ms
                              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
                              AND f.start_ms + f.duration_ms > q.start_time_ms
                  ),
@@ -8486,6 +9429,50 @@ async fn resolve_media_object(
     Ok(object)
 }
 
+const RESOLVE_SCRUB_KEYFRAME_SQL: &str = "SELECT r.id, f.sequence, f.start_ms, r.finalized,
+            r.path, r.init_offset, r.init_len,
+            f.byte_offset, f.byte_len,
+            k.byte_offset, k.byte_len
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id AND k.fragment_sequence = f.sequence
+     WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?2 AND r.started_at_ms < ?3
+       AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+       AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+       AND ((r.source_id = ?4 AND r.logical_stream_id = ?5)
+            OR (r.source_id IS NULL AND (r.logical_stream_id IS NULL OR r.logical_stream_id = ?5)))
+     UNION ALL
+     SELECT r.id, f.sequence, f.start_ms, r.finalized,
+            r.path, r.init_offset, r.init_len,
+            f.byte_offset, f.byte_len,
+            k.byte_offset, k.byte_len
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id AND k.fragment_sequence = f.sequence
+     WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms < ?3
+       AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+       AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+       AND ((r.source_id = ?4 AND r.logical_stream_id = ?5)
+            OR (r.source_id IS NULL AND (r.logical_stream_id IS NULL OR r.logical_stream_id = ?5)))
+     UNION ALL
+     SELECT r.id, f.sequence, f.start_ms, r.finalized,
+            r.path, r.init_offset, r.init_len,
+            f.byte_offset, f.byte_len,
+            k.byte_offset, k.byte_len
+     FROM recording_files AS r
+     CROSS JOIN recording_fragments AS f ON f.recording_id = r.id
+     CROSS JOIN recording_keyframes AS k
+       ON k.recording_id = f.recording_id AND k.fragment_sequence = f.sequence
+     WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms < ?3 AND COALESCE(r.ended_at_ms, ?3) > ?2
+       AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+       AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
+       AND ((r.source_id = ?4 AND r.logical_stream_id = ?5)
+            OR (r.source_id IS NULL AND (r.logical_stream_id IS NULL OR r.logical_stream_id = ?5)))
+     ORDER BY 3 DESC, 2 DESC
+     LIMIT 1";
+
 async fn resolve_scrub_keyframe(
     connection: &turso::Connection,
     source_id: &str,
@@ -8496,39 +9483,18 @@ async fn resolve_scrub_keyframe(
     let lookup_end = requested_time_ms
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("scrub media time overflowed"))?;
-    let mut rows = connection
-        .query(
-            "SELECT r.id, f.sequence, f.start_ms, r.finalized, r.path, r.init_offset, r.init_len,
-                    f.byte_offset, f.byte_len, k.byte_offset, k.byte_len
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             JOIN recording_keyframes AS k
-               ON k.recording_id = f.recording_id
-              AND k.fragment_sequence = f.sequence
-             WHERE r.stream_id = ?1
-               AND r.started_at_ms < ?3
-               AND COALESCE(r.ended_at_ms, ?3) > ?2
-               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3
-               AND f.start_ms + f.duration_ms > ?2
-               AND (
-                   (r.source_id = ?4 AND r.logical_stream_id = ?5)
-                   OR (
-                       r.source_id IS NULL
-                       AND (r.logical_stream_id IS NULL OR r.logical_stream_id = ?5)
-                   )
-               )
-             ORDER BY f.start_ms DESC, f.sequence DESC
-             LIMIT 1",
-            turso::params![
-                recording_stream_id,
-                requested_time_ms,
-                lookup_end,
-                source_id,
-                logical_stream_id,
-            ],
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        RESOLVE_SCRUB_KEYFRAME_SQL,
+        turso::params![
+            recording_stream_id,
+            requested_time_ms,
+            lookup_end,
+            source_id,
+            logical_stream_id,
+        ],
+    )
+    .await?;
     let mut resolved = rows
         .next()
         .await?
@@ -8559,19 +9525,12 @@ async fn resolve_scrub_keyframe(
     Ok(resolved)
 }
 
-const CATALOG_STATS_SQL: &str = "SELECT
+const FILE_CATALOG_STATS_SQL: &str = "SELECT
      files.recording_files,
      files.finalized_files,
      files.active_files,
      files.protected_files,
-     bytes.recording_bytes,
-     frags.fragments,
-     frags.fragment_bytes,
-     events.events,
-     events.open_events,
-     events.event_thumbnails,
-     frags.oldest_recording_at_ms,
-     frags.newest_recording_at_ms
+     bytes.recording_bytes
  FROM (
      SELECT
          COUNT(*) AS recording_files,
@@ -8588,42 +9547,355 @@ const CATALOG_STATS_SQL: &str = "SELECT
          WHERE finalized = 1
          GROUP BY COALESCE(file_identity, 'path:' || path)
      )
- ) bytes
- CROSS JOIN (
-     SELECT
-         COUNT(*) AS fragments,
-         COALESCE(SUM(byte_len), 0) AS fragment_bytes,
-         MIN(start_ms) AS oldest_recording_at_ms,
-         MAX(start_ms + duration_ms) AS newest_recording_at_ms
-     FROM recording_fragments
- ) frags
- CROSS JOIN (
-     SELECT
-         COUNT(*) AS events,
-         COALESCE(SUM(CASE WHEN end_time_ms IS NULL THEN 1 ELSE 0 END), 0) AS open_events,
-         COALESCE(SUM(CASE WHEN thumbnail_filename IS NOT NULL THEN 1 ELSE 0 END), 0) AS event_thumbnails
-     FROM recording_events
- ) events";
+ ) bytes";
 
-async fn catalog_stats(connection: &turso::Connection) -> anyhow::Result<CatalogStats> {
-    // ponytail: Fold 12 full scans into four single-pass aggregate derived tables.
-    let row = query_optional_row_cached(connection, CATALOG_STATS_SQL, ())
+const FRAGMENT_STATS_FAST_SQL: &str =
+    "SELECT fragments, fragment_bytes, oldest_start_ms, newest_end_ms
+ FROM recording_fragment_totals
+ WHERE singleton = 1";
+
+const FRAGMENT_STATS_AGGREGATE_SQL: &str = "SELECT
+     COUNT(*) AS fragments,
+     COALESCE(SUM(byte_len), 0) AS fragment_bytes,
+     MIN(start_ms) AS oldest_recording_at_ms,
+     MAX(start_ms + duration_ms) AS newest_recording_at_ms
+ FROM recording_fragments";
+
+const EVENT_CATALOG_STATS_SQL: &str = "SELECT
+     COUNT(*) AS events,
+     COALESCE(SUM(CASE WHEN end_time_ms IS NULL THEN 1 ELSE 0 END), 0) AS open_events,
+     COALESCE(SUM(CASE WHEN thumbnail_filename IS NOT NULL THEN 1 ELSE 0 END), 0) AS event_thumbnails
+ FROM recording_events";
+
+const FRAGMENT_TOTALS_TRIGGERS_SQL: &str = "
+DROP TRIGGER IF EXISTS recording_fragment_totals_insert;
+CREATE TRIGGER recording_fragment_totals_insert
+AFTER INSERT ON recording_fragments
+BEGIN
+    UPDATE recording_fragment_totals
+    SET fragment_bytes = CASE
+            WHEN fragments IS NULL OR fragment_bytes IS NULL
+                OR typeof(NEW.byte_len) != 'integer' OR NEW.byte_len < 0
+                OR fragment_bytes > 9223372036854775807 - NEW.byte_len
+            THEN NULL
+            ELSE fragment_bytes + NEW.byte_len
+        END,
+        oldest_start_ms = CASE
+            WHEN fragments IS NULL THEN NULL
+            WHEN fragments = 0 THEN NEW.start_ms
+            WHEN oldest_start_ms IS NULL THEN NULL
+            WHEN NEW.start_ms < oldest_start_ms THEN NEW.start_ms
+            ELSE oldest_start_ms
+        END,
+        newest_end_ms = CASE
+            WHEN fragments IS NULL THEN NULL
+            WHEN typeof(NEW.start_ms) != 'integer' OR typeof(NEW.duration_ms) != 'integer' THEN NULL
+            WHEN NEW.duration_ms > 0 AND NEW.start_ms > 9223372036854775807 - NEW.duration_ms THEN NULL
+            WHEN NEW.duration_ms < 0 AND NEW.start_ms < -9223372036854775808 - NEW.duration_ms THEN NULL
+            WHEN fragments = 0 THEN NEW.start_ms + NEW.duration_ms
+            WHEN newest_end_ms IS NULL THEN NULL
+            WHEN NEW.start_ms + NEW.duration_ms > newest_end_ms THEN NEW.start_ms + NEW.duration_ms
+            ELSE newest_end_ms
+        END,
+        fragments = CASE
+            WHEN fragments IS NULL OR fragments > 9223372036854775806 THEN NULL
+            ELSE fragments + 1
+        END
+    WHERE singleton = 1;
+END;
+
+DROP TRIGGER IF EXISTS recording_fragment_totals_update;
+CREATE TRIGGER recording_fragment_totals_update
+AFTER UPDATE ON recording_fragments
+BEGIN
+    UPDATE recording_fragment_totals
+    SET fragments = NULL,
+        fragment_bytes = NULL,
+        oldest_start_ms = NULL,
+        newest_end_ms = NULL
+    WHERE singleton = 1;
+END;
+
+DROP TRIGGER IF EXISTS recording_fragment_totals_delete;
+CREATE TRIGGER recording_fragment_totals_delete
+AFTER DELETE ON recording_fragments
+BEGIN
+    UPDATE recording_fragment_totals
+    SET oldest_start_ms = CASE
+            WHEN fragments IS NULL OR fragments <= 1 OR fragment_bytes IS NULL
+                OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
+                OR typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
+                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
+                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
+                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
+                OR OLD.start_ms = oldest_start_ms
+                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+            THEN NULL
+            ELSE oldest_start_ms
+        END,
+        newest_end_ms = CASE
+            WHEN fragments IS NULL OR fragments <= 1 OR fragment_bytes IS NULL
+                OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
+                OR typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
+                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
+                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
+                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
+                OR OLD.start_ms = oldest_start_ms
+                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+            THEN NULL
+            ELSE newest_end_ms
+        END,
+        fragments = CASE
+            WHEN fragments IS NULL OR fragments <= 0 OR fragment_bytes IS NULL
+                OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
+            THEN NULL
+            WHEN fragments = 1 THEN CASE WHEN fragment_bytes = OLD.byte_len THEN 0 ELSE NULL END
+            WHEN typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
+                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
+                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
+                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
+                OR OLD.start_ms = oldest_start_ms
+                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+            THEN NULL
+            ELSE fragments - 1
+        END,
+        fragment_bytes = CASE
+            WHEN fragments IS NULL OR fragments <= 0 OR fragment_bytes IS NULL
+                OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
+            THEN NULL
+            WHEN fragments = 1 THEN CASE WHEN fragment_bytes = OLD.byte_len THEN 0 ELSE NULL END
+            WHEN typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
+                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
+                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
+                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
+                OR OLD.start_ms = oldest_start_ms
+                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+            THEN NULL
+            ELSE fragment_bytes - OLD.byte_len
+        END
+    WHERE singleton = 1;
+END;
+";
+
+async fn initialize_fragment_totals(connection: &turso::Connection) -> anyhow::Result<()> {
+    let manage_tx = connection.is_autocommit()?;
+    if manage_tx {
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+    }
+    let result = async {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS recording_fragment_totals (
+                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                     fragments INTEGER CHECK(fragments IS NULL OR (typeof(fragments) = 'integer' AND fragments >= 0)),
+                     fragment_bytes INTEGER CHECK(fragment_bytes IS NULL OR (typeof(fragment_bytes) = 'integer' AND fragment_bytes >= 0)),
+                     oldest_start_ms INTEGER,
+                     newest_end_ms INTEGER
+                 );",
+            )
+            .await?;
+        let row = query_optional_row_cached(
+            connection,
+            FRAGMENT_STATS_FAST_SQL,
+            (),
+        )
+        .await?;
+        let needs_seed = row
+            .and_then(|row| parse_fast_fragment_stats(&row).ok().flatten())
+            .is_none();
+        if needs_seed {
+            let stats = compute_fragment_catalog_stats(connection).await?;
+            store_fragment_totals(connection, &stats).await?;
+        }
+        connection
+            .execute_batch(FRAGMENT_TOTALS_TRIGGERS_SQL)
+            .await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if manage_tx {
+        match result {
+            Ok(()) => connection.execute_batch("COMMIT").await?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                return Err(error);
+            }
+        }
+    } else {
+        result?;
+    }
+    Ok(())
+}
+
+fn parse_fast_fragment_stats(
+    row: &turso::Row,
+) -> anyhow::Result<Option<read_cache::FragmentCatalogStats>> {
+    let Some(fragments_raw) = row.get::<Option<i64>>(0)? else {
+        return Ok(None);
+    };
+    let Some(bytes_raw) = row.get::<Option<i64>>(1)? else {
+        return Ok(None);
+    };
+    let oldest = row.get::<Option<i64>>(2)?;
+    let newest = row.get::<Option<i64>>(3)?;
+    let fragments = to_u64(fragments_raw, "fragment count")?;
+    let fragment_bytes = to_u64(bytes_raw, "fragment bytes")?;
+    if fragments > 0 && (oldest.is_none() || newest.is_none()) {
+        return Ok(None);
+    }
+    Ok(Some(read_cache::FragmentCatalogStats {
+        fragments,
+        fragment_bytes,
+        oldest_recording_at_ms: oldest,
+        newest_recording_at_ms: newest,
+    }))
+}
+
+async fn store_fragment_totals(
+    connection: &turso::Connection,
+    stats: &read_cache::FragmentCatalogStats,
+) -> anyhow::Result<()> {
+    connection
+        .execute(
+            "INSERT INTO recording_fragment_totals (
+                 singleton, fragments, fragment_bytes, oldest_start_ms, newest_end_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(singleton) DO UPDATE SET
+                 fragments = excluded.fragments,
+                 fragment_bytes = excluded.fragment_bytes,
+                 oldest_start_ms = excluded.oldest_start_ms,
+                 newest_end_ms = excluded.newest_end_ms",
+            turso::params![
+                to_i64(stats.fragments, "fragment count")?,
+                to_i64(stats.fragment_bytes, "fragment bytes")?,
+                stats.oldest_recording_at_ms,
+                stats.newest_recording_at_ms,
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn compute_fragment_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::FragmentCatalogStats> {
+    let row = query_optional_row_cached(connection, FRAGMENT_STATS_AGGREGATE_SQL, ())
         .await?
-        .ok_or_else(|| anyhow::anyhow!("catalog statistics query returned no row"))?;
-    Ok(CatalogStats {
+        .ok_or_else(|| anyhow::anyhow!("fragment statistics query returned no row"))?;
+    Ok(read_cache::FragmentCatalogStats {
+        fragments: to_u64(row.get(0)?, "fragment count")?,
+        fragment_bytes: to_u64(row.get(1)?, "fragment bytes")?,
+        oldest_recording_at_ms: row.get(2)?,
+        newest_recording_at_ms: row.get(3)?,
+    })
+}
+
+async fn query_fragment_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::FragmentCatalogStats> {
+    if let Ok(Some(row)) = query_optional_row_cached(connection, FRAGMENT_STATS_FAST_SQL, ()).await
+        && let Some(stats) = parse_fast_fragment_stats(&row)?
+    {
+        return Ok(stats);
+    }
+    if connection.is_autocommit()? && connection.execute_batch("BEGIN IMMEDIATE").await.is_ok() {
+        let heal = async {
+            if let Ok(Some(row)) =
+                query_optional_row_cached(connection, FRAGMENT_STATS_FAST_SQL, ()).await
+                && let Some(existing) = parse_fast_fragment_stats(&row)?
+            {
+                return Ok(existing);
+            }
+            let stats = compute_fragment_catalog_stats(connection).await?;
+            let _ = store_fragment_totals(connection, &stats).await;
+            anyhow::Ok(stats)
+        }
+        .await;
+        match heal {
+            Ok(resolved) => {
+                if connection.execute_batch("COMMIT").await.is_err() {
+                    let _ = connection.execute_batch("ROLLBACK").await;
+                }
+                return Ok(resolved);
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                return Err(error);
+            }
+        }
+    }
+    compute_fragment_catalog_stats(connection).await
+}
+
+async fn query_file_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::FileCatalogStats> {
+    let row = query_optional_row_cached(connection, FILE_CATALOG_STATS_SQL, ())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("file statistics query returned no row"))?;
+    Ok(read_cache::FileCatalogStats {
         recording_files: to_u64(row.get(0)?, "recording file count")?,
         finalized_files: to_u64(row.get(1)?, "finalized recording count")?,
         active_files: to_u64(row.get(2)?, "active recording count")?,
         protected_files: to_u64(row.get(3)?, "protected recording count")?,
         recording_bytes: to_u64(row.get(4)?, "recording bytes")?,
-        fragments: to_u64(row.get(5)?, "fragment count")?,
-        fragment_bytes: to_u64(row.get(6)?, "fragment bytes")?,
-        events: to_u64(row.get(7)?, "event count")?,
-        open_events: to_u64(row.get(8)?, "open event count")?,
-        event_thumbnails: to_u64(row.get(9)?, "event thumbnail count")?,
-        oldest_recording_at_ms: row.get(10)?,
-        newest_recording_at_ms: row.get(11)?,
     })
+}
+
+async fn query_event_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::EventCatalogStats> {
+    let row = query_optional_row_cached(connection, EVENT_CATALOG_STATS_SQL, ())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("event statistics query returned no row"))?;
+    Ok(read_cache::EventCatalogStats {
+        events: to_u64(row.get(0)?, "event count")?,
+        open_events: to_u64(row.get(1)?, "open event count")?,
+        event_thumbnails: to_u64(row.get(2)?, "event thumbnail count")?,
+    })
+}
+
+async fn load_catalog_stats(
+    connection: &turso::Connection,
+    cache: &CatalogReadCache,
+) -> anyhow::Result<CatalogStats> {
+    let files = if let Some(cached) = cache.cached_file_stats() {
+        cached
+    } else {
+        let generation = cache.file_stats_generation();
+        let loaded = query_file_catalog_stats(connection).await?;
+        cache.store_file_stats(generation, loaded.clone());
+        loaded
+    };
+    let fragments = if let Some(cached) = cache.cached_fragment_stats() {
+        cached
+    } else {
+        let generation = cache.fragment_stats_generation();
+        let loaded = query_fragment_catalog_stats(connection).await?;
+        cache.store_fragment_stats(generation, loaded.clone());
+        loaded
+    };
+    let events = if let Some(cached) = cache.cached_event_stats() {
+        cached
+    } else {
+        let generation = cache.event_stats_generation();
+        let loaded = query_event_catalog_stats(connection).await?;
+        cache.store_event_stats(generation, loaded.clone());
+        loaded
+    };
+    Ok(read_cache::assemble_catalog_stats(
+        &files, &fragments, &events,
+    ))
+}
+
+#[cfg(test)]
+async fn catalog_stats(connection: &turso::Connection) -> anyhow::Result<CatalogStats> {
+    let files = query_file_catalog_stats(connection).await?;
+    let fragments = query_fragment_catalog_stats(connection).await?;
+    let events = query_event_catalog_stats(connection).await?;
+    Ok(read_cache::assemble_catalog_stats(
+        &files, &fragments, &events,
+    ))
 }
 
 fn event_from_row(row: &turso::Row, protocol_metadata: bool) -> anyhow::Result<TimelineEvent> {
@@ -8846,6 +10118,56 @@ pub(crate) mod tests {
                 oldest_recording_at_ms: Some(2_000),
                 newest_recording_at_ms: Some(4_000),
             }
+        );
+
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn zero_duration_closed_events_match_point_range_queries() {
+        let root = test_dir("turso-zero-duration-events");
+        let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        let mut instant_event = test_event("instant-1", 2_500);
+        instant_event.camera_id = "front-door".to_owned();
+        instant_event.end_time_ms = Some(2_500);
+        handle.insert_event(instant_event).unwrap();
+
+        let range_hits = handle.events_in_range("front-door", 2_500, 2_501).unwrap();
+        assert_eq!(range_hits.len(), 1);
+        assert_eq!(range_hits[0].id, "instant-1");
+        assert!(
+            handle
+                .events_in_range("front-door", 2_501, 2_502)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            handle
+                .events_in_range("front-door", 2_499, 2_500)
+                .unwrap()
+                .is_empty()
+        );
+
+        let metadata_hits = handle
+            .search_event_metadata(EventMetadataQuery::new("main", 2_500, 2_501))
+            .unwrap();
+        assert_eq!(metadata_hits.hits.len(), 1);
+        assert_eq!(metadata_hits.hits[0].event_id, "instant-1");
+        assert!(
+            handle
+                .search_event_metadata(EventMetadataQuery::new("main", 2_501, 2_502))
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        assert!(
+            handle
+                .search_event_metadata(EventMetadataQuery::new("main", 2_499, 2_500))
+                .unwrap()
+                .hits
+                .is_empty()
         );
 
         catalog.shutdown();
@@ -10865,6 +12187,7 @@ mod turso_profile_tests {
                         && !target.contains("recording_retention_runtime")
                         && !target.contains("recording_event_search_state")
                         && !target.contains("recording_catalog_state")
+                        && !target.contains("recording_fragment_totals")
                     {
                         findings.push(format!("{label} addr={addr} Rewind [{target}]"));
                     }
@@ -10928,25 +12251,221 @@ mod turso_profile_tests {
                 "unexpected Rewind cursor scan in DML `{label}`: {findings:?}"
             );
         }
-        let query_cases = [
+        let workflow_media_paths_sql = workflow::media_paths_batch_sql(2);
+        let search_snapshot_sql = "SELECT 1 FROM recording_events AS e
+            WHERE e.search_revision > ?1 AND e.rowid <= ?2
+              AND e.start_time_ms >= ?3 AND e.start_time_ms < ?4
+              AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?5
+              AND e.start_time_ms <= ?6
+            LIMIT 1";
+        let events_in_range_sql = "SELECT id, camera_id, stream, source, kind, start_time_ms,
+                end_time_ms, confidence, bbox_json, zone, thumbnail_filename,
+                revision, bbox_attachment_id, attachments_json,
+                canonical_attachment_id, icon_key, rejected_icon_key,
+                text, payload_json
+            FROM recording_events
+            WHERE camera_id = ?1
+              AND start_time_ms >= ?4
+              AND start_time_ms < ?3
+              AND CASE WHEN end_time_ms > start_time_ms THEN end_time_ms ELSE start_time_ms + 1 END > ?2
+            ORDER BY start_time_ms, id";
+        let event_metadata_page1_sql = format!(
+            "SELECT {EVENT_SEARCH_COLUMNS} FROM recording_events AS e
+             WHERE (e.stream IS NULL OR e.stream = ?1)
+               AND e.start_time_ms >= ?5 AND e.start_time_ms < ?2
+               AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?3
+               AND e.rowid <= ?4
+             ORDER BY e.start_time_ms DESC, e.id LIMIT ?6"
+        );
+        let event_metadata_cursor_sql = format!(
+            "SELECT {EVENT_SEARCH_COLUMNS} FROM recording_events AS e
+             WHERE (e.stream IS NULL OR e.stream = ?1)
+               AND e.start_time_ms >= ?5 AND e.start_time_ms < ?2
+               AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?3
+               AND e.rowid <= ?4
+               AND e.start_time_ms <= ?6
+               AND (e.start_time_ms < ?7 OR (e.start_time_ms = ?8 AND e.id > ?9))
+             ORDER BY e.start_time_ms DESC, e.id LIMIT ?10"
+        );
+        let workflow_counts_sql = format!(
+            "SELECT COUNT(*) {}",
+            workflow::counts_from_clause(
+                "FROM recording_events AS e
+                 WHERE (e.stream IS NULL OR e.stream = ?1)
+                   AND e.start_time_ms >= ?5 AND e.start_time_ms < ?2
+                   AND CASE WHEN e.end_time_ms > e.start_time_ms THEN e.end_time_ms ELSE e.start_time_ms + 1 END > ?3
+                   AND e.rowid <= ?4",
+                6,
+            )
+        );
+        let query_cases: [(&str, &str); 17] = [
             ("reconcile_events", RECONCILE_EVENTS_SQL),
+            (
+                "reconcile_keyframes_for_event",
+                RECONCILE_KEYFRAMES_FOR_EVENT_SQL,
+            ),
+            (
+                "reconcile_keyframes_lookahead",
+                RECONCILE_KEYFRAMES_LOOKAHEAD_SQL,
+            ),
+            ("resolve_scrub_keyframe", RESOLVE_SCRUB_KEYFRAME_SQL),
+            ("workflow_hydrate_media_paths", &workflow_media_paths_sql),
+            ("events_in_range", events_in_range_sql),
+            ("search_snapshot_current", search_snapshot_sql),
+            ("event_metadata_page1", &event_metadata_page1_sql),
+            ("event_metadata_cursor", &event_metadata_cursor_sql),
+            ("workflow_counts_flat", &workflow_counts_sql),
             ("pending_moves", locations::archives::PENDING_MOVES_SQL),
             ("usage", locations::USAGE_SQL),
             ("unowned_bytes", locations::recordings::READ_UNOWNED_SQL),
+            ("fragment_stats_fast", FRAGMENT_STATS_FAST_SQL),
+            ("media_fragments_range", MEDIA_FRAGMENTS_RANGE_SQL),
             ("lookup", locations::LOOKUP_SQL),
-            ("stats", CATALOG_STATS_SQL),
+            ("file_stats", FILE_CATALOG_STATS_SQL),
         ];
         for (label, sql) in query_cases {
             let scans = inspect_explain_query_plan(&conn, label, sql);
             let (ops, _) = inspect_explain_statement(&conn, label, sql);
             assert!(ops > 0, "expected non-empty bytecode for query `{label}`");
-            if matches!(label, "reconcile_events" | "unowned_bytes" | "lookup") {
+            if matches!(
+                label,
+                "reconcile_events"
+                    | "reconcile_keyframes_for_event"
+                    | "reconcile_keyframes_lookahead"
+                    | "resolve_scrub_keyframe"
+                    | "workflow_hydrate_media_paths"
+                    | "events_in_range"
+                    | "search_snapshot_current"
+                    | "event_metadata_page1"
+                    | "event_metadata_cursor"
+                    | "workflow_counts_flat"
+                    | "unowned_bytes"
+                    | "fragment_stats_fast"
+                    | "media_fragments_range"
+                    | "lookup"
+            ) {
                 assert!(
                     scans.is_empty(),
                     "unexpected table scan in query `{label}`: {scans:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn event_backwards_search_is_indexed_and_stable_under_live_updates() {
+        let root = tests::test_dir("turso-backwards-event-search");
+        let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+
+        // Seed 500 historical recordings so any accidental recording_files scan stands out.
+        let mut recordings = Vec::with_capacity(500);
+        for index in 0..500 {
+            let started = 1_700_000_000_000 + i64::from(index) * 60_000;
+            recordings.push((
+                index,
+                CatalogRecording {
+                    id: format!("rec-hist-{index:04}"),
+                    stream_id: "192.0.2.142/main".to_owned(),
+                    source_id: Some("192.0.2.142".to_owned()),
+                    logical_stream_id: Some("main".to_owned()),
+                    started_at_ms: started,
+                    ended_at_ms: Some(started + 30_000),
+                    path: root
+                        .join(format!("hist-{index:04}.mp4"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    init_offset: 0,
+                    init_len: 128,
+                    finalized: true,
+                },
+            ));
+        }
+        for (_, rec) in &recordings {
+            handle.upsert_recording(rec.clone()).unwrap();
+        }
+
+        // Populate 1,500 events across 14 days (oldest at t0, newest at t0 + 14d).
+        let t0 = 1_700_000_000_000_i64;
+        let span_14d = 14 * 86_400_000_i64;
+        for index in 0..1_500 {
+            let ts = t0 + (index * span_14d) / 1_500;
+            let mut event = tests::test_event(&format!("backwards-{index:04}"), ts);
+            event.camera_id = if index % 5 == 0 {
+                "192.0.2.142".to_owned()
+            } else {
+                format!("cam-{}", index % 4)
+            };
+            event.kind = if index % 3 == 0 {
+                "person".to_owned()
+            } else {
+                "motion".to_owned()
+            };
+            event.text = if index % 5 == 0 {
+                Some(format!("FTP upload: Argus_01_{index:04}.mp4"))
+            } else {
+                Some("Motion alert".to_owned())
+            };
+            if index == 1_499 {
+                event.end_time_ms = None;
+            }
+            handle.insert_event(event).unwrap();
+        }
+
+        let mut query = EventMetadataQuery::new("main", t0, t0 + span_14d + 10_000);
+        query.page_size = 18;
+        query.workflow = Some(workflow::Query::new("local-admin"));
+
+        let p1_start = std::time::Instant::now();
+        let p1 = handle.search_event_metadata(query.clone()).unwrap();
+        let p1_elapsed = p1_start.elapsed();
+        assert_eq!(p1.hits.len(), 18);
+        let p1_token = p1.next_page_token.clone().unwrap();
+
+        // Advance to page 2, then close the newest live event (t > page 2 cursor) and verify page 3 STILL succeeds.
+        query.page_token = Some(p1_token);
+        let p2 = handle.search_event_metadata(query.clone()).unwrap();
+        assert_eq!(p2.hits.len(), 18);
+        assert!(p2.hits[0].start_time_ms < p1.hits.last().unwrap().start_time_ms);
+
+        let closed = handle
+            .close_native_events(&[("backwards-1499".to_owned(), t0 + span_14d + 5_000)])
+            .unwrap();
+        assert!(closed[0].is_some());
+
+        let p3_start = std::time::Instant::now();
+        query.page_token = p2.next_page_token;
+        let p3 = handle.search_event_metadata(query).unwrap();
+        let p3_elapsed = p3_start.elapsed();
+        assert_eq!(p3.hits.len(), 18);
+
+        // Tokenized text search across all 14 days must match "ftp" and "mp4" directly.
+        let mut ftp_query = EventMetadataQuery::new("main", t0, t0 + span_14d + 10_000);
+        ftp_query.page_size = 18;
+        ftp_query.text = Some("ftp".to_owned());
+        ftp_query.workflow = Some(workflow::Query::new("local-admin"));
+        let ftp_start = std::time::Instant::now();
+        let ftp_page = handle.search_event_metadata(ftp_query).unwrap();
+        let ftp_elapsed = ftp_start.elapsed();
+        assert_eq!(ftp_page.hits.len(), 18);
+        assert_eq!(ftp_page.workflow_counts.as_ref().unwrap().total, 300);
+
+        println!(
+            "backwards_14d_benchmark p1_ms={:.2} p3_ms={:.2} ftp_ms={:.2}",
+            p1_elapsed.as_secs_f64() * 1_000.0,
+            p3_elapsed.as_secs_f64() * 1_000.0,
+            ftp_elapsed.as_secs_f64() * 1_000.0
+        );
+        assert!(
+            p1_elapsed.as_millis() < 250
+                && p3_elapsed.as_millis() < 250
+                && ftp_elapsed.as_millis() < 250,
+            "14-day backwards search exceeded 250ms budget: p1={p1_elapsed:?} p3={p3_elapsed:?} ftp={ftp_elapsed:?}"
+        );
+
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn current_capacity(handle: &RecordingCatalogHandle) -> Capacity {
@@ -11231,6 +12750,839 @@ mod turso_profile_tests {
                     ("e-start".to_owned(), 1),
                 ])
             );
+        });
+    }
+
+    #[test]
+    fn event_and_non_finalized_mutations_preserve_fragment_stats_cache() {
+        let root = tests::test_dir("preserve-fragment-stats-cache");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "rec-1".into(),
+                stream_id: "cam/main".into(),
+                source_id: Some("cam".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms: 1_000,
+                ended_at_ms: None,
+                path: root.join("r1.mp4").to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 8,
+                finalized: false,
+            })
+            .unwrap();
+        handle
+            .insert_fragment_with_keyframe(
+                CatalogFragment {
+                    recording_id: "rec-1".into(),
+                    sequence: 0,
+                    start_ms: 1_000,
+                    duration_ms: 1_000,
+                    byte_offset: 8,
+                    byte_len: 500,
+                    random_access: true,
+                },
+                CatalogKeyframe {
+                    recording_id: "rec-1".into(),
+                    fragment_sequence: 0,
+                    byte_offset: 8,
+                    byte_len: 100,
+                },
+            )
+            .unwrap();
+
+        let initial = handle.stats().unwrap();
+        assert_eq!(initial.fragments, 1);
+        assert!(handle.read_cache.cached_fragment_stats().is_some());
+
+        let mut event = tests::test_event("evt-1", 1_200);
+        event.end_time_ms = None;
+        handle.insert_event(event).unwrap();
+        handle.close_event("evt-1", 1_900).unwrap();
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "rec-2".into(),
+                stream_id: "cam/sub".into(),
+                source_id: Some("cam".into()),
+                logical_stream_id: Some("sub".into()),
+                started_at_ms: 2_000,
+                ended_at_ms: None,
+                path: root.join("r2.mp4").to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 8,
+                finalized: false,
+            })
+            .unwrap();
+
+        assert!(
+            handle.read_cache.cached_fragment_stats().is_some(),
+            "event and non-finalized file writes must not invalidate fragment stats"
+        );
+        let updated = handle.stats().unwrap();
+        assert_eq!(updated.recording_files, 2);
+        assert_eq!(updated.events, 1);
+        assert_eq!(updated.fragments, 1);
+    }
+
+    #[test]
+    fn recording_fragment_totals_triggers_track_inserts_deletes_and_empty_state() {
+        let root = tests::test_dir("fragment-totals-triggers");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        for (id, started_at_ms, duration_ms, byte_len) in [
+            ("rec-oldest", 1_000_i64, 500_u64, 100_u64),
+            ("rec-middle", 2_000_i64, 500_u64, 250_u64),
+            ("rec-newest", 5_000_i64, 700_u64, 400_u64),
+        ] {
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: id.into(),
+                    stream_id: "cam/main".into(),
+                    source_id: Some("cam".into()),
+                    logical_stream_id: Some("main".into()),
+                    started_at_ms,
+                    ended_at_ms: Some(started_at_ms + i64::try_from(duration_ms).unwrap()),
+                    path: root
+                        .join(format!("{id}.mp4"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    init_offset: 0,
+                    init_len: 8,
+                    finalized: false,
+                })
+                .unwrap();
+            handle
+                .insert_fragment_with_keyframe(
+                    CatalogFragment {
+                        recording_id: id.into(),
+                        sequence: 0,
+                        start_ms: started_at_ms,
+                        duration_ms,
+                        byte_offset: 8,
+                        byte_len,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: id.into(),
+                        fragment_sequence: 0,
+                        byte_offset: 8,
+                        byte_len: 50,
+                    },
+                )
+                .unwrap();
+        }
+
+        let stats = handle.stats().unwrap();
+        assert_eq!(stats.fragments, 3);
+        assert_eq!(stats.fragment_bytes, 750);
+        assert_eq!(stats.oldest_recording_at_ms, Some(1_000));
+        assert_eq!(stats.newest_recording_at_ms, Some(5_700));
+
+        // Middle deletion stays O(1) without invalidating bounds.
+        handle.delete_recording("rec-middle").unwrap();
+        let after_middle = handle.stats().unwrap();
+        assert_eq!(after_middle.fragments, 2);
+        assert_eq!(after_middle.fragment_bytes, 500);
+        assert_eq!(after_middle.oldest_recording_at_ms, Some(1_000));
+        assert_eq!(after_middle.newest_recording_at_ms, Some(5_700));
+
+        // Oldest deletion invalidates and heals to the new minimum start timestamp.
+        handle.delete_recording("rec-oldest").unwrap();
+        let after_oldest = handle.stats().unwrap();
+        assert_eq!(after_oldest.fragments, 1);
+        assert_eq!(after_oldest.fragment_bytes, 400);
+        assert_eq!(after_oldest.oldest_recording_at_ms, Some(5_000));
+        assert_eq!(after_oldest.newest_recording_at_ms, Some(5_700));
+
+        // Deleting the last remaining fragment resets to empty (0, 0, None, None).
+        handle.delete_recording("rec-newest").unwrap();
+        let empty = handle.stats().unwrap();
+        assert_eq!(empty.fragments, 0);
+        assert_eq!(empty.fragment_bytes, 0);
+        assert_eq!(empty.oldest_recording_at_ms, None);
+        assert_eq!(empty.newest_recording_at_ms, None);
+    }
+
+    #[test]
+    fn reconcile_keyframes_for_event_lookahead_links_following_clip() {
+        let root = tests::test_dir("reconcile-keyframes-lookahead");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            conn.execute(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+                 VALUES ('rec-1','cam-1/main','cam-1','main',20000,30000,'/rec-1.mp4',0,100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![
+                    fragment_item(1, 20_000, 5_000),
+                    fragment_item(2, 25_000, 5_000),
+                ],
+            )
+            .await
+            .unwrap();
+
+            insert_reconcile_test_event(&conn, "e-2s-before", None, 18_000).await;
+            insert_reconcile_test_event(&conn, "e-11s-before", None, 9_000).await;
+            insert_reconcile_test_event(&conn, "e-inside", None, 26_000).await;
+            insert_reconcile_test_event(&conn, "e-after", None, 31_000).await;
+
+            for (id, ts) in [
+                ("e-2s-before", 18_000),
+                ("e-11s-before", 9_000),
+                ("e-inside", 26_000),
+                ("e-after", 31_000),
+            ] {
+                reconcile_keyframes_for_event(&conn, id, "cam-1", None, ts)
+                    .await
+                    .unwrap();
+            }
+
+            let links = read_event_links(&conn).await;
+            assert_eq!(
+                links,
+                BTreeMap::from([("e-2s-before".to_owned(), 1), ("e-inside".to_owned(), 2)])
+            );
+        });
+    }
+
+    #[test]
+    fn event_thumbnail_filenames_includes_ingest_and_isapi_attachments() {
+        let root = tests::test_dir("event-thumbnail-filenames-ingest");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        let mut event = tests::test_event("evt-ingest-1", 10_000);
+        event.source = EventSource::Camera;
+        event.thumbnail_filename = Some("evt-ingest-1.jpg".to_owned());
+        event.attachments = vec![
+            EventAttachment {
+                id: "isapi-0".to_owned(),
+                attachment_type: "image".to_owned(),
+                content_type: "image/jpeg".to_owned(),
+                byte_len: Some(128),
+                ordinal: 0,
+                timestamp_ms: Some(10_000),
+                text: None,
+            },
+            EventAttachment {
+                id: "ingest-1".to_owned(),
+                attachment_type: "image".to_owned(),
+                content_type: "image/jpeg".to_owned(),
+                byte_len: Some(256),
+                ordinal: 1,
+                timestamp_ms: Some(10_500),
+                text: None,
+            },
+            EventAttachment {
+                id: "other-2".to_owned(),
+                attachment_type: "image".to_owned(),
+                content_type: "image/jpeg".to_owned(),
+                byte_len: Some(64),
+                ordinal: 2,
+                timestamp_ms: Some(11_000),
+                text: None,
+            },
+        ];
+        handle.insert_event(event).unwrap();
+
+        let filenames = handle.event_thumbnail_filenames().unwrap();
+        assert_eq!(
+            filenames,
+            vec![
+                "evt-ingest-1--ingest-1.jpg".to_owned(),
+                "evt-ingest-1--isapi-0.jpg".to_owned(),
+                "evt-ingest-1.jpg".to_owned(),
+            ]
+        );
+
+        drop(handle);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn event_search_invalidates_page_2_on_workflow_counts_and_cross_cursor_start_time_move() {
+        let root = tests::test_dir("search-global-mutation-revision");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        for i in 0..4_i64 {
+            let mut event = tests::test_event(&format!("evt-{i}"), 10_000 + i * 1_000);
+            event.camera_id = "cam-1".to_owned();
+            event.end_time_ms = Some(10_500 + i * 1_000);
+            handle.insert_event(event).unwrap();
+        }
+
+        let mut query = EventMetadataQuery::new("main", 0, 50_000);
+        query.page_size = 2;
+        query.workflow = Some(workflow::Query::new("alice"));
+
+        let page1 = handle.search_event_metadata(query.clone()).unwrap();
+        assert_eq!(page1.hits.len(), 2);
+        assert_eq!(page1.workflow_counts.as_ref().unwrap().unreviewed, 4);
+        let token1 = page1.next_page_token.unwrap();
+
+        // Mutate review on an event on Page 1 (start_time_ms > cursor_start_time_ms).
+        handle
+            .mutate_event_reviews(
+                "alice",
+                vec![workflow::ReviewChange {
+                    key: workflow::EventKey {
+                        source_id: "cam-1".to_owned(),
+                        event_id: "evt-3".to_owned(),
+                    },
+                    expected_revision: 0,
+                    reviewed: true,
+                    dismissed: false,
+                }],
+            )
+            .unwrap();
+
+        let mut page2_after_review = query.clone();
+        page2_after_review.page_token = Some(token1);
+        assert!(
+            handle.search_event_metadata(page2_after_review).is_err(),
+            "Page 2 must invalidate when workflow counts change above the cursor"
+        );
+
+        // Restart search on Page 1 and now move evt-0 across the Page 1/Page 2 cursor boundary.
+        let fresh_p1 = handle.search_event_metadata(query.clone()).unwrap();
+        let token_fresh = fresh_p1.next_page_token.unwrap();
+        let mut moved = tests::test_event("evt-0", 40_000);
+        moved.camera_id = "cam-1".to_owned();
+        moved.end_time_ms = Some(40_500);
+        moved.revision = 2;
+        handle.insert_event(moved).unwrap();
+
+        let mut page2_after_move = query;
+        page2_after_move.page_token = Some(token_fresh);
+        assert!(
+            handle.search_event_metadata(page2_after_move).is_err(),
+            "Page 2 must invalidate when an event's start_time_ms moves across the cursor"
+        );
+
+        drop(handle);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reconcile_keyframes_lookahead_links_all_unlinked_streams_skips_claims_and_backfills_first_fragment()
+     {
+        let root = tests::test_dir("reconcile-lookahead-full");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            // Claimed recording starting at 20_000 must be ignored; unclaimed already-open main
+            // recording (started_at_ms = 15_000, first fragment at 20_000) and sub recording must link.
+            conn.execute(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+                 VALUES
+                   ('rec-claimed','cam-1/main','cam-1','main',19000,25000,'/claimed.mp4',0,100,1),
+                   ('rec-open-main','cam-1/main','cam-1','main',15000,NULL,'/open-main.mp4',0,100,0),
+                   ('rec-sub','cam-1/sub','cam-1','sub',21000,26000,'/sub.mp4',0,100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "INSERT INTO recording_maintenance_claims(job_id,ordinal,recording_id,token,path,file_identity,file_bytes,active)
+                 VALUES ('job-1',0,'rec-claimed','tok-1','/claimed.mp4',X'01',100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-claimed".into(),
+                        sequence: 1,
+                        start_ms: 19_000,
+                        duration_ms: 5_000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-claimed".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+
+            // Event inserted BEFORE rec-open-main / rec-sub fragments arrive.
+            insert_reconcile_test_event(&conn, "e-before", None, 18_000).await;
+            reconcile_keyframes_for_event(&conn, "e-before", "cam-1", None, 18_000)
+                .await
+                .unwrap();
+
+            // First fragments arrive later -> bounded [start - 10_000, start) backfill links e-before.
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-open-main".into(),
+                        sequence: 1,
+                        start_ms: 20_000,
+                        duration_ms: 5_000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-open-main".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-sub".into(),
+                        sequence: 1,
+                        start_ms: 21_000,
+                        duration_ms: 5_000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-sub".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+
+            // Second event inserted AFTER fragments exist links both unlinked streams via lookahead.
+            insert_reconcile_test_event(&conn, "e-after-insert", None, 18_500).await;
+            reconcile_keyframes_for_event(&conn, "e-after-insert", "cam-1", None, 18_500)
+                .await
+                .unwrap();
+
+            let mut rows = conn
+                .query(
+                    "SELECT event_id, stream_id, recording_id, fragment_sequence
+                     FROM recording_event_keyframes
+                     ORDER BY event_id, stream_id",
+                    (),
+                )
+                .await
+                .unwrap();
+            let mut linked = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                linked.push((
+                    row.get::<String>(0).unwrap(),
+                    row.get::<String>(1).unwrap(),
+                    row.get::<String>(2).unwrap(),
+                    row.get::<i64>(3).unwrap(),
+                ));
+            }
+            assert_eq!(
+                linked,
+                vec![
+                    (
+                        "e-after-insert".into(),
+                        "main".into(),
+                        "rec-open-main".into(),
+                        1
+                    ),
+                    ("e-after-insert".into(), "sub".into(), "rec-sub".into(), 1),
+                    ("e-before".into(), "main".into(), "rec-open-main".into(), 1),
+                    ("e-before".into(), "sub".into(), "rec-sub".into(), 1),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn replace_terms_preserves_event_text_and_availability_handles_max_bounds() {
+        let root = tests::test_dir("terms-and-availability-bounds");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        let mut event = tests::test_event("evt-txt", 1_000);
+        event.text = Some("Front porch package".to_owned());
+        handle.insert_event(event).unwrap();
+        handle
+            .replace_event_search_terms(
+                "evt-txt",
+                vec![EventSearchTerm {
+                    field: crate::storage::EventSearchField::ObjectClass,
+                    value: "package".to_owned(),
+                }],
+            )
+            .unwrap();
+
+        let mut query = EventTextSearchQuery::new("porch", "main", 0, 5_000);
+        query.field = Some(crate::storage::EventSearchField::Text);
+        let found = handle.search_event_text(query).unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].event_id, "evt-txt");
+
+        // Ensure open recording availability with end_ms = i64::MAX does not overflow SQL.
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "rec-open-max".into(),
+                stream_id: "cam/main".into(),
+                source_id: Some("cam".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms: 86_400_000,
+                ended_at_ms: None,
+                path: root.join("open.mp4").to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 8,
+                finalized: false,
+            })
+            .unwrap();
+        let ranges = handle
+            .availability_ranges_in_range("cam/main", 0, i64::MAX, 86_400_000)
+            .unwrap();
+        assert_eq!(ranges, vec![(86_400_000, i64::MAX)]);
+
+        drop(handle);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn event_search_invalidates_page_2_on_mid_pagination_deletion_and_end_shrink() {
+        let root = tests::test_dir("search-delete-invalidate");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+
+        for i in 0..4_i64 {
+            let mut event = tests::test_event(&format!("evt-del-{i}"), 10_000 + i * 1_000);
+            event.camera_id = "cam-1".to_owned();
+            event.end_time_ms = Some(15_000 + i * 1_000);
+            handle.insert_event(event).unwrap();
+        }
+
+        let mut query = EventMetadataQuery::new("main", 0, 50_000);
+        query.page_size = 2;
+        let page1 = handle.search_event_metadata(query.clone()).unwrap();
+        assert_eq!(page1.hits.len(), 2);
+        let token1 = page1.next_page_token.unwrap();
+
+        // Deleting an event mid-pagination must invalidate the cursor on Page 2.
+        handle.delete_event("evt-del-0", "test deletion").unwrap();
+        let mut page2_after_delete = query.clone();
+        page2_after_delete.page_token = Some(token1);
+        assert!(
+            handle.search_event_metadata(page2_after_delete).is_err(),
+            "Page 2 must invalidate when an event is deleted mid-pagination"
+        );
+
+        // Shrinking end_time_ms below the query window must also invalidate Page 2.
+        let fresh_p1 = handle.search_event_metadata(query.clone()).unwrap();
+        let token2 = fresh_p1.next_page_token.unwrap();
+        let mut shrunk = tests::test_event("evt-del-1", 11_000);
+        shrunk.camera_id = "cam-1".to_owned();
+        shrunk.end_time_ms = Some(11_100);
+        shrunk.revision = 2;
+        handle.insert_event(shrunk).unwrap();
+
+        let mut page2_after_shrink = query;
+        page2_after_shrink.page_token = Some(token2);
+        assert!(
+            handle.search_event_metadata(page2_after_shrink).is_err(),
+            "Page 2 must invalidate when end_time_ms shrinks"
+        );
+
+        drop(handle);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reconcile_lookahead_replaces_further_clip_preserves_exact_skips_claims_and_runs_on_repair() {
+        let root = tests::test_dir("reconcile-lookahead-edge-cases");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            // 1. Exact in-window match on a claimed recording is ignored so lookahead links rec-far.
+            // 2. Fragment 0 without keyframe is skipped; first keyframe fragment (seq 2) is linked.
+            // 3. A strictly closer post-event clip (rec-closer at +1s) replaces rec-far (+8s).
+            // 4. An exact in-window event (e-exact) is never overwritten by a lookahead clip.
+            // 5. reconcile_events_for_fragment triggers lookahead during repair.
+            conn.execute(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+                 VALUES
+                   ('rec-claimed-exact','cam-1/main','cam-1','main',15000,25000,'/claimed-exact.mp4',0,100,1),
+                   ('rec-exact','cam-1/main','cam-1','main',5000,15000,'/exact.mp4',0,100,1),
+                   ('rec-far','cam-1/main','cam-1','main',26000,35000,'/far.mp4',0,100,1),
+                   ('rec-closer','cam-1/main','cam-1','main',21000,25000,'/closer.mp4',0,100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "INSERT INTO recording_maintenance_claims(job_id,ordinal,recording_id,token,path,file_identity,file_bytes,active)
+                 VALUES ('job-1',0,'rec-claimed-exact','tok-1','/claimed-exact.mp4',X'01',100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-claimed-exact".into(),
+                        sequence: 1,
+                        start_ms: 15_000,
+                        duration_ms: 10_000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-claimed-exact".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-exact".into(),
+                        sequence: 1,
+                        start_ms: 5_000,
+                        duration_ms: 10_000,
+                        byte_offset: 100,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-exact".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+
+            // rec-far has fragment 1 WITHOUT a keyframe and fragment 2 WITH a keyframe.
+            insert_fragment(
+                &conn,
+                CatalogFragment {
+                    recording_id: "rec-far".into(),
+                    sequence: 1,
+                    start_ms: 25_000,
+                    duration_ms: 1_000,
+                    byte_offset: 100,
+                    byte_len: 100,
+                    random_access: false,
+                },
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-far".into(),
+                        sequence: 2,
+                        start_ms: 28_000,
+                        duration_ms: 5_000,
+                        byte_offset: 200,
+                        byte_len: 100,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-far".into(),
+                        fragment_sequence: 2,
+                        byte_offset: 200,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+
+            insert_reconcile_test_event(&conn, "e-exact", Some("main"), 12_000).await;
+            insert_reconcile_test_event(&conn, "e-lookahead", Some("main"), 20_000).await;
+            reconcile_keyframes_for_event(&conn, "e-exact", "cam-1", None, 12_000)
+                .await
+                .unwrap();
+            reconcile_keyframes_for_event(&conn, "e-lookahead", "cam-1", None, 20_000)
+                .await
+                .unwrap();
+
+            // Insert rec-closer fragment & keyframe without batch lookahead, then invoke repair path.
+            insert_fragment(
+                &conn,
+                CatalogFragment {
+                    recording_id: "rec-closer".into(),
+                    sequence: 1,
+                    start_ms: 21_000,
+                    duration_ms: 4_000,
+                    byte_offset: 100,
+                    byte_len: 100,
+                    random_access: true,
+                },
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "INSERT INTO recording_keyframes(recording_id, fragment_sequence, byte_offset, byte_len)
+                 VALUES ('rec-closer', 1, 100, 64)",
+                (),
+            )
+            .await
+            .unwrap();
+            reconcile_events_for_fragment(&conn, "rec-closer", 1)
+                .await
+                .unwrap();
+
+            // Re-running lookahead on rec-far must NOT downgrade rec-closer back to rec-far.
+            reconcile_events_for_fragment(&conn, "rec-far", 2)
+                .await
+                .unwrap();
+
+            let mut rows = conn
+                .query(
+                    "SELECT event_id, recording_id, fragment_sequence
+                     FROM recording_event_keyframes
+                     ORDER BY event_id",
+                    (),
+                )
+                .await
+                .unwrap();
+            let mut linked = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                linked.push((
+                    row.get::<String>(0).unwrap(),
+                    row.get::<String>(1).unwrap(),
+                    row.get::<i64>(2).unwrap(),
+                ));
+            }
+            assert_eq!(
+                linked,
+                vec![
+                    ("e-exact".into(), "rec-exact".into(), 1),
+                    ("e-lookahead".into(), "rec-closer".into(), 1),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn query_fragment_catalog_stats_heals_inside_transaction_after_oldest_deletion() {
+        let root = tests::test_dir("fragment-stats-heal-tx");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            conn.execute(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+                 VALUES
+                   ('rec-old','cam-1/main','cam-1','main',1000,2000,'/old.mp4',0,100,1),
+                   ('rec-new','cam-1/main','cam-1','main',3000,4000,'/new.mp4',0,100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-old".into(),
+                        sequence: 1,
+                        start_ms: 1_000,
+                        duration_ms: 1_000,
+                        byte_offset: 100,
+                        byte_len: 111,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-old".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+            insert_fragments_with_keyframes(
+                &conn,
+                vec![(
+                    CatalogFragment {
+                        recording_id: "rec-new".into(),
+                        sequence: 1,
+                        start_ms: 3_000,
+                        duration_ms: 1_000,
+                        byte_offset: 100,
+                        byte_len: 222,
+                        random_access: true,
+                    },
+                    CatalogKeyframe {
+                        recording_id: "rec-new".into(),
+                        fragment_sequence: 1,
+                        byte_offset: 100,
+                        byte_len: 64,
+                    },
+                )],
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "DELETE FROM recording_fragments WHERE recording_id = 'rec-old'",
+                (),
+            )
+            .await
+            .unwrap();
+
+            let stats = query_fragment_catalog_stats(&conn).await.unwrap();
+            assert_eq!(stats.fragments, 1);
+            assert_eq!(stats.fragment_bytes, 222);
+            assert_eq!(stats.oldest_recording_at_ms, Some(3_000));
+            assert_eq!(stats.newest_recording_at_ms, Some(4_000));
+
+            // Subsequent fast-path read matches healed totals.
+            let fast = query_fragment_catalog_stats(&conn).await.unwrap();
+            assert_eq!(fast, stats);
         });
     }
 }

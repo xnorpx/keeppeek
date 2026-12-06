@@ -65,6 +65,7 @@ pub(super) async fn write(
         anyhow::ensure!(event.revision == 1, "new events must start at revision one");
     }
     upsert(connection, event, publication).await?;
+    update_max_event_span(connection, event.start_time_ms, event.end_time_ms).await?;
     // Keep the indexed bookmark time and its global page revision in this write transaction.
     if existing
         .as_ref()
@@ -89,6 +90,12 @@ pub(super) async fn write(
         .await?;
     if existing.is_some() {
         record_event_search_mutation(connection, &event.id).await?;
+        if existing
+            .as_ref()
+            .is_some_and(|old| old.start_time_ms != event.start_time_ms)
+        {
+            record_global_search_mutation(connection).await?;
+        }
     }
     reconcile_keyframes_for_event(
         connection,

@@ -6,6 +6,7 @@ import type {
 	StoredTimelineResult
 } from './control-client';
 import type { RecordingEvent } from './types';
+import { canonicalEventAttachment } from './event-presentation';
 import { emitTimelinePerformanceEvent } from './timeline-observability';
 import {
 	TimelineThumbnailDiskCache,
@@ -16,7 +17,7 @@ const MAX_CACHE_CONTEXTS = 6;
 const MAX_EVENTS = 10_000;
 const MAX_THUMBNAIL_BYTES = 1_048_576;
 const MAX_ACTIVE_THUMBNAILS = 2;
-const MIN_THUMBNAIL_SPACING_PX = 96;
+const MIN_THUMBNAIL_SPACING_PX = 48;
 const MAX_DECODED_THUMBNAIL_BYTES = 24 * 1_048_576;
 const DECODED_THUMBNAIL_ESTIMATE_BYTES = 320 * 320 * 4;
 
@@ -362,7 +363,13 @@ export class TimelineRepository {
 		const candidates = cache.events
 			.filter((event) => {
 				const sourceId = event.source_id ?? sourceIds[0];
-				const thumbnail = event.attachments?.find((attachment) => attachment.type === 'thumbnail');
+				if (event.image_availability === 'unavailable' || event.image_availability === 'none') {
+					return false;
+				}
+				const thumbnail = canonicalEventAttachment(
+					event.attachments ?? [],
+					event.canonical_attachment_id
+				);
 				return (
 					!!sourceId &&
 					sourceSet.has(sourceId) &&
@@ -378,7 +385,10 @@ export class TimelineRepository {
 			const sourceId = event.source_id ?? sourceIds[0];
 			const hasThumbnail =
 				!!event.thumbnail_url ||
-				event.attachments?.some((attachment) => attachment.type === 'thumbnail');
+				(event.image_availability !== 'unavailable' &&
+					event.image_availability !== 'none' &&
+					canonicalEventAttachment(event.attachments ?? [], event.canonical_attachment_id) !==
+						null);
 			if (
 				!sourceId ||
 				!sourceSet.has(sourceId) ||
@@ -510,8 +520,9 @@ export class TimelineRepository {
 			return;
 		}
 		if (previousUrl) this.#releaseThumbnail(previousUrl, false);
-		const descriptorBytes = event.attachments?.find(
-			(attachment) => attachment.type === 'thumbnail'
+		const descriptorBytes = canonicalEventAttachment(
+			event.attachments ?? [],
+			event.canonical_attachment_id
 		)?.byte_length;
 		const bytes = Math.max(DECODED_THUMBNAIL_ESTIMATE_BYTES, descriptorBytes ?? 0);
 		this.#thumbnailUrls.set(url, { identity, cache, bytes });
@@ -596,18 +607,20 @@ function timelineEventFromHit(hit: EventPreviewHit): RecordingEvent {
 		thumbnail_url: null,
 		attachments: hit.attachments.length
 			? hit.attachments
-			: hit.hasImageAttachment
-				? [
-						{
-							id: 'thumbnail',
-							type: 'thumbnail',
-							content_type: 'image/jpeg',
-							byte_length: null,
-							ordinal: 0,
-							timestamp_ms: hit.startMs
-						}
-					]
-				: [],
+			: hit.canonicalAttachment
+				? [hit.canonicalAttachment]
+				: hit.hasImageAttachment
+					? [
+							{
+								id: 'thumbnail',
+								type: 'thumbnail',
+								content_type: 'image/jpeg',
+								byte_length: null,
+								ordinal: 0,
+								timestamp_ms: hit.startMs
+							}
+						]
+					: [],
 		canonical_attachment_id: hit.canonicalAttachment?.id ?? null,
 		icon_key: hit.iconKey,
 		rejected_icon_key: hit.rejectedIconKey,
@@ -740,7 +753,10 @@ function thumbnailDiskIdentity(
 	event: RecordingEvent,
 	sourceId: string
 ): TimelineThumbnailIdentity | null {
-	const attachment = event.attachments?.find((candidate) => candidate.type === 'thumbnail');
+	const attachment = canonicalEventAttachment(
+		event.attachments ?? [],
+		event.canonical_attachment_id
+	);
 	if (!attachment) return null;
 	return {
 		sourceId,
@@ -755,7 +771,14 @@ function thumbnailKindPriority(kind: string): number {
 	const words = kind.toLocaleLowerCase().replaceAll(/[-_]/g, ' ').split(/\s+/);
 	if (words.includes('doorbell') || words.includes('entry')) return 4;
 	if (words.includes('person') || words.includes('face')) return 3;
-	if (words.includes('vehicle') || words.includes('object')) return 2;
+	if (
+		words.includes('vehicle') ||
+		words.includes('object') ||
+		words.includes('animal') ||
+		words.includes('pet') ||
+		words.includes('package')
+	)
+		return 2;
 	if (words.includes('motion')) return 1;
 	return 0;
 }

@@ -484,3 +484,47 @@ fn failed_materialize_during_open_cleans_up_fresh_zero_byte_leaf() -> anyhow::Re
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn chunked_writes_checkpoint_growth_enforce_capacity_and_publish() -> anyhow::Result<()> {
+    let (root, catalog, manager) = fixture(GROWTH_BYTES)?;
+    let obj = object();
+    let reservation = manager
+        .reserve(VolumeRole::Export, "camera", &[], obj.clone(), 65_536)?
+        .unwrap();
+    let mut file = reservation.open()?;
+    let chunk = [0x5a_u8; 8_192];
+    let chunk_count = 40;
+    let total_bytes = chunk.len() * chunk_count;
+    assert!(total_bytes > 256 * 1024);
+    for _ in 0..chunk_count {
+        file.write_all(&chunk)?;
+    }
+
+    let Reply::Usage(usage) = catalog.handle().volume_location(Request::Usage)? else {
+        panic!("missing usage");
+    };
+    assert_eq!(usage[0].allocated_bytes, GROWTH_BYTES);
+    assert_eq!(usage[0].reserved_bytes, GROWTH_BYTES - 65_536);
+    assert!(
+        manager
+            .reserve(VolumeRole::Export, "camera", &[], object(), 1)
+            .is_err()
+    );
+
+    let publication = file.evidence()?;
+    assert_eq!(publication.bytes, total_bytes as u64);
+    file.publish(publication.clone())?;
+    let Reply::Location(Some(location)) = catalog.handle().volume_location(Request::Lookup(obj))?
+    else {
+        panic!("missing published export");
+    };
+    assert_eq!(location.bytes, total_bytes as u64);
+    assert_eq!(location.digest, publication.digest);
+
+    drop(file);
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

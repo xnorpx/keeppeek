@@ -132,10 +132,16 @@ fn safe_url_display(raw: &str) -> String {
 }
 
 pub(crate) fn local_broadcasts() -> anyhow::Result<Vec<Ipv4Addr>> {
-    Ok(network::local_networks()?
-        .into_iter()
-        .map(|network| network.broadcast)
-        .collect())
+    let mut broadcasts = Vec::new();
+    for network in network::local_networks()? {
+        if network.interface_ip.is_link_local() || network.broadcast.is_link_local() {
+            continue;
+        }
+        if !broadcasts.contains(&network.broadcast) {
+            broadcasts.push(network.broadcast);
+        }
+    }
+    Ok(broadcasts)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

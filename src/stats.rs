@@ -333,8 +333,14 @@ pub(crate) struct StreamReport {
 
 #[derive(Clone, Default)]
 pub struct HealthRegistry {
-    inner: Arc<Mutex<HashMap<IpAddr, RegisteredCamera>>>,
+    inner: Arc<Mutex<HealthRegistryState>>,
     pub(crate) events: crate::camera_events::Registry,
+}
+
+#[derive(Default)]
+struct HealthRegistryState {
+    cameras: HashMap<IpAddr, RegisteredCamera>,
+    session_started: HashMap<IpAddr, Instant>,
 }
 
 struct RegisteredCamera {
@@ -403,11 +409,12 @@ impl HealthRegistry {
         now: Instant,
         updated_at_ms: u64,
     ) {
-        let mut cameras = self
+        let mut state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let camera = cameras
+        let camera = state
+            .cameras
             .entry(report.ip)
             .or_insert_with(|| RegisteredCamera {
                 name: report.name.clone(),
@@ -449,11 +456,12 @@ impl HealthRegistry {
     }
 
     fn snapshot_streams(&self, now: Instant, separate_audio: bool) -> Vec<CameraHealthReport> {
-        let cameras = self
+        let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut reports = cameras
+        let mut reports = state
+            .cameras
             .iter()
             .map(|(ip, camera)| {
                 let streams = camera
@@ -504,7 +512,7 @@ impl HealthRegistry {
                 }
             })
             .collect::<Vec<_>>();
-        drop(cameras);
+        drop(state);
         // Event evidence and presentation order are independent of ingest publication.
         for camera in &mut reports {
             camera.events = self.events.snapshot(camera.ip);
@@ -516,11 +524,44 @@ impl HealthRegistry {
         reports
     }
 
-    pub(crate) fn remove(&self, camera_ip: IpAddr) {
-        self.inner
+    pub(crate) fn note_session_started(&self, camera_ip: IpAddr) {
+        self.note_session_started_at(camera_ip, Instant::now());
+    }
+
+    fn note_session_started_at(&self, camera_ip: IpAddr, now: Instant) {
+        let mut state = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&camera_ip);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // ponytail: Clear pre-sleep stream reports so waking does not project STALE before the first report arrives.
+        state.cameras.remove(&camera_ip);
+        state.session_started.insert(camera_ip, now);
+    }
+
+    pub(crate) fn in_session_grace(&self, camera_ip: IpAddr) -> bool {
+        self.in_session_grace_at(camera_ip, Instant::now())
+    }
+
+    fn in_session_grace_at(&self, camera_ip: IpAddr, now: Instant) -> bool {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .session_started
+            .get(&camera_ip)
+            .is_some_and(|started| {
+                crate::health::in_startup_grace(now.saturating_duration_since(*started).as_secs())
+            })
+    }
+
+    pub(crate) fn remove(&self, camera_ip: IpAddr) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.cameras.remove(&camera_ip);
+        state.session_started.remove(&camera_ip);
     }
 }
 
@@ -1032,5 +1073,37 @@ mod tests {
         assert_eq!(report.max_frame_kb, 1.6);
         assert_eq!(report.frames, Some(2));
         assert_eq!(report.keyframes, None);
+    }
+
+    #[test]
+    fn session_grace_clears_stale_reports_and_expires_after_startup_window() {
+        let registry = HealthRegistry::new();
+        let ip = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 142));
+        let t0 = Instant::now();
+        registry.publish_at(
+            CameraReport {
+                ip,
+                name: Some("Argus Solar".into()),
+                brand: Some("Reolink".into()),
+                port: 9000,
+                streams: vec![stream("video_main", 15.0)],
+            },
+            StreamKind::Main,
+            t0,
+            1_000,
+        );
+        assert_eq!(registry.snapshot_at(t0).len(), 1);
+
+        let wake = t0 + Duration::from_secs(600);
+        registry.note_session_started_at(ip, wake);
+        assert!(registry.snapshot_at(wake).is_empty());
+        assert!(registry.in_session_grace_at(ip, wake));
+        assert!(
+            registry.in_session_grace_at(ip, wake + REPORT_INTERVAL * 2 - Duration::from_secs(1))
+        );
+        assert!(!registry.in_session_grace_at(ip, wake + REPORT_INTERVAL * 2));
+
+        registry.remove(ip);
+        assert!(!registry.in_session_grace_at(ip, wake));
     }
 }

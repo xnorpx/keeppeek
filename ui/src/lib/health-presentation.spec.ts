@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { cameraDiagnosisEvidence, rankHealthFindings } from '$lib/health-presentation';
-import type { CameraHealth, HealthIssue } from '$lib/types';
+import {
+	cameraDiagnosisEvidence,
+	rankHealthFindings,
+	runningVersion
+} from '$lib/health-presentation';
+import type { CameraHealth, HealthIssue, ServerHealthResponse } from '$lib/types';
 
 function camera(update: Partial<CameraHealth>): CameraHealth {
 	return {
@@ -117,5 +121,36 @@ describe('health presentation', () => {
 			errors: null,
 			canSuggestTcp: false
 		});
+	});
+
+	it('excludes sleeping battery cameras from otherUnhealthyCameras and extracts running version', () => {
+		const evidence = cameraDiagnosisEvidence(
+			{
+				cameras: [
+					camera({ id: 'front', name: 'Front', state: 'offline' }),
+					camera({
+						id: 'argus-solar',
+						name: 'Argus Solar',
+						state: 'stopped',
+						reason: 'battery_sleeping'
+					})
+				],
+				issues: []
+			},
+			'front'
+		);
+		expect(evidence?.otherUnhealthyCameras).toBe(0);
+		expect(runningVersion(null)).toBeNull();
+		expect(
+			runningVersion({
+				version: '0.1.0',
+				system: {
+					process: {
+						executable: 'C:\\Users\\test\\versions\\local-0.4.2+3-deadbeef\\keeppeek.exe',
+						working_directory: null
+					}
+				}
+			} as unknown as ServerHealthResponse)
+		).toBe('0.4.2+3');
 	});
 });

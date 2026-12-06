@@ -3,7 +3,8 @@
 	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { useControlClient } from '$lib/control-context';
-	import { rankHealthFindings } from '$lib/health-presentation';
+	import { rankHealthFindings, runningVersion } from '$lib/health-presentation';
+	import { isBatterySleeping } from '$lib/peek-camera';
 	import HealthPriorityCard from '$lib/components/HealthPriorityCard.svelte';
 	import MobileHealthOverview from '$lib/components/MobileHealthOverview.svelte';
 	import { useLivePeer } from '$lib/stream-peer-context';
@@ -327,6 +328,14 @@
 		return 'border-sky-500/25 bg-sky-500/7 text-sky-800 dark:text-sky-300';
 	}
 
+	function cameraStateLabel(camera: CameraHealth): string {
+		return isBatterySleeping(camera) ? 'Sleeping' : camera.state;
+	}
+
+	function cameraStateColor(camera: CameraHealth): string {
+		return isBatterySleeping(camera) ? 'bg-muted-foreground' : stateColor(camera.state);
+	}
+
 	function stateColor(state: CameraHealth['state']): string {
 		if (state === 'healthy') return 'bg-emerald-500';
 		if (state === 'starting') return 'bg-sky-500';
@@ -398,7 +407,7 @@
 					<p class="mt-0.5 truncate text-xs text-muted-foreground">
 						{health.system.host_name ?? 'Local host'} · {health.system.os_version ??
 							health.system.os_name ??
-							'Unknown OS'} · v{health.version}
+							'Unknown OS'} · v{runningVersion(health)}
 					</p>
 				{/if}
 			</div>
@@ -491,7 +500,7 @@
 					id="client-health-panel"
 					role="tabpanel"
 					aria-labelledby="client-health-tab"
-					class="min-h-0 flex-1 space-y-6 overflow-y-auto"
+					class="min-h-0 w-full min-w-0 flex-1 space-y-6 overflow-y-auto"
 				>
 					<section aria-labelledby="client-connection-heading">
 						<div class="mb-3 flex items-center gap-2">
@@ -628,7 +637,7 @@
 					id="server-health-panel"
 					role="tabpanel"
 					aria-labelledby="server-health-tab"
-					class="min-h-0 flex-1 flex-col gap-6 overflow-y-auto"
+					class="min-h-0 w-full min-w-0 flex-1 space-y-6 overflow-y-auto"
 				>
 					{#if rankedFindings.length > 0}
 						<section aria-labelledby="issues-heading">
@@ -783,7 +792,7 @@
 						{/each}
 					</section>
 
-					<section aria-labelledby="streams-heading">
+					<section class="min-w-0" aria-labelledby="streams-heading">
 						<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
 							<div>
 								<h2 id="streams-heading" class="text-sm font-semibold">Camera streams</h2>
@@ -803,7 +812,7 @@
 								<span>{compactFormatter.format(health.totals.reconnects)} reconnects</span>
 							</div>
 						</div>
-						<div class="overflow-x-auto border-y">
+						<div class="w-full min-w-0 overflow-x-auto border-y">
 							<table class="w-full min-w-[82rem] text-left text-[11px]">
 								<thead class="bg-muted/40 text-2xs text-muted-foreground uppercase">
 									<tr>
@@ -825,14 +834,15 @@
 										{@const cameraVideoStreams = camera.streams.filter((stream) =>
 											stream.type.startsWith('video_')
 										)}
+										{@const sleeping = isBatterySleeping(camera)}
 										{#if cameraVideoStreams.length === 0}
 											<tr>
 												<td class="px-3 py-3">
 													<div class="flex items-center gap-2">
-														<span class="size-1.5 rounded-full {stateColor(camera.state)}"></span>
+														<span class="size-1.5 rounded-full {cameraStateColor(camera)}"></span>
 														<span class="font-medium">{camera.name}</span>
 														<span class="text-2xs text-muted-foreground capitalize">
-															{camera.state}
+															{cameraStateLabel(camera)}
 														</span>
 														<!-- eslint-disable svelte/no-navigation-without-resolve -->
 														<div class="ml-auto flex shrink-0 items-center gap-1.5">
@@ -859,10 +869,12 @@
 												<td class="px-3 py-3 font-mono text-muted-foreground" colspan="2"
 													>{camera.backend ?? '—'} / {(camera.transport ?? '—').toUpperCase()}</td
 												>
-												<td class="px-3 py-3 text-muted-foreground" colspan="8"
-													>{camera.detail ?? camera.reason ?? 'Health evidence unavailable'} · Transport
-													{evidenceLabel(camera.dimensions?.transport_connected)}</td
-												>
+												<td class="px-3 py-3 text-muted-foreground" colspan="8">
+													{camera.detail ?? camera.reason ?? 'Health evidence unavailable'}
+													{#if !sleeping}
+														{' '}· Transport {evidenceLabel(camera.dimensions?.transport_connected)}
+													{/if}
+												</td>
 											</tr>
 										{:else}
 											{#each cameraVideoStreams as stream, streamIndex (`${camera.id}-${stream.type}`)}
@@ -870,11 +882,11 @@
 													<td class="px-3 py-2.5 align-top">
 														{#if streamIndex === 0}
 															<div class="flex items-center gap-2">
-																<span class="size-1.5 rounded-full {stateColor(camera.state)}"
+																<span class="size-1.5 rounded-full {cameraStateColor(camera)}"
 																></span>
 																<span class="font-medium">{camera.name}</span>
 																<span class="text-2xs text-muted-foreground capitalize">
-																	{camera.state}
+																	{cameraStateLabel(camera)}
 																</span>
 																<!-- eslint-disable svelte/no-navigation-without-resolve -->
 																<div class="ml-auto flex shrink-0 items-center gap-1.5">
