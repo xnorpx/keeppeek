@@ -109,6 +109,33 @@ fn nvr_and_vto_default_event_streams_emit_expected_events_until_drop() {
     drop(vto);
 }
 
+fn wait_for_audio_uploads(fake: &FakeDahua, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let count = fake.audio_uploads().len();
+        if count >= expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {expected} audio upload(s), got {count}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn send_clean_audio_post(address: std::net::SocketAddr, request: &[u8]) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream.write_all(request).unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200 OK"));
+}
+
 #[test]
 fn audio_post_captures_chunked_and_content_length_and_tracks_clean_closure() {
     let fake = FakeDahua::builder()
@@ -118,21 +145,11 @@ fn audio_post_captures_chunked_and_content_length_and_tracks_clean_closure() {
         .unwrap();
 
     // 1. Chunked upload with clean 0\r\n\r\n terminator and socket close.
-    {
-        let mut stream = TcpStream::connect(fake.address()).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        stream
-            .write_all(
-                b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1&codec=G.711A&rate=8000 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n3\r\nEFG\r\n0\r\n\r\n",
-            )
-            .unwrap();
-        stream.shutdown(Shutdown::Write).unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
-    }
+    send_clean_audio_post(
+        fake.address(),
+        b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1&codec=G.711A&rate=8000 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n3\r\nEFG\r\n0\r\n\r\n",
+    );
+    wait_for_audio_uploads(&fake, 1);
 
     // 2. Truncated chunked upload dropped before 0\r\n\r\n (must NOT count as cleanly closed).
     {
@@ -144,30 +161,14 @@ fn audio_post_captures_chunked_and_content_length_and_tracks_clean_closure() {
             .unwrap();
         drop(stream);
     }
+    wait_for_audio_uploads(&fake, 2);
 
     // 3. Explicit Content-Length upload with clean close.
-    {
-        let mut stream = TcpStream::connect(fake.address()).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        stream
-            .write_all(
-                b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345",
-            )
-            .unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
-    }
-
-    // Wait briefly for worker threads to finish recording uploads.
-    for _ in 0..50 {
-        if fake.audio_uploads().len() >= 3 && fake.audio_upload_closed_count() >= 2 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    send_clean_audio_post(
+        fake.address(),
+        b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345",
+    );
+    wait_for_audio_uploads(&fake, 3);
 
     let uploads = fake.audio_uploads();
     assert_eq!(uploads.len(), 3);

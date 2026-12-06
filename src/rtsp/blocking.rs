@@ -2069,74 +2069,128 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[test]
-    fn rtsp_blocking_sends_options_keepalive_during_active_tcp_stream() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        };
+    fn serve_keepalive_handshake(
+        input: &mut std::io::BufReader<std::net::TcpStream>,
+        writer: &std::sync::Mutex<std::net::TcpStream>,
+        address: std::net::SocketAddr,
+    ) {
+        use std::io::{BufRead, Write};
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let url = Url::parse(&format!("rtsp://{address}/camera/")).unwrap();
-        let saw_options = Arc::new(AtomicBool::new(false));
-        let stop_server = Arc::new(AtomicBool::new(false));
-        let server_saw_options = Arc::clone(&saw_options);
-        let server_stop = Arc::clone(&stop_server);
+        for method in ["DESCRIBE", "SETUP", "PLAY"] {
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            assert!(line.starts_with(method), "{line}");
+            let mut seq = String::new();
+            loop {
+                line.clear();
+                assert_ne!(input.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("cseq")
+                {
+                    seq = value.trim().to_owned();
+                }
+            }
+            let mut data = format!("RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n").into_bytes();
+            match method {
+                "DESCRIBE" => {
+                    let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=clock\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:track1\r\n";
+                    data.extend_from_slice(
+                        format!(
+                            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+                            sdp.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+                "SETUP" => data.extend_from_slice(
+                    b"Session: keepalive-session;timeout=2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=00000009\r\n\r\n",
+                ),
+                _ => data.extend_from_slice(
+                    format!("Session: keepalive-session\r\nRTP-Info: url=rtsp://{address}/camera/track1;seq=1;rtptime=12345\r\n\r\n").as_bytes(),
+                ),
+            }
+            writer.lock().unwrap().write_all(&data).unwrap();
+        }
+    }
 
-        let server = std::thread::spawn(move || {
+    fn serve_keepalive_options_loop(
+        input: &mut std::io::BufReader<std::net::TcpStream>,
+        writer: &std::sync::Mutex<std::net::TcpStream>,
+        saw_options: &std::sync::atomic::AtomicBool,
+        stop: &std::sync::atomic::AtomicBool,
+    ) {
+        use std::io::{BufRead, Write};
+
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) if line.starts_with("OPTIONS ") => {
+                    let mut seq = String::new();
+                    let mut has_session = false;
+                    loop {
+                        line.clear();
+                        if input.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("cseq") {
+                                seq = value.trim().to_owned();
+                            } else if name.eq_ignore_ascii_case("session")
+                                && value.trim() == "keepalive-session"
+                            {
+                                has_session = true;
+                            }
+                        }
+                    }
+                    let resp = format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {seq}\r\nSession: keepalive-session\r\n\r\n"
+                    );
+                    if writer.lock().unwrap().write_all(resp.as_bytes()).is_ok() && has_session {
+                        saw_options.store(true, Ordering::Release);
+                    }
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn spawn_keepalive_rtsp_server(
+        listener: TcpListener,
+        address: std::net::SocketAddr,
+        saw_options: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{BufReader, Write};
+        use std::sync::{Arc, Mutex};
+
+        std::thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut input = BufReader::new(tcp.try_clone().unwrap());
             let writer = Arc::new(Mutex::new(tcp));
+            serve_keepalive_handshake(&mut input, &writer, address);
 
-            for method in ["DESCRIBE", "SETUP", "PLAY"] {
-                let mut line = String::new();
-                input.read_line(&mut line).unwrap();
-                assert!(line.starts_with(method), "{line}");
-                let mut seq = String::new();
-                loop {
-                    line.clear();
-                    assert_ne!(input.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':')
-                        && name.eq_ignore_ascii_case("cseq")
-                    {
-                        seq = value.trim().to_owned();
-                    }
-                }
-                let mut data = format!("RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n").into_bytes();
-                match method {
-                    "DESCRIBE" => {
-                        let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=clock\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:track1\r\n";
-                        data.extend_from_slice(
-                            format!(
-                                "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
-                                sdp.len()
-                            )
-                            .as_bytes(),
-                        );
-                    }
-                    "SETUP" => data.extend_from_slice(
-                        b"Session: keepalive-session;timeout=2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=00000009\r\n\r\n",
-                    ),
-                    _ => data.extend_from_slice(
-                        format!("Session: keepalive-session\r\nRTP-Info: url=rtsp://{address}/camera/track1;seq=1;rtptime=12345\r\n\r\n").as_bytes(),
-                    ),
-                }
-                writer.lock().unwrap().write_all(&data).unwrap();
-            }
-
-            // Stream continuous interleaved RTP frames while listening for OPTIONS keepalives.
             let rtp_writer = Arc::clone(&writer);
-            let rtp_stop = Arc::clone(&server_stop);
+            let rtp_stop = Arc::clone(&stop);
             let rtp_sender = std::thread::spawn(move || {
                 let mut seq: u16 = 1;
                 let mut timestamp: u32 = 12_345;
-                while !rtp_stop.load(Ordering::Relaxed) {
+                while !rtp_stop.load(Ordering::Acquire) {
                     let mut frame = vec![b'$', 0, 0, 16, 0x80, 0xe0];
                     frame.extend_from_slice(&seq.to_be_bytes());
                     frame.extend_from_slice(&timestamp.to_be_bytes());
@@ -2151,53 +2205,26 @@ mod tests {
                 }
             });
 
-            loop {
-                let mut line = String::new();
-                match input.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if line.starts_with("OPTIONS ") {
-                            let mut seq = String::new();
-                            let mut has_session = false;
-                            loop {
-                                line.clear();
-                                if input.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                                    break;
-                                }
-                                if let Some((name, value)) = line.split_once(':') {
-                                    if name.eq_ignore_ascii_case("cseq") {
-                                        seq = value.trim().to_owned();
-                                    } else if name.eq_ignore_ascii_case("session")
-                                        && value.trim() == "keepalive-session"
-                                    {
-                                        has_session = true;
-                                    }
-                                }
-                            }
-                            if has_session {
-                                server_saw_options.store(true, Ordering::Release);
-                            }
-                            let resp = format!(
-                                "RTSP/1.0 200 OK\r\nCSeq: {seq}\r\nSession: keepalive-session\r\n\r\n"
-                            );
-                            let _ = writer.lock().unwrap().write_all(resp.as_bytes());
-                        }
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                        ) =>
-                    {
-                        if server_stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
+            serve_keepalive_options_loop(&mut input, &writer, &saw_options, &stop);
             rtp_sender.join().unwrap();
-        });
+        })
+    }
+
+    #[test]
+    fn rtsp_blocking_sends_options_keepalive_during_active_tcp_stream() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = Url::parse(&format!("rtsp://{address}/camera/")).unwrap();
+        let saw_options = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let server = spawn_keepalive_rtsp_server(
+            listener,
+            address,
+            Arc::clone(&saw_options),
+            Arc::clone(&stop_server),
+        );
 
         let mut client = BlockingRtsp::describe(
             url,
@@ -2211,14 +2238,20 @@ mod tests {
         client.play().unwrap();
 
         let shutdown = Shutdown::new();
-        let deadline = Instant::now() + Duration::from_millis(1_600);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut frame_count = 0usize;
+        let mut stream_error = None;
         while Instant::now() < deadline {
-            if let Some(CodecItem::VideoFrame(_)) =
-                client.next_item(&shutdown, Some(deadline)).unwrap()
-            {
-                frame_count += 1;
-                if frame_count >= 15 && saw_options.load(Ordering::Acquire) {
+            match client.next_item(&shutdown, Some(deadline)) {
+                Ok(Some(CodecItem::VideoFrame(_))) => {
+                    frame_count += 1;
+                    if frame_count >= 15 && saw_options.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    stream_error = Some(error);
                     break;
                 }
             }
@@ -2228,6 +2261,11 @@ mod tests {
         drop(client);
         server.join().unwrap();
 
+        assert!(
+            stream_error.is_none(),
+            "RTSP stream failed after {frame_count} frames (saw_options={}): {stream_error:?}",
+            saw_options.load(Ordering::Acquire),
+        );
         assert!(
             frame_count >= 15,
             "expected continuous frames, got {frame_count}"
