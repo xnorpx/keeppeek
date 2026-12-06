@@ -1,4 +1,5 @@
 import type { CameraHealth, HealthIssue, ServerHealthResponse, StreamHealth } from '$lib/types';
+import { isBatterySleeping } from './peek-camera';
 
 type HealthPresentationSnapshot = Pick<
 	ServerHealthResponse,
@@ -86,9 +87,24 @@ export function cameraDiagnosisEvidence(
 		canSuggestTcp: camera.transport === 'udp' && camera.state === 'degraded' && currentDrops > 0,
 		reportingNormally: cameras.filter((candidate) => candidate.state === 'healthy').length,
 		otherUnhealthyCameras: cameras.filter(
-			(candidate) => candidate.id !== camera.id && candidate.state !== 'healthy'
+			(candidate) =>
+				candidate.id !== camera.id && candidate.state !== 'healthy' && !isBatterySleeping(candidate)
 		).length
 	};
+}
+
+export function runningVersion(health: ServerHealthResponse | null): string | null {
+	if (health === null) return null;
+	const paths = [health.system?.process?.executable, health.system?.process?.working_directory];
+	for (const candidate of paths) {
+		if (!candidate) continue;
+		const match =
+			/(?:^|[\\/])(?:local|main|release)-(\d+\.\d+\.\d+(?:\+\d+)?)-[^\\/]+(?:[\\/]|$)/i.exec(
+				candidate
+			);
+		if (match?.[1]) return match[1];
+	}
+	return health.version;
 }
 
 function cameraForIssue(cameras: readonly CameraHealth[], issue: HealthIssue): CameraHealth | null {

@@ -1,9 +1,26 @@
+mod battery_probe;
+pub(crate) mod device_settings;
 mod events;
 mod speaker;
 pub(crate) mod speaker_probe;
 
+pub(crate) use battery_probe::grab_baichuan_snapshot;
+pub use battery_probe::{
+    BatteryInfoReport, HaCfgProbeReport, ReolinkProbeOptions, ReolinkProbeReport,
+    StreamCatalogReport, probe_baichuan_capabilities,
+};
+pub use device_settings::{
+    BaichuanAiAlarmSettings, BaichuanBatterySettings, BaichuanDeviceSettings,
+    BaichuanEmailPushConfig, BaichuanEmailSettings, BaichuanFtpPushConfig, BaichuanFtpSettings,
+    BaichuanMotionPatch, BaichuanMotionUpdateError, BaichuanPirSettings, BaichuanPushApplyReport,
+    BaichuanPushConfig, BaichuanTaskSchedule, BaichuanTaskState,
+    apply_baichuan_motion_single_session, configure_baichuan_push, read_baichuan_device_settings,
+    update_baichuan_motion,
+};
+
 use crate::{
     battery_wake::BatteryWakeHandle,
+    camera_ingest::WakeRegistry,
     cameras::{
         AudioEncoding, BAICHUAN_PORT, CameraTransport, SessionTimestampNormalizer, VideoEncoding,
         local_broadcasts,
@@ -15,8 +32,8 @@ use crate::{
         log_camera_report, video_report,
     },
     storage::{
-        AudioCodec, AudioFrame, MediaFrame, RecordingFrame, RecordingStreamIdentity, StorageHandle,
-        VideoCodec, VideoFrame, nal,
+        AudioCodec, AudioFrame, MediaFrame, RecordingDemand, RecordingFrame,
+        RecordingStreamIdentity, StorageHandle, VideoCodec, VideoFrame, nal,
     },
     webrtc::{
         Publisher, Source,
@@ -176,6 +193,57 @@ enum UdpCommand {
     Close,
 }
 
+fn bcudp_discovery_destinations(camera_ip: IpAddr, broadcasts: &[Ipv4Addr]) -> Vec<SocketAddr> {
+    let mut destinations = Vec::with_capacity(4 + broadcasts.len() * 2);
+    let mut push_pair = |ip: IpAddr| {
+        for port in [2018, 2015] {
+            let addr = SocketAddr::new(ip, port);
+            if !destinations.contains(&addr) {
+                destinations.push(addr);
+            }
+        }
+    };
+    push_pair(camera_ip);
+    push_pair(IpAddr::V4(Ipv4Addr::BROADCAST));
+    for &broadcast in broadcasts {
+        if !broadcast.is_link_local() {
+            push_pair(IpAddr::V4(broadcast));
+        }
+    }
+    destinations
+}
+
+fn send_discovery_datagram(
+    socket: &UdpSocket,
+    packet: &[u8],
+    destinations: &[SocketAddr],
+    camera_ip: IpAddr,
+) -> anyhow::Result<()> {
+    let mut sent = 0usize;
+    let mut last_error = None;
+    for &destination in destinations {
+        match socket.send_to(packet, destination) {
+            Ok(_) => sent += 1,
+            Err(error) => {
+                tracing::debug!(
+                    ip = %camera_ip,
+                    %destination,
+                    %error,
+                    "skipping unreachable BCUDP discovery destination"
+                );
+                last_error = Some(error);
+            }
+        }
+    }
+    if sent > 0 {
+        return Ok(());
+    }
+    Err(last_error.map_or_else(
+        || anyhow::anyhow!("no BCUDP discovery destinations available for {camera_ip}"),
+        Into::into,
+    ))
+}
+
 impl UdpBaichuanTransport {
     fn connect(
         camera_ip: IpAddr,
@@ -191,8 +259,8 @@ impl UdpBaichuanTransport {
         socket2::SockRef::from(&socket).set_recv_buffer_size(UDP_RECEIVE_BUFFER_SIZE)?;
         let local_port = socket.local_addr()?.port();
         let now = Instant::now();
-        let client_id = rand::random();
-        let transmission_id = rand::random();
+        let client_id: i32 = 10_000 + (rand::random::<u32>() % 90_000) as i32;
+        let transmission_id: u32 = 1_000 + (rand::random::<u32>() % 999_001);
         let config = BcUdpDiscoveryConfig {
             transmission_id,
             ..BcUdpDiscoveryConfig::new(uid, client_id, local_port)
@@ -210,19 +278,9 @@ impl UdpBaichuanTransport {
         }
         let mut discovery = BcUdpDiscovery::new(config, now)?;
         let discovery_deadline = now + UDP_DISCOVERY_TIMEOUT;
-        let mut destinations = vec![
-            SocketAddr::new(camera_ip, 2018),
-            SocketAddr::new(camera_ip, 2015),
-            SocketAddr::new(Ipv4Addr::BROADCAST.into(), 2018),
-            SocketAddr::new(Ipv4Addr::BROADCAST.into(), 2015),
-        ];
-        for broadcast in local_broadcasts()? {
-            destinations.push(SocketAddr::new(broadcast.into(), 2018));
-            destinations.push(SocketAddr::new(broadcast.into(), 2015));
-        }
-        destinations.sort_unstable();
-        destinations.dedup();
-        let mut datagram = [0u8; 65_535];
+        let broadcasts = local_broadcasts().unwrap_or_default();
+        let destinations = bcudp_discovery_destinations(camera_ip, &broadcasts);
+        let mut datagram = vec![0u8; 65_535];
         let (connection, camera_addr) = loop {
             if shutdown.is_cancelled() {
                 anyhow::bail!("BCUDP discovery cancelled for {camera_ip}");
@@ -233,9 +291,7 @@ impl UdpBaichuanTransport {
             }
             let next_send = match discovery.poll_output(now) {
                 BcUdpDiscoveryOutput::Datagram(packet) => {
-                    for &destination in &destinations {
-                        socket.send_to(&packet, destination)?;
-                    }
+                    send_discovery_datagram(&socket, &packet, &destinations, camera_ip)?;
                     now + Duration::from_millis(500)
                 }
                 BcUdpDiscoveryOutput::Connected(_) => {
@@ -251,7 +307,15 @@ impl UdpBaichuanTransport {
             socket.set_read_timeout(Some(timeout))?;
             match socket.recv_from(&mut datagram) {
                 Ok((read, source)) => {
-                    discovery.handle_datagram(&datagram[..read])?;
+                    if let Err(error) = discovery.handle_datagram(&datagram[..read]) {
+                        tracing::debug!(
+                            ip = %camera_ip,
+                            %source,
+                            %error,
+                            "ignoring unexpected BCUDP discovery datagram"
+                        );
+                        continue;
+                    }
                     if let BcUdpDiscoveryOutput::Connected(connection) =
                         discovery.poll_output(Instant::now())
                     {
@@ -261,11 +325,20 @@ impl UdpBaichuanTransport {
                 Err(error)
                     if matches!(
                         error.kind(),
-                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::ConnectionReset
                     ) => {}
                 Err(error) => return Err(error.into()),
             }
         };
+        tracing::debug!(
+            ip = %camera_ip,
+            %camera_addr,
+            client_id = connection.client_id,
+            camera_id = connection.camera_id,
+            "BCUDP discovery connected"
+        );
         socket.connect(camera_addr)?;
         let now = Instant::now();
         let transport = connection.transport(now, BcUdpConfig::default())?;
@@ -353,6 +426,29 @@ impl Drop for UdpBaichuanTransport {
     }
 }
 
+fn is_transient_udp_error(error: &std::io::Error) -> bool {
+    let timed_out_or_reset = matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+    );
+    #[cfg(windows)]
+    let windows_pending = error.raw_os_error() == Some(997);
+    #[cfg(not(windows))]
+    let windows_pending = false;
+    timed_out_or_reset || windows_pending
+}
+
+fn send_udp_datagram(socket: &UdpSocket, bytes: &[u8]) -> anyhow::Result<()> {
+    match socket.send(bytes) {
+        Ok(_) => Ok(()),
+        Err(error) if is_transient_udp_error(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn run_udp_pump(
     socket: UdpSocket,
     connection: BcUdpConnection,
@@ -362,17 +458,18 @@ fn run_udp_pump(
     stop_requested: &AtomicBool,
 ) -> anyhow::Result<()> {
     let mut next_heartbeat = Instant::now();
+    let mut last_read_timeout: Option<Duration> = None;
     let mut datagram = [0u8; 65_535];
     loop {
         loop {
             if stop_requested.load(Ordering::Acquire) {
-                socket.send(&connection.disconnect()?)?;
+                let _ = send_udp_datagram(&socket, &connection.disconnect()?);
                 return Ok(());
             }
             match commands.try_recv() {
                 Ok(UdpCommand::Payload(payload)) => transport.queue_payload(&payload)?,
                 Ok(UdpCommand::Close) | Err(TryRecvError::Disconnected) => {
-                    socket.send(&connection.disconnect()?)?;
+                    let _ = send_udp_datagram(&socket, &connection.disconnect()?);
                     return Ok(());
                 }
                 Err(TryRecvError::Empty) => break,
@@ -381,18 +478,18 @@ fn run_udp_pump(
 
         let now = Instant::now();
         if now >= next_heartbeat {
-            socket.send(&connection.heartbeat()?)?;
+            send_udp_datagram(&socket, &connection.heartbeat()?)?;
             next_heartbeat = now + UDP_HEARTBEAT_INTERVAL;
         }
 
         let transport_deadline = loop {
             if stop_requested.load(Ordering::Acquire) {
-                socket.send(&connection.disconnect()?)?;
+                let _ = send_udp_datagram(&socket, &connection.disconnect()?);
                 return Ok(());
             }
             match transport.poll_output(now)? {
                 BcUdpOutput::Datagram(datagram) => {
-                    socket.send(&datagram)?;
+                    send_udp_datagram(&socket, &datagram)?;
                 }
                 BcUdpOutput::Payload(payload) => match payloads.try_send(Ok(payload)) {
                     Ok(()) => {}
@@ -412,14 +509,20 @@ fn run_udp_pump(
             .saturating_duration_since(Instant::now())
             .min(UDP_POLL_INTERVAL)
             .max(Duration::from_millis(1));
-        socket.set_read_timeout(Some(timeout))?;
+        if last_read_timeout != Some(timeout) {
+            socket.set_read_timeout(Some(timeout))?;
+            last_read_timeout = Some(timeout);
+        }
         match socket.recv(&mut datagram) {
-            Ok(read) => transport.handle_datagram(&datagram[..read])?,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) => {}
+            Ok(read) => {
+                tracing::trace!(
+                    bytes = read,
+                    magic = ?&datagram[..read.min(4)],
+                    "BCUDP datagram received"
+                );
+                transport.handle_datagram(&datagram[..read])?;
+            }
+            Err(error) if is_transient_udp_error(&error) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -572,6 +675,16 @@ fn expired_media_stream(streams: &[StreamEntry], now: Instant) -> Option<StreamK
         .map(|entry| entry.kind)
 }
 
+const IDLE_SLEEP_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const ACTIVE_DEMAND_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const INITIAL_WAKE_REPORT_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOutcome {
+    Shutdown,
+    IdleSleep,
+}
+
 pub(crate) struct ReolinkLoop {
     pub camera_ip: IpAddr,
     pub camera_name: Option<String>,
@@ -596,6 +709,9 @@ pub(crate) struct ReolinkLoop {
     pub tx: SyncSender<KeepPeekEvent>,
     pub shutdown: Shutdown,
     pub battery_wake: Option<BatteryWakeHandle>,
+    pub sleep_when_idle: bool,
+    pub recording_demand: Option<RecordingDemand>,
+    pub wake_registry: Option<WakeRegistry>,
 }
 
 impl ReolinkLoop {
@@ -605,6 +721,7 @@ impl ReolinkLoop {
             .as_deref()
             .map(str::to_owned)
             .unwrap_or_else(|| self.camera_ip.to_string());
+        let storage_label = self.storage_label();
         let span = tracing::info_span!(
             "reolink_session",
             camera_id = %camera_id,
@@ -617,10 +734,38 @@ impl ReolinkLoop {
         let mut active_motion = HashMap::new();
         let mut doorbell_press = events::DoorbellPressState::default();
 
+        let mut was_sleeping = false;
+        let mut needs_sleep_reset = false;
         while !self.shutdown.is_cancelled() {
+            if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
+                self.enter_idle_sleep(&mut streams, &mut was_sleeping, &mut needs_sleep_reset);
+                if self.shutdown.wait_timeout(IDLE_SLEEP_POLL_INTERVAL) {
+                    break;
+                }
+                continue;
+            }
+            if was_sleeping {
+                was_sleeping = false;
+                self.health.note_session_started(self.camera_ip);
+                tracing::info!(
+                    ip = %self.camera_ip,
+                    storage_label = %storage_label,
+                    "waking sleeping battery camera on demand",
+                );
+            }
             match self.run_session(&mut streams, &mut active_motion, &mut doorbell_press) {
-                Ok(()) => break,
+                Ok(SessionOutcome::Shutdown) => break,
+                Ok(SessionOutcome::IdleSleep) => {
+                    needs_sleep_reset = false;
+                    end_active_motion_events(&self.tx, &mut active_motion, unix_time_ms());
+                    doorbell_press.clear();
+                    // ponytail: Reset stats across intentional battery sleep so waking does not
+                    // carry pre-sleep reports or sleep-gap frame deltas into the new session.
+                    streams.clear();
+                    self.health.remove(self.camera_ip);
+                }
                 Err(error) => {
+                    needs_sleep_reset = true;
                     end_active_motion_events(&self.tx, &mut active_motion, unix_time_ms());
                     doorbell_press.clear();
                     tracing::warn!(
@@ -638,6 +783,67 @@ impl ReolinkLoop {
         }
 
         end_active_motion_events(&self.tx, &mut active_motion, unix_time_ms());
+    }
+
+    fn enter_idle_sleep(
+        &self,
+        streams: &mut Vec<StreamEntry>,
+        was_sleeping: &mut bool,
+        needs_sleep_reset: &mut bool,
+    ) {
+        if !*was_sleeping {
+            *was_sleeping = true;
+            if *needs_sleep_reset {
+                *needs_sleep_reset = false;
+                // ponytail: Clear pre-sleep stats and error state if a wake attempt errored
+                // before demand ended so idle sleep does not retain stale StreamError status.
+                streams.clear();
+                self.health.remove(self.camera_ip);
+                let _ = self.tx.send(KeepPeekEvent::BatterySleeping {
+                    camera_ip: self.camera_ip,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn has_live_demand(&self, storage_label: &str) -> bool {
+        if !self.sleep_when_idle {
+            return true;
+        }
+        let viewer_active = self.recording_demand.as_ref().is_some_and(|demand| {
+            demand.is_live_active(&format!("{storage_label}/main"))
+                || demand.is_live_active(&format!("{storage_label}/sub"))
+        });
+        let wake_active = self
+            .wake_registry
+            .as_ref()
+            .is_some_and(|registry| registry.is_wake_active(self.camera_ip));
+        viewer_active || wake_active
+    }
+
+    fn close_session_cleanly(
+        &self,
+        session: &mut BcSession,
+        wire: &mut dyn BaichuanTransport,
+        out_buf: &mut Vec<u8>,
+        active_ids: &[u32],
+        speaker: &mut SpeakerSessionGuard<'_>,
+        logout: bool,
+    ) {
+        for &id in active_ids {
+            let _ =
+                session.handle_input(Input::Command(Command::UnsubscribeStream { stream_id: id }));
+        }
+        let camera_id = self.camera_ip.to_string();
+        let _ = speaker.fail(session, self.live.as_ref(), &camera_id);
+        if logout {
+            let _ = session.handle_input(Input::Command(Command::Logout));
+        }
+        let _ = drain_outputs_simple(session, wire, out_buf);
+        let _ = wire.close();
+        if let (Some(uid), Some(wake)) = (&self.camera_uid, &self.battery_wake) {
+            wake.note_media_disconnected(uid);
+        }
     }
 
     fn enabled_streams(&self) -> [Option<StreamKind>; 2] {
@@ -673,7 +879,7 @@ impl ReolinkLoop {
         streams: &mut Vec<StreamEntry>,
         active_motion: &mut HashMap<String, String>,
         doorbell_press: &mut events::DoorbellPressState,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<SessionOutcome> {
         reset_stream_bindings(streams);
         if let Some(live) = &self.live {
             live.reset_camera_timing(self.camera_ip);
@@ -715,10 +921,15 @@ impl ReolinkLoop {
         };
         let mut session = BcSession::new(config, now);
 
+        let requested_enc = if self.transport == CameraTransport::Udp {
+            EncryptionMode::FullAes
+        } else {
+            EncryptionMode::BcEncrypt
+        };
         session.handle_input(Input::Command(Command::Login(LoginParams::new(
             &self.username,
             &self.password,
-            EncryptionMode::BcEncrypt,
+            requested_enc,
         ))))?;
 
         let mut out_buf = vec![0u8; reo_proto::DEFAULT_MEDIA_OUTPUT_BUFFER_SIZE];
@@ -742,6 +953,9 @@ impl ReolinkLoop {
         let mut sub_framerates = Vec::new();
         let mut active_ids: Vec<u32> = Vec::new();
         let mut last_report = Instant::now();
+        let mut first_media_at: Option<Instant> = None;
+        let mut initial_report_sent = false;
+        let expected_stream_count = usize::from(self.enable_main) + usize::from(self.enable_sub);
         let mut pending_snapshots = VecDeque::<Vec<String>>::new();
         let mut snapshot_in_flight = false;
         let mut event_gate = events::Gate::default();
@@ -758,18 +972,45 @@ impl ReolinkLoop {
                     stats = ?session.stats(),
                     "shutting down baichuan session",
                 );
-                for &id in &active_ids {
-                    let _ = session
-                        .handle_input(Input::Command(Command::UnsubscribeStream { stream_id: id }));
-                }
-                let _ = speaker.fail(&mut session, self.live.as_ref(), &camera_id);
-                let _ = drain_outputs_simple(&mut session, wire.as_mut(), &mut out_buf);
-                let _ = wire.close();
-                return Ok(());
+                self.close_session_cleanly(
+                    &mut session,
+                    wire.as_mut(),
+                    &mut out_buf,
+                    &active_ids,
+                    &mut speaker,
+                    false,
+                );
+                return Ok(SessionOutcome::Shutdown);
             }
 
-            let receive_deadline = next_media_deadline(streams)
+            if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
+                tracing::info!(
+                    ip = %self.camera_ip,
+                    stats = ?session.stats(),
+                    "returning battery camera baichuan session to idle sleep",
+                );
+                self.close_session_cleanly(
+                    &mut session,
+                    wire.as_mut(),
+                    &mut out_buf,
+                    &active_ids,
+                    &mut speaker,
+                    true,
+                );
+                reset_stream_bindings(streams);
+                let _ = self.tx.send(KeepPeekEvent::BatterySleeping {
+                    camera_ip: self.camera_ip,
+                });
+                return Ok(SessionOutcome::IdleSleep);
+            }
+
+            let base_deadline = next_media_deadline(streams)
                 .map_or(deadline, |media_deadline| deadline.min(media_deadline));
+            let receive_deadline = if self.sleep_when_idle {
+                base_deadline.min(Instant::now() + ACTIVE_DEMAND_POLL_INTERVAL)
+            } else {
+                base_deadline
+            };
             if let Some(read) = wire.receive(receive_deadline, &mut tcp_buf)? {
                 let now = Instant::now();
                 match session.handle_input(Input::TcpData(now, &tcp_buf[..read])) {
@@ -801,6 +1042,9 @@ impl ReolinkLoop {
                                 sub_enabled = self.enable_sub,
                                 "baichuan logged in",
                             );
+                            if self.sleep_when_idle {
+                                self.health.note_session_started(self.camera_ip);
+                            }
 
                             if self.enable_main {
                                 session.handle_input(Input::Command(Command::SubscribeStream(
@@ -1372,7 +1616,27 @@ impl ReolinkLoop {
                 );
             }
 
-            if last_report.elapsed() >= REPORT_INTERVAL && !streams.is_empty() {
+            if self.sleep_when_idle
+                && !initial_report_sent
+                && first_media_at.is_none()
+                && expected_stream_count > 0
+                && streams.len() >= expected_stream_count
+                && streams.iter().all(|entry| entry.stats.video_keyframes > 0)
+            {
+                first_media_at = Some(Instant::now());
+                for entry in streams.iter_mut() {
+                    entry.prev = entry.stats.snapshot();
+                }
+            }
+
+            let initial_wake_report_due = self.sleep_when_idle
+                && !initial_report_sent
+                && first_media_at
+                    .is_some_and(|started| started.elapsed() >= INITIAL_WAKE_REPORT_WINDOW);
+            if (last_report.elapsed() >= REPORT_INTERVAL || initial_wake_report_due)
+                && !streams.is_empty()
+            {
+                initial_report_sent = true;
                 last_report = Instant::now();
                 tracing::debug!(ip = %self.camera_ip, stats = ?session.stats(), "baichuan session stats");
                 let mut stream_reports = Vec::new();
@@ -1635,6 +1899,47 @@ mod tests {
         assert_eq!(normalize_alarm_kind("dog_cat"), "animal");
         assert_eq!(normalize_alarm_kind("vehicle"), "vehicle");
         assert_eq!(normalize_alarm_kind("visitor"), "doorbell_press");
+    }
+
+    #[test]
+    fn bcudp_discovery_destinations_prioritize_unicast_and_filter_link_local() {
+        let camera_ip: IpAddr = "192.168.6.142".parse().unwrap();
+        let broadcasts = [
+            Ipv4Addr::new(169, 254, 255, 255),
+            Ipv4Addr::new(192, 168, 92, 255),
+            Ipv4Addr::new(192, 168, 92, 255),
+        ];
+
+        let destinations = bcudp_discovery_destinations(camera_ip, &broadcasts);
+
+        assert_eq!(
+            destinations,
+            vec![
+                "192.168.6.142:2018".parse().unwrap(),
+                "192.168.6.142:2015".parse().unwrap(),
+                "255.255.255.255:2018".parse().unwrap(),
+                "255.255.255.255:2015".parse().unwrap(),
+                "192.168.92.255:2018".parse().unwrap(),
+                "192.168.92.255:2015".parse().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn send_discovery_datagram_tolerates_partial_unreachable_destinations() {
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let camera_ip: IpAddr = "192.168.6.142".parse().unwrap();
+        let unreachable: SocketAddr = "[::1]:2018".parse().unwrap();
+        let loopback = receiver.local_addr().unwrap();
+
+        assert!(send_discovery_datagram(&sender, b"ping", &[], camera_ip).is_err());
+        assert!(send_discovery_datagram(&sender, b"ping", &[unreachable], camera_ip).is_err());
+        send_discovery_datagram(&sender, b"ping", &[unreachable, loopback], camera_ip).unwrap();
+
+        let mut buf = [0u8; 16];
+        let (len, _) = receiver.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"ping");
     }
 
     #[test]
@@ -2024,5 +2329,74 @@ mod tests {
         assert!(trace_logs.contains("baichuan packet header"));
         assert!(!trace_logs.contains("swordfish-secret"));
         assert!(!trace_logs.contains("SECRET_NONCE_VALUE"));
+    }
+
+    #[test]
+    fn enter_idle_sleep_after_errored_wake_clears_streams_health_and_emits_battery_sleeping() {
+        let cam_ip: IpAddr = "192.0.2.66".parse().unwrap();
+        let (tx, rx) = mpsc::sync_channel(8);
+        let health = HealthRegistry::default();
+        health.note_session_started(cam_ip);
+        assert!(health.in_session_grace(cam_ip));
+
+        let loop_ = ReolinkLoop {
+            camera_ip: cam_ip,
+            camera_name: Some("argus_err_sleep".to_owned()),
+            camera_brand: Some("Reolink".to_owned()),
+            camera_uid: Some("95270001TESTUID1".to_owned()),
+            username: "admin".to_owned(),
+            password: "pw".to_owned(),
+            transport: CameraTransport::Udp,
+            channel: 0,
+            enable_main: true,
+            enable_sub: false,
+            main_expected_width: 0,
+            main_expected_height: 0,
+            main_expected_fps: 0.0,
+            sub_expected_width: 0,
+            sub_expected_height: 0,
+            sub_expected_fps: 0.0,
+            record_generic_motion_events: false,
+            storage: None,
+            live: None,
+            health: health.clone(),
+            tx,
+            shutdown: Shutdown::new(),
+            battery_wake: None,
+            sleep_when_idle: true,
+            recording_demand: None,
+            wake_registry: None,
+        };
+
+        let mut streams = Vec::new();
+        bind_stream_entry(
+            &mut streams,
+            0,
+            StreamKind::Main,
+            VideoMeta {
+                encoding: VideoEncoding::H264,
+                width: 1920,
+                height: 1080,
+                framerate: 15.0,
+            },
+            Instant::now(),
+        );
+        let mut was_sleeping = false;
+        let mut needs_sleep_reset = true;
+
+        loop_.enter_idle_sleep(&mut streams, &mut was_sleeping, &mut needs_sleep_reset);
+        assert!(was_sleeping);
+        assert!(!needs_sleep_reset);
+        assert!(streams.is_empty());
+        assert!(!health.in_session_grace(cam_ip));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(KeepPeekEvent::BatterySleeping { camera_ip }) if camera_ip == cam_ip
+        ));
+        assert!(rx.try_recv().is_err());
+
+        // Subsequent poll iterations while sleeping must not emit duplicate BatterySleeping events.
+        loop_.enter_idle_sleep(&mut streams, &mut was_sleeping, &mut needs_sleep_reset);
+        assert!(rx.try_recv().is_err());
     }
 }

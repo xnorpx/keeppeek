@@ -1062,7 +1062,17 @@ impl Mp4Track {
             Err(err) => return Err(err),
         };
 
-        let mut buffer = vec![0x0u8; sample_size as usize];
+        let stream_len = reader.seek(SeekFrom::End(0))?;
+        let sample_end = sample_offset
+            .checked_add(u64::from(sample_size))
+            .ok_or(Error::InvalidData("sample offset overflow"))?;
+        if sample_end > stream_len {
+            return Err(Error::InvalidData("sample extends past end of stream"));
+        }
+        let alloc_size = usize::try_from(sample_size)
+            .map_err(|_| Error::InvalidData("sample size exceeds addressable memory"))?;
+
+        let mut buffer = vec![0x0u8; alloc_size];
         reader.seek(SeekFrom::Start(sample_offset))?;
         reader.read_exact(&mut buffer)?;
 
@@ -1468,5 +1478,36 @@ impl Mp4TrackWriter {
         }
 
         Ok(self.trak.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mp4box::stsz::StszBox;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_sample_rejects_oversized_sample_without_allocating() {
+        let mut trak = TrakBox::default();
+        trak.mdia.minf.stbl.stco = Some(StcoBox {
+            entries: vec![0],
+            ..StcoBox::default()
+        });
+        trak.mdia.minf.stbl.stsc.entries.push(StscEntry {
+            first_chunk: 1,
+            samples_per_chunk: 1,
+            sample_description_index: 1,
+            first_sample: 1,
+        });
+        trak.mdia.minf.stbl.stsz = StszBox {
+            sample_size: u32::MAX,
+            sample_count: 1,
+            ..StszBox::default()
+        };
+        let track = Mp4Track::from(&trak);
+        let mut reader = Cursor::new(vec![0u8; 16]);
+        let err = track.read_sample(&mut reader, 1).unwrap_err();
+        assert!(matches!(err, Error::InvalidData(_)));
     }
 }

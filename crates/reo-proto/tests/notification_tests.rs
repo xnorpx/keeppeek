@@ -496,3 +496,137 @@ fn test_notification_audio_play_info() {
         other => panic!("expected Notification(AudioPlayInfo), got {other:?}"),
     }
 }
+
+#[test]
+fn test_notification_ha_cfg_supported_round_trip() {
+    let now = Instant::now();
+    let mut session = BcSession::default_client(now);
+    session.set_state(SessionState::Connected);
+
+    session
+        .handle_input(Input::Command(Command::Notification(
+            NotificationCommand::GetHaCfg,
+        )))
+        .unwrap();
+
+    let wire = drain_tcp_sends(&mut session);
+    let (header, hdr_len) = PacketHeader::parse(&wire).unwrap();
+    assert_eq!(header.msg_id, COMMAND_HA_CFG_READ);
+    assert_eq!(header.body_len, 0);
+    assert_eq!(hdr_len, HEADER_LEN_EXTENDED);
+
+    let xml = b"<body>\
+        <HaCfg version=\"1.1\">\
+            <enable>1</enable>\
+            <url>http://192.168.1.10:8081/webhook?token=abc&amp;cam=1</url>\
+            <verify_cert>0</verify_cert>\
+        </HaCfg>\
+    </body>";
+    let reply = make_wire_message(
+        COMMAND_HA_CFG_READ,
+        xml,
+        make_status(BC_CLASS_MODERN_EXT, 0),
+        Some(0),
+    );
+    session.handle_input(Input::TcpData(now, &reply)).unwrap();
+
+    let mut buf = [0u8; 4096];
+    match session.poll_output(&mut buf).unwrap() {
+        Output::Event(Event::Notification(NotificationEvent::HaCfg(Some(cfg)))) => {
+            assert!(cfg.enabled);
+            assert_eq!(cfg.url, "http://192.168.1.10:8081/webhook?token=abc&cam=1");
+            assert!(!cfg.verify_cert);
+        }
+        other => panic!("expected Notification(HaCfg(Some)), got {other:?}"),
+    }
+}
+
+#[test]
+fn test_notification_ha_cfg_empty_and_error_responses() {
+    let now = Instant::now();
+    let mut session = BcSession::default_client(now);
+    session.set_state(SessionState::Connected);
+
+    let empty_reply = make_wire_message(
+        COMMAND_HA_CFG_READ,
+        b"",
+        make_status(BC_CLASS_MODERN_EXT, 0),
+        Some(0),
+    );
+    session
+        .handle_input(Input::TcpData(now, &empty_reply))
+        .unwrap();
+
+    let mut buf = [0u8; 4096];
+    match session.poll_output(&mut buf).unwrap() {
+        Output::Event(Event::Notification(NotificationEvent::HaCfg(None))) => {}
+        other => panic!("expected Notification(HaCfg(None)), got {other:?}"),
+    }
+
+    session
+        .handle_input(Input::Command(Command::Notification(
+            NotificationCommand::GetHaCfg,
+        )))
+        .unwrap();
+    let wire = drain_tcp_sends(&mut session);
+    let (req_hdr, _) = PacketHeader::parse(&wire).unwrap();
+
+    let err_hdr = make_header_bytes(
+        COMMAND_HA_CFG_READ,
+        0,
+        u32::from(req_hdr.message_number()) << 16,
+        make_status(BC_CLASS_MODERN_EXT, 400),
+        Some(0),
+    );
+    session.handle_input(Input::TcpData(now, &err_hdr)).unwrap();
+
+    match session.poll_output(&mut buf).unwrap() {
+        Output::Event(Event::CommandFailed { msg_id, status, .. }) => {
+            assert_eq!(msg_id, COMMAND_HA_CFG_READ);
+            assert_eq!(status, 400);
+        }
+        other => panic!("expected CommandFailed for GetHaCfg, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_notification_ha_cfg_set_round_trip() {
+    let now = Instant::now();
+    let mut session = BcSession::default_client(now);
+    session.set_state(SessionState::Connected);
+
+    let cfg = HaCfgConfig {
+        enabled: true,
+        url: "http://192.168.1.20:9081/hook?a=1&b=2".to_owned(),
+        verify_cert: false,
+    };
+    session
+        .handle_input(Input::Command(Command::Notification(
+            NotificationCommand::SetHaCfg(cfg),
+        )))
+        .unwrap();
+
+    let wire = drain_tcp_sends(&mut session);
+    let (header, hdr_len) = PacketHeader::parse(&wire).unwrap();
+    assert_eq!(header.msg_id, COMMAND_HA_CFG_WRITE);
+    let body = &wire[hdr_len..hdr_len + header.body_len as usize];
+    let body_str = std::str::from_utf8(body).unwrap();
+    assert!(body_str.contains("<HaCfg version=\"1.1\">"));
+    assert!(body_str.contains("<enable>1</enable>"));
+    assert!(body_str.contains("<url>http://192.168.1.20:9081/hook?a=1&amp;b=2</url>"));
+    assert!(body_str.contains("<verify_cert>0</verify_cert>"));
+
+    let ack = make_wire_message(
+        COMMAND_HA_CFG_WRITE,
+        b"<body><HaCfg version=\"1.1\"></HaCfg></body>",
+        make_status(BC_CLASS_MODERN_EXT, 0),
+        Some(0),
+    );
+    session.handle_input(Input::TcpData(now, &ack)).unwrap();
+
+    let mut buf = [0u8; 4096];
+    match session.poll_output(&mut buf).unwrap() {
+        Output::Event(Event::Notification(NotificationEvent::HaCfgAck)) => {}
+        other => panic!("expected Notification(HaCfgAck), got {other:?}"),
+    }
+}

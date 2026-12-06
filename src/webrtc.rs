@@ -706,10 +706,22 @@ impl SessionControl {
 }
 
 const MAX_CONCURRENT_TIMELAPSE_FETCHES: usize = 4;
+const MAX_CONCURRENT_SNAPSHOTS: usize = 16;
+const MAX_BACKGROUND_CONTROL_DISPATCHES: usize =
+    3 + MAX_CONCURRENT_TIMELAPSE_FETCHES + MAX_CONCURRENT_SNAPSHOTS;
+
+const _: () = {
+    assert!(
+        MAX_BACKGROUND_CONTROL_DISPATCHES
+            == 3 + MAX_CONCURRENT_TIMELAPSE_FETCHES + MAX_CONCURRENT_SNAPSHOTS
+    );
+};
 
 #[derive(Default)]
 struct ApiSessionTelemetry {
     timelapse_fetch_slots: [Arc<AtomicBool>; MAX_CONCURRENT_TIMELAPSE_FETCHES],
+    snapshot_slots: [Arc<AtomicBool>; MAX_CONCURRENT_SNAPSHOTS],
+    camera_control_in_flight: Arc<AtomicBool>,
     transport_estimate_bps: AtomicU64,
     has_transport_estimate: AtomicBool,
 }
@@ -4035,7 +4047,7 @@ fn run_api_session(
     data_rx: Receiver<ApiSessionCommand>,
 ) -> anyhow::Result<()> {
     let mut media = ApiMediaRuntime::default();
-    let (dispatch_tx, dispatch_rx) = bounded(2);
+    let (dispatch_tx, dispatch_rx) = bounded(MAX_BACKGROUND_CONTROL_DISPATCHES);
     let mut control_runtime = ApiControlRuntime {
         selection: Default::default(),
         dispatch_tx,
@@ -5276,6 +5288,16 @@ fn flush_control_channel_outputs(
 
 const fn is_background_control_request(request: &crate::api::proto::Request) -> bool {
     match request.command.as_ref() {
+        Some(crate::api::proto::request::Command::CameraControlCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(
+                crate::api::proto::camera_control_command::Action::GetSnapshot(_)
+                    | crate::api::proto::camera_control_command::Action::GetMotionDetection(_)
+                    | crate::api::proto::camera_control_command::Action::SetMotionDetection(_)
+                    | crate::api::proto::camera_control_command::Action::PlayQuickReply(_)
+                    | crate::api::proto::camera_control_command::Action::PlayChime(_)
+            )
+        ),
         Some(crate::api::proto::request::Command::CameraConfigurationCommand(command)) => {
             matches!(
                 command.action.as_ref(),
@@ -5344,6 +5366,11 @@ const fn background_operation_slot<'a>(
         Some(crate::api::proto::request::Command::ShareCommand(_))
     ) {
         &control.share_inspection_in_flight
+    } else if matches!(
+        request.command.as_ref(),
+        Some(crate::api::proto::request::Command::CameraControlCommand(_))
+    ) {
+        &control.telemetry.camera_control_in_flight
     } else {
         &control.background_operation_in_flight
     }
@@ -5364,6 +5391,21 @@ fn acquire_background_slot(
         return control
             .telemetry
             .timelapse_fetch_slots
+            .iter()
+            .find(|slot| !slot.swap(true, Ordering::AcqRel))
+            .cloned();
+    }
+    if matches!(
+        request.command.as_ref(),
+        Some(crate::api::proto::request::Command::CameraControlCommand(command))
+            if matches!(
+                command.action.as_ref(),
+                Some(crate::api::proto::camera_control_command::Action::GetSnapshot(_))
+            )
+    ) {
+        return control
+            .telemetry
+            .snapshot_slots
             .iter()
             .find(|slot| !slot.swap(true, Ordering::AcqRel))
             .cloned();
@@ -8501,6 +8543,168 @@ mod tests {
                 )),
             }));
         }
+    }
+
+    #[test]
+    fn blocking_camera_control_actions_run_as_background_and_snapshot_slots_support_multi_tile() {
+        use crate::api::proto::{
+            CameraControlCommand, GetCameraSnapshot, GetMotionDetection, PlayChime, PlayQuickReply,
+            Request, SetMotionDetection, camera_control_command::Action, request,
+        };
+
+        for action in [
+            Action::GetSnapshot(GetCameraSnapshot::default()),
+            Action::GetMotionDetection(GetMotionDetection::default()),
+            Action::SetMotionDetection(SetMotionDetection::default()),
+            Action::PlayQuickReply(PlayQuickReply::default()),
+            Action::PlayChime(PlayChime::default()),
+        ] {
+            assert!(is_background_control_request(&Request {
+                request_id: 4,
+                command: Some(request::Command::CameraControlCommand(
+                    CameraControlCommand {
+                        action: Some(action),
+                    },
+                )),
+            }));
+        }
+
+        let control = test_background_control();
+        let snapshot_req = Request {
+            request_id: 5,
+            command: Some(request::Command::CameraControlCommand(
+                CameraControlCommand {
+                    action: Some(Action::GetSnapshot(GetCameraSnapshot::default())),
+                },
+            )),
+        };
+        let acquired = (0..16)
+            .filter_map(|_| acquire_background_slot(&control, &snapshot_req))
+            .collect::<Vec<_>>();
+        assert_eq!(acquired.len(), 16);
+        assert!(acquire_background_slot(&control, &snapshot_req).is_none());
+    }
+
+    #[test]
+    fn concurrent_snapshots_and_motion_control_do_not_drop_or_block_stored_media() {
+        use crate::api::proto::{
+            CameraControlCommand, GetCameraSnapshot, GetMotionDetection, Request,
+            StoredMediaCommand, camera_control_command::Action, control_envelope, request,
+            stored_media_command,
+        };
+        use prost::Message;
+
+        struct SnapshotBarrierHandler {
+            barrier: std::sync::Barrier,
+        }
+
+        impl ControlRequestHandler for SnapshotBarrierHandler {
+            fn handle(&self, request: Request) -> ControlDispatch {
+                self.barrier.wait();
+                ControlDispatch {
+                    response: ControlResponse {
+                        request_id: request.request_id,
+                        result: Some(control_response::Result::Ok(
+                            crate::api::proto::Ok::default(),
+                        )),
+                    },
+                    after_send: None,
+                    data_messages: Vec::new(),
+                    notifications: Vec::new(),
+                }
+            }
+        }
+
+        let webrtc = WebRtc::new();
+        let control = test_api_session_control(&webrtc, SessionId(71));
+
+        let motion_req = Request {
+            request_id: 100,
+            command: Some(request::Command::CameraControlCommand(
+                CameraControlCommand {
+                    action: Some(Action::GetMotionDetection(GetMotionDetection::default())),
+                },
+            )),
+        };
+        let open_req = Request {
+            request_id: 101,
+            command: Some(request::Command::StoredMediaCommand(StoredMediaCommand {
+                action: Some(stored_media_command::Action::Open(Default::default())),
+            })),
+        };
+        let motion_slot = acquire_background_slot(&control, &motion_req)
+            .expect("GetMotionDetection should acquire dedicated camera_control_in_flight slot");
+        let media_slot = acquire_background_slot(&control, &open_req)
+            .expect("GetMotionDetection must not block StoredMediaCommand");
+        assert!(
+            acquire_background_slot(&control, &motion_req).is_none(),
+            "second concurrent GetMotionDetection should wait on camera_control_in_flight"
+        );
+        motion_slot.store(false, Ordering::Release);
+        media_slot.store(false, Ordering::Release);
+
+        const CONCURRENT_SNAPSHOTS: usize = 6;
+        let handler: Arc<dyn ControlRequestHandler> = Arc::new(SnapshotBarrierHandler {
+            barrier: std::sync::Barrier::new(CONCURRENT_SNAPSHOTS),
+        });
+        let (dispatch_tx, dispatch_rx) = bounded(MAX_BACKGROUND_CONTROL_DISPATCHES);
+        let mut control_runtime = ApiControlRuntime {
+            selection: background::Selection::default(),
+            dispatch_tx,
+            dispatch_rx,
+            control_output_ready: true,
+            outbound: VecDeque::new(),
+            outbound_bytes: 0,
+            outbound_messages: 0,
+            after_send: Vec::new(),
+        };
+        let mut media = ApiMediaRuntime::default();
+
+        for id in 1..=CONCURRENT_SNAPSHOTS {
+            let req = Request {
+                request_id: id as u64,
+                command: Some(request::Command::CameraControlCommand(
+                    CameraControlCommand {
+                        action: Some(Action::GetSnapshot(GetCameraSnapshot::default())),
+                    },
+                )),
+            };
+            background::dispatch(req, handler.clone(), &control, &mut control_runtime)
+                .expect("snapshot background dispatch should succeed");
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut delivered_ids = Vec::new();
+        while delivered_ids.len() < CONCURRENT_SNAPSHOTS && Instant::now() < deadline {
+            drain_pending_control_dispatches(&control, &mut control_runtime, &mut media)
+                .expect("draining control dispatches should succeed");
+            while let Some(output) = control_runtime.outbound.pop_front() {
+                if let QueuedControlOutput::Payload(bytes) = output {
+                    let envelope = ControlEnvelope::decode(bytes.as_slice())
+                        .expect("outbound payload must decode as ControlEnvelope");
+                    if let Some(control_envelope::Message::Response(response)) = envelope.message {
+                        delivered_ids.push(response.request_id);
+                    }
+                }
+            }
+            if delivered_ids.len() < CONCURRENT_SNAPSHOTS {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        delivered_ids.sort_unstable();
+        assert_eq!(
+            delivered_ids,
+            (1..=CONCURRENT_SNAPSHOTS as u64).collect::<Vec<_>>(),
+            "all concurrent GetCameraSnapshot responses must be delivered without dropping"
+        );
+        assert!(
+            control
+                .telemetry
+                .snapshot_slots
+                .iter()
+                .all(|slot| !slot.load(Ordering::Acquire)),
+            "all snapshot slots must be released after draining dispatches"
+        );
     }
 
     #[test]

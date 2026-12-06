@@ -84,17 +84,15 @@ pub(in crate::storage::catalog) async fn counts(
     let mut params = parameters.to_vec();
     params.push(turso::Value::Text(query.actor_id.clone()));
     let actor_parameter = params.len();
-    let sql = format!("WITH matches AS (SELECT e.camera_id, e.id {from_sql})
-        SELECT COUNT(*),
+    let joined_from = counts_from_clause(from_sql, actor_parameter);
+    let sql = format!(
+        "SELECT COUNT(*),
             COALESCE(SUM(COALESCE(review.reviewed, 0) = 0 AND COALESCE(review.dismissed, 0) = 0), 0),
             COALESCE(SUM(review.reviewed), 0), COALESCE(SUM(review.dismissed), 0),
             COALESCE(SUM(bookmark.active), 0),
             COALESCE(SUM(bookmark.active = 1 AND bookmark.created_by = ?{actor_parameter}), 0)
-        FROM matches AS matched
-        LEFT JOIN event_reviews AS review ON review.source_id = matched.camera_id
-            AND review.event_id = matched.id AND review.principal_id = ?{actor_parameter}
-        LEFT JOIN event_bookmarks AS bookmark ON bookmark.source_id = matched.camera_id
-            AND bookmark.event_id = matched.id");
+        {joined_from}"
+    );
     let mut rows = connection
         .query(sql, turso::params_from_iter(params))
         .await?;
@@ -110,6 +108,22 @@ pub(in crate::storage::catalog) async fn counts(
         bookmarked: to_u64(row.get(4)?, "bookmarked count")?,
         bookmarked_by_me: to_u64(row.get(5)?, "owned bookmark count")?,
     }))
+}
+
+pub(in crate::storage::catalog) fn counts_from_clause(
+    from_sql: &str,
+    actor_parameter: usize,
+) -> String {
+    // ponytail: Flatten CTE into direct 1:1 LEFT JOINs so Turso drives from recording_events indexes instead of materializing matches.
+    let (prefix, rest) = from_sql.split_once("WHERE ").unwrap_or((from_sql, "1 = 1"));
+    format!(
+        "{prefix}
+        LEFT JOIN event_reviews AS review ON review.source_id = e.camera_id
+            AND review.event_id = e.id AND review.principal_id = ?{actor_parameter}
+        LEFT JOIN event_bookmarks AS bookmark ON bookmark.source_id = e.camera_id
+            AND bookmark.event_id = e.id
+        WHERE {rest}"
+    )
 }
 
 pub(in crate::storage::catalog) async fn hydrate(
@@ -167,6 +181,7 @@ pub(super) async fn read_states(
         .query(sql, turso::params_from_iter(params))
         .await?;
     let mut states = Vec::with_capacity(keys.len());
+    let mut present_event_ids = Vec::new();
     while let Some(row) = rows.next().await? {
         let index = usize::try_from(row.get::<i64>(0)?)?;
         assert_eq!(
@@ -177,40 +192,91 @@ pub(super) async fn read_states(
         let key = keys
             .get(index)
             .ok_or_else(|| anyhow::anyhow!("workflow row is outside its batch"))?;
-        states.push(hydrated_state(&row, key.clone())?);
+        let state = hydrated_state(&row, key.clone())?;
+        if state.event_present {
+            present_event_ids.push(key.event_id.clone());
+        }
+        states.push(state);
     }
+    drop(rows);
     assert_eq!(
         states.len(),
         keys.len(),
         "workflow batch must return one state per requested event"
     );
+    populate_media_availability(connection, &present_event_ids, &mut states).await?;
     Ok(states)
 }
 
-fn hydration_select() -> String {
-    let paths = (0..4)
-        .map(|offset| {
-            format!(
-                "(SELECT recording.path FROM recording_event_keyframes AS link
-          JOIN recording_files AS recording ON recording.id = link.recording_id
-          WHERE link.event_id = requested.event_id AND recording.cleanup_pending = 0
-          LIMIT 1 OFFSET {offset})"
-            )
-        })
+async fn populate_media_availability(
+    connection: &turso::Connection,
+    present_event_ids: &[String],
+    states: &mut [State],
+) -> anyhow::Result<()> {
+    if present_event_ids.is_empty() {
+        return Ok(());
+    }
+    let sql = media_paths_batch_sql(present_event_ids.len());
+    let mut rows = connection
+        .query(
+            sql,
+            turso::params_from_iter(present_event_ids.iter().cloned()),
+        )
+        .await?;
+    let mut available_events = std::collections::HashSet::new();
+    let mut per_event_checked = std::collections::HashMap::<String, usize>::new();
+    while let Some(row) = rows.next().await? {
+        let event_id = row.get::<String>(0)?;
+        if available_events.contains(&event_id) {
+            continue;
+        }
+        let checked = per_event_checked.entry(event_id.clone()).or_insert(0);
+        if *checked >= 4 {
+            continue;
+        }
+        *checked += 1;
+        let path = row.get::<String>(1)?;
+        if std::path::Path::new(&path).is_file() {
+            available_events.insert(event_id);
+        }
+    }
+    for state in states {
+        if state.event_present && available_events.contains(&state.key.event_id) {
+            state.media_available = true;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::storage::catalog) fn media_paths_batch_sql(count: usize) -> String {
+    let placeholders = (1..=count)
+        .map(|index| format!("?{index}"))
         .collect::<Vec<_>>()
         .join(",");
-    format!("SELECT requested.position, COALESCE(review.reviewed, 0), COALESCE(review.dismissed, 0),
+    // ponytail: CROSS JOIN fixes loop order (link PK by event_id -> recording PK by id) so Turso never scans recording_files.
+    format!(
+        "SELECT link.event_id, recording.path
+         FROM recording_event_keyframes AS link
+         CROSS JOIN recording_files AS recording ON recording.id = link.recording_id
+         WHERE link.event_id IN ({placeholders})
+           AND recording.cleanup_pending = 0
+         ORDER BY link.event_id, link.stream_id, recording.id"
+    )
+}
+
+pub(in crate::storage::catalog) const fn hydration_select() -> &'static str {
+    "SELECT requested.position, COALESCE(review.reviewed, 0), COALESCE(review.dismissed, 0),
         COALESCE(review.revision, 0), review.reviewed_at_ms, review.dismissed_at_ms, review.updated_at_ms,
         bookmark.active, bookmark.note, bookmark.revision, bookmark.created_by, bookmark.created_at_ms,
         bookmark.updated_by, bookmark.updated_at_ms, COALESCE(event.start_time_ms, bookmark.event_start_ms),
-        bookmark.event_kind, {paths}, event.id IS NOT NULL
+        bookmark.event_kind, event.id IS NOT NULL
         FROM requested
         LEFT JOIN recording_events AS event ON event.id = requested.event_id AND event.camera_id = requested.source_id
         LEFT JOIN event_reviews AS review ON review.source_id = requested.source_id
             AND review.event_id = requested.event_id AND review.principal_id = ?1
         LEFT JOIN event_bookmarks AS bookmark ON bookmark.source_id = requested.source_id
             AND bookmark.event_id = requested.event_id
-        ORDER BY requested.position")
+        ORDER BY requested.position"
 }
 
 fn hydrated_state(row: &turso::Row, key: EventKey) -> anyhow::Result<State> {
@@ -231,18 +297,7 @@ fn hydrated_state(row: &turso::Row, key: EventKey) -> anyhow::Result<State> {
             })
         })
         .transpose()?;
-    let event_present = row.get::<i64>(20)? != 0;
-    let mut media_available = false;
-    if event_present {
-        for column in 16..20 {
-            if let Some(path) = row.get::<Option<String>>(column)?
-                && std::path::Path::new(&path).is_file()
-            {
-                media_available = true;
-                break;
-            }
-        }
-    }
+    let event_present = row.get::<i64>(16)? != 0;
     Ok(State {
         key,
         reviewed: row.get::<i64>(1)? != 0,
@@ -253,6 +308,6 @@ fn hydrated_state(row: &turso::Row, key: EventKey) -> anyhow::Result<State> {
         updated_at_ms: row.get(6)?,
         bookmark,
         event_present,
-        media_available,
+        media_available: false,
     })
 }

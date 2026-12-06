@@ -90,7 +90,7 @@ impl EventStore {
         }
         if let Some(previous) = previous {
             for descriptor in previous.attachments {
-                if descriptor.id.starts_with("isapi-")
+                if is_native_attachment_id(&descriptor.id)
                     && !event
                         .attachments
                         .iter()
@@ -127,7 +127,7 @@ impl EventStore {
         if event.canonical_attachment_id.as_deref() == Some(attachment_id) {
             return self.thumbnail_path(camera_id, event_id);
         }
-        if event.source != EventSource::Camera || !attachment_id.starts_with("isapi-") {
+        if event.source != EventSource::Camera || !is_native_attachment_id(attachment_id) {
             return Ok(None);
         }
         if let Some(path) = self.named_image_path(event_id, attachment_id)? {
@@ -232,13 +232,17 @@ fn validate_images(
     Ok(())
 }
 
+fn is_native_attachment_id(attachment_id: &str) -> bool {
+    attachment_id.starts_with("isapi-") || attachment_id.starts_with("ingest-")
+}
+
 fn native_filename(event_id: &str, attachment_id: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
         safe_event_id(event_id)
             && safe_event_id(attachment_id)
             && event_id.len() <= 128
             && attachment_id.len() <= 96
-            && attachment_id.starts_with("isapi-"),
+            && is_native_attachment_id(attachment_id),
         "invalid native image identity"
     );
     let filename = format!("{event_id}--{attachment_id}.jpg");

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+	dashboardBatteryPreference,
 	defaultPlaybackPreferences,
 	focusedLivePreference,
 	loadPlaybackPreferences,
 	playbackPreferencesStorageKey,
 	recordedPreference,
 	savePlaybackPreferences,
+	withDashboardBatteryPreference,
 	withFocusedLivePreference,
 	withMediaPreferences,
 	withRecordedPreference,
@@ -88,5 +90,58 @@ describe('playback preferences', () => {
 
 		expect(recordedPreference(loadPlaybackPreferences(desktop), 'front-door')).toBe('high');
 		expect(recordedPreference(loadPlaybackPreferences(phone), 'front-door')).toBe('low');
+	});
+
+	it('defaults dashboard battery cameras to sleeping and persists wake/sleep toggles', () => {
+		const storage = new MemoryStorage();
+		let document = defaultPlaybackPreferences();
+		expect(dashboardBatteryPreference(document, 'argus-solar')).toBe('sleeping');
+
+		document = withDashboardBatteryPreference(document, 'argus-solar', 'live');
+		savePlaybackPreferences(storage, document);
+		expect(dashboardBatteryPreference(loadPlaybackPreferences(storage), 'argus-solar')).toBe(
+			'live'
+		);
+
+		document = withDashboardBatteryPreference(document, 'argus-solar', 'sleeping');
+		savePlaybackPreferences(storage, document);
+		expect(dashboardBatteryPreference(loadPlaybackPreferences(storage), 'argus-solar')).toBe(
+			'sleeping'
+		);
+	});
+
+	it('keeps compatibility with v1 documents, migrates legacy frozen, and drops invalid values', () => {
+		const storage = new MemoryStorage();
+		storage.setItem(
+			playbackPreferencesStorageKey,
+			JSON.stringify({
+				version: 1,
+				recorded: { default: 'auto', cameras: {} },
+				focusedLive: { default: 'auto', cameras: {} },
+				media: { muted: false, playbackRate: 1, playing: true }
+			})
+		);
+		expect(dashboardBatteryPreference(loadPlaybackPreferences(storage), 'argus-solar')).toBe(
+			'sleeping'
+		);
+
+		storage.setItem(
+			playbackPreferencesStorageKey,
+			JSON.stringify({
+				version: 1,
+				dashboardBattery: {
+					valid: 'live',
+					invalid: 'hibernate',
+					migrated: 'frozen',
+					empty: 'sleeping'
+				}
+			})
+		);
+		const parsed = loadPlaybackPreferences(storage);
+		expect(parsed.dashboardBattery).toEqual({
+			valid: 'live',
+			migrated: 'sleeping',
+			empty: 'sleeping'
+		});
 	});
 });

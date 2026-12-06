@@ -98,6 +98,28 @@ pub(crate) fn powered_reolink_channel(
     .then_some(crate::reolink::CONFIGURED_CHANNEL)
 }
 
+pub(crate) fn is_reolink_battery_sleep_eligible(
+    config: &crate::cameras::CameraConfig,
+    runtime_camera: Option<&Camera>,
+) -> bool {
+    let is_reolink = runtime_camera.map_or_else(
+        || {
+            config.backend == CameraBackend::ReoProto
+                || config
+                    .manufacturer_override()
+                    .is_some_and(|manufacturer| manufacturer.eq_ignore_ascii_case("reolink"))
+        },
+        |camera| camera.is_reolink,
+    );
+    matches!(
+        resolve_configured_camera_route(config, is_reolink),
+        Ok(CameraRoute::ReoProto(_))
+    ) && matches!(
+        config.recording_mode,
+        crate::cameras::CameraRecordingMode::Off | crate::cameras::CameraRecordingMode::EventOnly
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamKind {
     Main,
@@ -159,6 +181,9 @@ pub enum KeepPeekEvent {
         camera_ip: IpAddr,
         stream: StreamKind,
         error: String,
+    },
+    BatterySleeping {
+        camera_ip: IpAddr,
     },
     TimelineEventStarted {
         event: Box<TimelineEvent>,
@@ -392,6 +417,12 @@ impl CameraStreamStatus {
         self.snapshot()
     }
 
+    fn sleeping(&mut self) -> CameraStatus {
+        self.connected.clear();
+        self.errors.clear();
+        self.snapshot()
+    }
+
     fn snapshot(&self) -> CameraStatus {
         let lifecycle =
             if self.expected.is_empty() || (self.connected.is_empty() && self.errors.is_empty()) {
@@ -523,6 +554,10 @@ pub struct KeepPeekLoop {
     deferred_privacy_confirmation: Option<IpAddr>,
     recovered_profile_publisher: Option<Box<dyn Fn(u64) + Send + Sync>>,
     isapi_callbacks: Option<crate::isapi::callbacks::Runtime>,
+    camera_ingest: Option<crate::camera_ingest::Runtime>,
+    sleep_when_idle_cameras: HashSet<IpAddr>,
+    wake_registry: Option<crate::camera_ingest::WakeRegistry>,
+    recording_demand: Option<crate::storage::RecordingDemand>,
     storage: Option<StorageHandle>,
     events: Option<EventStore>,
     event_publisher: Option<EventPublisher>,
@@ -567,6 +602,10 @@ impl KeepPeekLoop {
             deferred_privacy_confirmation: None,
             recovered_profile_publisher: None,
             isapi_callbacks: None,
+            camera_ingest: None,
+            sleep_when_idle_cameras: HashSet::new(),
+            wake_registry: None,
+            recording_demand: None,
             storage,
             events: None,
             event_publisher: None,
@@ -603,6 +642,61 @@ impl KeepPeekLoop {
 
     pub fn set_live(&mut self, live: Publisher) {
         self.live = Some(live);
+    }
+
+    pub fn set_recording_demand(&mut self, demand: crate::storage::RecordingDemand) {
+        self.recording_demand = Some(demand);
+    }
+
+    pub(crate) fn configure_camera_ingest(
+        &mut self,
+        config: Option<&crate::camera_ingest::Config>,
+        cameras: &HashMap<IpAddr, Camera>,
+    ) -> anyhow::Result<()> {
+        let Some(config) = config else {
+            return Ok(());
+        };
+        let sleep_cameras = config
+            .sources
+            .iter()
+            .filter(|source| source.sleep_when_idle)
+            .map(|source| source.ip)
+            .collect::<HashSet<_>>();
+        self.sleep_when_idle_cameras = sleep_cameras;
+        if !config.ftp.enabled && !config.smtp.enabled {
+            for source in &config.sources {
+                anyhow::ensure!(
+                    cameras.contains_key(&source.ip),
+                    "camera ingest source {} is not a configured camera",
+                    source.ip
+                );
+            }
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.events.is_some(),
+            "camera ingest requires event storage"
+        );
+        let runtime = crate::camera_ingest::Runtime::start(
+            config,
+            cameras,
+            self.tx.clone(),
+            self.storage.clone(),
+            self.battery_wake.clone(),
+            self.privacy.clone(),
+            self.shutdown.clone(),
+        )?;
+        for source in &config.sources {
+            if let Some(camera) = cameras.get(&source.ip)
+                && (camera.config.events.mode == crate::cameras::events::EventMode::Disabled
+                    || !self.effective_camera_policy(&camera.config).available)
+            {
+                runtime.deactivate(source.ip);
+            }
+        }
+        self.wake_registry = Some(runtime.wake_registry());
+        self.camera_ingest = Some(runtime);
+        Ok(())
     }
 
     pub(crate) fn set_privacy_registry(&mut self, privacy: std::sync::Arc<PrivacyRegistry>) {
@@ -911,6 +1005,9 @@ impl KeepPeekLoop {
         if !self.effective_camera_policy(&camera.config).available
             || self.remain_privacy_suspended(camera.config.ip)?
         {
+            if let Some(ingest) = &self.camera_ingest {
+                ingest.deactivate(camera.config.ip);
+            }
             self.deferred_camera_starts.remove(&camera.config.ip);
             return Ok(());
         }
@@ -1187,6 +1284,12 @@ impl KeepPeekLoop {
             let route = resolve_configured_camera_route(&camera.config, camera.is_reolink)?;
             self.replace_camera_events(camera, route)?;
             drop(status);
+        } else if let Some(ingest) = &self.camera_ingest {
+            if camera.config.events.mode == crate::cameras::events::EventMode::Disabled {
+                ingest.deactivate(camera.config.ip);
+            } else {
+                ingest.refresh_camera(camera, self.effective_recording_mode(&camera.config));
+            }
         }
         Ok(())
     }
@@ -1232,6 +1335,15 @@ impl KeepPeekLoop {
 
     fn add_event_workers(&mut self, camera: &Camera, route: CameraRoute) {
         use crate::cameras::events::EventMode;
+        if let Some(ingest) = &self.camera_ingest {
+            if camera.config.events.mode == EventMode::Disabled
+                || !self.effective_camera_policy(&camera.config).available
+            {
+                ingest.deactivate(camera.config.ip);
+            } else {
+                ingest.activate_camera(camera, self.effective_recording_mode(&camera.config));
+            }
+        }
         let vendor = matches!(
             camera.config.events.mode,
             EventMode::Auto | EventMode::Vendor
@@ -1321,6 +1433,71 @@ impl KeepPeekLoop {
         );
     }
 
+    fn add_dahua_event_camera(&mut self, camera: &Camera) {
+        let shutdown = self.camera_workers[&camera.config.ip]
+            .event_shutdown
+            .clone();
+        let events = Some(self.health.events.clone());
+        let privacy = Some(self.privacy.clone().unwrap_or_default());
+        let fallback = self.onvif_fallback_closure(camera, shutdown.clone());
+        let result = crate::dahua::spawn_with_context(
+            camera,
+            self.tx.clone(),
+            self.storage.clone(),
+            events,
+            privacy,
+            shutdown,
+            fallback,
+        );
+        let workers = self
+            .camera_workers
+            .get_mut(&camera.config.ip)
+            .expect("camera workers were registered before event startup");
+        match result {
+            Ok(Some(handle)) => workers.event_handles.push(handle),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(camera_ip = %camera.config.ip, %error, "unable to start Dahua CGI event worker");
+            }
+        }
+    }
+
+    fn onvif_fallback_closure(
+        &self,
+        camera: &Camera,
+        shutdown: Shutdown,
+    ) -> Box<dyn FnOnce() + Send> {
+        if camera.config.events.mode != crate::cameras::events::EventMode::Auto {
+            return Box::new(|| {});
+        }
+        let fallback_camera = camera.clone();
+        let sent = self.tx.clone();
+        let registry = self.health.events.clone();
+        let fallback_privacy = self.privacy.clone().unwrap_or_default();
+        Box::new(move || {
+            tracing::info!(
+                camera_ip = %fallback_camera.config.ip,
+                "vendor event endpoint unsupported; switching to generic ONVIF events"
+            );
+            match crate::camera_events::spawn(
+                &fallback_camera,
+                sent,
+                registry,
+                fallback_privacy,
+                shutdown,
+            ) {
+                Ok(handles) => {
+                    for handle in handles {
+                        if handle.join().is_err() {
+                            tracing::warn!("generic fallback event worker panicked");
+                        }
+                    }
+                }
+                Err(_) => tracing::warn!("unable to start generic fallback event workers"),
+            }
+        })
+    }
+
     fn add_isapi_event_camera(&mut self, camera: &Camera) {
         if let Some(callbacks) = &self.isapi_callbacks
             && callbacks.contains(camera.config.ip)
@@ -1328,121 +1505,30 @@ impl KeepPeekLoop {
             callbacks.activate(camera.config.ip, camera.config.record_generic_motion_events);
             return;
         }
+        let shutdown = self.camera_workers[&camera.config.ip]
+            .event_shutdown
+            .clone();
+        let events = Some(self.health.events.clone());
+        let privacy = Some(self.privacy.clone().unwrap_or_default());
+        let fallback = self.onvif_fallback_closure(camera, shutdown.clone());
+        let result = crate::isapi::spawn_with_context(
+            camera,
+            self.tx.clone(),
+            self.storage.clone(),
+            events,
+            privacy,
+            shutdown,
+            fallback,
+        );
         let workers = self
             .camera_workers
             .get_mut(&camera.config.ip)
             .expect("camera workers were registered before event startup");
-        let events = Some(self.health.events.clone());
-        let privacy = Some(self.privacy.clone().unwrap_or_default());
-        let result = if camera.config.events.mode == crate::cameras::events::EventMode::Auto {
-            let fallback_camera = camera.clone();
-            let sent = self.tx.clone();
-            let registry = self.health.events.clone();
-            let fallback_privacy = self.privacy.clone().unwrap_or_default();
-            let shutdown = workers.event_shutdown.clone();
-            crate::isapi::spawn_with_context(
-                camera,
-                self.tx.clone(),
-                self.storage.clone(),
-                events,
-                privacy,
-                shutdown.clone(),
-                move || {
-                    tracing::info!(camera_ip = %fallback_camera.config.ip, "ISAPI unsupported; switching to generic ONVIF events");
-                    match crate::camera_events::spawn(
-                        &fallback_camera,
-                        sent,
-                        registry,
-                        fallback_privacy,
-                        shutdown,
-                    ) {
-                        Ok(handles) => {
-                            for handle in handles {
-                                if handle.join().is_err() {
-                                    tracing::warn!("generic fallback event worker panicked");
-                                }
-                            }
-                        }
-                        Err(_) => tracing::warn!("unable to start generic fallback event workers"),
-                    }
-                },
-            )
-        } else {
-            crate::isapi::spawn_with_context(
-                camera,
-                self.tx.clone(),
-                self.storage.clone(),
-                events,
-                privacy,
-                workers.event_shutdown.clone(),
-                || {},
-            )
-        };
         match result {
             Ok(Some(handle)) => workers.event_handles.push(handle),
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(camera_ip = %camera.config.ip, %error, "unable to start ISAPI event worker");
-            }
-        }
-    }
-
-    fn add_dahua_event_camera(&mut self, camera: &Camera) {
-        let workers = self
-            .camera_workers
-            .get_mut(&camera.config.ip)
-            .expect("camera workers were registered before event startup");
-        let events = Some(self.health.events.clone());
-        let privacy = Some(self.privacy.clone().unwrap_or_default());
-        let result = if camera.config.events.mode == crate::cameras::events::EventMode::Auto {
-            let fallback_camera = camera.clone();
-            let sent = self.tx.clone();
-            let registry = self.health.events.clone();
-            let fallback_privacy = self.privacy.clone().unwrap_or_default();
-            let shutdown = workers.event_shutdown.clone();
-            crate::dahua::spawn_with_context(
-                camera,
-                self.tx.clone(),
-                self.storage.clone(),
-                events,
-                privacy,
-                shutdown.clone(),
-                move || {
-                    tracing::info!(camera_ip = %fallback_camera.config.ip, "Dahua CGI events unsupported; switching to generic ONVIF events");
-                    match crate::camera_events::spawn(
-                        &fallback_camera,
-                        sent,
-                        registry,
-                        fallback_privacy,
-                        shutdown,
-                    ) {
-                        Ok(handles) => {
-                            for handle in handles {
-                                if handle.join().is_err() {
-                                    tracing::warn!("generic fallback event worker panicked");
-                                }
-                            }
-                        }
-                        Err(_) => tracing::warn!("unable to start generic fallback event workers"),
-                    }
-                },
-            )
-        } else {
-            crate::dahua::spawn_with_context(
-                camera,
-                self.tx.clone(),
-                self.storage.clone(),
-                events,
-                privacy,
-                workers.event_shutdown.clone(),
-                || {},
-            )
-        };
-        match result {
-            Ok(Some(handle)) => workers.event_handles.push(handle),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(camera_ip = %camera.config.ip, %error, "unable to start Dahua event worker");
             }
         }
     }
@@ -1687,6 +1773,21 @@ impl KeepPeekLoop {
             tx: self.tx.clone(),
             shutdown: worker_shutdown,
             battery_wake: self.battery_wake.clone(),
+            sleep_when_idle: (enable_main || enable_sub)
+                && self.sleep_when_idle_cameras.contains(&camera_ip)
+                && self
+                    .camera_definitions
+                    .get(&camera_ip)
+                    .is_some_and(|camera| {
+                        is_reolink_battery_sleep_eligible(&camera.config, Some(camera))
+                            && matches!(
+                                self.effective_recording_mode(&camera.config),
+                                crate::cameras::CameraRecordingMode::Off
+                                    | crate::cameras::CameraRecordingMode::EventOnly
+                            )
+                    }),
+            recording_demand: self.recording_demand.clone(),
+            wake_registry: self.wake_registry.clone(),
         };
         let handle = std::thread::Builder::new()
             .name(format!("baichuan-{camera_ip}"))
@@ -1744,6 +1845,9 @@ impl KeepPeekLoop {
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
         }
+        if let Some(ingest) = &self.camera_ingest {
+            ingest.deactivate(camera_ip);
+        }
         let Some(workers) = self.camera_workers.get_mut(&camera_ip) else {
             return Ok(());
         };
@@ -1788,6 +1892,11 @@ impl KeepPeekLoop {
     fn begin_camera_stop(&mut self, camera_ip: IpAddr) {
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
+        }
+        if let Some(ingest) = &self.camera_ingest {
+            ingest.deactivate(camera_ip);
+        } else if let Some(wake) = &self.wake_registry {
+            wake.clear_wake(camera_ip);
         }
         if let Some(workers) = self.camera_workers.remove(&camera_ip) {
             workers.cancel();
@@ -1954,6 +2063,9 @@ impl KeepPeekLoop {
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.cancel();
         }
+        if let Some(camera_ingest) = &self.camera_ingest {
+            camera_ingest.cancel();
+        }
 
         let mut camera_workers = std::mem::take(&mut self.camera_workers);
         camera_workers.extend(self.retiring_workers.drain());
@@ -1967,6 +2079,10 @@ impl KeepPeekLoop {
                 .isapi_callbacks
                 .as_ref()
                 .is_some_and(|callbacks| !callbacks.is_finished())
+            || self
+                .camera_ingest
+                .as_ref()
+                .is_some_and(|ingest| !ingest.is_finished())
         {
             match self.rx.recv_timeout(EVENT_POLL_INTERVAL) {
                 Ok(event) => self.handle_event(event),
@@ -1983,6 +2099,9 @@ impl KeepPeekLoop {
         self.drain_retired_native_events();
         if let Some(callbacks) = self.isapi_callbacks.take() {
             callbacks.join();
+        }
+        if let Some(camera_ingest) = self.camera_ingest.take() {
+            camera_ingest.join();
         }
         drop(self.tx);
 
@@ -2049,8 +2168,21 @@ impl KeepPeekLoop {
                     self.publish_status(status);
                 }
             }
+            KeepPeekEvent::BatterySleeping { camera_ip } => {
+                tracing::debug!(%camera_ip, "battery camera returned to sleep");
+                let status = self
+                    .stream_statuses
+                    .get_mut(&camera_ip)
+                    .map(CameraStreamStatus::sleeping);
+                if let Some(status) = status {
+                    self.publish_status(status);
+                }
+            }
             KeepPeekEvent::TimelineEventStarted { event } => {
                 let event = *event;
+                if self.privacy_active(&event.camera_id) {
+                    return;
+                }
                 if let Some(storage) = &self.storage {
                     storage.note_camera_event(&event.camera_id);
                 }
@@ -2074,6 +2206,9 @@ impl KeepPeekLoop {
             KeepPeekEvent::TimelineEventImages { event, images } => {
                 if self.privacy_active(&event.camera_id) {
                     return;
+                }
+                if let Some(storage) = &self.storage {
+                    storage.note_camera_event(&event.camera_id);
                 }
                 if let Some(events) = self.events.clone() {
                     match events.commit_native_images(*event, &images) {
@@ -2103,6 +2238,15 @@ impl KeepPeekLoop {
             }
             KeepPeekEvent::TimelineEventEnded { id, end_time_ms } => {
                 if let Some(events) = self.events.clone() {
+                    match events.event_by_id(&id) {
+                        Ok(Some(existing)) if self.privacy_active(&existing.camera_id) => return,
+                        Ok(Some(_)) => {}
+                        Ok(None) => return,
+                        Err(error) => {
+                            tracing::warn!(event_id = %id, %error, "unable to load camera event before close");
+                            return;
+                        }
+                    }
                     if let Err(error) = events.close(&id, end_time_ms) {
                         tracing::warn!(event_id = %id, %error, "unable to close camera event");
                     } else {
@@ -2246,6 +2390,9 @@ impl KeepPeekLoop {
             | KeepPeekEvent::StreamError {
                 camera_ip: event_ip,
                 ..
+            }
+            | KeepPeekEvent::BatterySleeping {
+                camera_ip: event_ip,
             } if Some(event_ip) == camera_ip || self.retiring_workers.contains_key(&event_ip) => {}
             event => self.handle_event(event),
         }
@@ -3798,5 +3945,122 @@ mod tests {
         );
         shutdown.cancel();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn camera_stream_status_sleeping_clears_connected_streams_and_errors() {
+        let mut status = CameraStreamStatus::new(CameraId::new("argus_solar"));
+        status.expect(StreamKind::Main);
+        status.expect(StreamKind::Sub);
+        let connected = status.connected(StreamKind::Main);
+        assert_eq!(connected.lifecycle, CameraLifecycle::Degraded);
+        let connected = status.connected(StreamKind::Sub);
+        assert_eq!(connected.lifecycle, CameraLifecycle::Connected);
+        assert_eq!(connected.connected_streams, vec!["main", "sub"]);
+
+        let sleeping = status.sleeping();
+        assert_eq!(sleeping.lifecycle, CameraLifecycle::Starting);
+        assert!(sleeping.connected_streams.is_empty());
+        assert_eq!(sleeping.last_error, None);
+    }
+
+    #[test]
+    fn reolink_battery_sleep_eligible_matches_reoproto_route_and_blocks_continuous_modes() {
+        let ip: IpAddr = "192.0.2.70".parse().unwrap();
+        let mut cfg = CameraConfig {
+            ip,
+            name: Some("argus".to_owned()),
+            display_name: None,
+            manufacturer: Some("Reolink".to_owned()),
+            username: "admin".to_owned(),
+            password: "pw".to_owned(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: Some("95270001TESTUID1".to_owned()),
+            backend: CameraBackend::Auto,
+            transport: CameraTransport::Tcp,
+            events: Default::default(),
+            record_generic_motion_events: false,
+            recording_mode: crate::cameras::CameraRecordingMode::EventOnly,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+        };
+        let mut runtime_cam = Camera {
+            config: cfg.clone(),
+            device: crate::cameras::DeviceInfo::default(),
+            reported_manufacturer: Some("Reolink".to_owned()),
+            hostname: None,
+            mac_address: None,
+            ports: crate::cameras::CameraPorts::default(),
+            capabilities: crate::cameras::CameraCapabilities::default(),
+            event_service: None,
+            profiles: Vec::new(),
+            is_reolink: true,
+            ptz: None,
+            imaging: None,
+        };
+
+        // Reolink + Auto + Tcp + EventOnly resolves to ReoProto and is sleep-eligible.
+        assert!(is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)));
+        assert!(is_reolink_battery_sleep_eligible(&cfg, None));
+
+        cfg.recording_mode = crate::cameras::CameraRecordingMode::Off;
+        assert!(is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)));
+
+        // Continuous modes (Main, Sub, Both, EventBoost) must NOT allow sleep_when_idle.
+        for continuous in [
+            crate::cameras::CameraRecordingMode::Main,
+            crate::cameras::CameraRecordingMode::Sub,
+            crate::cameras::CameraRecordingMode::Both,
+            crate::cameras::CameraRecordingMode::EventBoost,
+        ] {
+            cfg.recording_mode = continuous;
+            assert!(
+                !is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)),
+                "mode {continuous:?} must block sleep_when_idle"
+            );
+        }
+
+        // Retina + Udp or manual RTSP URLs must NOT match ReoProto sleep eligibility.
+        cfg.recording_mode = crate::cameras::CameraRecordingMode::EventOnly;
+        cfg.backend = CameraBackend::Retina;
+        cfg.transport = CameraTransport::Udp;
+        assert!(!is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)));
+
+        cfg.backend = CameraBackend::Auto;
+        cfg.main_rtsp_url = Some("rtsp://192.0.2.70:554/h264Preview_01_main".to_owned());
+        assert!(!is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)));
+
+        // Non-Reolink with ReoProto is invalid and must return false.
+        cfg.main_rtsp_url = None;
+        cfg.backend = CameraBackend::ReoProto;
+        runtime_cam.is_reolink = false;
+        assert!(!is_reolink_battery_sleep_eligible(&cfg, Some(&runtime_cam)));
+    }
+
+    #[test]
+    fn battery_sleeping_event_updates_stream_status_without_clearing_active_health() {
+        let ip: IpAddr = "192.0.2.71".parse().unwrap();
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        recorder.health.note_session_started(ip);
+        let mut status = CameraStreamStatus::new(CameraId::new("argus_wake"));
+        status.expect(StreamKind::Main);
+        let _ = status.error(StreamKind::Main, "previous error".to_owned());
+        recorder.stream_statuses.insert(ip, status);
+
+        recorder.handle_event(KeepPeekEvent::BatterySleeping { camera_ip: ip });
+
+        assert!(
+            recorder.health.in_session_grace(ip),
+            "KeepPeekLoop::BatterySleeping must not asynchronously clear newly started session health"
+        );
+        let updated = recorder.stream_statuses.get(&ip).unwrap();
+        assert!(updated.errors.is_empty());
+        assert!(updated.connected.is_empty());
     }
 }

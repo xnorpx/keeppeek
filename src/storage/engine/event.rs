@@ -11,6 +11,18 @@ pub(super) struct EventAdmission {
     queued_frames: Arc<AtomicUsize>,
 }
 
+impl EventAdmission {
+    pub(super) fn allows_clip_stream(&self, stream_id: &str) -> bool {
+        match self.settings.mode {
+            CameraRecordingMode::Off => false,
+            CameraRecordingMode::EventOnly => stream_id == stream_name(self.settings.stream),
+            CameraRecordingMode::Sub => stream_id == "sub",
+            CameraRecordingMode::Main => stream_id == "main",
+            CameraRecordingMode::Both | CameraRecordingMode::EventBoost => true,
+        }
+    }
+}
+
 #[derive(Default)]
 struct EventGenerations {
     source: AtomicU64,
@@ -222,6 +234,13 @@ impl RecordingAdmission {
     pub(super) fn note_event(&self, tx: &StorageCommandSender, source: &str, at: Instant) {
         if !self.has_event_recording(source) {
             self.note_event_at(source, at);
+            // ponytail: Flush buffered short-term media immediately on events so fresh event
+            // clicks replay without waiting for short_term_secs to expire.
+            let _ = tx.tx.try_send(Command::FlushSource {
+                source: source.to_owned(),
+                live_window: super::EVENT_LIVE_FLUSH_WINDOW,
+                reply: None,
+            });
             return;
         }
         let _policies = self
@@ -581,6 +600,9 @@ impl WriterWorker {
                 {
                     recordings.note_event(&source, at);
                 }
+                // ponytail: Also drain any continuous/event-boost short-term buffer so
+                // clicking the event replays buffered pre-event sub-stream GOPs immediately.
+                self.handle_flush_source(&source, super::EVENT_LIVE_FLUSH_WINDOW);
             }
             Command::ResetEventStream { source, fence } => {
                 if fence.generations.source.load(Ordering::Acquire) == fence.observed {

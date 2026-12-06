@@ -419,4 +419,406 @@ describe('TimelineRepository', () => {
 		expect(calls).toBe(2);
 		expect(repository.ranges).toHaveLength(1);
 	});
+
+	it('fetches thumbnails for zero-duration events with canonical snapshot attachments', async () => {
+		const calls: StoredTimelineQueryOptions[] = [];
+		const event = {
+			id: 'instant-snap-1',
+			source_id: 'front-door',
+			source: 'camera' as const,
+			kind: 'motion',
+			start_time_ms: 150,
+			end_time_ms: 150,
+			confidence: null,
+			bbox: null,
+			zone: null,
+			thumbnail_url: null,
+			canonical_attachment_id: 'ingest-0',
+			image_availability: 'available' as const,
+			attachments: [
+				{
+					id: 'ingest-0',
+					type: 'snapshot',
+					content_type: 'image/jpeg',
+					byte_length: 100,
+					ordinal: 0,
+					timestamp_ms: 150
+				}
+			]
+		};
+		const diskGet = vi.fn(async () => null);
+		const client = {
+			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
+				calls.push(options);
+				if (options.includeAttachments) {
+					return {
+						ranges: [],
+						events: [{ ...event, revision: 1, thumbnail_url: 'blob:instant-snap-1' }]
+					};
+				}
+				return { ranges: [], events: [event] };
+			})
+		};
+		const repository = new TimelineRepository(client, {
+			get: diskGet,
+			put: async () => undefined
+		});
+
+		try {
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 100,
+				endMs: 200,
+				bucketMs: 10,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			await vi.waitFor(() =>
+				expect(repository.events[0]?.thumbnail_url).toBe('blob:instant-snap-1')
+			);
+			expect(calls).toHaveLength(2);
+			expect(calls[1]).toMatchObject({
+				sourceIds: ['front-door'],
+				startMs: 150,
+				endMs: 151,
+				includeAttachments: true
+			});
+			expect(diskGet).toHaveBeenCalledWith(
+				expect.objectContaining({
+					eventId: 'instant-snap-1',
+					attachmentId: 'ingest-0'
+				})
+			);
+		} finally {
+			repository.dispose();
+		}
+	});
+
+	it('skips thumbnail fetches when image_availability is unavailable', async () => {
+		const calls: StoredTimelineQueryOptions[] = [];
+		const client = {
+			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
+				calls.push(options);
+				return {
+					ranges: [],
+					events: [
+						{
+							id: 'unavail-1',
+							source_id: 'front-door',
+							source: 'camera' as const,
+							kind: 'person',
+							start_time_ms: 150,
+							end_time_ms: 150,
+							confidence: 0.9,
+							bbox: null,
+							zone: null,
+							thumbnail_url: null,
+							canonical_attachment_id: 'thumb-1',
+							image_availability: 'unavailable' as const,
+							attachments: [
+								{
+									id: 'thumb-1',
+									type: 'thumbnail',
+									content_type: 'image/jpeg',
+									byte_length: 100,
+									ordinal: 0,
+									timestamp_ms: 150
+								}
+							]
+						}
+					]
+				};
+			})
+		};
+		const repository = new TimelineRepository(client, {
+			get: async () => null,
+			put: async () => undefined
+		});
+
+		try {
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 100,
+				endMs: 200,
+				bucketMs: 10,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(calls).toHaveLength(1);
+			expect(repository.events[0]?.thumbnail_url).toBeNull();
+		} finally {
+			repository.dispose();
+		}
+	});
+
+	it('preserves canonicalAttachment on searchEventMetadata hits when attachments array is empty', async () => {
+		const calls: StoredTimelineQueryOptions[] = [];
+		const canonicalAttachment = {
+			id: 'ingest-0',
+			type: 'snapshot',
+			content_type: 'image/jpeg',
+			byte_length: 256,
+			ordinal: 0,
+			timestamp_ms: 150
+		};
+		const client = {
+			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
+				calls.push(options);
+				if (options.includeAttachments) {
+					return {
+						ranges: [],
+						events: [
+							{
+								id: 'hit-1',
+								source_id: 'front-door',
+								revision: 2,
+								source: 'camera' as const,
+								kind: 'person',
+								start_time_ms: 150,
+								end_time_ms: 150,
+								confidence: null,
+								bbox: null,
+								zone: null,
+								thumbnail_url: 'blob:hit-1',
+								canonical_attachment_id: 'ingest-0',
+								image_availability: 'available' as const,
+								attachments: [canonicalAttachment]
+							}
+						]
+					};
+				}
+				return { ranges: [], events: [] };
+			}),
+			searchEventMetadata: vi.fn(async (_options: EventMetadataSearchOptions) => ({
+				hits: [
+					{
+						eventId: 'hit-1',
+						revision: 2,
+						sourceId: 'front-door',
+						eventType: 'person',
+						origin: 'camera' as const,
+						startMs: 150,
+						endMs: 150,
+						confidence: null,
+						bbox: null,
+						bboxAttachmentId: null,
+						zone: null,
+						text: null,
+						previewStartMs: 140,
+						previewEndMs: 160,
+						attachments: [],
+						canonicalAttachment,
+						hasImageAttachment: true,
+						imageAvailability: 'available' as const,
+						iconKey: 'person' as const,
+						rejectedIconKey: null,
+						keyframes: [],
+						keyframesTruncated: false
+					}
+				],
+				candidatesTruncated: false,
+				nextPageToken: ''
+			}))
+		};
+		const diskGet = vi.fn(async () => null);
+		const repository = new TimelineRepository(client, {
+			get: diskGet,
+			put: async () => undefined
+		});
+
+		try {
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 100,
+				endMs: 200,
+				bucketMs: 10,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			await vi.waitFor(() => expect(repository.events[0]?.thumbnail_url).toBe('blob:hit-1'));
+			expect(diskGet).toHaveBeenCalledWith(
+				expect.objectContaining({
+					eventId: 'hit-1',
+					attachmentId: 'ingest-0'
+				})
+			);
+			expect(repository.events[0]?.attachments).toEqual([canonicalAttachment]);
+		} finally {
+			repository.dispose();
+		}
+	});
+
+	it('fetches thumbnails for dense cards spaced ~68 px apart', async () => {
+		const attachmentCalls: StoredTimelineQueryOptions[] = [];
+		const events = [200, 268, 336].map((startMs, index) => ({
+			id: `dense-${index}`,
+			source_id: 'front-door',
+			source: 'camera' as const,
+			kind: 'animal',
+			start_time_ms: startMs,
+			end_time_ms: startMs + 1,
+			confidence: 0.8,
+			bbox: null,
+			zone: null,
+			thumbnail_url: null,
+			canonical_attachment_id: `thumb-${index}`,
+			image_availability: 'available' as const,
+			attachments: [
+				{
+					id: `thumb-${index}`,
+					type: 'thumbnail',
+					content_type: 'image/jpeg',
+					byte_length: 128,
+					ordinal: 0,
+					timestamp_ms: startMs
+				}
+			]
+		}));
+		const client = {
+			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
+				if (options.includeAttachments) {
+					attachmentCalls.push(options);
+					const matched = events.filter(
+						(event) => event.start_time_ms >= options.startMs && event.start_time_ms < options.endMs
+					);
+					return {
+						ranges: [],
+						events: matched.map((event) => ({
+							...event,
+							revision: 1,
+							thumbnail_url: `blob:${event.id}`
+						}))
+					};
+				}
+				return { ranges: [], events };
+			})
+		};
+		const repository = new TimelineRepository(client, {
+			get: async () => null,
+			put: async () => undefined
+		});
+
+		try {
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 0,
+				endMs: 1_000,
+				bucketMs: 100,
+				prefetchMs: 0,
+				viewportExtentPx: 1_000
+			});
+			await vi.waitFor(() =>
+				expect(repository.events.map((event) => event.thumbnail_url)).toEqual([
+					'blob:dense-2',
+					'blob:dense-1',
+					'blob:dense-0'
+				])
+			);
+			expect(attachmentCalls).toHaveLength(3);
+		} finally {
+			repository.dispose();
+		}
+	});
+
+	it.each(['animal', 'pet', 'package'])(
+		'prioritizes %s thumbnails over nearby generic motion events',
+		async (priorityKind) => {
+			const attachmentCalls: StoredTimelineQueryOptions[] = [];
+			const events = [
+				{
+					id: 'motion-newer',
+					source_id: 'front-door',
+					source: 'camera' as const,
+					kind: 'motion',
+					start_time_ms: 510,
+					end_time_ms: 511,
+					confidence: 0.99,
+					bbox: null,
+					zone: null,
+					thumbnail_url: null,
+					canonical_attachment_id: 'thumb-motion',
+					image_availability: 'available' as const,
+					attachments: [
+						{
+							id: 'thumb-motion',
+							type: 'thumbnail',
+							content_type: 'image/jpeg',
+							byte_length: 128,
+							ordinal: 0,
+							timestamp_ms: 510
+						}
+					]
+				},
+				{
+					id: `${priorityKind}-older`,
+					source_id: 'front-door',
+					source: 'camera' as const,
+					kind: priorityKind,
+					start_time_ms: 500,
+					end_time_ms: 501,
+					confidence: 0.5,
+					bbox: null,
+					zone: null,
+					thumbnail_url: null,
+					canonical_attachment_id: `thumb-${priorityKind}`,
+					image_availability: 'available' as const,
+					attachments: [
+						{
+							id: `thumb-${priorityKind}`,
+							type: 'thumbnail',
+							content_type: 'image/jpeg',
+							byte_length: 128,
+							ordinal: 0,
+							timestamp_ms: 500
+						}
+					]
+				}
+			];
+			const client = {
+				queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
+					if (options.includeAttachments) {
+						attachmentCalls.push(options);
+						const matched = events.filter((event) => options.eventTypes?.includes(event.kind));
+						return {
+							ranges: [],
+							events: matched.map((event) => ({
+								...event,
+								revision: 1,
+								thumbnail_url: `blob:${event.id}`
+							}))
+						};
+					}
+					return { ranges: [], events };
+				})
+			};
+			const repository = new TimelineRepository(client, {
+				get: async () => null,
+				put: async () => undefined
+			});
+
+			try {
+				await repository.loadWindow({
+					sourceIds: ['front-door'],
+					startMs: 0,
+					endMs: 1_000,
+					bucketMs: 100,
+					prefetchMs: 0,
+					viewportExtentPx: 1_000
+				});
+				await vi.waitFor(() =>
+					expect(
+						repository.events.find((event) => event.id === `${priorityKind}-older`)?.thumbnail_url
+					).toBe(`blob:${priorityKind}-older`)
+				);
+				expect(attachmentCalls).toHaveLength(1);
+				expect(attachmentCalls[0]?.eventTypes).toEqual([priorityKind]);
+				expect(
+					repository.events.find((event) => event.id === 'motion-newer')?.thumbnail_url
+				).toBeNull();
+			} finally {
+				repository.dispose();
+			}
+		}
+	);
 });

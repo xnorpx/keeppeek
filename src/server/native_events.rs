@@ -41,6 +41,15 @@ impl ServerState {
             let id = event.canonical_attachment_id.as_deref()?;
             read_image(store, event, id, THUMBNAIL_SIZE_BYTES_MAX as usize)
         });
+        let now = chrono::Utc::now();
+        let privacy_clear = matches!(self.privacy.decision(&camera.info.id, now), Ok((false, _)))
+            && matches!(self.privacy.decision(&camera.info.ip, now), Ok((false, _)));
+        if !privacy_clear {
+            self.camera_snapshots.evict(&camera.info.id);
+        } else if let Some(bytes) = &image {
+            self.camera_snapshots
+                .seed_from_jpeg(&camera.info.id, bytes.as_ref());
+        }
         let mut message = message(event, source_session, image.is_some());
         message.source_id = camera.info.id.clone();
         let mut additional = Vec::new();

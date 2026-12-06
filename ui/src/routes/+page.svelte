@@ -25,11 +25,13 @@
 	import PeekWallSettings from '$lib/components/PeekWallSettings.svelte';
 	import { defaultPeekWallPreferences, type PeekWallPreferences } from '$lib/peek-wall-preferences';
 	import {
+		isBatteryCamera as isBatteryCameraHealth,
 		peekCameraStateColorClass,
 		presentPeekCamera,
 		presentPeekRecordingDiagnostics
 	} from '$lib/peek-camera';
 	import { isKeyboardTypingTarget } from '$lib/keyboard-shortcuts';
+	import { attachFocusModalityTracking, shouldRestoreWallFocus } from '$lib/focus-modality';
 	import { selectPeekLayout, type PeekLayout } from '$lib/peek-layout';
 	import {
 		browserSupportsLiveEncoding,
@@ -42,22 +44,27 @@
 		type FocusedLiveFrame
 	} from '$lib/focused-live-policy';
 	import {
+		dashboardBatteryPreference,
 		defaultPlaybackPreferences,
 		focusedLivePreference,
 		loadPlaybackPreferences,
 		savePlaybackPreferences,
+		withDashboardBatteryPreference,
 		withFocusedLivePreference,
 		withMediaPreferences,
 		type FocusedLivePreference
 	} from '$lib/playback-preferences';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
+	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
 	import Grid2X2Icon from '@lucide/svelte/icons/grid-2x2';
 	import HistoryIcon from '@lucide/svelte/icons/history';
 	import MaximizeIcon from '@lucide/svelte/icons/maximize';
 	import MinimizeIcon from '@lucide/svelte/icons/minimize';
+	import MoonIcon from '@lucide/svelte/icons/moon';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import Volume2Icon from '@lucide/svelte/icons/volume-2';
 	import VolumeXIcon from '@lucide/svelte/icons/volume-x';
@@ -78,6 +85,7 @@
 	];
 	const wallRevealTimeoutMs = 5_000;
 	const healthRefreshIntervalMs = 5_000;
+	const batterySnapshotIntervalMs = 600_000;
 	const backgroundWarmDurationMs = 5 * 60 * 1_000;
 	const backgroundPulseIntervalMs = 1_000;
 	const backgroundPulseMaximumDurationMs = 750;
@@ -218,6 +226,10 @@
 	let wallSaving = $state(false);
 	let wallSaveError = $state<string | null>(null);
 	let administrator = $state(false);
+	let nonAdministratorUser = $state(false);
+	let awaitingInitialHealth = $derived(
+		!peekViewState.loaded || (serverHealth === null && !nonAdministratorUser)
+	);
 	let wallEditable = $derived(administrator && activeLayout?.display !== undefined);
 	let wallPreferences = $derived(
 		wallDraft && wallDraft.layoutId === activeLayout?.id
@@ -238,6 +250,7 @@
 	let tileVisibility = $state.raw<Record<string, GridTileVisibility>>({});
 	let componentActive = true;
 	let screenActive = $state(true);
+	let controlConnected = $state(false);
 	let schedulerTimer: number | null = null;
 	let livePlanReconcileScheduled = false;
 	let decoderCapacity = $state(4);
@@ -246,12 +259,15 @@
 		Object.values(livePeer.tracks).filter((track) => track.subscribed).length
 	);
 	let visibleStreamCount = $derived(
-		cameras.filter(
-			(camera) =>
-				camera.profiles.length > 0 &&
-				previewStreams.get(camera.id) !== null &&
-				(tileVisibility[camera.id]?.visibleFraction ?? 0) > 0
-		).length
+		awaitingInitialHealth
+			? 0
+			: cameras.filter(
+					(camera) =>
+						camera.profiles.length > 0 &&
+						previewStreams.get(camera.id) !== null &&
+						!isBatterySleepingOnWall(camera.id) &&
+						(tileVisibility[camera.id]?.visibleFraction ?? 0) > 0
+				).length
 	);
 	let backgroundStreamRate = $state<'full' | '1fps'>('full');
 	let backgroundPulseCameraIds = $state.raw<ReadonlySet<string>>(new Set());
@@ -421,6 +437,9 @@
 		void focusPreviewPresented;
 		void focusedAudioMuted;
 		void previewStreams;
+		void serverHealth;
+		void awaitingInitialHealth;
+		void playbackPreferences.dashboardBattery;
 		void wallPreferences.streamingMode;
 		gridScheduler.setCapacity({ subscriptionSlots: wallCapacity, decoderSlots: wallCapacity });
 		scheduleLivePlanReconcile();
@@ -484,6 +503,110 @@
 		closeFocus();
 	});
 
+	type ActiveBatteryEventClip = {
+		eventId: string;
+		eventType: string;
+		startTimeMs: number;
+		endTimeMs: number | null;
+	};
+	let activeBatteryEventClips = $state.raw<Record<string, ActiveBatteryEventClip>>({});
+
+	let sleepingBatteryCameraKey = $derived(
+		!cameraViewActive
+			? cameras
+					.filter(
+						(camera) =>
+							isBatterySleepingOnWall(camera.id) &&
+							cameraHealthById.get(camera.id)?.privacy?.active !== true &&
+							presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
+					)
+					.map((camera) => camera.id)
+					.join('\n')
+			: ''
+	);
+
+	async function refreshBatteryCameraSnapshot(cameraId: string): Promise<void> {
+		try {
+			const snapshot = await controlClient.getCameraSnapshot(cameraId, cameraFrameMaxDimension);
+			if (componentActive) {
+				peekViewState.updateCameraFrames({ [cameraId]: snapshot.dataUrl });
+			}
+		} catch {
+			// Keep the existing cached frame until the next scheduled refresh or event image.
+		}
+	}
+
+	$effect(() => {
+		const active = screenActive;
+		const ready = controlConnected || peekViewState.loaded;
+		const key = sleepingBatteryCameraKey;
+		if (!active || !ready || key.length === 0) return;
+
+		const cameraIds = key.split('\n');
+		let cancelled = false;
+		const inFlight = new Set<string>();
+		const refreshSnapshots = async () => {
+			await Promise.all(
+				cameraIds.map(async (cameraId) => {
+					if (cancelled || inFlight.has(cameraId)) return;
+					inFlight.add(cameraId);
+					try {
+						await refreshBatteryCameraSnapshot(cameraId);
+					} finally {
+						inFlight.delete(cameraId);
+					}
+				})
+			);
+		};
+
+		void refreshSnapshots();
+		const timer = window.setInterval(() => {
+			void refreshSnapshots();
+		}, batterySnapshotIntervalMs);
+
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+		};
+	});
+
+	$effect(() => {
+		const active = screenActive;
+		const ready = controlConnected || peekViewState.loaded;
+		const key = sleepingBatteryCameraKey;
+		if (!active || !ready || key.length === 0) return;
+		if (typeof controlClient.subscribeEvents !== 'function') return;
+
+		const cameraIds = key.split('\n');
+		return controlClient.subscribeEvents({
+			sourceIds: cameraIds,
+			onEvent: (event) => {
+				if (
+					!componentActive ||
+					!isBatterySleepingOnWall(event.sourceId) ||
+					cameraHealthById.get(event.sourceId)?.privacy?.active === true
+				) {
+					return;
+				}
+				const hasClipSpan = event.endTimeMs !== null && event.endTimeMs > event.startTimeMs;
+				if (!hasClipSpan && event.hasImageAttachment) {
+					void refreshBatteryCameraSnapshot(event.sourceId);
+				}
+				if (hasClipSpan && activeBatteryEventClips[event.sourceId]?.eventId !== event.eventId) {
+					activeBatteryEventClips = {
+						...activeBatteryEventClips,
+						[event.sourceId]: {
+							eventId: event.eventId,
+							eventType: event.eventType,
+							startTimeMs: event.startTimeMs,
+							endTimeMs: event.endTimeMs
+						}
+					};
+				}
+			}
+		});
+	});
+
 	onMount(() => {
 		try {
 			playbackPreferences = loadPlaybackPreferences(window.localStorage);
@@ -493,6 +616,10 @@
 		}
 		const closeAccessState = controlClient.onAccessState((access) => {
 			administrator = access.session?.role === 'administrator';
+			nonAdministratorUser = access.session?.role === 'user';
+		});
+		const closeCapabilities = controlClient.onCapabilities?.((capabilityIds) => {
+			controlConnected = capabilityIds.length > 0;
 		});
 		viewerSelectionReady = true;
 		const decoderBudget = webDecoderBudget(navigator.hardwareConcurrency);
@@ -523,6 +650,7 @@
 		document.addEventListener('visibilitychange', onVisibility);
 		document.addEventListener('keydown', onCaptureKeydown, { capture: true });
 		document.addEventListener('fullscreenchange', onFullscreenChange);
+		const stopFocusModalityTracking = attachFocusModalityTracking();
 		onVisibility();
 		void loadDashboard();
 		const healthTimer = window.setInterval(() => {
@@ -531,6 +659,8 @@
 		return () => {
 			componentActive = false;
 			closeAccessState();
+			closeCapabilities?.();
+			stopFocusModalityTracking();
 			document.removeEventListener('visibilitychange', onVisibility);
 			document.removeEventListener('keydown', onCaptureKeydown, { capture: true });
 			document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -621,14 +751,19 @@
 		let healthChanged = false;
 		try {
 			const health = await controlClient.getHealth();
+			const hadHealth = serverHealth !== null;
 			const changed =
+				!hadHealth ||
 				health.cameras.some((camera) => {
 					const previous = cameraHealthById.get(camera.id);
 					return (
 						camera.privacy?.active !== previous?.privacy?.active ||
-						(camera.state === 'offline') !== (previous?.state === 'offline')
+						(camera.state === 'offline') !== (previous?.state === 'offline') ||
+						camera.dimensions?.battery_configured !== previous?.dimensions?.battery_configured ||
+						camera.dimensions?.battery_sleeping !== previous?.dimensions?.battery_sleeping
 					);
-				}) || cameraHealthById.size !== health.cameras.length;
+				}) ||
+				cameraHealthById.size !== health.cameras.length;
 			if (!peekViewState.updateHealth(generation, health)) return;
 			publishShellHealth(health);
 			healthChanged = changed;
@@ -687,16 +822,19 @@
 					.map((cameraId) => cameras.find((camera) => camera.id === cameraId))
 					.filter((camera): camera is CameraListItem => camera !== undefined)
 			: cameras;
-		wallTargetCameraIds = targetCameras
-			.filter(
-				(camera) =>
-					camera.profiles.length > 0 &&
-					previewStreams.get(camera.id) !== null &&
-					cameraHealthById.get(camera.id)?.privacy?.active !== true &&
-					presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
-			)
-			.slice(0, wallCapacity)
-			.map((camera) => camera.id);
+		wallTargetCameraIds = awaitingInitialHealth
+			? []
+			: targetCameras
+					.filter(
+						(camera) =>
+							camera.profiles.length > 0 &&
+							previewStreams.get(camera.id) !== null &&
+							!isBatterySleepingOnWall(camera.id) &&
+							cameraHealthById.get(camera.id)?.privacy?.active !== true &&
+							presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
+					)
+					.slice(0, wallCapacity)
+					.map((camera) => camera.id);
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		if (wallTargetCameraIds.length === 0) {
 			revealWall('frames');
@@ -903,9 +1041,16 @@
 			return;
 		}
 		backgroundPulseCameraIds = new Set(
-			cameras
-				.filter((camera) => camera.id !== focusedCameraId && camera.profiles.length > 0)
-				.map((camera) => camera.id)
+			awaitingInitialHealth
+				? []
+				: cameras
+						.filter(
+							(camera) =>
+								camera.id !== focusedCameraId &&
+								camera.profiles.length > 0 &&
+								!isBatterySleepingOnWall(camera.id)
+						)
+						.map((camera) => camera.id)
 		);
 		if (backgroundPulseCameraIds.size === 0) return;
 		backgroundPulseEndTimer = setTimeout(finishBackgroundPulse, backgroundPulseMaximumDurationMs);
@@ -978,13 +1123,16 @@
 			clearTimeout(schedulerTimer);
 			schedulerTimer = null;
 		}
-		const availableCameras = cameras.filter(
-			(camera) =>
-				camera.profiles.length > 0 &&
-				previewStreams.get(camera.id) !== null &&
-				cameraHealthById.get(camera.id)?.privacy?.active !== true &&
-				presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
-		);
+		const availableCameras = awaitingInitialHealth
+			? []
+			: cameras.filter(
+					(camera) =>
+						camera.profiles.length > 0 &&
+						previewStreams.get(camera.id) !== null &&
+						!isBatterySleepingOnWall(camera.id) &&
+						cameraHealthById.get(camera.id)?.privacy?.active !== true &&
+						presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
+				);
 		const demands = availableCameras.map(liveDemand);
 		const nowMs = performance.now();
 		const previouslyActive = new Set(
@@ -1036,6 +1184,58 @@
 		return cameraHealthById.get(cameraId) ?? null;
 	}
 
+	function isBatteryCamera(cameraId: string): boolean {
+		const health = cameraHealthById.get(cameraId) ?? null;
+		if (health !== null) return isBatteryCameraHealth(health);
+		if (!nonAdministratorUser) return false;
+		const camera = cameras.find((item) => item.id === cameraId);
+		return camera?.backend === 'reo-proto' && camera?.transport === 'udp';
+	}
+
+	function isBatterySleepingOnWall(cameraId: string): boolean {
+		return (
+			isBatteryCamera(cameraId) &&
+			dashboardBatteryPreference(playbackPreferences, cameraId) === 'sleeping'
+		);
+	}
+
+	function clearBatteryEventClip(cameraId: string, eventId?: string): void {
+		const active = activeBatteryEventClips[cameraId];
+		if (!active) return;
+		if (eventId !== undefined && active.eventId !== eventId) return;
+		const { [cameraId]: _, ...remaining } = activeBatteryEventClips;
+		activeBatteryEventClips = remaining;
+	}
+
+	function handleBatteryEventClipEnded(
+		cameraId: string,
+		eventId: string,
+		capturedFrameUrl?: string
+	): void {
+		if (capturedFrameUrl && componentActive) {
+			peekViewState.updateCameraFrames({ [cameraId]: capturedFrameUrl });
+		}
+		clearBatteryEventClip(cameraId, eventId);
+	}
+
+	function toggleBatterySleep(cameraId: string): void {
+		if (!isBatteryCamera(cameraId)) return;
+		const nextPreference = isBatterySleepingOnWall(cameraId) ? 'live' : 'sleeping';
+		if (nextPreference === 'sleeping') {
+			const frame = captureCameraFrame(cameraId);
+			if (frame) peekViewState.updateCameraFrames({ [cameraId]: frame });
+		} else {
+			clearBatteryEventClip(cameraId);
+		}
+		playbackPreferences = withDashboardBatteryPreference(
+			playbackPreferences,
+			cameraId,
+			nextPreference
+		);
+		savePlaybackPreferences(window.localStorage, playbackPreferences);
+		scheduleLivePlanReconcile();
+	}
+
 	function viewerHref(cameraId?: string): string {
 		return cameraId
 			? `${resolve('/viewer')}?camera=${encodeURIComponent(cameraId)}`
@@ -1048,6 +1248,7 @@
 	}
 
 	function activateFocus(cameraId: string): void {
+		clearBatteryEventClip(cameraId);
 		const enteringFocus = focusedCameraId === null;
 		if (enteringFocus) livePeer.resumeRecovery();
 		const capturedFrames = captureCameraFrames();
@@ -1130,7 +1331,7 @@
 	}
 
 	function focusWallCamera(cameraId: string): void {
-		if (!componentActive) return;
+		if (!componentActive || !shouldRestoreWallFocus()) return;
 		document.querySelector<HTMLElement>(`[data-peek-focus="${CSS.escape(cameraId)}"]`)?.focus();
 	}
 
@@ -1296,7 +1497,7 @@
 </script>
 
 <svelte:head>
-	<title>{cameraViewActive ? 'Viewer' : 'Dashboard'} - KeepPeek</title>
+	<title>{cameraViewActive ? 'Peek' : 'Dashboard'} - KeepPeek</title>
 </svelte:head>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -1485,6 +1686,97 @@
 											</p>
 										</div>
 									</div>
+								{:else if isBatterySleepingOnWall(focusedCamera.id)}
+									{@const sleepingFrame = peekViewState.cameraFrame(focusedCamera.id)}
+									{@const sleepingCameraId = focusedCamera.id}
+									<div
+										data-peek-focus-sleeping={sleepingCameraId}
+										class="relative flex size-full flex-col overflow-hidden bg-surface"
+									>
+										<div class="z-20 flex shrink-0 flex-wrap items-center gap-2 p-2">
+											<button
+												type="button"
+												class="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+												onclick={closeFocus}
+											>
+												<ArrowLeftIcon class="size-3.5" />
+												Dashboard
+											</button>
+											<div class="focus-controls pointer-events-auto">
+												<div
+													class="focus-mode-options rounded-sm border border-hairline-strong bg-surface/95 p-px text-foreground shadow-sm"
+												>
+													<span
+														class="flex h-7 items-center justify-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-on-primary"
+														aria-current="page"
+													>
+														<MoonIcon class="size-3.5" />
+														Sleeping
+													</span>
+													<!-- eslint-disable svelte/no-navigation-without-resolve -->
+													<a
+														href={historyHref(sleepingCameraId)}
+														data-sveltekit-preload-code="hover"
+														class="flex h-7 items-center justify-center gap-1 rounded-xs px-2 text-[11px] font-medium text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+													>
+														<HistoryIcon class="size-3.5" />
+														History
+													</a>
+													<!-- eslint-enable svelte/no-navigation-without-resolve -->
+												</div>
+												<button
+													type="button"
+													data-peek-focus-battery-toggle={sleepingCameraId}
+													class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm bg-primary px-3 text-[11px] font-semibold text-on-primary shadow-sm hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+													aria-label={`Wake ${cameraLabel(focusedCamera)} live stream`}
+													onclick={() => toggleBatterySleep(sleepingCameraId)}
+												>
+													<PlayIcon class="size-3.5" />
+													<span>Wake</span>
+												</button>
+												<!-- eslint-disable svelte/no-navigation-without-resolve -->
+												<a
+													href={cameraHref(sleepingCameraId)}
+													class="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+												>
+													<CameraIcon class="size-3.5" />
+													Camera
+												</a>
+												<!-- eslint-enable svelte/no-navigation-without-resolve -->
+											</div>
+										</div>
+										<div
+											class="relative grid min-h-0 flex-1 place-items-center px-6 pb-24 text-center"
+										>
+											{#if sleepingFrame}
+												<img
+													src={sleepingFrame}
+													alt=""
+													class="pointer-events-none absolute inset-0 size-full bg-video object-contain"
+												/>
+												<div class="pointer-events-none absolute inset-0 bg-black/45"></div>
+											{/if}
+											<div
+												class="relative z-10 space-y-2 rounded-md border border-hairline-strong bg-surface/90 px-5 py-4 shadow-md backdrop-blur-sm"
+											>
+												<MoonIcon class="mx-auto size-6 text-text-muted" />
+												<p class="text-base font-semibold text-foreground">
+													{cameraLabel(focusedCamera)} is sleeping
+												</p>
+												<p class="text-xs text-text-muted">
+													Sleeping to save battery. Wake to view the live stream.
+												</p>
+												<button
+													type="button"
+													class="mt-1 inline-flex min-h-9 items-center gap-1.5 rounded-sm bg-primary px-3.5 text-xs font-semibold text-on-primary hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+													onclick={() => toggleBatterySleep(sleepingCameraId)}
+												>
+													<PlayIcon class="size-3.5" />
+													Wake live stream
+												</button>
+											</div>
+										</div>
+									</div>
 								{:else}
 									<LiveVideo
 										cameraId={focusedCamera.id}
@@ -1598,6 +1890,19 @@
 										{/if}
 									</button>
 								</div>
+								{#if isBatteryCamera(focusedCamera.id)}
+									<button
+										type="button"
+										data-peek-focus-battery-toggle={focusedCamera.id}
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+										aria-label={`Put ${cameraLabel(focusedCamera)} to sleep to save battery`}
+										title="Sleep to save battery"
+										onclick={() => toggleBatterySleep(focusedCamera.id)}
+									>
+										<MoonIcon class="size-3.5" />
+										<span>Sleep</span>
+									</button>
+								{/if}
 								{#if backgroundStreamRate === '1fps'}
 									<button
 										type="button"
@@ -1637,6 +1942,15 @@
 											<div class="grid size-full place-items-center bg-surface text-center">
 												<span class="text-2xs font-medium text-primary-soft">PRIVACY ACTIVE</span>
 											</div>
+										{:else if isBatterySleepingOnWall(camera.id)}
+											{@const sleepingFrame = peekViewState.cameraFrame(camera.id)}
+											{#if sleepingFrame}
+												<img src={sleepingFrame} alt="" class="size-full bg-video object-contain" />
+											{:else}
+												<div class="grid size-full place-items-center bg-surface px-1 text-center">
+													<span class="text-2xs font-medium text-text-muted">Sleeping</span>
+												</div>
+											{/if}
 										{:else}
 											<LiveVideo
 												cameraId={camera.id}
@@ -1713,6 +2027,11 @@
 											health={cameraHealth(camera.id)}
 											stream={previewStream(camera)}
 											fallbackFrameUrl={peekViewState.cameraFrame(camera.id)}
+											batteryCamera={isBatteryCamera(camera.id)}
+											batterySleeping={isBatterySleepingOnWall(camera.id)}
+											onbatterysleeptoggle={toggleBatterySleep}
+											activeEventClip={activeBatteryEventClips[camera.id] ?? null}
+											oneventclipended={handleBatteryEventClipEnded}
 											mobileFeatured={cameraIndex === 0}
 											onframepresented={handleBackgroundFramePresented}
 											onframeactivitychange={handleWallFrameActivity}
@@ -1749,6 +2068,11 @@
 										health={cameraHealth(camera.id)}
 										stream={previewStream(camera)}
 										fallbackFrameUrl={peekViewState.cameraFrame(camera.id)}
+										batteryCamera={isBatteryCamera(camera.id)}
+										batterySleeping={isBatterySleepingOnWall(camera.id)}
+										onbatterysleeptoggle={toggleBatterySleep}
+										activeEventClip={activeBatteryEventClips[camera.id] ?? null}
+										oneventclipended={handleBatteryEventClipEnded}
 										mobileFeatured={cameraIndex === 0}
 										onframepresented={handleBackgroundFramePresented}
 										onframeactivitychange={handleWallFrameActivity}

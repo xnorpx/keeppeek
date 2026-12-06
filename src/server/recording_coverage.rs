@@ -796,6 +796,18 @@ fn project_camera(
                 .cloned(),
         );
     }
+    let event_only =
+        camera.configuration.recording_mode == crate::cameras::CameraRecordingMode::EventOnly;
+    if event_only {
+        for candidate in ["main", "sub"] {
+            if context
+                .catalog
+                .contains_key(&recording_stream_id(camera, candidate))
+            {
+                stream_ids.push(candidate.to_owned());
+            }
+        }
+    }
     stream_ids.sort_unstable();
     stream_ids.dedup();
     let streams = stream_ids
@@ -807,8 +819,27 @@ fn project_camera(
         .privacy
         .decision(&camera.info.id, chrono::Utc::now())
         .map_or(true, |decision| decision.0);
+    let event_only_writer_failed = event_only
+        && stream_ids
+            .iter()
+            .map(String::as_str)
+            .chain(["main", "sub"])
+            .any(|stream_id| {
+                context
+                    .writers
+                    .get(&recording_stream_id(camera, stream_id))
+                    .is_some_and(|writer| writer.last_error.is_some())
+            });
     let state = if privacy_active {
         RecordingCoverageState::PausedByPolicy
+    } else if event_only {
+        if context.storage_paused {
+            RecordingCoverageState::PausedByPolicy
+        } else if event_only_writer_failed {
+            RecordingCoverageState::Degraded
+        } else {
+            RecordingCoverageState::Healthy
+        }
     } else if streams.is_empty() {
         RecordingCoverageState::NotConfigured
     } else if !recording_requested {
@@ -1517,8 +1548,9 @@ fn coverage_totals<'a>(
             RecordingCoverageState::NotConfigured => totals.not_configured += 1,
             RecordingCoverageState::Unknown => totals.unknown += 1,
         }
+        let count_event_only = camera.policy == "event-only";
         for stream in &camera.streams {
-            if stream.recording_requested {
+            if stream.recording_requested || count_event_only {
                 totals.recording_bytes = totals
                     .recording_bytes
                     .saturating_add(stream.recording_bytes);
@@ -2421,6 +2453,151 @@ mod tests {
         assert_eq!(sub.gap_count, 0);
         assert_eq!(sub.largest_gap_ms, 0);
         assert!(sub.gaps.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn event_only_camera_reports_healthy_and_counts_retained_bytes_when_not_private() {
+        let (dir, state) =
+            test_state_with_camera("event-only", crate::cameras::CameraRecordingMode::EventOnly);
+        let mut entries = state.camera_entries();
+        let camera = entries.pop().unwrap();
+        let main_key = format!("{}/main", camera.recording_label);
+        let end_ms = 1_000_000_i64;
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            main_key.clone(),
+            CatalogStreamCoverage {
+                stream_id: main_key,
+                source_id: Some(camera.info.id.clone()),
+                logical_stream_id: Some("main".to_owned()),
+                finalized_files: 2,
+                active_files: 0,
+                recording_bytes: 25_000,
+                playable_fragments: 5,
+                fragment_bytes: 25_000,
+                oldest_recording_at_ms: Some(100_000),
+                newest_recording_at_ms: Some(110_000),
+                retained_coverage_ms: 10_000,
+                selected_coverage_ms: 10_000,
+                selected_fragment_bytes: 25_000,
+                selected_first_start_ms: Some(100_000),
+                selected_last_end_ms: Some(110_000),
+                largest_gap_ms: 0,
+                last_finalized_at_ms: Some(110_000),
+                last_catalog_commit_at_ms: Some(110_000),
+                ranges: vec![(100_000, 110_000)],
+                range_count: 1,
+                bucket_ms: 60_000,
+                buckets: Vec::new(),
+                deletions: Vec::new(),
+            },
+        );
+        let writers = HashMap::new();
+        let context = ProjectionContext {
+            window: CoverageWindow {
+                start_ms: 0,
+                end_ms,
+                minimum_gap_ms: 5_000,
+            },
+            generated_at_ms: end_ms as u64,
+            catalog: &catalog,
+            writers: &writers,
+            health: &[],
+            storage_paused: false,
+            recording_threshold_ms: 195_000,
+            active_segment_window_ms: 1_995_000,
+            privacy: &state.privacy,
+            include_buckets: false,
+            max_segments: None,
+        };
+
+        let projected = project_camera(&camera, &context, true);
+        assert_eq!(projected.state, RecordingCoverageState::Healthy);
+        assert_eq!(projected.policy, "event-only");
+        let main = projected
+            .streams
+            .iter()
+            .find(|stream| stream.stream_id == "main")
+            .expect("expected main stream projection");
+        assert_eq!(main.stream_id, "main");
+        assert_eq!(main.recording_bytes, 25_000);
+        assert_eq!(main.ranges.len(), 1);
+        assert!(main.gaps.is_empty());
+
+        let totals = coverage_totals([&projected]);
+        assert_eq!(totals.healthy, 1);
+        assert_eq!(totals.paused_by_policy, 0);
+        assert_eq!(totals.recording_bytes, 25_000);
+        assert_eq!(totals.estimated_bytes_per_day, main.estimated_bytes_per_day);
+
+        state
+            .privacy
+            .replace_profile_overrides(std::iter::once((camera.info.id.clone(), true)).collect())
+            .unwrap();
+        let paused = project_camera(&camera, &context, true);
+        assert_eq!(paused.state, RecordingCoverageState::PausedByPolicy);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn event_only_camera_reports_storage_paused_and_writer_failure_states() {
+        let (dir, state) = test_state_with_camera(
+            "event-only-states",
+            crate::cameras::CameraRecordingMode::EventOnly,
+        );
+        let mut entries = state.camera_entries();
+        let camera = entries.pop().unwrap();
+        let main_key = format!("{}/main", camera.recording_label);
+        let catalog = HashMap::new();
+        let writers = HashMap::new();
+        let base_context = ProjectionContext {
+            window: CoverageWindow {
+                start_ms: 0,
+                end_ms: 1_000_000,
+                minimum_gap_ms: 5_000,
+            },
+            generated_at_ms: 1_000_000,
+            catalog: &catalog,
+            writers: &writers,
+            health: &[],
+            storage_paused: true,
+            recording_threshold_ms: 195_000,
+            active_segment_window_ms: 1_995_000,
+            privacy: &state.privacy,
+            include_buckets: false,
+            max_segments: None,
+        };
+
+        let storage_paused = project_camera(&camera, &base_context, true);
+        assert_eq!(storage_paused.state, RecordingCoverageState::PausedByPolicy);
+        assert!(!storage_paused.recording_requested);
+
+        let mut error_writers = HashMap::new();
+        error_writers.insert(
+            main_key.clone(),
+            RecordingStreamHealthSnapshot {
+                stream_id: main_key,
+                last_attempt_at_ms: Some(950_000),
+                attempt_age_ms: Some(50_000),
+                last_progress_at_ms: Some(900_000),
+                progress_age_ms: Some(100_000),
+                last_failure_at_ms: Some(950_000),
+                failure_age_ms: Some(50_000),
+                last_error: Some("disk full".to_owned()),
+                recorded_duration_ms: 0,
+            },
+        );
+        let error_context = ProjectionContext {
+            storage_paused: false,
+            writers: &error_writers,
+            ..base_context
+        };
+        let degraded = project_camera(&camera, &error_context, true);
+        assert_eq!(degraded.state, RecordingCoverageState::Degraded);
+        assert!(!degraded.recording_requested);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

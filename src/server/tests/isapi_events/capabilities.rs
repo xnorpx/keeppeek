@@ -382,3 +382,133 @@ fn a_known_kind_uses_the_initial_snapshot_and_is_not_resent_per_subscription() {
         Some("second-events")
     );
 }
+
+#[test]
+fn sleeping_battery_camera_publishes_ingest_image_event_to_live_subscriber_and_all_streams() {
+    let temp = std::env::temp_dir().join(format!("kp-sleep-pub-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let catalog = crate::storage::RecordingCatalog::open(&temp.join("cat.db")).unwrap();
+    let store = EventStore::new(catalog.handle(), &temp.join("thumbs"), 10 * 1024 * 1024).unwrap();
+
+    let mut state = media_test_state();
+    state.catalog = Some(catalog.handle());
+    state.events = Some(store.clone());
+    let cam_ip: IpAddr = "192.168.6.142".parse().unwrap();
+    {
+        let mut cameras = state.cameras.write().unwrap();
+        cameras[0].configuration.ip = cam_ip;
+        cameras[0].info.id = "192.168.6.142".to_owned();
+        cameras[0].info.ip = "192.168.6.142".to_owned();
+        cameras[0].info.is_reolink = true;
+        cameras[0].sleep_when_idle = true;
+    }
+
+    let session_id = SessionId::from_u64(105);
+    let queue = event_queue(&state, session_id, 4);
+    state
+        .event_subscriptions
+        .subscribe(
+            &state,
+            session_id,
+            proto::SubscribeEvents {
+                subscription_id: "argus-motion".to_owned(),
+                source_ids: vec!["192.168.6.142".to_owned()],
+                event_types: vec!["motion".to_owned()],
+                attachment_routes: vec![proto::EventAttachmentRoute {
+                    attachment_type: "snapshot".to_owned(),
+                    content_type: "image/jpeg".to_owned(),
+                    channel: proto::DataChannelKind::ReliableData as i32,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut jpeg = Vec::new();
+    let img = image::RgbImage::from_pixel(4, 4, image::Rgb([100, 150, 200]));
+    img.write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let event = TimelineEvent {
+        id: "smtp-sleep-1".to_owned(),
+        revision: 1,
+        camera_id: "192.168.6.142".to_owned(),
+        stream: None,
+        source: EventSource::Camera,
+        kind: "motion".to_owned(),
+        start_time_ms: 5_000,
+        end_time_ms: Some(5_000),
+        confidence: None,
+        bbox: None,
+        bbox_attachment_id: None,
+        zone: None,
+        text: Some("Motion Detected".to_owned()),
+        payload: None,
+        attachments: vec![crate::storage::metadata::EventAttachment {
+            id: "ingest-0".to_owned(),
+            attachment_type: "snapshot".to_owned(),
+            content_type: "image/jpeg".to_owned(),
+            byte_len: Some(u64::try_from(jpeg.len()).unwrap()),
+            ordinal: 0,
+            timestamp_ms: Some(5_000),
+            text: None,
+        }],
+        canonical_attachment_id: Some("ingest-0".to_owned()),
+        icon_key: "motion".to_owned(),
+        rejected_icon_key: None,
+        thumbnail_filename: None,
+    };
+    let committed = store
+        .commit_native_images(event, &[("ingest-0".to_owned(), Arc::from(jpeg))])
+        .unwrap();
+
+    for stream_id in ["main", "sub"] {
+        let page = catalog
+            .handle()
+            .search_event_metadata(crate::storage::EventMetadataQuery {
+                event_ids: Vec::new(),
+                source_ids: vec!["192.168.6.142".to_owned()],
+                event_types: Vec::new(),
+                origins: Vec::new(),
+                zones: Vec::new(),
+                include_missing_zone: false,
+                minimum_confidence: None,
+                confidence_bands: Vec::new(),
+                image: crate::storage::EventImageFilter::Any,
+                text: None,
+                stream_id: stream_id.to_owned(),
+                start_time_ms: 0,
+                end_time_ms: 10_000,
+                preview_before_ms: 0,
+                preview_after_ms: 0,
+                page_size: 10,
+                page_token: None,
+                include_preview_keyframes: false,
+                workflow: None,
+            })
+            .unwrap();
+        assert_eq!(page.hits.len(), 1, "missing event on {stream_id} stream");
+        assert!(page.hits[0].image_available);
+    }
+
+    state.publish_camera_event(&committed);
+    let notifications = queue.drain();
+    assert_eq!(notifications.len(), 2);
+    assert!(matches!(
+        notifications[0].event,
+        Some(proto::notification::Event::InitialCapabilities(_))
+    ));
+    let delivered = delivered_event(&notifications[1]);
+    assert_eq!(delivered.source_id, "192.168.6.142");
+    assert_eq!(delivered.event_type, "motion");
+    assert_eq!(
+        delivered.image_availability,
+        proto::EventImageAvailability::Available as i32
+    );
+
+    drop(store);
+    catalog.shutdown();
+    let _ = std::fs::remove_dir_all(&temp);
+}

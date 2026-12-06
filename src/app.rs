@@ -255,7 +255,7 @@ pub fn run_with_dashboard(
         &camera_configs,
         &cameras,
         &storage_config,
-        recording_demand,
+        recording_demand.clone(),
         webrtc.clone(),
     )
     .with_configuration_update_lock(configuration_update);
@@ -282,6 +282,7 @@ pub fn run_with_dashboard(
         .with_recording_catalog(recording_catalog.handle())
         .with_backup_manager(backup_manager)
         .with_recording_health(recording_health.clone())
+        .with_storage_handle(storage_engine.handle())
         .with_battery_wake(battery_wake.as_ref().map(BatteryWakeService::handle));
     let cloud_notifications = match crate::notifications::cloud::CloudSignalRuntime::open(
         config_path.to_path_buf(),
@@ -346,6 +347,7 @@ pub fn run_with_dashboard(
 
     let mut keeppeek = KeepPeekLoop::new(shutdown.clone(), Some(storage_engine.handle()));
     keeppeek.set_live(webrtc.live());
+    keeppeek.set_recording_demand(recording_demand);
     keeppeek.set_privacy_registry(server_state.privacy_registry());
     keeppeek.set_event_store(event_store);
     keeppeek.set_health_registry(health_registry);
@@ -362,6 +364,7 @@ pub fn run_with_dashboard(
     let server_state = with_camera_events(server_state, &mut keeppeek);
     server_state.start_usage_reporting_if_enabled(&router_tx);
     keeppeek.configure_isapi_callbacks(cfg.isapi_callbacks.as_ref(), &cameras)?;
+    keeppeek.configure_camera_ingest(cfg.camera_ingest.as_ref(), &cameras)?;
 
     let operational_state = server_state.clone();
     let operational_router = router_tx.clone();

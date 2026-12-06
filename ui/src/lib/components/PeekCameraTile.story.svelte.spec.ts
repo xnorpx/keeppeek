@@ -54,7 +54,7 @@ describe('Board 34 light-theme Dashboard story', () => {
 			.element(page.getByRole('link', { name: 'Dashboard' }))
 			.toHaveAttribute('aria-current', 'page');
 		await expect
-			.element(page.getByRole('link', { name: 'Viewer' }))
+			.element(page.getByRole('link', { name: 'Peek' }))
 			.not.toHaveAttribute('aria-current');
 		expect(container.querySelector('footer')).toBeNull();
 

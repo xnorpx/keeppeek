@@ -102,9 +102,17 @@ pub struct McpConfig {
     /// Unix timestamp (seconds) when MCP access was most recently enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_at_unix_secs: Option<u64>,
-    /// Suppresses the 7-day long-enabled warning until MCP is disabled and re-enabled.
+    /// Suppresses the 7-day enabled MCP health/UI warning until MCP is disabled or camera
+    /// debugging is expanded.
     #[serde(default, skip_serializing_if = "is_false")]
     pub long_enabled_warning_silenced: bool,
+    /// Snapshot of `debug_camera_ids` acknowledged when silencing the camera-debugging warning.
+    ///
+    /// `None` means the camera-debugging warning is not silenced. `Some(vec![])` means all
+    /// cameras were acknowledged. Expanding `debug_camera_ids` beyond this scope or enabling
+    /// `allow_camera_debugging` across a restart re-arms the warning automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_debugging_warning_silenced_ids: Option<Vec<String>>,
     /// Allows Administrator write tools through MCP when set to `true`.
     #[serde(default)]
     pub allow_writes: bool,
@@ -152,6 +160,7 @@ impl Default for McpConfig {
             enabled: false,
             enabled_at_unix_secs: None,
             long_enabled_warning_silenced: false,
+            camera_debugging_warning_silenced_ids: None,
             allow_writes: false,
             allow_camera_device_writes: false,
             allow_snapshots: false,
@@ -176,6 +185,7 @@ impl McpConfig {
         !self.enabled
             && self.enabled_at_unix_secs.is_none()
             && !self.long_enabled_warning_silenced
+            && self.camera_debugging_warning_silenced_ids.is_none()
             && !self.allow_writes
             && !self.allow_camera_device_writes
             && !self.allow_snapshots
@@ -221,34 +231,79 @@ impl McpConfig {
             && self.enabled_duration_secs(now_unix_secs) >= MCP_LONG_ENABLED_WARNING_AFTER_SECS
     }
 
+    /// Returns `true` when the camera-debugging warning is silenced for the current scope.
+    #[must_use]
+    pub fn camera_debugging_warning_silenced(&self) -> bool {
+        self.enabled
+            && self.allow_camera_debugging
+            && self
+                .camera_debugging_warning_silenced_ids
+                .as_ref()
+                .is_some_and(|silenced| {
+                    !debug_camera_scope_expanded(silenced, &self.debug_camera_ids)
+                })
+    }
+
     /// Transitions MCP access on or off while maintaining timestamp and warning-silence invariants.
     ///
-    /// Disabling clears `enabled_at_unix_secs` and resets `long_enabled_warning_silenced` so a
-    /// future human re-enable starts a fresh 7-day clock.
-    pub const fn apply_enabled_transition(&mut self, enabled: bool, now_unix_secs: u64) {
+    /// Disabling clears `enabled_at_unix_secs` and warning silence state so a future human
+    /// re-enable starts a fresh 7-day clock.
+    pub fn apply_enabled_transition(&mut self, enabled: bool, now_unix_secs: u64) {
         if enabled {
             if !self.enabled || self.enabled_at_unix_secs.is_none() {
                 self.enabled_at_unix_secs =
                     Some(if now_unix_secs == 0 { 1 } else { now_unix_secs });
                 self.long_enabled_warning_silenced = false;
+                self.camera_debugging_warning_silenced_ids = None;
             }
             self.enabled = true;
         } else {
             self.enabled = false;
             self.enabled_at_unix_secs = None;
             self.long_enabled_warning_silenced = false;
+            self.camera_debugging_warning_silenced_ids = None;
         }
     }
 
-    /// Silences the 7-day long-enabled warning when MCP is currently enabled.
+    /// Silences active MCP health/UI warnings (7-day enabled and current camera-debugging scope)
+    /// when MCP is currently enabled.
     ///
     /// Returns `false` when MCP is disabled so callers cannot pre-silence a future enable.
-    pub const fn silence_long_enabled_warning(&mut self) -> bool {
+    pub fn silence_long_enabled_warning(&mut self) -> bool {
         if !self.enabled {
             return false;
         }
         self.long_enabled_warning_silenced = true;
+        if self.allow_camera_debugging {
+            self.camera_debugging_warning_silenced_ids = Some(self.debug_camera_ids.clone());
+        }
         true
+    }
+
+    /// Resets warning silence when `allow_camera_debugging` transitions `false -> true` or
+    /// `debug_camera_ids` expands relative to `previous`.
+    pub fn reset_warning_silence_on_debugging_expansion(&mut self, previous: &Self) {
+        let debugging_enabled_now = !previous.allow_camera_debugging && self.allow_camera_debugging;
+        let scope_expanded =
+            debug_camera_scope_expanded(&previous.debug_camera_ids, &self.debug_camera_ids);
+        if !self.allow_camera_debugging || debugging_enabled_now || scope_expanded {
+            self.camera_debugging_warning_silenced_ids = None;
+        }
+        if debugging_enabled_now || scope_expanded {
+            self.long_enabled_warning_silenced = false;
+        }
+    }
+
+    /// Applies updated raw camera debugging settings and resets warning silence if expanded.
+    pub fn apply_camera_debugging_transition(
+        &mut self,
+        allow_camera_debugging: bool,
+        debug_camera_ids: Vec<String>,
+    ) {
+        let previous = self.clone();
+        self.allow_camera_debugging = allow_camera_debugging;
+        self.debug_camera_ids = debug_camera_ids;
+        self.reset_warning_silence_on_debugging_expansion(&previous);
     }
 
     /// Validates all bounded numeric limits, timestamp invariants, and camera allowlist entries in `[mcp]`.
@@ -313,8 +368,22 @@ impl McpConfig {
             MAX_MAX_DEBUG_STORAGE_BYTES,
         )?;
         validate_debug_camera_ids(&self.debug_camera_ids)?;
+        if let Some(silenced_ids) = &self.camera_debugging_warning_silenced_ids {
+            validate_debug_camera_ids(silenced_ids)?;
+        }
         Ok(())
     }
+}
+
+fn debug_camera_scope_expanded(previous: &[String], next: &[String]) -> bool {
+    if previous.is_empty() {
+        return false;
+    }
+    if next.is_empty() {
+        return true;
+    }
+    next.iter()
+        .any(|id| !previous.iter().any(|existing| existing == id))
 }
 
 fn validate_debug_camera_ids(ids: &[String]) -> anyhow::Result<()> {
@@ -440,8 +509,10 @@ pub fn update(
     let secrets = load_secrets(path).map_err(|_| UpdateError::Persistence)?;
     let current = validated_configuration_table_with_secrets(path, &root, &secrets)
         .map_err(|_| UpdateError::Validation)?;
+    let previous_mcp = current.mcp.clone();
     let mut next_mcp = current.mcp;
     transform(&mut next_mcp)?;
+    next_mcp.reset_warning_silence_on_debugging_expansion(&previous_mcp);
     next_mcp.validate().map_err(|_| UpdateError::Validation)?;
     if next_mcp.is_default() {
         root.remove("mcp");
@@ -489,6 +560,7 @@ mod tests {
             enabled: true,
             enabled_at_unix_secs: Some(1),
             long_enabled_warning_silenced: false,
+            camera_debugging_warning_silenced_ids: None,
             allow_writes: true,
             allow_camera_device_writes: true,
             allow_snapshots: true,
@@ -510,6 +582,7 @@ mod tests {
             enabled: true,
             enabled_at_unix_secs: Some(1_750_000_000),
             long_enabled_warning_silenced: true,
+            camera_debugging_warning_silenced_ids: None,
             allow_writes: false,
             allow_camera_device_writes: false,
             allow_snapshots: false,
@@ -734,5 +807,116 @@ unknown_flag = true
         assert!(!cfg.long_enabled_warning_silenced);
         assert!(!cfg.long_enabled_warning_active(t1 + 60));
         assert!(cfg.long_enabled_warning_active(t1 + MCP_LONG_ENABLED_WARNING_AFTER_SECS));
+    }
+
+    #[test]
+    fn enabling_or_expanding_camera_debugging_resets_warning_silence() {
+        let mut cfg = McpConfig {
+            enabled: true,
+            enabled_at_unix_secs: Some(1_750_000_000),
+            allow_camera_debugging: false,
+            debug_camera_ids: vec!["192.0.2.10".to_owned()],
+            long_enabled_warning_silenced: true,
+            ..McpConfig::default()
+        };
+
+        cfg.apply_camera_debugging_transition(true, vec!["192.0.2.10".to_owned()]);
+        assert!(!cfg.long_enabled_warning_silenced);
+
+        assert!(cfg.silence_long_enabled_warning());
+        assert!(cfg.long_enabled_warning_silenced);
+
+        // Narrowing or keeping the same allowlist keeps the dismissal.
+        cfg.apply_camera_debugging_transition(true, vec!["192.0.2.10".to_owned()]);
+        assert!(cfg.long_enabled_warning_silenced);
+
+        // Adding another camera ID expands scope and clears dismissal.
+        cfg.apply_camera_debugging_transition(
+            true,
+            vec!["192.0.2.10".to_owned(), "192.0.2.11".to_owned()],
+        );
+        assert!(!cfg.long_enabled_warning_silenced);
+
+        assert!(cfg.silence_long_enabled_warning());
+        // Narrowing from 2 to 1 keeps dismissal.
+        cfg.apply_camera_debugging_transition(true, vec!["192.0.2.10".to_owned()]);
+        assert!(cfg.long_enabled_warning_silenced);
+
+        // Clearing debug_camera_ids expands scope to all cameras and clears dismissal.
+        cfg.apply_camera_debugging_transition(true, Vec::new());
+        assert!(!cfg.long_enabled_warning_silenced);
+
+        // Narrowing from all cameras to a subset keeps dismissal.
+        assert!(cfg.silence_long_enabled_warning());
+        cfg.apply_camera_debugging_transition(true, vec!["192.0.2.10".to_owned()]);
+        assert!(cfg.long_enabled_warning_silenced);
+        assert!(cfg.camera_debugging_warning_silenced());
+    }
+
+    #[test]
+    fn config_toml_restart_changes_rearm_camera_debugging_warning() {
+        let mut cfg = McpConfig {
+            enabled: true,
+            enabled_at_unix_secs: Some(1_750_000_000),
+            allow_camera_debugging: false,
+            debug_camera_ids: vec!["192.0.2.10".to_owned()],
+            ..McpConfig::default()
+        };
+        assert!(cfg.silence_long_enabled_warning());
+        assert!(cfg.long_enabled_warning_silenced);
+        assert_eq!(cfg.camera_debugging_warning_silenced_ids, None);
+
+        // Editing allow_camera_debugging = true in config.toml across a restart leaves
+        // long_enabled_warning_silenced = true, but must not silence camera debugging.
+        let mut root_cfg = crate::config::Config {
+            mcp: cfg.clone(),
+            ..crate::config::Config::default()
+        };
+        let toml_text = toml::to_string_pretty(&root_cfg).unwrap();
+        let mut table: toml::Table = toml::from_str(&toml_text).unwrap();
+        table
+            .get_mut("mcp")
+            .and_then(toml::Value::as_table_mut)
+            .unwrap()
+            .insert(
+                "allow_camera_debugging".to_owned(),
+                toml::Value::Boolean(true),
+            );
+        let restarted = crate::config::config_from_table_for_test(&table).unwrap();
+        assert!(restarted.mcp.long_enabled_warning_silenced);
+        assert!(!restarted.mcp.camera_debugging_warning_silenced());
+
+        // Silencing once camera debugging is enabled captures the acknowledged scope.
+        cfg.allow_camera_debugging = true;
+        assert!(cfg.silence_long_enabled_warning());
+        assert!(cfg.camera_debugging_warning_silenced());
+        root_cfg.mcp = cfg;
+        let silenced_toml = toml::to_string_pretty(&root_cfg).unwrap();
+        let mut table: toml::Table = toml::from_str(&silenced_toml).unwrap();
+        let mcp_table = table
+            .get_mut("mcp")
+            .and_then(toml::Value::as_table_mut)
+            .unwrap();
+        mcp_table.insert(
+            "debug_camera_ids".to_owned(),
+            toml::Value::Array(vec![
+                toml::Value::String("192.0.2.10".to_owned()),
+                toml::Value::String("192.0.2.11".to_owned()),
+            ]),
+        );
+        let expanded = crate::config::config_from_table_for_test(&table).unwrap();
+        assert!(!expanded.mcp.camera_debugging_warning_silenced());
+
+        // Expanding to all cameras (empty allowlist) also re-arms after restart.
+        let mcp_table = table
+            .get_mut("mcp")
+            .and_then(toml::Value::as_table_mut)
+            .unwrap();
+        mcp_table.insert(
+            "debug_camera_ids".to_owned(),
+            toml::Value::Array(Vec::new()),
+        );
+        let expanded_all = crate::config::config_from_table_for_test(&table).unwrap();
+        assert!(!expanded_all.mcp.camera_debugging_warning_silenced());
     }
 }

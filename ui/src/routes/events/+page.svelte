@@ -40,14 +40,18 @@
 	import XIcon from '@lucide/svelte/icons/x';
 	import {
 		EVENT_BROWSER_PAGE_SIZE,
+		activeEventBrowserPreset,
+		eventBrowserPresetRange,
 		eventBrowserQueryBounds,
 		eventBrowserRecordKey,
 		eventBrowserSearchParams,
 		eventFilterSummary,
 		eventKeepSearchParams,
 		parseEventBrowserFilters,
+		shiftEventBrowserDate,
 		type EventBrowserFilters,
 		type EventBrowserRecord,
+		type EventBrowserWindowPreset,
 		type EventImageFilter,
 		type EventPreviewState
 	} from '$lib/event-browser';
@@ -103,11 +107,10 @@
 	let resultsScroll = $state<HTMLDivElement | null>(null);
 	let restoredHref: string | null = null;
 
+	const initialFilters = parseEventBrowserFilters(page.url.searchParams, today);
 	let cameras = $state.raw<CameraListItem[]>([]);
 	let records = $state.raw<EventBrowserRecord[]>([]);
-	let filters = $state.raw<EventBrowserFilters>(
-		parseEventBrowserFilters(page.url.searchParams, today)
-	);
+	let filters = $state.raw<EventBrowserFilters>(initialFilters);
 	let selectedKey = $state<string | null>(null);
 	let focusedKey = $state<string | null>(null);
 	let loading = $state(true);
@@ -115,6 +118,15 @@
 	let mobileFiltersOpen = $state(false);
 	let refreshDelayed = $state(false);
 	let currentDate = $state(today);
+	let nowMs = $state(Date.now());
+	let liveRollingPreset = $state<Exclude<EventBrowserWindowPreset, 'day'> | null>(
+		(() => {
+			const preset = activeEventBrowserPreset(initialFilters, nowMs);
+			return preset === 'day' ? null : preset;
+		})()
+	);
+	let allowDeepLinkDateFallback = false;
+	let destroyed = false;
 	let error = $state<string | null>(null);
 	let requestVersion = 0;
 	let loadController: AbortController | null = null;
@@ -162,7 +174,22 @@
 		label: string;
 		update: Partial<EventBrowserFilters>;
 	} | null>(null);
-	let isToday = $derived(filters.date === currentDate);
+	let activeWindowPreset = $derived(liveRollingPreset ?? activeEventBrowserPreset(filters, nowMs));
+	let hasExplicitRange = $derived(
+		typeof filters.rangeStartMs === 'number' &&
+			typeof filters.rangeEndMs === 'number' &&
+			filters.rangeStartMs < filters.rangeEndMs
+	);
+	let isLiveWindow = $derived(
+		(!hasExplicitRange && filters.date === currentDate) ||
+			liveRollingPreset !== null ||
+			(activeWindowPreset !== 'day' &&
+				typeof filters.rangeEndMs === 'number' &&
+				nowMs - filters.rangeEndMs <= 10 * 60_000)
+	);
+	let isToday = $derived(!hasExplicitRange && filters.date === currentDate);
+	let previousDayDate = $derived(shiftEventBrowserDate(filters.date, -1));
+	let canStepNextDay = $derived(!hasExplicitRange && filters.date < currentDate);
 	let convertibleCommonFilters = $derived(expressionToCommonFilters(advancedDraft, filters));
 	let visibleRecords = $derived(records.map(workflowRecord));
 	let visibleWorkflowStates = $derived(
@@ -278,8 +305,10 @@
 	});
 
 	onMount(() => {
+		destroyed = false;
 		if (!navigating.to) restoreNavigation();
 		const stopAccess = controlClient.onAccessState((access) => {
+			if (destroyed) return;
 			if (!access.session) {
 				workflow.setActor('');
 				workflowIdentity = null;
@@ -287,14 +316,44 @@
 			} else if (capabilities.supports(EVENT_WORKFLOW_CAPABILITY)) initializeWorkflow();
 		});
 		const refreshTimer = window.setInterval(() => {
-			currentDate = new Date().toISOString().slice(0, 10);
+			if (destroyed) return;
+			const now = Date.now();
+			nowMs = now;
+			currentDate = new Date(now).toISOString().slice(0, 10);
 			if (!document.hidden) void refreshRecentEvents();
 		}, LIVE_REFRESH_INTERVAL_MS);
+		let liveEventRefreshTimer: number | undefined;
+		const stopEventSubscription =
+			typeof controlClient.subscribeEvents === 'function'
+				? controlClient.subscribeEvents({
+						onEvent: () => {
+							if (destroyed || document.hidden || !isLiveWindow || pageIndex !== 0) return;
+							if (liveEventRefreshTimer !== undefined) {
+								window.clearTimeout(liveEventRefreshTimer);
+							}
+							liveEventRefreshTimer = window.setTimeout(() => {
+								liveEventRefreshTimer = undefined;
+								if (!destroyed && !document.hidden) void refreshRecentEvents();
+							}, 250);
+						}
+					})
+				: undefined;
 		const handleVisibilityChange = () => {
-			if (!document.hidden) void refreshRecentEvents();
+			if (destroyed || document.hidden) return;
+			const now = Date.now();
+			nowMs = now;
+			currentDate = new Date(now).toISOString().slice(0, 10);
+			void refreshRecentEvents();
 		};
 		const handlePopState = () => {
+			if (destroyed) return;
 			const url = new URL(window.location.href);
+			allowDeepLinkDateFallback =
+				!url.searchParams.has('date') &&
+				!url.searchParams.has('startMs') &&
+				!url.searchParams.has('endMs');
+			const now = Date.now();
+			nowMs = now;
 			const nextFilters = parseEventBrowserFilters(url.searchParams, currentDate);
 			const nextExpr = decodeExpressionUrlParam(url.searchParams.get('expr'));
 			const nextSavedId = url.searchParams.get('saved')?.trim() || null;
@@ -306,6 +365,8 @@
 			const advancedChanged =
 				nextExprParam !== currentExprParam || nextSavedId !== activeSavedSearchId;
 			filters = nextFilters;
+			const restoredPreset = activeEventBrowserPreset(nextFilters, now);
+			liveRollingPreset = restoredPreset === 'day' ? null : restoredPreset;
 			activeSavedSearchId = nextSavedId;
 			if (nextExpr) {
 				advancedOpen = true;
@@ -341,10 +402,13 @@
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		window.addEventListener('popstate', handlePopState);
 		return () => {
+			destroyed = true;
 			stopAccess();
+			stopEventSubscription?.();
 			workflowCountsController?.abort();
 			workflow.setActor('');
 			window.clearInterval(refreshTimer);
+			if (liveEventRefreshTimer !== undefined) window.clearTimeout(liveEventRefreshTimer);
 			if (searchTimer !== undefined) window.clearTimeout(searchTimer);
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			window.removeEventListener('popstate', handlePopState);
@@ -364,11 +428,23 @@
 	afterNavigate(restoreNavigation);
 
 	function restoreNavigation(): void {
-		if (window.location.pathname !== resolve('/events') || restoredHref === window.location.href)
+		if (
+			destroyed ||
+			window.location.pathname !== resolve('/events') ||
+			restoredHref === window.location.href
+		)
 			return;
 		restoredHref = window.location.href;
 		const restoredParameters = new URL(window.location.href).searchParams;
+		allowDeepLinkDateFallback =
+			!restoredParameters.has('date') &&
+			!restoredParameters.has('startMs') &&
+			!restoredParameters.has('endMs');
+		const now = Date.now();
+		nowMs = now;
 		filters = parseEventBrowserFilters(restoredParameters, currentDate);
+		const restoredPreset = activeEventBrowserPreset(filters, now);
+		liveRollingPreset = restoredPreset === 'day' ? null : restoredPreset;
 		const urlExpression = decodeExpressionUrlParam(restoredParameters.get('expr'));
 		const urlSavedId = restoredParameters.get('saved')?.trim() || null;
 		if (urlExpression) {
@@ -433,8 +509,9 @@
 
 	async function refreshRecentEvents(): Promise<void> {
 		if (
+			destroyed ||
 			workflow.busy ||
-			!isToday ||
+			!isLiveWindow ||
 			pageIndex !== 0 ||
 			loading ||
 			loadingEarlier ||
@@ -448,13 +525,25 @@
 		refreshController = controller;
 		refreshing = true;
 		try {
-			const result = await queryEventPage(filters, '', controller.signal);
-			if (controller.signal.aborted || refreshVersion !== requestVersion) return;
+			const now = Date.now();
+			nowMs = now;
+			const rollingPreset = liveRollingPreset ?? activeEventBrowserPreset(filters, now);
+			const effectiveFilters =
+				rollingPreset !== 'day'
+					? { ...filters, ...eventBrowserPresetRange(rollingPreset, now) }
+					: filters;
+			const rangeUpdated = effectiveFilters !== filters;
+			if (rangeUpdated) {
+				filters = effectiveFilters;
+			}
+			const result = await queryEventPage(effectiveFilters, '', controller.signal);
+			if (destroyed || controller.signal.aborted || refreshVersion !== requestVersion) return;
 			const incoming = eventRecords(result.hits);
 			workflowCounts = result.workflowCounts ?? null;
 			const previous = records;
 			records = mergeEventRecords(previous, incoming);
 			nextPageToken = result.nextPageToken;
+			if (rangeUpdated) syncUrl();
 			await tick();
 			for (const record of previous) {
 				if (
@@ -475,7 +564,7 @@
 	}
 
 	function refreshEvents(): void {
-		if (isToday) void refreshRecentEvents();
+		if (isLiveWindow) void refreshRecentEvents();
 		else void loadPage(pageTokens[pageIndex - pageTokenBase] ?? '', pageIndex);
 	}
 
@@ -537,6 +626,29 @@
 					eventRecords(selectedPage.hits).find(
 						(record) => eventBrowserRecordKey(record) === selectedKey
 					) ?? null;
+				if (!selectedDetachedRecord && allowDeepLinkDateFallback) {
+					const endMs = Date.now();
+					const startMs = endMs - 30 * 86_400_000;
+					const fallbackPage = await queryEventPage(
+						{
+							...filters,
+							startTime: null,
+							endTime: null,
+							rangeStartMs: startMs,
+							rangeEndMs: endMs
+						},
+						'',
+						controller.signal,
+						1,
+						[selectedIdentity.eventId]
+					);
+					if (controller.signal.aborted || version !== requestVersion) return;
+					selectedDetachedRecord =
+						eventRecords(fallbackPage.hits).find(
+							(record) => eventBrowserRecordKey(record) === selectedKey
+						) ?? null;
+				}
+				allowDeepLinkDateFallback = false;
 				selected = selectedDetachedRecord ?? undefined;
 			}
 			if (selected) requestEventPreview(selected);
@@ -684,18 +796,20 @@
 				thumbnail_blob: cached?.blob,
 				attachments: hit.attachments.length
 					? hit.attachments
-					: hasLegacyPreview
-						? [
-								{
-									id: 'canonical-preview',
-									type: 'thumbnail',
-									content_type: 'image/jpeg',
-									byte_length: previewKeyframe?.byteLength ?? null,
-									ordinal: 0,
-									timestamp_ms: previewKeyframe?.eventTimeMs ?? hit.startMs
-								}
-							]
-						: [],
+					: hit.canonicalAttachment
+						? [hit.canonicalAttachment]
+						: hasLegacyPreview
+							? [
+									{
+										id: 'canonical-preview',
+										type: 'thumbnail',
+										content_type: 'image/jpeg',
+										byte_length: previewKeyframe?.byteLength ?? null,
+										ordinal: 0,
+										timestamp_ms: previewKeyframe?.eventTimeMs ?? hit.startMs
+									}
+								]
+							: [],
 				canonical_attachment_id: hit.canonicalAttachment?.id ?? null,
 				icon_key: hit.iconKey,
 				rejected_icon_key: hit.rejectedIconKey,
@@ -754,6 +868,7 @@
 				filtered ? EVENT_BROWSER_PAGE_SIZE : 1
 			);
 			if (
+				destroyed ||
 				controller.signal.aborted ||
 				version !== requestVersion ||
 				queryKey !== eventBrowserSearchParams(filters).toString()
@@ -919,6 +1034,8 @@
 				url = await decodeEventKeyframePreview(media);
 			}
 			const shouldKeep =
+				!destroyed &&
+				!controller.signal.aborted &&
 				(selectedKey === key ||
 					visibleRecords.some((candidate) => eventBrowserRecordKey(candidate) === key)) &&
 				currentCanonicalRevisionMatches(record);
@@ -1097,6 +1214,7 @@
 	}
 
 	function updateFilters(update: Partial<EventBrowserFilters>, debounce = false): void {
+		allowDeepLinkDateFallback = false;
 		const normalizedUpdate: Partial<EventBrowserFilters> = { ...update };
 		const changesDateOrTime = 'date' in update || 'startTime' in update || 'endTime' in update;
 		if (changesDateOrTime && !('rangeStartMs' in update) && !('rangeEndMs' in update)) {
@@ -1113,6 +1231,12 @@
 			normalizedUpdate.confidenceBand = null;
 		}
 		const next = { ...filters, ...normalizedUpdate };
+		if (changesDateOrTime || 'rangeStartMs' in update || 'rangeEndMs' in update) {
+			const now = Date.now();
+			nowMs = now;
+			const detectedPreset = activeEventBrowserPreset(next, now);
+			liveRollingPreset = detectedPreset === 'day' ? null : detectedPreset;
+		}
 		loadController?.abort();
 		refreshController?.abort();
 		requestVersion += 1;
@@ -1302,7 +1426,7 @@
 
 	function restoreSelection(params: URLSearchParams): void {
 		const eventId = params.get('event');
-		const cameraId = params.get('eventCamera');
+		const cameraId = params.get('eventCamera') ?? params.get('camera');
 		selectedIdentity = eventId && cameraId ? { eventId, cameraId } : null;
 		selectedKey = selectedIdentity
 			? `${encodeURIComponent(selectedIdentity.cameraId)}:${encodeURIComponent(selectedIdentity.eventId)}`
@@ -1310,6 +1434,8 @@
 	}
 
 	async function findNoResultsSuggestion(version: number, signal: AbortSignal): Promise<void> {
+		if (destroyed) return;
+		const isSingleDay = activeWindowPreset === 'day' && !hasExplicitRange;
 		const candidates: Array<{
 			label: string;
 			update: Partial<EventBrowserFilters>;
@@ -1341,12 +1467,24 @@
 					]
 				: filters.startTime || filters.endTime
 					? [{ label: 'Use the full day', update: { startTime: null, endTime: null } }]
-					: [])
-		];
+					: []),
+			...(isSingleDay
+				? [
+						{
+							label: 'Search last 7 days',
+							update: eventBrowserPresetRange('7d')
+						},
+						{
+							label: 'Search last 30 days',
+							update: eventBrowserPresetRange('30d')
+						}
+					]
+				: [])
+		].slice(0, 4);
 		for (const candidate of candidates) {
 			try {
 				const result = await queryEventPage({ ...filters, ...candidate.update }, '', signal);
-				if (signal.aborted || version !== requestVersion) return;
+				if (destroyed || signal.aborted || version !== requestVersion) return;
 				if (result.hits.length === 0) continue;
 				const count = result.nextPageToken ? '' : ` · ${result.hits.length} results`;
 				noResultsSuggestion = {
@@ -1508,6 +1646,48 @@
 			...(endTime && filters.startTime && endTime <= filters.startTime ? { startTime: null } : {})
 		});
 	}
+
+	function selectWindowPreset(preset: EventBrowserWindowPreset): void {
+		const now = Date.now();
+		nowMs = now;
+		if (preset === 'day') {
+			liveRollingPreset = null;
+			updateFilters({
+				date: currentDate,
+				startTime: null,
+				endTime: null,
+				rangeStartMs: null,
+				rangeEndMs: null
+			});
+			return;
+		}
+		liveRollingPreset = preset;
+		const range = eventBrowserPresetRange(preset, now);
+		updateFilters({
+			date: currentDate,
+			startTime: null,
+			endTime: null,
+			rangeStartMs: range.rangeStartMs,
+			rangeEndMs: range.rangeEndMs
+		});
+	}
+
+	function handleDateInputChange(value: string): void {
+		if (!value) {
+			selectWindowPreset('30d');
+			return;
+		}
+		updateFilters({ date: value, rangeStartMs: null, rangeEndMs: null });
+	}
+
+	function stepDate(deltaDays: number): void {
+		const nextDate = shiftEventBrowserDate(filters.date, deltaDays);
+		updateFilters({
+			date: nextDate > currentDate ? currentDate : nextDate,
+			rangeStartMs: null,
+			rangeEndMs: null
+		});
+	}
 </script>
 
 <svelte:head>
@@ -1535,7 +1715,7 @@
 					onclick={() => (bookmarkLibraryOpen = true)}
 					><BookmarkIcon class="size-4 shrink-0" />Saved bookmarks</button
 				>{/if}
-			{#if isToday}
+			{#if isLiveWindow}
 				<span
 					class="inline-flex h-8 items-center gap-1.5 px-1 font-mono text-2xs tracking-caps text-text-muted sm:gap-2 sm:px-1.5"
 				>
@@ -1561,7 +1741,7 @@
 		class="shrink-0 space-y-2 rounded-md border border-hairline bg-surface p-3"
 		aria-label="Event filters"
 	>
-		<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10.5rem]">
+		<div class="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
 			<label class="relative block">
 				<SearchIcon
 					class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-faint"
@@ -1570,20 +1750,62 @@
 				<input
 					type="search"
 					value={filters.query}
-					placeholder="Search indexed event text…"
+					placeholder="Search events, text, or camera…"
 					class="h-11 w-full rounded-sm border border-hairline bg-raised pr-3 pl-8 text-xs outline-none placeholder:text-text-faint focus:border-ring focus:ring-1 focus:ring-ring md:h-9"
 					oninput={(event) => updateFilters({ query: event.currentTarget.value }, true)}
 				/>
 			</label>
-			<label class="grid gap-1 font-mono text-2xs tracking-caps text-text-faint">
-				<span class="sr-only">Event date</span>
-				<input
-					type="date"
-					value={filters.date}
-					class="h-11 rounded-sm border border-hairline bg-raised px-2 text-xs tracking-normal text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring md:h-9"
-					onchange={(event) => updateFilters({ date: event.currentTarget.value })}
-				/>
-			</label>
+			<div class="flex flex-wrap items-center gap-1.5">
+				<div
+					class="inline-flex rounded-sm border border-hairline bg-raised p-0.5"
+					role="group"
+					aria-label="Time window presets"
+				>
+					{#each [{ id: 'day', label: 'Today' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }] as preset (preset.id)}
+						{@const active = preset.id === 'day' ? isToday : activeWindowPreset === preset.id}
+						<button
+							type="button"
+							aria-pressed={active}
+							class="h-10 rounded-sm px-2.5 text-xs font-medium transition-colors md:h-8 {active
+								? 'bg-primary/20 text-foreground ring-1 ring-primary/50'
+								: 'text-text-muted hover:text-foreground'}"
+							onclick={() => selectWindowPreset(preset.id as EventBrowserWindowPreset)}
+						>
+							{preset.label}
+						</button>
+					{/each}
+				</div>
+				<div class="flex items-center gap-1">
+					<button
+						type="button"
+						class="grid h-11 w-9 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground md:h-9 md:w-8"
+						title="Previous day"
+						aria-label="Previous day"
+						onclick={() => stepDate(-1)}
+					>
+						←
+					</button>
+					<label class="grid font-mono text-2xs tracking-caps text-text-faint">
+						<span class="sr-only">Event date</span>
+						<input
+							type="date"
+							value={activeWindowPreset === 'day' ? filters.date : ''}
+							class="h-11 rounded-sm border border-hairline bg-raised px-2 text-xs tracking-normal text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring md:h-9"
+							onchange={(event) => handleDateInputChange(event.currentTarget.value)}
+						/>
+					</label>
+					<button
+						type="button"
+						class="grid h-11 w-9 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground disabled:opacity-40 md:h-9 md:w-8"
+						title="Next day"
+						aria-label="Next day"
+						disabled={!canStepNextDay}
+						onclick={() => stepDate(1)}
+					>
+						→
+					</button>
+				</div>
+			</div>
 		</div>
 		<button
 			type="button"
@@ -1840,7 +2062,7 @@
 		<span class="min-w-0 break-words"
 			>{activeExpression
 				? normalizedSummary || summarizeEventExpression(activeExpression)
-				: eventFilterSummary(filters)}</span
+				: eventFilterSummary(filters, nowMs)}</span
 		>
 		{#if workflowCounts}<span data-workflow-count class="ml-auto shrink-0 font-mono"
 				>{workflowCounts.total} matching</span
@@ -1879,7 +2101,7 @@
 				<EventNoResultsState
 					clauses={noResultsClauses}
 					title="No events found."
-					description={`No events found for ${eventFilterSummary(filters)}.`}
+					description={`No events found for ${eventFilterSummary(filters, nowMs)}.`}
 					suggestionLabel={noResultsSuggestion?.label}
 					onloosen={noResultsSuggestion
 						? () => updateFilters(noResultsSuggestion!.update)
@@ -1938,8 +2160,11 @@
 					</div>
 				{/each}
 			</div>
-			{#if pageIndex > pageTokenBase || nextPageToken}
-				<nav class="flex items-center justify-center gap-3 py-2" aria-label="Event result pages">
+			{#if pageIndex > pageTokenBase || nextPageToken || !hasExplicitRange}
+				<nav
+					class="flex flex-wrap items-center justify-center gap-3 py-2"
+					aria-label="Event result pages"
+				>
 					<button
 						type="button"
 						class="h-11 rounded-sm border border-hairline px-3 text-xs disabled:opacity-40 md:h-9"
@@ -1959,6 +2184,16 @@
 					>
 						{loadingEarlier ? 'Loading earlier...' : 'Earlier events'}
 					</button>
+					{#if !nextPageToken && !hasExplicitRange}
+						<button
+							type="button"
+							class="h-11 rounded-sm border border-hairline bg-raised px-3 text-xs hover:bg-surface disabled:opacity-40 md:h-9"
+							disabled={loading}
+							onclick={() => stepDate(-1)}
+						>
+							Continue to {previousDayDate}
+						</button>
+					{/if}
 				</nav>
 			{/if}
 		{/if}
@@ -2019,18 +2254,21 @@
 		aria-label="Close event detail backdrop"
 		onclick={closeDetail}
 	></button>
-	<EventDetailDrawer
-		sharingController={capabilities.supports(capabilityActions.shareRecordingRange.capability)
-			? controlClient
-			: undefined}
-		record={workflowRecord(selectedRecord)}
-		{workflow}
-		{workflowIdentity}
-		onworkflowchanged={workflowChanged}
-		previewState={previewStates[eventBrowserRecordKey(selectedRecord)] ?? 'idle'}
-		returnHref={`${resolve('/events')}?${eventBrowserSearchParams(filters, selectedRecord)}`}
-		alreadyExported={exportedEventIds.has(selectedRecord.event.id)}
-		onclose={closeDetail}
-		onpreviewretry={() => requestEventPreview(selectedRecord)}
-	/>
+	{#key eventBrowserRecordKey(selectedRecord)}
+		<EventDetailDrawer
+			sharingController={capabilities.supports(capabilityActions.shareRecordingRange.capability)
+				? controlClient
+				: undefined}
+			record={workflowRecord(selectedRecord)}
+			{workflow}
+			{workflowIdentity}
+			onworkflowchanged={workflowChanged}
+			previewState={previewStates[eventBrowserRecordKey(selectedRecord)] ?? 'idle'}
+			returnHref={`${resolve('/events')}?${eventBrowserSearchParams(filters, selectedRecord)}`}
+			alreadyExported={exportedEventIds.has(selectedRecord.event.id)}
+			onclose={closeDetail}
+			onpreviewretry={() => requestEventPreview(selectedRecord)}
+			playClip
+		/>
+	{/key}
 {/if}

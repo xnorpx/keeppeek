@@ -67,7 +67,7 @@ test('uses the fixed Paper desktop shell geometry', async ({ page }) => {
 		await primaryNavigation
 			.getByRole('link')
 			.evaluateAll((links) => links.map((link) => link.getAttribute('aria-label')))
-	).toEqual(['Viewer', 'Keep', 'Events', 'Cameras', 'Health', 'Settings']);
+	).toEqual(['Peek', 'Keep', 'Events', 'Cameras', 'Health', 'Settings']);
 });
 
 test('keeps primary views inside the desktop shell while settings may scroll', async ({ page }) => {

@@ -7,6 +7,7 @@ pub mod camera_catalog;
 pub(crate) mod camera_database;
 pub mod camera_debug;
 mod camera_events;
+pub mod camera_ingest;
 pub mod cameras;
 pub mod client;
 pub mod config;

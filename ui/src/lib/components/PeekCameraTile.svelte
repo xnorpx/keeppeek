@@ -40,10 +40,20 @@
 		peekCameraStateColorClass
 	} from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
+	import MoonIcon from '@lucide/svelte/icons/moon';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import VideoOffIcon from '@lucide/svelte/icons/video-off';
+	import EventClipPlayer from './EventClipPlayer.svelte';
 	import FirstKeyframeState from './FirstKeyframeState.svelte';
 	import LiveVideo from './LiveVideo.svelte';
+
+	type BatteryEventClip = {
+		eventId: string;
+		eventType: string;
+		startTimeMs: number;
+		endTimeMs: number | null;
+	};
 
 	type Props = {
 		camera: CameraListItem;
@@ -64,6 +74,11 @@
 		compactTimeZone?: string;
 		firstFrameElapsedMsOverride?: number;
 		fallbackFrameUrl?: string | null;
+		batteryCamera?: boolean;
+		batterySleeping?: boolean;
+		onbatterysleeptoggle?: (cameraId: string) => void;
+		activeEventClip?: BatteryEventClip | null;
+		oneventclipended?: (cameraId: string, eventId: string, capturedFrameUrl?: string) => void;
 		onfocus: (cameraId: string) => void;
 		onframepresented?: (cameraId: string) => void;
 		onframeactivitychange?: (cameraId: string, active: boolean) => void;
@@ -95,6 +110,11 @@
 		compactTimeZone,
 		firstFrameElapsedMsOverride,
 		fallbackFrameUrl = null,
+		batteryCamera = false,
+		batterySleeping = false,
+		onbatterysleeptoggle,
+		activeEventClip = null,
+		oneventclipended,
 		onfocus,
 		onframepresented,
 		onframeactivitychange,
@@ -129,12 +149,38 @@
 	let presentation = $derived(presentPeekCamera(camera, health));
 	let privacyActive = $derived(health?.privacy?.active === true);
 	let hasRecentFrames = $state(false);
+	let playingSleepingEventClip = $derived(
+		batterySleeping &&
+			!privacyActive &&
+			presentation.state !== 'offline' &&
+			!layoutMode &&
+			activeEventClip !== null
+	);
+	let capturedClipFrame = $state.raw<{ eventId: string; url: string } | undefined>(undefined);
+	let activeClipMaxDurationMs = $derived.by(() => {
+		if (!activeEventClip) return null;
+		const { startTimeMs, endTimeMs } = activeEventClip;
+		if (endTimeMs !== null && endTimeMs > startTimeMs) {
+			return Math.min(90_000, Math.max(15_000, endTimeMs - startTimeMs + 10_000));
+		}
+		return 25_000;
+	});
+	function finishActiveEventClip(): void {
+		if (!activeEventClip) return;
+		const frameUrl =
+			capturedClipFrame?.eventId === activeEventClip.eventId ? capturedClipFrame.url : undefined;
+		oneventclipended?.(camera.id, activeEventClip.eventId, frameUrl);
+	}
 	let rendersVideo = $derived(
-		!privacyActive && presentation.state !== 'offline' && presentation.state !== 'stopped'
+		!privacyActive &&
+			!batterySleeping &&
+			presentation.state !== 'offline' &&
+			(presentation.state !== 'stopped' || batteryCamera)
 	);
 	let showsCachedFrame = $derived(rendersVideo && !hasRecentFrames && fallbackFrameUrl !== null);
 	let waitingForFirstFrame = $derived(
-		(admission === undefined || admission === 'admitted') &&
+		rendersVideo &&
+			(admission === undefined || admission === 'admitted') &&
 			(showsCachedFrame ||
 				(presentation.state === 'healthy' &&
 					camera.profiles.some((profile) => profile.encoding !== null) &&
@@ -146,7 +192,8 @@
 	let canonicalStateLabel = $derived(presentation.state.toUpperCase());
 	let label = $derived(camera.name ?? camera.id);
 	let canFocus = $derived(
-		visualState === 'starting' ||
+		(batteryCamera && !privacyActive && visualState !== 'offline') ||
+			visualState === 'starting' ||
 			visualState === 'healthy' ||
 			visualState === 'degraded' ||
 			visualState === 'stale' ||
@@ -196,10 +243,16 @@
 								: 'border-hairline'
 	);
 	let tileSurface = $derived(
-		presentation.state === 'offline' || presentation.state === 'stopped' ? 'bg-surface' : 'bg-video'
+		presentation.state === 'offline' ||
+			(presentation.state === 'stopped' && !batteryCamera) ||
+			(batterySleeping && !fallbackFrameUrl && !playingSleepingEventClip)
+			? 'bg-surface'
+			: 'bg-video'
 	);
 	let headerSurface = $derived(
-		presentation.state === 'offline' || presentation.state === 'stopped'
+		presentation.state === 'offline' ||
+			(presentation.state === 'stopped' && !batteryCamera) ||
+			(batterySleeping && !fallbackFrameUrl && !playingSleepingEventClip)
 			? 'bg-raised text-foreground'
 			: 'bg-video/75 text-white'
 	);
@@ -334,6 +387,65 @@
 				<p class="text-xs text-text-muted">Server media delivery is blocked.</p>
 			</div>
 		</div>
+	{:else if batterySleeping && presentation.state !== 'offline'}
+		{#if activeEventClip && !layoutMode}
+			<div data-peek-battery-event-clip={activeEventClip.eventId} class="absolute inset-0 bg-video">
+				{#key activeEventClip.eventId}
+					<EventClipPlayer
+						sourceId={camera.id}
+						startTimeMs={activeEventClip.startTimeMs}
+						endTimeMs={activeEventClip.endTimeMs}
+						{fallbackFrameUrl}
+						{mediaFit}
+						muted
+						controls={false}
+						maxPlayDurationMs={activeClipMaxDurationMs}
+						onframecaptured={(url) =>
+							(capturedClipFrame = { eventId: activeEventClip.eventId, url })}
+						onended={finishActiveEventClip}
+						onunavailable={finishActiveEventClip}
+					/>
+				{/key}
+				{#if !compactStatus}
+					<span
+						class="pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 rounded-sm bg-video/85 px-2 py-1 font-mono text-2xs tracking-caps text-white"
+					>
+						<span class="size-1.5 rounded-full bg-activity"></span>
+						EVENT · {activeEventClip.eventType.toUpperCase()}
+					</span>
+				{/if}
+			</div>
+		{:else if fallbackFrameUrl}
+			<div data-peek-battery-sleeping="true" class="absolute inset-0 bg-video">
+				<img
+					data-peek-sleeping-frame
+					src={fallbackFrameUrl}
+					alt=""
+					class="pointer-events-none size-full"
+					style:object-fit={mediaFit}
+				/>
+				<div class="pointer-events-none absolute inset-0 bg-black/25"></div>
+				{#if !compactStatus && !layoutMode}
+					<span
+						class="pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 rounded-sm bg-video/80 px-2 py-1 font-mono text-2xs tracking-caps text-white/90"
+					>
+						<MoonIcon class="size-3" strokeWidth={1.75} />
+						SLEEPING
+					</span>
+				{/if}
+			</div>
+		{:else}
+			<div
+				data-peek-battery-sleeping="true"
+				class="absolute inset-0 grid place-items-center bg-surface px-4 text-center"
+			>
+				<div class="space-y-1.5">
+					<MoonIcon class="mx-auto size-5 text-text-muted" strokeWidth={1.75} />
+					<p class="text-sm font-semibold text-foreground">Sleeping</p>
+					<p class="text-xs text-text-muted">Sleeping on dashboard to save battery.</p>
+				</div>
+			</div>
+		{/if}
 	{:else if rendersVideo}
 		<LiveVideo
 			cameraId={camera.id}
@@ -385,7 +497,13 @@
 					</span>
 				</span>
 				{#if presentation.state !== 'offline'}
-					<span class="leading-3 text-[#FFFFFFD1]">{compactObservedTime}</span>
+					<span
+						class="leading-3 {presentation.state === 'stopped'
+							? 'text-text-muted'
+							: 'text-[#FFFFFFD1]'}"
+					>
+						{compactObservedTime}
+					</span>
 				{/if}
 			</div>
 
@@ -409,7 +527,12 @@
 				<div class="flex min-w-0 flex-1 flex-col gap-[5px]">
 					<p class="truncate text-md leading-[18px] font-semibold">{label}</p>
 					{#if presentation.state !== 'healthy' && presentation.state !== 'offline'}
-						<p class="font-mono text-2xs leading-3 tracking-caps text-white/70 uppercase">
+						<p
+							class="font-mono text-2xs leading-3 tracking-caps uppercase {presentation.state ===
+							'stopped'
+								? 'text-text-muted'
+								: 'text-white/70'}"
+						>
 							{compactStateDetail}
 						</p>
 					{/if}
@@ -471,7 +594,7 @@
 		/>
 	{/if}
 
-	{#if admission === undefined && !showsCachedFrame && !compactStatus && (presentation.state === 'degraded' || presentation.state === 'stale')}
+	{#if !batterySleeping && admission === undefined && !showsCachedFrame && !compactStatus && (presentation.state === 'degraded' || presentation.state === 'stale')}
 		<div
 			data-peek-camera-region="evidence"
 			class="pointer-events-none absolute right-2.5 left-2.5 z-20 rounded-sm border border-activity bg-activity/15 font-medium text-white {mobileFeatured
@@ -483,7 +606,7 @@
 					>{canonicalStateLabel} —</span
 				>{/if}{' '}{presentation.detail}
 		</div>
-	{:else if !showsCachedFrame && !compactStatus && (presentation.state === 'reconnecting' || presentation.state === 'starting')}
+	{:else if !batterySleeping && !showsCachedFrame && !compactStatus && (presentation.state === 'reconnecting' || presentation.state === 'starting')}
 		<div
 			class="pointer-events-none absolute inset-0 z-20 grid place-items-center px-3 pt-8 text-center md:px-6 md:pt-0"
 		>
@@ -517,7 +640,7 @@
 				</a>
 			</div>
 		</div>
-	{:else if !showsCachedFrame && !compactStatus && (presentation.state === 'unknown' || presentation.state === 'stopped')}
+	{:else if !batterySleeping && !rendersVideo && !showsCachedFrame && !compactStatus && (presentation.state === 'unknown' || presentation.state === 'stopped')}
 		<div
 			class="absolute inset-0 z-20 grid place-items-center px-3 pt-8 text-center md:px-6 md:pt-0"
 		>
@@ -562,6 +685,29 @@
 			<CameraIcon class="size-3.5" strokeWidth={1.75} />
 			<span class="sr-only">Open {label} camera</span>
 		</a>
+		{#if batteryCamera && !compactStatus && !privacyActive && presentation.state !== 'offline' && onbatterysleeptoggle}
+			<button
+				type="button"
+				data-peek-battery-toggle={camera.id}
+				data-peek-battery-sleeping={batterySleeping ? 'true' : 'false'}
+				aria-label={batterySleeping
+					? `Wake ${label} live stream`
+					: `Put ${label} to sleep to save battery`}
+				title={batterySleeping ? 'Wake live stream' : 'Sleep to save battery'}
+				class="absolute right-2.5 bottom-2.5 z-30 inline-flex min-h-8 items-center gap-1.5 rounded-sm px-2.5 py-1 text-xs font-medium shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {batterySleeping
+					? 'bg-primary text-on-primary hover:bg-primary/90'
+					: 'border border-white/15 bg-video/80 text-white hover:bg-video'}"
+				onclick={() => onbatterysleeptoggle(camera.id)}
+			>
+				{#if batterySleeping}
+					<PlayIcon class="size-3.5" strokeWidth={1.75} />
+					<span>Wake</span>
+				{:else}
+					<MoonIcon class="size-3.5" strokeWidth={1.75} />
+					<span>Sleep</span>
+				{/if}
+			</button>
+		{/if}
 	{/if}
 
 	{#if !compactStatus && (layoutMode || desktopPaperFrame)}

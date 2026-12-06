@@ -194,6 +194,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) isapi_callbacks: Option<crate::isapi::callbacks::Config>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_ingest: Option<crate::camera_ingest::Config>,
+
     #[serde(skip)]
     pub(crate) source: toml::Table,
 
@@ -1289,6 +1292,7 @@ impl Default for Config {
             runtime_profiles: crate::profiles::ProfileRegistry::default(),
             event_forwarder: EventForwarderConfig::default(),
             isapi_callbacks: None,
+            camera_ingest: None,
             source: toml::Table::new(),
             secrets_snapshot: Secrets::default(),
         }
@@ -2201,6 +2205,7 @@ pub(crate) fn cameras_from_configuration_table(
 fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Config> {
     crate::access::external::validate_source(root)?;
     crate::access::identities::Directory::from_root(root)?;
+    crate::camera_ingest::validate_raw_secrets(root)?;
     if let Some(sources) = root
         .get("isapi_callbacks")
         .and_then(|value| value.get("sources"))
@@ -2258,6 +2263,9 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     }
     if let Some(callbacks) = &config.isapi_callbacks {
         callbacks.validate()?;
+    }
+    if let Some(ingest) = &config.camera_ingest {
+        ingest.validate()?;
     }
     config.source = root.clone();
     config.secrets_snapshot = secrets.clone();
@@ -2824,6 +2832,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "configuration_templates"
             | "runtime_profiles"
             | "isapi_callbacks"
+            | "camera_ingest"
             | "camera_defaults"
             | "privacy"
             | "state_store"
@@ -3272,6 +3281,7 @@ pub fn remove_camera(path: &Path, camera_ip: IpAddr) -> anyhow::Result<()> {
             root.remove("isapi_callbacks");
         }
     }
+    crate::camera_ingest::remove_camera_source(&mut root, camera_ip);
     write_private_file_atomically(path, toml::to_string_pretty(&root)?.as_bytes())?;
     Ok(())
 }

@@ -1,4 +1,7 @@
-use super::{EVENT_DETAIL_COLUMNS, TimelineEvent, event_from_row, maximum_search_revision};
+use super::{
+    EVENT_DETAIL_COLUMNS, TimelineEvent, event_from_row, maximum_search_revision,
+    update_max_event_span,
+};
 use std::{collections::BTreeMap, fmt::Write as _};
 
 /// The caller owns a single IMMEDIATE transaction, including the search revision.
@@ -88,6 +91,7 @@ async fn persist(
         .await?;
     anyhow::ensure!(state_rows == 1, "missing event search revision");
     for event in events.iter().flatten() {
+        update_max_event_span(connection, event.start_time_ms, event.end_time_ms).await?;
         super::analytics::delta::sync_event_upsert(connection, event).await?;
     }
     Ok(())

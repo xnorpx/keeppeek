@@ -22,6 +22,7 @@ use std::{
 use url::Url;
 
 const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SESSION_TIMEOUT_SECS: u32 = 60;
 const DEFAULT_USER_AGENT: &str = concat!("retina_", env!("CARGO_PKG_VERSION"));
 const MAX_PENDING_UDP_DATAGRAMS: usize = 64;
 const RTSP_FRAMER_INPUT_CHUNK_SIZE: usize = 4096;
@@ -397,9 +398,23 @@ enum Phase {
     Playing {
         connection: TcpConnectionId,
         url: Url,
+        keepalive: KeepaliveState,
+        pending_writes: usize,
     },
     Closed,
     Failed,
+}
+
+#[derive(Clone, Copy)]
+enum KeepaliveState {
+    Scheduled {
+        next_send: Instant,
+    },
+    AwaitingResponse {
+        cseq: u32,
+        retried_auth: bool,
+        response_deadline: Option<Instant>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -647,7 +662,7 @@ impl RtspClient {
         time: Time,
         connection: TcpConnectionId,
     ) -> Result<(), CoreError> {
-        let (expected_connection, next_phase) = match &self.phase {
+        let (expected_connection, next_phase) = match &mut self.phase {
             Phase::AwaitingDescribeWrite {
                 connection,
                 url,
@@ -691,6 +706,26 @@ impl RtspClient {
                     deadline: time.monotonic + self.options.response_timeout,
                 },
             ),
+            Phase::Playing {
+                connection: expected_connection,
+                keepalive,
+                pending_writes,
+                ..
+            } if *pending_writes > 0 => {
+                let expected_connection = *expected_connection;
+                if connection != expected_connection {
+                    return Err(unexpected_connection(expected_connection, connection));
+                }
+                *pending_writes -= 1;
+                if *pending_writes == 0
+                    && let KeepaliveState::AwaitingResponse {
+                        response_deadline, ..
+                    } = keepalive
+                {
+                    *response_deadline = Some(time.monotonic + self.options.response_timeout);
+                }
+                return Ok(());
+            }
             _ => {
                 return Err(CoreError::InvalidState(
                     "received TCP write completion without a pending RTSP request write"
@@ -939,30 +974,160 @@ impl RtspClient {
         connection: TcpConnectionId,
         framed: FramedMessage,
     ) -> Result<(), CoreError> {
-        let msg::Message::Data(data) = framed.message else {
-            self.outputs.push_back(Output::Event(Event::Message {
-                connection,
-                received_at: time,
-                message: framed.message,
-                body: framed.body,
-            }));
-            return Ok(());
+        match framed.message {
+            msg::Message::Data(data) => {
+                if self.channels.lookup(data.channel_id).is_none() {
+                    self.outputs.push_back(Output::Event(Event::Message {
+                        connection,
+                        received_at: time,
+                        message: msg::Message::Data(data),
+                        body: framed.body,
+                    }));
+                    return Ok(());
+                }
+                let items = self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
+                for item in items {
+                    self.outputs
+                        .push_back(Output::Event(Event::CodecItem(item)));
+                }
+                Ok(())
+            }
+            msg::Message::Response(response) => {
+                if let Some((url, cseq, retried_auth)) = self.pending_keepalive_cseq(&response) {
+                    return self.handle_keepalive_response(
+                        time,
+                        connection,
+                        url,
+                        cseq,
+                        retried_auth,
+                        response,
+                    );
+                }
+                self.outputs.push_back(Output::Event(Event::Message {
+                    connection,
+                    received_at: time,
+                    message: msg::Message::Response(response),
+                    body: framed.body,
+                }));
+                Ok(())
+            }
+            message => {
+                self.outputs.push_back(Output::Event(Event::Message {
+                    connection,
+                    received_at: time,
+                    message,
+                    body: framed.body,
+                }));
+                Ok(())
+            }
+        }
+    }
+
+    fn pending_keepalive_cseq(&self, response: &msg::Response) -> Option<(Url, u32, bool)> {
+        let Phase::Playing { url, keepalive, .. } = &self.phase else {
+            return None;
         };
-        if self.channels.lookup(data.channel_id).is_none() {
-            self.outputs.push_back(Output::Event(Event::Message {
-                connection,
-                received_at: time,
-                message: msg::Message::Data(data),
-                body: framed.body,
-            }));
+        let KeepaliveState::AwaitingResponse {
+            cseq, retried_auth, ..
+        } = *keepalive
+        else {
+            return None;
+        };
+        (response_cseq(response) == Some(cseq)).then(|| (url.clone(), cseq, retried_auth))
+    }
+
+    fn handle_keepalive_response(
+        &mut self,
+        time: Time,
+        connection: TcpConnectionId,
+        url: Url,
+        cseq: u32,
+        retried_auth: bool,
+        response: msg::Response,
+    ) -> Result<(), CoreError> {
+        if response.status_code == msg::StatusCode::UNAUTHORIZED && !retried_auth {
+            // Clear the prior nonce so accept_auth_challenge accepts a fresh stale Digest challenge.
+            self.requested_auth = None;
+            if let Err(err) = self.accept_auth_challenge(&response) {
+                self.fail_playing_connection(connection);
+                return Err(err);
+            }
+            if let Err(err) = self.send_keepalive(connection, url, true) {
+                self.fail_playing_connection(connection);
+                return Err(err);
+            }
             return Ok(());
         }
-        let items = self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
-        for item in items {
-            self.outputs
-                .push_back(Output::Event(Event::CodecItem(item)));
+        let status = u16::from(response.status_code);
+        if response.status_code.is_success() || matches!(status, 405 | 501) {
+            let next_send = time.monotonic + keepalive_interval(self.session.as_ref());
+            if let Phase::Playing { keepalive, .. } = &mut self.phase {
+                *keepalive = KeepaliveState::Scheduled { next_send };
+            }
+            log::debug!(
+                "rtsp keepalive ok conn={} cseq={cseq} status={status}",
+                connection.get()
+            );
+            return Ok(());
         }
+        self.fail_playing_connection(connection);
+        Err(CoreError::UnexpectedResponse(format!(
+            "RTSP OPTIONS keepalive returned {status}"
+        )))
+    }
+
+    fn send_keepalive(
+        &mut self,
+        connection: TcpConnectionId,
+        url: Url,
+        retried_auth: bool,
+    ) -> Result<(), CoreError> {
+        let control = self
+            .presentation
+            .as_ref()
+            .ok_or_else(|| {
+                CoreError::InvalidState("keepalive requires a parsed presentation".to_string())
+            })?
+            .control
+            .clone();
+        let session_id = self
+            .session
+            .as_ref()
+            .ok_or_else(|| {
+                CoreError::InvalidState("keepalive requires an RTSP session id".to_string())
+            })?
+            .id
+            .to_string();
+        let cseq = self.take_cseq()?;
+        let authorization = self.authorization(&control, &msg::Method::OPTIONS)?;
+        let data = options_request(&control, cseq, &session_id, authorization)?;
+        let prev_pending_writes = match self.phase {
+            Phase::Playing { pending_writes, .. } => pending_writes,
+            _ => 0,
+        };
+        self.phase = Phase::Playing {
+            connection,
+            url,
+            keepalive: KeepaliveState::AwaitingResponse {
+                cseq,
+                retried_auth,
+                response_deadline: None,
+            },
+            pending_writes: prev_pending_writes + 1,
+        };
+        log::debug!(
+            "rtsp keepalive tx conn={} cseq={cseq} retried_auth={retried_auth}",
+            connection.get()
+        );
+        self.outputs
+            .push_back(Output::TcpTransmit { connection, data });
         Ok(())
+    }
+
+    fn fail_playing_connection(&mut self, connection: TcpConnectionId) {
+        self.pending_udp.clear();
+        self.phase = Phase::Failed;
+        self.outputs.push_back(Output::CloseTcp { connection });
     }
 
     fn decode_interleaved_rtp(
@@ -1568,7 +1733,13 @@ impl RtspClient {
             connection.get(),
             SafeUrl(&url)
         );
-        self.phase = Phase::Playing { connection, url };
+        let next_send = time.monotonic + keepalive_interval(self.session.as_ref());
+        self.phase = Phase::Playing {
+            connection,
+            url,
+            keepalive: KeepaliveState::Scheduled { next_send },
+            pending_writes: 0,
+        };
         self.outputs.push_back(Output::Event(Event::PlayResponse {
             connection,
             received_at: time,
@@ -1663,45 +1834,89 @@ impl RtspClient {
     }
 
     fn handle_timeout(&mut self, time: Time) -> Result<(), CoreError> {
-        let (connection, cseq, deadline) = match &self.phase {
+        match &self.phase {
+            Phase::Playing {
+                connection,
+                url,
+                keepalive: KeepaliveState::Scheduled { next_send },
+                ..
+            } => {
+                if time.monotonic < *next_send {
+                    return Ok(());
+                }
+                let connection = *connection;
+                let url = url.clone();
+                if let Err(err) = self.send_keepalive(connection, url, false) {
+                    self.fail_playing_connection(connection);
+                    return Err(err);
+                }
+                Ok(())
+            }
             Phase::AwaitingDescribeResponse {
                 connection,
                 cseq,
                 deadline,
                 ..
-            } => (*connection, *cseq, *deadline),
-            Phase::AwaitingSetupResponse {
+            }
+            | Phase::AwaitingSetupResponse {
                 connection,
                 cseq,
                 deadline,
                 ..
-            } => (*connection, *cseq, *deadline),
-            Phase::AwaitingPlayResponse {
+            }
+            | Phase::AwaitingPlayResponse {
                 connection,
                 cseq,
                 deadline,
                 ..
-            } => (*connection, *cseq, *deadline),
-            _ => return Ok(()),
-        };
-        if time.monotonic < deadline {
-            return Ok(());
+            }
+            | Phase::Playing {
+                connection,
+                keepalive:
+                    KeepaliveState::AwaitingResponse {
+                        cseq,
+                        response_deadline: Some(deadline),
+                        ..
+                    },
+                ..
+            } => {
+                if time.monotonic < *deadline {
+                    return Ok(());
+                }
+                let connection = *connection;
+                let cseq = *cseq;
+                self.pending_udp.clear();
+                log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
+                self.phase = Phase::Failed;
+                self.outputs
+                    .push_back(Output::Event(Event::RequestTimedOut { connection, cseq }));
+                self.outputs.push_back(Output::CloseTcp { connection });
+                Ok(())
+            }
+            _ => Ok(()),
         }
-
-        self.pending_udp.clear();
-        log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
-        self.phase = Phase::Failed;
-        self.outputs
-            .push_back(Output::Event(Event::RequestTimedOut { connection, cseq }));
-        self.outputs.push_back(Output::CloseTcp { connection });
-        Ok(())
     }
 
     const fn deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::AwaitingDescribeResponse { deadline, .. }
             | Phase::AwaitingSetupResponse { deadline, .. }
-            | Phase::AwaitingPlayResponse { deadline, .. } => Some(deadline),
+            | Phase::AwaitingPlayResponse { deadline, .. }
+            | Phase::Playing {
+                keepalive:
+                    KeepaliveState::Scheduled {
+                        next_send: deadline,
+                    },
+                ..
+            }
+            | Phase::Playing {
+                keepalive:
+                    KeepaliveState::AwaitingResponse {
+                        response_deadline: Some(deadline),
+                        ..
+                    },
+                ..
+            } => Some(deadline),
             _ => None,
         }
     }
@@ -1797,6 +2012,30 @@ fn play_request(
             .map_err(|error| CoreError::Encoding(error.to_string()))?,
     );
     encode_request(msg::Method::PLAY, url, cseq, headers)
+}
+
+fn keepalive_interval(session: Option<&super::parse::SessionHeader>) -> Duration {
+    let timeout_secs = session.map_or(DEFAULT_SESSION_TIMEOUT_SECS, |s| s.timeout_sec);
+    if timeout_secs <= 1 {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(u64::from(timeout_secs) / 2).max(Duration::from_secs(1))
+    }
+}
+
+fn options_request(
+    url: &Url,
+    cseq: u32,
+    session_id: &str,
+    authorization: Option<msg::HeaderValue>,
+) -> Result<Bytes, CoreError> {
+    let mut headers = request_headers(cseq, authorization)?;
+    headers.insert(
+        msg::HeaderName::SESSION,
+        msg::HeaderValue::try_from(session_id.to_string())
+            .map_err(|error| CoreError::Encoding(error.to_string()))?,
+    );
+    encode_request(msg::Method::OPTIONS, url, cseq, headers)
 }
 
 fn encode_request(
@@ -3552,5 +3791,410 @@ mod tests {
         );
         assert!(!err_text.contains("CANARY_SESS_OLD"), "{err_text}");
         assert!(!err_text.contains("CANARY_SESS_NEW2"), "{err_text}");
+    }
+
+    fn playing_client_with_setup(
+        options: ClientOptions,
+        setup_response: &[u8],
+    ) -> (RtspClient, TcpConnectionId, Instant) {
+        let (mut client, connection, start) = describe_client_with_options(options);
+        client
+            .handle_input(Input::TcpConnected {
+                time: time(start, Duration::from_millis(1)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, Duration::from_millis(2)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_millis(3)),
+                connection,
+                data: DESCRIBE_RESPONSE,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+
+        client
+            .handle_input(Input::Command {
+                time: time(start, Duration::from_millis(4)),
+                command: Command::Setup { stream: 0 },
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, Duration::from_millis(5)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_millis(6)),
+                connection,
+                data: setup_response,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+
+        client
+            .handle_input(Input::Command {
+                time: time(start, Duration::from_millis(7)),
+                command: Command::Play,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, Duration::from_millis(8)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_millis(9)),
+                connection,
+                data: PLAY_RESPONSE,
+            })
+            .unwrap();
+        assert!(matches!(
+            client.poll_output(),
+            Output::Event(Event::PlayResponse { .. })
+        ));
+        (client, connection, start)
+    }
+
+    #[test]
+    fn playing_session_sends_periodic_options_keepalive_without_interrupting_rtp() {
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+
+        let expected_deadline = start + Duration::from_millis(9) + Duration::from_secs(10);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == expected_deadline
+        ));
+
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, Duration::from_secs(10) + Duration::from_millis(9)),
+            })
+            .unwrap();
+        let wire = match client.poll_output() {
+            Output::TcpTransmit {
+                connection: actual,
+                data,
+            } if actual == connection => data,
+            output => panic!("expected OPTIONS keepalive transmit, got {output:?}"),
+        };
+        let wire = std::str::from_utf8(&wire).unwrap();
+        assert!(wire.starts_with("OPTIONS rtsp://"));
+        assert!(wire.contains("CSeq: 4\r\n"));
+        assert!(wire.contains("Session: abc\r\n"));
+        assert_eq!(client.state(), ClientState::Playing);
+
+        let write_done = Duration::from_secs(10) + Duration::from_millis(12);
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, write_done),
+                connection,
+            })
+            .unwrap();
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == start + write_done + DEFAULT_RESPONSE_TIMEOUT
+        ));
+
+        // Interleaved RTP must still decode while the keepalive response is in flight.
+        let mut rtp = vec![0x80, 0xe0];
+        rtp.extend(24_104_u16.to_be_bytes());
+        rtp.extend(1_270_711_678_u32.to_be_bytes());
+        rtp.extend(0x4cacc3d1_u32.to_be_bytes());
+        rtp.extend([0x65, 0x88, 0x84, 0x21]);
+        let mut interleaved = vec![b'$', 0];
+        interleaved.extend(u16::try_from(rtp.len()).unwrap().to_be_bytes());
+        interleaved.extend(rtp);
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_secs(10) + Duration::from_millis(15)),
+                connection,
+                data: &interleaved,
+            })
+            .unwrap();
+        assert!(matches!(
+            client.poll_output(),
+            Output::Event(Event::CodecItem(crate::codec::CodecItem::VideoFrame(_)))
+        ));
+
+        let resp_offset = Duration::from_secs(10) + Duration::from_millis(20);
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, resp_offset),
+                connection,
+                data: b"RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: abc\r\nPublic: OPTIONS, DESCRIBE, SETUP, TEARDOWN, PLAY\r\n\r\n",
+            })
+            .unwrap();
+        let next_deadline = start + resp_offset + Duration::from_secs(10);
+        assert_eq!(client.state(), ClientState::Playing);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == next_deadline
+        ));
+    }
+
+    #[test]
+    fn playing_keepalive_retries_once_on_stale_digest_401() {
+        let options = ClientOptions {
+            credentials: Some(crate::client::Credentials {
+                username: "operator".to_string(),
+                password: "swordfish".to_string(),
+            }),
+            ..ClientOptions::default()
+        };
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+        let (mut client, connection, start) = playing_client_with_setup(options, setup);
+        let _ = client.poll_output();
+
+        let ka_time = Duration::from_secs(10) + Duration::from_millis(9);
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, ka_time + Duration::from_millis(1)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, ka_time + Duration::from_millis(2)),
+                connection,
+                data: b"RTSP/1.0 401 Unauthorized\r\nCSeq: 4\r\nWWW-Authenticate: Digest realm=\"IPCAM\", nonce=\"FRESH_NONCE_1\", stale=TRUE\r\n\r\n",
+            })
+            .unwrap();
+        let retry_wire = match client.poll_output() {
+            Output::TcpTransmit {
+                connection: actual,
+                data,
+            } if actual == connection => data,
+            output => panic!("expected retried OPTIONS keepalive, got {output:?}"),
+        };
+        let retry_wire = std::str::from_utf8(&retry_wire).unwrap();
+        assert!(retry_wire.starts_with("OPTIONS rtsp://"));
+        assert!(retry_wire.contains("CSeq: 5\r\n"));
+        assert!(retry_wire.contains("Authorization: Digest "));
+        assert!(retry_wire.contains("FRESH_NONCE_1"));
+
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, ka_time + Duration::from_millis(3)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let ok_offset = ka_time + Duration::from_millis(4);
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, ok_offset),
+                connection,
+                data: b"RTSP/1.0 200 OK\r\nCSeq: 5\r\nSession: abc\r\n\r\n",
+            })
+            .unwrap();
+        assert_eq!(client.state(), ClientState::Playing);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == start + ok_offset + Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn playing_keepalive_fails_on_454_or_response_timeout() {
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+
+        // 454 Session Not Found fails cleanly and closes TCP.
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+        let _ = client.poll_output();
+        let ka_time = Duration::from_secs(10) + Duration::from_millis(9);
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, ka_time + Duration::from_millis(1)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let err = client
+            .handle_input(Input::TcpData {
+                time: time(start, ka_time + Duration::from_millis(2)),
+                connection,
+                data: b"RTSP/1.0 454 Session Not Found\r\nCSeq: 4\r\n\r\n",
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("454"), "{err}");
+        assert_eq!(client.state(), ClientState::Failed);
+        assert!(matches!(
+            client.poll_output(),
+            Output::CloseTcp { connection: actual } if actual == connection
+        ));
+
+        // Response timeout closes TCP and emits RequestTimedOut.
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let write_done = ka_time + Duration::from_millis(1);
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, write_done),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, write_done + DEFAULT_RESPONSE_TIMEOUT),
+            })
+            .unwrap();
+        assert_eq!(client.state(), ClientState::Failed);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Event(Event::RequestTimedOut {
+                connection: actual,
+                cseq: 4,
+            }) if actual == connection
+        ));
+        assert!(matches!(
+            client.poll_output(),
+            Output::CloseTcp { connection: actual } if actual == connection
+        ));
+    }
+
+    #[test]
+    fn early_keepalive_response_before_write_completed_does_not_fail() {
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=1\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+
+        // timeout=1 -> sub-second 500ms keepalive interval.
+        let expected_first = start + Duration::from_millis(9) + Duration::from_millis(500);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == expected_first
+        ));
+
+        let ka_time = Duration::from_millis(509);
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        assert!(matches!(
+            client.poll_output(),
+            Output::TcpTransmit { connection: actual, .. } if actual == connection
+        ));
+
+        // Server responds before TcpWriteCompleted arrives.
+        let resp_offset = ka_time + Duration::from_millis(1);
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, resp_offset),
+                connection,
+                data: b"RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: abc\r\n\r\n",
+            })
+            .unwrap();
+        assert_eq!(client.state(), ClientState::Playing);
+
+        // Late TcpWriteCompleted must not trigger InvalidState or overwrite Scheduled deadline.
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, resp_offset + Duration::from_millis(1)),
+                connection,
+            })
+            .unwrap();
+        assert_eq!(client.state(), ClientState::Playing);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == start + resp_offset + Duration::from_millis(500)
+        ));
+    }
+
+    #[test]
+    fn send_keepalive_failure_fails_playing_connection() {
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+        let _ = client.poll_output();
+
+        // Force take_cseq overflow during handle_timeout send_keepalive.
+        client.next_cseq = u32::MAX;
+        let ka_time = Duration::from_secs(10) + Duration::from_millis(9);
+        let err = client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidState(_)));
+        assert_eq!(client.state(), ClientState::Failed);
+        assert!(matches!(
+            client.poll_output(),
+            Output::CloseTcp { connection: actual } if actual == connection
+        ));
+
+        // Force send_keepalive failure during 401 retry in handle_keepalive_response.
+        let options = ClientOptions {
+            credentials: Some(crate::client::Credentials {
+                username: "operator".to_string(),
+                password: "swordfish".to_string(),
+            }),
+            ..ClientOptions::default()
+        };
+        let (mut client, connection, start) = playing_client_with_setup(options, setup);
+        let _ = client.poll_output();
+        client.next_cseq = u32::MAX - 1;
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let err = client
+            .handle_input(Input::TcpData {
+                time: time(start, ka_time + Duration::from_millis(1)),
+                connection,
+                data: b"RTSP/1.0 401 Unauthorized\r\nCSeq: 4294967294\r\nWWW-Authenticate: Digest realm=\"IPCAM\", nonce=\"FRESH_NONCE_1\", stale=TRUE\r\n\r\n",
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidState(_)));
+        assert_eq!(client.state(), ClientState::Failed);
+        assert!(matches!(
+            client.poll_output(),
+            Output::CloseTcp { connection: actual } if actual == connection
+        ));
     }
 }

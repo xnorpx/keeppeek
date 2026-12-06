@@ -53,43 +53,71 @@ pub(super) fn open(
     let recording = recording_stream_id(&camera, &open.stream_id);
     let configured = recorded_audio::configured(&camera, &stream)?;
     let mut timing = recorded_audio::preview(&configured, open.recorded_audio_preview.as_ref())?;
-    let mut batch = batch(
-        state,
-        StoredMediaBatchRequest {
-            identifiers: StoredMediaIdentifiers::default(),
-            stored_media_id: &open.stored_media_id,
-            source_id: &open.source_id,
-            stream_id: &stream,
-            recording_stream_id: &recording,
-            requested_time_ms: options.time_ms,
-            end_time_ms: options.end_ms,
-            mode: options.mode,
-            media_target: options.target,
-            // ponytail: Ship an initial ~4s playable slice on open and let client refill reach full max_buffer_ms.
-            max_buffer_ms: options.buffer_ms.min(STORED_MEDIA_OPEN_INITIAL_BUFFER_MS),
-            generation: 1,
-        },
-        &timing,
-        None,
-    )?;
+    let demand = state.recording_demand.acquire_playback(recording.clone());
+    let build_request = |generation| StoredMediaBatchRequest {
+        identifiers: StoredMediaIdentifiers::default(),
+        stored_media_id: &open.stored_media_id,
+        source_id: &open.source_id,
+        stream_id: &stream,
+        recording_stream_id: &recording,
+        requested_time_ms: options.time_ms,
+        end_time_ms: options.end_ms,
+        mode: options.mode,
+        media_target: options.target,
+        // ponytail: Ship an initial ~4s playable slice on open and let client refill reach full max_buffer_ms.
+        max_buffer_ms: options.buffer_ms.min(STORED_MEDIA_OPEN_INITIAL_BUFFER_MS),
+        generation,
+    };
+    let mut batch = match batch(state, build_request(1), &timing, None) {
+        Ok(batch) => batch,
+        Err(error) if error.code == proto::ErrorCode::NotFound => {
+            if let Some(storage) = state.storage_handle.as_ref().filter(|_| {
+                let now_ms = i64::try_from(super::unix_time_ms()).unwrap_or(i64::MAX);
+                let fresh_window_ms = i64::try_from(
+                    state
+                        .storage_config
+                        .short_term_duration
+                        .saturating_add(std::time::Duration::from_secs(30))
+                        .as_millis(),
+                )
+                .unwrap_or(i64::MAX);
+                now_ms.saturating_sub(options.time_ms) <= fresh_window_ms
+                    && options.time_ms <= now_ms.saturating_add(30_000)
+            }) && storage
+                .flush_source_sync(&open.source_id, std::time::Duration::from_millis(500))
+            {
+                batch(state, build_request(1), &timing, None)?
+            } else {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(evidence) = batch.audio_timing {
         recorded_audio::observe(&mut timing, evidence);
     }
     let messages = std::mem::take(&mut batch.messages);
     let id = open.stored_media_id.clone();
-    let cursor = initial_cursor(state, open, options, batch, timing, stream, recording);
+    let cursor = initial_cursor(
+        state, open, options, batch, timing, stream, recording, demand,
+    );
     let result = proto_stored_media_state(&id, &cursor);
     Ok((cursor, result, messages))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "initializes StoredMediaCursor from open request, batch metadata, and demand guard"
+)]
 fn initial_cursor(
-    state: &ServerState,
+    _state: &ServerState,
     open: proto::OpenStoredMedia,
     options: OpenOptions,
     batch: StoredMediaBatch,
     timing: proto::RecordedAudioTiming,
     stream: String,
     recording: String,
+    demand: crate::storage::RecordingDemandGuard,
 ) -> StoredMediaCursor {
     StoredMediaCursor {
         frames: Default::default(),
@@ -100,7 +128,7 @@ fn initial_cursor(
         source_id: open.source_id,
         requested_stream_id: open.stream_id,
         stream_id: stream,
-        recording_stream_id: recording.clone(),
+        recording_stream_id: recording,
         requested_time_ms: options.time_ms,
         end_time_ms: options.end_ms,
         mode: options.mode,
@@ -114,7 +142,7 @@ fn initial_cursor(
         fragment_time_ms: batch.fragment_time_ms,
         delivered_through_ms: batch.delivered_through_ms,
         status: stored_media_status(options.end_ms, batch.delivered_through_ms),
-        _demand: state.recording_demand.acquire(recording),
+        _demand: demand,
     }
 }
 
@@ -363,9 +391,10 @@ pub(super) fn refill(
     } else {
         None
     };
-    if batch
-        .as_ref()
-        .is_some_and(|batch| batch.content_type != before.content_type)
+    if before.timing.applied_offset_ms != 0
+        && batch
+            .as_ref()
+            .is_some_and(|batch| batch.content_type != before.content_type)
     {
         return Err(ControlCommandError::new(
             proto::ErrorCode::Rejected,

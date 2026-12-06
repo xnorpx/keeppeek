@@ -23,6 +23,9 @@ import {
 	CameraUpdatedSchema,
 	CameraConfigurationResultSchema,
 	CameraSettingsSchema,
+	CameraSnapshotResultSchema,
+	EventSubscriptionDeliverySchema,
+	SubscriptionResultSchema,
 	CameraHealthSnapshotSchema,
 	CameraHealthDimensionsSnapshotSchema,
 	CatalogHealthSnapshotSchema,
@@ -207,6 +210,9 @@ class FakeDataChannel {
 	eventSearchRefusals: string[] = [];
 	eventSearchRefusalDelay = 0;
 	eventSearchCancelled: string[] = [];
+	subscribedEvents: Array<{ subscriptionId: string; sourceIds: string[]; eventTypes: string[] }> =
+		[];
+	unsubscribedEventIds: string[] = [];
 	exportRecordedAudio?: import('./proto/webrtc_pb').RecordedAudioTiming;
 
 	send(data: ArrayBuffer | ArrayBufferView): void {
@@ -218,6 +224,59 @@ class FakeDataChannel {
 		const request = fromBinary(ControlEnvelopeSchema, bytes);
 		if (request.message.case !== 'request') throw new Error('expected request');
 		const command = request.message.value.command;
+		if (command.case === 'subscribeEvents') {
+			this.subscribedEvents.push({
+				subscriptionId: command.value.subscriptionId,
+				sourceIds: [...command.value.sourceIds],
+				eventTypes: [...command.value.eventTypes]
+			});
+			const response = create(ControlEnvelopeSchema, {
+				message: {
+					case: 'response',
+					value: create(ResponseSchema, {
+						requestId: request.message.value.requestId,
+						result: {
+							case: 'ok',
+							value: create(OkSchema, {
+								result: {
+									case: 'subscriptionResult',
+									value: create(SubscriptionResultSchema, {
+										subscriptionId: command.value.subscriptionId,
+										delivery: {
+											case: 'events',
+											value: create(EventSubscriptionDeliverySchema, {
+												attachmentRoutes: []
+											})
+										}
+									})
+								}
+							})
+						}
+					})
+				}
+			});
+			const encoded = toBinary(ControlEnvelopeSchema, response);
+			queueMicrotask(() => this.onmessage?.({ data: encoded.buffer } as MessageEvent));
+			return;
+		}
+		if (command.case === 'unsubscribe') {
+			this.unsubscribedEventIds.push(...command.value.subscriptionIds);
+			const response = create(ControlEnvelopeSchema, {
+				message: {
+					case: 'response',
+					value: create(ResponseSchema, {
+						requestId: request.message.value.requestId,
+						result: {
+							case: 'ok',
+							value: create(OkSchema, {})
+						}
+					})
+				}
+			});
+			const encoded = toBinary(ControlEnvelopeSchema, response);
+			queueMicrotask(() => this.onmessage?.({ data: encoded.buffer } as MessageEvent));
+			return;
+		}
 		if (command.case === 'notificationRuleCommand') {
 			const action = command.value.action;
 			this.notificationActions.push(action.case ?? 'none');
@@ -891,9 +950,22 @@ class FakeDataChannel {
 																: 'ONVIF'
 													})
 												}
-											: (() => {
-													throw new Error('unexpected camera action');
-												})();
+											: action.case === 'getSnapshot'
+												? {
+														case: 'cameraSnapshotResult' as const,
+														value: create(CameraSnapshotResultSchema, {
+															sourceId: action.value.sourceId,
+															contentType: 'image/jpeg',
+															payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+															width: 640,
+															height: 360,
+															capturedAtMs: 1_796_400_000_000n,
+															cached: true
+														})
+													}
+												: (() => {
+														throw new Error('unexpected camera action');
+													})();
 						})()
 					: command.case === 'loggingCommand'
 						? (() => {
@@ -4451,5 +4523,257 @@ describe('ControlClient', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('fetches bounded camera still snapshots over protobuf control', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValueOnce({
+			session_id: 'snapshot-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		const snapshot = await client.getCameraSnapshot('192.0.2.142', 640);
+		expect(snapshot).toEqual({
+			dataUrl: 'data:image/jpeg;base64,/9j/2Q==',
+			width: 640,
+			height: 360,
+			capturedAtMs: 1_796_400_000_000,
+			cached: true
+		});
+		await client.close();
+	});
+
+	it('sets finite MediaSource duration once sourceopen fires after early configure', () => {
+		class DeferredSourceBuffer extends EventTarget {
+			updating = false;
+			mode: AppendMode = 'segments';
+			appendBuffer(): void {}
+		}
+		class DeferredMediaSource extends EventTarget {
+			static latest: DeferredMediaSource | null = null;
+			static isTypeSupported(): boolean {
+				return true;
+			}
+			readyState: ReadyState = 'closed';
+			duration = Number.NaN;
+			readonly sourceBuffer = new DeferredSourceBuffer();
+			constructor() {
+				super();
+				DeferredMediaSource.latest = this;
+			}
+			addSourceBuffer(): SourceBuffer {
+				return this.sourceBuffer as unknown as SourceBuffer;
+			}
+		}
+		vi.stubGlobal('MediaSource', DeferredMediaSource);
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:deferred-duration');
+		vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+		const anchorMs = Date.UTC(2026, 7, 20, 12);
+		const endMs = anchorMs + 42_000;
+		const playback = new StoredMediaPlayback(
+			'deferred-duration',
+			'front-door',
+			'sub',
+			vi.fn(async () => recordedTimingState(1n, anchorMs)),
+			vi.fn(async () => recordedTimingState(1n, anchorMs)),
+			vi.fn(async () => recordedTimingState(1n, anchorMs)),
+			vi.fn(async () => {})
+		);
+		playback.configure(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'deferred-duration',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				endTime: timestampFromDate(new Date(endMs)),
+				mode: 1,
+				playing: true,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: 1,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(5_000)
+				})
+			})
+		);
+		const mediaSource = DeferredMediaSource.latest!;
+		expect(mediaSource.duration).toBeNaN();
+		mediaSource.readyState = 'open';
+		mediaSource.dispatchEvent(new Event('sourceopen'));
+		expect(mediaSource.duration).toBe(42);
+		playback.dispose();
+	});
+
+	it('subscribes to live events, dispatches notifications, resubscribes on reconnect, and unsubscribes', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'live-event-sub',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		await client.getServerCapabilities();
+		const channel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+
+		const received: Array<{
+			eventId: string;
+			sourceId: string;
+			eventType: string;
+			endTimeMs: number | null;
+			hasImageAttachment: boolean;
+		}> = [];
+		const unsubscribe = client.subscribeEvents({
+			sourceIds: ['192.0.2.142'],
+			onEvent: (event) => {
+				received.push({
+					eventId: event.eventId,
+					sourceId: event.sourceId,
+					eventType: event.eventType,
+					endTimeMs: event.endTimeMs,
+					hasImageAttachment: event.hasImageAttachment
+				});
+			}
+		});
+
+		await vi.waitFor(() => expect(channel.subscribedEvents).toHaveLength(1));
+		const subscriptionId = channel.subscribedEvents[0]!.subscriptionId;
+		expect(channel.subscribedEvents[0]).toEqual({
+			subscriptionId,
+			sourceIds: ['192.0.2.142'],
+			eventTypes: []
+		});
+
+		const startDate = new Date('2026-12-05T17:10:00Z');
+		const endDate = new Date('2026-12-05T17:10:15Z');
+		const liveEventEnvelope = create(ControlEnvelopeSchema, {
+			message: {
+				case: 'notification',
+				value: create(NotificationSchema, {
+					event: {
+						case: 'liveEvent',
+						value: create(EventSchema, {
+							eventId: 'ftp-clip-1',
+							revision: 1n,
+							sourceId: '192.0.2.142',
+							origin: EventOrigin.CAMERA,
+							eventType: 'person',
+							startTime: timestampFromDate(startDate),
+							endTime: timestampFromDate(endDate),
+							canonicalAttachmentId: 'ingest-0',
+							subscriptionId
+						})
+					}
+				})
+			}
+		});
+		channel.onmessage?.({
+			data: toBinary(ControlEnvelopeSchema, liveEventEnvelope).buffer
+		} as MessageEvent);
+
+		expect(received).toEqual([
+			{
+				eventId: 'ftp-clip-1',
+				sourceId: '192.0.2.142',
+				eventType: 'person',
+				endTimeMs: endDate.getTime(),
+				hasImageAttachment: true
+			}
+		]);
+
+		// Simulate reconnect initialCapabilities push triggering automatic re-subscription.
+		FakePeerConnection.latest!.channels[1].close();
+		await vi.waitFor(() => {
+			const reconnectedChannel = FakePeerConnection.latest!.channels.find(
+				(item) => item.label === 'control-channel'
+			)!;
+			expect(reconnectedChannel).not.toBe(channel);
+			expect(reconnectedChannel.subscribedEvents).toHaveLength(1);
+		});
+		const reconnectedChannel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+
+		unsubscribe();
+		await vi.waitFor(() =>
+			expect(reconnectedChannel.unsubscribedEventIds).toEqual([subscriptionId])
+		);
+		await client.close();
+	});
+
+	it('connects when subscribeEvents is called before connecting without double-subscribing on initialCapabilities', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValueOnce({
+			session_id: 'early-event-sub',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		const unsubscribe = client.subscribeEvents({
+			sourceIds: ['192.0.2.142'],
+			onEvent: () => undefined
+		});
+
+		await vi.waitFor(() => {
+			const controlChannel = FakePeerConnection.latest?.channels.find(
+				(item) => item.label === 'control-channel'
+			);
+			expect(controlChannel?.subscribedEvents).toHaveLength(1);
+		});
+		await new Promise<void>((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
+		const controlChannel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+		expect(controlChannel.subscribedEvents).toHaveLength(1);
+
+		unsubscribe();
+		await vi.waitFor(() => expect(controlChannel.unsubscribedEventIds).toHaveLength(1));
+		await client.close();
+	});
+
+	it('clears a stale previous session after 401 so manual reconnect starts fresh', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		FakeDataChannel.localAccess = true;
+		api.createSession
+			.mockResolvedValueOnce({
+				session_id: 'initial-local-session',
+				answer: { type: 'answer', sdp: 'v=0' }
+			})
+			.mockRejectedValueOnce(new api.ApiRequestError(401, 'previous session cannot be resumed'))
+			.mockResolvedValueOnce({
+				session_id: 'recovered-local-session',
+				answer: { type: 'answer', sdp: 'v=0' }
+			});
+		api.deleteSession.mockResolvedValue(undefined);
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				Response.json({
+					local: true,
+					bearer_enabled: true,
+					methods: [],
+					identity: null,
+					csrf_token: null
+				})
+			)
+		);
+
+		const client = new ControlClient();
+		const statuses: string[] = [];
+		client.onAccessState(({ status }) => statuses.push(status));
+		await client.getServerCapabilities();
+		FakePeerConnection.latest!.channels[0].close();
+
+		await vi.waitFor(() => expect(statuses.at(-1)).toBe('error'));
+		await client.checkAccess();
+
+		expect(api.createSession).toHaveBeenCalledTimes(3);
+		expect(api.createSession).toHaveBeenLastCalledWith(
+			expect.objectContaining({ type: 'offer' }),
+			null
+		);
+		expect(statuses.at(-1)).toBe('authenticated');
+		await client.close();
 	});
 });

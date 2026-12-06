@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { onMount, tick } from 'svelte';
-	import { presentCameraFleetRow } from '$lib/camera-fleet';
+	import { presentCameraFleetRow, type CameraFleetPresentation } from '$lib/camera-fleet';
 	import CameraFleetRow from '$lib/components/CameraFleetRow.svelte';
 	import CameraFleetSkeleton from '$lib/components/CameraFleetSkeleton.svelte';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
@@ -10,8 +10,14 @@
 	import { useCapabilityState } from '$lib/capability-context';
 	import { useControlClient } from '$lib/control-context';
 	import { fixedRowWindow } from '$lib/fixed-row-virtualizer';
+	import { isBatterySleeping } from '$lib/peek-camera';
 	import { useLivePeer } from '$lib/stream-peer-context';
-	import type { CameraListItem, ServerHealthResponse } from '$lib/types';
+	import type {
+		CameraHealth,
+		CameraListItem,
+		CameraSettings,
+		ServerHealthResponse
+	} from '$lib/types';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
@@ -24,6 +30,8 @@
 
 	let cameras = $state.raw<CameraListItem[]>([]);
 	let serverHealth = $state.raw<ServerHealthResponse | null>(null);
+	let settingsById = $state.raw<ReadonlyMap<string, CameraSettings>>(new Map());
+	let settingsByIp = $state.raw<ReadonlyMap<string, CameraSettings>>(new Map());
 	let lastEventsById = $state.raw<ReadonlyMap<string, { label: string; timestampMs: number }>>(
 		new Map()
 	);
@@ -40,13 +48,89 @@
 	let healthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((health) => [health.id, health]))
 	);
+
+	function isEventOnlyMode(settings: CameraSettings | undefined): boolean {
+		const mode = settings?.recording_mode as string | undefined;
+		return mode === 'event-only' || mode === 'event_only';
+	}
+
+	function cleanEncoding(value: string | null | undefined): string | null {
+		const trimmed = value?.trim();
+		if (!trimmed || trimmed.toLowerCase() === 'unknown') return null;
+		return trimmed;
+	}
+
+	function sanitizeCameraProfiles(
+		camera: CameraListItem,
+		health: CameraHealth | null
+	): CameraListItem {
+		const useConfiguredFallback = health !== null && health.streams.length === 0;
+		const sleeping = isBatterySleeping(health);
+		return {
+			...camera,
+			profiles: camera.profiles.map((profile) => {
+				if (useConfiguredFallback) {
+					const configured = health.configured_profiles.find(
+						(candidate) => candidate.stream === profile.stream
+					);
+					if (configured) {
+						return {
+							...profile,
+							encoding: cleanEncoding(configured.encoding),
+							resolution: configured.resolution ?? profile.resolution
+						};
+					}
+					if (sleeping && profile.resolution === null && profile.bitrate_kbps === null) {
+						return {
+							...profile,
+							encoding: null
+						};
+					}
+				}
+				return {
+					...profile,
+					encoding: cleanEncoding(profile.encoding)
+				};
+			})
+		};
+	}
+
+	function presentFleetCamera(
+		camera: CameraListItem,
+		health: CameraHealth | null,
+		settings: CameraSettings | undefined
+	): CameraFleetPresentation {
+		const base = presentCameraFleetRow(sanitizeCameraProfiles(camera, health), health);
+		const sleeping = isBatterySleeping(health);
+		const eventOnly =
+			health !== null &&
+			isEventOnlyMode(settings) &&
+			health.privacy?.active !== true &&
+			!health.dimensions?.recording_requested;
+		return {
+			...base,
+			statusDetail: sleeping
+				? base.statusDetail.replace(/^STOPPED\b/, 'SLEEPING')
+				: base.statusDetail,
+			recording: eventOnly ? 'Event-only' : base.recording,
+			recordingState: eventOnly ? 'healthy' : base.recordingState
+		};
+	}
+
 	let rows = $derived(
-		cameras.map((camera) => ({
-			camera,
-			presentation: presentCameraFleetRow(camera, healthById.get(camera.id) ?? null)
-		}))
+		cameras.map((camera) => {
+			const health = healthById.get(camera.id) ?? null;
+			const settings = settingsById.get(camera.id) ?? settingsByIp.get(camera.ip);
+			return {
+				camera,
+				batterySleeping: isBatterySleeping(health),
+				presentation: presentFleetCamera(camera, health, settings)
+			};
+		})
 	);
-	let unhealthyCount = $derived(rows.filter((row) => row.presentation.state !== 'healthy').length);
+	let unhealthyCount = $derived(
+		rows.filter((row) => !row.batterySleeping && row.presentation.state !== 'healthy').length
+	);
 	let normalizedSearch = $derived(searchTerm.trim().toLocaleLowerCase());
 	let filteredRows = $derived(
 		rows.filter((row) => {
@@ -54,7 +138,10 @@
 			const matchesSearch = [camera.name, camera.id, camera.ip, camera.manufacturer, camera.model]
 				.filter((value): value is string => value !== null)
 				.some((value) => value.toLocaleLowerCase().includes(normalizedSearch));
-			return matchesSearch && (!unhealthyOnly || row.presentation.state !== 'healthy');
+			return (
+				matchesSearch &&
+				(!unhealthyOnly || (!row.batterySleeping && row.presentation.state !== 'healthy'))
+			);
 		})
 	);
 	let rowWindow = $derived(
@@ -146,13 +233,22 @@
 				void loadLastEvents(nextCameras, signal);
 				return nextCameras;
 			});
-			const [camerasResult, healthResult] = await Promise.allSettled([
+			const settingsPromise =
+				typeof controlClient.getCameraSettings === 'function'
+					? controlClient.getCameraSettings()
+					: Promise.resolve([] as CameraSettings[]);
+			const [camerasResult, healthResult, settingsResult] = await Promise.allSettled([
 				camerasPromise,
-				controlClient.getHealth()
+				controlClient.getHealth(),
+				settingsPromise
 			]);
 			if (signal.aborted) return;
 			if (camerasResult.status === 'rejected') throw camerasResult.reason;
 			serverHealth = healthResult.status === 'fulfilled' ? healthResult.value : null;
+			if (settingsResult.status === 'fulfilled') {
+				settingsById = new Map(settingsResult.value.map((setting) => [setting.id, setting]));
+				settingsByIp = new Map(settingsResult.value.map((setting) => [setting.ip, setting]));
+			}
 			error = null;
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -382,6 +478,7 @@
 									<CameraFleetRow
 										camera={row.camera}
 										presentation={row.presentation}
+										batterySleeping={row.batterySleeping}
 										lastEvent={lastEventsById.get(row.camera.id) ?? null}
 										selected={selectedIds.has(row.camera.id)}
 										tabindex={focusedCameraId === row.camera.id ||

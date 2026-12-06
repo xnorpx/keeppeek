@@ -345,6 +345,9 @@ mod vendor_event_policy {
             tx: sent,
             shutdown: Shutdown::new(),
             battery_wake: None,
+            sleep_when_idle: false,
+            recording_demand: None,
+            wake_registry: None,
         }
     }
 

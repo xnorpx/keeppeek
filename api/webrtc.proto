@@ -268,7 +268,13 @@ message CameraControlCommand {
     GetMotionDetection get_motion_detection = 4;
     PlayQuickReply play_quick_reply = 5;
     PlayChime play_chime = 6;
+    GetCameraSnapshot get_snapshot = 7;
   }
+}
+
+message GetCameraSnapshot {
+  string source_id = 1;
+  optional uint32 max_dimension = 2;
 }
 
 message PlayQuickReply {
@@ -3183,9 +3189,20 @@ message Ok {
     UsageReportingResult usage_reporting_result = 51;
     CloudNotificationResult cloud_notification_result = 52;
     McpAccessResult mcp_access_result = 53;
+    CameraSnapshotResult camera_snapshot_result = 54;
   }
   reserved 17, 18;
   reserved "recording_activity_result", "live_session_result";
+}
+
+message CameraSnapshotResult {
+  string source_id = 1;
+  string content_type = 2;
+  bytes payload = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  int64 captured_at_ms = 6;
+  bool cached = 7;
 }
 
 message MotionDetectionResult {

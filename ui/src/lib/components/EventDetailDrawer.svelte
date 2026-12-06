@@ -10,8 +10,11 @@
 	import { orderedEventAttachments } from '$lib/event-presentation';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import CheckCircleIcon from '@lucide/svelte/icons/circle-check';
+	import FilmIcon from '@lucide/svelte/icons/film';
+	import ImagesIcon from '@lucide/svelte/icons/images';
 	import XIcon from '@lucide/svelte/icons/x';
 	import CapabilityGate from './CapabilityGate.svelte';
+	import EventClipPlayer from './EventClipPlayer.svelte';
 	import EventPreview from './EventPreview.svelte';
 	import EventIcon from './EventIcon.svelte';
 	import CopyMomentLink from './CopyMomentLink.svelte';
@@ -26,6 +29,7 @@
 		record: EventBrowserRecord;
 		previewState?: EventPreviewState;
 		paperFrame?: boolean;
+		playClip?: boolean;
 		returnHref?: string | null;
 		alreadyExported?: boolean;
 		sharingController?: ControlClient;
@@ -40,6 +44,7 @@
 		record,
 		previewState = 'idle',
 		paperFrame = false,
+		playClip = false,
 		returnHref = null,
 		alreadyExported = false,
 		sharingController,
@@ -49,6 +54,34 @@
 		workflowIdentity = null,
 		onworkflowchanged
 	}: Props = $props();
+
+	let mediaModeOverride = $state<{ key: string; mode: 'clip' | 'snapshot' } | null>(null);
+	let unavailableClipKeys = $state.raw<ReadonlySet<string>>(new Set());
+	let eventMediaKey = $derived(`${record.camera.id}:${record.event.id}`);
+	let clipUnavailable = $derived(unavailableClipKeys.has(eventMediaKey));
+	let mediaMode = $derived<'clip' | 'snapshot'>(
+		mediaModeOverride?.key === eventMediaKey && !clipUnavailable
+			? mediaModeOverride.mode
+			: 'snapshot'
+	);
+	let hasClipWindow = $derived(Number.isFinite(record.event.start_time_ms));
+
+	function selectMediaMode(mode: 'clip' | 'snapshot'): void {
+		mediaModeOverride = { key: eventMediaKey, mode };
+	}
+
+	function markClipUnavailable(key: string): void {
+		const next = new Set(unavailableClipKeys);
+		if (next.size >= 64) {
+			const oldest = next.values().next().value;
+			if (oldest !== undefined) next.delete(oldest);
+		}
+		next.add(key);
+		unavailableClipKeys = next;
+		if (mediaModeOverride?.key === key) {
+			mediaModeOverride = { key, mode: 'snapshot' };
+		}
+	}
 	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
 		year: 'numeric',
 		month: 'short',
@@ -162,6 +195,17 @@
 			<span class="font-mono text-[10px] tracking-[0.12em] text-text-faint">
 				ONE THUMBNAIL URL
 			</span>
+		{:else if playClip && !paperFrame && hasClipWindow && mediaMode === 'clip' && !clipUnavailable}
+			<EventClipPlayer
+				sourceId={record.camera.id}
+				startTimeMs={record.event.start_time_ms}
+				endTimeMs={record.event.end_time_ms}
+				fallbackFrameUrl={record.event.thumbnail_url}
+				mediaFit="contain"
+				controls
+				muted={false}
+				onunavailable={() => markClipUnavailable(eventMediaKey)}
+			/>
 		{:else}
 			<EventPreview
 				event={record.event}
@@ -172,6 +216,38 @@
 				digitalZoom
 				onretry={onpreviewretry}
 			/>
+		{/if}
+		{#if playClip && !paperFrame && hasClipWindow && !clipUnavailable}
+			<div
+				class="absolute top-2.5 right-2.5 z-20 inline-flex overflow-hidden rounded-sm border border-white/15 bg-video/85 font-mono text-2xs tracking-caps text-white shadow-sm"
+				role="group"
+				aria-label="Event media view"
+			>
+				<button
+					type="button"
+					aria-pressed={mediaMode === 'clip'}
+					class="inline-flex h-7 items-center gap-1 px-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {mediaMode ===
+					'clip'
+						? 'bg-primary text-on-primary'
+						: 'text-white/80 hover:text-white'}"
+					onclick={() => selectMediaMode('clip')}
+				>
+					<FilmIcon class="size-3" aria-hidden="true" />
+					<span>Clip</span>
+				</button>
+				<button
+					type="button"
+					aria-pressed={mediaMode === 'snapshot'}
+					class="inline-flex h-7 items-center gap-1 px-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {mediaMode ===
+					'snapshot'
+						? 'bg-primary text-on-primary'
+						: 'text-white/80 hover:text-white'}"
+					onclick={() => selectMediaMode('snapshot')}
+				>
+					<ImagesIcon class="size-3" aria-hidden="true" />
+					<span>Snapshot</span>
+				</button>
+			</div>
 		{/if}
 		{#if paperFrame}
 			<span class="absolute bottom-3 left-3 font-mono text-[10px] tracking-[0.1em] text-text-faint">

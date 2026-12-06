@@ -961,7 +961,7 @@ impl Write for ReservedFile {
                 .inner
                 .writable_root(self.reservation.index)
                 .map_err(io::Error::other)?;
-            self.file.revalidate().map_err(io::Error::other)?;
+            // ponytail: Pinned-handle writes revalidate at open, growth/checkpoint, and publication boundaries instead of every write chunk.
             if buffer.is_empty() {
                 return Ok(0);
             }

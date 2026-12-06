@@ -34,6 +34,20 @@ struct Inner {
 struct StreamDemand {
     viewers: usize,
     lease_until: Option<Instant>,
+    live_viewers: usize,
+    live_lease_until: Option<Instant>,
+}
+
+impl StreamDemand {
+    fn is_live_active_at(&self, now: Instant) -> bool {
+        self.live_viewers > 0 || self.live_lease_until.is_some_and(|until| until > now)
+    }
+
+    fn is_active_at(&self, now: Instant) -> bool {
+        self.viewers > 0
+            || self.lease_until.is_some_and(|until| until > now)
+            || self.is_live_active_at(now)
+    }
 }
 
 #[must_use = "dropping the guard releases the viewer demand"]
@@ -41,6 +55,7 @@ pub struct RecordingDemandGuard {
     demand: RecordingDemand,
     stream_id: String,
     active: bool,
+    live: bool,
 }
 
 impl RecordingDemand {
@@ -54,6 +69,14 @@ impl RecordingDemand {
     }
 
     pub fn acquire(&self, stream_id: impl Into<String>) -> RecordingDemandGuard {
+        self.acquire_with_kind(stream_id, true)
+    }
+
+    pub fn acquire_playback(&self, stream_id: impl Into<String>) -> RecordingDemandGuard {
+        self.acquire_with_kind(stream_id, false)
+    }
+
+    fn acquire_with_kind(&self, stream_id: impl Into<String>, live: bool) -> RecordingDemandGuard {
         let stream_id = stream_id.into();
         assert!(
             !stream_id.is_empty(),
@@ -69,12 +92,19 @@ impl RecordingDemand {
             .viewers
             .checked_add(1)
             .expect("recording demand viewer count overflowed");
+        if live {
+            stream.live_viewers = stream
+                .live_viewers
+                .checked_add(1)
+                .expect("recording demand live viewer count overflowed");
+        }
         drop(streams);
 
         RecordingDemandGuard {
             demand: self.clone(),
             stream_id,
             active: true,
+            live,
         }
     }
 
@@ -84,6 +114,10 @@ impl RecordingDemand {
 
     pub fn is_active(&self, stream_id: &str) -> bool {
         self.is_active_at(stream_id, Instant::now())
+    }
+
+    pub fn is_live_active(&self, stream_id: &str) -> bool {
+        self.is_live_active_at(stream_id, Instant::now())
     }
 
     pub fn viewer_count(&self, stream_id: &str) -> usize {
@@ -102,9 +136,7 @@ impl RecordingDemand {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        streams.retain(|_, stream| {
-            stream.viewers > 0 || stream.lease_until.is_some_and(|until| until > now)
-        });
+        streams.retain(|_, stream| stream.is_active_at(now));
         let mut reports = streams
             .iter()
             .map(|(stream_id, stream)| RecordingDemandStreamHealth {
@@ -160,14 +192,30 @@ impl RecordingDemand {
         let Some(stream) = streams.get(stream_id) else {
             return false;
         };
-        let active = stream.viewers > 0 || stream.lease_until.is_some_and(|until| until > now);
+        let active = stream.is_active_at(now);
         if !active {
             streams.remove(stream_id);
         }
         active
     }
 
-    fn release_at(&self, stream_id: &str, now: Instant) {
+    fn is_live_active_at(&self, stream_id: &str, now: Instant) -> bool {
+        let mut streams = self
+            .inner
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(stream) = streams.get(stream_id) else {
+            return false;
+        };
+        let live_active = stream.is_live_active_at(now);
+        if !stream.is_active_at(now) {
+            streams.remove(stream_id);
+        }
+        live_active
+    }
+
+    fn release_at(&self, stream_id: &str, live: bool, now: Instant) {
         let mut streams = self
             .inner
             .streams
@@ -192,8 +240,25 @@ impl RecordingDemand {
                 stream.lease_until = Some(grace_until);
             }
         }
-        let remove = stream.viewers == 0 && stream.lease_until.is_none_or(|until| until <= now);
-        if remove {
+        if live {
+            assert!(
+                stream.live_viewers > 0,
+                "recording demand live guard released without an active live viewer"
+            );
+            stream.live_viewers -= 1;
+            if stream.live_viewers == 0 && !self.inner.inactivity_grace.is_zero() {
+                let grace_until = now
+                    .checked_add(self.inner.inactivity_grace)
+                    .expect("recording demand live inactivity grace exceeds Instant range");
+                if stream
+                    .live_lease_until
+                    .is_none_or(|current| grace_until > current)
+                {
+                    stream.live_lease_until = Some(grace_until);
+                }
+            }
+        }
+        if !stream.is_active_at(now) {
             streams.remove(stream_id);
         }
     }
@@ -202,7 +267,7 @@ impl RecordingDemand {
 impl RecordingDemandGuard {
     #[cfg(test)]
     fn release_at(mut self, now: Instant) {
-        self.demand.release_at(&self.stream_id, now);
+        self.demand.release_at(&self.stream_id, self.live, now);
         self.active = false;
     }
 }
@@ -210,7 +275,8 @@ impl RecordingDemandGuard {
 impl Drop for RecordingDemandGuard {
     fn drop(&mut self) {
         if self.active {
-            self.demand.release_at(&self.stream_id, Instant::now());
+            self.demand
+                .release_at(&self.stream_id, self.live, Instant::now());
         }
     }
 }
@@ -268,6 +334,35 @@ mod tests {
         let _guard = demand.acquire(STREAM);
 
         assert!(demand.is_active(STREAM));
+        assert!(demand.is_live_active(STREAM));
         assert!(!demand.is_active("back-yard/main"));
+        assert!(!demand.is_live_active("back-yard/main"));
+    }
+
+    #[test]
+    fn playback_guard_activates_viewers_without_activating_live_demand() {
+        let grace = Duration::from_secs(30);
+        let demand = RecordingDemand::new(grace);
+        let now = Instant::now();
+
+        let playback = demand.acquire_playback(STREAM);
+        assert!(demand.is_active(STREAM));
+        assert!(!demand.is_live_active(STREAM));
+        assert_eq!(demand.viewer_count(STREAM), 1);
+
+        let live = demand.acquire(STREAM);
+        assert!(demand.is_active(STREAM));
+        assert!(demand.is_live_active(STREAM));
+        assert_eq!(demand.viewer_count(STREAM), 2);
+
+        live.release_at(now);
+        assert!(demand.is_active_at(STREAM, now));
+        assert!(demand.is_live_active_at(STREAM, now + grace - Duration::from_millis(1)));
+        assert!(!demand.is_live_active_at(STREAM, now + grace));
+
+        playback.release_at(now + grace);
+        assert!(demand.is_active_at(STREAM, now + grace));
+        assert!(!demand.is_live_active_at(STREAM, now + grace));
+        assert!(!demand.is_active_at(STREAM, now + grace * 2));
     }
 }

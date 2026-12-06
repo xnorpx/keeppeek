@@ -316,7 +316,7 @@ test('separates Dashboard and Viewer while remembering the last camera', async (
 	await page.getByRole('link', { name: 'Dashboard' }).click();
 	await expect(page).toHaveURL(/\/$/);
 	await expect(page.locator('[data-peek-wall]')).toBeVisible();
-	await page.getByRole('link', { name: 'Viewer' }).click();
+	await page.getByRole('link', { name: 'Peek' }).click();
 	await expect(page).toHaveURL(/\/viewer\?camera=porch$/);
 	await expect(page.getByRole('region', { name: 'Porch focus' })).toBeVisible();
 });
@@ -342,7 +342,7 @@ test('returns to Dashboard after entering Viewer through a legacy camera link', 
 	await expect(page).toHaveURL(/\/$/);
 	await expect(focus).toHaveCount(0);
 	await expect(wall).toHaveAttribute('aria-hidden', 'false');
-	await page.getByRole('link', { name: 'Viewer', exact: true }).click();
+	await page.getByRole('link', { name: 'Peek', exact: true }).click();
 	await expect(page).toHaveURL(/\/viewer\?camera=front-door$/);
 	await expect(focus).toBeVisible();
 });

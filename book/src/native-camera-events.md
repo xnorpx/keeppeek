@@ -61,6 +61,7 @@ snapshots = true
 - `include_topics` / `exclude_topics`: up to 32 combined namespace-expanded XML topic paths (`<= 1,024` bytes each), such as `{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm`; exclusions take precedence.
 - `snapshots`: `true` by default; controls optional ONVIF snapshot fetches.
 - `[isapi_callbacks]`: optional camera-to-server HTTP Digest callback listener in `config.toml` for eligible non-Reolink cameras. Configuring callbacks suppresses that camera's pull worker to prevent duplicate events; store callback passwords in `secrets.toml` via `{secret:KEY}`.
+- `[camera_ingest]`: optional local FTP and SMTP push ingest listener for battery-powered or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and `sleep_when_idle` ("Peek") mode. See [Battery cameras and push ingest](./battery-cameras-and-push-ingest.md) for ports, firewall rules, and examples.
 
 Authentication failures are reported as terminal errors rather than downgraded or retried across policies. See [Configuration reference](./configuration-reference.md#native-camera-events) for complete field limits and secret-reference rules.
 

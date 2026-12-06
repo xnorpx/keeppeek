@@ -284,8 +284,10 @@
 		});
 		const closeMcpAccessState =
 			controlClient.mcpAccess?.onStateChange((next) => {
-				if (!next.enabled || !next.longEnabledWarningActive) {
+				if (!next.enabled || next.longEnabledWarningSilenced) {
 					clearMcpIssueFromShellHealth();
+				} else {
+					void refreshShellHealthAfterMcpAction();
 				}
 				mcpBannerError = null;
 			}) ?? (() => {});
@@ -490,7 +492,7 @@
 	}
 
 	const allNavigation = [
-		{ href: '/viewer', label: 'Viewer', icon: EyeIcon, paths: ['/viewer'], administrator: false },
+		{ href: '/viewer', label: 'Peek', icon: EyeIcon, paths: ['/viewer'], administrator: false },
 		{
 			href: '/keep',
 			label: 'Keep',
@@ -957,7 +959,7 @@
 									type="button"
 									disabled={mcpBannerBusy !== null || !mcpBannerHumanControlAllowed}
 									title={mcpBannerHumanControlAllowed
-										? 'Silence this 7-day MCP warning until MCP is disabled'
+										? 'Silence MCP warning until MCP is disabled'
 										: 'Silencing requires trusted local network access or an interactive OIDC/identity-proxy browser session, not a Bearer access key'}
 									onclick={() => void handleMcpBannerAction('silence')}
 									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"

@@ -48,6 +48,8 @@ fn test_message_ids_are_distinct() {
         COMMAND_AI_ALARM_WRITE,
         COMMAND_LINK_TYPE,
         COMMAND_UDP_KEEP_ALIVE,
+        COMMAND_HA_CFG_READ,
+        COMMAND_HA_CFG_WRITE,
     ];
     for i in 0..ids.len() {
         for j in (i + 1)..ids.len() {

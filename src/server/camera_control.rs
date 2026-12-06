@@ -421,6 +421,19 @@ fn dahua_client(
     )?)
 }
 
+pub(super) const fn is_reolink_bcudp(camera: &CameraEntry) -> bool {
+    camera.sleep_when_idle
+        || (camera.info.is_reolink
+            && matches!(
+                camera.configuration.backend,
+                crate::cameras::CameraBackend::ReoProto
+            )
+            && matches!(
+                camera.configuration.transport,
+                crate::cameras::CameraTransport::Udp
+            ))
+}
+
 fn motion_enable_state(camera: &CameraEntry) -> anyhow::Result<Option<bool>> {
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(route)) => Ok(Some(
@@ -450,6 +463,14 @@ fn motion_enabled(camera: &CameraEntry) -> anyhow::Result<bool> {
 }
 
 pub(super) fn status(camera: &CameraEntry) -> MotionDetection {
+    if is_reolink_bcudp(camera) {
+        return MotionDetection {
+            supported: camera.info.capabilities.events,
+            controllable: false,
+            enabled: None,
+            error: None,
+        };
+    }
     if !available(camera) {
         return MotionDetection {
             supported: camera.info.capabilities.events,
@@ -495,7 +516,7 @@ pub(super) fn set_motion(
     let camera = state.camera(camera_id).ok_or_else(|| {
         ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
     })?;
-    if !available(&camera) {
+    if is_reolink_bcudp(&camera) || !available(&camera) {
         return Err(ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             409,
@@ -557,5 +578,101 @@ fn update_motion(camera: &CameraEntry, enabled: bool) -> anyhow::Result<()> {
             client.login(&control.username, &control.password)?;
             client.set_alarm(0, enabled)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::cameras::CameraConfig;
+
+    #[test]
+    fn reolink_udp_battery_motion_status_skips_http_without_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let config: CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nbackend='reo-proto'\ntransport='udp'\nusername='admin'\npassword='secret'\nhttp_port={port}\n"
+        ))
+        .unwrap();
+        let state = ServerState::empty();
+        let mut camera = crate::server::camera_entry(&config, None);
+        camera.info.capabilities.events = true;
+        state.upsert_camera(camera.clone());
+
+        let battery_status = status(&camera);
+        assert!(battery_status.supported);
+        assert!(!battery_status.controllable);
+        assert_eq!(battery_status.enabled, None);
+        assert_eq!(battery_status.error, None);
+
+        camera.info.capabilities.events = false;
+        let disabled_status = status(&camera);
+        assert!(!disabled_status.supported);
+        assert!(!disabled_status.controllable);
+
+        let err = set_motion(&state, "127.0.0.1", false).unwrap_err();
+        assert_eq!(err.code, proto::ErrorCode::Unavailable);
+
+        assert!(
+            matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "UDP battery camera must not open HTTP connections during motion status or control"
+        );
+    }
+
+    #[test]
+    fn retina_udp_reolink_uses_http_cgi_instead_of_bcudp() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let config: CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nbackend='retina'\ntransport='udp'\nusername='admin'\npassword='secret'\nhttp_port={port}\n"
+        ))
+        .unwrap();
+        let mut reolink_retina_udp = crate::server::camera_entry(&config, None);
+        reolink_retina_udp.info.is_reolink = true;
+        reolink_retina_udp.info.capabilities.events = true;
+        reolink_retina_udp.control = Some(crate::server::CameraControl {
+            ip: config.ip,
+            username: config.username.clone(),
+            password: config.password,
+            http_port: Some(port),
+        });
+        assert!(!is_reolink_bcudp(&reolink_retina_udp));
+
+        let tcp_config: CameraConfig = toml::from_str(
+            "ip='192.0.2.2'\nbackend='retina'\ntransport='tcp'\nusername='admin'\npassword='secret'\n",
+        )
+        .unwrap();
+        let mut sleep_idle = crate::server::camera_entry(&tcp_config, None);
+        assert!(!is_reolink_bcudp(&sleep_idle));
+        sleep_idle.sleep_when_idle = true;
+        assert!(is_reolink_bcudp(&sleep_idle));
+
+        let accept_thread = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if let Ok((stream, _)) = listener.accept() {
+                    drop(stream);
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        });
+
+        let retina_status = status(&reolink_retina_udp);
+        assert!(
+            retina_status.error.is_some(),
+            "Retina UDP Reolink camera must attempt HTTP CGI rather than short-circuiting as BCUDP"
+        );
+        assert!(
+            accept_thread.join().unwrap(),
+            "Retina UDP Reolink camera must open an HTTP CGI connection instead of skipping HTTP as BCUDP"
+        );
     }
 }

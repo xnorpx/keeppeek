@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { CameraListItem, RecordingEvent } from './types';
 import {
 	EVENT_BROWSER_INITIAL_WINDOW_MS,
+	activeEventBrowserPreset,
 	eventBrowserDayBounds,
+	eventBrowserPresetRange,
 	eventBrowserQueryBounds,
 	eventBrowserRecordKey,
 	eventBrowserSearchParams,
@@ -12,6 +14,7 @@ import {
 	filterEventBrowserRecords,
 	parseEventBrowserFilters,
 	previousEventBrowserWindow,
+	shiftEventBrowserDate,
 	type EventBrowserRecord
 } from './event-browser';
 
@@ -229,5 +232,59 @@ describe('Events browser contract', () => {
 				query: 'missing'
 			})
 		).toEqual({ label: 'Clear “missing” · 1 results', count: 1, update: { query: '' } });
+	});
+
+	it('computes rolling multi-day backwards presets and day steps cleanly', () => {
+		const nowMs = Date.parse('2026-12-06T02:00:00Z');
+		const range7d = eventBrowserPresetRange('7d', nowMs);
+		expect(range7d).toEqual({
+			rangeStartMs: nowMs - 7 * 86_400_000,
+			rangeEndMs: nowMs
+		});
+		expect(activeEventBrowserPreset(range7d, nowMs)).toBe('7d');
+		expect(activeEventBrowserPreset({ rangeStartMs: null, rangeEndMs: null }, nowMs)).toBe('day');
+		const historical24h = {
+			rangeStartMs: nowMs - 15 * 86_400_000,
+			rangeEndMs: nowMs - 14 * 86_400_000
+		};
+		expect(activeEventBrowserPreset(historical24h, nowMs)).toBe('day');
+		expect(shiftEventBrowserDate('2026-12-06', -1)).toBe('2026-12-05');
+		expect(shiftEventBrowserDate('2026-12-05', 1)).toBe('2026-12-06');
+		expect(
+			eventFilterSummary(
+				{
+					date: '2026-12-06',
+					startTime: null,
+					endTime: null,
+					...range7d,
+					cameraId: null,
+					type: null,
+					source: null,
+					zone: null,
+					minimumConfidence: null,
+					image: 'all',
+					query: 'ftp'
+				},
+				nowMs
+			)
+		).toBe('in the last 7 days, matching “ftp”');
+		expect(
+			eventFilterSummary(
+				{
+					date: '2026-11-22',
+					startTime: null,
+					endTime: null,
+					...historical24h,
+					cameraId: null,
+					type: null,
+					source: null,
+					zone: null,
+					minimumConfidence: null,
+					image: 'all',
+					query: ''
+				},
+				nowMs
+			)
+		).toBe('2026-11-21T02:00:00.000Z to 2026-11-22T02:00:00.000Z');
 	});
 });

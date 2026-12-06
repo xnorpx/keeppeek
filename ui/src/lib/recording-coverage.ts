@@ -16,7 +16,12 @@ export type CameraCoverageSummary = {
 
 export function summarizeCamera(camera: CameraRecordingCoverage): CameraCoverageSummary {
 	const requested = camera.streams.filter((stream) => stream.recording_requested);
-	const measured = requested.filter((stream) => stream.playable_fragments > 0);
+	const measured =
+		requested.length > 0
+			? requested.filter((stream) => stream.playable_fragments > 0)
+			: camera.policy === 'event-only'
+				? camera.streams.filter((stream) => stream.playable_fragments > 0)
+				: [];
 	const retentionValues = measured.flatMap((stream) => stream.effective_retention_ms ?? []);
 	return {
 		coveragePercent:

@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ::isapi::management::{AudioChannel, DeviceInfo, Motion, PtzCapabilities, Query};
+use isapi::management::{AudioChannel, DeviceInfo, Motion, PtzCapabilities, Query};
 
 use super::{
     CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, hikvision_client,

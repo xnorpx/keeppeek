@@ -172,7 +172,12 @@ pub(super) fn get_camera_device_settings(
     let camera_id = validate_camera_id(camera_id)?;
     let _ = remaining_timeout(deadline)?;
     let camera = find_camera(state, camera_id)?;
-    let mut snapshot = read_camera_settings(&camera, deadline)?;
+    let mut snapshot = read_camera_settings(
+        &camera,
+        state.battery_wake.as_ref(),
+        state.shutdown_token(),
+        deadline,
+    )?;
     scrub_sensitive_map(&mut snapshot.settings);
     let unsupported = ALL_SECTIONS
         .iter()
@@ -304,8 +309,15 @@ pub(super) fn update_camera_device_settings_classified(
     }
     let camera = find_camera(state, camera_id)?;
     let protocol = detect_protocol(&camera);
-    let mut outcome = match execute_protocol_update(&camera, protocol, requested, dry_run, deadline)
-    {
+    let mut outcome = match execute_protocol_update(
+        &camera,
+        protocol,
+        requested,
+        dry_run,
+        state.battery_wake.as_ref(),
+        state.shutdown_token(),
+        deadline,
+    ) {
         Ok(outcome) => outcome,
         Err(partial) => {
             if !dry_run && !partial.applied_sections.is_empty() {
@@ -552,10 +564,12 @@ fn empty_sections_map() -> Map<String, Value> {
 
 fn read_camera_settings(
     camera: &CameraEntry,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
     match detect_protocol(camera) {
-        CameraProtocol::Reolink => read_reolink_settings(camera, deadline),
+        CameraProtocol::Reolink => read_reolink_settings(camera, battery_wake, shutdown, deadline),
         CameraProtocol::Isapi => read_isapi_settings(camera, deadline),
         CameraProtocol::Dahua => read_dahua_settings(camera, deadline),
         CameraProtocol::Onvif => read_onvif_settings(camera, deadline),
@@ -572,6 +586,8 @@ fn execute_protocol_update(
     protocol: CameraProtocol,
     requested: &Map<String, Value>,
     dry_run: bool,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
     deadline: Instant,
 ) -> Result<UpdateOutcome, PartialWriteError> {
     for section in requested.keys() {
@@ -582,7 +598,9 @@ fn execute_protocol_update(
         }
     }
     match protocol {
-        CameraProtocol::Reolink => update_reolink_settings(camera, requested, dry_run, deadline),
+        CameraProtocol::Reolink => {
+            update_reolink_settings(camera, requested, dry_run, battery_wake, shutdown, deadline)
+        }
         CameraProtocol::Isapi => update_isapi_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Dahua => update_dahua_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Onvif => update_onvif_settings(camera, requested, dry_run, deadline),
@@ -731,12 +749,130 @@ fn open_reolink_client(
 
 fn read_reolink_settings(
     camera: &CameraEntry,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
+    if super::camera_control::is_reolink_bcudp(camera) {
+        return read_reolink_bcudp_settings(camera, battery_wake, shutdown, deadline);
+    }
     let mut client = open_reolink_client(camera, deadline)?;
     let (snapshot, _) = read_reolink_snapshot(&client, deadline)?;
     let _ = client.logout();
     Ok(snapshot)
+}
+
+fn baichuan_probe_options(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<crate::reolink::ReolinkProbeOptions, ControlCommandError> {
+    let timeout = remaining_timeout(deadline)?.min(Duration::from_secs(20));
+    let mut options = crate::reolink::ReolinkProbeOptions::new(
+        camera.configuration.ip,
+        camera.configuration.transport,
+        camera.configuration.username.clone(),
+        camera.configuration.password.clone(),
+    );
+    options.uid = camera
+        .battery_uid
+        .clone()
+        .or_else(|| camera.configuration.uid.clone());
+    options.timeout = timeout;
+    Ok(options)
+}
+
+fn bcudp_settings_to_snapshot(settings: &crate::reolink::BaichuanDeviceSettings) -> DeviceSnapshot {
+    let mut map = empty_sections_map();
+    map.insert(
+        "motion".to_owned(),
+        json!({
+            "enabled": settings.pir.enabled,
+            "sensitivity": settings.pir.sensitivity,
+            "pir": {
+                "supported": settings.pir.supported,
+                "enabled": settings.pir.enabled,
+                "sensitivity": settings.pir.sensitivity,
+                "reduce_false_alarm": settings.pir.reduce_false_alarm,
+                "interval": settings.pir.interval,
+                "error_status": settings.pir.error_status,
+            },
+            "ai_alarm": {
+                "people": {
+                    "supported": settings.ai_people.supported,
+                    "enabled": settings.ai_people.enabled,
+                    "sensitivity": settings.ai_people.sensitivity,
+                    "error_status": settings.ai_people.error_status,
+                },
+                "vehicle": {
+                    "supported": settings.ai_vehicle.supported,
+                    "enabled": settings.ai_vehicle.enabled,
+                    "sensitivity": settings.ai_vehicle.sensitivity,
+                    "error_status": settings.ai_vehicle.error_status,
+                },
+            },
+            "notifications": {
+                "email_enabled": settings.email_task.enabled,
+                "smtp_server": settings.email.smtp_server,
+                "smtp_port": settings.email.smtp_port,
+                "ssl": settings.email.ssl,
+                "ftp_server": settings.ftp.server,
+                "ftp_port": settings.ftp.port,
+                "ftp_only_ftps": settings.ftp.only_ftps,
+                "ftp_mode": settings.ftp.mode,
+                "ftp_stream_type": settings.ftp.stream_type,
+                "ftp_pic_policy": settings.ftp.pic_policy,
+                "ftp_video_policy": settings.ftp.video_policy,
+                "email_task_enabled": settings.email_task.enabled,
+                "ftp_task_enabled": settings.ftp_task.enabled,
+                "push_task_enabled": settings.push_task.enabled,
+            },
+            "battery": {
+                "supported": settings.battery.supported,
+                "percent": settings.battery.percent,
+                "charge_status": settings.battery.charge_status,
+                "temperature_c": settings.battery.temperature_c,
+                "voltage_mv": settings.battery.voltage_mv,
+                "current_ma": settings.battery.current_ma,
+            },
+            "ranges": {
+                "sensitivity": [0, 100],
+                "ai_sensitivity": [0, REOLINK_AI_SENSITIVITY_MAX],
+            },
+        }),
+    );
+    DeviceSnapshot {
+        protocol: CameraProtocol::Reolink,
+        supported_sections: vec!["motion"],
+        settings: map,
+    }
+}
+
+const fn baichuan_motion_patch_from_plan(
+    plan: &ReolinkPlan,
+) -> crate::reolink::BaichuanMotionPatch {
+    crate::reolink::BaichuanMotionPatch {
+        pir_enabled: plan.motion_enabled,
+        pir_sensitivity: plan.motion_sensitivity,
+        ai_people_sensitivity: plan.ai_people_sensitivity,
+        ai_vehicle_sensitivity: plan.ai_vehicle_sensitivity,
+    }
+}
+
+fn read_reolink_bcudp_settings(
+    camera: &CameraEntry,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
+    let options = baichuan_probe_options(camera, deadline)?;
+    let fallback_shutdown = shutdown.is_none().then(crate::shutdown::Shutdown::new);
+    let shutdown_ref = shutdown
+        .or(fallback_shutdown.as_ref())
+        .expect("fallback shutdown initialized when caller shutdown is None");
+    let settings =
+        crate::reolink::read_baichuan_device_settings(&options, battery_wake, shutdown_ref)
+            .map_err(|_| unavailable("Reolink BCUDP settings read failed"))?;
+    Ok(bcudp_settings_to_snapshot(&settings))
 }
 
 fn read_reolink_snapshot(
@@ -955,9 +1091,22 @@ fn update_reolink_settings(
     camera: &CameraEntry,
     requested: &Map<String, Value>,
     dry_run: bool,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
     deadline: Instant,
 ) -> Result<UpdateOutcome, PartialWriteError> {
-    let mut plan = validate_reolink_plan(requested).map_err(PartialWriteError::from_error)?;
+    if super::camera_control::is_reolink_bcudp(camera) {
+        return update_reolink_bcudp_settings(
+            camera,
+            requested,
+            dry_run,
+            battery_wake,
+            shutdown,
+            deadline,
+        );
+    }
+    let mut plan = validate_reolink_plan(requested, REOLINK_MD_SENSITIVITY_MAX)
+        .map_err(PartialWriteError::from_error)?;
     let mut client =
         open_reolink_client(camera, deadline).map_err(PartialWriteError::from_error)?;
     let (before, enc_state) =
@@ -1065,6 +1214,7 @@ fn clear_reolink_section(plan: &mut ReolinkPlan, section: &str) {
 
 fn validate_reolink_plan(
     requested: &Map<String, Value>,
+    max_md_sensitivity: u32,
 ) -> Result<ReolinkPlan, ControlCommandError> {
     let mut plan = ReolinkPlan::default();
     for (section, value) in requested {
@@ -1075,7 +1225,7 @@ fn validate_reolink_plan(
             "encoder" => parse_reolink_encoder_update(obj, &mut plan)?,
             "imaging" => parse_reolink_imaging_update(obj, &mut plan)?,
             "lighting" => parse_reolink_lighting_update(obj, &mut plan)?,
-            "motion" => parse_reolink_motion_update(obj, &mut plan)?,
+            "motion" => parse_reolink_motion_update(obj, max_md_sensitivity, &mut plan)?,
             "osd" => parse_reolink_osd_update(obj, &mut plan)?,
             "time" => parse_reolink_time_update(obj, &mut plan)?,
             "ptz" => parse_reolink_ptz_update(obj, &mut plan)?,
@@ -1083,6 +1233,91 @@ fn validate_reolink_plan(
         }
     }
     Ok(plan)
+}
+
+fn bcudp_section_diff_map(snapshot: &DeviceSnapshot, sections: &[String]) -> Map<String, Value> {
+    let mut map = Map::new();
+    for section in sections {
+        if let Some(value) = snapshot.settings.get(section) {
+            map.insert(section.clone(), value.clone());
+        }
+    }
+    map
+}
+
+fn bcudp_partial_write_error(err: crate::reolink::BaichuanMotionUpdateError) -> PartialWriteError {
+    PartialWriteError::at_section(
+        err.applied_steps,
+        "motion",
+        unavailable(&format!(
+            "Reolink BCUDP motion update failed: {}",
+            err.source
+        )),
+    )
+}
+
+fn update_reolink_bcudp_settings(
+    camera: &CameraEntry,
+    requested: &Map<String, Value>,
+    dry_run: bool,
+    battery_wake: Option<&crate::battery_wake::BatteryWakeHandle>,
+    shutdown: Option<&crate::shutdown::Shutdown>,
+    deadline: Instant,
+) -> Result<UpdateOutcome, PartialWriteError> {
+    let mut plan = validate_reolink_plan(requested, REOLINK_AI_SENSITIVITY_MAX)
+        .map_err(PartialWriteError::from_error)?;
+    filter_reolink_unsupported_sections(&mut plan, &["motion"]);
+    if dry_run {
+        let before = read_reolink_bcudp_settings(camera, battery_wake, shutdown, deadline)
+            .map_err(PartialWriteError::from_error)?;
+        let diff_before = bcudp_section_diff_map(&before, &plan.sections);
+        return Ok(UpdateOutcome {
+            validated: !plan.sections.is_empty(),
+            diff_before,
+            diff_after: plan.diff_after,
+            unsupported: plan.unsupported,
+            applied_sections: plan.sections,
+            verified_settings: Map::new(),
+            warnings: Vec::new(),
+            restart_or_reconnect_expected: false,
+        });
+    }
+    if plan.sections.is_empty() {
+        return Err(PartialWriteError::from_error(ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "none of the requested sections are writable on this Reolink BCUDP camera",
+        )));
+    }
+    let patch = baichuan_motion_patch_from_plan(&plan);
+    let options =
+        baichuan_probe_options(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let fallback_shutdown = shutdown.is_none().then(crate::shutdown::Shutdown::new);
+    let shutdown_ref = shutdown
+        .or(fallback_shutdown.as_ref())
+        .expect("fallback shutdown initialized when caller shutdown is None");
+    let (before_raw, updated_raw) = crate::reolink::apply_baichuan_motion_single_session(
+        &options,
+        &patch,
+        battery_wake,
+        shutdown_ref,
+    )
+    .map_err(bcudp_partial_write_error)?;
+    let before = bcudp_settings_to_snapshot(&before_raw);
+    let after = bcudp_settings_to_snapshot(&updated_raw);
+    let diff_before = bcudp_section_diff_map(&before, &plan.sections);
+    let diff_after = bcudp_section_diff_map(&after, &plan.sections);
+    let (verified, warnings) = collect_verified_sections(Ok(after), &plan.sections);
+    Ok(UpdateOutcome {
+        validated: true,
+        diff_before,
+        diff_after,
+        unsupported: plan.unsupported,
+        applied_sections: plan.sections,
+        verified_settings: verified,
+        warnings,
+        restart_or_reconnect_expected: false,
+    })
 }
 
 fn parse_reolink_encoder_update(
@@ -1289,6 +1524,7 @@ fn parse_reolink_lighting_update(
 
 fn parse_reolink_motion_update(
     obj: &Map<String, Value>,
+    max_md_sensitivity: u32,
     plan: &mut ReolinkPlan,
 ) -> Result<(), ControlCommandError> {
     reject_unknown_keys(
@@ -1302,8 +1538,7 @@ fn parse_reolink_motion_update(
         "motion",
     )?;
     plan.motion_enabled = optional_bool(obj, "enabled")?;
-    plan.motion_sensitivity =
-        optional_u32_range(obj, "sensitivity", 0, REOLINK_MD_SENSITIVITY_MAX)?;
+    plan.motion_sensitivity = optional_u32_range(obj, "sensitivity", 0, max_md_sensitivity)?;
     plan.ai_people_sensitivity =
         optional_u32_range(obj, "ai_people_sensitivity", 0, REOLINK_AI_SENSITIVITY_MAX)?;
     plan.ai_vehicle_sensitivity =
@@ -6309,5 +6544,90 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(bad_fps._http_status, 400);
+    }
+
+    #[test]
+    fn bcudp_device_settings_snapshot_and_motion_patch_map_cleanly() {
+        let mut settings = crate::reolink::BaichuanDeviceSettings::default();
+        settings.pir.supported = true;
+        settings.pir.enabled = Some(true);
+        settings.pir.sensitivity = Some(80);
+        settings.ai_people.supported = true;
+        settings.ai_people.enabled = Some(true);
+        settings.ai_people.sensitivity = Some(65);
+        settings.email.smtp_server = Some("192.0.2.10".to_owned());
+        settings.email.smtp_port = Some(2525);
+        settings.email.ssl = Some(false);
+        settings.ftp.server = Some("192.0.2.10".to_owned());
+        settings.ftp.port = Some(2121);
+        settings.ftp.only_ftps = Some(false);
+        settings.email_task.enabled = Some(true);
+        settings.ftp_task.enabled = Some(true);
+        settings.battery.supported = true;
+        settings.battery.percent = Some(98);
+
+        let snap = bcudp_settings_to_snapshot(&settings);
+        assert_eq!(snap.supported_sections, vec!["motion"]);
+        assert_eq!(snap.settings["motion"]["enabled"], true);
+        assert_eq!(snap.settings["motion"]["sensitivity"], 80);
+        assert_eq!(
+            snap.settings["motion"]["ai_alarm"]["people"]["sensitivity"],
+            65
+        );
+        assert_eq!(snap.settings["motion"]["battery"]["percent"], 98);
+        assert_eq!(
+            snap.settings["motion"]["notifications"]["smtp_server"],
+            "192.0.2.10"
+        );
+        assert_eq!(
+            snap.settings["motion"]["notifications"]["ftp_server"],
+            "192.0.2.10"
+        );
+        assert_eq!(snap.settings["motion"]["notifications"]["ftp_port"], 2121);
+        assert_eq!(
+            snap.settings["motion"]["notifications"]["ftp_only_ftps"],
+            false
+        );
+        assert_eq!(
+            snap.settings["motion"]["ranges"]["sensitivity"],
+            json!([0, 100])
+        );
+
+        let requested = json!({
+            "motion": {
+                "enabled": true,
+                "sensitivity": 75,
+                "ai_people_sensitivity": 85
+            }
+        });
+        let plan = validate_reolink_plan(requested.as_object().unwrap(), 100).unwrap();
+        let patch = baichuan_motion_patch_from_plan(&plan);
+        assert_eq!(patch.pir_enabled, Some(true));
+        assert_eq!(patch.pir_sensitivity, Some(75));
+        assert_eq!(patch.ai_people_sensitivity, Some(85));
+        assert_eq!(patch.ai_vehicle_sensitivity, None);
+
+        let before_snap = bcudp_settings_to_snapshot(&settings);
+        let mut after_settings = settings;
+        after_settings.pir.sensitivity = Some(75);
+        after_settings.ai_people.sensitivity = Some(85);
+        let after_snap = bcudp_settings_to_snapshot(&after_settings);
+        let diff_before = bcudp_section_diff_map(&before_snap, &plan.sections);
+        let diff_after = bcudp_section_diff_map(&after_snap, &plan.sections);
+        assert_eq!(diff_before["motion"]["sensitivity"], 80);
+        assert_eq!(diff_after["motion"]["sensitivity"], 75);
+        assert_eq!(
+            diff_after["motion"]["ai_alarm"]["people"]["sensitivity"],
+            85
+        );
+
+        let partial = bcudp_partial_write_error(crate::reolink::BaichuanMotionUpdateError {
+            applied_steps: vec!["pir".to_owned()],
+            source: anyhow::anyhow!("ai write timed out"),
+        })
+        .into_control_error();
+        assert_eq!(partial._http_status, 503);
+        assert!(partial.message.contains("applied_sections=[pir]"));
+        assert!(partial.message.contains("failed_section=motion"));
     }
 }

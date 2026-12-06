@@ -1,8 +1,16 @@
 import { tick } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import type { CameraListItem } from '$lib/types';
+import type { CameraHealth, CameraListItem } from '$lib/types';
 import '../../app.css';
+
+const controlClientMock = vi.hoisted(() => ({
+	openStoredMedia: vi.fn()
+}));
+
+vi.mock('$lib/control-context', () => ({
+	useControlClient: () => controlClientMock
+}));
 
 vi.mock('$lib/stream-peer-context', () => ({
 	useLivePeer: () => ({
@@ -143,5 +151,179 @@ describe('Peek wall tile presentation', () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('renders sleeping battery state without a video element and invokes toggle callbacks', async () => {
+		const sleepingHealth: CameraHealth = {
+			id: 'front',
+			ip: '192.0.2.1',
+			name: 'Argus Solar',
+			manufacturer: null,
+			model: null,
+			firmware_version: null,
+			backend: 'reo-proto',
+			transport: 'udp',
+			state: 'stopped',
+			reason: 'battery_sleeping',
+			reason_codes: ['battery_sleeping'],
+			detail: 'Battery camera is registered and sleeping',
+			lifecycle: null,
+			last_error: null,
+			configured_profiles: [],
+			dimensions: {
+				configured: true,
+				expected: true,
+				configured_video_streams: 2,
+				connected_video_streams: 0,
+				reporting_video_streams: 0,
+				fresh_video_streams: 0,
+				decodable_video_streams: 0,
+				configured_video_stream_ids: ['main', 'sub'],
+				connected_video_stream_ids: [],
+				reporting_video_stream_ids: [],
+				fresh_video_stream_ids: [],
+				decodable_video_stream_ids: [],
+				transport_connected: false,
+				latest_report_at_ms: null,
+				report_age_ms: null,
+				frames_fresh: false,
+				decodable: false,
+				recent_reconnects: 0,
+				recent_drops: 0,
+				recent_errors: 0,
+				recording_requested: false,
+				recording_video_streams: 0,
+				recording_streams_progressing: 0,
+				recording_video_stream_ids: [],
+				recording_progressing_stream_ids: [],
+				recording_progressing: null,
+				recording_progress_age_ms: null,
+				session_duration_ms: null,
+				recorded_main_duration_ms: 0,
+				recorded_sub_duration_ms: 0,
+				recorded_total_duration_ms: 0,
+				battery_configured: true,
+				battery_registered: null,
+				battery_last_seen_age_ms: null,
+				battery_wake_pending_age_ms: null,
+				battery_sleeping: true
+			},
+			streams: []
+		};
+		const onToggle = vi.fn();
+		const onFocus = vi.fn();
+		const { container, rerender } = await render(PeekCameraTile, {
+			camera,
+			health: sleepingHealth,
+			stream: 'sub',
+			batteryCamera: true,
+			batterySleeping: true,
+			fallbackFrameUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+			onbatterysleeptoggle: onToggle,
+			onfocus: onFocus
+		});
+
+		expect(container.querySelector('video')).toBeNull();
+		expect(container.querySelector('[data-peek-battery-sleeping="true"]')).not.toBeNull();
+		expect(container.querySelector('[data-peek-sleeping-frame]')).not.toBeNull();
+		expect(container.textContent).toContain('SLEEPING');
+		expect(container.querySelector('[data-peek-focus="front"]')).not.toBeNull();
+
+		const wakeButton = container.querySelector<HTMLButtonElement>(
+			'[data-peek-battery-toggle="front"]'
+		)!;
+		expect(wakeButton.textContent).toContain('Wake');
+		expect(wakeButton.getAttribute('aria-pressed')).toBeNull();
+		wakeButton.click();
+		expect(onToggle).toHaveBeenCalledWith('front');
+
+		await rerender({ batterySleeping: false });
+		expect(container.querySelector('video')).not.toBeNull();
+		const sleepButton = container.querySelector<HTMLButtonElement>(
+			'[data-peek-battery-toggle="front"]'
+		)!;
+		expect(sleepButton.textContent).toContain('Sleep');
+		expect(sleepButton.getAttribute('aria-pressed')).toBeNull();
+		sleepButton.click();
+		expect(onToggle).toHaveBeenCalledTimes(2);
+	});
+
+	it('plays active event clips inline on a sleeping tile and returns to sleeping when ended', async () => {
+		controlClientMock.openStoredMedia.mockReset();
+		controlClientMock.openStoredMedia.mockResolvedValue({
+			id: 'clip-1',
+			sourceId: 'front',
+			streamId: 'main',
+			url: 'blob:battery-event-clip',
+			anchorTimeMs: Date.UTC(2026, 0, 1, 12, 0, 0),
+			initialOffsetSeconds: 0,
+			error: null,
+			onError: () => () => {},
+			observe: vi.fn(),
+			close: vi.fn(async () => undefined)
+		});
+		const onClipEnded = vi.fn();
+		const eventClip = {
+			eventId: 'ftp-clip-1',
+			eventType: 'person',
+			startTimeMs: Date.UTC(2026, 0, 1, 12, 0, 0),
+			endTimeMs: Date.UTC(2026, 0, 1, 12, 0, 12)
+		};
+		const { container, rerender } = await render(PeekCameraTile, {
+			camera,
+			stream: 'sub',
+			batteryCamera: true,
+			batterySleeping: true,
+			fallbackFrameUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+			activeEventClip: eventClip,
+			oneventclipended: onClipEnded,
+			onfocus: vi.fn()
+		});
+
+		expect(container.querySelector('[data-peek-battery-event-clip="ftp-clip-1"]')).not.toBeNull();
+		expect(container.textContent).toContain('EVENT · PERSON');
+		await vi.waitFor(() => expect(container.querySelector('video')).not.toBeNull());
+
+		container.querySelector('video')!.dispatchEvent(new Event('ended'));
+		expect(onClipEnded).toHaveBeenCalledWith('front', 'ftp-clip-1', undefined);
+
+		await rerender({ activeEventClip: null });
+		expect(container.querySelector('[data-peek-battery-event-clip]')).toBeNull();
+		expect(container.querySelector('[data-peek-battery-sleeping="true"]')).not.toBeNull();
+	});
+
+	it('does not paint starting or degraded overlays over a sleeping battery tile', async () => {
+		const startingWhileSleeping: CameraHealth = {
+			id: 'front',
+			ip: '192.0.2.1',
+			name: 'Argus Solar',
+			manufacturer: null,
+			model: null,
+			firmware_version: null,
+			backend: 'reo-proto',
+			transport: 'udp',
+			state: 'starting',
+			reason: 'battery_sleeping',
+			detail: 'Starting background wake',
+			lifecycle: null,
+			last_error: null,
+			configured_profiles: [],
+			streams: []
+		};
+		const { container, rerender } = await render(PeekCameraTile, {
+			camera,
+			health: startingWhileSleeping,
+			stream: 'sub',
+			batteryCamera: true,
+			batterySleeping: true,
+			onfocus: vi.fn()
+		});
+
+		expect(container.querySelector('[data-peek-camera-region="evidence"]')).toBeNull();
+
+		await rerender({
+			health: { ...startingWhileSleeping, state: 'degraded', detail: '15% frames dropped' }
+		});
+		expect(container.querySelector('[data-peek-camera-region="evidence"]')).toBeNull();
 	});
 });

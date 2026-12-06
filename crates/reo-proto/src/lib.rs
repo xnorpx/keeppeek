@@ -373,3 +373,9 @@ pub const COMMAND_SIREN_CONTROL: u32 = 547;
 
 /// Auto-tracking coordinate push event.
 pub const COMMAND_COORDINATE_INFO: u32 = 723;
+
+/// Baichuan local webhook config read (`<HaCfg>`).
+pub const COMMAND_HA_CFG_READ: u32 = 806;
+
+/// Baichuan local webhook config write (`<HaCfg>`).
+pub const COMMAND_HA_CFG_WRITE: u32 = 807;
