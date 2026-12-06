@@ -222,8 +222,10 @@ pub(super) fn forget_removed_audio(state: &ServerState, source_id: &str) {
     if camera.info.is_reolink {
         camera.reolink_talk_permitted = false;
         camera.reolink_profile_verified = false;
+        camera.reolink_talk_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
         camera.info.capabilities.quick_replies.clear();
         camera.info.capabilities.chimes.clear();
+        camera.info.capabilities.doorbell = Default::default();
     }
     state.talkback.retire_source(source_id, &state.webrtc);
     drop(entries);
@@ -245,6 +247,7 @@ fn apply_audio_capabilities(
     }) {
         let before = camera.speaker_available();
         let before_audio = camera.info.capabilities.audio;
+        let before_doorbell = camera.info.capabilities.doorbell;
         let different_assets = |previous: &[crate::cameras::CameraAudioAsset],
                                 next: &[(String, String)]| {
             !previous
@@ -261,6 +264,7 @@ fn apply_audio_capabilities(
         camera.reolink_talk_permitted = capabilities.talkback;
         if !camera.reolink_talk_permitted {
             camera.reolink_profile_verified = false;
+            camera.reolink_talk_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
         }
         capabilities.apply_audio_assets(&mut camera.info.capabilities);
         if before && !camera.speaker_available() {
@@ -268,7 +272,8 @@ fn apply_audio_capabilities(
         }
         let changed = assets_changed
             || before != camera.speaker_available()
-            || before_audio != camera.info.capabilities.audio;
+            || before_audio != camera.info.capabilities.audio
+            || before_doorbell != camera.info.capabilities.doorbell;
         drop(cameras);
         if changed {
             state.webrtc.refresh_camera_capabilities(&previous.info.id);

@@ -22,8 +22,18 @@ import {
 	StopTalkbackSchema,
 	TalkbackTargetSchema,
 	AllTalkbackTargetsSchema,
+	DoorbellAutoReplySchema,
+	ForceStopTalkbackSchema,
+	GetChimeSettingsSchema,
+	GetDoorbellSettingsSchema,
+	HardwiredChimeType,
+	SetChimeSettingsSchema,
+	SetDoorbellSettingsSchema,
+	TalkbackDuplexMode,
 	UnsubscribeSchema,
 	VideoQuality,
+	type ChimeSettingsResult,
+	type DoorbellSettingsResult,
 	type Ok,
 	type Request,
 	type SubscribeMedia,
@@ -119,23 +129,69 @@ export type LivePeerTrack = {
 
 export type TalkbackTargetSelection = { sourceId: string } | { groupId: string } | { all: true };
 
+export type DoorbellCapabilityFlags = {
+	autoReply: boolean;
+	doorbellVolumes: boolean;
+	buttonSound: boolean;
+	doorbellLed: boolean;
+	chimeSettings: boolean;
+	hardwiredChime: boolean;
+};
+
 export type CameraAudioAssets = {
 	twoWayAudio: boolean;
+	talkbackDuplex?: 'unspecified' | 'half' | 'full';
 	quickReplies: ReadonlyArray<{ id: string; label: string }>;
 	chimes: ReadonlyArray<{ id: string; label: string }>;
+	doorbell?: DoorbellCapabilityFlags;
 };
+
+function mapTalkbackDuplex(mode: TalkbackDuplexMode): 'unspecified' | 'half' | 'full' {
+	if (mode === TalkbackDuplexMode.HALF_DUPLEX) return 'half';
+	if (mode === TalkbackDuplexMode.FULL_DUPLEX) return 'full';
+	return 'unspecified';
+}
+
+function mapDoorbellFlags(
+	doorbell: NonNullable<CameraInfo['deviceCapabilities']>['doorbell']
+): DoorbellCapabilityFlags | undefined {
+	if (!doorbell) return undefined;
+	const any =
+		doorbell.autoReply ||
+		doorbell.doorbellVolumes ||
+		doorbell.buttonSound ||
+		doorbell.doorbellLed ||
+		doorbell.chimeSettings ||
+		doorbell.hardwiredChime;
+	if (!any) return undefined;
+	return {
+		autoReply: doorbell.autoReply,
+		doorbellVolumes: doorbell.doorbellVolumes,
+		buttonSound: doorbell.buttonSound,
+		doorbellLed: doorbell.doorbellLed,
+		chimeSettings: doorbell.chimeSettings,
+		hardwiredChime: doorbell.hardwiredChime
+	};
+}
 
 function audioAssets(camera: CameraInfo): CameraAudioAssets | undefined {
 	const device = camera.deviceCapabilities;
-	if (!device || (!device.twoWayAudio && !device.quickReplies.length && !device.chimes.length))
+	const doorbell = mapDoorbellFlags(device?.doorbell);
+	if (
+		!device ||
+		(!device.twoWayAudio && !device.quickReplies.length && !device.chimes.length && !doorbell)
+	)
 		return undefined;
+	const talkbackDuplex = mapTalkbackDuplex(device.talkbackDuplex);
 	return {
 		twoWayAudio: device.twoWayAudio,
+		...(talkbackDuplex !== 'unspecified' ? { talkbackDuplex } : {}),
 		quickReplies: device.quickReplies.map((asset) => ({
 			id: asset.assetId,
 			label: asset.displayName
 		})),
-		chimes: device.chimes.map((asset) => ({ id: asset.assetId, label: asset.displayName }))
+		chimes: device.chimes.map((asset) => ({ id: asset.assetId, label: asset.displayName })),
+		...(doorbell ? { doorbell } : {})
 	};
 }
 
@@ -439,6 +495,19 @@ export class LivePeer {
 		});
 	}
 
+	forceStopTalkback(): Promise<void> {
+		return this.enqueueCommand(async () => {
+			this.talkbackError = null;
+			this.releaseMicrophone();
+			await this.request({
+				case: 'talkbackCommand',
+				value: create(TalkbackCommandSchema, {
+					action: { case: 'forceStop', value: create(ForceStopTalkbackSchema) }
+				})
+			});
+		});
+	}
+
 	private receiveTalkbackState(state: TalkbackState): void {
 		const microphone = this.#microphone;
 		if (
@@ -499,6 +568,129 @@ export class LivePeer {
 		});
 	}
 
+	getDoorbellSettings(sourceId: string): Promise<DoorbellSettingsResult> {
+		return this.enqueueCommand(async () => {
+			const result = await this.request({
+				case: 'cameraControlCommand',
+				value: create(CameraControlCommandSchema, {
+					action: {
+						case: 'getDoorbellSettings',
+						value: create(GetDoorbellSettingsSchema, { sourceId })
+					}
+				})
+			});
+			if (result.case !== 'doorbellSettingsResult') {
+				throw new Error('Unexpected doorbell settings response.');
+			}
+			return result.value;
+		});
+	}
+
+	setDoorbellSettings(
+		sourceId: string,
+		update: {
+			autoReply?: { enabled: boolean; fileId: string; timeoutSecs: number };
+			talkAndReplyVolume?: number;
+			visitorVolume?: number;
+			speakerVolume?: number;
+			buttonSoundEnabled?: boolean;
+			indicatorLedEnabled?: boolean;
+		}
+	): Promise<DoorbellSettingsResult> {
+		return this.enqueueCommand(async () => {
+			const result = await this.request({
+				case: 'cameraControlCommand',
+				value: create(CameraControlCommandSchema, {
+					action: {
+						case: 'setDoorbellSettings',
+						value: create(SetDoorbellSettingsSchema, {
+							sourceId,
+							...(update.autoReply
+								? { autoReply: create(DoorbellAutoReplySchema, update.autoReply) }
+								: {}),
+							...(update.talkAndReplyVolume !== undefined
+								? { talkAndReplyVolume: update.talkAndReplyVolume }
+								: {}),
+							...(update.visitorVolume !== undefined
+								? { visitorVolume: update.visitorVolume }
+								: {}),
+							...(update.speakerVolume !== undefined
+								? { speakerVolume: update.speakerVolume }
+								: {}),
+							...(update.buttonSoundEnabled !== undefined
+								? { buttonSoundEnabled: update.buttonSoundEnabled }
+								: {}),
+							...(update.indicatorLedEnabled !== undefined
+								? { indicatorLedEnabled: update.indicatorLedEnabled }
+								: {})
+						})
+					}
+				})
+			});
+			if (result.case !== 'doorbellSettingsResult') {
+				throw new Error('Unexpected doorbell settings response.');
+			}
+			return result.value;
+		});
+	}
+
+	getChimeSettings(sourceId: string, chimeId?: string): Promise<ChimeSettingsResult> {
+		return this.enqueueCommand(async () => {
+			const result = await this.request({
+				case: 'cameraControlCommand',
+				value: create(CameraControlCommandSchema, {
+					action: {
+						case: 'getChimeSettings',
+						value: create(GetChimeSettingsSchema, {
+							sourceId,
+							...(chimeId ? { chimeId } : {})
+						})
+					}
+				})
+			});
+			if (result.case !== 'chimeSettingsResult') {
+				throw new Error('Unexpected chime settings response.');
+			}
+			return result.value;
+		});
+	}
+
+	setChimeSettings(
+		sourceId: string,
+		update: {
+			chimeId?: string;
+			volume?: number;
+			ledEnabled?: boolean;
+			silentSecs?: number;
+			hardwiredChimeType?: HardwiredChimeType;
+		}
+	): Promise<ChimeSettingsResult> {
+		return this.enqueueCommand(async () => {
+			const result = await this.request({
+				case: 'cameraControlCommand',
+				value: create(CameraControlCommandSchema, {
+					action: {
+						case: 'setChimeSettings',
+						value: create(SetChimeSettingsSchema, {
+							sourceId,
+							...(update.chimeId ? { chimeId: update.chimeId } : {}),
+							...(update.volume !== undefined ? { volume: update.volume } : {}),
+							...(update.ledEnabled !== undefined ? { ledEnabled: update.ledEnabled } : {}),
+							...(update.silentSecs !== undefined ? { silentSecs: update.silentSecs } : {}),
+							...(update.hardwiredChimeType !== undefined
+								? { hardwiredChimeType: update.hardwiredChimeType }
+								: {})
+						})
+					}
+				})
+			});
+			if (result.case !== 'chimeSettingsResult') {
+				throw new Error('Unexpected chime settings response.');
+			}
+			return result.value;
+		});
+	}
+
 	resumeAudioPlayback(): Promise<void> {
 		return this.#audioContext?.state === 'suspended'
 			? this.#audioContext.resume()
@@ -526,15 +718,16 @@ export class LivePeer {
 		this.replaceTrack(cameraId, { status: 'unavailable' });
 	}
 
-	private enqueueCommand(task: () => Promise<void>): Promise<void> {
+	private async enqueueCommand<T>(task: () => Promise<T>): Promise<T> {
 		const owner = this.#peer;
-		return this.enqueue(async () => {
+		let output!: T;
+		await this.enqueue(async () => {
 			try {
 				if (!owner) throw new Error('Connect to live view before sending this command.');
 				if (owner !== this.#peer)
 					throw new Error('The live connection changed. Send the command again if needed.');
 				this.talkbackError = null;
-				await task();
+				output = await task();
 			} catch (error) {
 				const failure =
 					owner && owner !== this.#peer
@@ -547,6 +740,7 @@ export class LivePeer {
 				throw failure;
 			}
 		});
+		return output;
 	}
 
 	private isAccessDenied(error: unknown): boolean {

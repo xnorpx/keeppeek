@@ -143,6 +143,62 @@ fn control_commands() -> Vec<(&'static str, control_request::Command, AccessRole
             AccessRole::Administrator,
         ),
         (
+            "talk_force_stop",
+            C::TalkbackCommand(proto::TalkbackCommand {
+                action: Some(proto::talkback_command::Action::ForceStop(
+                    proto::ForceStopTalkback {},
+                )),
+            }),
+            AccessRole::Administrator,
+        ),
+        (
+            "get_doorbell_settings",
+            C::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(proto::camera_control_command::Action::GetDoorbellSettings(
+                    proto::GetDoorbellSettings {
+                        source_id: "front".into(),
+                    },
+                )),
+            }),
+            AccessRole::User,
+        ),
+        (
+            "set_doorbell_settings",
+            C::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(proto::camera_control_command::Action::SetDoorbellSettings(
+                    proto::SetDoorbellSettings {
+                        source_id: "front".into(),
+                        ..Default::default()
+                    },
+                )),
+            }),
+            AccessRole::Administrator,
+        ),
+        (
+            "get_chime_settings",
+            C::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(proto::camera_control_command::Action::GetChimeSettings(
+                    proto::GetChimeSettings {
+                        source_id: "front".into(),
+                        chime_id: None,
+                    },
+                )),
+            }),
+            AccessRole::User,
+        ),
+        (
+            "set_chime_settings",
+            C::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(proto::camera_control_command::Action::SetChimeSettings(
+                    proto::SetChimeSettings {
+                        source_id: "front".into(),
+                        ..Default::default()
+                    },
+                )),
+            }),
+            AccessRole::Administrator,
+        ),
+        (
             "export",
             C::ExportCommand(proto::ExportCommand::default()),
             AccessRole::Administrator,

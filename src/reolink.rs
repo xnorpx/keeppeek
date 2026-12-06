@@ -415,6 +415,19 @@ impl BaichuanTransport for UdpBaichuanTransport {
         }
     }
 
+    // UNTESTED ON HARDWARE: BCUDP talkback has not been tested against a physical Reolink
+    // battery doorbell. Queues non-blocking talk frames onto the active BCUDP pump.
+    fn offer_speaker_packet(&mut self, data: &[u8]) -> anyhow::Result<bool> {
+        if self.stop_requested.load(Ordering::Acquire) {
+            anyhow::bail!("BCUDP socket thread stopped");
+        }
+        match self.commands.try_send(UdpCommand::Payload(data.to_vec())) {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => anyhow::bail!("BCUDP socket thread stopped"),
+        }
+    }
+
     fn close(&mut self) -> anyhow::Result<()> {
         self.stop()
     }
@@ -818,7 +831,12 @@ impl ReolinkLoop {
             .wake_registry
             .as_ref()
             .is_some_and(|registry| registry.is_wake_active(self.camera_ip));
-        viewer_active || wake_active
+        // UNTESTED ON HARDWARE: keeps a woken battery camera online while talkback is armed.
+        let talkback_active = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.talkback_is_armed(&self.camera_ip.to_string()));
+        viewer_active || wake_active || talkback_active
     }
 
     fn close_session_cleanly(
@@ -2398,5 +2416,26 @@ mod tests {
         // Subsequent poll iterations while sleeping must not emit duplicate BatterySleeping events.
         loop_.enter_idle_sleep(&mut streams, &mut was_sleeping, &mut needs_sleep_reset);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn udp_transport_offers_nonblocking_speaker_packets_and_keeps_talkback_awake() {
+        let (command_tx, command_rx) = mpsc::sync_channel(1);
+        let (_payload_tx, payload_rx) = mpsc::sync_channel(1);
+        let mut udp = UdpBaichuanTransport {
+            commands: command_tx,
+            payloads: payload_rx,
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        assert!(udp.offer_speaker_packet(b"adpcm-1").unwrap());
+        // Full queue sheds rather than blocking control/media loop.
+        assert!(!udp.offer_speaker_packet(b"adpcm-2").unwrap());
+        let Ok(UdpCommand::Payload(first)) = command_rx.try_recv() else {
+            panic!("expected queued UDP speaker payload");
+        };
+        assert_eq!(first, b"adpcm-1");
+        udp.stop_requested.store(true, Ordering::Release);
+        assert!(udp.offer_speaker_packet(b"after-stop").is_err());
     }
 }

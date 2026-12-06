@@ -17,21 +17,26 @@ impl ServerState {
             return;
         };
         if !camera.reolink_talk_permitted {
-            self.apply_reolink_speaker(&camera, false);
+            self.apply_reolink_speaker(&camera, None);
             return;
         }
         let address = SocketAddr::new(config.ip, crate::cameras::BAICHUAN_PORT);
-        let compatible = crate::reolink::speaker_probe::compatible(
+        let duplex = crate::reolink::speaker_probe::probe(
             address,
             &config.username,
             &config.password,
             channel,
         )
-        .unwrap_or(false);
-        self.apply_reolink_speaker(&camera, compatible);
+        .ok()
+        .flatten();
+        self.apply_reolink_speaker(&camera, duplex);
     }
 
-    fn apply_reolink_speaker(&self, previous: &CameraEntry, compatible: bool) {
+    fn apply_reolink_speaker(
+        &self,
+        previous: &CameraEntry,
+        duplex: Option<crate::cameras::TalkbackDuplexMode>,
+    ) {
         let mut entries = self
             .cameras
             .write()
@@ -43,11 +48,19 @@ impl ServerState {
             return;
         };
         let before = camera.speaker_available();
-        camera.reolink_profile_verified = compatible && camera.reolink_talk_permitted;
+        let before_duplex = camera.reolink_talk_duplex;
+        let verified = duplex.is_some() && camera.reolink_talk_permitted;
+        camera.reolink_profile_verified = verified;
+        camera.reolink_talk_duplex = if verified {
+            duplex.unwrap_or_default()
+        } else {
+            crate::cameras::TalkbackDuplexMode::Unknown
+        };
         if before && !camera.speaker_available() {
             self.talkback.retire_source(&camera.info.id, &self.webrtc);
         }
-        let changed = before != camera.speaker_available();
+        let changed =
+            before != camera.speaker_available() || before_duplex != camera.reolink_talk_duplex;
         drop(entries);
         if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
@@ -108,11 +121,12 @@ mod tests {
                 },
             );
         };
-        state.apply_reolink_speaker(&current, true);
+        let full = Some(crate::cameras::TalkbackDuplexMode::FullDuplex);
+        state.apply_reolink_speaker(&current, full);
         assert!(!advertised());
         cgi(&current, true);
         assert!(!advertised());
-        state.apply_reolink_speaker(&current, true);
+        state.apply_reolink_speaker(&current, full);
         assert!(advertised());
         cgi(&current, false);
         cgi(&current, true);
@@ -121,11 +135,11 @@ mod tests {
         state.upsert_camera(crate::server::camera_entry(&config, None));
         let replacement = state.camera(&current.info.id).unwrap();
         cgi(&replacement, true);
-        state.apply_reolink_speaker(&current, true);
+        state.apply_reolink_speaker(&current, full);
         assert!(!advertised());
-        state.apply_reolink_speaker(&replacement, true);
+        state.apply_reolink_speaker(&replacement, full);
         assert!(advertised());
-        state.apply_reolink_speaker(&replacement, false);
+        state.apply_reolink_speaker(&replacement, None);
         assert!(!advertised());
         config.transport = CameraTransport::Udp;
         assert!(crate::keeppeek::powered_reolink_channel(&config, true).is_none());
@@ -161,7 +175,10 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                state.apply_reolink_speaker(&entry, true);
+                state.apply_reolink_speaker(
+                    &entry,
+                    Some(crate::cameras::TalkbackDuplexMode::FullDuplex),
+                );
             }
             let command = proto::TalkbackCommand {
                 action: Some(proto::talkback_command::Action::Start(
@@ -182,7 +199,7 @@ mod tests {
                 "CGI permission" => {
                     super::super::apply_audio_capabilities(&state, &entry, Default::default());
                 }
-                "native profile" => state.apply_reolink_speaker(&entry, false),
+                "native profile" => state.apply_reolink_speaker(&entry, None),
                 "camera replacement" => {
                     let mut replacement = entry.configuration;
                     replacement.username = "new-camera".to_owned();
@@ -190,14 +207,17 @@ mod tests {
                 }
                 _ => {
                     super::super::forget_removed_audio(&state, &entry.info.id);
-                    state.apply_reolink_speaker(&entry, true);
+                    state.apply_reolink_speaker(
+                        &entry,
+                        Some(crate::cameras::TalkbackDuplexMode::FullDuplex),
+                    );
                     assert!(!state.camera(&entry.info.id).unwrap().speaker_available());
                 }
             }
             assert!(!live.talkback_is_armed("127.0.0.1"), "{change}");
             assert!(live.talkback_is_armed("192.0.2.10"), "{change}");
             let last = state.camera("192.0.2.10").unwrap();
-            state.apply_reolink_speaker(&last, false);
+            state.apply_reolink_speaker(&last, None);
             assert!(!live.talkback_is_armed("192.0.2.10"), "{change}");
         }
     }

@@ -68,6 +68,7 @@ fn canary_cameras() -> Vec<CameraInfo> {
                     display_name: "CANARY_ASSET_LABEL".to_owned(),
                 }],
                 chimes: Vec::new(),
+                ..CameraCapabilities::default()
             },
             profiles: vec![ProfileSummary {
                 name: "CANARY_PROFILE_NAME".to_owned(),

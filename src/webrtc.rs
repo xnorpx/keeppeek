@@ -5296,6 +5296,10 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
                     | crate::api::proto::camera_control_command::Action::SetMotionDetection(_)
                     | crate::api::proto::camera_control_command::Action::PlayQuickReply(_)
                     | crate::api::proto::camera_control_command::Action::PlayChime(_)
+                    | crate::api::proto::camera_control_command::Action::GetDoorbellSettings(_)
+                    | crate::api::proto::camera_control_command::Action::SetDoorbellSettings(_)
+                    | crate::api::proto::camera_control_command::Action::GetChimeSettings(_)
+                    | crate::api::proto::camera_control_command::Action::SetChimeSettings(_)
             )
         ),
         Some(crate::api::proto::request::Command::CameraConfigurationCommand(command)) => {
@@ -8548,8 +8552,9 @@ mod tests {
     #[test]
     fn blocking_camera_control_actions_run_as_background_and_snapshot_slots_support_multi_tile() {
         use crate::api::proto::{
-            CameraControlCommand, GetCameraSnapshot, GetMotionDetection, PlayChime, PlayQuickReply,
-            Request, SetMotionDetection, camera_control_command::Action, request,
+            CameraControlCommand, GetCameraSnapshot, GetChimeSettings, GetDoorbellSettings,
+            GetMotionDetection, PlayChime, PlayQuickReply, Request, SetChimeSettings,
+            SetDoorbellSettings, SetMotionDetection, camera_control_command::Action, request,
         };
 
         for action in [
@@ -8558,6 +8563,10 @@ mod tests {
             Action::SetMotionDetection(SetMotionDetection::default()),
             Action::PlayQuickReply(PlayQuickReply::default()),
             Action::PlayChime(PlayChime::default()),
+            Action::GetDoorbellSettings(GetDoorbellSettings::default()),
+            Action::SetDoorbellSettings(SetDoorbellSettings::default()),
+            Action::GetChimeSettings(GetChimeSettings::default()),
+            Action::SetChimeSettings(SetChimeSettings::default()),
         ] {
             assert!(is_background_control_request(&Request {
                 request_id: 4,

@@ -1,6 +1,7 @@
 //! Read-only Baichuan discovery. A camera may reject this query when no external stream is open.
 //! A short separate TCP connection keeps that rejection isolated from live media and recording.
 
+use crate::cameras::TalkbackDuplexMode;
 use reo_proto::{
     EncryptionMode, LoginParams,
     session::{BcSession, BcSessionConfig, Command, Event, Input, Output},
@@ -19,18 +20,30 @@ const BUFFER_BYTES: usize = 16 * 1024;
 mod tests;
 
 enum ProbeOutcome {
-    Resolved(bool),
+    Resolved(Option<TalkbackDuplexMode>),
     NeedsExternStream,
 }
 
+#[cfg(test)]
 pub fn compatible(
     address: SocketAddr,
     username: &str,
     password: &str,
     channel: u8,
 ) -> anyhow::Result<bool> {
+    probe(address, username, password, channel).map(|mode| mode.is_some())
+}
+
+/// Probes Baichuan `TalkAbility` and returns the negotiated duplex capability.
+/// Half-duplex reporting is UNTESTED ON HARDWARE.
+pub fn probe(
+    address: SocketAddr,
+    username: &str,
+    password: &str,
+    channel: u8,
+) -> anyhow::Result<Option<TalkbackDuplexMode>> {
     if username.len() > reo_proto::USERNAME_CAP || password.len() > reo_proto::PASSWORD_CAP {
-        return Ok(false);
+        return Ok(None);
     }
     let deadline = Instant::now() + DEADLINE;
     match probe_with_mode(address, username, password, channel, false, deadline)? {
@@ -38,8 +51,8 @@ pub fn compatible(
         ProbeOutcome::NeedsExternStream => {
             match probe_with_mode(address, username, password, channel, true, deadline) {
                 Ok(ProbeOutcome::Resolved(supported)) => Ok(supported),
-                Ok(ProbeOutcome::NeedsExternStream) => Ok(false),
-                Err(error) if is_clean_probe_reject(&error) => Ok(false),
+                Ok(ProbeOutcome::NeedsExternStream) => Ok(None),
+                Err(error) if is_clean_probe_reject(&error) => Ok(None),
                 Err(error) => Err(error),
             }
         }
@@ -118,7 +131,7 @@ fn read_probe_socket(
 ) -> anyhow::Result<Option<ProbeOutcome>> {
     // A metadata peer gets one login handshake, optional external handle, and one small ability document.
     if *received == BUFFER_BYTES * 4 {
-        return Ok(Some(ProbeOutcome::Resolved(false)));
+        return Ok(Some(ProbeOutcome::Resolved(None)));
     }
     let limit = BUFFER_BYTES.min(BUFFER_BYTES * 4 - *received);
     socket.set_read_timeout(Some(remaining))?;
@@ -140,7 +153,7 @@ fn read_probe_socket(
         return Ok(Some(if queried && !subscribe_extern {
             ProbeOutcome::NeedsExternStream
         } else {
-            ProbeOutcome::Resolved(false)
+            ProbeOutcome::Resolved(None)
         }));
     }
     *received += size;
@@ -191,15 +204,25 @@ fn handle_probe_event(
             state.queried = true;
         }
         Event::ReadTalkAbility(ability) if state.queried => {
-            return Ok(Some(ProbeOutcome::Resolved(
-                super::speaker::select_profile(*ability, state.channel).is_ok(),
-            )));
+            let mode = super::speaker::select_profile(*ability, state.channel)
+                .ok()
+                .map(|config| {
+                    if config.is_full_duplex() {
+                        TalkbackDuplexMode::FullDuplex
+                    } else if reo_proto::talk::is_half_duplex_mode(&config.duplex) {
+                        // UNTESTED ON HARDWARE: half-duplex talkback handling.
+                        TalkbackDuplexMode::HalfDuplex
+                    } else {
+                        TalkbackDuplexMode::Unknown
+                    }
+                });
+            return Ok(Some(ProbeOutcome::Resolved(mode)));
         }
         Event::CommandFailed { .. } if state.queried && !state.subscribe_extern => {
             return Ok(Some(ProbeOutcome::NeedsExternStream));
         }
         Event::LoginFailed(_) | Event::CommandFailed { .. } | Event::SessionTimeout => {
-            return Ok(Some(ProbeOutcome::Resolved(false)));
+            return Ok(Some(ProbeOutcome::Resolved(None)));
         }
         _ => {}
     }
@@ -216,7 +239,7 @@ fn probe_with_mode(
 ) -> anyhow::Result<ProbeOutcome> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Ok(ProbeOutcome::Resolved(false));
+        return Ok(ProbeOutcome::Resolved(None));
     }
     let (mut socket, mut session) =
         open_probe_session(address, username, password, channel, remaining)?;
@@ -238,7 +261,7 @@ fn probe_with_mode(
                 &mut buffer,
                 state.extern_stream_id,
             );
-            return Ok(ProbeOutcome::Resolved(false));
+            return Ok(ProbeOutcome::Resolved(None));
         }
         match session.poll_output(&mut buffer)? {
             Output::TcpSend { data } => {

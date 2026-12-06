@@ -17,6 +17,15 @@ const MAX_AGE: Duration = Duration::from_millis(250);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TalkbackTelemetry {
+    pub blocks_sent: u64,
+    pub dropped_samples: u64,
+    pub underruns: u64,
+    pub reset_timeouts: u64,
+    pub duplex: crate::cameras::TalkbackDuplexMode,
+}
+
 pub(super) struct Talkback {
     channel: u8,
     stream_id: Option<u32>,
@@ -29,6 +38,7 @@ pub(super) struct Talkback {
     blocks: Option<SpeakerBlocks>,
     ready: bool,
     sequence: u16,
+    telemetry: TalkbackTelemetry,
 }
 
 impl Talkback {
@@ -45,6 +55,13 @@ impl Talkback {
             blocks: None,
             ready: false,
             sequence: 0,
+            telemetry: TalkbackTelemetry {
+                blocks_sent: 0,
+                dropped_samples: 0,
+                underruns: 0,
+                reset_timeouts: 0,
+                duplex: crate::cameras::TalkbackDuplexMode::Unknown,
+            },
         }
     }
 
@@ -81,9 +98,17 @@ impl Talkback {
             TalkEvent::Ability(ability) if self.stream_id.is_some() => {
                 match select_profile(*ability, self.channel) {
                     Ok(config) => {
+                        self.telemetry.duplex = if config.is_full_duplex() {
+                            crate::cameras::TalkbackDuplexMode::FullDuplex
+                        } else if reo_proto::talk::is_half_duplex_mode(&config.duplex) {
+                            crate::cameras::TalkbackDuplexMode::HalfDuplex
+                        } else {
+                            crate::cameras::TalkbackDuplexMode::Unknown
+                        };
                         tracing::debug!(
                             channel = self.channel,
                             ?config,
+                            duplex = ?self.telemetry.duplex,
                             "selected reolink talkback profile"
                         );
                         self.blocks = Some(SpeakerBlocks::new(&config));
@@ -125,6 +150,18 @@ impl Talkback {
     }
 
     pub(super) fn retire_on_disconnect(&mut self, live: Option<&Publisher>, source: &str) {
+        self.record_block_telemetry();
+        if self.route.is_some() || self.telemetry.blocks_sent > 0 {
+            tracing::debug!(
+                channel = self.channel,
+                blocks_sent = self.telemetry.blocks_sent,
+                dropped_samples = self.telemetry.dropped_samples,
+                underruns = self.telemetry.underruns,
+                reset_timeouts = self.telemetry.reset_timeouts,
+                duplex = ?self.telemetry.duplex,
+                "retiring reolink talkback on disconnect"
+            );
+        }
         self.pending = None;
         self.blocks = None;
         self.ready = false;
@@ -169,11 +206,34 @@ impl Talkback {
         self.close_at(session, now)
     }
 
+    fn record_block_telemetry(&mut self) {
+        if let Some(blocks) = &mut self.blocks {
+            self.telemetry.dropped_samples = self
+                .telemetry
+                .dropped_samples
+                .saturating_add(std::mem::take(&mut blocks.dropped_samples));
+            self.telemetry.underruns = self
+                .telemetry
+                .underruns
+                .saturating_add(std::mem::take(&mut blocks.underruns));
+        }
+    }
+
     fn close_at(
         &mut self,
         session: &mut BcSession,
         now: Instant,
     ) -> Result<(), reo_proto::BcError> {
+        self.record_block_telemetry();
+        tracing::debug!(
+            channel = self.channel,
+            blocks_sent = self.telemetry.blocks_sent,
+            dropped_samples = self.telemetry.dropped_samples,
+            underruns = self.telemetry.underruns,
+            reset_timeouts = self.telemetry.reset_timeouts,
+            duplex = ?self.telemetry.duplex,
+            "closing reolink talkback session"
+        );
         self.pending = None;
         self.blocks = None;
         self.ready = false;
@@ -228,6 +288,7 @@ impl Talkback {
                     "flushed reolink talkback ADPCM packet"
                 );
             }
+            self.telemetry.blocks_sent = self.telemetry.blocks_sent.saturating_add(1);
             blocks.record_send(Instant::now());
         }
         Ok(())
@@ -242,6 +303,12 @@ impl Talkback {
     ) -> Result<Option<Instant>, reo_proto::BcError> {
         if let Some(deadline) = self.reset_deadline {
             if now >= deadline {
+                self.telemetry.reset_timeouts = self.telemetry.reset_timeouts.saturating_add(1);
+                tracing::warn!(
+                    channel = self.channel,
+                    reset_timeouts = self.telemetry.reset_timeouts,
+                    "reolink talkback reset acknowledgement timed out; forcing reconnect"
+                );
                 // Force transport teardown when the camera fails to acknowledge talkback reset.
                 return Err(reo_proto::BcError::Protocol(
                     "talkback reset acknowledgement timed out",
@@ -353,6 +420,8 @@ struct SpeakerBlocks {
     samples: VecDeque<(Instant, i16)>,
     encoder: ImaAdpcmEncoder,
     next_send: Option<Instant>,
+    dropped_samples: u64,
+    underruns: u64,
 }
 
 impl SpeakerBlocks {
@@ -373,6 +442,8 @@ impl SpeakerBlocks {
             samples: VecDeque::new(),
             encoder: ImaAdpcmEncoder::default(),
             next_send: None,
+            dropped_samples: 0,
+            underruns: 0,
         }
     }
 
@@ -390,11 +461,15 @@ impl SpeakerBlocks {
                 .back()
                 .is_some_and(|(last, _)| *last > frame.received_at)
         {
+            self.dropped_samples = self
+                .dropped_samples
+                .saturating_add((frame.data.len() / 2) as u64);
             return;
         }
         let repeats = self.rate / frame.sample_rate_hz;
         let incoming = frame.data.len() / 2 * repeats as usize;
         let excess = (self.samples.len() + incoming).saturating_sub(self.rate as usize / 4);
+        self.dropped_samples = self.dropped_samples.saturating_add(excess as u64);
         self.samples.drain(..excess);
         for sample in frame.data.as_chunks::<2>().0 {
             let sample = i16::from_le_bytes(*sample);
@@ -412,8 +487,15 @@ impl SpeakerBlocks {
             .is_some_and(|(received, _)| now.saturating_duration_since(*received) > MAX_AGE)
         {
             self.samples.pop_front();
+            self.dropped_samples = self.dropped_samples.saturating_add(1);
         }
-        if self.samples.len() < self.block_len || self.next_send.is_some_and(|next| now < next) {
+        if self.next_send.is_some_and(|next| now < next) {
+            return Ok(None);
+        }
+        if self.samples.len() < self.block_len {
+            if self.next_send.is_some() {
+                self.underruns = self.underruns.saturating_add(1);
+            }
             return Ok(None);
         }
         let pcm: Vec<_> = self

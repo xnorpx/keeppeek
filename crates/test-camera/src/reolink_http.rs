@@ -28,6 +28,7 @@ impl ReolinkHttpServer {
             username,
             password,
             motion_enabled: Arc::new(Mutex::new(true)),
+            doorbell: Arc::new(Mutex::new(FakeDoorbellState::default())),
             main,
             sub,
             onvif_port,
@@ -62,11 +63,50 @@ struct ReolinkHttpState {
     username: String,
     password: String,
     motion_enabled: Arc<Mutex<bool>>,
+    doorbell: Arc<Mutex<FakeDoorbellState>>,
     main: VideoSource,
     sub: VideoSource,
     onvif_port: u16,
     channel_count: u8,
     http_port: Arc<Mutex<u16>>,
+}
+
+struct FakeDoorbellState {
+    visitor_alarm_state: u8,
+    visitor_volume: u8,
+    talk_and_reply_volume: u8,
+    speaker_volume: u8,
+    visitor_loudspeaker: u8,
+    auto_reply_enable: u8,
+    auto_reply_file_id: u64,
+    auto_reply_timeout: u32,
+    power_led_on: bool,
+    chime_volume: u8,
+    chime_led: u8,
+    chime_silent_secs: u32,
+    hardwired_chime_type: String,
+    chime_event_rules: Vec<(String, u8, i32)>,
+}
+
+impl Default for FakeDoorbellState {
+    fn default() -> Self {
+        Self {
+            visitor_alarm_state: 0,
+            visitor_volume: 80,
+            talk_and_reply_volume: 70,
+            speaker_volume: 75,
+            visitor_loudspeaker: 1,
+            auto_reply_enable: 0,
+            auto_reply_file_id: 1,
+            auto_reply_timeout: 10,
+            power_led_on: true,
+            chime_volume: 3,
+            chime_led: 1,
+            chime_silent_secs: 0,
+            hardwired_chime_type: "none".to_owned(),
+            chime_event_rules: vec![("visitor".to_owned(), 1, 0)],
+        }
+    }
 }
 
 impl Drop for ReolinkHttpServer {
@@ -119,42 +159,134 @@ fn handle_request(request: &Request, state: &ReolinkHttpState) -> Response {
                 "subStream": stream_config(&state.sub, 1024)
             }
         }),
-        "GetAudioCfg" => json!({
-            "AudioCfg": {
-                "audioType": "aac",
-                "sampleRate": 16000,
-                "bitRate": 64,
-                "channel": requested_channel(&payload),
-                "visitorVolume": 80,
-                "talkAndReplyVolume": 70,
-                "visitorLoudspeaker": 1
-            }
-        }),
-        "GetEvents" => json!({
-            "Events": {
-                "visitor": { "support": 1, "alarm_state": 0, "channel": requested_channel(&payload) }
-            }
-        }),
+        "GetAudioCfg" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({
+                "AudioCfg": {
+                    "audioType": "aac",
+                    "sampleRate": 16000,
+                    "bitRate": 64,
+                    "channel": requested_channel(&payload),
+                    "volume": db.speaker_volume,
+                    "visitorVolume": db.visitor_volume,
+                    "talkAndReplyVolume": db.talk_and_reply_volume,
+                    "visitorLoudspeaker": db.visitor_loudspeaker
+                }
+            })
+        }
+        "SetAudioCfg" => match update_doorbell_audio(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
+        "GetEvents" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({
+                "Events": {
+                    "visitor": {
+                        "support": 1,
+                        "alarm_state": db.visitor_alarm_state,
+                        "channel": requested_channel(&payload)
+                    }
+                }
+            })
+        }
         "GetAudioFileList" => json!({
             "AudioFileList": {
                 "supportAudioPlay": 1,
                 "audioFile": [{ "id": 1, "name": "Hello" }]
             }
         }),
-        "GetAutoReply" => json!({
-            "AutoReply": { "enable": 0, "fileId": 1, "timeout": 10 }
-        }),
+        "GetAutoReply" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({
+                "AutoReply": {
+                    "enable": db.auto_reply_enable,
+                    "fileId": db.auto_reply_file_id,
+                    "timeout": db.auto_reply_timeout
+                }
+            })
+        }
+        "SetAutoReply" => match update_auto_reply(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
+        "GetPowerLed" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({
+                "PowerLed": { "state": if db.power_led_on { "On" } else { "Off" } }
+            })
+        }
+        "SetPowerLed" => match update_power_led(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
         "GetDingDongList" => json!({
             "DingDongList": {
                 "dingDong": [{ "id": "fake-chime-1", "name": "Fake Chime", "online": 1 }]
             }
         }),
-        "GetDingDongCfg" => json!({
-            "DingDongCfg": {
-                "id": "fake-chime-1", "volume": 3, "led": 1, "silent": 0
-            }
-        }),
-        "QuickReplyPlay" | "DingDongOpt" => json!({}),
+        "GetDingDongCfg" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let type_list: Vec<Value> = db
+                .chime_event_rules
+                .iter()
+                .map(|(kind, valid, music_id)| {
+                    json!({ "type": kind, "valid": valid, "musicId": music_id })
+                })
+                .collect();
+            json!({
+                "DingDongCfg": {
+                    "id": "fake-chime-1",
+                    "volume": db.chime_volume,
+                    "led": db.chime_led,
+                    "silent": db.chime_silent_secs,
+                    "typeList": type_list
+                }
+            })
+        }
+        "SetDingDongCfg" => match update_ding_dong_cfg(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
+        "GetDingDongSilent" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({ "DingDongSilent": { "time": db.chime_silent_secs } })
+        }
+        "SetDingDongSilent" => match update_ding_dong_silent(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
+        "GetDingDongCtrl" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            json!({ "DingDongCtrl": { "type": db.hardwired_chime_type } })
+        }
+        "SetDingDongCtrl" => match update_ding_dong_ctrl(&payload, &state.doorbell) {
+            Ok(()) => json!({}),
+            Err(detail) => return error_response(&command, detail),
+        },
+        "QuickReplyPlay" => json!({}),
+        "DingDongOpt" => handle_ding_dong_opt(&payload, &state.doorbell),
         "GetOsd" => json!({ "Osd": { "osdChannel": { "name": "Fake Reo-Proto" } } }),
         "GetImage" => json!({
             "Image": { "bright": 128, "contrast": 128, "saturation": 128, "sharpen": 128 }
@@ -267,6 +399,170 @@ fn error_response(command: &str, detail: &str) -> Response {
         "code": 1,
         "error": { "detail": detail, "rspCode": 1 }
     }]))
+}
+
+fn first_param(payload: &Value) -> Option<&Value> {
+    payload
+        .as_array()
+        .and_then(|requests| requests.first())
+        .and_then(|request| request.get("param"))
+}
+
+fn update_doorbell_audio(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let audio = first_param(payload)
+        .and_then(|p| p.get("AudioCfg"))
+        .ok_or("missing AudioCfg param")?;
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(v) = audio.get("volume").and_then(Value::as_u64) {
+        db.speaker_volume = u8::try_from(v).map_err(|_| "invalid volume")?.min(100);
+    }
+    if let Some(v) = audio.get("visitorVolume").and_then(Value::as_u64) {
+        db.visitor_volume = u8::try_from(v)
+            .map_err(|_| "invalid visitorVolume")?
+            .min(100);
+    }
+    if let Some(v) = audio.get("talkAndReplyVolume").and_then(Value::as_u64) {
+        db.talk_and_reply_volume = u8::try_from(v)
+            .map_err(|_| "invalid talkAndReplyVolume")?
+            .min(100);
+    }
+    if let Some(v) = audio.get("visitorLoudspeaker").and_then(Value::as_u64) {
+        db.visitor_loudspeaker = u8::from(v != 0);
+    }
+    Ok(())
+}
+
+fn update_auto_reply(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let ar = first_param(payload)
+        .and_then(|p| p.get("AutoReply"))
+        .ok_or("missing AutoReply param")?;
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(v) = ar.get("enable").and_then(Value::as_u64) {
+        db.auto_reply_enable = u8::from(v != 0);
+    }
+    if let Some(v) = ar.get("fileId").and_then(Value::as_u64) {
+        db.auto_reply_file_id = v;
+    }
+    if let Some(v) = ar.get("timeout").and_then(Value::as_u64) {
+        db.auto_reply_timeout = u32::try_from(v).map_err(|_| "invalid timeout")?;
+    }
+    Ok(())
+}
+
+fn update_power_led(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let state = first_param(payload)
+        .and_then(|p| p.get("PowerLed"))
+        .and_then(|p| p.get("state"))
+        .and_then(Value::as_str)
+        .ok_or("missing PowerLed.state")?;
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    db.power_led_on = state.eq_ignore_ascii_case("on");
+    Ok(())
+}
+
+fn handle_ding_dong_opt(payload: &Value, doorbell: &Arc<Mutex<FakeDoorbellState>>) -> Value {
+    let Some(param) = first_param(payload) else {
+        return json!({});
+    };
+    let option = param.get("option").and_then(Value::as_u64).unwrap_or(0);
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if option == 1 {
+        return json!({
+            "DingDongOpt": {
+                "name": "Fake Chime",
+                "volLevel": db.chime_volume,
+                "ledState": db.chime_led
+            }
+        });
+    }
+    if option == 2 {
+        if let Some(v) = param.get("volLevel").and_then(Value::as_u64) {
+            db.chime_volume = (v as u8).min(4);
+        }
+        if let Some(v) = param.get("ledState").and_then(Value::as_u64) {
+            db.chime_led = u8::from(v != 0);
+        }
+    }
+    json!({})
+}
+
+fn update_ding_dong_cfg(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let rules = first_param(payload)
+        .and_then(|p| p.get("typeList"))
+        .and_then(Value::as_array)
+        .ok_or("missing typeList")?;
+    let mut parsed = Vec::with_capacity(rules.len().min(16));
+    for rule in rules.iter().take(16) {
+        let kind = rule
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("missing rule type")?
+            .to_owned();
+        let valid = u8::from(rule.get("valid").and_then(Value::as_u64).unwrap_or(0) != 0);
+        let music_id = rule
+            .get("musicId")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(0);
+        parsed.push((kind, valid, music_id));
+    }
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    db.chime_event_rules = parsed;
+    Ok(())
+}
+
+fn update_ding_dong_silent(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let secs = first_param(payload)
+        .and_then(|p| p.get("time"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or("missing silent time")?;
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    db.chime_silent_secs = secs.min(43_200);
+    Ok(())
+}
+
+fn update_ding_dong_ctrl(
+    payload: &Value,
+    doorbell: &Arc<Mutex<FakeDoorbellState>>,
+) -> Result<(), &'static str> {
+    let kind = first_param(payload)
+        .and_then(|p| p.get("DingDongCtrl"))
+        .and_then(|p| p.get("type"))
+        .and_then(Value::as_str)
+        .ok_or("missing DingDongCtrl.type")?;
+    let mut db = doorbell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    db.hardwired_chime_type = kind.to_owned();
+    Ok(())
 }
 
 #[cfg(test)]

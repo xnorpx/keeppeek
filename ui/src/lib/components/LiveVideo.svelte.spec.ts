@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
 	cameraAudioAssets: {} as Record<string, CameraAudioAssets>,
 	playQuickReply: vi.fn(),
 	playChime: vi.fn(),
+	forceStopTalkback: vi.fn(async () => undefined),
 	quality: undefined as LiveQualityDiagnostics | undefined,
 	announceFailure: false,
 	talkbackError: null as string | null,
@@ -61,6 +62,7 @@ vi.mock('$lib/stream-peer-context', () => ({
 		cameraAudioAssets: state.cameraAudioAssets,
 		playQuickReply: state.playQuickReply,
 		playChime: state.playChime,
+		forceStopTalkback: state.forceStopTalkback,
 		get estimatedBitrateBps() {
 			return state.estimate;
 		},
@@ -759,6 +761,33 @@ describe('Live frame readiness cover', () => {
 			await view.unmount();
 		} finally {
 			state.timing = undefined;
+		}
+	});
+
+	it('labels half-duplex talkback and triggers forceStopTalkback from alert banner', async () => {
+		state.cameraAudioAssets['front-door'] = {
+			twoWayAudio: true,
+			talkbackDuplex: 'half',
+			quickReplies: [],
+			chimes: []
+		};
+		state.talkbackError = 'Talkback is already owned by another session';
+		try {
+			await page.viewport(1440, 900);
+			const view = await render(LiveVideo, {
+				cameraId: 'front-door',
+				stream: 'main'
+			});
+			const talkBtn = view.container.querySelector(
+				'[aria-label="Talk to front-door (half-duplex)"]'
+			);
+			expect(talkBtn).not.toBeNull();
+			await page.getByRole('button', { name: 'Force stop' }).click();
+			expect(state.forceStopTalkback).toHaveBeenCalledTimes(1);
+			await view.unmount();
+		} finally {
+			state.talkbackError = null;
+			delete state.cameraAudioAssets['front-door'];
 		}
 	});
 });

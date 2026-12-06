@@ -7,6 +7,7 @@
 	import CameraConfigurationEditor from '$lib/components/CameraConfigurationEditor.svelte';
 	import CameraCatalogEvidence from '$lib/components/CameraCatalogEvidence.svelte';
 	import CameraOverview from '$lib/components/CameraOverview.svelte';
+	import DoorbellSettingsPanel from '$lib/components/DoorbellSettingsPanel.svelte';
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
 	import PrivacyScheduleEditor from '$lib/components/PrivacyScheduleEditor.svelte';
 	import PrivacyStatus from '$lib/components/PrivacyStatus.svelte';
@@ -1603,6 +1604,24 @@
 							{/if}
 						{/key}
 					</div>
+				{/if}
+				{#if livePeer.cameraAudioAssets?.[cameraId]?.doorbell}
+					{@const audioAssets = livePeer.cameraAudioAssets[cameraId]}
+					{#if audioAssets?.doorbell}
+						<div class="mt-4">
+							<DoorbellSettingsPanel
+								{cameraId}
+								capabilities={audioAssets.doorbell}
+								quickReplies={audioAssets.quickReplies}
+								chimes={audioAssets.chimes}
+								canEdit={livePeer.canUseMicrophone}
+								ongetdoorbell={(sourceId) => livePeer.getDoorbellSettings(sourceId)}
+								onsetdoorbell={(sourceId, update) => livePeer.setDoorbellSettings(sourceId, update)}
+								ongetchime={(sourceId, chimeId) => livePeer.getChimeSettings(sourceId, chimeId)}
+								onsetchime={(sourceId, update) => livePeer.setChimeSettings(sourceId, update)}
+							/>
+						</div>
+					{/if}
 				{/if}
 			</section>
 

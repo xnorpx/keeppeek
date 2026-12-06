@@ -2106,3 +2106,32 @@ so the serialized `ControlEnvelope` fits comfortably inside the 64 KiB control-c
 coalesces concurrent or repeated requests within a single-flight server cache (`605` seconds for
 battery-powered `sleep_when_idle` cameras and `10` seconds for wired cameras) so periodic
 dashboard polling wakes a sleeping camera at most once every ~10 minutes.
+
+## Doorbell Talkback, Settings, and Chime Control
+
+### Duplex capability and Administrator force-stop
+
+- `CameraDeviceCapabilities` exposes `talkback_duplex` (`TalkbackDuplexMode`: unspecified,
+  `HALF_DUPLEX`, `FULL_DUPLEX`) and optional `doorbell` (`DoorbellCapabilities`) flags reporting
+  read-only support for `auto_reply`, `doorbell_volumes`, `button_sound`, `doorbell_led`,
+  `chime_settings`, and `hardwired_chime`.
+- `TalkbackCommand.force_stop` (`tag 3`, `ForceStopTalkback`) lets an `AccessRole::Administrator`
+  session clear any active talkback route for recovery (notifying an evicted owner with an updated
+  `TalkbackState` carrying empty `active_source_ids`), returning idempotently if idle.
+
+### Doorbell and Chime settings (`CameraControlCommand` tags `8..11`)
+
+- `get_doorbell_settings` (tag `8`, `AccessRole::User`) / `set_doorbell_settings` (tag `9`,
+  `AccessRole::Administrator`) read and update supported auto-reply configuration
+  (`DoorbellAutoReply`), independent volumes (`talk_and_reply_volume`, `visitor_volume`,
+  `speaker_volume`, validated `0..=100`), button sound (`button_sound_enabled`), and status LED
+  (`indicator_led_enabled`), returning `Ok.doorbell_settings_result` (tag `55`).
+- `get_chime_settings` (tag `10`, `AccessRole::User`) / `set_chime_settings` (tag `11`,
+  `AccessRole::Administrator`) read and update paired wireless chime settings (`volume` `0..=4`,
+  `led_enabled`, `silent_secs` `0..=43200`, per-event `ChimeEventRule` entries) and hardwired
+  chime type (`HardwiredChimeType`), returning `Ok.chime_settings_result` (tag `56`). Changing
+  hardwired chime type is explicit-set only and never runs during discovery.
+- **Note on hardware verification:** Reolink doorbell settings, wireless/hardwired chime CGI
+  paths, half-duplex reporting, and BCUDP battery talkback are implemented best-effort against
+  protocol fixtures and have **not yet been verified on physical Reolink doorbell or chime
+  hardware**.

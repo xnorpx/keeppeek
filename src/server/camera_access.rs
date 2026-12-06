@@ -333,6 +333,18 @@ fn authorize_camera_control(
         Some(camera_control_command::Action::GetSnapshot(request)) => {
             require_camera(policy, &request.source_id)
         }
+        Some(camera_control_command::Action::GetDoorbellSettings(request)) => {
+            require_camera(policy, &request.source_id)
+        }
+        Some(camera_control_command::Action::SetDoorbellSettings(request)) => {
+            require_camera(policy, &request.source_id)
+        }
+        Some(camera_control_command::Action::GetChimeSettings(request)) => {
+            require_camera(policy, &request.source_id)
+        }
+        Some(camera_control_command::Action::SetChimeSettings(request)) => {
+            require_camera(policy, &request.source_id)
+        }
         None => Ok(()),
     }
 }

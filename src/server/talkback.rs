@@ -78,6 +78,30 @@ impl Registry {
         Ok(state(owner, current.target, Vec::new()))
     }
 
+    /// Administrator recovery action that clears any active talkback session
+    /// and notifies an evicted owner session.
+    pub(crate) fn force_stop(&self, actor: SessionId, webrtc: &WebRtc) -> proto::TalkbackState {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(current) = active.take() else {
+            return proto::TalkbackState::default();
+        };
+        webrtc.disarm_talkback(current.owner);
+        let mut cleared = state(current.owner, current.target, Vec::new());
+        cleared.failed_source_ids = current.sources;
+        if current.owner != actor {
+            let notice = proto::Notification {
+                event: Some(proto::notification::Event::TalkbackState(cleared.clone())),
+            };
+            if !matches!(
+                webrtc.try_enqueue_api_notification(current.owner, notice),
+                Ok(true)
+            ) {
+                webrtc.request_api_session_close(current.owner);
+            }
+        }
+        cleared
+    }
+
     pub(crate) fn stop_for_session(&self, owner: SessionId, webrtc: &WebRtc) {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         webrtc.disarm_talkback(owner);

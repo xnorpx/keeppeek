@@ -395,6 +395,7 @@ struct CameraEntry {
     control_revision: Arc<()>,
     reolink_profile_verified: bool,
     reolink_talk_permitted: bool,
+    reolink_talk_duplex: crate::cameras::TalkbackDuplexMode,
     hikvision: Option<camera_control::Report>,
     pub(in crate::server) dahua: Option<camera_control::DahuaReport>,
     runtime_camera: Option<crate::cameras::Camera>,
@@ -479,7 +480,9 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
             | Some(camera_control_command::Action::GetMotionDetection(_))
             | Some(camera_control_command::Action::PlayQuickReply(_))
             | Some(camera_control_command::Action::PlayChime(_))
-            | Some(camera_control_command::Action::GetSnapshot(_)) => AccessRole::User,
+            | Some(camera_control_command::Action::GetSnapshot(_))
+            | Some(camera_control_command::Action::GetDoorbellSettings(_))
+            | Some(camera_control_command::Action::GetChimeSettings(_)) => AccessRole::User,
             _ => AccessRole::Administrator,
         },
         Some(control_request::Command::EventSearchCommand(command)) => match command.action {
@@ -1440,11 +1443,14 @@ fn update_talkback(
             .talkback
             .stop(session_id, &server_state.webrtc)
             .map_err(talkback_error)?,
+        Some(talkback_command::Action::ForceStop(_)) => server_state
+            .talkback
+            .force_stop(session_id, &server_state.webrtc),
         None => {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "talkback command requires start or stop",
+                "talkback command requires start, stop, or force_stop",
             ));
         }
     };
@@ -1878,6 +1884,28 @@ fn proto_camera_info(
                 .iter()
                 .map(proto_camera_audio_asset)
                 .collect(),
+            talkback_duplex: match camera.capabilities.talkback_duplex {
+                crate::cameras::TalkbackDuplexMode::Unknown => {
+                    proto::TalkbackDuplexMode::Unspecified
+                }
+                crate::cameras::TalkbackDuplexMode::HalfDuplex => {
+                    proto::TalkbackDuplexMode::HalfDuplex
+                }
+                crate::cameras::TalkbackDuplexMode::FullDuplex => {
+                    proto::TalkbackDuplexMode::FullDuplex
+                }
+            } as i32,
+            doorbell: camera.capabilities.doorbell.any().then(|| {
+                let d = camera.capabilities.doorbell;
+                proto::DoorbellCapabilities {
+                    auto_reply: d.auto_reply,
+                    doorbell_volumes: d.doorbell_volumes,
+                    button_sound: d.button_sound,
+                    doorbell_led: d.doorbell_led,
+                    chime_settings: d.chime_settings,
+                    hardwired_chime: d.hardwired_chime,
+                }
+            }),
         }),
         ptz: Some(ptz),
         privacy: None,
@@ -2836,6 +2864,18 @@ impl ServerControlHandler {
             }
             Some(camera_control_command::Action::GetSnapshot(request)) => {
                 camera_snapshot::handle_get_camera_snapshot(&self.state, principal, request)
+            }
+            Some(camera_control_command::Action::GetDoorbellSettings(request)) => {
+                camera_control::handle_get_doorbell_settings(&self.state, &request)
+            }
+            Some(camera_control_command::Action::SetDoorbellSettings(request)) => {
+                camera_control::handle_set_doorbell_settings(&self.state, &request)
+            }
+            Some(camera_control_command::Action::GetChimeSettings(request)) => {
+                camera_control::handle_get_chime_settings(&self.state, &request)
+            }
+            Some(camera_control_command::Action::SetChimeSettings(request)) => {
+                camera_control::handle_set_chime_settings(&self.state, &request)
             }
             None => Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
@@ -8872,6 +8912,7 @@ fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> Camera
         control_revision: Arc::new(()),
         reolink_profile_verified: false,
         reolink_talk_permitted: false,
+        reolink_talk_duplex: crate::cameras::TalkbackDuplexMode::Unknown,
         hikvision: None,
         dahua: None,
         runtime_camera: camera.cloned(),
@@ -10197,6 +10238,13 @@ impl ServerState {
     fn camera_info(&self, camera: &CameraEntry) -> CameraInfo {
         let mut info = camera.info.clone();
         info.capabilities.two_way_audio = camera.speaker_available();
+        if camera.info.is_reolink {
+            info.capabilities.talkback_duplex = if camera.speaker_available() {
+                camera.reolink_talk_duplex
+            } else {
+                crate::cameras::TalkbackDuplexMode::Unknown
+            };
+        }
         if let Ok(ip) = info.ip.parse() {
             if !self.webrtc.live_audio_sources(ip).is_empty() {
                 info.capabilities.audio = true;
@@ -18277,6 +18325,359 @@ mod tests {
             commands.lock().unwrap().as_slice(),
             &["QuickReplyPlay", "Logout", "DingDongOpt", "Logout"]
         );
+    }
+
+    #[test]
+    fn admin_force_stop_evicts_active_talkback_and_doorbell_settings_round_trip() {
+        use crate::api::proto::{
+            DoorbellAutoReply, GetChimeSettings, GetDoorbellSettings, HardwiredChimeType,
+            SetChimeSettings, SetDoorbellSettings, TalkbackCommand, TalkbackTarget,
+            camera_control_command::Action, talkback_command, talkback_target,
+        };
+        use std::io::Read as _;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct DoorbellMock {
+            auto_enable: u8,
+            auto_file: u64,
+            auto_timeout: u64,
+            talk_vol: u64,
+            visitor_vol: u64,
+            speaker_vol: u64,
+            button_sound: u64,
+            led_on: bool,
+            chime_vol: u64,
+            chime_led: u64,
+            chime_silent: u64,
+            hardwired: String,
+        }
+        let mock = Arc::new(Mutex::new(DoorbellMock {
+            auto_enable: 0,
+            auto_file: 1,
+            auto_timeout: 10,
+            talk_vol: 70,
+            visitor_vol: 80,
+            speaker_vol: 75,
+            button_sound: 1,
+            led_on: true,
+            chime_vol: 3,
+            chime_led: 1,
+            chime_silent: 0,
+            hardwired: "none".to_owned(),
+        }));
+        let mock_clone = Arc::clone(&mock);
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let cmd = request.get_param("cmd").unwrap_or_default();
+            let mut body = String::new();
+            if let Some(mut reader) = request.data() {
+                let _ = reader.read_to_string(&mut body);
+            }
+            let json_body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let param = &json_body[0]["param"];
+            let mut db = mock_clone.lock().unwrap();
+            let value = match cmd.as_str() {
+                "Login" => serde_json::json!({ "Token": { "name": "tok" } }),
+                "GetAutoReply" => serde_json::json!({ "AutoReply": { "enable": db.auto_enable, "fileId": db.auto_file, "timeout": db.auto_timeout } }),
+                "SetAutoReply" => {
+                    let ar = &param["AutoReply"];
+                    db.auto_enable = ar["enable"].as_u64().unwrap_or(0) as u8;
+                    db.auto_file = ar["fileId"].as_u64().unwrap_or(1);
+                    db.auto_timeout = ar["timeout"].as_u64().unwrap_or(10);
+                    serde_json::json!({})
+                }
+                "GetAudioCfg" => serde_json::json!({ "AudioCfg": { "talkAndReplyVolume": db.talk_vol, "visitorVolume": db.visitor_vol, "volume": db.speaker_vol, "visitorLoudspeaker": db.button_sound } }),
+                "SetAudioCfg" => {
+                    let ac = &param["AudioCfg"];
+                    if let Some(v) = ac.get("talkAndReplyVolume").and_then(|v| v.as_u64()) { db.talk_vol = v; }
+                    if let Some(v) = ac.get("visitorVolume").and_then(|v| v.as_u64()) { db.visitor_vol = v; }
+                    if let Some(v) = ac.get("volume").and_then(|v| v.as_u64()) { db.speaker_vol = v; }
+                    if let Some(v) = ac.get("visitorLoudspeaker").and_then(|v| v.as_u64()) { db.button_sound = v; }
+                    serde_json::json!({})
+                }
+                "GetPowerLed" => serde_json::json!({ "PowerLed": { "state": if db.led_on { "On" } else { "Off" } } }),
+                "SetPowerLed" => {
+                    db.led_on = param["PowerLed"]["state"].as_str() == Some("On");
+                    serde_json::json!({})
+                }
+                "GetDingDongList" => serde_json::json!({ "DingDongList": { "dingDong": [{ "id": "fake-chime-1", "name": "Fake Chime" }] } }),
+                "DingDongOpt" if param["option"].as_u64() == Some(1) => serde_json::json!({ "DingDongOpt": { "name": "Fake Chime", "volLevel": db.chime_vol, "ledState": db.chime_led } }),
+                "DingDongOpt" if param["option"].as_u64() == Some(2) => {
+                    if let Some(v) = param.get("volLevel").and_then(|v| v.as_u64()) { db.chime_vol = v; }
+                    if let Some(v) = param.get("ledState").and_then(|v| v.as_u64()) { db.chime_led = v; }
+                    serde_json::json!({})
+                }
+                "GetDingDongSilent" => serde_json::json!({ "DingDongSilent": { "time": db.chime_silent } }),
+                "SetDingDongSilent" => {
+                    db.chime_silent = param["time"].as_u64().unwrap_or(0);
+                    serde_json::json!({})
+                }
+                "GetDingDongCfg" => serde_json::json!({ "DingDongCfg": { "typeList": [] } }),
+                "GetDingDongCtrl" => serde_json::json!({ "DingDongCtrl": { "type": db.hardwired } }),
+                "SetDingDongCtrl" => {
+                    db.hardwired = param["DingDongCtrl"]["type"].as_str().unwrap_or("none").to_owned();
+                    serde_json::json!({})
+                }
+                _ => serde_json::json!({}),
+            };
+            Response::json(&serde_json::json!([{ "cmd": cmd, "code": 0, "value": value }]))
+        })
+        .unwrap();
+        let address = server.server_addr();
+        let (worker, stop) = server.stoppable();
+
+        let state = ServerState::empty();
+        let owner = SessionId::from_u64(31);
+        let admin = SessionId::from_u64(32);
+        let viewer = SessionId::from_u64(33);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(owner, local_test_session());
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(admin, local_test_session());
+        let issued = state
+            .access_manager
+            .create_credential("Viewer", None, AccessRole::User, None, 1_000)
+            .unwrap();
+        state
+            .access_manager
+            .set_camera_access(
+                issued.metadata.id,
+                issued.metadata.revision,
+                crate::access::CameraAccess::unrestricted(),
+            )
+            .unwrap();
+        bind_credential_test_session(&state, viewer, issued.access_key);
+
+        let mut config = media_test_state()
+            .camera("127.0.0.1")
+            .unwrap()
+            .configuration;
+        config.backend = CameraBackend::ReoProto;
+        config.transport = CameraTransport::Tcp;
+        config.http_port = Some(address.port());
+        let mut entry = camera_entry(&config, None);
+        entry.reolink_talk_permitted = true;
+        entry.reolink_profile_verified = true;
+        entry.reolink_talk_duplex = crate::cameras::TalkbackDuplexMode::HalfDuplex;
+        state.upsert_camera(entry);
+        let handler = test_control_handler(state.clone());
+
+        let start = handler.handle_for_session(
+            owner,
+            proto::Request {
+                request_id: 301,
+                command: Some(control_request::Command::TalkbackCommand(TalkbackCommand {
+                    action: Some(talkback_command::Action::Start(proto::StartTalkback {
+                        target: Some(TalkbackTarget {
+                            selection: Some(talkback_target::Selection::SourceId(
+                                "127.0.0.1".to_owned(),
+                            )),
+                        }),
+                    })),
+                })),
+            },
+        );
+        assert!(matches!(
+            start.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        assert!(state.webrtc.live().talkback_is_armed("127.0.0.1"));
+
+        // Non-admin user cannot call force_stop or SetDoorbellSettings.
+        let denied_force = handler.handle_for_session(
+            viewer,
+            proto::Request {
+                request_id: 302,
+                command: Some(control_request::Command::TalkbackCommand(TalkbackCommand {
+                    action: Some(talkback_command::Action::ForceStop(
+                        proto::ForceStopTalkback {},
+                    )),
+                })),
+            },
+        );
+        assert!(matches!(
+            denied_force.response.result,
+            Some(control_response::Result::Error(_))
+        ));
+        assert!(state.webrtc.live().talkback_is_armed("127.0.0.1"));
+
+        // Admin force-stop clears the active owner cleanly.
+        let forced = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 303,
+                command: Some(control_request::Command::TalkbackCommand(TalkbackCommand {
+                    action: Some(talkback_command::Action::ForceStop(
+                        proto::ForceStopTalkback {},
+                    )),
+                })),
+            },
+        );
+        assert!(matches!(
+            forced.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        assert!(!state.webrtc.live().talkback_is_armed("127.0.0.1"));
+
+        // Non-admin viewer can read doorbell/chime settings, but cannot mutate them.
+        let get_db = handler.handle_for_session(
+            viewer,
+            proto::Request {
+                request_id: 304,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::GetDoorbellSettings(GetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            get_db.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+
+        let denied_set = handler.handle_for_session(
+            viewer,
+            proto::Request {
+                request_id: 305,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::SetDoorbellSettings(SetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            visitor_volume: Some(50),
+                            ..Default::default()
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            denied_set.response.result,
+            Some(control_response::Result::Error(_))
+        ));
+
+        // Admin updates doorbell & chime settings and gets updated readback.
+        let set_db = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 306,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::SetDoorbellSettings(SetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            auto_reply: Some(DoorbellAutoReply {
+                                enabled: true,
+                                file_id: "1".to_owned(),
+                                timeout_secs: 20,
+                            }),
+                            talk_and_reply_volume: Some(65),
+                            visitor_volume: Some(90),
+                            speaker_volume: Some(85),
+                            button_sound_enabled: Some(false),
+                            indicator_led_enabled: Some(false),
+                        })),
+                    },
+                )),
+            },
+        );
+        let Some(control_response::Result::Ok(ok_db)) = set_db.response.result else {
+            panic!(
+                "expected Ok DoorbellSettingsResult, got {:?}",
+                set_db.response.result
+            );
+        };
+        let Some(control_ok::Result::DoorbellSettingsResult(db)) = ok_db.result else {
+            panic!("missing DoorbellSettingsResult");
+        };
+        assert_eq!(db.talk_and_reply_volume, Some(65));
+        assert_eq!(db.visitor_volume, Some(90));
+        assert_eq!(db.speaker_volume, Some(85));
+        assert_eq!(db.button_sound_enabled, Some(false));
+        assert_eq!(db.indicator_led_enabled, Some(false));
+
+        // Out-of-range volume fails with InvalidRequest before mutating camera.
+        let bad_vol = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 307,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::SetDoorbellSettings(SetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            visitor_volume: Some(101),
+                            ..Default::default()
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            bad_vol.response.result,
+            Some(control_response::Result::Error(ref e))
+                if e.code == proto::ErrorCode::InvalidRequest as i32
+        ));
+
+        let set_chime = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 308,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::SetChimeSettings(SetChimeSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            chime_id: Some("fake-chime-1".to_owned()),
+                            volume: Some(2),
+                            led_enabled: Some(false),
+                            silent_secs: Some(300),
+                            event_rules: Vec::new(),
+                            hardwired_chime_type: Some(HardwiredChimeType::Mechanical as i32),
+                        })),
+                    },
+                )),
+            },
+        );
+        let Some(control_response::Result::Ok(ok_chime)) = set_chime.response.result else {
+            panic!("expected Ok ChimeSettingsResult");
+        };
+        let Some(control_ok::Result::ChimeSettingsResult(chime)) = ok_chime.result else {
+            panic!("missing ChimeSettingsResult");
+        };
+        assert_eq!(chime.volume, Some(2));
+        assert_eq!(chime.led_enabled, Some(false));
+        assert_eq!(chime.silent_secs, Some(300));
+        assert_eq!(
+            chime.hardwired_chime_type,
+            HardwiredChimeType::Mechanical as i32
+        );
+
+        let get_chime = handler.handle_for_session(
+            viewer,
+            proto::Request {
+                request_id: 309,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::GetChimeSettings(GetChimeSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            chime_id: Some("fake-chime-1".to_owned()),
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            get_chime.response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        stop.send(()).unwrap();
+        worker.join().unwrap();
     }
 
     #[test]
@@ -27014,6 +27415,7 @@ mod tests {
             control_revision: Arc::new(()),
             reolink_profile_verified: false,
             reolink_talk_permitted: false,
+            reolink_talk_duplex: crate::cameras::TalkbackDuplexMode::Unknown,
             hikvision: None,
             dahua: None,
             runtime_camera: None,
