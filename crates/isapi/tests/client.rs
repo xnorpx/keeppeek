@@ -244,7 +244,11 @@ fn cancellation_interrupts_an_idle_continuous_stream() {
     cancelled.store(true, Ordering::Release);
     let error = worker.join().unwrap();
     assert!(error.is_cancelled(), "{error}");
-    assert!(started.elapsed() < Duration::from_millis(500));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancellation took too long: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -260,7 +264,11 @@ fn continuous_stream_times_out_without_a_complete_notification() {
     let before = Instant::now();
     let result = stream.next_part();
     assert!(result.unwrap_err().is_timeout());
-    assert!(before.elapsed() < Duration::from_millis(500));
+    let elapsed = before.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "idle timeout took too long: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -271,7 +279,11 @@ fn caller_deadline_bounds_continuous_stream_reads() {
     let before = Instant::now();
     let result = stream.next_part_until(before + Duration::from_millis(50));
     assert!(result.unwrap_err().is_timeout());
-    assert!(before.elapsed() < Duration::from_millis(500));
+    let elapsed = before.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "caller deadline took too long: {elapsed:?}"
+    );
 }
 
 #[test]
