@@ -44,7 +44,10 @@ pub struct CatalogCamera {
     pub(crate) camera_type: String,
     pub(crate) resolution_label: Option<String>,
     pub(crate) megapixels: Option<f64>,
+    pub(crate) max_width: Option<u32>,
+    pub(crate) max_height: Option<u32>,
     pub(crate) sensor: Option<String>,
+    pub(crate) soc: Option<String>,
     pub(crate) field_of_view: Option<String>,
     pub(crate) night_vision: Option<String>,
     pub(crate) ip_rating: Option<String>,
@@ -57,6 +60,7 @@ pub struct CatalogCamera {
     pub(crate) streams: Box<[CatalogStream]>,
     pub(crate) sources: Box<[String]>,
     onvif_port: Option<u16>,
+    frigate_onvif_port: Option<u16>,
     stream_templates: StreamTemplates,
     search_terms: Box<[String]>,
 }
@@ -93,6 +97,7 @@ pub struct CameraDatabase {
     by_id: HashMap<String, usize>,
     by_brand_model: HashMap<String, Box<[usize]>>,
     by_model: HashMap<String, Box<[usize]>>,
+    by_model_token: HashMap<String, Box<[usize]>>,
 }
 
 impl CameraDatabase {
@@ -109,7 +114,7 @@ impl CameraDatabase {
             catalog_cameras.push(CatalogCamera::from_test_camera(camera)?);
         }
         let cameras = catalog_cameras.into_boxed_slice();
-        let (by_id, by_brand_model, by_model) = build_indexes(&cameras)?;
+        let (by_id, by_brand_model, by_model, by_model_token) = build_indexes(&cameras)?;
         Ok(Self {
             metadata: CatalogMetadata {
                 version: "test".to_owned(),
@@ -121,6 +126,7 @@ impl CameraDatabase {
             by_id,
             by_brand_model,
             by_model,
+            by_model_token,
         })
     }
 
@@ -143,6 +149,25 @@ impl CameraDatabase {
         self.by_model
             .get(&model)
             .map_or(CameraMatch::Missing, |indexes| self.match_indexes(indexes))
+    }
+
+    /// Matches a camera from brand, model, or freeform discovery clues when unambiguous.
+    pub(crate) fn match_for_enrichment(
+        &self,
+        brand_hint: Option<&str>,
+        model_hint: Option<&str>,
+        freeform_clues: &[String],
+    ) -> Option<CatalogCamera> {
+        let brand_hint = brand_hint.map(str::trim).filter(|value| !value.is_empty());
+        if let Some(model) = model_hint.map(str::trim).filter(|value| !value.is_empty()) {
+            if let CameraMatch::Exact(camera) = self.match_camera(brand_hint.unwrap_or(""), model) {
+                return Some(*camera);
+            }
+            if let Some(camera) = self.match_model_variants(brand_hint, model) {
+                return Some(camera);
+            }
+        }
+        self.match_freeform_clues(brand_hint, freeform_clues)
     }
 
     /// Searches catalog camera names and aliases with a bounded result set.
@@ -260,7 +285,7 @@ impl CameraDatabase {
         }
 
         let cameras = cameras.into_boxed_slice();
-        let (by_id, by_brand_model, by_model) = build_indexes(&cameras)?;
+        let (by_id, by_brand_model, by_model, by_model_token) = build_indexes(&cameras)?;
         Ok(Self {
             metadata: CatalogMetadata {
                 version: metadata.version,
@@ -272,7 +297,116 @@ impl CameraDatabase {
             by_id,
             by_brand_model,
             by_model,
+            by_model_token,
         })
+    }
+
+    fn match_model_variants(&self, brand_hint: Option<&str>, model: &str) -> Option<CatalogCamera> {
+        for candidate in model_candidates(model) {
+            if let Some(brand) = brand_hint
+                && let Some(indexes) = self.by_brand_model.get(&brand_model_key(brand, &candidate))
+                && let Some(camera) = self.select_unambiguous(indexes, Some(brand), false)
+            {
+                return Some(camera);
+            }
+            let normalized = normalize(&candidate);
+            if normalized.is_empty() {
+                continue;
+            }
+            if let Some(indexes) = self.by_model.get(&normalized)
+                && let Some(camera) = self.select_unambiguous(indexes, brand_hint, true)
+            {
+                return Some(camera);
+            }
+            if normalized.len() >= 4
+                && normalized.bytes().any(|b| b.is_ascii_digit())
+                && let Some(indexes) = self.by_model_token.get(&normalized)
+                && let Some(camera) = self.select_unambiguous(indexes, brand_hint, false)
+            {
+                return Some(camera);
+            }
+        }
+        None
+    }
+
+    fn match_freeform_clues(
+        &self,
+        brand_hint: Option<&str>,
+        clues: &[String],
+    ) -> Option<CatalogCamera> {
+        const CLUES_MAX: usize = 32;
+        let mut keys = Vec::new();
+        for clue in clues.iter().take(CLUES_MAX) {
+            let tokens = model_code_tokens(clue);
+            for pair in tokens.windows(2) {
+                keys.push(format!("{}{}", pair[0], pair[1]));
+            }
+            keys.extend(tokens);
+        }
+        keys.sort_unstable_by(|left, right| {
+            right.len().cmp(&left.len()).then_with(|| left.cmp(right))
+        });
+        keys.dedup();
+        for key in keys {
+            if let Some(indexes) = self.by_model.get(&key)
+                && let Some(camera) = self.select_unambiguous(indexes, brand_hint, true)
+            {
+                return Some(camera);
+            }
+            if let Some(indexes) = self.by_model_token.get(&key)
+                && let Some(camera) = self.select_unambiguous(indexes, brand_hint, false)
+            {
+                return Some(camera);
+            }
+        }
+        None
+    }
+
+    fn select_unambiguous(
+        &self,
+        indexes: &[usize],
+        brand_hint: Option<&str>,
+        allow_cross_brand_unique: bool,
+    ) -> Option<CatalogCamera> {
+        let mut candidates: Vec<&CatalogCamera> =
+            indexes.iter().map(|index| &self.cameras[*index]).collect();
+        if let Some(brand) = brand_hint {
+            let normalized_brand = normalize(brand);
+            if !normalized_brand.is_empty() {
+                let brand_matches: Vec<&CatalogCamera> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|camera| normalize(&camera.brand) == normalized_brand)
+                    .collect();
+                if !brand_matches.is_empty() {
+                    candidates = brand_matches;
+                } else if !allow_cross_brand_unique || candidates.len() != 1 {
+                    return None;
+                }
+            }
+        }
+        if let [single] = candidates.as_slice() {
+            return Some((*single).clone());
+        }
+        if candidates.len() > 1 {
+            let first_brand = normalize(&candidates[0].brand);
+            let first_stem = model_stem(&candidates[0].model);
+            if !first_stem.is_empty()
+                && candidates.iter().all(|camera| {
+                    normalize(&camera.brand) == first_brand
+                        && model_stem(&camera.model) == first_stem
+                })
+            {
+                candidates.sort_unstable_by(|left, right| {
+                    left.model
+                        .len()
+                        .cmp(&right.model.len())
+                        .then_with(|| left.id.cmp(&right.id))
+                });
+                return Some(candidates[0].clone());
+            }
+        }
+        None
     }
 
     fn match_indexes(&self, indexes: &[usize]) -> CameraMatch {
@@ -285,6 +419,35 @@ impl CameraDatabase {
 }
 
 impl CatalogCamera {
+    pub(crate) fn effective_onvif_port(&self) -> Option<u16> {
+        self.onvif_port
+            .or(self.frigate_onvif_port)
+            .filter(|port| *port > 0)
+    }
+
+    pub(crate) fn template_rtsp_port(&self) -> Option<u16> {
+        [
+            self.stream_templates.main.as_deref(),
+            self.stream_templates.sub.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(extract_template_rtsp_port)
+    }
+
+    pub(crate) fn hardware_fallback(&self) -> Option<String> {
+        if let Some(soc) = &self.soc {
+            return Some(soc.clone());
+        }
+        let camera_type = self.camera_type.trim();
+        match (&self.sensor, !camera_type.is_empty()) {
+            (Some(sensor), true) => Some(format!("{sensor} ({camera_type})")),
+            (Some(sensor), false) => Some(sensor.clone()),
+            (None, true) => Some(camera_type.to_owned()),
+            (None, false) => None,
+        }
+    }
+
     fn from_test_camera(camera: TestCatalogCamera) -> anyhow::Result<Self> {
         let id = camera.id.trim().to_owned();
         let brand = camera.brand.trim().to_owned();
@@ -304,7 +467,10 @@ impl CatalogCamera {
             camera_type: "test".to_owned(),
             resolution_label: Some("Test".to_owned()),
             megapixels: None,
+            max_width: None,
+            max_height: None,
             sensor: None,
+            soc: None,
             field_of_view: None,
             night_vision: None,
             ip_rating: None,
@@ -331,6 +497,7 @@ impl CatalogCamera {
             .into_boxed_slice(),
             sources: vec!["https://keeppeek.invalid/test-camera".to_owned()].into_boxed_slice(),
             onvif_port: None,
+            frigate_onvif_port: None,
             stream_templates: StreamTemplates {
                 main: camera.main_rtsp_template,
                 sub: camera.sub_rtsp_template,
@@ -342,10 +509,15 @@ impl CatalogCamera {
     fn from_records(record: JsonCamera, summary: CsvCamera) -> Self {
         let search_terms = camera_search_terms(&record.brand, &record.model, &record.aliases);
         let onvif_port = record.onvif_port.or(summary.onvif_port);
-
+        let frigate = record.configs.and_then(|configs| configs.frigate);
+        let frigate_onvif_port = frigate
+            .as_ref()
+            .and_then(|cfg| cfg.onvif_port)
+            .filter(|port| *port > 0);
         let video = record.video.unwrap_or_default();
         Self {
             onvif_port,
+            frigate_onvif_port,
             id: record.id,
             brand: record.brand,
             model: record.model,
@@ -353,7 +525,10 @@ impl CatalogCamera {
             camera_type: summary.camera_type,
             resolution_label: summary.resolution_label.or(record.resolution.label),
             megapixels: summary.megapixels.or(Some(record.resolution.megapixels)),
-            sensor: summary.sensor,
+            max_width: record.resolution.max_width,
+            max_height: record.resolution.max_height,
+            sensor: summary.sensor.or_else(|| nonempty(record.sensor)),
+            soc: nonempty(record.soc),
             field_of_view: summary.field_of_view_deg,
             night_vision: summary.night_vision_type,
             ip_rating: summary.ip_rating,
@@ -370,9 +545,7 @@ impl CatalogCamera {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             sources: record.sources.into_boxed_slice(),
-            stream_templates: record
-                .configs
-                .and_then(|configs| configs.frigate)
+            stream_templates: frigate
                 .map_or_else(StreamTemplates::default, StreamTemplates::from_frigate),
             search_terms,
         }
@@ -434,6 +607,10 @@ struct JsonCamera {
     camera_type: String,
     resolution: JsonResolution,
     #[serde(default)]
+    sensor: Option<String>,
+    #[serde(default)]
+    soc: Option<String>,
+    #[serde(default)]
     protocols: Vec<String>,
     #[serde(default)]
     onvif_port: Option<u16>,
@@ -448,6 +625,10 @@ struct JsonCamera {
 #[derive(Debug, Deserialize)]
 struct JsonResolution {
     megapixels: f64,
+    #[serde(default)]
+    max_width: Option<u32>,
+    #[serde(default)]
+    max_height: Option<u32>,
     #[serde(default)]
     label: Option<String>,
 }
@@ -484,6 +665,8 @@ struct FrigateConfig {
     rtsp_url_template: Option<String>,
     #[serde(default)]
     best_substream: Option<String>,
+    #[serde(default)]
+    onvif_port: Option<u16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -673,12 +856,14 @@ type CameraIndexes = (
     HashMap<String, usize>,
     HashMap<String, Box<[usize]>>,
     HashMap<String, Box<[usize]>>,
+    HashMap<String, Box<[usize]>>,
 );
 
 fn build_indexes(cameras: &[CatalogCamera]) -> anyhow::Result<CameraIndexes> {
     let mut by_id = HashMap::with_capacity(cameras.len());
     let mut by_brand_model = HashMap::<String, Vec<usize>>::with_capacity(cameras.len());
     let mut by_model = HashMap::<String, Vec<usize>>::with_capacity(cameras.len());
+    let mut by_model_token = HashMap::<String, Vec<usize>>::with_capacity(cameras.len());
 
     for (index, camera) in cameras.iter().enumerate() {
         if by_id.insert(camera.id.clone(), index).is_some() {
@@ -698,6 +883,9 @@ fn build_indexes(cameras: &[CatalogCamera]) -> anyhow::Result<CameraIndexes> {
                 index,
             );
             insert_index(&mut by_model, model_key, index);
+            for token in model_code_tokens(model) {
+                insert_index(&mut by_model_token, token, index);
+            }
         }
     }
 
@@ -705,6 +893,7 @@ fn build_indexes(cameras: &[CatalogCamera]) -> anyhow::Result<CameraIndexes> {
         by_id,
         into_compact_index(by_brand_model),
         into_compact_index(by_model),
+        into_compact_index(by_model_token),
     ))
 }
 
@@ -781,6 +970,109 @@ fn camera_search_terms(brand: &str, model: &str, aliases: &[String]) -> Box<[Str
 
 fn nonempty(value: Option<String>) -> Option<String> {
     value.and_then(|value| (!value.trim().is_empty()).then_some(value))
+}
+
+fn extract_template_rtsp_port(template: &str) -> Option<u16> {
+    let endpoint = template
+        .replace("{user}", "u")
+        .replace("{pass}", "p")
+        .replace("{ip}", "192.0.2.1");
+    let url = Url::parse(&endpoint).ok()?;
+    match url.scheme() {
+        "rtsp" => Some(url.port().unwrap_or(554)),
+        "rtsps" => Some(url.port().unwrap_or(322)),
+        _ => None,
+    }
+}
+
+fn model_code_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw in value.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        let lower = raw.to_ascii_lowercase();
+        if lower.len() >= 4 && lower.bytes().any(|b| b.is_ascii_digit()) {
+            tokens.push(lower);
+        }
+    }
+    tokens
+}
+
+fn model_candidates(model: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |value: String| {
+        let trimmed = value.trim().to_owned();
+        if !trimmed.is_empty() && !candidates.contains(&trimmed) {
+            candidates.push(trimmed);
+        }
+    };
+
+    let trimmed = model.trim().to_owned();
+    push_unique(trimmed.clone());
+
+    let no_paren = strip_parenthesized_suffix(&trimmed);
+    push_unique(no_paren.clone());
+
+    let stem = strip_variant_suffix(&no_paren);
+    push_unique(stem);
+
+    if let Some(rest) = no_paren
+        .strip_prefix("AN-")
+        .or_else(|| no_paren.strip_prefix("an-"))
+    {
+        push_unique(rest.to_owned());
+        if rest.len() > 4 && rest[rest.len() - 4..].bytes().all(|b| b.is_ascii_digit()) {
+            push_unique(rest[..rest.len() - 4].to_owned());
+            push_unique(format!("AN-{}", &rest[..rest.len() - 4]));
+        }
+    }
+
+    for token in model_code_tokens(&no_paren) {
+        push_unique(token);
+    }
+    candidates
+}
+
+fn strip_parenthesized_suffix(value: &str) -> String {
+    let mut current = value.trim();
+    while let Some(idx) = current.rfind('(') {
+        if current.ends_with(')') && idx > 0 {
+            current = current[..idx].trim_end();
+        } else {
+            break;
+        }
+    }
+    current.to_owned()
+}
+
+fn strip_variant_suffix(value: &str) -> String {
+    const SUFFIXES: &[&str] = &[
+        "2.8mm", "4.0mm", "4mm", "6mm", "8mm", "12mm", "v2", "v3", "v4", "s2", "s3", "w", "b", "g",
+        "c",
+    ];
+    let mut current = value.trim().to_owned();
+    loop {
+        let lower = current.to_ascii_lowercase();
+        let mut stripped = None;
+        for suffix in SUFFIXES {
+            if let Some(prefix) = lower.strip_suffix(suffix) {
+                let prefix_len = prefix.len();
+                let before = current[..prefix_len].trim_end_matches(['-', '_', '/', ' ']);
+                if !before.is_empty() && before.len() < current.len() {
+                    stripped = Some(before.to_owned());
+                    break;
+                }
+            }
+        }
+        if let Some(next) = stripped {
+            current = next;
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn model_stem(model: &str) -> String {
+    normalize(&strip_variant_suffix(&strip_parenthesized_suffix(model)))
 }
 
 #[cfg(test)]
@@ -924,6 +1216,94 @@ mod tests {
         let error = CameraDatabase::from_archive(&archive).unwrap_err();
 
         assert!(error.to_string().contains("checksum"));
+    }
+
+    #[test]
+    fn parses_frigate_onvif_port_soc_and_resolution_bounds_without_changing_report() {
+        let mut record = camera_json("annke-i81hq", "Annke", "AC400 I81HQ", vec!["I81HQ"]);
+        record["soc"] = json!("SSC338Q");
+        record["resolution"]["max_width"] = json!(2688);
+        record["resolution"]["max_height"] = json!(1520);
+        record["configs"]["frigate"]["onvif_port"] = json!(80);
+        let archive = archive_with(
+            vec![record],
+            "id,brand,model,type,resolution_label,megapixels,sensor,field_of_view_deg,night_vision_type,ip_rating,ik_rating,two_way_audio,release_year,community_notes_count\nannke-i81hq,Annke,AC400 I81HQ,bullet,4MP,4,1/3\" CMOS,104,ir,IP67,IK08,false,2023,0\n",
+            None,
+        );
+
+        let database = CameraDatabase::from_archive(&archive).unwrap();
+        assert!(!database.onvif_port_report().has_catalog_port_evidence());
+
+        let matched = database
+            .match_for_enrichment(Some("Annke"), Some("I81HQ"), &[])
+            .unwrap();
+        assert_eq!(matched.effective_onvif_port(), Some(80));
+        assert_eq!(matched.template_rtsp_port(), Some(554));
+        assert_eq!(matched.hardware_fallback().as_deref(), Some("SSC338Q"));
+        assert_eq!(matched.max_width, Some(2688));
+        assert_eq!(matched.max_height, Some(1520));
+    }
+
+    #[test]
+    fn match_for_enrichment_resolves_variants_skus_and_freeform_clues() {
+        let archive = archive_with(
+            vec![
+                camera_json("annke-i91dg", "Annke", "C1200D I91DG", vec!["AN-I91DG0102"]),
+                camera_json("annke-i91dm-28", "Annke", "C800 I91DM 2.8mm", vec!["I91DM"]),
+                camera_json("annke-i91dm-40", "Annke", "C800 I91DM 4.0mm", vec!["I91DM"]),
+                camera_json("dahua-5442", "Dahua", "IPC-HDW5442T-ZE", Vec::new()),
+                camera_json("hik-2387", "Hikvision", "DS-2CD2387G2-LU", Vec::new()),
+            ],
+            "id,brand,model,type,resolution_label,megapixels,sensor,field_of_view_deg,night_vision_type,ip_rating,ik_rating,two_way_audio,release_year,community_notes_count\nannke-i91dg,Annke,C1200D I91DG,bullet,12MP,12,CMOS,100,ir,IP67,IK10,false,2024,0\nannke-i91dm-28,Annke,C800 I91DM 2.8mm,bullet,4K,8,CMOS,102,ir,IP67,,false,2024,0\nannke-i91dm-40,Annke,C800 I91DM 4.0mm,bullet,4K,8,CMOS,80,ir,IP67,,false,2024,0\ndahua-5442,Dahua,IPC-HDW5442T-ZE,bullet,4MP,4,1/1.8\" CMOS,109,ir,IP67,,false,2021,0\nhik-2387,Hikvision,DS-2CD2387G2-LU,bullet,4K,8,1/1.2\" CMOS,102,color,IP67,,false,2022,0\n",
+            None,
+        );
+
+        let database = CameraDatabase::from_archive(&archive).unwrap();
+
+        assert_eq!(
+            database
+                .match_for_enrichment(Some("Annke"), Some("I91DG"), &[])
+                .unwrap()
+                .id,
+            "annke-i91dg"
+        );
+        assert_eq!(
+            database
+                .match_for_enrichment(Some("Annke"), Some("AN-I91DG9999"), &[])
+                .unwrap()
+                .id,
+            "annke-i91dg"
+        );
+        assert_eq!(
+            database
+                .match_for_enrichment(Some("Annke"), Some("I91DM"), &[])
+                .unwrap()
+                .id,
+            "annke-i91dm-28"
+        );
+        assert_eq!(
+            database
+                .match_for_enrichment(Some("Hikvision"), Some("DS-2CD2387G2-LU(C)"), &[])
+                .unwrap()
+                .id,
+            "hik-2387"
+        );
+        assert_eq!(
+            database
+                .match_for_enrichment(None, None, &["EmpireTech IPC-HDW5442T-ZE".to_owned()])
+                .unwrap()
+                .id,
+            "dahua-5442"
+        );
+        assert!(
+            database
+                .match_for_enrichment(
+                    None,
+                    None,
+                    &["Backyard Deck".to_owned(), "Front Door".to_owned()]
+                )
+                .is_none()
+        );
     }
 
     fn camera_json(id: &str, brand: &str, model: &str, aliases: Vec<&str>) -> serde_json::Value {

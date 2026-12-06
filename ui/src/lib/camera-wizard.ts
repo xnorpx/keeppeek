@@ -161,6 +161,118 @@ export function exactCatalogCameraMatch(
 	return brandMatches.length === 1 ? brandMatches[0] : null;
 }
 
+export function bestCatalogCameraMatch(
+	cameras: readonly CameraCatalogCamera[],
+	manufacturer: string | null,
+	model: string | null
+): CameraCatalogCamera | null {
+	const exact = exactCatalogCameraMatch(cameras, manufacturer, model);
+	if (exact) return exact;
+	const trimmedModel = model?.trim() ?? '';
+	if (!trimmedModel) return null;
+
+	const normalizedManufacturer = normalizeCameraIdentity(manufacturer);
+	for (const candidate of catalogModelCandidates(trimmedModel)) {
+		const normCandidate = normalizeCameraIdentity(candidate);
+		if (!normCandidate) continue;
+		const fullMatches = cameras.filter((camera) =>
+			[camera.model, ...camera.aliases].some(
+				(entry) => normalizeCameraIdentity(entry) === normCandidate
+			)
+		);
+		const selectedFull = pickUnambiguousCatalogMatch(fullMatches, normalizedManufacturer);
+		if (selectedFull) return selectedFull;
+
+		if (normCandidate.length >= 4 && /\d/.test(normCandidate)) {
+			const tokenMatches = cameras.filter((camera) =>
+				[camera.model, ...camera.aliases].some((entry) =>
+					catalogModelTokens(entry).includes(normCandidate)
+				)
+			);
+			const selectedToken = pickUnambiguousCatalogMatch(tokenMatches, normalizedManufacturer);
+			if (selectedToken) return selectedToken;
+		}
+	}
+	return null;
+}
+
+function pickUnambiguousCatalogMatch(
+	matches: readonly CameraCatalogCamera[],
+	normalizedManufacturer: string
+): CameraCatalogCamera | null {
+	if (matches.length === 0) return null;
+	const brandFiltered = normalizedManufacturer
+		? matches.filter((camera) => normalizeCameraIdentity(camera.brand) === normalizedManufacturer)
+		: [];
+	const candidates =
+		brandFiltered.length > 0
+			? brandFiltered
+			: normalizedManufacturer && matches.length > 1
+				? []
+				: [...matches];
+	if (candidates.length === 1) return candidates[0];
+	if (candidates.length > 1) {
+		const brand = normalizeCameraIdentity(candidates[0].brand);
+		const stem = catalogModelStem(candidates[0].model);
+		if (
+			stem &&
+			candidates.every(
+				(camera) =>
+					normalizeCameraIdentity(camera.brand) === brand && catalogModelStem(camera.model) === stem
+			)
+		) {
+			return [...candidates].sort(
+				(left, right) => left.model.length - right.model.length || left.id.localeCompare(right.id)
+			)[0];
+		}
+	}
+	return null;
+}
+
+function catalogModelTokens(value: string): string[] {
+	return value
+		.toLocaleLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter((token) => token.length >= 4 && /\d/.test(token));
+}
+
+function stripCatalogParentheses(value: string): string {
+	return value.replace(/\s*\([^)]*\)\s*$/, '').trim();
+}
+
+function stripCatalogVariantSuffix(value: string): string {
+	return value
+		.replace(/(?:[-_/\s]+(?:2\.8mm|4\.0mm|4mm|6mm|8mm|12mm|v[234]|s[23]|[wbgc]))+$/i, '')
+		.trim();
+}
+
+function catalogModelStem(value: string): string {
+	return normalizeCameraIdentity(stripCatalogVariantSuffix(stripCatalogParentheses(value)));
+}
+
+function catalogModelCandidates(model: string): string[] {
+	const results: string[] = [];
+	const push = (value: string) => {
+		const trimmed = value.trim();
+		if (trimmed && !results.includes(trimmed)) results.push(trimmed);
+	};
+	const noParen = stripCatalogParentheses(model);
+	push(model);
+	push(noParen);
+	push(stripCatalogVariantSuffix(noParen));
+	const annke = noParen.replace(/^an-/i, '');
+	if (annke !== noParen) {
+		push(annke);
+		const base = annke.replace(/\d{4}$/, '');
+		if (base !== annke) {
+			push(base);
+			push(`AN-${base}`);
+		}
+	}
+	for (const token of catalogModelTokens(noParen)) push(token);
+	return results;
+}
+
 export function firstHttpCameraCatalogSource(sources: readonly string[]): string | null {
 	for (const source of sources) {
 		try {

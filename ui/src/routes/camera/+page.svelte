@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import { onMount, tick, untrack } from 'svelte';
 	import CameraConfigurationEditor from '$lib/components/CameraConfigurationEditor.svelte';
+	import CameraCatalogEvidence from '$lib/components/CameraCatalogEvidence.svelte';
 	import CameraOverview from '$lib/components/CameraOverview.svelte';
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
 	import PrivacyScheduleEditor from '$lib/components/PrivacyScheduleEditor.svelte';
@@ -13,7 +14,7 @@
 		type MobileCameraMode,
 		type MobileRecentEvent
 	} from '$lib/components/MobileCameraPage.svelte';
-	import { exactCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
+	import { bestCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
 	import {
 		cameraUiHref as resolveCameraUiHref,
 		isBatteryCamera as isBatteryCameraHealth,
@@ -31,6 +32,8 @@
 	import { ConfigurationRequestError } from '$lib/configuration-error';
 	import { useLivePeer } from '$lib/stream-peer-context';
 	import type {
+		CameraCatalogCamera,
+		CameraCatalogInfo,
 		CameraDetailsResponse,
 		CameraHealth,
 		CameraListItem,
@@ -94,6 +97,8 @@
 	let manufacturerError = $state<string | null>(null);
 	let updatingManufacturer = $state(false);
 	let catalogUrl = $state<string | null>(null);
+	let catalogMatch = $state.raw<CameraCatalogCamera | null>(null);
+	let catalogInfo = $state.raw<CameraCatalogInfo | null>(null);
 	let mobileViewport = $state(false);
 	let mobileMode = $state<MobileCameraMode>('live');
 	let catalogLookupSequence = 0;
@@ -447,19 +452,30 @@
 	): Promise<void> {
 		const sequence = ++catalogLookupSequence;
 		catalogUrl = null;
+		catalogMatch = null;
 		const model = camera.model?.trim();
 		if (!model) return;
 		try {
-			const matches = await controlClient.searchCameraCatalog(model, {
-				limit: 20,
-				ip: camera.ip
-			});
+			const [matches, info] = await Promise.all([
+				controlClient.searchCameraCatalog(model, {
+					limit: 20,
+					ip: camera.ip
+				}),
+				catalogInfo
+					? Promise.resolve(catalogInfo)
+					: typeof controlClient.getCameraCatalog === 'function'
+						? controlClient.getCameraCatalog().catch(() => null)
+						: Promise.resolve(null)
+			]);
 			if (signal?.aborted || id !== cameraId || sequence !== catalogLookupSequence) return;
-			const match = exactCatalogCameraMatch(matches, camera.manufacturer, model);
+			const match = bestCatalogCameraMatch(matches, camera.manufacturer, model);
+			catalogMatch = match;
+			if (info) catalogInfo = info;
 			catalogUrl = match ? firstHttpCameraCatalogSource(match.sources) : null;
 		} catch {
 			if (!signal?.aborted && id === cameraId && sequence === catalogLookupSequence) {
 				catalogUrl = null;
+				catalogMatch = null;
 			}
 		}
 	}
@@ -658,11 +674,14 @@
 
 	async function saveManufacturer(manufacturer: string | null) {
 		if (!camera || updatingManufacturer) return;
+		const currentCamera = camera;
 		updatingManufacturer = true;
 		manufacturerError = null;
 		try {
-			applyManufacturer(await controlClient.setCameraManufacturer(camera.id, manufacturer));
+			const updated = await controlClient.setCameraManufacturer(currentCamera.id, manufacturer);
+			applyManufacturer(updated);
 			editingManufacturer = false;
+			void loadCatalogReference({ ...currentCamera, manufacturer: updated }, currentCamera.id);
 		} catch (cause) {
 			manufacturerError =
 				cause instanceof Error ? cause.message : 'Manufacturer override was not saved.';
@@ -1296,6 +1315,15 @@
 					{/if}
 				</div>
 			</section>
+
+			{#if catalogMatch}
+				<CameraCatalogEvidence
+					camera={catalogMatch}
+					{catalogInfo}
+					statusLabel="DATABASE MATCH"
+					footerLabel="EMBEDDED CAMERA DATABASE"
+				/>
+			{/if}
 
 			<section
 				id="events"

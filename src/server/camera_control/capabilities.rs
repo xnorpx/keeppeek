@@ -1,5 +1,6 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use isapi::management::{AudioChannel, DeviceInfo, Motion, PtzCapabilities, Query};
 
@@ -7,6 +8,8 @@ use super::{
     CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, hikvision_client,
     hikvision_route, proto, vendor_control,
 };
+
+const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 pub(in crate::server) struct Report {
@@ -36,15 +39,25 @@ impl ServerState {
         let Some(route) = hikvision_route(&camera) else {
             return;
         };
-        let mut client = match hikvision_client(&camera, &route) {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::debug!(%ip, %error, "ISAPI capability client is unavailable");
-                return;
-            }
+        let Some((mut client, device, https_port)) = open_hikvision_client(&camera, &route) else {
+            return;
         };
+        if let Some(port) = https_port {
+            let mut cameras = self
+                .cameras
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cameras.iter_mut().find(|entry| {
+                entry.info.id == camera.info.id
+                    && Arc::ptr_eq(&entry.control_revision, &camera.control_revision)
+            }) {
+                entry.info.ports.https.get_or_insert(port);
+                entry.info.web_url =
+                    crate::server::camera_web_url(entry.configuration.ip, &entry.info.ports);
+            }
+        }
         let report = Report {
-            device: probe(&mut client, DeviceInfo::query(), ip, "device"),
+            device: device.or_else(|| probe(&mut client, DeviceInfo::query(), ip, "device")),
             ptz: probe(
                 &mut client,
                 PtzCapabilities::query(route.channel),
@@ -101,14 +114,9 @@ impl ServerState {
             }
             report.motion = report.motion.or(cached.motion);
         }
+        let mut identity_changed = false;
         if let Some(device) = &report.device {
-            camera.info.model = Some(device.model().to_owned());
-            if let Some(serial) = device.serial() {
-                camera.info.serial_number = Some(serial.to_owned());
-            }
-            if let Some(firmware) = device.firmware() {
-                camera.info.firmware_version = Some(firmware.to_owned());
-            }
+            identity_changed = apply_isapi_device_identity(camera, device);
         }
         camera.info.capabilities.ptz = report.ptz.as_ref().is_some_and(|ptz| {
             ptz.continuous_pan_tilt() || ptz.continuous_zoom() || ptz.max_presets() > 0
@@ -124,6 +132,10 @@ impl ServerState {
                     .any(|audio| associated(audio, channel) && audio.microphone_supported())
             });
         camera.hikvision = Some(report);
+        drop(cameras);
+        if identity_changed {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
     }
 
     pub(in crate::server) fn probe_dahua_capabilities(&self, ip: IpAddr) {
@@ -274,18 +286,23 @@ fn apply_dahua_device_info(
     let Some(device) = device else {
         return;
     };
-    if let Some(model) = &device.device_type {
-        info.model = Some(model.clone());
+    if let Some(model) = device
+        .device_type
+        .as_deref()
+        .and_then(crate::cameras::clean_identity_text)
+        && info
+            .model
+            .as_deref()
+            .is_none_or(|existing| !existing.contains(&model))
+    {
+        info.model = Some(model);
     }
-    if let Some(serial) = &device.serial_number {
-        info.serial_number = Some(serial.clone());
-    }
-    if let Some(firmware) = &device.software_version {
-        info.firmware_version = Some(firmware.clone());
-    }
-    if let Some(hardware) = &device.hardware_version {
-        info.hardware_id = Some(hardware.clone());
-    }
+    fill_if_missing(&mut info.serial_number, device.serial_number.as_deref());
+    fill_if_missing(
+        &mut info.firmware_version,
+        device.software_version.as_deref(),
+    );
+    fill_if_missing(&mut info.hardware_id, device.hardware_version.as_deref());
 }
 
 fn apply_dahua_capability_flags(
@@ -334,6 +351,76 @@ fn probe_dahua<Output>(
             None
         }
     }
+}
+
+fn apply_isapi_device_identity(camera: &mut CameraEntry, device: &DeviceInfo) -> bool {
+    let mut changed = false;
+    if camera
+        .info
+        .model
+        .as_deref()
+        .is_none_or(|existing| !existing.contains(device.model()))
+    {
+        camera.info.model = Some(device.model().to_owned());
+        changed = true;
+    }
+    changed |= fill_if_missing(&mut camera.info.serial_number, device.serial());
+    changed |= fill_if_missing(&mut camera.info.firmware_version, device.firmware());
+    changed |= fill_if_missing(&mut camera.info.hardware_id, device.hardware_version());
+    changed |= fill_if_missing(&mut camera.info.mac_address, device.mac_address());
+    changed |= fill_if_missing(&mut camera.info.hostname, device.name());
+    changed
+}
+
+fn fill_if_missing(slot: &mut Option<String>, value: Option<&str>) -> bool {
+    let Some(clean) = value.and_then(crate::cameras::clean_identity_text) else {
+        return false;
+    };
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(clean);
+    true
+}
+
+fn open_hikvision_client(
+    camera: &CameraEntry,
+    route: &crate::isapi::Route,
+) -> Option<(::isapi::blocking::Client, Option<DeviceInfo>, Option<u16>)> {
+    let discovered = camera.info.ports.https.filter(|port| *port != 0);
+    let (https_port, allow_fallback) = match camera.configuration.http_port {
+        Some(443) => (Some(443), false),
+        None | Some(80) => (Some(discovered.unwrap_or(443)), true),
+        Some(_) => (discovered, true),
+    };
+    if let Some(port) = https_port {
+        let origin = format!("https://{}", SocketAddr::new(camera.configuration.ip, port));
+        if let Ok(mut client) = ::isapi::blocking::Client::builder(
+            &origin,
+            ::isapi::Credentials::new(
+                camera.configuration.username.clone(),
+                camera.configuration.password.clone(),
+            ),
+        )
+        .allow_self_signed_tls(true)
+        .build()
+        {
+            let deadline = Instant::now() + HTTPS_PROBE_TIMEOUT;
+            match DeviceInfo::query().and_then(|query| client.query_until(&query, deadline)) {
+                Ok(info) => return Some((client, Some(info), Some(port))),
+                Err(error) if error.is_transport() && allow_fallback => {}
+                Err(error) if error.is_authentication() || error.is_not_activated() => return None,
+                Err(_) if !allow_fallback => return None,
+                Err(_) => {}
+            }
+        }
+    }
+    let client = hikvision_client(camera, route)
+        .inspect_err(|error| {
+            tracing::debug!(ip = %camera.configuration.ip, %error, "ISAPI capability client is unavailable");
+        })
+        .ok()?;
+    Some((client, None, None))
 }
 
 fn associated(audio: &AudioChannel, channel: u32) -> bool {

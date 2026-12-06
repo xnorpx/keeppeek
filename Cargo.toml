@@ -202,6 +202,7 @@ hmac = "0.13.0"
 image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
 include_dir = "0.7.4"
 dahua = { workspace = true }
+digest_auth = { workspace = true }
 isapi = { workspace = true }
 keeppeek-supervisor = { workspace = true }
 mimalloc = { version = "0.1.52" }

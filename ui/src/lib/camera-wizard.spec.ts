@@ -3,6 +3,7 @@ import {
 	applyCatalogStreamHints,
 	applyCatalogCameraDefaults,
 	applyManualCameraAddress,
+	bestCatalogCameraMatch,
 	cameraStreamVerificationError,
 	cameraWizardUpdate,
 	draftFromDiscoveredCamera,
@@ -136,6 +137,58 @@ describe('Camera wizard drafts', () => {
 			catalogCamera
 		);
 		expect(exactCatalogCameraMatch([catalogCamera, otherBrand], null, 'RLC-Test')).toBeNull();
+	});
+
+	it('resolves token, SKU, suffix, and lens-variant catalog matches when unambiguous', () => {
+		const annkeI81hq: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'annke-ac400-i81hq',
+			brand: 'Annke',
+			model: 'AC400 I81HQ',
+			aliases: ['I81HQ', 'AN-I81HQ0102']
+		};
+		const annkeI91dm28: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'annke-c800-i91dm-28',
+			brand: 'Annke',
+			model: 'C800 I91DM 2.8mm',
+			aliases: ['I91DM']
+		};
+		const annkeI91dm40: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'annke-c800-i91dm-40',
+			brand: 'Annke',
+			model: 'C800 I91DM 4.0mm',
+			aliases: ['I91DM']
+		};
+		const hik2387: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'hikvision-ds-2cd2387g2-lu',
+			brand: 'Hikvision',
+			model: 'DS-2CD2387G2-LU',
+			aliases: []
+		};
+		const sharedAlpha: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'alpha-shared',
+			brand: 'Alpha',
+			model: 'Shared-100',
+			aliases: []
+		};
+		const sharedBeta: CameraCatalogCamera = {
+			...catalogCamera,
+			id: 'beta-shared',
+			brand: 'Beta',
+			model: 'Shared-100',
+			aliases: []
+		};
+		const candidates = [annkeI81hq, annkeI91dm28, annkeI91dm40, hik2387, sharedAlpha, sharedBeta];
+
+		expect(bestCatalogCameraMatch(candidates, 'Annke', 'I81HQ')).toBe(annkeI81hq);
+		expect(bestCatalogCameraMatch(candidates, 'Annke', 'AN-I81HQ9999')).toBe(annkeI81hq);
+		expect(bestCatalogCameraMatch(candidates, 'Hikvision', 'DS-2CD2387G2-LU(C)')).toBe(hik2387);
+		expect(bestCatalogCameraMatch(candidates, 'Annke', 'I91DM')).toBe(annkeI91dm28);
+		expect(bestCatalogCameraMatch(candidates, null, 'Shared-100')).toBeNull();
 	});
 
 	it('selects the first valid web source from a matched catalog camera', () => {

@@ -2780,6 +2780,9 @@ impl ServerControlHandler {
                         "camera not found",
                     ));
                 };
+                if camera.info.model.is_none() {
+                    camera_metadata::enqueue_if_incomplete(&self.state, &camera.info.id);
+                }
                 Ok(control_ok::Result::MotionDetectionResult(
                     proto_motion_detection(motion_detection_status(&camera)),
                 ))
@@ -10278,21 +10281,38 @@ impl ServerState {
         self.enrich_camera_metadata_in_background(vec![config]);
     }
 
+    #[cfg(test)]
     fn apply_camera_metadata(
         &self,
         previous: &CameraEntry,
         probe: &crate::cameras::ProbedOnvifCamera,
     ) {
-        let catalog_brand = self.camera_database.as_ref().and_then(|database| {
-            let model = probe.device.model.as_deref()?;
-            let manufacturer = probe.device.manufacturer.as_deref().unwrap_or_default();
-            match database.match_camera(manufacturer, model) {
-                CameraMatch::Exact(camera) => Some(camera.brand),
-                CameraMatch::Ambiguous | CameraMatch::Missing => None,
-            }
+        let identified = crate::cameras::identify::IdentifiedCamera::from_onvif_probe(probe);
+        self.apply_identified_camera(previous, &identified);
+    }
+
+    pub(in crate::server) fn apply_identified_camera(
+        &self,
+        previous: &CameraEntry,
+        identified: &crate::cameras::identify::IdentifiedCamera,
+    ) {
+        let mut clues = identified.clues.clone();
+        if let Some(name) = previous.configuration.display_name() {
+            clues.push(name.to_owned());
+        }
+        let manufacturer_hint = previous
+            .configuration
+            .manufacturer_override()
+            .or(identified.device.manufacturer.as_deref())
+            .or(previous.reported_manufacturer.as_deref());
+        let catalog_match = self.camera_database.as_ref().and_then(|database| {
+            database.match_for_enrichment(
+                manufacturer_hint,
+                identified.device.model.as_deref(),
+                &clues,
+            )
         });
-        let manufacturer = catalog_brand.or_else(|| probe.device.manufacturer.clone());
-        let profiles = profile_summaries(&probe.profiles);
+        let profiles = profile_summaries(&identified.profiles);
         let mut cameras = self
             .cameras
             .write()
@@ -10306,35 +10326,25 @@ impl ServerState {
         if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision) {
             return;
         }
-        camera.reported_manufacturer = manufacturer.clone();
-        camera.info.manufacturer = manufacturer;
-        camera.info.model.clone_from(&probe.device.model);
-        camera
-            .info
-            .firmware_version
-            .clone_from(&probe.device.firmware_version);
-        camera
-            .info
-            .serial_number
-            .clone_from(&probe.device.serial_number);
-        camera
-            .info
-            .hardware_id
-            .clone_from(&probe.device.hardware_id);
-        camera.info.ports.onvif = Some(probe.onvif_port);
-        if !profiles.is_empty() {
-            camera.info.profiles = profiles;
+        apply_identified_fields_locked(camera, identified, catalog_match.as_ref(), profiles);
+        self.record_identified_events(camera.configuration.ip, identified);
+        drop(cameras);
+        self.webrtc.refresh_camera_capabilities(&previous.info.id);
+    }
+
+    fn record_identified_events(
+        &self,
+        ip: IpAddr,
+        identified: &crate::cameras::identify::IdentifiedCamera,
+    ) {
+        if let Some(service) = &identified.event_service {
+            self.health.events.record_service(ip, service);
         }
-        if let Some(service) = &probe.event_service {
-            self.health
-                .events
-                .record_service(camera.configuration.ip, service);
-        }
-        for profile in &probe.profiles {
+        for profile in &identified.profiles {
             if self
                 .health
                 .events
-                .record_snapshot(camera.configuration.ip, profile.snapshot_uri.as_deref())
+                .record_snapshot(ip, profile.snapshot_uri.as_deref())
             {
                 break;
             }
@@ -10371,7 +10381,163 @@ impl ServerState {
         }
         camera.info.profiles = summaries;
     }
+}
 
+fn apply_identified_fields_locked(
+    camera: &mut CameraEntry,
+    identified: &crate::cameras::identify::IdentifiedCamera,
+    catalog_match: Option<&crate::camera_database::CatalogCamera>,
+    profiles: Vec<ProfileSummary>,
+) {
+    let manufacturer = catalog_match
+        .map(|catalog| catalog.brand.clone())
+        .or_else(|| identified.device.manufacturer.clone());
+    if let Some(manufacturer) = manufacturer {
+        camera.reported_manufacturer = Some(manufacturer.clone());
+        camera.info.manufacturer = Some(manufacturer);
+    }
+    if let Some(model) = resolve_model_name(identified.device.model.as_deref(), catalog_match) {
+        camera.info.model = Some(model);
+    }
+    fill_missing_text(
+        &mut camera.info.firmware_version,
+        identified.device.firmware_version.as_deref(),
+    );
+    fill_missing_text(
+        &mut camera.info.serial_number,
+        identified.device.serial_number.as_deref(),
+    );
+    let hardware_fallback =
+        catalog_match.and_then(crate::camera_database::CatalogCamera::hardware_fallback);
+    fill_missing_text(
+        &mut camera.info.hardware_id,
+        identified
+            .device
+            .hardware_id
+            .as_deref()
+            .or(hardware_fallback.as_deref()),
+    );
+    fill_missing_text(&mut camera.info.hostname, identified.hostname.as_deref());
+    fill_missing_text(
+        &mut camera.info.mac_address,
+        identified.mac_address.as_deref(),
+    );
+    merge_camera_ports(&mut camera.info.ports, &identified.ports, catalog_match);
+    camera.info.web_url = camera_web_url(camera.configuration.ip, &camera.info.ports);
+    if !profiles.is_empty() {
+        camera.info.profiles = profiles;
+    }
+    if let Some(catalog) = catalog_match {
+        enrich_profile_summaries_from_catalog(&mut camera.info.profiles, catalog);
+    }
+}
+
+fn resolve_model_name(
+    discovered_model: Option<&str>,
+    catalog: Option<&crate::camera_database::CatalogCamera>,
+) -> Option<String> {
+    let clean = discovered_model.and_then(crate::cameras::clean_identity_text);
+    match (clean, catalog) {
+        (Some(raw), Some(cat)) => {
+            let norm_raw = normalize_catalog_token(&raw);
+            let norm_cat = normalize_catalog_token(&cat.model);
+            if !norm_raw.is_empty() && norm_cat != norm_raw && norm_cat.contains(&norm_raw) {
+                Some(cat.model.clone())
+            } else {
+                Some(raw)
+            }
+        }
+        (Some(raw), None) => Some(raw),
+        (None, Some(cat)) => Some(cat.model.clone()),
+        (None, None) => None,
+    }
+}
+
+fn normalize_catalog_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn fill_missing_text(slot: &mut Option<String>, candidate: Option<&str>) {
+    if slot.is_some() {
+        return;
+    }
+    if let Some(clean) = candidate.and_then(crate::cameras::clean_identity_text) {
+        *slot = Some(clean);
+    }
+}
+
+fn merge_camera_ports(
+    dst: &mut CameraPorts,
+    src: &CameraPorts,
+    catalog: Option<&crate::camera_database::CatalogCamera>,
+) {
+    dst.http = dst.http.or(src.http);
+    dst.https = dst.https.or(src.https);
+    dst.rtsp = dst.rtsp.or(src.rtsp);
+    dst.onvif = dst.onvif.or(src.onvif);
+    if let Some(cat) = catalog {
+        if dst.onvif.is_none() {
+            dst.onvif = cat.effective_onvif_port();
+        }
+        if dst.rtsp.is_none() {
+            dst.rtsp = cat.template_rtsp_port();
+        }
+    }
+}
+
+fn enrich_profile_summaries_from_catalog(
+    profiles: &mut [ProfileSummary],
+    catalog: &crate::camera_database::CatalogCamera,
+) {
+    let fallback_codec = catalog
+        .codecs
+        .first()
+        .map(|codec| normalize_catalog_codec(codec));
+    let main_resolution = catalog
+        .max_width
+        .zip(catalog.max_height)
+        .map(|(w, h)| format!("{w}x{h}"));
+    for profile in profiles {
+        let cat_stream = catalog
+            .streams
+            .iter()
+            .find(|stream| stream.name.eq_ignore_ascii_case(&profile.stream));
+        if profile.encoding.is_none() {
+            profile.encoding = cat_stream
+                .and_then(|stream| stream.codec.as_deref())
+                .map(normalize_catalog_codec)
+                .or_else(|| fallback_codec.clone());
+        }
+        if profile.resolution.is_none() {
+            profile.resolution = cat_stream
+                .and_then(|stream| stream.resolution.clone())
+                .or_else(|| {
+                    (profile.stream == "main")
+                        .then(|| main_resolution.clone())
+                        .flatten()
+                });
+        }
+        if profile.framerate.is_none() {
+            profile.framerate = cat_stream.and_then(|stream| stream.fps.map(f64::from));
+        }
+    }
+}
+
+fn normalize_catalog_codec(codec: &str) -> String {
+    let lower = codec.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "h.264" | "h264" | "avc" => "h264".to_owned(),
+        "h.265" | "h265" | "hevc" => "h265".to_owned(),
+        "mjpeg" | "jpeg" => "jpeg".to_owned(),
+        _ => lower,
+    }
+}
+
+impl ServerState {
     pub fn with_camera_config_path(mut self, config_path: PathBuf) -> Self {
         self.camera_config_path = Some(config_path);
         self
@@ -14913,8 +15079,27 @@ fn set_camera_manufacturer(
             }
         }
     }
+    let mut updated_config = None;
+    {
+        let mut cameras = state
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cameras
+            .iter_mut()
+            .find(|entry| entry.info.id == camera.info.id)
+        {
+            entry.configuration.manufacturer.clone_from(&manufacturer);
+            updated_config = Some(entry.configuration.clone());
+        }
+    }
+    state.webrtc.refresh_camera_capabilities(&camera.info.id);
+    if let Some(config) = updated_config {
+        state.enrich_camera_metadata_in_background(vec![config]);
+    }
 
-    Ok(state.camera_info(&camera))
+    let refreshed = state.camera(&camera.info.id).unwrap_or(camera);
+    Ok(state.camera_info(&refreshed))
 }
 
 fn motion_detection_status(camera: &CameraEntry) -> MotionDetection {
@@ -26096,6 +26281,10 @@ mod tests {
         );
         let probe = crate::cameras::ProbedOnvifCamera {
             onvif_port: 8000,
+            hostname: None,
+            mac_address: None,
+            ports: crate::cameras::CameraPorts::default(),
+            scopes: Vec::new(),
             event_service: None,
             device: crate::cameras::DeviceInfo {
                 manufacturer: Some("Manufacturer".to_owned()),
@@ -26145,6 +26334,64 @@ mod tests {
         assert!(state.camera("192.0.2.81").unwrap().info.model.is_none());
     }
 
+    #[test]
+    fn identified_camera_enriches_missing_fields_ports_and_profiles_from_database() {
+        let config = Config::default();
+        let storage = StorageConfig::default();
+        let mut camera_cfg =
+            test_camera_config("192.0.2.82", Some("Annke C800"), CameraBackend::Retina);
+        camera_cfg.manufacturer = Some("Annke".to_owned());
+        let state = ServerState::new(
+            &config,
+            &HashMap::from([("cameras".to_owned(), vec![camera_cfg])]),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        )
+        .with_camera_database(Arc::new(CameraDatabase::load_embedded().unwrap()));
+
+        let previous = state.camera("192.0.2.82").unwrap();
+        let identified = crate::cameras::identify::IdentifiedCamera {
+            device: crate::cameras::DeviceInfo {
+                manufacturer: Some("ANNKE".to_owned()),
+                model: Some("I91BM".to_owned()),
+                firmware_version: Some("V5.7.1".to_owned()),
+                serial_number: Some("SN91BM".to_owned()),
+                hardware_id: None,
+                p2p_uid: None,
+            },
+            hostname: Some("Backyard".to_owned()),
+            mac_address: Some("44:19:B6:AA:BB:CC".to_owned()),
+            ports: crate::cameras::CameraPorts {
+                http: Some(80),
+                https: None,
+                rtsp: None,
+                onvif: None,
+            },
+            profiles: Vec::new(),
+            event_service: None,
+            clues: Vec::new(),
+            onvif_answered: false,
+        };
+
+        state.apply_identified_camera(&previous, &identified);
+        let updated = state.camera("192.0.2.82").unwrap();
+        let info = state.camera_info(&updated);
+        assert_eq!(info.manufacturer.as_deref(), Some("Annke"));
+        assert_eq!(info.model.as_deref(), Some("C800 I91BM"));
+        assert_eq!(info.firmware_version.as_deref(), Some("V5.7.1"));
+        assert_eq!(info.serial_number.as_deref(), Some("SN91BM"));
+        assert!(info.hardware_id.is_some());
+        assert_eq!(info.hostname.as_deref(), Some("Backyard"));
+        assert_eq!(info.mac_address.as_deref(), Some("44:19:B6:AA:BB:CC"));
+        assert_eq!(info.ports.onvif, Some(80));
+        assert_eq!(info.ports.rtsp, Some(554));
+        assert_eq!(info.profiles[0].resolution.as_deref(), Some("3840x2160"));
+        assert!(!info.capabilities.ptz);
+        assert!(!info.capabilities.two_way_audio);
+    }
+
     fn test_camera_config(
         ip: &str,
         display_name: Option<&str>,
@@ -26191,6 +26438,10 @@ mod tests {
         let entry = state.camera("192.0.2.121").unwrap();
         let stale_onvif = crate::cameras::ProbedOnvifCamera {
             onvif_port: 8000,
+            hostname: None,
+            mac_address: None,
+            ports: crate::cameras::CameraPorts::default(),
+            scopes: Vec::new(),
             event_service: None,
             device: crate::cameras::DeviceInfo::default(),
             profiles: vec![crate::cameras::MediaProfile {
