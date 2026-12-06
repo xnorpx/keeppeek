@@ -2780,6 +2780,7 @@ impl ServerControlHandler {
                         "camera not found",
                     ));
                 };
+                // Camera Details polls motion detection on load, so this retries incomplete identification cleanly.
                 if camera.info.model.is_none() {
                     camera_metadata::enqueue_if_incomplete(&self.state, &camera.info.id);
                 }
@@ -10305,12 +10306,13 @@ impl ServerState {
             .manufacturer_override()
             .or(identified.device.manufacturer.as_deref())
             .or(previous.reported_manufacturer.as_deref());
+        let model_hint = identified
+            .device
+            .model
+            .as_deref()
+            .or(previous.info.model.as_deref());
         let catalog_match = self.camera_database.as_ref().and_then(|database| {
-            database.match_for_enrichment(
-                manufacturer_hint,
-                identified.device.model.as_deref(),
-                &clues,
-            )
+            database.match_for_enrichment(manufacturer_hint, model_hint, &clues)
         });
         let profiles = profile_summaries(&identified.profiles);
         let mut cameras = self

@@ -139,8 +139,8 @@ fn run(state: &ServerState) {
             .as_ref()
             .zip(entry.battery_uid.as_deref())
             .map(|(wake, uid)| wake.health(uid));
-        let allow_active_probes =
-            !wake.is_some_and(|state| state.registered || state.wake_pending_age_ms.is_some());
+        let allow_active_probes = !entry.sleep_when_idle
+            && !wake.is_some_and(|state| state.registered || state.wake_pending_age_ms.is_some());
         let effective_manufacturer = state.camera_info(&entry).manufacturer;
         let identified = crate::cameras::identify::identify_camera(
             &entry.configuration,

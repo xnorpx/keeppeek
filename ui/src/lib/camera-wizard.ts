@@ -183,7 +183,7 @@ export function bestCatalogCameraMatch(
 		const selectedFull = pickUnambiguousCatalogMatch(fullMatches, normalizedManufacturer);
 		if (selectedFull) return selectedFull;
 
-		if (normCandidate.length >= 4 && /\d/.test(normCandidate)) {
+		if (normCandidate.length >= 4 && /\d/.test(normCandidate) && /[a-z]/.test(normCandidate)) {
 			const tokenMatches = cameras.filter((camera) =>
 				[camera.model, ...camera.aliases].some((entry) =>
 					catalogModelTokens(entry).includes(normCandidate)
@@ -233,7 +233,7 @@ function catalogModelTokens(value: string): string[] {
 	return value
 		.toLocaleLowerCase()
 		.split(/[^a-z0-9]+/)
-		.filter((token) => token.length >= 4 && /\d/.test(token));
+		.filter((token) => token.length >= 4 && /\d/.test(token) && /[a-z]/.test(token));
 }
 
 function stripCatalogParentheses(value: string): string {

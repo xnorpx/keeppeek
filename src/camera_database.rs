@@ -172,20 +172,40 @@ impl CameraDatabase {
 
     /// Searches catalog camera names and aliases with a bounded result set.
     pub(crate) fn search(&self, query: &str, limit: usize) -> Vec<CatalogCamera> {
-        let query = normalize(query);
-        if query.is_empty() {
+        let normalized_query = normalize(query);
+        if normalized_query.is_empty() || limit == 0 {
             return Vec::new();
         }
 
         let limit = limit.min(MAX_SEARCH_RESULTS);
+        let matches = self.sorted_search_matches(&normalized_query, limit);
+        if !matches.is_empty() {
+            return matches;
+        }
+        for candidate in model_candidates(query) {
+            let norm = normalize(&candidate);
+            if norm.is_empty() || norm == normalized_query {
+                continue;
+            }
+            let candidate_matches = self.sorted_search_matches(&norm, limit);
+            if !candidate_matches.is_empty() {
+                return candidate_matches;
+            }
+        }
+        self.match_for_enrichment(None, Some(query), &[])
+            .into_iter()
+            .collect()
+    }
+
+    fn sorted_search_matches(&self, query: &str, limit: usize) -> Vec<CatalogCamera> {
         let mut matches = self
             .cameras
             .iter()
-            .filter(|camera| camera.search_terms.iter().any(|term| term.contains(&query)))
+            .filter(|camera| camera.search_terms.iter().any(|term| term.contains(query)))
             .collect::<Vec<_>>();
         matches.sort_unstable_by(|left, right| {
-            search_rank(left, &query)
-                .cmp(&search_rank(right, &query))
+            search_rank(left, query)
+                .cmp(&search_rank(right, query))
                 .then_with(|| left.brand.cmp(&right.brand))
                 .then_with(|| left.model.cmp(&right.model))
         });
@@ -320,6 +340,7 @@ impl CameraDatabase {
             }
             if normalized.len() >= 4
                 && normalized.bytes().any(|b| b.is_ascii_digit())
+                && normalized.bytes().any(|b| b.is_ascii_alphabetic())
                 && let Some(indexes) = self.by_model_token.get(&normalized)
                 && let Some(camera) = self.select_unambiguous(indexes, brand_hint, false)
             {
@@ -989,7 +1010,10 @@ fn model_code_tokens(value: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for raw in value.split(|ch: char| !ch.is_ascii_alphanumeric()) {
         let lower = raw.to_ascii_lowercase();
-        if lower.len() >= 4 && lower.bytes().any(|b| b.is_ascii_digit()) {
+        if lower.len() >= 4
+            && lower.bytes().any(|b| b.is_ascii_digit())
+            && lower.bytes().any(|b| b.is_ascii_alphabetic())
+        {
             tokens.push(lower);
         }
     }
@@ -1056,7 +1080,7 @@ fn strip_variant_suffix(value: &str) -> String {
             if let Some(prefix) = lower.strip_suffix(suffix) {
                 let prefix_len = prefix.len();
                 let before = current[..prefix_len].trim_end_matches(['-', '_', '/', ' ']);
-                if !before.is_empty() && before.len() < current.len() {
+                if !before.is_empty() && before.len() < prefix_len {
                     stripped = Some(before.to_owned());
                     break;
                 }
@@ -1304,6 +1328,12 @@ mod tests {
                 )
                 .is_none()
         );
+        assert_eq!(strip_variant_suffix("RLC-410W"), "RLC-410W");
+        assert_eq!(strip_variant_suffix("IP8M-T2499EW"), "IP8M-T2499EW");
+        assert_eq!(strip_variant_suffix("IPC-T54IR-ZE-S3"), "IPC-T54IR-ZE");
+        assert!(model_code_tokens("RTSP 1080 2024 8000").is_empty());
+        assert_eq!(database.search("DS-2CD2387G2-LU(C)", 10)[0].id, "hik-2387");
+        assert_eq!(database.search("AN-I91DG9999", 10)[0].id, "annke-i91dg");
     }
 
     fn camera_json(id: &str, brand: &str, model: &str, aliases: Vec<&str>) -> serde_json::Value {

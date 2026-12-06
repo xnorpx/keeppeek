@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -22,12 +22,13 @@ const ONVIF_STAGE_BUDGET: Duration = Duration::from_secs(3);
 const ONVIF_FALLBACK_BUDGET: Duration = Duration::from_millis(1_500);
 const UDP_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
 const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(600);
+const ARP_TIMEOUT: Duration = Duration::from_millis(500);
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_millis(1_500);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_millis(2_000);
 const HTTP_BODY_BYTES_MAX: usize = 32 * 1024;
 const RTSP_RESPONSE_BYTES_MAX: usize = 32 * 1024;
 const CLUES_MAX: usize = 32;
-const ORIGINS_MAX: usize = 4;
+const ORIGINS_MAX: usize = 5;
 const DAHUA_DISCOVERY_PORT: u16 = 37_810;
 const WS_DISCOVERY_PORT: u16 = 3702;
 
@@ -137,9 +138,13 @@ pub fn identify_camera(
             probe_generic_http_and_rtsp(config, &open_origins, &mut out, deadline);
         }
     }
-    if out.mac_address.is_none() {
-        probe_local_arp_and_oui(config.ip, &mut out);
+    if out.mac_address.is_none()
+        && Instant::now() < deadline
+        && let IpAddr::V4(ip4) = config.ip
+    {
+        merge_mac(&mut out.mac_address, read_arp_mac(ip4, deadline).as_deref());
     }
+    fill_oui_manufacturer(&mut out);
     out
 }
 
@@ -331,11 +336,37 @@ fn probe_ws_discovery_unicast(ip: Ipv4Addr, timeout: Duration) -> Option<WsDisco
         uuid
     );
     let _ = socket.send_to(probe.as_bytes(), target);
-    socket.set_read_timeout(Some(timeout)).ok()?;
+    recv_matching_udp(&socket, ip, timeout, |bytes| {
+        let xml = std::str::from_utf8(bytes).ok()?;
+        parse_ws_discovery_response(xml)
+    })
+}
+
+fn recv_matching_udp<T>(
+    socket: &UdpSocket,
+    expected_ip: Ipv4Addr,
+    timeout: Duration,
+    mut parse: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
+    const PACKETS_MAX: usize = 8;
+    let deadline = Instant::now() + timeout;
     let mut buf = vec![0u8; HTTP_BODY_BYTES_MAX];
-    let (len, _) = socket.recv_from(&mut buf).ok()?;
-    let xml = std::str::from_utf8(&buf[..len]).ok()?;
-    parse_ws_discovery_response(xml)
+    for _ in 0..PACKETS_MAX {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || socket.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        let Ok((len, remote)) = socket.recv_from(&mut buf) else {
+            break;
+        };
+        if remote.ip() != IpAddr::V4(expected_ip) {
+            continue;
+        }
+        if let Some(parsed) = parse(&buf[..len]) {
+            return Some(parsed);
+        }
+    }
+    None
 }
 
 fn parse_ws_discovery_response(xml: &str) -> Option<WsDiscoveryHit> {
@@ -379,10 +410,7 @@ fn probe_dahua_dhdiscover_on_port(
     let socket = UdpSocket::bind(bind_addr).ok()?;
     let packet = build_dhdiscover_packet();
     let _ = socket.send_to(&packet, SocketAddrV4::new(ip, port));
-    socket.set_read_timeout(Some(timeout)).ok()?;
-    let mut buf = vec![0u8; HTTP_BODY_BYTES_MAX];
-    let (len, _) = socket.recv_from(&mut buf).ok()?;
-    parse_dhdiscover_response(&buf[..len])
+    recv_matching_udp(&socket, ip, timeout, parse_dhdiscover_response)
 }
 
 fn build_dhdiscover_packet() -> Vec<u8> {
@@ -521,13 +549,20 @@ fn candidate_http_origins(config: &CameraConfig, ports: &CameraPorts) -> Vec<(St
     if let Some(port) = ports.https {
         push(true, port);
     }
-    if let Some(port) = config.http_port {
-        push(matches!(port, 443 | 8443), port);
+    if let Some(port) = config.http_port
+        && matches!(port, 443 | 8443)
+    {
+        push(true, port);
+    }
+    push(true, 443);
+    if let Some(port) = config.http_port
+        && !matches!(port, 443 | 8443)
+    {
+        push(false, port);
     }
     if let Some(port) = ports.http {
         push(false, port);
     }
-    push(true, 443);
     push(false, 80);
     push(false, 8080);
     candidates
@@ -613,7 +648,8 @@ fn probe_dahua_origins(
         let creds = ::dahua::Credentials::new(config.username.clone(), config.password.clone());
         let Ok(mut client) = ::dahua::blocking::Client::builder(origin, creds)
             .allow_self_signed_tls(true)
-            .allow_basic_auth(true)
+            .allow_basic_auth(*is_https)
+            .cancelled(move || Instant::now() >= deadline)
             .build()
         else {
             continue;
@@ -638,19 +674,25 @@ fn probe_dahua_origins(
             &mut out.device.manufacturer,
             info.manufacturer.as_deref().or(Some("Dahua")),
         );
-        probe_dahua_network_meta(&mut client, out);
+        probe_dahua_network_meta(&mut client, out, deadline);
         return;
     }
 }
 
-fn probe_dahua_network_meta(client: &mut ::dahua::blocking::Client, out: &mut IdentifiedCamera) {
+fn probe_dahua_network_meta(
+    client: &mut ::dahua::blocking::Client,
+    out: &mut IdentifiedCamera,
+    deadline: Instant,
+) {
     if out.hostname.is_none()
+        && Instant::now() < deadline
         && let Ok(req) = ::dahua::Request::get("/cgi-bin/magicBox.cgi?action=getMachineName")
         && let Ok(record) = client.query_record(&req)
     {
         merge_text(&mut out.hostname, record.get("name"));
     }
     if (out.mac_address.is_none() || out.hostname.is_none())
+        && Instant::now() < deadline
         && let Ok(req) =
             ::dahua::Request::get("/cgi-bin/configManager.cgi?action=getConfig&name=Network")
         && let Ok(record) = client.query_record(&req)
@@ -679,7 +721,9 @@ fn probe_axis_vapix(
             break;
         }
         let url = format!("{origin}{PATH}");
-        let Ok(resp) = http_get_with_auth(&agent, &url, &config.username, &config.password) else {
+        let Ok(resp) =
+            http_get_with_auth(&agent, &url, &config.username, &config.password, *is_https)
+        else {
             continue;
         };
         if resp.status != 200 || !resp.body.contains("Brand.") {
@@ -1079,6 +1123,7 @@ fn http_get_with_auth(
     url: &str,
     username: &str,
     password: &str,
+    allow_basic: bool,
 ) -> Result<HttpReply, ureq::Error> {
     let first = http_get_once(agent, url, None)?;
     if first.status != 401 || username.is_empty() {
@@ -1101,10 +1146,11 @@ fn http_get_with_auth(
             return http_get_once(agent, url, Some(&answer.to_header_string()));
         }
     }
-    if first
-        .www_authenticate
-        .iter()
-        .any(|hdr| hdr.to_ascii_lowercase().starts_with("basic"))
+    if allow_basic
+        && first
+            .www_authenticate
+            .iter()
+            .any(|hdr| hdr.to_ascii_lowercase().starts_with("basic"))
     {
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
@@ -1113,12 +1159,7 @@ fn http_get_with_auth(
     Ok(first)
 }
 
-fn probe_local_arp_and_oui(ip: IpAddr, out: &mut IdentifiedCamera) {
-    let IpAddr::V4(ip4) = ip else {
-        return;
-    };
-    let mac = read_arp_mac(ip4);
-    merge_mac(&mut out.mac_address, mac.as_deref());
+fn fill_oui_manufacturer(out: &mut IdentifiedCamera) {
     if out.device.manufacturer.is_none()
         && let Some(mac) = out.mac_address.as_deref()
         && let Some(brand) = lookup_oui_brand(mac)
@@ -1127,7 +1168,7 @@ fn probe_local_arp_and_oui(ip: IpAddr, out: &mut IdentifiedCamera) {
     }
 }
 
-fn read_arp_mac(ip: Ipv4Addr) -> Option<String> {
+fn read_arp_mac(ip: Ipv4Addr, deadline: Instant) -> Option<String> {
     #[cfg(target_os = "linux")]
     if let Ok(proc_arp) = std::fs::read_to_string("/proc/net/arp")
         && let Some(mac) = parse_proc_net_arp(&proc_arp, ip)
@@ -1136,10 +1177,39 @@ fn read_arp_mac(ip: Ipv4Addr) -> Option<String> {
     }
     let ip_str = ip.to_string();
     #[cfg(target_os = "windows")]
-    let output = Command::new("arp").args(["-a", &ip_str]).output().ok()?;
+    let mut cmd = {
+        let mut command = Command::new("arp");
+        command.args(["-a", &ip_str]);
+        command
+    };
     #[cfg(not(target_os = "windows"))]
-    let output = Command::new("arp").args(["-n", &ip_str]).output().ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let mut cmd = {
+        let mut command = Command::new("arp");
+        command.args(["-n", &ip_str]);
+        command
+    };
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let arp_deadline = deadline.min(Instant::now() + ARP_TIMEOUT);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= arp_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout
+            .take(HTTP_BODY_BYTES_MAX as u64)
+            .read_to_end(&mut bytes);
+    }
+    let text = String::from_utf8_lossy(&bytes);
     parse_arp_command_output(&text, ip)
 }
 
@@ -1384,32 +1454,61 @@ fn push_clue(clues: &mut Vec<String>, text: &str) {
 }
 
 fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
     let mut rest = xml;
-    while let Some(start) = rest.find(&open) {
-        let after_name = &rest[start + open.len()..];
-        let Some(first_char) = after_name.chars().next() else {
-            break;
-        };
-        if !matches!(first_char, '>' | ' ' | '\t' | '\r' | '\n' | '/') {
-            rest = after_name;
+    while let Some(lt) = rest.find('<') {
+        let after_lt = &rest[lt + 1..];
+        let Some((qname_len, after_name)) = match_xml_local_tag(after_lt, tag) else {
+            rest = after_lt;
             continue;
-        }
+        };
         let Some(tag_end) = after_name.find('>') else {
             break;
         };
-        let content_start = &after_name[tag_end + 1..];
-        let close = format!("</{tag}>");
-        let Some(close_idx) = content_start.find(&close) else {
-            break;
-        };
-        let inner = content_start[..close_idx].trim();
-        if !inner.is_empty() && !inner.contains('<') {
-            return Some(inner.to_owned());
+        if after_name[..tag_end].trim_end().ends_with('/') {
+            rest = &after_name[tag_end + 1..];
+            continue;
         }
-        rest = &content_start[close_idx + close.len()..];
+        let qname = &after_lt[..qname_len];
+        let content_start = &after_name[tag_end + 1..];
+        let close = format!("</{qname}");
+        let Some(close_idx) = content_start.find(&close) else {
+            rest = content_start;
+            continue;
+        };
+        let after_close = &content_start[close_idx + close.len()..];
+        let trimmed_close = after_close.trim_start();
+        if let Some(after_tag) = trimmed_close.strip_prefix('>') {
+            let inner = content_start[..close_idx].trim();
+            if !inner.is_empty() && !inner.contains('<') {
+                return Some(inner.to_owned());
+            }
+            rest = after_tag;
+        } else {
+            rest = content_start;
+        }
     }
     None
+}
+
+fn match_xml_local_tag<'a>(after_lt: &'a str, tag: &str) -> Option<(usize, &'a str)> {
+    let (prefix_colon_len, local_rest) = if let Some(rest) = after_lt.strip_prefix(tag) {
+        (0, rest)
+    } else {
+        let colon = after_lt.find(':')?;
+        let prefix = &after_lt[..colon];
+        if prefix.is_empty()
+            || !prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        {
+            return None;
+        }
+        let rest = after_lt[colon + 1..].strip_prefix(tag)?;
+        (colon + 1, rest)
+    };
+    let first = local_rest.chars().next()?;
+    matches!(first, '>' | ' ' | '\t' | '\r' | '\n' | '/')
+        .then_some((prefix_colon_len + tag.len(), local_rest))
 }
 
 fn extract_html_title(html: &str) -> Option<String> {
@@ -1454,6 +1553,19 @@ mod tests {
         assert_eq!(
             onvif_scope_value(&ws.scopes, "name/").as_deref(),
             Some("Driveway")
+        );
+
+        let namespaced_ws = parse_ws_discovery_response(
+            r#"<soap:Envelope><soap:Body><wsdd:ProbeMatches><wsdd:ProbeMatch><d:Scopes>onvif://www.onvif.org/hardware/RLC-820A</d:Scopes><wsdd:XAddrs>http://192.0.2.11:80/onvif/device_service</wsdd:XAddrs></wsdd:ProbeMatch></wsdd:ProbeMatches></soap:Body></soap:Envelope>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            namespaced_ws.xaddrs,
+            vec!["http://192.0.2.11:80/onvif/device_service"]
+        );
+        assert_eq!(
+            onvif_scope_value(&namespaced_ws.scopes, "hardware/").as_deref(),
+            Some("RLC-820A")
         );
 
         let packet = build_dhdiscover_packet();
@@ -1592,5 +1704,15 @@ mod tests {
         rtsp_handle.join().unwrap();
         assert_eq!(rtsp_out.device.manufacturer.as_deref(), Some("Dahua"));
         assert!(rtsp_out.clues.iter().any(|c| c == "IPC-T54IR-ZE-S3"));
+
+        let mut oui_out = IdentifiedCamera {
+            mac_address: Some("EC:71:DB:01:02:03".to_owned()),
+            ..IdentifiedCamera::default()
+        };
+        fill_oui_manufacturer(&mut oui_out);
+        assert_eq!(oui_out.device.manufacturer.as_deref(), Some("Reolink"));
+
+        let origins = candidate_http_origins(&config, &CameraPorts::default());
+        assert!(origins.first().is_some_and(|(_, is_https, _)| *is_https));
     }
 }
