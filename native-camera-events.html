@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -237,6 +237,7 @@ snapshots = true
 <li><code>include_topics</code> / <code>exclude_topics</code>: up to 32 combined namespace-expanded XML topic paths (<code>&lt;= 1,024</code> bytes each), such as <code>{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm</code>; exclusions take precedence.</li>
 <li><code>snapshots</code>: <code>true</code> by default; controls optional ONVIF snapshot fetches.</li>
 <li><code>[isapi_callbacks]</code>: optional camera-to-server HTTP Digest callback listener in <code>config.toml</code> for eligible non-Reolink cameras. Configuring callbacks suppresses that camera’s pull worker to prevent duplicate events; store callback passwords in <code>secrets.toml</code> via <code>{secret:KEY}</code>.</li>
+<li><code>[camera_ingest]</code>: optional local FTP and SMTP push ingest listener for battery-powered or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and <code>sleep_when_idle</code> (“Peek”) mode. See <a href="./battery-cameras-and-push-ingest.html">Battery cameras and push ingest</a> for ports, firewall rules, and examples.</li>
 </ul>
 <p>Authentication failures are reported as terminal errors rather than downgraded or retried across policies. See <a href="./configuration-reference.html#native-camera-events">Configuration reference</a> for complete field limits and secret-reference rules.</p>
 <h2 id="event-lifecycle-timestamps-and-images"><a class="header" href="#event-lifecycle-timestamps-and-images">Event lifecycle, timestamps, and images</a></h2>
@@ -282,7 +283,7 @@ snapshots = true
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="external-analysis.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="battery-cameras-and-push-ingest.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -296,7 +297,7 @@ snapshots = true
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="external-analysis.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="battery-cameras-and-push-ingest.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

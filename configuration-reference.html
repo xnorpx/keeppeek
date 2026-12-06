@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -198,6 +198,7 @@
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.recorded_audio]</code></td><td><code>RecordedAudioSettings</code></td><td>Recorded playback and export audio offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#recorded-audio-timing">Recorded-audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.events]</code></td><td><code>EventConfig</code></td><td>File-only camera-native event transport/filters</td><td>Operator (file-only)</td><td>Restart</td><td><a href="#native-camera-events">Native camera events</a></td></tr>
 <tr><td><code>[isapi_callbacks]</code></td><td><code>isapi::callbacks::Config</code></td><td>Dedicated Hikvision ISAPI callback listener</td><td>Operator</td><td>Restart</td><td><a href="#isapi-event-callbacks">ISAPI event callbacks</a></td></tr>
+<tr><td><code>[camera_ingest]</code></td><td><code>camera_ingest::Config</code></td><td>Local FTP/SMTP push ingest &amp; battery sleep mode</td><td>Operator</td><td>Restart</td><td><a href="#camera-push-ingest">Camera push ingest</a></td></tr>
 <tr><td><code>[storage]</code></td><td><code>StorageToml</code></td><td>Recording paths, budgets, safety, pre-roll</td><td>Operator</td><td>Restart (paths/budgets) / Live (policy)</td><td><a href="#recording-storage">Recording storage</a></td></tr>
 <tr><td><code>[storage.retention]</code></td><td><code>storage::retention::settings::Settings</code></td><td>Time-based recording lifetime rules</td><td>Operator</td><td>Restart / activation sweep</td><td><a href="#recording-retention-rules">Recording retention rules</a></td></tr>
 <tr><td><code>[storage.named_volumes]</code></td><td><code>storage::volumes::VolumeConfiguration</code></td><td>Named storage roots and placement rules</td><td>Operator</td><td>Restart</td><td><a href="#named-storage-volumes">Named storage volumes</a></td></tr>
@@ -228,7 +229,7 @@
 </div>
 <p><strong>Namespace and parsing rules:</strong></p>
 <ul>
-<li>Every top-level table <strong>not</strong> listed among the 29 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
+<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
 <li>Some structs ignore unknown fields while strict sections (<code>#[serde(deny_unknown_fields)]</code>, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key has an effect.</li>
 <li><code>Config.source</code> and <code>Config.secrets_snapshot</code> are in-memory <code>#[serde(skip)]</code> fields; neither is a writable file key.</li>
 <li>Sources: <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, and the subsystem sources linked in each section.</li>
@@ -299,6 +300,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tbody>
 <tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code> and <code>.events</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
 <tr><td><code>[isapi_callbacks].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[isapi_callbacks]</code> also resolve before deserialization.</td></tr>
+<tr><td><code>[camera_ingest].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[camera_ingest]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[event_forwarder.mqtt].password</code></td><td>Accepts literal or reference; the MQTT writer stores supplied passwords in <code>secrets.toml</code> under <code>MQTT_PASSWORD</code>.</td></tr>
 <tr><td><code>[reporting].credential</code> &amp; <code>[cloud_notifications].signing_key</code></td><td>Complete <code>{secret:KEY}</code> only (<code>&lt;= 128</code>-byte key name, no <code>|url</code>). Syntax-checked at load without resolving; resolved lazily only when issuing a report grant or signing a cloud signal.</td></tr>
 <tr><td><code>[notifications]</code> <code>active.actions[].destination</code> &amp; <code>draft.actions[].destination</code></td><td>Explicitly resolved by the notification loader. Non-browser destinations saved via the store are moved into managed <code>KEEPPEEK_NOTIFICATION_...</code> keys.</td></tr>
@@ -658,6 +660,73 @@ main_offset_ms = 0
 </table>
 </div>
 <p>Removing a camera through configuration APIs automatically removes matching <code>isapi_callbacks.sources</code> entries for that IP and removes <code>[isapi_callbacks]</code> when no sources remain. Runtime bounds: max <code>8 MiB</code> per callback body, <code>32 MiB</code> total concurrent ingress, <code>128</code> multipart parts, <code>64</code> events per request, <code>15</code>-second read deadline, and <code>Origin</code> headers rejected (<code>403</code>).</p>
+<h2 id="camera-push-ingest"><a class="header" href="#camera-push-ingest">Camera push ingest</a></h2>
+<p><strong>Type:</strong> <code>camera_ingest::Config</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[camera_ingest]</code> (optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/camera_ingest/config.rs">src/camera_ingest/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/camera_ingest/runtime.rs">src/camera_ingest/runtime.rs</a></p>
+<p>Starts synchronous local FTP (<code>[camera_ingest.ftp]</code>) and/or SMTP (<code>[camera_ingest.smtp]</code>) listeners so battery-powered or standalone cameras can push alert snapshots, MP4 clips, or email notifications directly to KeepPeek over the LAN, and optionally enables <code>sleep_when_idle</code> (“Peek”) mode per camera. See <a href="./battery-cameras-and-push-ingest.html">Battery cameras and push ingest</a> for ports, firewall setup, and Reolink Argus examples.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ftp</code></td><td><code>FtpConfig</code></td><td>Default</td><td>Optional <code>[camera_ingest.ftp]</code> table.</td></tr>
+<tr><td><code>smtp</code></td><td><code>SmtpConfig</code></td><td>Default</td><td>Optional <code>[camera_ingest.smtp]</code> table.</td></tr>
+<tr><td><code>trusted_proxy</code></td><td>Optional <code>IpAddr</code></td><td>Absent</td><td>Optional proxy IP permitted to deliver FTP/SMTP connections instead of the camera’s own peer IP; not unspecified/multicast.</td></tr>
+<tr><td><code>sources</code></td><td><code>Vec&lt;SourceConfig&gt;</code></td><td><code>[]</code></td><td><code>1..=64</code> <code>[[camera_ingest.sources]]</code> entries required whenever <code>ftp.enabled</code> or <code>smtp.enabled</code> is <code>true</code> (<code>&lt;= 64</code> total).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestftp-ftpconfig-deny_unknown_fields"><a class="header" href="#camera_ingestftp-ftpconfig-deny_unknown_fields"><code>[camera_ingest.ftp]</code> (<code>FtpConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the synchronous passive FTP ingest listener. Open firewall TCP control port + <code>passive_port_min..=passive_port_max</code>.</td></tr>
+<tr><td><code>bind</code></td><td><code>SocketAddr</code></td><td><code>"0.0.0.0:2121"</code></td><td>FTP control socket <code>IP:port</code>. When non-zero, must not overlap <code>passive_port_min..=passive_port_max</code> or SMTP <code>bind</code> port.</td></tr>
+<tr><td><code>public_ip</code></td><td>Optional <code>Ipv4Addr</code></td><td>Absent (auto)</td><td>IPv4 address returned in FTP <code>PASV</code> replies. Defaults to the control socket’s local IPv4 address; set for Docker/NAT.</td></tr>
+<tr><td><code>passive_port_min</code></td><td><code>u16</code></td><td><code>2122</code></td><td>Inclusive start of passive data port pool (<code>&gt; 0</code>).</td></tr>
+<tr><td><code>passive_port_max</code></td><td><code>u16</code></td><td><code>2150</code></td><td>Inclusive end of passive data port pool (<code>4..=1024</code> total ports). Active <code>PORT</code>/<code>EPRT</code> mode is always rejected (<code>502</code>).</td></tr>
+<tr><td><code>max_connections</code></td><td><code>usize</code></td><td><code>8</code></td><td>Concurrent FTP control sessions (<code>1..=64</code>).</td></tr>
+<tr><td><code>max_file_bytes</code></td><td><code>usize</code></td><td><code>67108864</code> (64 MiB)</td><td>Maximum single upload size in bytes (<code>65536..=134217728</code>, i.e., <code>64 KiB..=128 MiB</code>).</td></tr>
+<tr><td><code>idle_timeout_secs</code></td><td><code>u64</code></td><td><code>30</code></td><td>Control/data idle timeout in seconds (<code>5..=300</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestsmtp-smtpconfig-deny_unknown_fields"><a class="header" href="#camera_ingestsmtp-smtpconfig-deny_unknown_fields"><code>[camera_ingest.smtp]</code> (<code>SmtpConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the synchronous local SMTP alert listener (<code>AUTH PLAIN</code> and <code>AUTH LOGIN</code>, plaintext LAN only).</td></tr>
+<tr><td><code>bind</code></td><td><code>SocketAddr</code></td><td><code>"0.0.0.0:2525"</code></td><td>SMTP listener <code>IP:port</code>. When non-zero and FTP is enabled on the same host, must not collide with FTP control/PASV.</td></tr>
+<tr><td><code>max_connections</code></td><td><code>usize</code></td><td><code>8</code></td><td>Concurrent SMTP sessions (<code>1..=64</code>).</td></tr>
+<tr><td><code>max_message_bytes</code></td><td><code>usize</code></td><td><code>16777216</code> (16 MiB)</td><td>Maximum email <code>DATA</code> payload in bytes (<code>65536..=33554432</code>, i.e., <code>64 KiB..=32 MiB</code>).</td></tr>
+<tr><td><code>idle_timeout_secs</code></td><td><code>u64</code></td><td><code>30</code></td><td>SMTP command/data idle timeout in seconds (<code>5..=300</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestsources-sourceconfig-deny_unknown_fields"><a class="header" href="#camera_ingestsources-sourceconfig-deny_unknown_fields"><code>[[camera_ingest.sources]]</code> (<code>SourceConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ip</code></td><td><code>IpAddr</code></td><td>Required</td><td>Unique IP matching a configured camera; must not be unspecified or multicast.</td></tr>
+<tr><td><code>username</code></td><td><code>String</code></td><td>Required</td><td>Unique trimmed username (<code>1..=64</code> bytes, no CR/LF/NUL).</td></tr>
+<tr><td><code>password</code></td><td><code>String</code></td><td>Required</td><td><strong>Must</strong> use a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected). Resolved value: <code>1..=128</code> bytes, no CR/LF/NUL.</td></tr>
+<tr><td><code>protocols</code></td><td><code>Vec&lt;IngestProtocol&gt;</code></td><td><code>["ftp", "smtp"]</code></td><td>Non-empty, non-repeating list of <code>"ftp"</code> / <code>"smtp"</code>. At least one protocol must be enabled on the server when any listener is active.</td></tr>
+<tr><td><code>sleep_when_idle</code></td><td><code>bool</code></td><td><code>true</code></td><td>Leaves Reolink Baichuan workers disconnected/sleeping (<code>battery_sleeping</code>) until a live viewer or SMTP wake lease demands a stream.</td></tr>
+<tr><td><code>smtp_wake_snapshot</code></td><td><code>bool</code></td><td><code>true</code></td><td>When an SMTP alert arrives with no JPEG attachment for a Reolink camera, grabs one bounded (<code>10s</code>) snapshot thumbnail over Baichuan.</td></tr>
+<tr><td><code>smtp_wake_record_secs</code></td><td><code>u64</code></td><td><code>0</code></td><td>Optional seconds (<code>0..=300</code>) to wake the camera worker after an SMTP alert to record live video; <code>0</code> disables video wake on SMTP alerts.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Removing a camera through configuration APIs automatically removes matching <code>camera_ingest.sources</code> entries for that IP and removes <code>[camera_ingest]</code> when no sources remain. Global runtime cap across concurrent FTP/SMTP transfers: <code>128 MiB</code> in-flight ingress buffer.</p>
 <h2 id="recording-storage"><a class="header" href="#recording-storage">Recording storage</a></h2>
 <p><strong>Type:</strong> <code>StorageToml</code> | <strong>Section:</strong> <code>[storage]</code> | <strong>Ownership:</strong> Operator (except server-managed <code>.metadata</code> / <code>.metadata_pending</code>) | <strong>Apply:</strong> Restart for paths and memory budgets; live/plan for eligible policies | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/storage/engine.rs">src/storage/engine.rs</a></p>
 <p>When optional paths are omitted, <code>medium_term_path</code> and <code>long_term_path</code> default to <code>recordings/</code> under the default OS KeepPeek config directory (even when <code>--config</code> points elsewhere), <code>recording_catalog_path</code> defaults to <code>&lt;long_term_path&gt;/recordings.db</code>, and <code>event_thumbnail_path</code> defaults to <code>&lt;long_term_path&gt;/.event-thumbnails</code>. When <code>[storage.named_volumes]</code> and <code>[storage.metadata]</code> are active, effective media/thumbnail roots come from named volume defaults and catalog/history paths come from the metadata binding (shown read-only in the general storage editor).</p>
@@ -986,7 +1055,8 @@ maximum_attempts = 3
 <tbody>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable <code>POST /mcp</code> (and loopback <code>/mcp/secret-entry</code>); returns <code>404</code> when <code>false</code>. Toggling via Web UI or MCP <code>disable_mcp_access</code> takes effect live.</td></tr>
 <tr><td><code>enabled_at_unix_secs</code></td><td>Optional <code>u64</code></td><td>Absent</td><td>Server-stamped Unix epoch seconds when <code>enabled</code> became <code>true</code>. Backfilled at startup if <code>enabled = true</code> lacks a value; cleared when <code>enabled = false</code>.</td></tr>
-<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day (<code>604,800</code> s) MCP enabled warning for the current enabled stretch. Cleared when <code>enabled = false</code>.</td></tr>
+<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day / <code>604,800</code> s enabled MCP health/UI warning banner for the current enabled stretch. Cleared when <code>enabled = false</code> or when <code>[mcp].allow_camera_debugging</code> is expanded.</td></tr>
+<tr><td><code>camera_debugging_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td>Server-managed snapshot of <code>debug_camera_ids</code> acknowledged when silencing the <code>[mcp].allow_camera_debugging</code> warning (<code>[]</code> acknowledges all cameras); cleared when disabled and automatically re-armed if <code>allow_camera_debugging</code> is enabled or <code>debug_camera_ids</code> expands across restarts.</td></tr>
 <tr><td><code>allow_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in Administrator configuration mutation tools unless overridden by a read-only client.</td></tr>
 <tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in privacy-gated single-frame snapshots via <code>get_camera_snapshot</code> (camera hardware masks only).</td></tr>
 <tr><td><code>allow_camera_device_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in live on-camera hardware writes via <code>update_camera_device_settings</code> (<code>dry_run: false</code>) when writable.</td></tr>
@@ -1004,7 +1074,7 @@ maximum_attempts = 3
 </table>
 </div>
 <blockquote>
-<p><strong>Security warning:</strong> When both <code>[mcp].enabled = true</code> and <code>[mcp].allow_camera_debugging = true</code>, Administrator MCP clients have <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all cameras when empty). KeepPeek emits a startup warning log and a <code>ServerHealthResponse</code> warning issue while enabled; keep <code>allow_camera_debugging = false</code> outside active debugging sessions.</p>
+<p><strong>Security warning:</strong> When both <code>[mcp].enabled = true</code> and <code>[mcp].allow_camera_debugging = true</code>, Administrator MCP clients have <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all cameras when empty). KeepPeek emits a startup warning log and adds a <code>ServerHealthResponse</code> warning issue (enabling <code>allow_camera_debugging</code> resets <code>long_enabled_warning_silenced</code> so the security warning surfaces once until silenced by a human Administrator for the current enabled stretch via <code>Silence warning</code>); keep <code>allow_camera_debugging = false</code> outside active debugging sessions.</p>
 </blockquote>
 <p>Out-of-range values fail startup and configuration-planning validation. Enabling <code>[mcp]</code> or silencing the 7-day warning over the API requires a human Administrator (trusted local network or interactive OIDC/identity-proxy browser session; remote browsers signed in with a Bearer access key count as Bearer credentials). Bearer credentials are rejected (<code>403</code>) on WebRTC <code>McpAccessCommand</code> and on <code>POST /config/apply</code> restores attempting to enable <code>[mcp]</code>, silence the warning, reset <code>enabled_at_unix_secs</code>, escalate <code>[mcp]</code> write/snapshot flags, or modify <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> trust policy. An authenticated Administrator agent can turn off MCP itself via <code>disable_mcp_access</code> (<code>confirm: true</code>), which persists <code>enabled = false</code> and immediately rejects new <code>/mcp</code> and <code>/mcp/secret-entry</code> requests with <code>404</code> even when <code>allow_writes = false</code> (already in-flight <code>/mcp</code> calls finish within <code>request_timeout_seconds</code>). <code>POST /mcp</code> enforces <code>[access]</code> policy, Bearer header authentication, <code>localhost</code>/IP <code>Host</code> checks for unauthenticated local requests, <code>[direct_card].allowed_origins</code> plus mandatory Bearer auth for browser <code>Origin</code> headers, serialization-layer secret redaction (with the explicit <code>allow_camera_debugging</code> exception limited to <code>camera_debugging</code>), and fail-closed camera privacy schedules for snapshots. See <a href="./mcp.html">MCP server and LLM configuration</a>.</p>
 <h2 id="credential-records"><a class="header" href="#credential-records">Credential records</a></h2>

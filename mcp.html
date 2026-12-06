@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -224,8 +224,9 @@ keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
 <strong>Settings &gt; Integrations &gt; MCP server</strong> (trusted local network access or an interactive
 OIDC/identity-proxy browser session; explicit confirmation is required to enable — remote browser
 sessions authenticated with a Bearer access key cannot enable MCP or silence warnings). To change
-policy limits (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>, or payload/rate
-caps), stop KeepPeek before editing <code>config.toml</code> manually, add <code>[mcp]</code>, and restart the server:</p>
+policy limits (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>,
+<code>allow_camera_debugging</code>, <code>debug_camera_ids</code>, or payload/rate caps), stop KeepPeek before editing
+<code>config.toml</code> manually, add <code>[mcp]</code>, and restart the server:</p>
 <pre><code class="language-toml">[mcp]
 enabled = true
 allow_writes = false
@@ -243,7 +244,7 @@ max_snapshot_dimension = 1280
 snapshot_min_interval_seconds = 5
 </code></pre>
 <blockquote>
-<p><strong>Security warning:</strong> Setting <code>[mcp].allow_camera_debugging = true</code> grants Administrator MCP clients and AI assistants <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all configured cameras when empty). KeepPeek emits a prominent <code>tracing::warn!</code> on startup and adds a <code>warning</code> issue to <code>ServerHealthResponse</code> whenever both <code>enabled</code> and <code>allow_camera_debugging</code> are <code>true</code>. Enable it only during active protocol debugging and set <code>allow_camera_debugging = false</code> afterward.</p>
+<p><strong>Security warning:</strong> Setting <code>[mcp].allow_camera_debugging = true</code> grants Administrator MCP clients and AI assistants <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all configured cameras when empty). KeepPeek emits a prominent <code>tracing::warn!</code> on startup and adds a <code>warning</code> issue to <code>ServerHealthResponse</code> whenever both <code>enabled</code> and <code>allow_camera_debugging</code> are <code>true</code> until silenced in the Web UI via <strong>Silence warning</strong> (<code>camera_debugging_warning_silenced_ids</code> records the acknowledged <code>debug_camera_ids</code> scope separately from <code>long_enabled_warning_silenced</code>, so enabling <code>allow_camera_debugging</code> or expanding <code>debug_camera_ids</code> in <code>config.toml</code> across restarts automatically re-arms the security warning). Enable it only during active protocol debugging and set <code>allow_camera_debugging = false</code> afterward.</p>
 </blockquote>
 <div class="table-wrapper">
 <table>
@@ -253,7 +254,8 @@ snapshot_min_interval_seconds = 5
 <tbody>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Enable the embedded Streamable HTTP endpoint at <code>POST /mcp</code> (and loopback <code>/mcp/secret-entry</code>). Live via Web UI or <code>disable_mcp_access</code>.</td></tr>
 <tr><td><code>enabled_at_unix_secs</code></td><td>Optional <code>u64</code></td><td>Absent</td><td>Unix epoch secs</td><td>Server-managed timestamp recorded when <code>enabled</code> becomes <code>true</code>; used for the 7-day enabled warning and cleared when disabled.</td></tr>
-<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day enabled warning for the current enabled stretch; cleared when disabled.</td></tr>
+<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day enabled MCP health/UI warning banner for the current enabled stretch; cleared when disabled.</td></tr>
+<tr><td><code>camera_debugging_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td><code>&lt;= 256</code> IDs</td><td>Server-managed snapshot of <code>debug_camera_ids</code> acknowledged when silencing the camera-debugging warning (<code>[]</code> acknowledges all cameras); cleared when disabled and automatically re-armed if <code>allow_camera_debugging</code> is enabled or <code>debug_camera_ids</code> expands across restarts.</td></tr>
 <tr><td><code>allow_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit Administrator KeepPeek configuration write tools after explicit approval.</td></tr>
 <tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit privacy-gated single-frame snapshots via <code>get_camera_snapshot</code>.</td></tr>
 <tr><td><code>allow_camera_device_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit live on-camera hardware writes via <code>update_camera_device_settings</code> (<code>dry_run: false</code>).</td></tr>
@@ -291,12 +293,16 @@ configuration restores (<code>POST /config/apply</code>) are also rejected with 
 enable <code>[mcp]</code>, silence the warning, advance or omit <code>enabled_at_unix_secs</code>, escalate <code>[mcp]</code>
 write/snapshot flags, or alter <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> trust
 policy.</li>
-<li><strong>7-day enabled warning:</strong> When <code>[mcp].enabled</code> stays <code>true</code> for 7 days or longer (<code>&gt;= 604,800</code>
-seconds) without being silenced, KeepPeek logs a startup warning, adds an Administrator-only
-warning to server health (<code>scope: "mcp"</code>), and displays an Administrator warning banner in the Web
-UI with direct <strong>Disable MCP</strong> and <strong>Silence warning</strong> actions. Silencing persists
-<code>long_enabled_warning_silenced = true</code> for the current enabled stretch; disabling MCP and later
-re-enabling it resets the timer and clears the silence flag.</li>
+<li><strong>7-day and camera-debugging warning banners:</strong> When <code>[mcp].enabled</code> stays <code>true</code> for 7 days or longer (<code>&gt;= 604,800</code>
+seconds) without being silenced, or when <code>[mcp].allow_camera_debugging = true</code> is active without being
+silenced for the current camera scope, KeepPeek adds an Administrator-only warning to server health
+(<code>scope: "mcp"</code>) and displays an Administrator warning banner in the Web UI with direct <strong>Disable MCP</strong>
+and <strong>Silence warning</strong> actions (in addition to logging on startup). Silencing persists
+<code>long_enabled_warning_silenced = true</code> (and <code>camera_debugging_warning_silenced_ids</code> when camera
+debugging is active) for the current enabled stretch, hiding active MCP health/UI warning banners while
+startup logs continue to warn; disabling MCP and later re-enabling it resets the timer and clears both
+silence records, and enabling <code>allow_camera_debugging</code> or expanding <code>debug_camera_ids</code> across restarts
+re-arms the camera-debugging warning.</li>
 </ul>
 <p>See <a href="./configuration-reference.html#mcp-server">Configuration reference</a> for validation rules and
 file ownership details.</p>
@@ -370,7 +376,8 @@ against a server configured with <code>[mcp].allow_writes = true</code> or
 <code>[mcp].allow_camera_device_writes = true</code>.</p>
 <h3 id="remote-streamable-http-post-mcp"><a class="header" href="#remote-streamable-http-post-mcp">Remote Streamable HTTP (<code>POST /mcp</code>)</a></h3>
 <p>Clients that support MCP Streamable HTTP directly can send JSON-RPC requests to <code>POST /mcp</code> once
-<code>[mcp].enabled = true</code> is configured and KeepPeek has restarted:</p>
+<code>[mcp].enabled = true</code> is enabled live from <strong>Settings &gt; Integrations &gt; MCP server</strong> (or
+configured in <code>config.toml</code> and KeepPeek has restarted):</p>
 <pre><code class="language-http">POST /mcp HTTP/1.1
 Host: keeppeek.example.net
 Authorization: Bearer replace-with-dedicated-access-key

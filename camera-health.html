@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -284,6 +284,7 @@
 <tr><td>Frame freshness</td><td><code>max(20 s, 3 / expected_fps)</code>, capped at <code>120 s</code>; also requires a fresh stream report.</td></tr>
 <tr><td>Keyframe freshness</td><td><code>3 × configured GOP</code> (or <code>3 × observed keyframe interval</code>), clamped to <code>30</code>–<code>120 s</code>.</td></tr>
 <tr><td>Recording progress fresh</td><td><code>short_term_buffer + flush_interval + 30 s</code>.</td></tr>
+<tr><td>Minimum frame rate</td><td><code>&gt;= 40%</code> of <code>expected_fps</code> (accommodates automatic half-rate night shutter).</td></tr>
 <tr><td>Frame-arrival jitter (P99)</td><td>Absolute deviation from configured frame interval over <code>10 s</code> window (not WebRTC jitter); diagnostic only. Max observed frame gap <code>&gt; 2 s</code> remains actionable.</td></tr>
 </tbody>
 </table>

@@ -1,0 +1,506 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Battery cameras and push ingest - The KeepPeek Book</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="favicon-8114d1fc.png">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+        <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-a8bdf1af.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The KeepPeek Book</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="battery-cameras-and-push-ingest"><a class="header" href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a></h1>
+<p>Battery- and solar-powered IP cameras (such as Reolink Argus models) sleep most of the time to conserve battery. Opening a 24/7 video connection to them keeps their radio and encoder awake and drains the battery quickly.</p>
+<p>KeepPeek supports <strong>push ingest</strong> (<code>[camera_ingest]</code>) paired with <strong>sleep-when-idle (“Peek”) mode</strong> so you get motion events, snapshots, and recorded clips without keeping the camera awake continuously:</p>
+<ul>
+<li>While no one is watching live video and no wake lease is active, KeepPeek leaves the camera asleep (<code>sleep_when_idle = true</code>) and marks its health status as <code>battery_sleeping</code>.</li>
+<li>When motion/PIR wakes the camera, the camera pushes a snapshot, MP4 clip, or email alert to KeepPeek’s local FTP or SMTP listener before returning to sleep.</li>
+<li>When you open live view in KeepPeek, KeepPeek wakes the camera on demand and cleanly disconnects once you leave.</li>
+</ul>
+<h2 id="choosing-option-1-ftp-option-2-smtp-or-both"><a class="header" href="#choosing-option-1-ftp-option-2-smtp-or-both">Choosing Option 1 (FTP), Option 2 (SMTP), or both</a></h2>
+<p>You can enable FTP, SMTP, or both simultaneously in <code>config.toml</code> and assign <code>protocols = ["ftp"]</code>, <code>["smtp"]</code>, or <code>["ftp", "smtp"]</code> per camera:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>How it works</th><th>Power impact</th><th>Best for</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Option 1: Local FTP</strong></td><td>Camera uploads JPEG snapshots and/or MP4 motion clips straight to KeepPeek’s local FTP listener (<code>2121</code> + passive <code>2122–2150</code>).</td><td>Lowest extra power draw</td><td>Capturing both thumbnails and recorded clips while the camera is already awake for motion.</td></tr>
+<tr><td><strong>Option 2: Local SMTP</strong></td><td>Camera sends an email alert to KeepPeek’s local SMTP listener (<code>2525</code>) with optional attached JPEG snapshots and subject cues.</td><td>Low (or medium on wake)</td><td>Lightweight motion/AI notifications when FTP isn’t desired, or pairing with FTP for faster text-based cues.</td></tr>
+<tr><td><strong>Both FTP + SMTP</strong></td><td>Enables both listeners so each camera can use FTP for clips/snapshots, SMTP for email alerts, or both independently.</td><td>Depends on per-cam setup</td><td>Mixed camera fleets or using FTP for full MP4 clips while testing SMTP notifications.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="how-smtp-fallback-options-work"><a class="header" href="#how-smtp-fallback-options-work">How SMTP fallback options work</a></h3>
+<ul>
+<li><strong><code>smtp_wake_snapshot = true</code></strong> (default): If an email alert arrives <strong>without</strong> a JPEG attachment, KeepPeek opens one short Baichuan session (<code>10s</code> budget) to grab a snapshot thumbnail and then disconnects immediately. When the email already carries a JPEG attachment, no wake-up grab is performed.</li>
+<li><strong><code>smtp_wake_record_secs</code></strong> (<code>0</code> by default): Optional short wake window (in seconds, max <code>300</code>) that wakes the live Baichuan worker briefly on an email alert to capture additional footage. Leave at <code>0</code> if FTP is already uploading MP4 clips.</li>
+</ul>
+<h2 id="ports-and-firewall-rules"><a class="header" href="#ports-and-firewall-rules">Ports and firewall rules</a></h2>
+<p>Unlike outgoing pulls from KeepPeek to a camera, <strong>FTP and SMTP push require the camera to initiate incoming TCP connections to your KeepPeek host</strong>. Make sure your OS firewall (Windows Defender Firewall, <code>ufw</code>, <code>firewalld</code>, macOS Application Firewall) and any VLAN/subnet ACLs permit these LAN connections.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Port / Protocol</th><th>Purpose</th><th>Direction</th><th>Default in <code>config.toml</code></th><th>Required when</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>TCP <code>2121</code></strong></td><td>Local FTP control channel</td><td>Camera → KeepPeek</td><td><code>camera_ingest.ftp.bind = "0.0.0.0:2121"</code></td><td><code>camera_ingest.ftp.enabled = true</code></td></tr>
+<tr><td><strong>TCP <code>2122–2150</code></strong></td><td>Local FTP passive (<code>PASV</code>/<code>EPSV</code>) data</td><td>Camera → KeepPeek</td><td><code>passive_port_min = 2122</code>, <code>passive_port_max = 2150</code></td><td><code>camera_ingest.ftp.enabled = true</code></td></tr>
+<tr><td><strong>TCP <code>2525</code></strong></td><td>Local SMTP email alert listener</td><td>Camera → KeepPeek</td><td><code>camera_ingest.smtp.bind = "0.0.0.0:2525"</code></td><td><code>camera_ingest.smtp.enabled = true</code></td></tr>
+<tr><td><strong>UDP ephemeral (inbound)</strong></td><td>Reolink BCUDP discovery return packets (<code>D2C_C_R</code>)</td><td>Camera → KeepPeek</td><td>OS-assigned UDP socket on <code>keeppeek</code> binary</td><td>Reolink cameras with <code>transport = "udp"</code></td></tr>
+<tr><td><strong>UDP <code>9999</code> &amp; <code>58200</code></strong></td><td>Local <code>[battery_wake]</code> P2P wake middleman</td><td>Camera ↔ KeepPeek</td><td><code>middleman_port = 9999</code>, <code>register_port = 58200</code></td><td><code>[battery_wake].enabled = true</code> (optional)</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="host-firewall-checklist"><a class="header" href="#host-firewall-checklist">Host firewall checklist</a></h3>
+<ul>
+<li><strong>Why battery cameras break while wired cameras still work:</strong> Wired RTSP and Baichuan TCP cameras use outgoing connections initiated by KeepPeek. Battery cameras (such as Reolink Argus) depend on <strong>inbound</strong> TCP connections for FTP (<code>2121</code>, <code>2122–2150</code>) and SMTP (<code>2525</code>), plus <strong>inbound UDP return packets on OS-assigned ephemeral ports</strong> when <code>transport = "udp"</code> (BCUDP discovery replies <code>D2C_C_R</code>) and optional <code>[battery_wake]</code> UDP (<code>9999</code>, <code>58200</code>).</li>
+<li><strong>Routed VLANs and multi-subnet LANs:</strong> Do not restrict firewall rules to local subnet only (<code>LocalSubnet</code> on Windows) when cameras sit on another routed subnet or VLAN (for example, host on <code>192.168.137.0/24</code> and Argus Solar on <code>192.168.6.0/24</code>). Allow the explicit camera/LAN CIDR(s) in both your host firewall and any router/VLAN ACLs.</li>
+<li><strong>Multi-NIC / Docker / VLAN / NAT hosts (<code>public_ip</code>):</strong> During FTP <code>PASV</code>, KeepPeek must tell the camera which IPv4 address to open the data socket to. By default KeepPeek reads the local IPv4 address from the accepted control socket, which works on normal LANs. If KeepPeek runs behind Docker port publishing or NAT where that address differs from the IP the camera routes to, set <code>camera_ingest.ftp.public_ip = "&lt;KEEPPEEK_LAN_IPV4&gt;"</code>.</li>
+<li><strong>Same-host port collision:</strong> Unprivileged ports <code>2121</code> and <code>2525</code> avoid root/<code>CAP_NET_BIND_SERVICE</code> requirements on Linux/macOS and avoid conflicting with existing system daemons. Do not reuse <code>2121</code> or <code>2525</code> inside <code>passive_port_min..=passive_port_max</code>.</li>
+</ul>
+<h3 id="windows-defender-firewall-including-supervised-upgrades-and-routed-vlans"><a class="header" href="#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall (including supervised upgrades and routed VLANs)</a></h3>
+<p>On Windows hosts, watch out for four behaviors that specifically affect battery cameras while wired TCP cameras continue working normally:</p>
+<ul>
+<li><strong>Auto-created <code>Block</code> rules override <code>Allow</code> rules:</strong> When <code>keeppeek.exe</code> listens in the background without an accepted firewall prompt (or when a LAN NIC is on the <strong>Public</strong> Windows network profile), Windows Defender Firewall often auto-creates <code>Inbound</code> <strong><code>Block</code></strong> rules for that executable. In Windows Defender Firewall, an explicit <code>Block</code> rule overrides any <code>Allow</code> rule—even port-based <code>Allow</code> rules for <code>2121</code>, <code>2122–2150</code>, or <code>2525</code>. You must delete the <code>Block</code> rule for that executable before inbound traffic works.</li>
+<li><strong>Supervised / versioned binary paths:</strong> <code>keeppeek-supervisor</code> runs each version from a new content-addressed path under <code>&lt;config_dir&gt;\supervisor\versions\&lt;slot_id&gt;\keeppeek.exe</code> (<code>%APPDATA%\keeppeek\...</code> for interactive logins, or the service user’s profile such as <code>C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\...</code> when running as <code>LocalSystem</code>). Every upgrade or staged local build runs from a new executable path, so Windows treats it as a separate application and can auto-block inbound traffic again until updated rules cover the new path.</li>
+<li><strong>Routed VLANs / multi-subnet LANs:</strong> Do not use <code>-RemoteAddress LocalSubnet</code> if your cameras live on a different routed subnet or VLAN than your KeepPeek host. Restrict <code>-RemoteAddress</code> to your explicit camera/LAN CIDR(s) (or <code>Any</code> on an isolated firewalled LAN).</li>
+<li><strong>Quick symptom check:</strong> If FTP/SMTP uploads stop arriving or live view/wakes fail with <code>BCUDP discovery timed out</code> right after installing or upgrading KeepPeek while wired TCP cameras remain healthy, inspect the firewall rules for the active <code>keeppeek.exe</code> path.</li>
+</ul>
+<p>Run these commands in an <strong>Administrator</strong> PowerShell prompt to inspect rules or configure the recommended permanent setup (so <code>keeppeek-supervisor</code> updates do <strong>not</strong> require re-creating rules on every new version path):</p>
+<pre><code class="language-powershell"># 1. Inspect network profiles, Private NotifyOnListen setting, and KeepPeek rules (read-only)
+Get-NetConnectionProfile | Format-Table Name,InterfaceAlias,NetworkCategory -AutoSize
+Get-NetFirewallProfile -Profile Private | Format-Table Name,Enabled,NotifyOnListen -AutoSize
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -like "*keeppeek*" } |
+  ForEach-Object {
+    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_
+    [PSCustomObject]@{
+      Program     = $_.Program
+      DisplayName = $rule.DisplayName
+      Direction   = $rule.Direction
+      Action      = $rule.Action
+      Profile     = $rule.Profile
+      Enabled     = $rule.Enabled
+    }
+  } | Format-Table -AutoSize
+</code></pre>
+<h4 id="recommended-permanent-upgrade-safe-setup"><a class="header" href="#recommended-permanent-upgrade-safe-setup">Recommended permanent (upgrade-safe) setup</a></h4>
+<p>Once configured, these version-independent (<code>Program: Any</code>) rules remain valid across <code>keeppeek-supervisor</code> updates without per-version firewall changes:</p>
+<pre><code class="language-powershell"># 1. Ensure your LAN/camera NIC uses the Private Windows network profile
+Set-NetConnectionProfile -InterfaceAlias "Ethernet" -NetworkCategory Private
+
+# 2. Stop Windows from silently auto-creating per-executable Block rules on Private
+Set-NetFirewallProfile -Profile Private -NotifyOnListen False
+
+# 3. Remove any previously auto-created Inbound Block rules for KeepPeek binaries
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -like "*keeppeek*" } |
+  ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ } |
+  Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" } |
+  Remove-NetFirewallRule
+
+# 4. Create permanent version-independent (Program: Any) Allow rules scoped to your camera subnet
+# Replace 192.168.6.0/24 (or specific camera IPs) with your camera LAN/VLAN CIDR.
+New-NetFirewallRule -DisplayName "KeepPeek Camera Ingest (TCP)" `
+  -Direction Inbound -Protocol TCP -LocalPort 2121,2122-2150,2525 `
+  -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
+
+New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
+  -Direction Inbound -Protocol UDP `
+  -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
+
+# Optional: if accessing the KeepPeek Web UI from another device on the LAN (not only 127.0.0.1),
+# add one Program: Any TCP rule for your configured HTTP port (default 8081) scoped to your LAN CIDR:
+# New-NetFirewallRule -DisplayName "KeepPeek Web UI (TCP)" `
+#   -Direction Inbound -Protocol TCP -LocalPort 8081 `
+#   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
+</code></pre>
+<h4 id="fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false"><a class="header" href="#fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false">Fallback: single-executable rule (if you cannot use <code>Private</code> + <code>NotifyOnListen False</code>)</a></h4>
+<p>If your environment requires staying on the <code>Public</code> profile or keeping <code>NotifyOnListen True</code>, delete any auto-created <code>Block</code> rule and allow the active executable after each upgrade (replace <code>$exe</code> with <code>C:\Program Files\KeepPeek\keeppeek.exe</code> for standard installs):</p>
+<pre><code class="language-powershell">$exe = (Get-Process keeppeek | Select-Object -First 1).Path
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -eq $exe } |
+  ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ } |
+  Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" } |
+  Remove-NetFirewallRule
+
+New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push &amp; BCUDP)" `
+  -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
+</code></pre>
+<blockquote>
+<p><strong>Note on port-scoped TCP rules:</strong> If your security policy prefers port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>) instead of an unrestricted program rule, you still must ensure there are no auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code> <strong>and</strong> permit inbound UDP from your camera subnet whenever using <code>transport = "udp"</code> (BCUDP), because BCUDP reply sockets use OS-assigned ephemeral UDP ports.</p>
+</blockquote>
+<h3 id="linux-ufw-firewalld-and-docker"><a class="header" href="#linux-ufw-firewalld-and-docker">Linux (<code>ufw</code>, <code>firewalld</code>, and Docker)</a></h3>
+<p>Linux host firewalls filter by port and connection-tracking state rather than executable path, so <code>keeppeek-supervisor</code> version path changes do not reset your rules. Two battery-camera caveats apply:</p>
+<ul>
+<li><strong>Stateful UDP conntrack (<code>BCUDP discovery timed out</code>):</strong> Reolink BCUDP (<code>transport = "udp"</code>) can receive unicast <code>D2C_C_R</code> replies from the camera whose source port or pre-reply broadcast timing is not matched by stateful <code>conntrack</code> rules (<code>ESTABLISHED,RELATED</code>). Allow inbound UDP from your camera’s IP/subnet if discovery or waking stalls.</li>
+<li><strong>Docker host binding and NAT:</strong> Publishing ports in Docker on Linux inserts <code>iptables</code>/<code>nftables</code> rules ahead of <code>ufw</code> <code>INPUT</code> rules. Bind published ports to your host’s LAN IPv4 (and set <code>camera_ingest.ftp.public_ip = "&lt;HOST_LAN_IPV4&gt;"</code>) so FTP <code>PASV</code> returns a reachable address without exposing push ingest on a WAN interface—or run KeepPeek with <code>--network host</code> so both FTP <code>PASV</code> and broadcast BCUDP UDP discovery work without NAT.</li>
+</ul>
+<p>For <strong>Ubuntu/Debian (<code>ufw</code>)</strong>, scope rules to your camera subnet CIDR (for example <code>192.168.6.0/24</code> on a routed camera VLAN, or your LAN subnet):</p>
+<pre><code class="language-sh">CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
+
+sudo ufw allow from "$CAMERA_NET" to any port 2121 proto tcp
+sudo ufw allow from "$CAMERA_NET" to any port 2122:2150 proto tcp
+sudo ufw allow from "$CAMERA_NET" to any port 2525 proto tcp
+# Allow BCUDP UDP replies from battery cameras (or narrow to specific camera IPs):
+sudo ufw allow from "$CAMERA_NET" proto udp
+# Optional: if also running [battery_wake] on fixed ports 9999 and 58200:
+sudo ufw allow from "$CAMERA_NET" to any port 9999 proto udp
+sudo ufw allow from "$CAMERA_NET" to any port 58200 proto udp
+
+sudo ufw status numbered
+</code></pre>
+<p>For <strong>RHEL / Fedora / Rocky (<code>firewalld</code>)</strong>, add persistent rich rules for your active zone (for example <code>--zone=public</code> or <code>--zone=internal</code>):</p>
+<pre><code class="language-sh">CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
+
+for rule in \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2121 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2122-2150 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2525 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} protocol value=udp accept"; do
+  sudo firewall-cmd --permanent --add-rich-rule="$rule"
+done
+
+sudo firewall-cmd --reload
+sudo firewall-cmd --list-rich-rules
+</code></pre>
+<p>For <strong>Docker port publishing</strong>, bind explicitly to the LAN interface IP:</p>
+<pre><code class="language-sh">docker run ... \
+  -p 192.168.1.10:2121:2121 \
+  -p 192.168.1.10:2122-2150:2122-2150 \
+  -p 192.168.1.10:2525:2525 \
+  -p 192.168.1.10:9999:9999/udp \
+  -p 192.168.1.10:58200:58200/udp
+</code></pre>
+<p>And set <code>camera_ingest.ftp.public_ip = "192.168.1.10"</code> in <code>config.toml</code> (not needed if using <code>--network host</code>).</p>
+<h3 id="macos-application-firewall-and-local-network-privacy"><a class="header" href="#macos-application-firewall-and-local-network-privacy">macOS (Application Firewall and Local Network privacy)</a></h3>
+<p>macOS applies two separate host controls that affect battery camera push ingest and BCUDP UDP traffic:</p>
+<ol>
+<li><strong>macOS Application Firewall (<code>socketfilterfw</code>):</strong> Like Windows Defender Firewall, Apple’s Application Firewall tracks binaries by app bundle / executable path and code signature. Check <strong>System Settings → Network → Firewall → Options…</strong>:
+<ul>
+<li>Confirm <strong>Block all incoming connections</strong> is <strong>off</strong>.</li>
+<li>Ensure KeepPeek (<code>KeepPeek.app</code> or the supervised/standalone <code>keeppeek</code> binary) is listed as <strong>Allow incoming connections</strong> (covers inbound FTP <code>2121</code> / <code>2122–2150</code>, SMTP <code>2525</code>, and ephemeral BCUDP UDP return packets).</li>
+<li>If you run supervised upgrades (<code>~/Library/Application Support/keeppeek/supervisor/versions/&lt;slot_id&gt;/keeppeek</code>) or unsigned/ad-hoc local builds, macOS may treat each new version path as a separate executable and prompt or block incoming connections again until re-allowed:</li>
+</ul>
+</li>
+</ol>
+<pre><code class="language-sh"># 1. Inspect Application Firewall status and KeepPeek entries
+/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
+/usr/libexec/ApplicationFirewall/socketfilterfw --listapps | grep -i -A 1 keeppeek
+
+# 2. Allow KeepPeek.app or the running standalone/supervised keeppeek binary
+# Use "/Applications/KeepPeek.app" or resolve the live server binary path:
+APP="$(pgrep -x keeppeek | head -n1 | xargs ps -p | awk 'NR==2 {print $4}')"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$APP"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$APP"
+</code></pre>
+<ol start="2">
+<li><strong>Local Network privacy (macOS 15 Sequoia and newer):</strong> Separate from the firewall, <strong>System Settings → Privacy &amp; Security → Local Network</strong> must be enabled for KeepPeek (and for the terminal app or <code>launchd</code> runner if you invoke a standalone <code>keeppeek</code> binary directly). If Local Network access is disabled, outgoing LAN sockets and BCUDP UDP discovery (<code>BCUDP discovery timed out</code>) fail even when the firewall allows incoming connections.</li>
+<li><strong>Custom <code>pf</code> packet filter:</strong> If you maintain custom <code>/etc/pf.conf</code> rules on the Mac host, ensure incoming connections from your camera LAN/VLAN CIDR are permitted on TCP <code>2121</code>, <code>2122:2150</code>, <code>2525</code> (and UDP from the camera IP for BCUDP / UDP <code>9999</code> &amp; <code>58200</code> when <code>[battery_wake]</code> is enabled).</li>
+</ol>
+<blockquote>
+<p><strong>Security warning — keep ingest strictly on your LAN:</strong></p>
+<ul>
+<li><strong>Never</strong> port-forward FTP (<code>2121</code>, <code>2122–2150</code>) or SMTP (<code>2525</code>) from your router to the public internet. Local FTP and SMTP here are unencrypted LAN protocols intended only for trusted local camera traffic.</li>
+<li>KeepPeek authenticates every FTP/SMTP login against <code>[[camera_ingest.sources]]</code>, verifies the TCP source IP matches <code>source.ip</code> (or <code>trusted_proxy</code>), rejects active <code>PORT</code>/<code>EPRT</code> FTP mode (preventing FTP bounce attacks), rejects <code>..</code> path traversal, and stores uploaded media safely in KeepPeek’s catalog without writing arbitrary camera filenames directly to the OS filesystem.</li>
+<li>Always store ingest passwords in <code>secrets.toml</code> with <code>{secret:KEY}</code>; KeepPeek rejects inline plaintext passwords in <code>[camera_ingest]</code>.</li>
+</ul>
+</blockquote>
+<h2 id="example-setup-reolink-argus-solar"><a class="header" href="#example-setup-reolink-argus-solar">Example setup (Reolink Argus Solar)</a></h2>
+<h3 id="1-add-secrets-in-secretstoml"><a class="header" href="#1-add-secrets-in-secretstoml">1. Add secrets in <code>secrets.toml</code></a></h3>
+<p>Add both your camera login password and a dedicated password for push ingest (replace placeholders locally):</p>
+<pre><code class="language-toml">ARGUS_CAMERA_PASS = "replace-with-camera-password"
+ARGUS_INGEST_PASS = "replace-with-dedicated-ingest-password"
+</code></pre>
+<h3 id="2-configure-the-camera-and-camera_ingest-in-configtoml"><a class="header" href="#2-configure-the-camera-and-camera_ingest-in-configtoml">2. Configure the camera and <code>[camera_ingest]</code> in <code>config.toml</code></a></h3>
+<pre><code class="language-toml">[cameras.argus_solar]
+ip = "192.168.6.142"
+name = "argus_solar"
+display_name = "Front Porch Solar"
+username = "admin"
+password = "{secret:ARGUS_CAMERA_PASS}"
+uid = "95270001XXXXXXXX"
+backend = "reo-proto"
+transport = "udp"
+recording_mode = "event-only"
+
+[camera_ingest]
+# Enable Option 1 (FTP), Option 2 (SMTP), or both:
+[camera_ingest.ftp]
+enabled = true
+bind = "0.0.0.0:2121"
+passive_port_min = 2122
+passive_port_max = 2150
+
+[camera_ingest.smtp]
+enabled = true
+bind = "0.0.0.0:2525"
+
+[[camera_ingest.sources]]
+ip = "192.168.6.142"
+username = "argus_push"
+password = "{secret:ARGUS_INGEST_PASS}"
+protocols = ["ftp", "smtp"]
+sleep_when_idle = true
+smtp_wake_snapshot = true
+smtp_wake_record_secs = 0
+</code></pre>
+<p>Restart KeepPeek after updating <code>config.toml</code> and <code>secrets.toml</code>.</p>
+<h3 id="3-configure-the-reolink-app"><a class="header" href="#3-configure-the-reolink-app">3. Configure the Reolink app</a></h3>
+<p>In the Reolink mobile or desktop app for your battery camera:</p>
+<ul>
+<li><strong>Option 1 (FTP):</strong> Open <strong>Camera Settings → Surveillance → FTP</strong>:
+<ul>
+<li><strong>FTP Server:</strong> <code>&lt;KeepPeek-LAN-IP&gt;</code></li>
+<li><strong>Port:</strong> <code>2121</code></li>
+<li><strong>Username:</strong> <code>argus_push</code></li>
+<li><strong>Password:</strong> your <code>ARGUS_INGEST_PASS</code> value from <code>secrets.toml</code></li>
+<li><strong>Upload Content:</strong> Choose Pictures (JPEG snapshots), Video (MP4 clips), or both, and enable the FTP schedule for motion/AI triggers.</li>
+<li><strong>FTP Test:</strong> KeepPeek acknowledges 0-byte / <code>.txt</code> FTP probes (<code>226 Transfer complete</code>) without polluting your timeline with false alarms.</li>
+</ul>
+</li>
+<li><strong>Option 2 (Email / SMTP):</strong> Open <strong>Camera Settings → Surveillance → Email Alerts</strong>:
+<ul>
+<li><strong>SMTP Server:</strong> <code>&lt;KeepPeek-LAN-IP&gt;</code></li>
+<li><strong>Port:</strong> <code>2525</code></li>
+<li><strong>SSL/TLS Encryption:</strong> <strong>Off / None</strong> (LAN plaintext auth)</li>
+<li><strong>Username:</strong> <code>argus_push</code></li>
+<li><strong>Password:</strong> your <code>ARGUS_INGEST_PASS</code> value from <code>secrets.toml</code></li>
+<li><strong>Sender / Recipient:</strong> Any valid local placeholder address such as <code>argus@keeppeek.local</code> (KeepPeek does not relay outbound mail; it ingests the alert locally).</li>
+<li><strong>Attachment:</strong> Pictures (recommended for instant thumbnails without waking the camera) or Text only.</li>
+<li><strong>Email Test:</strong> KeepPeek acknowledges Reolink’s <code>"Test Email"</code> probe (<code>250 OK</code>) without logging a false motion alarm.</li>
+</ul>
+</li>
+</ul>
+<h2 id="notes-on-waking-sleeping-cameras"><a class="header" href="#notes-on-waking-sleeping-cameras">Notes on waking sleeping cameras</a></h2>
+<ul>
+<li>If you access the live tile in KeepPeek shortly after the camera went to sleep and the camera’s router or Wi-Fi AP no longer forwards direct <code>192.168.x.x:2015</code> BCUDP discovery packets while sleeping, see <a href="./configuration-reference.html#battery-wake"><code>[battery_wake]</code></a> for setting up local Reolink P2P wake middleman DNS redirection.</li>
+<li>Whenever a camera is sleeping (<code>sleep_when_idle = true</code> and not currently connected for live viewing), KeepPeek suppresses continuous reconnect attempts and does not emit offline/stream-error noise while idle.</li>
+<li>On the <strong>Dashboard</strong> (<code>/</code>), sleeping battery tiles stay in a <code>SLEEPING</code> state, update immediately from incoming event JPEGs without waking the camera, and—while an active dashboard viewer is open—refresh their cached still snapshot every 10 minutes (preferring cached event stills first when present, otherwise briefly waking the sleeping camera to capture one); when an event notification with recorded video arrives, the tile plays the uploaded motion clip inline before returning to <code>SLEEPING</code>. In <strong><code>/events</code></strong>, opening an event (including notification deep links) plays the recorded clip inline in the detail drawer alongside a <code>Clip</code> / <code>Snapshot</code> toggle whenever recorded video exists for that event, falling back to the snapshot preview when no recorded video is available.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="native-camera-events.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="external-analysis.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="native-camera-events.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="external-analysis.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="mermaid-eefea253.min.js"></script>
+        <script src="mermaid-init-53b67c53.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -1850,6 +1850,7 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 <tr><td>Frame freshness</td><td><code>max(20 s, 3 / expected_fps)</code>, capped at <code>120 s</code>; also requires a fresh stream report.</td></tr>
 <tr><td>Keyframe freshness</td><td><code>3 × configured GOP</code> (or <code>3 × observed keyframe interval</code>), clamped to <code>30</code>–<code>120 s</code>.</td></tr>
 <tr><td>Recording progress fresh</td><td><code>short_term_buffer + flush_interval + 30 s</code>.</td></tr>
+<tr><td>Minimum frame rate</td><td><code>&gt;= 40%</code> of <code>expected_fps</code> (accommodates automatic half-rate night shutter).</td></tr>
 <tr><td>Frame-arrival jitter (P99)</td><td>Absolute deviation from configured frame interval over <code>10 s</code> window (not WebRTC jitter); diagnostic only. Max observed frame gap <code>&gt; 2 s</code> remains actionable.</td></tr>
 </tbody>
 </table>
@@ -2025,6 +2026,7 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.recorded_audio]</code></td><td><code>RecordedAudioSettings</code></td><td>Recorded playback and export audio offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#recorded-audio-timing">Recorded-audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.events]</code></td><td><code>EventConfig</code></td><td>File-only camera-native event transport/filters</td><td>Operator (file-only)</td><td>Restart</td><td><a href="#native-camera-events">Native camera events</a></td></tr>
 <tr><td><code>[isapi_callbacks]</code></td><td><code>isapi::callbacks::Config</code></td><td>Dedicated Hikvision ISAPI callback listener</td><td>Operator</td><td>Restart</td><td><a href="#isapi-event-callbacks">ISAPI event callbacks</a></td></tr>
+<tr><td><code>[camera_ingest]</code></td><td><code>camera_ingest::Config</code></td><td>Local FTP/SMTP push ingest &amp; battery sleep mode</td><td>Operator</td><td>Restart</td><td><a href="#camera-push-ingest">Camera push ingest</a></td></tr>
 <tr><td><code>[storage]</code></td><td><code>StorageToml</code></td><td>Recording paths, budgets, safety, pre-roll</td><td>Operator</td><td>Restart (paths/budgets) / Live (policy)</td><td><a href="#recording-storage">Recording storage</a></td></tr>
 <tr><td><code>[storage.retention]</code></td><td><code>storage::retention::settings::Settings</code></td><td>Time-based recording lifetime rules</td><td>Operator</td><td>Restart / activation sweep</td><td><a href="#recording-retention-rules">Recording retention rules</a></td></tr>
 <tr><td><code>[storage.named_volumes]</code></td><td><code>storage::volumes::VolumeConfiguration</code></td><td>Named storage roots and placement rules</td><td>Operator</td><td>Restart</td><td><a href="#named-storage-volumes">Named storage volumes</a></td></tr>
@@ -2055,7 +2057,7 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 </div>
 <p><strong>Namespace and parsing rules:</strong></p>
 <ul>
-<li>Every top-level table <strong>not</strong> listed among the 29 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
+<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
 <li>Some structs ignore unknown fields while strict sections (<code>#[serde(deny_unknown_fields)]</code>, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key has an effect.</li>
 <li><code>Config.source</code> and <code>Config.secrets_snapshot</code> are in-memory <code>#[serde(skip)]</code> fields; neither is a writable file key.</li>
 <li>Sources: <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, and the subsystem sources linked in each section.</li>
@@ -2126,6 +2128,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tbody>
 <tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code> and <code>.events</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
 <tr><td><code>[isapi_callbacks].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[isapi_callbacks]</code> also resolve before deserialization.</td></tr>
+<tr><td><code>[camera_ingest].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[camera_ingest]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[event_forwarder.mqtt].password</code></td><td>Accepts literal or reference; the MQTT writer stores supplied passwords in <code>secrets.toml</code> under <code>MQTT_PASSWORD</code>.</td></tr>
 <tr><td><code>[reporting].credential</code> &amp; <code>[cloud_notifications].signing_key</code></td><td>Complete <code>{secret:KEY}</code> only (<code>&lt;= 128</code>-byte key name, no <code>|url</code>). Syntax-checked at load without resolving; resolved lazily only when issuing a report grant or signing a cloud signal.</td></tr>
 <tr><td><code>[notifications]</code> <code>active.actions[].destination</code> &amp; <code>draft.actions[].destination</code></td><td>Explicitly resolved by the notification loader. Non-browser destinations saved via the store are moved into managed <code>KEEPPEEK_NOTIFICATION_...</code> keys.</td></tr>
@@ -2485,6 +2488,73 @@ main_offset_ms = 0
 </table>
 </div>
 <p>Removing a camera through configuration APIs automatically removes matching <code>isapi_callbacks.sources</code> entries for that IP and removes <code>[isapi_callbacks]</code> when no sources remain. Runtime bounds: max <code>8 MiB</code> per callback body, <code>32 MiB</code> total concurrent ingress, <code>128</code> multipart parts, <code>64</code> events per request, <code>15</code>-second read deadline, and <code>Origin</code> headers rejected (<code>403</code>).</p>
+<h2 id="camera-push-ingest"><a class="header" href="#camera-push-ingest">Camera push ingest</a></h2>
+<p><strong>Type:</strong> <code>camera_ingest::Config</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[camera_ingest]</code> (optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/camera_ingest/config.rs">src/camera_ingest/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/camera_ingest/runtime.rs">src/camera_ingest/runtime.rs</a></p>
+<p>Starts synchronous local FTP (<code>[camera_ingest.ftp]</code>) and/or SMTP (<code>[camera_ingest.smtp]</code>) listeners so battery-powered or standalone cameras can push alert snapshots, MP4 clips, or email notifications directly to KeepPeek over the LAN, and optionally enables <code>sleep_when_idle</code> (“Peek”) mode per camera. See <a href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a> for ports, firewall setup, and Reolink Argus examples.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ftp</code></td><td><code>FtpConfig</code></td><td>Default</td><td>Optional <code>[camera_ingest.ftp]</code> table.</td></tr>
+<tr><td><code>smtp</code></td><td><code>SmtpConfig</code></td><td>Default</td><td>Optional <code>[camera_ingest.smtp]</code> table.</td></tr>
+<tr><td><code>trusted_proxy</code></td><td>Optional <code>IpAddr</code></td><td>Absent</td><td>Optional proxy IP permitted to deliver FTP/SMTP connections instead of the camera’s own peer IP; not unspecified/multicast.</td></tr>
+<tr><td><code>sources</code></td><td><code>Vec&lt;SourceConfig&gt;</code></td><td><code>[]</code></td><td><code>1..=64</code> <code>[[camera_ingest.sources]]</code> entries required whenever <code>ftp.enabled</code> or <code>smtp.enabled</code> is <code>true</code> (<code>&lt;= 64</code> total).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestftp-ftpconfig-deny_unknown_fields"><a class="header" href="#camera_ingestftp-ftpconfig-deny_unknown_fields"><code>[camera_ingest.ftp]</code> (<code>FtpConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the synchronous passive FTP ingest listener. Open firewall TCP control port + <code>passive_port_min..=passive_port_max</code>.</td></tr>
+<tr><td><code>bind</code></td><td><code>SocketAddr</code></td><td><code>"0.0.0.0:2121"</code></td><td>FTP control socket <code>IP:port</code>. When non-zero, must not overlap <code>passive_port_min..=passive_port_max</code> or SMTP <code>bind</code> port.</td></tr>
+<tr><td><code>public_ip</code></td><td>Optional <code>Ipv4Addr</code></td><td>Absent (auto)</td><td>IPv4 address returned in FTP <code>PASV</code> replies. Defaults to the control socket’s local IPv4 address; set for Docker/NAT.</td></tr>
+<tr><td><code>passive_port_min</code></td><td><code>u16</code></td><td><code>2122</code></td><td>Inclusive start of passive data port pool (<code>&gt; 0</code>).</td></tr>
+<tr><td><code>passive_port_max</code></td><td><code>u16</code></td><td><code>2150</code></td><td>Inclusive end of passive data port pool (<code>4..=1024</code> total ports). Active <code>PORT</code>/<code>EPRT</code> mode is always rejected (<code>502</code>).</td></tr>
+<tr><td><code>max_connections</code></td><td><code>usize</code></td><td><code>8</code></td><td>Concurrent FTP control sessions (<code>1..=64</code>).</td></tr>
+<tr><td><code>max_file_bytes</code></td><td><code>usize</code></td><td><code>67108864</code> (64 MiB)</td><td>Maximum single upload size in bytes (<code>65536..=134217728</code>, i.e., <code>64 KiB..=128 MiB</code>).</td></tr>
+<tr><td><code>idle_timeout_secs</code></td><td><code>u64</code></td><td><code>30</code></td><td>Control/data idle timeout in seconds (<code>5..=300</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestsmtp-smtpconfig-deny_unknown_fields"><a class="header" href="#camera_ingestsmtp-smtpconfig-deny_unknown_fields"><code>[camera_ingest.smtp]</code> (<code>SmtpConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the synchronous local SMTP alert listener (<code>AUTH PLAIN</code> and <code>AUTH LOGIN</code>, plaintext LAN only).</td></tr>
+<tr><td><code>bind</code></td><td><code>SocketAddr</code></td><td><code>"0.0.0.0:2525"</code></td><td>SMTP listener <code>IP:port</code>. When non-zero and FTP is enabled on the same host, must not collide with FTP control/PASV.</td></tr>
+<tr><td><code>max_connections</code></td><td><code>usize</code></td><td><code>8</code></td><td>Concurrent SMTP sessions (<code>1..=64</code>).</td></tr>
+<tr><td><code>max_message_bytes</code></td><td><code>usize</code></td><td><code>16777216</code> (16 MiB)</td><td>Maximum email <code>DATA</code> payload in bytes (<code>65536..=33554432</code>, i.e., <code>64 KiB..=32 MiB</code>).</td></tr>
+<tr><td><code>idle_timeout_secs</code></td><td><code>u64</code></td><td><code>30</code></td><td>SMTP command/data idle timeout in seconds (<code>5..=300</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="camera_ingestsources-sourceconfig-deny_unknown_fields"><a class="header" href="#camera_ingestsources-sourceconfig-deny_unknown_fields"><code>[[camera_ingest.sources]]</code> (<code>SourceConfig</code>, <code>deny_unknown_fields</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ip</code></td><td><code>IpAddr</code></td><td>Required</td><td>Unique IP matching a configured camera; must not be unspecified or multicast.</td></tr>
+<tr><td><code>username</code></td><td><code>String</code></td><td>Required</td><td>Unique trimmed username (<code>1..=64</code> bytes, no CR/LF/NUL).</td></tr>
+<tr><td><code>password</code></td><td><code>String</code></td><td>Required</td><td><strong>Must</strong> use a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected). Resolved value: <code>1..=128</code> bytes, no CR/LF/NUL.</td></tr>
+<tr><td><code>protocols</code></td><td><code>Vec&lt;IngestProtocol&gt;</code></td><td><code>["ftp", "smtp"]</code></td><td>Non-empty, non-repeating list of <code>"ftp"</code> / <code>"smtp"</code>. At least one protocol must be enabled on the server when any listener is active.</td></tr>
+<tr><td><code>sleep_when_idle</code></td><td><code>bool</code></td><td><code>true</code></td><td>Leaves Reolink Baichuan workers disconnected/sleeping (<code>battery_sleeping</code>) until a live viewer or SMTP wake lease demands a stream.</td></tr>
+<tr><td><code>smtp_wake_snapshot</code></td><td><code>bool</code></td><td><code>true</code></td><td>When an SMTP alert arrives with no JPEG attachment for a Reolink camera, grabs one bounded (<code>10s</code>) snapshot thumbnail over Baichuan.</td></tr>
+<tr><td><code>smtp_wake_record_secs</code></td><td><code>u64</code></td><td><code>0</code></td><td>Optional seconds (<code>0..=300</code>) to wake the camera worker after an SMTP alert to record live video; <code>0</code> disables video wake on SMTP alerts.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Removing a camera through configuration APIs automatically removes matching <code>camera_ingest.sources</code> entries for that IP and removes <code>[camera_ingest]</code> when no sources remain. Global runtime cap across concurrent FTP/SMTP transfers: <code>128 MiB</code> in-flight ingress buffer.</p>
 <h2 id="recording-storage"><a class="header" href="#recording-storage">Recording storage</a></h2>
 <p><strong>Type:</strong> <code>StorageToml</code> | <strong>Section:</strong> <code>[storage]</code> | <strong>Ownership:</strong> Operator (except server-managed <code>.metadata</code> / <code>.metadata_pending</code>) | <strong>Apply:</strong> Restart for paths and memory budgets; live/plan for eligible policies | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/storage/engine.rs">src/storage/engine.rs</a></p>
 <p>When optional paths are omitted, <code>medium_term_path</code> and <code>long_term_path</code> default to <code>recordings/</code> under the default OS KeepPeek config directory (even when <code>--config</code> points elsewhere), <code>recording_catalog_path</code> defaults to <code>&lt;long_term_path&gt;/recordings.db</code>, and <code>event_thumbnail_path</code> defaults to <code>&lt;long_term_path&gt;/.event-thumbnails</code>. When <code>[storage.named_volumes]</code> and <code>[storage.metadata]</code> are active, effective media/thumbnail roots come from named volume defaults and catalog/history paths come from the metadata binding (shown read-only in the general storage editor).</p>
@@ -2813,7 +2883,8 @@ maximum_attempts = 3
 <tbody>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable <code>POST /mcp</code> (and loopback <code>/mcp/secret-entry</code>); returns <code>404</code> when <code>false</code>. Toggling via Web UI or MCP <code>disable_mcp_access</code> takes effect live.</td></tr>
 <tr><td><code>enabled_at_unix_secs</code></td><td>Optional <code>u64</code></td><td>Absent</td><td>Server-stamped Unix epoch seconds when <code>enabled</code> became <code>true</code>. Backfilled at startup if <code>enabled = true</code> lacks a value; cleared when <code>enabled = false</code>.</td></tr>
-<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day (<code>604,800</code> s) MCP enabled warning for the current enabled stretch. Cleared when <code>enabled = false</code>.</td></tr>
+<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day / <code>604,800</code> s enabled MCP health/UI warning banner for the current enabled stretch. Cleared when <code>enabled = false</code> or when <code>[mcp].allow_camera_debugging</code> is expanded.</td></tr>
+<tr><td><code>camera_debugging_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td>Server-managed snapshot of <code>debug_camera_ids</code> acknowledged when silencing the <code>[mcp].allow_camera_debugging</code> warning (<code>[]</code> acknowledges all cameras); cleared when disabled and automatically re-armed if <code>allow_camera_debugging</code> is enabled or <code>debug_camera_ids</code> expands across restarts.</td></tr>
 <tr><td><code>allow_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in Administrator configuration mutation tools unless overridden by a read-only client.</td></tr>
 <tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in privacy-gated single-frame snapshots via <code>get_camera_snapshot</code> (camera hardware masks only).</td></tr>
 <tr><td><code>allow_camera_device_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable opt-in live on-camera hardware writes via <code>update_camera_device_settings</code> (<code>dry_run: false</code>) when writable.</td></tr>
@@ -2831,7 +2902,7 @@ maximum_attempts = 3
 </table>
 </div>
 <blockquote>
-<p><strong>Security warning:</strong> When both <code>[mcp].enabled = true</code> and <code>[mcp].allow_camera_debugging = true</code>, Administrator MCP clients have <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all cameras when empty). KeepPeek emits a startup warning log and a <code>ServerHealthResponse</code> warning issue while enabled; keep <code>allow_camera_debugging = false</code> outside active debugging sessions.</p>
+<p><strong>Security warning:</strong> When both <code>[mcp].enabled = true</code> and <code>[mcp].allow_camera_debugging = true</code>, Administrator MCP clients have <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all cameras when empty). KeepPeek emits a startup warning log and adds a <code>ServerHealthResponse</code> warning issue (enabling <code>allow_camera_debugging</code> resets <code>long_enabled_warning_silenced</code> so the security warning surfaces once until silenced by a human Administrator for the current enabled stretch via <code>Silence warning</code>); keep <code>allow_camera_debugging = false</code> outside active debugging sessions.</p>
 </blockquote>
 <p>Out-of-range values fail startup and configuration-planning validation. Enabling <code>[mcp]</code> or silencing the 7-day warning over the API requires a human Administrator (trusted local network or interactive OIDC/identity-proxy browser session; remote browsers signed in with a Bearer access key count as Bearer credentials). Bearer credentials are rejected (<code>403</code>) on WebRTC <code>McpAccessCommand</code> and on <code>POST /config/apply</code> restores attempting to enable <code>[mcp]</code>, silence the warning, reset <code>enabled_at_unix_secs</code>, escalate <code>[mcp]</code> write/snapshot flags, or modify <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> trust policy. An authenticated Administrator agent can turn off MCP itself via <code>disable_mcp_access</code> (<code>confirm: true</code>), which persists <code>enabled = false</code> and immediately rejects new <code>/mcp</code> and <code>/mcp/secret-entry</code> requests with <code>404</code> even when <code>allow_writes = false</code> (already in-flight <code>/mcp</code> calls finish within <code>request_timeout_seconds</code>). <code>POST /mcp</code> enforces <code>[access]</code> policy, Bearer header authentication, <code>localhost</code>/IP <code>Host</code> checks for unauthenticated local requests, <code>[direct_card].allowed_origins</code> plus mandatory Bearer auth for browser <code>Origin</code> headers, serialization-layer secret redaction (with the explicit <code>allow_camera_debugging</code> exception limited to <code>camera_debugging</code>), and fail-closed camera privacy schedules for snapshots. See <a href="#mcp-server-and-llm-configuration">MCP server and LLM configuration</a>.</p>
 <h2 id="credential-records"><a class="header" href="#credential-records">Credential records</a></h2>
@@ -3406,6 +3477,7 @@ sc.exe start KeepPeekService
 </ul>
 </li>
 <li><strong>Security and lifecycle guarantees:</strong> Every supervisor launch validates owner-only ACLs on <code>&lt;supervisor_root&gt;</code> (when <code>--enforce-root-acl</code> or <code>--allow-local</code> is active, and unconditionally in <code>keeppeek-service.exe</code>), re-verifies Manifest v2 Ed25519 signatures and binary digests at launch time (without expiry bricking), automatically rolls back across probation failures, and garbage-collects unreferenced slots down to the 2 most recent.</li>
+<li><strong>Host firewall rules on supervised upgrades:</strong> Because each applied version launches from a new <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> path, path-based firewalls (<strong>Windows Defender Firewall</strong> and <strong>macOS Application Firewall</strong>) can block incoming traffic on the new binary until updated (Linux <code>ufw</code>/<code>firewalld</code> rules remain unaffected because they filter by port). On Windows, once you apply the recommended permanent setup (<code>Private</code> network profile with <code>NotifyOnListen False</code> and version-independent <code>Program: Any</code> TCP/UDP rules), supervised upgrades survive automatically without per-version firewall edits; see <a href="#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>.</li>
 </ul>
 <pre><code class="language-sh"># Check for compatible updates (and surface newer major versions requiring fresh install)
 keeppeek-supervisor check --root &lt;dir&gt; --channel release --json
@@ -3774,6 +3846,7 @@ snapshots = true
 <li><code>include_topics</code> / <code>exclude_topics</code>: up to 32 combined namespace-expanded XML topic paths (<code>&lt;= 1,024</code> bytes each), such as <code>{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm</code>; exclusions take precedence.</li>
 <li><code>snapshots</code>: <code>true</code> by default; controls optional ONVIF snapshot fetches.</li>
 <li><code>[isapi_callbacks]</code>: optional camera-to-server HTTP Digest callback listener in <code>config.toml</code> for eligible non-Reolink cameras. Configuring callbacks suppresses that camera’s pull worker to prevent duplicate events; store callback passwords in <code>secrets.toml</code> via <code>{secret:KEY}</code>.</li>
+<li><code>[camera_ingest]</code>: optional local FTP and SMTP push ingest listener for battery-powered or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and <code>sleep_when_idle</code> (“Peek”) mode. See <a href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a> for ports, firewall rules, and examples.</li>
 </ul>
 <p>Authentication failures are reported as terminal errors rather than downgraded or retried across policies. See <a href="#native-camera-events">Configuration reference</a> for complete field limits and secret-reference rules.</p>
 <h2 id="event-lifecycle-timestamps-and-images"><a class="header" href="#event-lifecycle-timestamps-and-images">Event lifecycle, timestamps, and images</a></h2>
@@ -3810,6 +3883,277 @@ snapshots = true
 </table>
 </div>
 <p>For wire-level protocol limits and hardware diagnostics, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/onvif-events.md">ONVIF events</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>. For model-based detections, see <a href="#external-analysis">External analysis</a>; for alerting and MQTT, see <a href="#notifications-and-integrations">Notifications and integrations</a>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="battery-cameras-and-push-ingest"><a class="header" href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a></h1>
+<p>Battery- and solar-powered IP cameras (such as Reolink Argus models) sleep most of the time to conserve battery. Opening a 24/7 video connection to them keeps their radio and encoder awake and drains the battery quickly.</p>
+<p>KeepPeek supports <strong>push ingest</strong> (<code>[camera_ingest]</code>) paired with <strong>sleep-when-idle (“Peek”) mode</strong> so you get motion events, snapshots, and recorded clips without keeping the camera awake continuously:</p>
+<ul>
+<li>While no one is watching live video and no wake lease is active, KeepPeek leaves the camera asleep (<code>sleep_when_idle = true</code>) and marks its health status as <code>battery_sleeping</code>.</li>
+<li>When motion/PIR wakes the camera, the camera pushes a snapshot, MP4 clip, or email alert to KeepPeek’s local FTP or SMTP listener before returning to sleep.</li>
+<li>When you open live view in KeepPeek, KeepPeek wakes the camera on demand and cleanly disconnects once you leave.</li>
+</ul>
+<h2 id="choosing-option-1-ftp-option-2-smtp-or-both"><a class="header" href="#choosing-option-1-ftp-option-2-smtp-or-both">Choosing Option 1 (FTP), Option 2 (SMTP), or both</a></h2>
+<p>You can enable FTP, SMTP, or both simultaneously in <code>config.toml</code> and assign <code>protocols = ["ftp"]</code>, <code>["smtp"]</code>, or <code>["ftp", "smtp"]</code> per camera:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>How it works</th><th>Power impact</th><th>Best for</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Option 1: Local FTP</strong></td><td>Camera uploads JPEG snapshots and/or MP4 motion clips straight to KeepPeek’s local FTP listener (<code>2121</code> + passive <code>2122–2150</code>).</td><td>Lowest extra power draw</td><td>Capturing both thumbnails and recorded clips while the camera is already awake for motion.</td></tr>
+<tr><td><strong>Option 2: Local SMTP</strong></td><td>Camera sends an email alert to KeepPeek’s local SMTP listener (<code>2525</code>) with optional attached JPEG snapshots and subject cues.</td><td>Low (or medium on wake)</td><td>Lightweight motion/AI notifications when FTP isn’t desired, or pairing with FTP for faster text-based cues.</td></tr>
+<tr><td><strong>Both FTP + SMTP</strong></td><td>Enables both listeners so each camera can use FTP for clips/snapshots, SMTP for email alerts, or both independently.</td><td>Depends on per-cam setup</td><td>Mixed camera fleets or using FTP for full MP4 clips while testing SMTP notifications.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="how-smtp-fallback-options-work"><a class="header" href="#how-smtp-fallback-options-work">How SMTP fallback options work</a></h3>
+<ul>
+<li><strong><code>smtp_wake_snapshot = true</code></strong> (default): If an email alert arrives <strong>without</strong> a JPEG attachment, KeepPeek opens one short Baichuan session (<code>10s</code> budget) to grab a snapshot thumbnail and then disconnects immediately. When the email already carries a JPEG attachment, no wake-up grab is performed.</li>
+<li><strong><code>smtp_wake_record_secs</code></strong> (<code>0</code> by default): Optional short wake window (in seconds, max <code>300</code>) that wakes the live Baichuan worker briefly on an email alert to capture additional footage. Leave at <code>0</code> if FTP is already uploading MP4 clips.</li>
+</ul>
+<h2 id="ports-and-firewall-rules"><a class="header" href="#ports-and-firewall-rules">Ports and firewall rules</a></h2>
+<p>Unlike outgoing pulls from KeepPeek to a camera, <strong>FTP and SMTP push require the camera to initiate incoming TCP connections to your KeepPeek host</strong>. Make sure your OS firewall (Windows Defender Firewall, <code>ufw</code>, <code>firewalld</code>, macOS Application Firewall) and any VLAN/subnet ACLs permit these LAN connections.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Port / Protocol</th><th>Purpose</th><th>Direction</th><th>Default in <code>config.toml</code></th><th>Required when</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>TCP <code>2121</code></strong></td><td>Local FTP control channel</td><td>Camera → KeepPeek</td><td><code>camera_ingest.ftp.bind = "0.0.0.0:2121"</code></td><td><code>camera_ingest.ftp.enabled = true</code></td></tr>
+<tr><td><strong>TCP <code>2122–2150</code></strong></td><td>Local FTP passive (<code>PASV</code>/<code>EPSV</code>) data</td><td>Camera → KeepPeek</td><td><code>passive_port_min = 2122</code>, <code>passive_port_max = 2150</code></td><td><code>camera_ingest.ftp.enabled = true</code></td></tr>
+<tr><td><strong>TCP <code>2525</code></strong></td><td>Local SMTP email alert listener</td><td>Camera → KeepPeek</td><td><code>camera_ingest.smtp.bind = "0.0.0.0:2525"</code></td><td><code>camera_ingest.smtp.enabled = true</code></td></tr>
+<tr><td><strong>UDP ephemeral (inbound)</strong></td><td>Reolink BCUDP discovery return packets (<code>D2C_C_R</code>)</td><td>Camera → KeepPeek</td><td>OS-assigned UDP socket on <code>keeppeek</code> binary</td><td>Reolink cameras with <code>transport = "udp"</code></td></tr>
+<tr><td><strong>UDP <code>9999</code> &amp; <code>58200</code></strong></td><td>Local <code>[battery_wake]</code> P2P wake middleman</td><td>Camera ↔ KeepPeek</td><td><code>middleman_port = 9999</code>, <code>register_port = 58200</code></td><td><code>[battery_wake].enabled = true</code> (optional)</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="host-firewall-checklist"><a class="header" href="#host-firewall-checklist">Host firewall checklist</a></h3>
+<ul>
+<li><strong>Why battery cameras break while wired cameras still work:</strong> Wired RTSP and Baichuan TCP cameras use outgoing connections initiated by KeepPeek. Battery cameras (such as Reolink Argus) depend on <strong>inbound</strong> TCP connections for FTP (<code>2121</code>, <code>2122–2150</code>) and SMTP (<code>2525</code>), plus <strong>inbound UDP return packets on OS-assigned ephemeral ports</strong> when <code>transport = "udp"</code> (BCUDP discovery replies <code>D2C_C_R</code>) and optional <code>[battery_wake]</code> UDP (<code>9999</code>, <code>58200</code>).</li>
+<li><strong>Routed VLANs and multi-subnet LANs:</strong> Do not restrict firewall rules to local subnet only (<code>LocalSubnet</code> on Windows) when cameras sit on another routed subnet or VLAN (for example, host on <code>192.168.137.0/24</code> and Argus Solar on <code>192.168.6.0/24</code>). Allow the explicit camera/LAN CIDR(s) in both your host firewall and any router/VLAN ACLs.</li>
+<li><strong>Multi-NIC / Docker / VLAN / NAT hosts (<code>public_ip</code>):</strong> During FTP <code>PASV</code>, KeepPeek must tell the camera which IPv4 address to open the data socket to. By default KeepPeek reads the local IPv4 address from the accepted control socket, which works on normal LANs. If KeepPeek runs behind Docker port publishing or NAT where that address differs from the IP the camera routes to, set <code>camera_ingest.ftp.public_ip = "&lt;KEEPPEEK_LAN_IPV4&gt;"</code>.</li>
+<li><strong>Same-host port collision:</strong> Unprivileged ports <code>2121</code> and <code>2525</code> avoid root/<code>CAP_NET_BIND_SERVICE</code> requirements on Linux/macOS and avoid conflicting with existing system daemons. Do not reuse <code>2121</code> or <code>2525</code> inside <code>passive_port_min..=passive_port_max</code>.</li>
+</ul>
+<h3 id="windows-defender-firewall-including-supervised-upgrades-and-routed-vlans"><a class="header" href="#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall (including supervised upgrades and routed VLANs)</a></h3>
+<p>On Windows hosts, watch out for four behaviors that specifically affect battery cameras while wired TCP cameras continue working normally:</p>
+<ul>
+<li><strong>Auto-created <code>Block</code> rules override <code>Allow</code> rules:</strong> When <code>keeppeek.exe</code> listens in the background without an accepted firewall prompt (or when a LAN NIC is on the <strong>Public</strong> Windows network profile), Windows Defender Firewall often auto-creates <code>Inbound</code> <strong><code>Block</code></strong> rules for that executable. In Windows Defender Firewall, an explicit <code>Block</code> rule overrides any <code>Allow</code> rule—even port-based <code>Allow</code> rules for <code>2121</code>, <code>2122–2150</code>, or <code>2525</code>. You must delete the <code>Block</code> rule for that executable before inbound traffic works.</li>
+<li><strong>Supervised / versioned binary paths:</strong> <code>keeppeek-supervisor</code> runs each version from a new content-addressed path under <code>&lt;config_dir&gt;\supervisor\versions\&lt;slot_id&gt;\keeppeek.exe</code> (<code>%APPDATA%\keeppeek\...</code> for interactive logins, or the service user’s profile such as <code>C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\...</code> when running as <code>LocalSystem</code>). Every upgrade or staged local build runs from a new executable path, so Windows treats it as a separate application and can auto-block inbound traffic again until updated rules cover the new path.</li>
+<li><strong>Routed VLANs / multi-subnet LANs:</strong> Do not use <code>-RemoteAddress LocalSubnet</code> if your cameras live on a different routed subnet or VLAN than your KeepPeek host. Restrict <code>-RemoteAddress</code> to your explicit camera/LAN CIDR(s) (or <code>Any</code> on an isolated firewalled LAN).</li>
+<li><strong>Quick symptom check:</strong> If FTP/SMTP uploads stop arriving or live view/wakes fail with <code>BCUDP discovery timed out</code> right after installing or upgrading KeepPeek while wired TCP cameras remain healthy, inspect the firewall rules for the active <code>keeppeek.exe</code> path.</li>
+</ul>
+<p>Run these commands in an <strong>Administrator</strong> PowerShell prompt to inspect rules or configure the recommended permanent setup (so <code>keeppeek-supervisor</code> updates do <strong>not</strong> require re-creating rules on every new version path):</p>
+<pre><code class="language-powershell"># 1. Inspect network profiles, Private NotifyOnListen setting, and KeepPeek rules (read-only)
+Get-NetConnectionProfile | Format-Table Name,InterfaceAlias,NetworkCategory -AutoSize
+Get-NetFirewallProfile -Profile Private | Format-Table Name,Enabled,NotifyOnListen -AutoSize
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -like "*keeppeek*" } |
+  ForEach-Object {
+    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_
+    [PSCustomObject]@{
+      Program     = $_.Program
+      DisplayName = $rule.DisplayName
+      Direction   = $rule.Direction
+      Action      = $rule.Action
+      Profile     = $rule.Profile
+      Enabled     = $rule.Enabled
+    }
+  } | Format-Table -AutoSize
+</code></pre>
+<h4 id="recommended-permanent-upgrade-safe-setup"><a class="header" href="#recommended-permanent-upgrade-safe-setup">Recommended permanent (upgrade-safe) setup</a></h4>
+<p>Once configured, these version-independent (<code>Program: Any</code>) rules remain valid across <code>keeppeek-supervisor</code> updates without per-version firewall changes:</p>
+<pre><code class="language-powershell"># 1. Ensure your LAN/camera NIC uses the Private Windows network profile
+Set-NetConnectionProfile -InterfaceAlias "Ethernet" -NetworkCategory Private
+
+# 2. Stop Windows from silently auto-creating per-executable Block rules on Private
+Set-NetFirewallProfile -Profile Private -NotifyOnListen False
+
+# 3. Remove any previously auto-created Inbound Block rules for KeepPeek binaries
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -like "*keeppeek*" } |
+  ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ } |
+  Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" } |
+  Remove-NetFirewallRule
+
+# 4. Create permanent version-independent (Program: Any) Allow rules scoped to your camera subnet
+# Replace 192.168.6.0/24 (or specific camera IPs) with your camera LAN/VLAN CIDR.
+New-NetFirewallRule -DisplayName "KeepPeek Camera Ingest (TCP)" `
+  -Direction Inbound -Protocol TCP -LocalPort 2121,2122-2150,2525 `
+  -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
+
+New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
+  -Direction Inbound -Protocol UDP `
+  -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
+
+# Optional: if accessing the KeepPeek Web UI from another device on the LAN (not only 127.0.0.1),
+# add one Program: Any TCP rule for your configured HTTP port (default 8081) scoped to your LAN CIDR:
+# New-NetFirewallRule -DisplayName "KeepPeek Web UI (TCP)" `
+#   -Direction Inbound -Protocol TCP -LocalPort 8081 `
+#   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
+</code></pre>
+<h4 id="fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false"><a class="header" href="#fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false">Fallback: single-executable rule (if you cannot use <code>Private</code> + <code>NotifyOnListen False</code>)</a></h4>
+<p>If your environment requires staying on the <code>Public</code> profile or keeping <code>NotifyOnListen True</code>, delete any auto-created <code>Block</code> rule and allow the active executable after each upgrade (replace <code>$exe</code> with <code>C:\Program Files\KeepPeek\keeppeek.exe</code> for standard installs):</p>
+<pre><code class="language-powershell">$exe = (Get-Process keeppeek | Select-Object -First 1).Path
+Get-NetFirewallApplicationFilter |
+  Where-Object { $_.Program -eq $exe } |
+  ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ } |
+  Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" } |
+  Remove-NetFirewallRule
+
+New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push &amp; BCUDP)" `
+  -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
+</code></pre>
+<blockquote>
+<p><strong>Note on port-scoped TCP rules:</strong> If your security policy prefers port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>) instead of an unrestricted program rule, you still must ensure there are no auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code> <strong>and</strong> permit inbound UDP from your camera subnet whenever using <code>transport = "udp"</code> (BCUDP), because BCUDP reply sockets use OS-assigned ephemeral UDP ports.</p>
+</blockquote>
+<h3 id="linux-ufw-firewalld-and-docker"><a class="header" href="#linux-ufw-firewalld-and-docker">Linux (<code>ufw</code>, <code>firewalld</code>, and Docker)</a></h3>
+<p>Linux host firewalls filter by port and connection-tracking state rather than executable path, so <code>keeppeek-supervisor</code> version path changes do not reset your rules. Two battery-camera caveats apply:</p>
+<ul>
+<li><strong>Stateful UDP conntrack (<code>BCUDP discovery timed out</code>):</strong> Reolink BCUDP (<code>transport = "udp"</code>) can receive unicast <code>D2C_C_R</code> replies from the camera whose source port or pre-reply broadcast timing is not matched by stateful <code>conntrack</code> rules (<code>ESTABLISHED,RELATED</code>). Allow inbound UDP from your camera’s IP/subnet if discovery or waking stalls.</li>
+<li><strong>Docker host binding and NAT:</strong> Publishing ports in Docker on Linux inserts <code>iptables</code>/<code>nftables</code> rules ahead of <code>ufw</code> <code>INPUT</code> rules. Bind published ports to your host’s LAN IPv4 (and set <code>camera_ingest.ftp.public_ip = "&lt;HOST_LAN_IPV4&gt;"</code>) so FTP <code>PASV</code> returns a reachable address without exposing push ingest on a WAN interface—or run KeepPeek with <code>--network host</code> so both FTP <code>PASV</code> and broadcast BCUDP UDP discovery work without NAT.</li>
+</ul>
+<p>For <strong>Ubuntu/Debian (<code>ufw</code>)</strong>, scope rules to your camera subnet CIDR (for example <code>192.168.6.0/24</code> on a routed camera VLAN, or your LAN subnet):</p>
+<pre><code class="language-sh">CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
+
+sudo ufw allow from "$CAMERA_NET" to any port 2121 proto tcp
+sudo ufw allow from "$CAMERA_NET" to any port 2122:2150 proto tcp
+sudo ufw allow from "$CAMERA_NET" to any port 2525 proto tcp
+# Allow BCUDP UDP replies from battery cameras (or narrow to specific camera IPs):
+sudo ufw allow from "$CAMERA_NET" proto udp
+# Optional: if also running [battery_wake] on fixed ports 9999 and 58200:
+sudo ufw allow from "$CAMERA_NET" to any port 9999 proto udp
+sudo ufw allow from "$CAMERA_NET" to any port 58200 proto udp
+
+sudo ufw status numbered
+</code></pre>
+<p>For <strong>RHEL / Fedora / Rocky (<code>firewalld</code>)</strong>, add persistent rich rules for your active zone (for example <code>--zone=public</code> or <code>--zone=internal</code>):</p>
+<pre><code class="language-sh">CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
+
+for rule in \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2121 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2122-2150 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} port port=2525 protocol=tcp accept" \
+  "rule family=ipv4 source address=${CAMERA_NET} protocol value=udp accept"; do
+  sudo firewall-cmd --permanent --add-rich-rule="$rule"
+done
+
+sudo firewall-cmd --reload
+sudo firewall-cmd --list-rich-rules
+</code></pre>
+<p>For <strong>Docker port publishing</strong>, bind explicitly to the LAN interface IP:</p>
+<pre><code class="language-sh">docker run ... \
+  -p 192.168.1.10:2121:2121 \
+  -p 192.168.1.10:2122-2150:2122-2150 \
+  -p 192.168.1.10:2525:2525 \
+  -p 192.168.1.10:9999:9999/udp \
+  -p 192.168.1.10:58200:58200/udp
+</code></pre>
+<p>And set <code>camera_ingest.ftp.public_ip = "192.168.1.10"</code> in <code>config.toml</code> (not needed if using <code>--network host</code>).</p>
+<h3 id="macos-application-firewall-and-local-network-privacy"><a class="header" href="#macos-application-firewall-and-local-network-privacy">macOS (Application Firewall and Local Network privacy)</a></h3>
+<p>macOS applies two separate host controls that affect battery camera push ingest and BCUDP UDP traffic:</p>
+<ol>
+<li><strong>macOS Application Firewall (<code>socketfilterfw</code>):</strong> Like Windows Defender Firewall, Apple’s Application Firewall tracks binaries by app bundle / executable path and code signature. Check <strong>System Settings → Network → Firewall → Options…</strong>:
+<ul>
+<li>Confirm <strong>Block all incoming connections</strong> is <strong>off</strong>.</li>
+<li>Ensure KeepPeek (<code>KeepPeek.app</code> or the supervised/standalone <code>keeppeek</code> binary) is listed as <strong>Allow incoming connections</strong> (covers inbound FTP <code>2121</code> / <code>2122–2150</code>, SMTP <code>2525</code>, and ephemeral BCUDP UDP return packets).</li>
+<li>If you run supervised upgrades (<code>~/Library/Application Support/keeppeek/supervisor/versions/&lt;slot_id&gt;/keeppeek</code>) or unsigned/ad-hoc local builds, macOS may treat each new version path as a separate executable and prompt or block incoming connections again until re-allowed:</li>
+</ul>
+</li>
+</ol>
+<pre><code class="language-sh"># 1. Inspect Application Firewall status and KeepPeek entries
+/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
+/usr/libexec/ApplicationFirewall/socketfilterfw --listapps | grep -i -A 1 keeppeek
+
+# 2. Allow KeepPeek.app or the running standalone/supervised keeppeek binary
+# Use "/Applications/KeepPeek.app" or resolve the live server binary path:
+APP="$(pgrep -x keeppeek | head -n1 | xargs ps -p | awk 'NR==2 {print $4}')"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$APP"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$APP"
+</code></pre>
+<ol start="2">
+<li><strong>Local Network privacy (macOS 15 Sequoia and newer):</strong> Separate from the firewall, <strong>System Settings → Privacy &amp; Security → Local Network</strong> must be enabled for KeepPeek (and for the terminal app or <code>launchd</code> runner if you invoke a standalone <code>keeppeek</code> binary directly). If Local Network access is disabled, outgoing LAN sockets and BCUDP UDP discovery (<code>BCUDP discovery timed out</code>) fail even when the firewall allows incoming connections.</li>
+<li><strong>Custom <code>pf</code> packet filter:</strong> If you maintain custom <code>/etc/pf.conf</code> rules on the Mac host, ensure incoming connections from your camera LAN/VLAN CIDR are permitted on TCP <code>2121</code>, <code>2122:2150</code>, <code>2525</code> (and UDP from the camera IP for BCUDP / UDP <code>9999</code> &amp; <code>58200</code> when <code>[battery_wake]</code> is enabled).</li>
+</ol>
+<blockquote>
+<p><strong>Security warning — keep ingest strictly on your LAN:</strong></p>
+<ul>
+<li><strong>Never</strong> port-forward FTP (<code>2121</code>, <code>2122–2150</code>) or SMTP (<code>2525</code>) from your router to the public internet. Local FTP and SMTP here are unencrypted LAN protocols intended only for trusted local camera traffic.</li>
+<li>KeepPeek authenticates every FTP/SMTP login against <code>[[camera_ingest.sources]]</code>, verifies the TCP source IP matches <code>source.ip</code> (or <code>trusted_proxy</code>), rejects active <code>PORT</code>/<code>EPRT</code> FTP mode (preventing FTP bounce attacks), rejects <code>..</code> path traversal, and stores uploaded media safely in KeepPeek’s catalog without writing arbitrary camera filenames directly to the OS filesystem.</li>
+<li>Always store ingest passwords in <code>secrets.toml</code> with <code>{secret:KEY}</code>; KeepPeek rejects inline plaintext passwords in <code>[camera_ingest]</code>.</li>
+</ul>
+</blockquote>
+<h2 id="example-setup-reolink-argus-solar"><a class="header" href="#example-setup-reolink-argus-solar">Example setup (Reolink Argus Solar)</a></h2>
+<h3 id="1-add-secrets-in-secretstoml"><a class="header" href="#1-add-secrets-in-secretstoml">1. Add secrets in <code>secrets.toml</code></a></h3>
+<p>Add both your camera login password and a dedicated password for push ingest (replace placeholders locally):</p>
+<pre><code class="language-toml">ARGUS_CAMERA_PASS = "replace-with-camera-password"
+ARGUS_INGEST_PASS = "replace-with-dedicated-ingest-password"
+</code></pre>
+<h3 id="2-configure-the-camera-and-camera_ingest-in-configtoml"><a class="header" href="#2-configure-the-camera-and-camera_ingest-in-configtoml">2. Configure the camera and <code>[camera_ingest]</code> in <code>config.toml</code></a></h3>
+<pre><code class="language-toml">[cameras.argus_solar]
+ip = "192.168.6.142"
+name = "argus_solar"
+display_name = "Front Porch Solar"
+username = "admin"
+password = "{secret:ARGUS_CAMERA_PASS}"
+uid = "95270001XXXXXXXX"
+backend = "reo-proto"
+transport = "udp"
+recording_mode = "event-only"
+
+[camera_ingest]
+# Enable Option 1 (FTP), Option 2 (SMTP), or both:
+[camera_ingest.ftp]
+enabled = true
+bind = "0.0.0.0:2121"
+passive_port_min = 2122
+passive_port_max = 2150
+
+[camera_ingest.smtp]
+enabled = true
+bind = "0.0.0.0:2525"
+
+[[camera_ingest.sources]]
+ip = "192.168.6.142"
+username = "argus_push"
+password = "{secret:ARGUS_INGEST_PASS}"
+protocols = ["ftp", "smtp"]
+sleep_when_idle = true
+smtp_wake_snapshot = true
+smtp_wake_record_secs = 0
+</code></pre>
+<p>Restart KeepPeek after updating <code>config.toml</code> and <code>secrets.toml</code>.</p>
+<h3 id="3-configure-the-reolink-app"><a class="header" href="#3-configure-the-reolink-app">3. Configure the Reolink app</a></h3>
+<p>In the Reolink mobile or desktop app for your battery camera:</p>
+<ul>
+<li><strong>Option 1 (FTP):</strong> Open <strong>Camera Settings → Surveillance → FTP</strong>:
+<ul>
+<li><strong>FTP Server:</strong> <code>&lt;KeepPeek-LAN-IP&gt;</code></li>
+<li><strong>Port:</strong> <code>2121</code></li>
+<li><strong>Username:</strong> <code>argus_push</code></li>
+<li><strong>Password:</strong> your <code>ARGUS_INGEST_PASS</code> value from <code>secrets.toml</code></li>
+<li><strong>Upload Content:</strong> Choose Pictures (JPEG snapshots), Video (MP4 clips), or both, and enable the FTP schedule for motion/AI triggers.</li>
+<li><strong>FTP Test:</strong> KeepPeek acknowledges 0-byte / <code>.txt</code> FTP probes (<code>226 Transfer complete</code>) without polluting your timeline with false alarms.</li>
+</ul>
+</li>
+<li><strong>Option 2 (Email / SMTP):</strong> Open <strong>Camera Settings → Surveillance → Email Alerts</strong>:
+<ul>
+<li><strong>SMTP Server:</strong> <code>&lt;KeepPeek-LAN-IP&gt;</code></li>
+<li><strong>Port:</strong> <code>2525</code></li>
+<li><strong>SSL/TLS Encryption:</strong> <strong>Off / None</strong> (LAN plaintext auth)</li>
+<li><strong>Username:</strong> <code>argus_push</code></li>
+<li><strong>Password:</strong> your <code>ARGUS_INGEST_PASS</code> value from <code>secrets.toml</code></li>
+<li><strong>Sender / Recipient:</strong> Any valid local placeholder address such as <code>argus@keeppeek.local</code> (KeepPeek does not relay outbound mail; it ingests the alert locally).</li>
+<li><strong>Attachment:</strong> Pictures (recommended for instant thumbnails without waking the camera) or Text only.</li>
+<li><strong>Email Test:</strong> KeepPeek acknowledges Reolink’s <code>"Test Email"</code> probe (<code>250 OK</code>) without logging a false motion alarm.</li>
+</ul>
+</li>
+</ul>
+<h2 id="notes-on-waking-sleeping-cameras"><a class="header" href="#notes-on-waking-sleeping-cameras">Notes on waking sleeping cameras</a></h2>
+<ul>
+<li>If you access the live tile in KeepPeek shortly after the camera went to sleep and the camera’s router or Wi-Fi AP no longer forwards direct <code>192.168.x.x:2015</code> BCUDP discovery packets while sleeping, see <a href="#battery-wake"><code>[battery_wake]</code></a> for setting up local Reolink P2P wake middleman DNS redirection.</li>
+<li>Whenever a camera is sleeping (<code>sleep_when_idle = true</code> and not currently connected for live viewing), KeepPeek suppresses continuous reconnect attempts and does not emit offline/stream-error noise while idle.</li>
+<li>On the <strong>Dashboard</strong> (<code>/</code>), sleeping battery tiles stay in a <code>SLEEPING</code> state, update immediately from incoming event JPEGs without waking the camera, and—while an active dashboard viewer is open—refresh their cached still snapshot every 10 minutes (preferring cached event stills first when present, otherwise briefly waking the sleeping camera to capture one); when an event notification with recorded video arrives, the tile plays the uploaded motion clip inline before returning to <code>SLEEPING</code>. In <strong><code>/events</code></strong>, opening an event (including notification deep links) plays the recorded clip inline in the detail drawer alongside a <code>Clip</code> / <code>Snapshot</code> toggle whenever recorded video exists for that event, falling back to the snapshot preview when no recorded video is available.</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="external-analysis"><a class="header" href="#external-analysis">External analysis</a></h1>
 <p>This chapter explains how independent computer-vision and analytics services subscribe to KeepPeek WebRTC streams and publish durable event revisions back through the MIT-licensed public API (<code>keeppeek.event-publication.v1</code>). KeepPeek does not install, host, or select inference products—model execution, decoding, sampling, deployment, and model licensing belong to the external service—while camera-native detections are covered in <a href="#native-camera-events-1">Native camera events</a>.</p>
@@ -4207,8 +4551,9 @@ keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
 <strong>Settings &gt; Integrations &gt; MCP server</strong> (trusted local network access or an interactive
 OIDC/identity-proxy browser session; explicit confirmation is required to enable — remote browser
 sessions authenticated with a Bearer access key cannot enable MCP or silence warnings). To change
-policy limits (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>, or payload/rate
-caps), stop KeepPeek before editing <code>config.toml</code> manually, add <code>[mcp]</code>, and restart the server:</p>
+policy limits (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>,
+<code>allow_camera_debugging</code>, <code>debug_camera_ids</code>, or payload/rate caps), stop KeepPeek before editing
+<code>config.toml</code> manually, add <code>[mcp]</code>, and restart the server:</p>
 <pre><code class="language-toml">[mcp]
 enabled = true
 allow_writes = false
@@ -4226,7 +4571,7 @@ max_snapshot_dimension = 1280
 snapshot_min_interval_seconds = 5
 </code></pre>
 <blockquote>
-<p><strong>Security warning:</strong> Setting <code>[mcp].allow_camera_debugging = true</code> grants Administrator MCP clients and AI assistants <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all configured cameras when empty). KeepPeek emits a prominent <code>tracing::warn!</code> on startup and adds a <code>warning</code> issue to <code>ServerHealthResponse</code> whenever both <code>enabled</code> and <code>allow_camera_debugging</code> are <code>true</code>. Enable it only during active protocol debugging and set <code>allow_camera_debugging = false</code> afterward.</p>
+<p><strong>Security warning:</strong> Setting <code>[mcp].allow_camera_debugging = true</code> grants Administrator MCP clients and AI assistants <strong>full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials</strong> for <code>debug_camera_ids</code> (or all configured cameras when empty). KeepPeek emits a prominent <code>tracing::warn!</code> on startup and adds a <code>warning</code> issue to <code>ServerHealthResponse</code> whenever both <code>enabled</code> and <code>allow_camera_debugging</code> are <code>true</code> until silenced in the Web UI via <strong>Silence warning</strong> (<code>camera_debugging_warning_silenced_ids</code> records the acknowledged <code>debug_camera_ids</code> scope separately from <code>long_enabled_warning_silenced</code>, so enabling <code>allow_camera_debugging</code> or expanding <code>debug_camera_ids</code> in <code>config.toml</code> across restarts automatically re-arms the security warning). Enable it only during active protocol debugging and set <code>allow_camera_debugging = false</code> afterward.</p>
 </blockquote>
 <div class="table-wrapper">
 <table>
@@ -4236,7 +4581,8 @@ snapshot_min_interval_seconds = 5
 <tbody>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Enable the embedded Streamable HTTP endpoint at <code>POST /mcp</code> (and loopback <code>/mcp/secret-entry</code>). Live via Web UI or <code>disable_mcp_access</code>.</td></tr>
 <tr><td><code>enabled_at_unix_secs</code></td><td>Optional <code>u64</code></td><td>Absent</td><td>Unix epoch secs</td><td>Server-managed timestamp recorded when <code>enabled</code> becomes <code>true</code>; used for the 7-day enabled warning and cleared when disabled.</td></tr>
-<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day enabled warning for the current enabled stretch; cleared when disabled.</td></tr>
+<tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Human Administrator acknowledgement silencing the 7-day enabled MCP health/UI warning banner for the current enabled stretch; cleared when disabled.</td></tr>
+<tr><td><code>camera_debugging_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td><code>&lt;= 256</code> IDs</td><td>Server-managed snapshot of <code>debug_camera_ids</code> acknowledged when silencing the camera-debugging warning (<code>[]</code> acknowledges all cameras); cleared when disabled and automatically re-armed if <code>allow_camera_debugging</code> is enabled or <code>debug_camera_ids</code> expands across restarts.</td></tr>
 <tr><td><code>allow_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit Administrator KeepPeek configuration write tools after explicit approval.</td></tr>
 <tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit privacy-gated single-frame snapshots via <code>get_camera_snapshot</code>.</td></tr>
 <tr><td><code>allow_camera_device_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permit live on-camera hardware writes via <code>update_camera_device_settings</code> (<code>dry_run: false</code>).</td></tr>
@@ -4274,12 +4620,16 @@ configuration restores (<code>POST /config/apply</code>) are also rejected with 
 enable <code>[mcp]</code>, silence the warning, advance or omit <code>enabled_at_unix_secs</code>, escalate <code>[mcp]</code>
 write/snapshot flags, or alter <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> trust
 policy.</li>
-<li><strong>7-day enabled warning:</strong> When <code>[mcp].enabled</code> stays <code>true</code> for 7 days or longer (<code>&gt;= 604,800</code>
-seconds) without being silenced, KeepPeek logs a startup warning, adds an Administrator-only
-warning to server health (<code>scope: "mcp"</code>), and displays an Administrator warning banner in the Web
-UI with direct <strong>Disable MCP</strong> and <strong>Silence warning</strong> actions. Silencing persists
-<code>long_enabled_warning_silenced = true</code> for the current enabled stretch; disabling MCP and later
-re-enabling it resets the timer and clears the silence flag.</li>
+<li><strong>7-day and camera-debugging warning banners:</strong> When <code>[mcp].enabled</code> stays <code>true</code> for 7 days or longer (<code>&gt;= 604,800</code>
+seconds) without being silenced, or when <code>[mcp].allow_camera_debugging = true</code> is active without being
+silenced for the current camera scope, KeepPeek adds an Administrator-only warning to server health
+(<code>scope: "mcp"</code>) and displays an Administrator warning banner in the Web UI with direct <strong>Disable MCP</strong>
+and <strong>Silence warning</strong> actions (in addition to logging on startup). Silencing persists
+<code>long_enabled_warning_silenced = true</code> (and <code>camera_debugging_warning_silenced_ids</code> when camera
+debugging is active) for the current enabled stretch, hiding active MCP health/UI warning banners while
+startup logs continue to warn; disabling MCP and later re-enabling it resets the timer and clears both
+silence records, and enabling <code>allow_camera_debugging</code> or expanding <code>debug_camera_ids</code> across restarts
+re-arms the camera-debugging warning.</li>
 </ul>
 <p>See <a href="#mcp-server">Configuration reference</a> for validation rules and
 file ownership details.</p>
@@ -4353,7 +4703,8 @@ against a server configured with <code>[mcp].allow_writes = true</code> or
 <code>[mcp].allow_camera_device_writes = true</code>.</p>
 <h3 id="remote-streamable-http-post-mcp"><a class="header" href="#remote-streamable-http-post-mcp">Remote Streamable HTTP (<code>POST /mcp</code>)</a></h3>
 <p>Clients that support MCP Streamable HTTP directly can send JSON-RPC requests to <code>POST /mcp</code> once
-<code>[mcp].enabled = true</code> is configured and KeepPeek has restarted:</p>
+<code>[mcp].enabled = true</code> is enabled live from <strong>Settings &gt; Integrations &gt; MCP server</strong> (or
+configured in <code>config.toml</code> and KeepPeek has restarted):</p>
 <pre><code class="language-http">POST /mcp HTTP/1.1
 Host: keeppeek.example.net
 Authorization: Bearer replace-with-dedicated-access-key

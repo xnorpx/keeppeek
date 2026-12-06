@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f3a5bedb.js";
+            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-515efa10.js"></script>
+        <script src="toc-a8bdf1af.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -237,6 +237,7 @@ sc.exe start KeepPeekService
 </ul>
 </li>
 <li><strong>Security and lifecycle guarantees:</strong> Every supervisor launch validates owner-only ACLs on <code>&lt;supervisor_root&gt;</code> (when <code>--enforce-root-acl</code> or <code>--allow-local</code> is active, and unconditionally in <code>keeppeek-service.exe</code>), re-verifies Manifest v2 Ed25519 signatures and binary digests at launch time (without expiry bricking), automatically rolls back across probation failures, and garbage-collects unreferenced slots down to the 2 most recent.</li>
+<li><strong>Host firewall rules on supervised upgrades:</strong> Because each applied version launches from a new <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> path, path-based firewalls (<strong>Windows Defender Firewall</strong> and <strong>macOS Application Firewall</strong>) can block incoming traffic on the new binary until updated (Linux <code>ufw</code>/<code>firewalld</code> rules remain unaffected because they filter by port). On Windows, once you apply the recommended permanent setup (<code>Private</code> network profile with <code>NotifyOnListen False</code> and version-independent <code>Program: Any</code> TCP/UDP rules), supervised upgrades survive automatically without per-version firewall edits; see <a href="./battery-cameras-and-push-ingest.html#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>.</li>
 </ul>
 <pre><code class="language-sh"># Check for compatible updates (and surface newer major versions requiring fresh install)
 keeppeek-supervisor check --root &lt;dir&gt; --channel release --json
