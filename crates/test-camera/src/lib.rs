@@ -12,6 +12,7 @@ mod reolink_http;
 mod replay;
 mod rtsp;
 pub mod seed;
+pub mod tapo;
 mod web_ui;
 
 #[doc(inline)]
@@ -154,6 +155,7 @@ pub struct TestCameraBuilder {
     channel_count: u8,
     onvif_identity: Option<OnvifIdentity>,
     dahua_http: Option<test_dahua::Builder>,
+    tapo: Option<test_tapo::Builder>,
 }
 
 impl TestCameraBuilder {
@@ -198,6 +200,7 @@ impl TestCameraBuilder {
             channel_count: 1,
             onvif_identity: None,
             dahua_http: None,
+            tapo: None,
         }
     }
 
@@ -322,6 +325,12 @@ impl TestCameraBuilder {
         self
     }
 
+    /// Attaches a loopback [`test_tapo::FakeTapo`] control/media server to an RTSP test camera.
+    pub fn tapo(mut self, tapo: impl Into<test_tapo::Builder>) -> Self {
+        self.tapo = Some(tapo.into());
+        self
+    }
+
     /// Starts the configured camera and its accompanying ONVIF façade.
     ///
     /// # Errors
@@ -353,6 +362,9 @@ impl TestCameraBuilder {
         }
         if self.dahua_http.is_some() && self.protocol != Protocol::Rtsp {
             bail!("Dahua HTTP CGI requires the RTSP camera protocol");
+        }
+        if self.tapo.is_some() && self.protocol != Protocol::Rtsp {
+            bail!("Tapo server requires the RTSP camera protocol");
         }
 
         let (endpoint_ip, main_stream_url, sub_stream_url, baichuan_port, bcudp_port, transport) =
@@ -419,37 +431,16 @@ impl TestCameraBuilder {
             })
             .transpose()?;
         let dahua_profile = dahua_http.as_ref().map(test_dahua::FakeDahua::profile);
+        let tapo = start_attached_tapo(self.tapo, endpoint_ip, &self.username, &self.password)?;
+        let tapo_profile = tapo.as_ref().map(test_tapo::FakeTapo::profile);
 
-        let (manufacturer, model, firmware, serial) = match (&self.onvif_identity, &dahua_profile) {
-            (Some(identity), _) => (
-                identity.manufacturer.clone(),
-                identity.model.clone(),
-                identity.firmware.clone(),
-                identity.serial.clone(),
-            ),
-            (None, Some(profile)) => (
-                profile.manufacturer().to_owned(),
-                profile.model().to_owned(),
-                profile.firmware().to_owned(),
-                profile.serial().to_owned(),
-            ),
-            (None, None) => (
-                match self.protocol {
-                    Protocol::Rtsp => "Test Camera".to_owned(),
-                    Protocol::ReoProto => "Reolink".to_owned(),
-                },
-                if self.battery_wake.is_some() {
-                    "Argus-Test".to_owned()
-                } else {
-                    match self.protocol {
-                        Protocol::Rtsp => "RTSP Test Camera".to_owned(),
-                        Protocol::ReoProto => "RLC-Test".to_owned(),
-                    }
-                },
-                "test-camera".to_owned(),
-                "TESTCAMERA0001".to_owned(),
-            ),
-        };
+        let (manufacturer, model, firmware, serial) = resolve_onvif_identity(
+            &self.onvif_identity,
+            &dahua_profile,
+            &tapo_profile,
+            self.protocol,
+            self.battery_wake.is_some(),
+        );
         let onvif = OnvifServer::start(
             SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
             onvif::CameraDescription {
@@ -484,10 +475,12 @@ impl TestCameraBuilder {
             )?),
         };
         let web_ui = match self.protocol {
-            Protocol::Rtsp if dahua_http.is_none() => Some(CameraWebUiServer::start(
-                SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
-                "Fake Retina Camera".to_owned(),
-            )?),
+            Protocol::Rtsp if dahua_http.is_none() && tapo.is_none() => {
+                Some(CameraWebUiServer::start(
+                    SocketAddr::new(IpAddr::V4(endpoint_ip), 0),
+                    "Fake Retina Camera".to_owned(),
+                )?)
+            }
             Protocol::Rtsp | Protocol::ReoProto => None,
         };
         let connection = ConnectionInfo {
@@ -498,6 +491,7 @@ impl TestCameraBuilder {
                 .as_ref()
                 .map(|server| server.address().port())
                 .or_else(|| dahua_http.as_ref().map(|server| server.address().port()))
+                .or_else(|| tapo.as_ref().map(|server| server.control_address().port()))
                 .or_else(|| web_ui.as_ref().map(|server| server.address().port())),
             protocol: self.protocol,
             username: self.username,
@@ -517,6 +511,7 @@ impl TestCameraBuilder {
             _transport: transport,
             _reolink_http: reolink_http,
             dahua_http,
+            tapo,
             _web_ui: web_ui,
             #[cfg(windows)]
             _timer_resolution: timer_resolution,
@@ -531,6 +526,7 @@ pub struct TestCamera {
     _transport: ServerTransport,
     _reolink_http: Option<ReolinkHttpServer>,
     dahua_http: Option<test_dahua::FakeDahua>,
+    tapo: Option<test_tapo::FakeTapo>,
     _web_ui: Option<CameraWebUiServer>,
     #[cfg(windows)]
     _timer_resolution: Option<WindowsTimerResolution>,
@@ -546,6 +542,77 @@ impl TestCamera {
     pub const fn dahua_http(&self) -> Option<&test_dahua::FakeDahua> {
         self.dahua_http.as_ref()
     }
+
+    /// Returns the attached fake Tapo control/media server, if configured.
+    pub const fn tapo(&self) -> Option<&test_tapo::FakeTapo> {
+        self.tapo.as_ref()
+    }
+}
+
+fn start_attached_tapo(
+    builder: Option<test_tapo::Builder>,
+    endpoint_ip: Ipv4Addr,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<Option<test_tapo::FakeTapo>> {
+    builder
+        .map(|mut builder| {
+            builder = builder.bind_ip(endpoint_ip);
+            if !builder.has_explicit_credentials() {
+                builder = builder.credentials(username, password);
+            }
+            builder.start()
+        })
+        .transpose()
+}
+
+fn resolve_onvif_identity(
+    explicit: &Option<OnvifIdentity>,
+    dahua: &Option<test_dahua::DeviceProfile>,
+    tapo: &Option<test_tapo::DeviceProfile>,
+    protocol: Protocol,
+    battery: bool,
+) -> (String, String, String, String) {
+    if let Some(identity) = explicit {
+        return (
+            identity.manufacturer.clone(),
+            identity.model.clone(),
+            identity.firmware.clone(),
+            identity.serial.clone(),
+        );
+    }
+    if let Some(profile) = dahua {
+        return (
+            profile.manufacturer().to_owned(),
+            profile.model().to_owned(),
+            profile.firmware().to_owned(),
+            profile.serial().to_owned(),
+        );
+    }
+    if let Some(profile) = tapo {
+        return (
+            profile.manufacturer().to_owned(),
+            profile.model().to_owned(),
+            profile.firmware().to_owned(),
+            profile.device_id().to_owned(),
+        );
+    }
+    (
+        match protocol {
+            Protocol::Rtsp => "Test Camera".to_owned(),
+            Protocol::ReoProto => "Reolink".to_owned(),
+        },
+        if battery {
+            "Argus-Test".to_owned()
+        } else {
+            match protocol {
+                Protocol::Rtsp => "RTSP Test Camera".to_owned(),
+                Protocol::ReoProto => "RLC-Test".to_owned(),
+            }
+        },
+        "test-camera".to_owned(),
+        "TESTCAMERA0001".to_owned(),
+    )
 }
 
 enum ServerTransport {

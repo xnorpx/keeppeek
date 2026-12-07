@@ -26,6 +26,7 @@ members = [
   "crates/test-dahua",
   "crates/test-frame",
   "crates/test-hikvision",
+  "crates/test-tapo",
   "crates/tiny-http",
   "examples/usage_reporting_receiver",
 ]
@@ -44,6 +45,7 @@ cap-fs-ext = { version = "=4.0.3", default-features = false, features = [
 cap-std = { version = "=4.0.3", default-features = false }
 test-dahua = { path = "crates/test-dahua", version = "0.1.0" }
 test-hikvision = { path = "crates/test-hikvision", version = "0.1.0" }
+test-tapo = { path = "crates/test-tapo", version = "0.1.0" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
   "std",
 ] }

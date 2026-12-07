@@ -241,6 +241,38 @@ impl FakeRtspCamera {
         )
     }
 
+    /// Starts a camera at `address` serving named RTSP paths from MP4 sources.
+    pub fn from_named_mp4_streams_on<'a>(
+        address: SocketAddr,
+        streams: impl IntoIterator<Item = (&'a str, &'a Path)>,
+    ) -> Result<Self, FakeRtspCameraError> {
+        Self::from_named_mp4_streams_with_tplink_sdp(address, streams, false)
+    }
+
+    /// Starts a camera serving named RTSP paths with optional TP-Link mixed-case SDP quirk.
+    pub fn from_named_mp4_streams_with_tplink_sdp<'a>(
+        address: SocketAddr,
+        streams: impl IntoIterator<Item = (&'a str, &'a Path)>,
+        tplink_quirk_sdp: bool,
+    ) -> Result<Self, FakeRtspCameraError> {
+        let mut sources = Vec::new();
+        for (path, mp4_path) in streams {
+            let mut source = MediaSource::from_mp4(mp4_path)?;
+            if tplink_quirk_sdp {
+                let sdp = String::from_utf8_lossy(&source.describe_body).replace(
+                    "o=- 1 1 IN IP4 127.0.0.1\r\ns=Retina Fake Camera\r\n",
+                    "o=- 14665860 31787219 1 IN IP4 127.0.0.1\r\ns=Session streamed by \"TP-Link RTSP Server\"\r\n",
+                );
+                source.describe_body = Bytes::from(sdp);
+            }
+            sources.push(NamedMediaSource {
+                path: path.into(),
+                source,
+            });
+        }
+        Self::start_with_sources(address, sources)
+    }
+
     fn start_with_sources(
         address: SocketAddr,
         sources: Vec<NamedMediaSource>,
