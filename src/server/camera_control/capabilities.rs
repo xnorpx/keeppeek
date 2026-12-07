@@ -3,13 +3,36 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use isapi::management::{AudioChannel, DeviceInfo, Motion, PtzCapabilities, Query};
+use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
+use schema::{devicemgmt, media as onvif_media};
+use tapo::blocking::RequestIdempotency;
+use tapo::control::{
+    probe_lens_mask, probe_motion_detection, probe_motor_capability, probe_presets,
+};
+use tapo::model::{MotorCapability, Preset as TapoPreset};
+use url::Url;
 
 use super::{
-    CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, hikvision_client,
-    hikvision_route, proto, vendor_control,
+    CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, execute_tapo_json,
+    execute_tapo_subrequest, has_tapo_control_credentials, hikvision_client, hikvision_route,
+    is_tapo_camera_entry, onvif_ptz_info, proto, tapo_child_id, vendor_control,
+};
+use crate::cameras::tapo::{TapoControlPool, camera_account_credentials};
+use crate::cameras::{
+    Camera, CameraCapabilities, CameraPorts, DeviceInfo as CameraDeviceInfo, OnvifPtzInfo, PtzInfo,
+    PtzPreset, clean_identity_text, validate_pinned_onvif_endpoint,
 };
 
 const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const ONVIF_CAP_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Exposed Tapo PTZ capability flags shared across Tapo 443 and ONVIF PTZ fallback paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::server) struct TapoPtzCapabilities {
+    pub continuous_move: bool,
+    pub presets: bool,
+    pub stop: bool,
+}
 
 #[derive(Clone, Default)]
 pub(in crate::server) struct Report {
@@ -248,6 +271,295 @@ impl ServerState {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
         }
     }
+
+    pub(in crate::server) fn probe_tapo_capabilities(&self, ip: IpAddr) {
+        let Some(camera) = self.camera(&ip.to_string()) else {
+            return;
+        };
+        if camera.info.is_reolink
+            || hikvision_route(&camera).is_some()
+            || dahua_route(&camera).is_some()
+        {
+            return;
+        }
+        if has_tapo_control_credentials(&camera.configuration) {
+            let probe = probe_tapo_443_capabilities(&camera);
+            self.apply_tapo_capabilities(&camera, probe);
+            return;
+        }
+        if !is_tapo_camera_entry(&camera) || onvif_ptz_info(&camera).is_some() {
+            return;
+        }
+        let Some(port) = camera
+            .configuration
+            .onvif_port
+            .or(camera.info.ports.onvif)
+            .filter(|port| *port != 0)
+        else {
+            return;
+        };
+        if let Some(ptz_info) = probe_onvif_ptz_info(&camera, port) {
+            self.apply_onvif_ptz_info(&camera, ptz_info);
+        }
+    }
+
+    fn apply_tapo_capabilities(&self, previous: &CameraEntry, probe: TapoCapProbe) {
+        let mut cameras = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = cameras
+            .iter_mut()
+            .find(|entry| entry.info.id == previous.info.id)
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision) {
+            return;
+        }
+        let before_caps = camera.info.capabilities.clone();
+        if let Some(ptz) = probe.ptz {
+            camera.info.capabilities.ptz = ptz;
+        }
+        camera.info.capabilities.events |= probe.events;
+        camera.info.capabilities.imaging |= probe.imaging;
+        if let Some(port) = probe.https_port {
+            camera.info.ports.https.get_or_insert(port);
+        }
+        if let Some(port) = probe.http_port {
+            camera.info.ports.http.get_or_insert(port);
+        }
+        if !probe.presets.is_empty() {
+            update_runtime_ptz_presets(camera, probe.presets);
+        }
+        let changed = before_caps.ptz != camera.info.capabilities.ptz
+            || before_caps.events != camera.info.capabilities.events
+            || before_caps.imaging != camera.info.capabilities.imaging;
+        drop(cameras);
+        if changed {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
+    }
+
+    fn apply_onvif_ptz_info(&self, previous: &CameraEntry, ptz_info: PtzInfo) {
+        let mut cameras = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = cameras
+            .iter_mut()
+            .find(|entry| entry.info.id == previous.info.id)
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision) {
+            return;
+        }
+        let before_ptz = camera.info.capabilities.ptz;
+        camera.info.capabilities.ptz = true;
+        if let Some(runtime) = &mut camera.runtime_camera {
+            runtime.capabilities.ptz = true;
+            runtime.ptz = Some(ptz_info);
+        } else {
+            camera.runtime_camera = Some(minimal_runtime_camera(camera, ptz_info));
+        }
+        drop(cameras);
+        if !before_ptz {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
+    }
+}
+
+#[derive(Default)]
+struct TapoCapProbe {
+    ptz: Option<bool>,
+    events: bool,
+    imaging: bool,
+    https_port: Option<u16>,
+    http_port: Option<u16>,
+    presets: Vec<PtzPreset>,
+}
+
+fn probe_tapo_443_capabilities(camera: &CameraEntry) -> TapoCapProbe {
+    let mut out = TapoCapProbe::default();
+    let Ok((key, is_klap, client)) =
+        TapoControlPool::global().get_or_create_for_camera(&camera.configuration)
+    else {
+        return out;
+    };
+    if is_klap {
+        out.http_port = Some(key.control_port);
+    } else {
+        out.https_port = Some(key.control_port);
+    }
+    let child_id = tapo_child_id(camera);
+    if let Ok(motor_val) = execute_tapo_json(
+        &client,
+        child_id,
+        probe_motor_capability(),
+        RequestIdempotency::IdempotentRead,
+    ) && let Ok(motor) = MotorCapability::from_json(&motor_val)
+    {
+        out.ptz = Some(
+            motor.step_supported
+                || motor.continuous_supported
+                || motor.pan_range.is_some()
+                || motor.tilt_range.is_some(),
+        );
+    }
+    if !is_klap
+        && let Ok(val) = execute_tapo_subrequest(
+            &client,
+            child_id,
+            probe_presets(),
+            RequestIdempotency::IdempotentRead,
+        )
+        && let Ok(list) = TapoPreset::list_from_json(&val)
+    {
+        if !list.is_empty() {
+            out.ptz = Some(true);
+        }
+        out.presets = list
+            .into_iter()
+            .map(|p| PtzPreset {
+                token: p.id,
+                name: clean_identity_text(&p.name),
+            })
+            .collect();
+    }
+    if execute_tapo_subrequest(
+        &client,
+        child_id,
+        probe_motion_detection(None),
+        RequestIdempotency::IdempotentRead,
+    )
+    .is_ok()
+    {
+        out.events = true;
+    }
+    if execute_tapo_subrequest(
+        &client,
+        child_id,
+        probe_lens_mask(),
+        RequestIdempotency::IdempotentRead,
+    )
+    .is_ok()
+    {
+        out.imaging = true;
+    }
+    out
+}
+
+fn update_runtime_ptz_presets(camera: &mut CameraEntry, presets: Vec<PtzPreset>) {
+    if let Some(runtime) = &mut camera.runtime_camera {
+        runtime.capabilities.ptz = true;
+        if let Some(ptz) = &mut runtime.ptz {
+            if ptz.presets.is_empty() {
+                ptz.presets = presets;
+            }
+        } else {
+            runtime.ptz = Some(PtzInfo {
+                continuous_move: true,
+                presets,
+                ..PtzInfo::default()
+            });
+        }
+    }
+}
+
+fn minimal_runtime_camera(camera: &CameraEntry, ptz_info: PtzInfo) -> Camera {
+    Camera {
+        config: camera.configuration.clone(),
+        reported_manufacturer: camera.reported_manufacturer.clone(),
+        device: CameraDeviceInfo {
+            manufacturer: camera.info.manufacturer.clone(),
+            model: camera.info.model.clone(),
+            firmware_version: camera.info.firmware_version.clone(),
+            serial_number: camera.info.serial_number.clone(),
+            hardware_id: camera.info.hardware_id.clone(),
+            p2p_uid: camera.battery_uid.clone(),
+        },
+        hostname: camera.info.hostname.clone(),
+        mac_address: camera.info.mac_address.clone(),
+        ports: CameraPorts {
+            http: camera.info.ports.http,
+            https: camera.info.ports.https,
+            rtsp: camera.info.ports.rtsp,
+            onvif: camera.info.ports.onvif,
+            media: camera.info.ports.media,
+        },
+        capabilities: CameraCapabilities {
+            ptz: true,
+            ..CameraCapabilities::default()
+        },
+        event_service: None,
+        profiles: Vec::new(),
+        is_reolink: false,
+        ptz: Some(ptz_info),
+        imaging: None,
+    }
+}
+
+fn probe_onvif_ptz_info(camera: &CameraEntry, port: u16) -> Option<PtzInfo> {
+    let ip = camera.configuration.ip;
+    let addr = SocketAddr::new(ip, port);
+    let device_url = Url::parse(&format!("http://{addr}/onvif/device_service")).ok()?;
+    let account = camera_account_credentials(&camera.configuration).ok();
+    let creds = account.map(|c| OnvifCredentials {
+        username: c.username().to_owned(),
+        password: c.password().to_owned(),
+    });
+    let dev_client = ClientBuilder::new(&device_url)
+        .credentials(creds.clone())
+        .auth_type(AuthType::Any)
+        .timeout(ONVIF_CAP_PROBE_TIMEOUT)
+        .follow_redirects(false)
+        .build();
+    let services = devicemgmt::get_services(
+        &dev_client,
+        &devicemgmt::GetServices {
+            include_capability: false,
+        },
+    )
+    .ok()?
+    .service;
+    let ptz_svc = services.iter().find(|s| s.namespace.contains("ptz/wsdl"))?;
+    let ptz_url = validate_pinned_onvif_endpoint(&ptz_svc.x_addr, ip).ok()?;
+    let media_svc = services
+        .iter()
+        .find(|s| s.namespace.contains("media/wsdl"))?;
+    let media_url = validate_pinned_onvif_endpoint(&media_svc.x_addr, ip).ok()?;
+    let media_client = ClientBuilder::new(&media_url)
+        .credentials(creds)
+        .auth_type(AuthType::Any)
+        .timeout(ONVIF_CAP_PROBE_TIMEOUT)
+        .follow_redirects(false)
+        .build();
+    let profiles = onvif_media::get_profiles(&media_client, &onvif_media::GetProfiles {})
+        .ok()?
+        .profiles;
+    let profile = profiles
+        .iter()
+        .find(|p| p.ptz_configuration.is_some())
+        .or_else(|| profiles.first())?;
+    let profile_token = clean_identity_text(&profile.token.0)?;
+    let cfg = profile.ptz_configuration.as_ref();
+    let node_token = cfg.and_then(|c| clean_identity_text(&c.node_token.0));
+    let continuous_move = cfg.is_none_or(|c| {
+        c.default_continuous_pan_tilt_velocity_space.is_some()
+            || c.default_continuous_zoom_velocity_space.is_some()
+            || (c.default_absolute_pant_tilt_position_space.is_none()
+                && c.default_relative_pan_tilt_translation_space.is_none())
+    });
+    Some(PtzInfo {
+        continuous_move,
+        onvif: Some(OnvifPtzInfo {
+            service_url: ptz_url.into(),
+            profile_token,
+            node_token,
+        }),
+        ..PtzInfo::default()
+    })
 }
 
 fn merge_cached_dahua_report(camera: &CameraEntry, report: &mut DahuaReport) {
@@ -454,6 +766,37 @@ fn probe<Output>(
     }
 }
 
+/// Computes `continuous_move`, `presets`, and `stop` capabilities for Tapo 443 and ONVIF PTZ.
+pub(in crate::server) fn tapo_ptz_capabilities(camera: &CameraEntry) -> TapoPtzCapabilities {
+    match vendor_control(camera) {
+        Some(VendorControl::Tapo) => {
+            let ptz_supported = camera.info.capabilities.ptz
+                || camera
+                    .runtime_camera
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.ptz.is_some());
+            TapoPtzCapabilities {
+                continuous_move: ptz_supported,
+                presets: ptz_supported,
+                stop: ptz_supported,
+            }
+        }
+        Some(VendorControl::OnvifPtz(_)) => {
+            let continuous = camera
+                .runtime_camera
+                .as_ref()
+                .and_then(|runtime| runtime.ptz.as_ref())
+                .is_none_or(|ptz| ptz.continuous_move);
+            TapoPtzCapabilities {
+                continuous_move: continuous,
+                presets: true,
+                stop: true,
+            }
+        }
+        _ => TapoPtzCapabilities::default(),
+    }
+}
+
 pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapability {
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(_)) => {
@@ -490,6 +833,27 @@ pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapab
                 continuous,
                 zoom: ptz.supports_zoom,
                 presets,
+                relative: false,
+            }
+        }
+        Some(VendorControl::Tapo) => {
+            let caps = tapo_ptz_capabilities(camera);
+            proto::PtzCapability {
+                supported: caps.continuous_move || caps.presets,
+                continuous: caps.continuous_move,
+                zoom: false,
+                presets: caps.presets,
+                relative: false,
+            }
+        }
+        Some(VendorControl::OnvifPtz(_)) => {
+            let caps = tapo_ptz_capabilities(camera);
+            let zoom = !is_tapo_camera_entry(camera) && caps.continuous_move;
+            proto::PtzCapability {
+                supported: caps.continuous_move || caps.presets,
+                continuous: caps.continuous_move,
+                zoom,
+                presets: caps.presets,
                 relative: false,
             }
         }
@@ -827,5 +1191,76 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(unsupported._http_status, 501);
+    }
+
+    #[test]
+    fn tapo_ptz_capabilities_cover_tapo443_onvif_fallback_and_fixed() {
+        let tapo_ptz_cfg: CameraConfig = toml::from_str(
+            "ip='127.0.0.1'\nmanufacturer='TP-Link'\nmodel='Tapo C225'\nusername='Admin1'\npassword='pw'\n[tapo]\ncloud_email='user@example.invalid'\ncloud_password='secret'\n",
+        )
+        .unwrap();
+        let mut tapo_ptz = crate::server::camera_entry(&tapo_ptz_cfg, None);
+        tapo_ptz.info.capabilities.ptz = true;
+        assert_eq!(
+            tapo_ptz_capabilities(&tapo_ptz),
+            TapoPtzCapabilities {
+                continuous_move: true,
+                presets: true,
+                stop: true,
+            }
+        );
+
+        let mut tapo_fixed = tapo_ptz;
+        tapo_fixed.info.capabilities.ptz = false;
+        assert_eq!(
+            tapo_ptz_capabilities(&tapo_fixed),
+            TapoPtzCapabilities {
+                continuous_move: false,
+                presets: false,
+                stop: false,
+            }
+        );
+
+        let onvif_only_cfg: CameraConfig = toml::from_str(
+            "ip='127.0.0.1'\nmanufacturer='TP-Link'\nmodel='Tapo C200'\nusername='Admin1'\npassword='pw'\n",
+        )
+        .unwrap();
+        let runtime = crate::cameras::Camera {
+            config: onvif_only_cfg.clone(),
+            device: Default::default(),
+            reported_manufacturer: None,
+            hostname: None,
+            mac_address: None,
+            ports: Default::default(),
+            capabilities: Default::default(),
+            event_service: None,
+            profiles: Vec::new(),
+            is_reolink: false,
+            ptz: Some(crate::cameras::PtzInfo {
+                continuous_move: true,
+                absolute_move: false,
+                relative_move: false,
+                home_support: false,
+                e_flip: false,
+                reverse: false,
+                presets: Vec::new(),
+                preset_tours: false,
+                onvif: Some(crate::cameras::OnvifPtzInfo {
+                    service_url: "http://127.0.0.1:2020/onvif/ptz_service".to_owned(),
+                    profile_token: "profile_1".to_owned(),
+                    node_token: Some("node_1".to_owned()),
+                }),
+            }),
+            imaging: None,
+        };
+        let onvif_entry = crate::server::camera_entry(&onvif_only_cfg, Some(&runtime));
+        assert_eq!(
+            tapo_ptz_capabilities(&onvif_entry),
+            TapoPtzCapabilities {
+                continuous_move: true,
+                presets: true,
+                stop: true,
+            }
+        );
     }
 }

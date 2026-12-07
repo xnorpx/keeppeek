@@ -160,6 +160,8 @@ const MANUFACTURER_ALIASES: &[(&str, &str)] = &[
     ("itead", "sonoff"),
     ("swann", "swann"),
     ("tapo", "tapo"),
+    ("tapocamera", "tapo"),
+    ("tplinktapo", "tapo"),
     ("tplink", "tp_link"),
     ("tplinkvigi", "tp_link"),
     ("ubiquiti", "ubiquiti"),
@@ -313,10 +315,23 @@ pub fn normalize_camera_identity(
             .iter()
             .find(|(_, allowed_model)| *allowed_model == model)
             .map_or(UNKNOWN_SLUG, |(brand, _)| *brand)
+    } else if (manufacturer == "tp_link"
+        && raw_model.is_some_and(crate::cameras::tapo::is_tapo_model))
+        || (manufacturer == UNKNOWN_SLUG && raw_model.is_some_and(has_explicit_tapo_model_prefix))
+    {
+        "tapo"
     } else {
         manufacturer
     };
     (manufacturer, model)
+}
+
+fn has_explicit_tapo_model_prefix(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "tapo"
+        || lower.starts_with("tapo ")
+        || lower.starts_with("tapo-")
+        || lower.starts_with("tapo_")
 }
 
 pub fn normalize_manufacturer_slug(raw: &str) -> &'static str {

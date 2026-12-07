@@ -567,55 +567,71 @@ fn capture_reolink_frame(
     })
 }
 
+fn resolve_onvif_snapshot_uri(camera: &CameraEntry) -> Option<String> {
+    if let Some(uri) = camera.runtime_camera.as_ref().and_then(|runtime| {
+        runtime
+            .profiles
+            .iter()
+            .find_map(|profile| profile.snapshot_uri.as_deref())
+    }) {
+        return Some(uri.to_owned());
+    }
+    let port = camera
+        .configuration
+        .onvif_port
+        .or(camera.info.ports.onvif)
+        .filter(|port| *port != 0)?;
+    let mut cfg = camera.configuration.clone();
+    cfg.onvif_port = Some(port);
+    crate::cameras::probe_onvif_camera_with_deadline(&cfg, None)
+        .ok()
+        .and_then(|probed| {
+            probed
+                .profiles
+                .into_iter()
+                .find_map(|profile| profile.snapshot_uri)
+        })
+}
+
 fn capture_onvif_frame(
     camera: &CameraEntry,
     deadline: Instant,
 ) -> Result<CapturedFrame, ControlCommandError> {
     let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
-    let snapshot_uri = camera
-        .runtime_camera
-        .as_ref()
-        .and_then(|runtime| {
-            runtime
-                .profiles
-                .iter()
-                .find_map(|profile| profile.snapshot_uri.as_deref())
-        })
-        .ok_or_else(|| {
-            ControlCommandError::new(
-                proto::ErrorCode::Unavailable,
-                503,
-                "ONVIF snapshot URI is not available for this camera",
-            )
-        })?;
-    let port = camera
-        .configuration
-        .http_port
-        .or(camera.info.ports.http)
-        .unwrap_or(80);
-    let address = std::net::SocketAddr::new(camera.configuration.ip, port);
-    let origin = onvif::event::Endpoint::new(format!("http://{address}/")).map_err(|_| {
+    let snapshot_uri = resolve_onvif_snapshot_uri(camera).ok_or_else(|| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             503,
-            "ONVIF snapshot origin is invalid",
+            "ONVIF snapshot URI is not available for this camera",
         )
     })?;
-    let endpoint = onvif::event::Endpoint::new(snapshot_uri).map_err(|_| {
+    let validated =
+        crate::cameras::validate_pinned_onvif_endpoint(&snapshot_uri, camera.configuration.ip)
+            .map_err(|_| {
+                ControlCommandError::new(
+                    proto::ErrorCode::Rejected,
+                    403,
+                    "ONVIF snapshot URI failed endpoint security validation",
+                )
+            })?;
+    let origin =
+        onvif::event::Endpoint::new(format!("{}/", validated.origin().ascii_serialization()))
+            .map_err(|_| {
+                ControlCommandError::new(
+                    proto::ErrorCode::Unavailable,
+                    503,
+                    "ONVIF snapshot origin is invalid",
+                )
+            })?;
+    let endpoint = onvif::event::Endpoint::new(validated.as_str()).map_err(|_| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             503,
             "ONVIF snapshot URI is invalid",
         )
     })?;
-    let mut client = onvif::event::Client::new(
-        origin,
-        onvif::soap::client::Credentials {
-            username: camera.configuration.username.clone(),
-            password: camera.configuration.password.clone(),
-        },
-    )
-    .map_err(|_| {
+    let creds = onvif_snapshot_credentials(camera)?;
+    let mut client = onvif::event::Client::new(origin, creds).map_err(|_| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             503,
@@ -632,6 +648,29 @@ fn capture_onvif_frame(
     Ok(CapturedFrame {
         jpeg_bytes: bytes,
         source: "onvif",
+    })
+}
+
+fn onvif_snapshot_credentials(
+    camera: &CameraEntry,
+) -> Result<onvif::soap::client::Credentials, ControlCommandError> {
+    if super::camera_control::is_tapo_camera_entry(camera) {
+        let account = crate::cameras::tapo::camera_account_credentials(&camera.configuration)
+            .map_err(|_| {
+                ControlCommandError::new(
+                    proto::ErrorCode::Rejected,
+                    401,
+                    "Tapo camera account credentials are missing or invalid",
+                )
+            })?;
+        return Ok(onvif::soap::client::Credentials {
+            username: account.username().to_owned(),
+            password: account.password().to_owned(),
+        });
+    }
+    Ok(onvif::soap::client::Credentials {
+        username: camera.configuration.username.clone(),
+        password: camera.configuration.password.clone(),
     })
 }
 

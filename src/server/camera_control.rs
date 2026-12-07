@@ -1,4 +1,28 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
+use schema::onvif as onvif_xsd;
+use serde_json::{Value, json};
+use tapo::blocking::{ControlClient, RequestIdempotency};
+use tapo::control::{
+    goto_preset as tapo_goto_preset_req, motor_move_step, motor_stop, probe_motion_detection,
+    probe_presets, set_motion_detection,
+};
+use tapo::error::{Error as TapoError, ErrorKind as TapoErrorKind};
+use tapo::legacy::BatchSubRequest;
+use tapo::model::{MotionConfig as TapoMotionConfig, Preset as TapoPreset};
+
 use super::{CameraEntry, ControlCommandError, MotionDetection, ReolinkClient, ServerState, proto};
+use crate::cameras::tapo::{
+    TapoControlPool, TapoControlProtocol, camera_account_credentials, is_tapo_identity,
+};
+use crate::cameras::{CameraConfig, OnvifPtzInfo, validate_pinned_onvif_endpoint};
+
+const ONVIF_PTZ_TIMEOUT: Duration = Duration::from_secs(5);
+const TAPO_PTZ_STEP_MS_DEFAULT: u64 = 250;
+const TAPO_PTZ_STEP_MS_MIN: u64 = 50;
+const TAPO_PTZ_STEP_MS_MAX: u64 = 10_000;
 
 mod capabilities;
 mod doorbell;
@@ -14,6 +38,45 @@ pub(super) enum VendorControl {
     Reolink,
     Hikvision(crate::isapi::Route),
     Dahua(crate::dahua::Route),
+    Tapo,
+    OnvifPtz(OnvifPtzInfo),
+}
+
+pub(super) fn has_tapo_control_credentials(config: &CameraConfig) -> bool {
+    let Some(tapo_cfg) = &config.tapo else {
+        return false;
+    };
+    tapo_cfg.has_cloud_credentials()
+        || (tapo_cfg.protocol == Some(TapoControlProtocol::LegacyHttps)
+            && !tapo_cfg
+                .account_username
+                .as_deref()
+                .unwrap_or(&config.username)
+                .is_empty()
+            && !tapo_cfg
+                .account_password
+                .as_deref()
+                .unwrap_or(&config.password)
+                .is_empty())
+}
+
+pub(super) fn is_tapo_camera_entry(camera: &CameraEntry) -> bool {
+    !camera.info.is_reolink
+        && (camera.configuration.tapo.is_some()
+            || is_tapo_identity(
+                camera.info.manufacturer.as_deref(),
+                camera.info.model.as_deref(),
+                &[],
+                Some(&camera.configuration),
+            ))
+}
+
+pub(super) fn onvif_ptz_info(camera: &CameraEntry) -> Option<OnvifPtzInfo> {
+    camera
+        .runtime_camera
+        .as_ref()
+        .and_then(|runtime| runtime.ptz.as_ref())
+        .and_then(|ptz| ptz.onvif.clone())
 }
 
 pub(super) fn vendor_control(camera: &CameraEntry) -> Option<VendorControl> {
@@ -23,7 +86,13 @@ pub(super) fn vendor_control(camera: &CameraEntry) -> Option<VendorControl> {
     if let Some(route) = hikvision_route(camera) {
         return Some(VendorControl::Hikvision(route));
     }
-    dahua_route(camera).map(VendorControl::Dahua)
+    if let Some(route) = dahua_route(camera) {
+        return Some(VendorControl::Dahua(route));
+    }
+    if has_tapo_control_credentials(&camera.configuration) {
+        return Some(VendorControl::Tapo);
+    }
+    onvif_ptz_info(camera).map(VendorControl::OnvifPtz)
 }
 
 pub(super) fn available(camera: &CameraEntry) -> bool {
@@ -39,13 +108,35 @@ pub(super) enum Movement {
         arg3: u32,
     },
     Reolink(super::PtzOp, u32),
+    Tapo {
+        angle_deg: u16,
+        step_ms: u64,
+        child_id: Option<String>,
+    },
+    OnvifPtz {
+        info: OnvifPtzInfo,
+        pan: f32,
+        tilt: f32,
+        zoom: f32,
+    },
 }
 
 impl Movement {
     pub const fn dahua_code(&self) -> Option<::dahua::PtzCode> {
         match self {
             Self::Dahua { code, .. } => Some(*code),
-            Self::Hikvision(_) | Self::Reolink(..) => None,
+            Self::Hikvision(_) | Self::Reolink(..) | Self::Tapo { .. } | Self::OnvifPtz { .. } => {
+                None
+            }
+        }
+    }
+
+    pub const fn tapo_step(&self) -> Option<(u16, u64)> {
+        match self {
+            Self::Tapo {
+                angle_deg, step_ms, ..
+            } => Some((*angle_deg, *step_ms)),
+            _ => None,
         }
     }
 
@@ -59,34 +150,13 @@ impl Movement {
         previous_dahua_code: Option<::dahua::PtzCode>,
     ) -> anyhow::Result<()> {
         match self {
-            Self::Hikvision(velocity) => {
-                let route = hikvision_route(camera)
-                    .ok_or_else(|| anyhow::anyhow!("Hikvision control is unavailable"))?;
-                let response = hikvision_client(camera, &route)?
-                    .command(&velocity.continuous(route.channel)?)?;
-                anyhow::ensure!(
-                    !response.reboot_required(),
-                    "camera did not confirm immediate PTZ operation"
-                );
-                Ok(())
-            }
+            Self::Hikvision(velocity) => send_hikvision_move(camera, velocity),
             Self::Dahua {
                 code,
                 arg1,
                 arg2,
                 arg3,
-            } => {
-                let route = dahua_route(camera)
-                    .ok_or_else(|| anyhow::anyhow!("Dahua control is unavailable"))?;
-                let mut client = dahua_client(camera, &route)?;
-                if let Some(previous) = previous_dahua_code
-                    && previous != code
-                {
-                    let _ = client.ptz_stop(route.channel, previous);
-                }
-                client.ptz_start(route.channel, code, arg1, arg2, arg3)?;
-                Ok(())
-            }
+            } => send_dahua_move(camera, previous_dahua_code, code, arg1, arg2, arg3),
             Self::Reolink(operation, speed) => super::reolink_ptz(
                 camera
                     .control
@@ -95,8 +165,52 @@ impl Movement {
                 operation,
                 speed,
             ),
+            Self::Tapo {
+                angle_deg,
+                child_id,
+                ..
+            } => tapo_move_step(camera, angle_deg, child_id.as_deref())
+                .map_err(|err| anyhow::anyhow!("{}", err.message)),
+            Self::OnvifPtz {
+                info,
+                pan,
+                tilt,
+                zoom,
+            } => send_onvif_continuous_move(camera, &info, pan, tilt, zoom),
         }
     }
+}
+
+fn send_hikvision_move(camera: &CameraEntry, velocity: ::isapi::Ptz) -> anyhow::Result<()> {
+    let route = hikvision_route(camera)
+        .ok_or_else(|| anyhow::anyhow!("Hikvision control is unavailable"))?;
+    let response =
+        hikvision_client(camera, &route)?.command(&velocity.continuous(route.channel)?)?;
+    anyhow::ensure!(
+        !response.reboot_required(),
+        "camera did not confirm immediate PTZ operation"
+    );
+    Ok(())
+}
+
+fn send_dahua_move(
+    camera: &CameraEntry,
+    previous_dahua_code: Option<::dahua::PtzCode>,
+    code: ::dahua::PtzCode,
+    arg1: u32,
+    arg2: u32,
+    arg3: u32,
+) -> anyhow::Result<()> {
+    let route =
+        dahua_route(camera).ok_or_else(|| anyhow::anyhow!("Dahua control is unavailable"))?;
+    let mut client = dahua_client(camera, &route)?;
+    if let Some(previous) = previous_dahua_code
+        && previous != code
+    {
+        let _ = client.ptz_stop(route.channel, previous);
+    }
+    client.ptz_start(route.channel, code, arg1, arg2, arg3)?;
+    Ok(())
 }
 
 pub(super) fn movement(
@@ -106,11 +220,58 @@ pub(super) fn movement(
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(_)) => hikvision_movement(camera, movement),
         Some(VendorControl::Dahua(_)) => dahua_movement(camera, movement),
+        Some(VendorControl::Tapo) => tapo_movement(camera, movement),
+        Some(VendorControl::OnvifPtz(info)) => onvif_movement(movement, info),
         Some(VendorControl::Reolink) | None => {
             let (operation, speed) = super::ptz_continuous_operation(movement)?;
             Ok(Movement::Reolink(operation, speed))
         }
     }
+}
+
+fn tapo_movement(
+    camera: &CameraEntry,
+    movement: &proto::PtzContinuous,
+) -> Result<Movement, ControlCommandError> {
+    validate_ptz_axes(movement)?;
+    if movement.zoom != 0.0 {
+        return Err(unsupported("Tapo 443 PTZ does not support zoom"));
+    }
+    if movement.pan == 0.0 && movement.tilt == 0.0 {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "Tapo PTZ requires pan or tilt movement",
+        ));
+    }
+    let deg = movement.tilt.atan2(movement.pan).to_degrees().round() as i32;
+    let angle_deg = u16::try_from(deg.rem_euclid(360)).unwrap_or(0);
+    let step_ms = camera
+        .configuration
+        .tapo
+        .as_ref()
+        .and_then(|cfg| cfg.ptz_step_ms)
+        .unwrap_or(TAPO_PTZ_STEP_MS_DEFAULT)
+        .clamp(TAPO_PTZ_STEP_MS_MIN, TAPO_PTZ_STEP_MS_MAX);
+    let child_id = tapo_child_id(camera).map(str::to_owned);
+    Ok(Movement::Tapo {
+        angle_deg,
+        step_ms,
+        child_id,
+    })
+}
+
+fn onvif_movement(
+    movement: &proto::PtzContinuous,
+    info: OnvifPtzInfo,
+) -> Result<Movement, ControlCommandError> {
+    validate_ptz_axes(movement)?;
+    Ok(Movement::OnvifPtz {
+        info,
+        pan: movement.pan,
+        tilt: movement.tilt,
+        zoom: movement.zoom,
+    })
 }
 
 fn validate_ptz_axes(movement: &proto::PtzContinuous) -> Result<(), ControlCommandError> {
@@ -267,6 +428,9 @@ pub(super) fn stop_with_dahua_code(
             dahua_client(camera, &route)?.ptz_stop(route.channel, code)?;
             Ok(())
         }
+        Some(VendorControl::Tapo) => tapo_motor_stop(camera, tapo_child_id(camera))
+            .map_err(|err| anyhow::anyhow!("{}", err.message)),
+        Some(VendorControl::OnvifPtz(info)) => onvif_stop(camera, &info),
         Some(VendorControl::Reolink) | None => {
             Movement::Reolink(super::PtzOp::Stop, super::PTZ_STOP_SPEED).send(camera)
         }
@@ -278,67 +442,81 @@ pub(super) fn presets(camera: &CameraEntry) -> Result<Vec<proto::PtzPreset>, Con
         return Err(unsupported("camera does not report preset support"));
     }
     match vendor_control(camera) {
-        Some(VendorControl::Hikvision(route)) => {
-            let result = (|| -> anyhow::Result<_> {
-                let mut client = hikvision_client(camera, &route)?;
-                Ok(client
-                    .query(&::isapi::management::Preset::list(route.channel)?)?
-                    .into_iter()
-                    .map(|preset| proto::PtzPreset {
-                        preset_id: preset.id(),
-                        name: preset.name().to_owned(),
-                    })
-                    .collect())
-            })();
-            result.map_err(|_| {
-                ControlCommandError::new(
-                    proto::ErrorCode::Unavailable,
-                    502,
-                    "camera PTZ preset query failed",
-                )
-            })
-        }
-        Some(VendorControl::Dahua(route)) => {
-            let result = (|| -> anyhow::Result<_> {
-                let mut client = dahua_client(camera, &route)?;
-                Ok(client
-                    .ptz_presets(route.channel)?
-                    .into_iter()
-                    .map(|preset| proto::PtzPreset {
-                        preset_id: preset.index,
-                        name: preset.name,
-                    })
-                    .collect())
-            })();
-            result.map_err(|_| {
-                ControlCommandError::new(
-                    proto::ErrorCode::Unavailable,
-                    502,
-                    "camera PTZ preset query failed",
-                )
-            })
-        }
-        Some(VendorControl::Reolink) | None => {
-            let control = camera.control.as_ref().ok_or_else(|| {
-                ControlCommandError::new(
-                    proto::ErrorCode::Unavailable,
-                    409,
-                    "camera PTZ transport is unavailable",
-                )
-            })?;
-            super::reolink_ptz_presets(control)
-                .map_err(|_| {
-                    ControlCommandError::new(
-                        proto::ErrorCode::Unavailable,
-                        502,
-                        "camera PTZ preset query failed",
-                    )
-                })?
-                .into_iter()
-                .map(super::proto_ptz_preset)
-                .collect()
-        }
+        Some(VendorControl::Hikvision(route)) => hikvision_presets(camera, &route),
+        Some(VendorControl::Dahua(route)) => dahua_presets(camera, &route),
+        Some(VendorControl::Tapo) => tapo_presets(camera),
+        Some(VendorControl::OnvifPtz(info)) => onvif_presets(camera, &info),
+        Some(VendorControl::Reolink) | None => reolink_presets(camera),
     }
+}
+
+fn hikvision_presets(
+    camera: &CameraEntry,
+    route: &crate::isapi::Route,
+) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+    let result = (|| -> anyhow::Result<_> {
+        let mut client = hikvision_client(camera, route)?;
+        Ok(client
+            .query(&::isapi::management::Preset::list(route.channel)?)?
+            .into_iter()
+            .map(|preset| proto::PtzPreset {
+                preset_id: preset.id(),
+                name: preset.name().to_owned(),
+            })
+            .collect())
+    })();
+    result.map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            502,
+            "camera PTZ preset query failed",
+        )
+    })
+}
+
+fn dahua_presets(
+    camera: &CameraEntry,
+    route: &crate::dahua::Route,
+) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+    let result = (|| -> anyhow::Result<_> {
+        let mut client = dahua_client(camera, route)?;
+        Ok(client
+            .ptz_presets(route.channel)?
+            .into_iter()
+            .map(|preset| proto::PtzPreset {
+                preset_id: preset.index,
+                name: preset.name,
+            })
+            .collect())
+    })();
+    result.map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            502,
+            "camera PTZ preset query failed",
+        )
+    })
+}
+
+fn reolink_presets(camera: &CameraEntry) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+    let control = camera.control.as_ref().ok_or_else(|| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            409,
+            "camera PTZ transport is unavailable",
+        )
+    })?;
+    super::reolink_ptz_presets(control)
+        .map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                "camera PTZ preset query failed",
+            )
+        })?
+        .into_iter()
+        .map(super::proto_ptz_preset)
+        .collect()
 }
 
 pub(super) fn goto_preset(camera: &CameraEntry, preset: u32) -> anyhow::Result<()> {
@@ -360,6 +538,8 @@ pub(super) fn goto_preset(camera: &CameraEntry, preset: u32) -> anyhow::Result<(
             dahua_client(camera, &route)?.ptz_goto_preset(route.channel, preset)?;
             Ok(())
         }
+        Some(VendorControl::Tapo) => tapo_goto_preset(camera, preset),
+        Some(VendorControl::OnvifPtz(info)) => onvif_goto_preset(camera, &info, preset),
         Some(VendorControl::Reolink) | None => super::reolink_goto_preset(
             camera
                 .control
@@ -368,6 +548,406 @@ pub(super) fn goto_preset(camera: &CameraEntry, preset: u32) -> anyhow::Result<(
             preset,
         ),
     }
+}
+
+pub(super) fn tapo_child_id(camera: &CameraEntry) -> Option<&str> {
+    camera
+        .configuration
+        .tapo
+        .as_ref()
+        .and_then(|cfg| cfg.child_device_id.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+pub(super) fn tapo_client(
+    camera: &CameraEntry,
+) -> Result<(bool, Arc<ControlClient>), ControlCommandError> {
+    let (_, is_klap, client) = TapoControlPool::global()
+        .get_or_create_for_camera(&camera.configuration)
+        .map_err(|error| {
+            let redacted = redact_tapo_text(camera, error.to_string());
+            ControlCommandError::new(proto::ErrorCode::Unavailable, 503, redacted)
+        })?;
+    Ok((is_klap, client))
+}
+
+pub(super) fn execute_tapo_subrequest(
+    client: &ControlClient,
+    child_id: Option<&str>,
+    sub: BatchSubRequest,
+    idempotency: RequestIdempotency,
+) -> Result<Value, TapoError> {
+    if let Some(id) = child_id {
+        let inner = match sub.params {
+            Some(params) => json!({ "method": sub.method, "params": params }),
+            None => json!({ "method": sub.method }),
+        };
+        let resp = client.execute_child(id, inner, idempotency)?;
+        return unwrap_tapo_result(resp);
+    }
+    let mut list = client.execute_batch(&[sub], idempotency)?;
+    let item = list
+        .pop()
+        .flatten()
+        .ok_or_else(|| TapoError::new(TapoErrorKind::MalformedResponse))?;
+    if item.error_code != 0 {
+        return Err(TapoError::from_vendor_code(item.error_code, None));
+    }
+    Ok(item.result.unwrap_or(Value::Null))
+}
+
+pub(super) fn execute_tapo_json(
+    client: &ControlClient,
+    child_id: Option<&str>,
+    request: Value,
+    idempotency: RequestIdempotency,
+) -> Result<Value, TapoError> {
+    let resp = if let Some(id) = child_id {
+        client.execute_child(id, request, idempotency)?
+    } else {
+        client.execute_json(request, idempotency)?
+    };
+    unwrap_tapo_result(resp)
+}
+
+fn unwrap_tapo_result(val: Value) -> Result<Value, TapoError> {
+    if let Some(code) = val.get("error_code").and_then(Value::as_i64)
+        && code != 0
+    {
+        let retry = val.pointer("/result/data/time").and_then(Value::as_u64);
+        return Err(TapoError::from_vendor_code(code, retry));
+    }
+    Ok(val.get("result").cloned().unwrap_or(val))
+}
+
+pub(super) fn redact_tapo_text(camera: &CameraEntry, text: String) -> String {
+    let mut scrubbed = text;
+    if !camera.configuration.password.is_empty() {
+        scrubbed = scrubbed.replace(&camera.configuration.password, "[REDACTED]");
+    }
+    if let Some(tapo_cfg) = &camera.configuration.tapo {
+        for secret in tapo_cfg.redaction_values() {
+            scrubbed = scrubbed.replace(&secret, "[REDACTED]");
+        }
+    }
+    scrubbed
+}
+
+pub(super) fn map_tapo_control_error(
+    camera: &CameraEntry,
+    error: &TapoError,
+) -> ControlCommandError {
+    match error.kind() {
+        TapoErrorKind::PrivacyModeActive => ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "Tapo privacy mode is active",
+        ),
+        TapoErrorKind::MotorBusy => {
+            ControlCommandError::new(proto::ErrorCode::Rejected, 409, "Tapo motor is busy")
+        }
+        TapoErrorKind::MotorLocked => ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "Tapo motor reached range limit or private area",
+        ),
+        TapoErrorKind::PresetMissing => ControlCommandError::new(
+            proto::ErrorCode::NotFound,
+            404,
+            "Tapo PTZ preset was not found",
+        ),
+        TapoErrorKind::Suspended { retry_after_secs } => ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            format!(
+                "Tapo device temporarily suspended authentication (retry after {retry_after_secs}s)"
+            ),
+        ),
+        TapoErrorKind::UnsupportedMethod => ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "Tapo device does not support this method",
+        ),
+        TapoErrorKind::InvalidInput => ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            redact_tapo_text(camera, error.to_string()),
+        ),
+        TapoErrorKind::InvalidCameraAccount
+        | TapoErrorKind::InvalidAccountSecret
+        | TapoErrorKind::InvalidMediaSecret => ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            401,
+            "Tapo camera rejected control credentials",
+        ),
+        TapoErrorKind::TlsMismatch => ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            502,
+            "Tapo TLS certificate or fingerprint mismatch",
+        ),
+        TapoErrorKind::Timeout => ControlCommandError::new(
+            proto::ErrorCode::Timeout,
+            504,
+            "Tapo control request timed out",
+        ),
+        TapoErrorKind::AsleepOrOffline => ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Tapo device is asleep or offline",
+        ),
+        TapoErrorKind::TooManyClients => ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Tapo device client or request limit reached",
+        ),
+        _ => ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            502,
+            redact_tapo_text(camera, error.to_string()),
+        ),
+    }
+}
+
+fn tapo_move_step(
+    camera: &CameraEntry,
+    angle_deg: u16,
+    child_id: Option<&str>,
+) -> Result<(), ControlCommandError> {
+    let (_, client) = tapo_client(camera)?;
+    let req = motor_move_step(angle_deg).map_err(|err| map_tapo_control_error(camera, &err))?;
+    execute_tapo_json(
+        &client,
+        child_id,
+        req,
+        RequestIdempotency::NonIdempotentWrite,
+    )
+    .map(|_| ())
+    .map_err(|err| map_tapo_control_error(camera, &err))
+}
+
+fn tapo_motor_stop(
+    camera: &CameraEntry,
+    child_id: Option<&str>,
+) -> Result<(), ControlCommandError> {
+    let (_, client) = tapo_client(camera)?;
+    execute_tapo_json(
+        &client,
+        child_id,
+        motor_stop(),
+        RequestIdempotency::NonIdempotentWrite,
+    )
+    .map(|_| ())
+    .map_err(|err| map_tapo_control_error(camera, &err))
+}
+
+fn tapo_list_raw_presets(
+    camera: &CameraEntry,
+    client: &ControlClient,
+) -> Result<Vec<TapoPreset>, TapoError> {
+    if let Some(child_id) = tapo_child_id(camera) {
+        let val = execute_tapo_subrequest(
+            client,
+            Some(child_id),
+            probe_presets(),
+            RequestIdempotency::IdempotentRead,
+        )?;
+        TapoPreset::list_from_json(&val)
+    } else {
+        client.presets()
+    }
+}
+
+fn tapo_presets(camera: &CameraEntry) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+    let (_, client) = tapo_client(camera)?;
+    let presets = tapo_list_raw_presets(camera, &client)
+        .map_err(|err| map_tapo_control_error(camera, &err))?;
+    Ok(presets
+        .into_iter()
+        .enumerate()
+        .map(|(idx, preset)| proto::PtzPreset {
+            preset_id: preset_numeric_id(&preset.id, idx),
+            name: preset.name,
+        })
+        .collect())
+}
+
+fn tapo_goto_preset(camera: &CameraEntry, preset: u32) -> anyhow::Result<()> {
+    let (_, client) = tapo_client(camera).map_err(|err| anyhow::anyhow!(err.message))?;
+    let target_id = tapo_list_raw_presets(camera, &client)
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .enumerate()
+                .find(|(idx, item)| preset_numeric_id(&item.id, *idx) == preset)
+                .map(|(_, item)| item.id)
+        })
+        .unwrap_or_else(|| preset.to_string());
+    if let Some(child_id) = tapo_child_id(camera) {
+        let sub = tapo_goto_preset_req(&target_id)?;
+        execute_tapo_subrequest(
+            &client,
+            Some(child_id),
+            sub,
+            RequestIdempotency::NonIdempotentWrite,
+        )?;
+    } else {
+        client.goto_preset(&target_id)?;
+    }
+    Ok(())
+}
+
+fn preset_numeric_id(raw: &str, index: usize) -> u32 {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|id| *id > 0)
+        .unwrap_or_else(|| u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX))
+}
+
+fn onvif_ptz_client(
+    camera: &CameraEntry,
+    info: &OnvifPtzInfo,
+) -> anyhow::Result<onvif::soap::client::Client> {
+    let url = validate_pinned_onvif_endpoint(&info.service_url, camera.configuration.ip)?;
+    let creds = if is_tapo_camera_entry(camera) {
+        let account = camera_account_credentials(&camera.configuration)?;
+        Some(OnvifCredentials {
+            username: account.username().to_owned(),
+            password: account.password().to_owned(),
+        })
+    } else if !camera.configuration.username.is_empty() {
+        Some(OnvifCredentials {
+            username: camera.configuration.username.clone(),
+            password: camera.configuration.password.clone(),
+        })
+    } else {
+        None
+    };
+    Ok(ClientBuilder::new(&url)
+        .credentials(creds)
+        .auth_type(AuthType::Any)
+        .timeout(ONVIF_PTZ_TIMEOUT)
+        .follow_redirects(false)
+        .build())
+}
+
+fn send_onvif_continuous_move(
+    camera: &CameraEntry,
+    info: &OnvifPtzInfo,
+    pan: f32,
+    tilt: f32,
+    zoom: f32,
+) -> anyhow::Result<()> {
+    let client = onvif_ptz_client(camera, info)?;
+    let pan_tilt = (pan != 0.0 || tilt != 0.0).then_some(onvif_xsd::Vector2D {
+        x: f64::from(pan),
+        y: f64::from(tilt),
+        space: None,
+    });
+    let zoom_vec = (zoom != 0.0).then_some(onvif_xsd::Vector1D {
+        x: f64::from(zoom),
+        space: None,
+    });
+    schema::ptz::continuous_move(
+        &client,
+        &schema::ptz::ContinuousMove {
+            profile_token: onvif_xsd::ReferenceToken(info.profile_token.clone()),
+            velocity: onvif_xsd::Ptzspeed {
+                pan_tilt,
+                zoom: zoom_vec,
+            },
+            timeout: None,
+        },
+    )
+    .map_err(|err| anyhow::anyhow!("ONVIF ContinuousMove failed: {err:?}"))?;
+    Ok(())
+}
+
+fn onvif_stop(camera: &CameraEntry, info: &OnvifPtzInfo) -> anyhow::Result<()> {
+    let client = onvif_ptz_client(camera, info)?;
+    schema::ptz::stop(
+        &client,
+        &schema::ptz::Stop {
+            profile_token: onvif_xsd::ReferenceToken(info.profile_token.clone()),
+            pan_tilt: Some(true),
+            zoom: Some(true),
+        },
+    )
+    .map_err(|err| anyhow::anyhow!("ONVIF Stop failed: {err:?}"))?;
+    Ok(())
+}
+
+fn onvif_presets(
+    camera: &CameraEntry,
+    info: &OnvifPtzInfo,
+) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+    let result = (|| -> anyhow::Result<Vec<proto::PtzPreset>> {
+        let client = onvif_ptz_client(camera, info)?;
+        let resp = schema::ptz::get_presets(
+            &client,
+            &schema::ptz::GetPresets {
+                profile_token: onvif_xsd::ReferenceToken(info.profile_token.clone()),
+            },
+        )
+        .map_err(|err| anyhow::anyhow!("ONVIF GetPresets failed: {err:?}"))?;
+        Ok(resp
+            .preset
+            .into_iter()
+            .enumerate()
+            .map(|(idx, preset)| {
+                let raw_token = preset.token.map(|t| t.0).unwrap_or_default();
+                let preset_id = preset_numeric_id(&raw_token, idx);
+                let name = preset
+                    .name
+                    .map(|n| n.0)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if raw_token.is_empty() {
+                            format!("Preset {preset_id}")
+                        } else {
+                            raw_token
+                        }
+                    });
+                proto::PtzPreset { preset_id, name }
+            })
+            .collect())
+    })();
+    result.map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            502,
+            "ONVIF PTZ preset query failed",
+        )
+    })
+}
+
+fn onvif_goto_preset(camera: &CameraEntry, info: &OnvifPtzInfo, preset: u32) -> anyhow::Result<()> {
+    let client = onvif_ptz_client(camera, info)?;
+    let token = schema::ptz::get_presets(
+        &client,
+        &schema::ptz::GetPresets {
+            profile_token: onvif_xsd::ReferenceToken(info.profile_token.clone()),
+        },
+    )
+    .ok()
+    .and_then(|resp| {
+        resp.preset.into_iter().enumerate().find_map(|(idx, item)| {
+            let tok = item.token.map(|t| t.0).unwrap_or_default();
+            (!tok.is_empty() && preset_numeric_id(&tok, idx) == preset).then_some(tok)
+        })
+    })
+    .unwrap_or_else(|| preset.to_string());
+    schema::ptz::goto_preset(
+        &client,
+        &schema::ptz::GotoPreset {
+            profile_token: onvif_xsd::ReferenceToken(info.profile_token.clone()),
+            preset_token: onvif_xsd::ReferenceToken(token),
+            speed: None,
+        },
+    )
+    .map_err(|err| anyhow::anyhow!("ONVIF GotoPreset failed: {err:?}"))?;
+    Ok(())
 }
 
 fn hikvision_route(camera: &CameraEntry) -> Option<crate::isapi::Route> {
@@ -439,6 +1019,19 @@ pub(super) const fn is_reolink_bcudp(camera: &CameraEntry) -> bool {
             ))
 }
 
+fn read_tapo_motion_config(
+    camera: &CameraEntry,
+    client: &ControlClient,
+) -> Result<TapoMotionConfig, TapoError> {
+    let val = execute_tapo_subrequest(
+        client,
+        tapo_child_id(camera),
+        probe_motion_detection(None),
+        RequestIdempotency::IdempotentRead,
+    )?;
+    TapoMotionConfig::from_json(&val, None)
+}
+
 fn motion_enable_state(camera: &CameraEntry) -> anyhow::Result<Option<bool>> {
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(route)) => Ok(Some(
@@ -450,6 +1043,11 @@ fn motion_enable_state(camera: &CameraEntry) -> anyhow::Result<Option<bool>> {
             .motion_detect_config()?
             .channel(route.channel)
             .map(|channel| channel.enabled)),
+        Some(VendorControl::Tapo) => {
+            let (_, client) = tapo_client(camera).map_err(|err| anyhow::anyhow!(err.message))?;
+            Ok(Some(read_tapo_motion_config(camera, &client)?.enabled))
+        }
+        Some(VendorControl::OnvifPtz(_)) => Ok(None),
         Some(VendorControl::Reolink) | None => {
             let control = camera
                 .control
@@ -521,7 +1119,10 @@ pub(super) fn set_motion(
     let camera = state.camera(camera_id).ok_or_else(|| {
         ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
     })?;
-    if is_reolink_bcudp(&camera) || !available(&camera) {
+    let motion_unavailable = is_reolink_bcudp(&camera)
+        || !available(&camera)
+        || matches!(vendor_control(&camera), Some(VendorControl::OnvifPtz(_)));
+    if motion_unavailable {
         return Err(ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             409,
@@ -574,6 +1175,25 @@ fn update_motion(camera: &CameraEntry, enabled: bool) -> anyhow::Result<()> {
             dahua_client(camera, &route)?.set_motion_detect_enable(route.channel, enabled)?;
             Ok(())
         }
+        Some(VendorControl::Tapo) => {
+            let (_, client) = tapo_client(camera).map_err(|err| anyhow::anyhow!(err.message))?;
+            let current = read_tapo_motion_config(camera, &client)?;
+            if let Some(child_id) = tapo_child_id(camera) {
+                let sub = set_motion_detection(&current, enabled, None);
+                execute_tapo_subrequest(
+                    &client,
+                    Some(child_id),
+                    sub,
+                    RequestIdempotency::NonIdempotentWrite,
+                )?;
+            } else {
+                client.set_motion_enabled(&current, enabled, None)?;
+            }
+            Ok(())
+        }
+        Some(VendorControl::OnvifPtz(_)) => {
+            anyhow::bail!("motion detection control is unavailable for ONVIF PTZ")
+        }
         Some(VendorControl::Reolink) | None => {
             let control = camera
                 .control
@@ -591,7 +1211,6 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
-    use crate::cameras::CameraConfig;
 
     #[test]
     fn reolink_udp_battery_motion_status_skips_http_without_error() {

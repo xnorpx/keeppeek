@@ -6,6 +6,10 @@
 
 use super::{
     ApiPrincipal, CameraEntry, ControlCommandError, ReolinkClient, ServerState,
+    camera_control::{
+        execute_tapo_json, execute_tapo_subrequest, has_tapo_control_credentials,
+        is_tapo_camera_entry, map_tapo_control_error, tapo_child_id, tapo_client,
+    },
     record_access_audit, unix_time_ms,
 };
 use crate::{
@@ -30,6 +34,28 @@ use serde_json::{Map, Value, json};
 use std::{
     net::SocketAddr,
     time::{Duration, Instant},
+};
+use tapo::blocking::{ControlClient, RequestIdempotency};
+use tapo::control::{
+    goto_preset as tapo_goto_preset_req, probe_alarm as tapo_probe_alarm,
+    probe_audio_config as tapo_probe_audio_config, probe_lens_mask as tapo_probe_lens_mask,
+    probe_motion_detection as tapo_probe_motion_detection,
+    probe_motor_capability as tapo_probe_motor_capability,
+    probe_night_vision as tapo_probe_night_vision, probe_presets as tapo_probe_presets,
+    probe_video_qualities as tapo_probe_video_qualities, probe_white_lamp as tapo_probe_white_lamp,
+    set_alarm_enabled as tapo_set_alarm_enabled,
+    set_microphone_volume as tapo_set_microphone_volume,
+    set_motion_detection as tapo_set_motion_detection,
+    set_night_vision_mode as tapo_set_night_vision_mode, set_privacy_mode as tapo_set_privacy_mode,
+    set_speaker_volume as tapo_set_speaker_volume, set_white_lamp as tapo_set_white_lamp,
+};
+use tapo::error::{Error as TapoError, ErrorKind as TapoErrorKind};
+use tapo::model::{
+    AlarmConfig as TapoAlarmConfig, AudioConfig as TapoAudioConfig,
+    MotionConfig as TapoMotionConfig, MotorCapability as TapoMotorCapability,
+    NightVisionMode as TapoNightVisionMode, Preset as TapoPreset,
+    PrivacyConfig as TapoPrivacyConfig, VideoQuality as TapoVideoQuality,
+    WhiteLampConfig as TapoWhiteLampConfig,
 };
 use url::Url;
 use zeroize::Zeroize;
@@ -125,6 +151,7 @@ enum CameraProtocol {
     Reolink,
     Isapi,
     Dahua,
+    Tapo,
     Onvif,
     RtspOnly,
 }
@@ -135,6 +162,7 @@ impl CameraProtocol {
             Self::Reolink => "reolink",
             Self::Isapi => "isapi",
             Self::Dahua => "dahua",
+            Self::Tapo => "tapo",
             Self::Onvif => "onvif",
             Self::RtspOnly => "rtsp_only",
         }
@@ -548,8 +576,14 @@ fn detect_protocol(camera: &CameraEntry) -> CameraProtocol {
     if super::camera_control::dahua_route(camera).is_some() {
         return CameraProtocol::Dahua;
     }
+    if has_tapo_control_credentials(&camera.configuration) {
+        return CameraProtocol::Tapo;
+    }
     if camera.configuration.onvif_port.is_some() || camera.info.ports.onvif.is_some() {
         return CameraProtocol::Onvif;
+    }
+    if camera.configuration.tapo.is_some() || is_tapo_camera_entry(camera) {
+        return CameraProtocol::Tapo;
     }
     CameraProtocol::RtspOnly
 }
@@ -572,6 +606,7 @@ fn read_camera_settings(
         CameraProtocol::Reolink => read_reolink_settings(camera, battery_wake, shutdown, deadline),
         CameraProtocol::Isapi => read_isapi_settings(camera, deadline),
         CameraProtocol::Dahua => read_dahua_settings(camera, deadline),
+        CameraProtocol::Tapo => read_tapo_settings(camera, deadline),
         CameraProtocol::Onvif => read_onvif_settings(camera, deadline),
         CameraProtocol::RtspOnly => Ok(DeviceSnapshot {
             protocol: CameraProtocol::RtspOnly,
@@ -603,6 +638,7 @@ fn execute_protocol_update(
         }
         CameraProtocol::Isapi => update_isapi_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Dahua => update_dahua_settings(camera, requested, dry_run, deadline),
+        CameraProtocol::Tapo => update_tapo_settings(camera, requested, dry_run, deadline),
         CameraProtocol::Onvif => update_onvif_settings(camera, requested, dry_run, deadline),
         CameraProtocol::RtspOnly => {
             let unsupported = requested.keys().cloned().collect::<Vec<_>>();
@@ -4224,6 +4260,910 @@ fn apply_onvif_updates(
         record_applied_section(&mut applied, "osd");
     }
     Ok(())
+}
+
+struct TapoReadState {
+    snapshot: DeviceSnapshot,
+    motion: Option<TapoMotionConfig>,
+    white_lamp: Option<TapoWhiteLampConfig>,
+    alarm: Option<TapoAlarmConfig>,
+    presets: Vec<TapoPreset>,
+}
+
+#[derive(Default)]
+struct TapoPlan {
+    speaker_volume: Option<u8>,
+    mic_volume: Option<u8>,
+    privacy_mode: Option<bool>,
+    night_vision_mode: Option<TapoNightVisionMode>,
+    white_lamp: Option<(bool, Option<u8>)>,
+    motion_enabled: Option<bool>,
+    alarm_enabled: Option<bool>,
+    goto_preset: Option<String>,
+    sections: Vec<String>,
+    unsupported: Vec<String>,
+    diff_before: Map<String, Value>,
+    diff_after: Map<String, Value>,
+}
+
+fn read_tapo_settings(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<DeviceSnapshot, ControlCommandError> {
+    read_tapo_state(camera, deadline).map(|state| state.snapshot)
+}
+
+fn read_tapo_state(
+    camera: &CameraEntry,
+    deadline: Instant,
+) -> Result<TapoReadState, ControlCommandError> {
+    let _ = remaining_timeout(deadline)?;
+    let (is_klap, client) = tapo_client(camera)?;
+    let child_id = tapo_child_id(camera);
+    let mut supported = Vec::new();
+    let mut settings = empty_sections_map();
+
+    read_tapo_encoder(
+        camera,
+        &client,
+        child_id,
+        &mut supported,
+        &mut settings,
+        deadline,
+    )?;
+    let white_lamp = read_tapo_imaging_and_lighting(
+        camera,
+        &client,
+        child_id,
+        &mut supported,
+        &mut settings,
+        deadline,
+    )?;
+    let (motion, alarm) = read_tapo_motion_and_alarm(
+        camera,
+        &client,
+        child_id,
+        &mut supported,
+        &mut settings,
+        deadline,
+    )?;
+    let presets = read_tapo_ptz(
+        camera,
+        &client,
+        child_id,
+        is_klap,
+        &mut supported,
+        &mut settings,
+        deadline,
+    )?;
+    Ok(TapoReadState {
+        snapshot: DeviceSnapshot {
+            protocol: CameraProtocol::Tapo,
+            supported_sections: supported,
+            settings,
+        },
+        motion,
+        white_lamp,
+        alarm,
+        presets,
+    })
+}
+
+fn read_tapo_imaging_and_lighting(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    supported: &mut Vec<&'static str>,
+    settings: &mut Map<String, Value>,
+    deadline: Instant,
+) -> Result<Option<TapoWhiteLampConfig>, ControlCommandError> {
+    let night_vision = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_night_vision(None),
+        parse_tapo_night_vision_mode,
+        deadline,
+    )?;
+    let privacy = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_lens_mask(),
+        |val| TapoPrivacyConfig::from_json(&val),
+        deadline,
+    )?;
+    if privacy.is_some() || night_vision.is_some() {
+        supported.push("imaging");
+        settings.insert(
+            "imaging".to_owned(),
+            json!({
+                "privacy_mode": privacy.map(|cfg| cfg.enabled),
+                "night_vision_mode": night_vision,
+            }),
+        );
+    }
+    let white_lamp = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_white_lamp(None),
+        |val| TapoWhiteLampConfig::from_json(&val, None),
+        deadline,
+    )?;
+    if white_lamp.is_some() || night_vision.is_some() {
+        supported.push("lighting");
+        settings.insert(
+            "lighting".to_owned(),
+            tapo_lighting_json(white_lamp.as_ref(), night_vision.as_deref()),
+        );
+    }
+    Ok(white_lamp)
+}
+
+fn read_tapo_motion_and_alarm(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    supported: &mut Vec<&'static str>,
+    settings: &mut Map<String, Value>,
+    deadline: Instant,
+) -> Result<(Option<TapoMotionConfig>, Option<TapoAlarmConfig>), ControlCommandError> {
+    let motion = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_motion_detection(None),
+        |val| TapoMotionConfig::from_json(&val, None),
+        deadline,
+    )?;
+    let alarm = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_alarm(),
+        |val| TapoAlarmConfig::from_json(&val),
+        deadline,
+    )?;
+    if motion.is_some() || alarm.is_some() {
+        supported.push("motion");
+        settings.insert(
+            "motion".to_owned(),
+            tapo_motion_json(motion.as_ref(), alarm.as_ref()),
+        );
+    }
+    Ok((motion, alarm))
+}
+
+fn tapo_probe_sub<T>(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    req: tapo::legacy::BatchSubRequest,
+    parse: impl FnOnce(Value) -> Result<T, TapoError>,
+    deadline: Instant,
+) -> Result<Option<T>, ControlCommandError> {
+    let _ = remaining_timeout(deadline)?;
+    match execute_tapo_subrequest(client, child_id, req, RequestIdempotency::IdempotentRead) {
+        Ok(val) => parse(val)
+            .map(Some)
+            .map_err(|err| map_tapo_control_error(camera, &err)),
+        Err(err) if err.is_unsupported() => Ok(None),
+        Err(err) => Err(map_tapo_control_error(camera, &err)),
+    }
+}
+
+fn tapo_probe_json<T>(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    req: Value,
+    parse: impl FnOnce(Value) -> Result<T, TapoError>,
+    deadline: Instant,
+) -> Result<Option<T>, ControlCommandError> {
+    let _ = remaining_timeout(deadline)?;
+    match execute_tapo_json(client, child_id, req, RequestIdempotency::IdempotentRead) {
+        Ok(val) => parse(val)
+            .map(Some)
+            .map_err(|err| map_tapo_control_error(camera, &err)),
+        Err(err) if err.is_unsupported() => Ok(None),
+        Err(err) => Err(map_tapo_control_error(camera, &err)),
+    }
+}
+
+fn parse_tapo_night_vision_mode(val: Value) -> Result<String, TapoError> {
+    let image = val.get("image").unwrap_or(&val);
+    let mode = image
+        .pointer("/switch/night_vision_mode")
+        .or_else(|| {
+            image
+                .get("switch_chn")
+                .and_then(Value::as_object)
+                .and_then(|map| map.values().next())
+                .and_then(|entry| entry.get("night_vision_mode"))
+        })
+        .and_then(Value::as_str)
+        .ok_or_else(|| TapoError::new(TapoErrorKind::MalformedResponse))?;
+    Ok(mode.to_owned())
+}
+
+fn read_tapo_encoder(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    supported: &mut Vec<&'static str>,
+    settings: &mut Map<String, Value>,
+    deadline: Instant,
+) -> Result<(), ControlCommandError> {
+    let qualities = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_video_qualities(),
+        |val| TapoVideoQuality::list_from_json(&val),
+        deadline,
+    )?;
+    let audio = tapo_probe_sub(
+        camera,
+        client,
+        child_id,
+        tapo_probe_audio_config(),
+        |val| TapoAudioConfig::from_json(&val),
+        deadline,
+    )?;
+    if qualities.is_none() && audio.is_none() {
+        return Ok(());
+    }
+    supported.push("encoder");
+    let streams = qualities
+        .unwrap_or_default()
+        .into_iter()
+        .map(|q| {
+            json!({
+                "stream": q.stream,
+                "codec": q.codec,
+                "resolution": q.resolution,
+                "width": q.width,
+                "height": q.height,
+                "fps": q.fps,
+                "bitrate_kbps": q.bitrate_kbps,
+            })
+        })
+        .collect::<Vec<_>>();
+    let audio_json = audio.as_ref().map(|cfg| {
+        json!({
+            "speaker_volume": cfg.speaker.as_ref().and_then(|s| s.volume),
+            "mic_volume": cfg.microphone.as_ref().and_then(|m| m.volume),
+            "record_audio_enabled": cfg.record_audio_enabled,
+        })
+    });
+    settings.insert(
+        "encoder".to_owned(),
+        json!({
+            "streams": streams,
+            "audio": audio_json,
+            "ranges": { "speaker_volume": [0, 100], "mic_volume": [0, 100] },
+        }),
+    );
+    Ok(())
+}
+
+fn read_tapo_ptz(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    is_klap: bool,
+    supported: &mut Vec<&'static str>,
+    settings: &mut Map<String, Value>,
+    deadline: Instant,
+) -> Result<Vec<TapoPreset>, ControlCommandError> {
+    let motor = tapo_probe_json(
+        camera,
+        client,
+        child_id,
+        tapo_probe_motor_capability(),
+        |val| TapoMotorCapability::from_json(&val),
+        deadline,
+    )?;
+    let presets = if is_klap {
+        None
+    } else {
+        tapo_probe_sub(
+            camera,
+            client,
+            child_id,
+            tapo_probe_presets(),
+            |val| TapoPreset::list_from_json(&val),
+            deadline,
+        )?
+    };
+    let motor_supported = motor.as_ref().is_some_and(|cap| {
+        cap.step_supported
+            || cap.continuous_supported
+            || cap.pan_range.is_some()
+            || cap.tilt_range.is_some()
+    });
+    let preset_list = presets.unwrap_or_default();
+    if !motor_supported && preset_list.is_empty() {
+        return Ok(Vec::new());
+    }
+    supported.push("ptz");
+    let presets_json = preset_list
+        .iter()
+        .map(|preset| json!({ "id": preset.id, "name": preset.name }))
+        .collect::<Vec<_>>();
+    settings.insert(
+        "ptz".to_owned(),
+        json!({
+            "pan_range": motor.as_ref().and_then(|cap| cap.pan_range),
+            "tilt_range": motor.as_ref().and_then(|cap| cap.tilt_range),
+            "step_supported": motor.as_ref().is_some_and(|cap| cap.step_supported),
+            "continuous_supported": motor.as_ref().is_some_and(|cap| cap.continuous_supported),
+            "presets": presets_json,
+        }),
+    );
+    Ok(preset_list)
+}
+
+fn tapo_lighting_json(
+    white_lamp: Option<&TapoWhiteLampConfig>,
+    night_vision: Option<&str>,
+) -> Value {
+    let lamp = white_lamp.map(|cfg| {
+        json!({
+            "force_state": cfg.force_state,
+            "intensity_level": cfg.intensity_level,
+            "force_time_secs": cfg.force_time_secs,
+        })
+    });
+    json!({
+        "white_lamp": lamp,
+        "night_vision_mode": night_vision,
+        "options": {
+            "night_vision_mode": ["inf", "wtl", "smart", "off"],
+            "white_lamp_intensity": [1, 100],
+        },
+    })
+}
+
+fn tapo_motion_json(motion: Option<&TapoMotionConfig>, alarm: Option<&TapoAlarmConfig>) -> Value {
+    json!({
+        "enabled": motion.map(|cfg| cfg.enabled),
+        "digital_sensitivity": motion.and_then(|cfg| cfg.digital_sensitivity.as_deref()),
+        "sensitivity": motion.and_then(|cfg| cfg.sensitivity.as_deref()),
+        "alarm": alarm.map(|cfg| json!({
+            "enabled": cfg.enabled,
+            "alarm_mode": cfg.alarm_mode,
+            "alarm_volume": cfg.alarm_volume,
+            "alarm_duration": cfg.alarm_duration,
+        })),
+    })
+}
+
+fn update_tapo_settings(
+    camera: &CameraEntry,
+    requested: &Map<String, Value>,
+    dry_run: bool,
+    deadline: Instant,
+) -> Result<UpdateOutcome, PartialWriteError> {
+    let _ = remaining_timeout(deadline).map_err(PartialWriteError::from_error)?;
+    let (_, client) = tapo_client(camera).map_err(PartialWriteError::from_error)?;
+    let child_id = tapo_child_id(camera);
+    let before = read_tapo_state(camera, deadline).map_err(PartialWriteError::from_error)?;
+    let plan = build_tapo_plan(&before, requested).map_err(PartialWriteError::from_error)?;
+    if dry_run {
+        return Ok(UpdateOutcome {
+            validated: !plan.sections.is_empty(),
+            diff_before: plan.diff_before,
+            diff_after: plan.diff_after,
+            unsupported: plan.unsupported,
+            applied_sections: plan.sections,
+            verified_settings: Map::new(),
+            warnings: Vec::new(),
+            restart_or_reconnect_expected: false,
+        });
+    }
+    if plan.sections.is_empty() {
+        return Err(PartialWriteError::from_error(ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "none of the requested sections are writable on this Tapo camera",
+        )));
+    }
+    apply_tapo_plan(camera, &client, child_id, &before, &plan, deadline)?;
+    let after = read_tapo_settings(camera, deadline);
+    let (verified, warnings) = collect_verified_sections(after, &plan.sections);
+    verify_tapo_motion_readback(plan.motion_enabled, &verified, &plan.sections)?;
+    Ok(UpdateOutcome {
+        validated: true,
+        diff_before: plan.diff_before,
+        diff_after: plan.diff_after,
+        unsupported: plan.unsupported,
+        applied_sections: plan.sections,
+        verified_settings: verified,
+        warnings,
+        restart_or_reconnect_expected: false,
+    })
+}
+
+fn verify_tapo_motion_readback(
+    expected_enabled: Option<bool>,
+    verified: &Map<String, Value>,
+    applied_sections: &[String],
+) -> Result<(), PartialWriteError> {
+    let Some(expected) = expected_enabled else {
+        return Ok(());
+    };
+    let actual = verified
+        .get("motion")
+        .and_then(|m| m.get("enabled"))
+        .and_then(Value::as_bool);
+    if actual != Some(expected) {
+        return Err(PartialWriteError::at_section(
+            applied_sections.to_vec(),
+            "motion",
+            ControlCommandError::new(
+                proto::ErrorCode::Rejected,
+                502,
+                format!("Tapo motion state was {actual:?} after requesting {expected}"),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn build_tapo_plan(
+    before: &TapoReadState,
+    requested: &Map<String, Value>,
+) -> Result<TapoPlan, ControlCommandError> {
+    let mut plan = TapoPlan::default();
+    for (section, value) in requested {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(&format!("section '{section}' must be a JSON object")))?;
+        match section.as_str() {
+            "encoder" => plan_tapo_encoder(before, obj, &mut plan)?,
+            "imaging" => plan_tapo_imaging(before, obj, &mut plan)?,
+            "lighting" => plan_tapo_lighting(before, obj, &mut plan)?,
+            "motion" => plan_tapo_motion(before, obj, &mut plan)?,
+            "ptz" => plan_tapo_ptz(before, obj, &mut plan)?,
+            _ => plan.unsupported.push(section.clone()),
+        }
+    }
+    Ok(plan)
+}
+
+fn plan_tapo_encoder(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+    plan: &mut TapoPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["speaker_volume", "mic_volume", "audio"], "encoder")?;
+    let source = if let Some(audio_val) = obj.get("audio").filter(|v| !v.is_null()) {
+        let audio = audio_val
+            .as_object()
+            .ok_or_else(|| invalid("encoder.audio must be a JSON object"))?;
+        reject_unknown_keys(audio, &["speaker_volume", "mic_volume"], "encoder.audio")?;
+        audio
+    } else {
+        obj
+    };
+    let speaker = optional_u32_range(source, "speaker_volume", 0, 100)?
+        .map(|v| u8::try_from(v).unwrap_or(100));
+    let mic =
+        optional_u32_range(source, "mic_volume", 0, 100)?.map(|v| u8::try_from(v).unwrap_or(100));
+    if speaker.is_none() && mic.is_none() {
+        return Err(invalid(
+            "encoder update must specify speaker_volume or mic_volume",
+        ));
+    }
+    if !before.snapshot.supported_sections.contains(&"encoder") {
+        plan.unsupported.push("encoder".to_owned());
+        return Ok(());
+    }
+    plan.speaker_volume = speaker;
+    plan.mic_volume = mic;
+    record_tapo_section_diff(before, plan, "encoder", obj);
+    Ok(())
+}
+
+fn plan_tapo_imaging(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+    plan: &mut TapoPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["privacy_mode", "night_vision_mode"], "imaging")?;
+    let privacy = optional_bool(obj, "privacy_mode")?;
+    let night = optional_printable_str(obj, "night_vision_mode", 32)?
+        .map(|raw| parse_tapo_night_vision_input(&raw))
+        .transpose()?;
+    if privacy.is_none() && night.is_none() {
+        return Err(invalid(
+            "imaging update must specify privacy_mode or night_vision_mode",
+        ));
+    }
+    if !before.snapshot.supported_sections.contains(&"imaging") {
+        plan.unsupported.push("imaging".to_owned());
+        return Ok(());
+    }
+    plan.privacy_mode = privacy;
+    if night.is_some() {
+        plan.night_vision_mode = night;
+    }
+    record_tapo_section_diff(before, plan, "imaging", obj);
+    Ok(())
+}
+
+fn plan_tapo_lighting(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+    plan: &mut TapoPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["white_lamp", "night_vision_mode"], "lighting")?;
+    let night = optional_printable_str(obj, "night_vision_mode", 32)?
+        .map(|raw| parse_tapo_night_vision_input(&raw))
+        .transpose()?;
+    let lamp = if let Some(val) = obj.get("white_lamp").filter(|v| !v.is_null()) {
+        let lamp_obj = val
+            .as_object()
+            .ok_or_else(|| invalid("lighting.white_lamp must be a JSON object"))?;
+        reject_unknown_keys(
+            lamp_obj,
+            &["enabled", "force_state", "intensity", "intensity_level"],
+            "lighting.white_lamp",
+        )?;
+        let enabled = optional_bool(lamp_obj, "force_state")?
+            .or(optional_bool(lamp_obj, "enabled")?)
+            .or_else(|| before.white_lamp.as_ref().and_then(|cfg| cfg.force_state))
+            .ok_or_else(|| invalid("lighting.white_lamp requires force_state or enabled"))?;
+        let intensity = optional_u32_range(lamp_obj, "intensity_level", 1, 100)?
+            .or(optional_u32_range(lamp_obj, "intensity", 1, 100)?)
+            .map(|v| u8::try_from(v).unwrap_or(100));
+        Some((enabled, intensity))
+    } else {
+        None
+    };
+    if night.is_none() && lamp.is_none() {
+        return Err(invalid(
+            "lighting update must specify white_lamp or night_vision_mode",
+        ));
+    }
+    if lamp.is_some() && before.white_lamp.is_none() {
+        plan.unsupported.push("lighting".to_owned());
+        return Ok(());
+    }
+    if night.is_some() && !before.snapshot.supported_sections.contains(&"lighting") {
+        plan.unsupported.push("lighting".to_owned());
+        return Ok(());
+    }
+    plan.white_lamp = lamp;
+    if night.is_some() {
+        plan.night_vision_mode = night;
+    }
+    record_tapo_section_diff(before, plan, "lighting", obj);
+    Ok(())
+}
+
+fn plan_tapo_motion(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+    plan: &mut TapoPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["enabled", "alarm_enabled", "alarm"], "motion")?;
+    let motion_enabled = optional_bool(obj, "enabled")?;
+    let alarm_enabled = if let Some(alarm_val) = obj.get("alarm").filter(|v| !v.is_null()) {
+        let alarm_obj = alarm_val
+            .as_object()
+            .ok_or_else(|| invalid("motion.alarm must be a JSON object"))?;
+        reject_unknown_keys(alarm_obj, &["enabled"], "motion.alarm")?;
+        optional_bool(alarm_obj, "enabled")?
+    } else {
+        optional_bool(obj, "alarm_enabled")?
+    };
+    if motion_enabled.is_none() && alarm_enabled.is_none() {
+        return Err(invalid(
+            "motion update must specify enabled or alarm.enabled",
+        ));
+    }
+    if (motion_enabled.is_some() && before.motion.is_none())
+        || (alarm_enabled.is_some() && before.alarm.is_none())
+    {
+        plan.unsupported.push("motion".to_owned());
+        return Ok(());
+    }
+    plan.motion_enabled = motion_enabled;
+    plan.alarm_enabled = alarm_enabled;
+    record_tapo_section_diff(before, plan, "motion", obj);
+    Ok(())
+}
+
+fn plan_tapo_ptz(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+    plan: &mut TapoPlan,
+) -> Result<(), ControlCommandError> {
+    reject_unknown_keys(obj, &["goto_preset"], "ptz")?;
+    let preset_id = match obj.get("goto_preset") {
+        Some(Value::String(s)) => s.trim().to_owned(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Object(map)) => {
+            reject_unknown_keys(map, &["id"], "ptz.goto_preset")?;
+            match map.get("id") {
+                Some(Value::String(s)) => s.trim().to_owned(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => return Err(invalid("ptz.goto_preset.id is required")),
+            }
+        }
+        _ => return Err(invalid("ptz update requires goto_preset")),
+    };
+    if preset_id.is_empty() || preset_id.len() > 64 {
+        return Err(invalid("ptz.goto_preset must be 1 to 64 characters"));
+    }
+    if !before.snapshot.supported_sections.contains(&"ptz") {
+        plan.unsupported.push("ptz".to_owned());
+        return Ok(());
+    }
+    let resolved = before
+        .presets
+        .iter()
+        .find(|p| p.id == preset_id || p.name == preset_id)
+        .map_or(preset_id, |p| p.id.clone());
+    plan.goto_preset = Some(resolved);
+    record_tapo_section_diff(before, plan, "ptz", obj);
+    Ok(())
+}
+
+fn parse_tapo_night_vision_input(raw: &str) -> Result<TapoNightVisionMode, ControlCommandError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "inf" | "infrared" | "auto" | "md" => Ok(TapoNightVisionMode::Infrared),
+        "wtl" | "full_color" => Ok(TapoNightVisionMode::FullColor),
+        "smart" => Ok(TapoNightVisionMode::Smart),
+        "off" => Ok(TapoNightVisionMode::Off),
+        _ => Err(invalid("night_vision_mode must be inf, wtl, smart, or off")),
+    }
+}
+
+fn record_tapo_section_diff(
+    before: &TapoReadState,
+    plan: &mut TapoPlan,
+    section: &'static str,
+    requested: &Map<String, Value>,
+) {
+    let prev = before
+        .snapshot
+        .settings
+        .get(section)
+        .cloned()
+        .unwrap_or(Value::Null);
+    plan.diff_before.insert(section.to_owned(), prev);
+    plan.diff_after
+        .insert(section.to_owned(), Value::Object(requested.clone()));
+    plan.sections.push(section.to_owned());
+}
+
+fn apply_tapo_plan(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    before: &TapoReadState,
+    plan: &TapoPlan,
+    deadline: Instant,
+) -> Result<(), PartialWriteError> {
+    let mut applied = Vec::new();
+    apply_tapo_encoder(camera, client, child_id, plan, deadline, &mut applied)?;
+    apply_tapo_imaging_and_lighting(
+        camera,
+        client,
+        child_id,
+        before,
+        plan,
+        deadline,
+        &mut applied,
+    )?;
+    apply_tapo_motion_and_ptz(
+        camera,
+        client,
+        child_id,
+        before,
+        plan,
+        deadline,
+        &mut applied,
+    )
+}
+
+fn apply_tapo_encoder(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    plan: &TapoPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<(), PartialWriteError> {
+    if let Some(volume) = plan.speaker_volume {
+        let sub = tapo_set_speaker_volume(volume)
+            .map_err(|err| map_tapo_partial(camera, applied, "encoder", &err))?;
+        send_tapo_write_sub(camera, client, child_id, sub, deadline, applied, "encoder")?;
+    }
+    if let Some(volume) = plan.mic_volume {
+        let sub = tapo_set_microphone_volume(volume)
+            .map_err(|err| map_tapo_partial(camera, applied, "encoder", &err))?;
+        send_tapo_write_sub(camera, client, child_id, sub, deadline, applied, "encoder")?;
+    }
+    Ok(())
+}
+
+fn apply_tapo_imaging_and_lighting(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    before: &TapoReadState,
+    plan: &TapoPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<(), PartialWriteError> {
+    if let Some(enabled) = plan.privacy_mode {
+        let _ = remaining_timeout(deadline)
+            .map_err(|err| PartialWriteError::at_section(applied.clone(), "imaging", err))?;
+        let res = if child_id.is_some() {
+            execute_tapo_subrequest(
+                client,
+                child_id,
+                tapo_set_privacy_mode(enabled),
+                RequestIdempotency::NonIdempotentWrite,
+            )
+            .map(|_| ())
+        } else {
+            client.set_privacy_mode(enabled)
+        };
+        res.map_err(|err| map_tapo_partial(camera, applied, "imaging", &err))?;
+        record_applied_section(applied, "imaging");
+    }
+    if let Some(mode) = plan.night_vision_mode {
+        let section = if plan.sections.iter().any(|s| s == "lighting") {
+            "lighting"
+        } else {
+            "imaging"
+        };
+        let sub = tapo_set_night_vision_mode(mode, None);
+        send_tapo_write_sub(camera, client, child_id, sub, deadline, applied, section)?;
+    }
+    if let Some((force_enabled, intensity)) = plan.white_lamp {
+        let current = before.white_lamp.as_ref().ok_or_else(|| {
+            PartialWriteError::at_section(
+                applied.clone(),
+                "lighting",
+                unavailable("missing Tapo white lamp configuration"),
+            )
+        })?;
+        let sub = tapo_set_white_lamp(current, force_enabled, intensity, None)
+            .map_err(|err| map_tapo_partial(camera, applied, "lighting", &err))?;
+        send_tapo_write_sub(camera, client, child_id, sub, deadline, applied, "lighting")?;
+    }
+    Ok(())
+}
+
+fn apply_tapo_motion_and_ptz(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    before: &TapoReadState,
+    plan: &TapoPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<(), PartialWriteError> {
+    if let Some(enabled) = plan.motion_enabled {
+        let _ = remaining_timeout(deadline)
+            .map_err(|err| PartialWriteError::at_section(applied.clone(), "motion", err))?;
+        let current = before.motion.as_ref().ok_or_else(|| {
+            PartialWriteError::at_section(
+                applied.clone(),
+                "motion",
+                unavailable("missing Tapo motion configuration"),
+            )
+        })?;
+        let res = if child_id.is_some() {
+            let sub = tapo_set_motion_detection(current, enabled, None);
+            execute_tapo_subrequest(
+                client,
+                child_id,
+                sub,
+                RequestIdempotency::NonIdempotentWrite,
+            )
+            .map(|_| ())
+        } else {
+            client.set_motion_enabled(current, enabled, None)
+        };
+        res.map_err(|err| map_tapo_partial(camera, applied, "motion", &err))?;
+        record_applied_section(applied, "motion");
+    }
+    if let Some(alarm_enabled) = plan.alarm_enabled {
+        let _ = remaining_timeout(deadline)
+            .map_err(|err| PartialWriteError::at_section(applied.clone(), "motion", err))?;
+        let current = before.alarm.as_ref().ok_or_else(|| {
+            PartialWriteError::at_section(
+                applied.clone(),
+                "motion",
+                unavailable("missing Tapo alarm configuration"),
+            )
+        })?;
+        let req = tapo_set_alarm_enabled(current, alarm_enabled, child_id.is_some())
+            .map_err(|err| map_tapo_partial(camera, applied, "motion", &err))?;
+        execute_tapo_json(
+            client,
+            child_id,
+            req,
+            RequestIdempotency::NonIdempotentWrite,
+        )
+        .map_err(|err| map_tapo_partial(camera, applied, "motion", &err))?;
+        record_applied_section(applied, "motion");
+    }
+    apply_tapo_ptz(camera, client, child_id, plan, deadline, applied)
+}
+
+fn apply_tapo_ptz(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    plan: &TapoPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<(), PartialWriteError> {
+    let Some(preset_id) = &plan.goto_preset else {
+        return Ok(());
+    };
+    let _ = remaining_timeout(deadline)
+        .map_err(|err| PartialWriteError::at_section(applied.clone(), "ptz", err))?;
+    let res = if child_id.is_some() {
+        let sub = tapo_goto_preset_req(preset_id)
+            .map_err(|err| map_tapo_partial(camera, applied, "ptz", &err))?;
+        execute_tapo_subrequest(
+            client,
+            child_id,
+            sub,
+            RequestIdempotency::NonIdempotentWrite,
+        )
+        .map(|_| ())
+    } else {
+        client.goto_preset(preset_id)
+    };
+    res.map_err(|err| map_tapo_partial(camera, applied, "ptz", &err))?;
+    record_applied_section(applied, "ptz");
+    Ok(())
+}
+
+fn send_tapo_write_sub(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    sub: tapo::legacy::BatchSubRequest,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+    section: &'static str,
+) -> Result<(), PartialWriteError> {
+    let _ = remaining_timeout(deadline)
+        .map_err(|err| PartialWriteError::at_section(applied.clone(), section, err))?;
+    execute_tapo_subrequest(
+        client,
+        child_id,
+        sub,
+        RequestIdempotency::NonIdempotentWrite,
+    )
+    .map_err(|err| map_tapo_partial(camera, applied, section, &err))?;
+    record_applied_section(applied, section);
+    Ok(())
+}
+
+fn map_tapo_partial(
+    camera: &CameraEntry,
+    applied: &[String],
+    section: &'static str,
+    err: &TapoError,
+) -> PartialWriteError {
+    PartialWriteError::at_section(
+        applied.to_vec(),
+        section,
+        map_tapo_control_error(camera, err),
+    )
 }
 
 fn optional_f64(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, ControlCommandError> {

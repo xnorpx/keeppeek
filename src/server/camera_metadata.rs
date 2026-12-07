@@ -173,6 +173,12 @@ fn run(state: &ServerState) {
         if current(state, &entry) {
             state.probe_dahua_capabilities(entry.configuration.ip);
         }
+        if current(state, &entry) {
+            state.probe_tapo_capabilities(entry.configuration.ip);
+        }
+        if current(state, &entry) {
+            state.probe_tapo_speaker(&entry, identified.ports.media);
+        }
     }
 }
 
@@ -219,6 +225,7 @@ pub(super) fn forget_removed_audio(state: &ServerState, source_id: &str) {
     };
     camera.control_revision = std::sync::Arc::new(());
     camera.info.capabilities.two_way_audio = false;
+    camera.info.capabilities.talkback_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
     if let Some(report) = &mut camera.dahua {
         report.talkback = None;
     }
