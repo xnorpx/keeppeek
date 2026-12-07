@@ -21,6 +21,7 @@ members = [
   "crates/retina",
   "crates/rouille",
   "crates/rouille/rouille-multipart",
+  "crates/tapo",
   "crates/test-camera",
   "crates/test-dahua",
   "crates/test-frame",
@@ -48,6 +49,7 @@ chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, 
 ] }
 dahua = { path = "crates/dahua", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
+tapo = { path = "crates/tapo", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
 digest_auth = { version = "0.3.1", default-features = false }
 encoding_rs = { version = "0.8.35", default-features = false, features = [
