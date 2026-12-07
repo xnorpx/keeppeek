@@ -1,8 +1,13 @@
 use super::{CameraEntry, ControlCommandError, MotionDetection, ReolinkClient, ServerState, proto};
 
 mod capabilities;
+mod doorbell;
 mod ptz;
 pub(super) use capabilities::{DahuaReport, Report, ptz_capability};
+pub(super) use doorbell::{
+    handle_get_chime_settings, handle_get_doorbell_settings, handle_set_chime_settings,
+    handle_set_doorbell_settings,
+};
 pub(super) use ptz::{Owner, close_session, handle_ptz, stop_for_privacy};
 
 pub(super) enum VendorControl {

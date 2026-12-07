@@ -229,3 +229,34 @@ fn channel_zero_discovery_accepts_real_firmware_fdx_with_empty_extension() {
     assert!(compatible(address, "viewer", &password, 0).unwrap());
     camera.join().unwrap();
 }
+
+#[test]
+fn probe_reports_half_duplex_mode_when_only_hdx_is_advertised() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let password = Uuid::new_v4().simple().to_string();
+    let expected_password = password.clone();
+    let camera = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        authenticate(&mut socket, &expected_password);
+        let (request, _) = take_packet(&mut socket);
+        let mut xml = br#"<body><TalkAbility version="1.1"><duplexList><duplex>HDX</duplex></duplexList><audioStreamModeList><audioStreamMode>speaker</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>640</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"#.to_vec();
+        send_packet(
+            &mut socket,
+            PacketHeader {
+                body_len: xml.len() as u32,
+                status_class: make_status(BC_CLASS_MODERN_EXT, 200),
+                extension: Some(0),
+                ..request
+            },
+            &mut xml,
+        );
+        assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+    });
+    assert_eq!(
+        probe(address, "viewer", &password, 0).unwrap(),
+        Some(crate::cameras::TalkbackDuplexMode::HalfDuplex)
+    );
+    camera.join().unwrap();
+}

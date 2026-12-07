@@ -24,6 +24,9 @@ import {
 	CameraConfigurationResultSchema,
 	CameraSettingsSchema,
 	CameraSnapshotResultSchema,
+	ChimeSettingsResultSchema,
+	DoorbellAutoReplySchema,
+	DoorbellSettingsResultSchema,
 	EventSubscriptionDeliverySchema,
 	SubscriptionResultSchema,
 	CameraHealthSnapshotSchema,
@@ -36,6 +39,7 @@ import {
 	DataChannelKind,
 	DiscoveredCameraSchema,
 	DiskHealthSnapshotSchema,
+	HardwiredChimeType,
 	EventSearchDeliverySchema,
 	EventSearchField,
 	EventImageFilter,
@@ -963,9 +967,39 @@ class FakeDataChannel {
 															cached: true
 														})
 													}
-												: (() => {
-														throw new Error('unexpected camera action');
-													})();
+												: action.case === 'getDoorbellSettings' ||
+													  action.case === 'setDoorbellSettings'
+													? {
+															case: 'doorbellSettingsResult' as const,
+															value: create(DoorbellSettingsResultSchema, {
+																sourceId: action.value.sourceId,
+																talkAndReplyVolume: 65,
+																visitorVolume: 85,
+																speakerVolume: 75,
+																buttonSoundEnabled: true,
+																indicatorLedEnabled: false,
+																autoReply: create(DoorbellAutoReplySchema, {
+																	enabled: true,
+																	fileId: '1',
+																	timeoutSecs: 15
+																})
+															})
+														}
+													: action.case === 'getChimeSettings' || action.case === 'setChimeSettings'
+														? {
+																case: 'chimeSettingsResult' as const,
+																value: create(ChimeSettingsResultSchema, {
+																	sourceId: action.value.sourceId,
+																	chimeId: 'c1',
+																	volume: 3,
+																	ledEnabled: true,
+																	silentSecs: 600,
+																	hardwiredChimeType: HardwiredChimeType.MECHANICAL
+																})
+															}
+														: (() => {
+																throw new Error('unexpected camera action');
+															})();
 						})()
 					: command.case === 'loggingCommand'
 						? (() => {
@@ -4774,6 +4808,37 @@ describe('ControlClient', () => {
 			null
 		);
 		expect(statuses.at(-1)).toBe('authenticated');
+		await client.close();
+	});
+
+	it('reads and updates Reolink doorbell and chime settings', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'doorbell-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+
+		const db = await client.getDoorbellSettings('front-door');
+		expect(db.visitorVolume).toBe(85);
+		const updatedDb = await client.setDoorbellSettings('front-door', {
+			talkAndReplyVolume: 65,
+			indicatorLedEnabled: false
+		});
+		expect(updatedDb.talkAndReplyVolume).toBe(65);
+		expect(updatedDb.indicatorLedEnabled).toBe(false);
+
+		const chime = await client.getChimeSettings('front-door', 'c1');
+		expect(chime.chimeId).toBe('c1');
+		const updatedChime = await client.setChimeSettings('front-door', {
+			chimeId: 'c1',
+			volume: 3,
+			silentSecs: 600,
+			hardwiredChimeType: HardwiredChimeType.MECHANICAL
+		});
+		expect(updatedChime.volume).toBe(3);
+		expect(updatedChime.hardwiredChimeType).toBe(HardwiredChimeType.MECHANICAL);
 		await client.close();
 	});
 });

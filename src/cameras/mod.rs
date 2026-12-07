@@ -448,6 +448,42 @@ pub struct CameraPorts {
     pub onvif: Option<u16>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkbackDuplexMode {
+    #[default]
+    Unknown,
+    HalfDuplex,
+    FullDuplex,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DoorbellCapabilities {
+    #[serde(default)]
+    pub auto_reply: bool,
+    #[serde(default)]
+    pub doorbell_volumes: bool,
+    #[serde(default)]
+    pub button_sound: bool,
+    #[serde(default)]
+    pub doorbell_led: bool,
+    #[serde(default)]
+    pub chime_settings: bool,
+    #[serde(default)]
+    pub hardwired_chime: bool,
+}
+
+impl DoorbellCapabilities {
+    pub const fn any(&self) -> bool {
+        self.auto_reply
+            || self.doorbell_volumes
+            || self.button_sound
+            || self.doorbell_led
+            || self.chime_settings
+            || self.hardwired_chime
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CameraCapabilities {
     pub ptz: bool,
@@ -459,6 +495,10 @@ pub struct CameraCapabilities {
     pub two_way_audio: bool,
     pub quick_replies: Vec<CameraAudioAsset>,
     pub chimes: Vec<CameraAudioAsset>,
+    #[serde(default)]
+    pub talkback_duplex: TalkbackDuplexMode,
+    #[serde(default)]
+    pub doorbell: DoorbellCapabilities,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

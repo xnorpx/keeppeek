@@ -25,6 +25,15 @@ export interface CameraPorts {
 	onvif: number | null;
 }
 
+export interface DoorbellCapabilities {
+	auto_reply: boolean;
+	doorbell_volumes: boolean;
+	button_sound: boolean;
+	doorbell_led: boolean;
+	chime_settings: boolean;
+	hardwired_chime: boolean;
+}
+
 export interface CameraCapabilities {
 	ptz: boolean;
 	audio: boolean;
@@ -33,6 +42,12 @@ export interface CameraCapabilities {
 	analytics: boolean;
 	imaging: boolean;
 	two_way_audio: boolean;
+	doorbell?: DoorbellCapabilities;
+}
+
+export interface CameraAudioAssetSummary {
+	asset_id: string;
+	display_name: string;
 }
 
 export interface MotionDetection {
@@ -59,6 +74,8 @@ export interface CameraListItem {
 	web_url?: string;
 	ports?: CameraPorts;
 	capabilities?: CameraCapabilities;
+	quick_replies?: ReadonlyArray<CameraAudioAssetSummary>;
+	chimes?: ReadonlyArray<CameraAudioAssetSummary>;
 	group_ids?: string[];
 	profiles: ProfileSummary[];
 }

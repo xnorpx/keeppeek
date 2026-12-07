@@ -244,6 +244,23 @@ message CameraDeviceCapabilities {
   bool two_way_audio = 6;
   repeated CameraAudioAsset quick_replies = 7;
   repeated CameraAudioAsset chimes = 8;
+  TalkbackDuplexMode talkback_duplex = 9;
+  optional DoorbellCapabilities doorbell = 10;
+}
+
+enum TalkbackDuplexMode {
+  TALKBACK_DUPLEX_MODE_UNSPECIFIED = 0;
+  TALKBACK_DUPLEX_MODE_HALF_DUPLEX = 1;
+  TALKBACK_DUPLEX_MODE_FULL_DUPLEX = 2;
+}
+
+message DoorbellCapabilities {
+  bool auto_reply = 1;
+  bool doorbell_volumes = 2;
+  bool button_sound = 3;
+  bool doorbell_led = 4;
+  bool chime_settings = 5;
+  bool hardwired_chime = 6;
 }
 
 message CameraAudioAsset {
@@ -269,7 +286,60 @@ message CameraControlCommand {
     PlayQuickReply play_quick_reply = 5;
     PlayChime play_chime = 6;
     GetCameraSnapshot get_snapshot = 7;
+    GetDoorbellSettings get_doorbell_settings = 8;
+    SetDoorbellSettings set_doorbell_settings = 9;
+    GetChimeSettings get_chime_settings = 10;
+    SetChimeSettings set_chime_settings = 11;
   }
+}
+
+message DoorbellAutoReply {
+  bool enabled = 1;
+  string file_id = 2;
+  uint32 timeout_secs = 3;
+}
+
+message GetDoorbellSettings {
+  string source_id = 1;
+}
+
+message SetDoorbellSettings {
+  string source_id = 1;
+  optional DoorbellAutoReply auto_reply = 2;
+  optional uint32 talk_and_reply_volume = 3;
+  optional uint32 visitor_volume = 4;
+  optional uint32 speaker_volume = 5;
+  optional bool button_sound_enabled = 6;
+  optional bool indicator_led_enabled = 7;
+}
+
+enum HardwiredChimeType {
+  HARDWIRED_CHIME_TYPE_UNSPECIFIED = 0;
+  HARDWIRED_CHIME_TYPE_NONE = 1;
+  HARDWIRED_CHIME_TYPE_MECHANICAL = 2;
+  HARDWIRED_CHIME_TYPE_DIGITAL_NEGATIVE = 3;
+  HARDWIRED_CHIME_TYPE_DIGITAL_POSITIVE = 4;
+}
+
+message ChimeEventRule {
+  string event_kind = 1;
+  bool enabled = 2;
+  int32 music_id = 3;
+}
+
+message GetChimeSettings {
+  string source_id = 1;
+  optional string chime_id = 2;
+}
+
+message SetChimeSettings {
+  string source_id = 1;
+  optional string chime_id = 2;
+  optional uint32 volume = 3;
+  optional bool led_enabled = 4;
+  optional uint32 silent_secs = 5;
+  repeated ChimeEventRule event_rules = 6;
+  optional HardwiredChimeType hardwired_chime_type = 7;
 }
 
 message GetCameraSnapshot {
@@ -2982,6 +3052,7 @@ message TalkbackCommand {
   oneof action {
     StartTalkback start = 1;
     StopTalkback stop = 2;
+    ForceStopTalkback force_stop = 3;
   }
 }
 
@@ -2992,6 +3063,9 @@ message StartTalkback {
 }
 
 message StopTalkback {}
+
+// Administrator recovery command that clears any active talkback session.
+message ForceStopTalkback {}
 
 message TalkbackTarget {
   oneof selection {
@@ -3190,9 +3264,32 @@ message Ok {
     CloudNotificationResult cloud_notification_result = 52;
     McpAccessResult mcp_access_result = 53;
     CameraSnapshotResult camera_snapshot_result = 54;
+    DoorbellSettingsResult doorbell_settings_result = 55;
+    ChimeSettingsResult chime_settings_result = 56;
   }
   reserved 17, 18;
   reserved "recording_activity_result", "live_session_result";
+}
+
+message DoorbellSettingsResult {
+  string source_id = 1;
+  optional DoorbellAutoReply auto_reply = 2;
+  optional uint32 talk_and_reply_volume = 3;
+  optional uint32 visitor_volume = 4;
+  optional uint32 speaker_volume = 5;
+  optional bool button_sound_enabled = 6;
+  optional bool indicator_led_enabled = 7;
+}
+
+message ChimeSettingsResult {
+  string source_id = 1;
+  optional string chime_id = 2;
+  optional string display_name = 3;
+  optional uint32 volume = 4;
+  optional bool led_enabled = 5;
+  optional uint32 silent_secs = 6;
+  repeated ChimeEventRule event_rules = 7;
+  HardwiredChimeType hardwired_chime_type = 8;
 }
 
 message CameraSnapshotResult {

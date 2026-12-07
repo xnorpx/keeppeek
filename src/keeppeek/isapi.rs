@@ -29,21 +29,26 @@ impl KeepPeekLoop {
         )?);
         Ok(())
     }
-    pub(super) fn commit_isapi_change(&self, change: KeepPeekEvent) -> anyhow::Result<()> {
-        let events = self
-            .events
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("ISAPI callback event storage is unavailable"))?;
+    pub(super) fn commit_isapi_change(&mut self, change: KeepPeekEvent) -> anyhow::Result<()> {
+        let Some(events) = self.events.clone() else {
+            anyhow::bail!("ISAPI callback event storage is unavailable");
+        };
         let (event, trigger) = match change {
             KeepPeekEvent::TimelineEventStarted { event } => {
+                if self.doorbell_dedup.should_skip(&event) {
+                    return Ok(());
+                }
                 events.insert((*event).clone())?;
+                self.doorbell_dedup.record_accepted(&event);
                 (*event, Trigger::EventCreated)
             }
             KeepPeekEvent::TimelineEventImages { event, images } => {
-                if self.privacy_active(&event.camera_id) {
+                if self.privacy_active(&event.camera_id) || self.doorbell_dedup.should_skip(&event)
+                {
                     return Ok(());
                 }
                 let event = events.commit_native_images(*event, &images)?;
+                self.doorbell_dedup.record_accepted(&event);
                 let trigger = if event.revision == 1 {
                     Trigger::EventCreated
                 } else {
@@ -56,7 +61,7 @@ impl KeepPeekLoop {
                 event_id,
                 jpeg,
             } => {
-                if self.privacy_active(&camera_id) {
+                if self.privacy_active(&camera_id) || self.doorbell_dedup.is_suppressed(&event_id) {
                     return Ok(());
                 }
                 events.save_thumbnail(&camera_id, &event_id, &jpeg)?;

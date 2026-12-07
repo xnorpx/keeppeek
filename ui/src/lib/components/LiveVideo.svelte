@@ -263,6 +263,16 @@
 				? livePeer.talkbackError
 				: null
 	);
+	let halfDuplexTalkback = $derived(audioAssets?.talkbackDuplex === 'half');
+	let talkbackButtonTitle = $derived(
+		talkbackActive
+			? halfDuplexTalkback
+				? 'Stop talkback (half-duplex)'
+				: 'Stop talkback'
+			: halfDuplexTalkback
+				? 'Talkback (half-duplex)'
+				: 'Talkback'
+	);
 	let cameraControlSurfaceClass = $derived(
 		digitalZoom
 			? 'border border-hairline-strong bg-surface/95 text-foreground shadow-sm hover:bg-accent focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50'
@@ -302,6 +312,17 @@
 				? livePeer.playQuickReply(cameraId, assetId)
 				: livePeer.playChime(cameraId, assetId)
 		);
+	}
+
+	let canForceStopTalkback = $derived(
+		talkbackControls &&
+			typeof livePeer.forceStopTalkback === 'function' &&
+			activeTalkbackError !== null &&
+			/\b(owned|already|busy|active|session)\b/i.test(activeTalkbackError)
+	);
+
+	function forceStopTalkback(): Promise<void> {
+		return runCameraCommand(() => livePeer.forceStopTalkback());
 	}
 
 	function toggleTalkback(): Promise<void> {
@@ -828,6 +849,15 @@
 					: 'top-10'}"
 		>
 			<p role="status" class="min-w-0 flex-1">{activeTalkbackError}</p>
+			{#if canForceStopTalkback}
+				<button
+					type="button"
+					class="shrink-0 rounded-xs border border-destructive/40 px-1.5 py-0.5 text-[11px] font-medium hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					onclick={() => void forceStopTalkback()}
+				>
+					Force stop
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="grid size-5 shrink-0 place-items-center rounded-xs hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -880,8 +910,10 @@
 						<button
 							type="button"
 							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-sm"
-							aria-label={talkbackActive ? `Stop talkback to ${cameraId}` : `Talk to ${cameraId}`}
-							title={talkbackActive ? 'Stop talkback' : 'Talkback'}
+							aria-label={talkbackActive
+								? `Stop talkback to ${cameraId}${halfDuplexTalkback ? ' (half-duplex)' : ''}`
+								: `Talk to ${cameraId}${halfDuplexTalkback ? ' (half-duplex)' : ''}`}
+							title={talkbackButtonTitle}
 							disabled={status !== 'live'}
 							onclick={() => void toggleTalkback()}
 						>

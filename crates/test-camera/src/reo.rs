@@ -588,6 +588,8 @@ struct BaichuanCamera {
     channel_count: u8,
     talk_channel: Option<u8>,
     received_talk_frames: u32,
+    half_duplex_talk: bool,
+    drop_talk_reset_ack: bool,
     main_source: VideoSource,
     sub_source: VideoSource,
 }
@@ -605,6 +607,8 @@ impl BaichuanCamera {
             channel_count: 1,
             talk_channel: None,
             received_talk_frames: 0,
+            half_duplex_talk: false,
+            drop_talk_reset_ack: false,
             main_source: main,
             sub_source: sub,
         }
@@ -646,11 +650,15 @@ impl BaichuanCamera {
             }
             COMMAND_TALK_CAPABILITIES if header.is_modern() => {
                 self.require_talk_channel(header)?;
-                self.queue_talk_xml(
-                    COMMAND_TALK_CAPABILITIES,
-                    channel_id(header),
-                    "<body><TalkAbility version=\"1.1\"><duplexList><duplex>fullDuplex</duplex></duplexList><audioStreamModeList><audioStreamMode>speaker</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>640</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>",
-                )
+                let duplex = if self.half_duplex_talk {
+                    "halfDuplex"
+                } else {
+                    "fullDuplex"
+                };
+                let xml = format!(
+                    "<body><TalkAbility version=\"1.1\"><duplexList><duplex>{duplex}</duplex></duplexList><audioStreamModeList><audioStreamMode>speaker</audioStreamMode></audioStreamModeList><audioConfigList><audioConfig><audioType>adpcm</audioType><sampleRate>16000</sampleRate><samplePrecision>16</samplePrecision><lengthPerEncoder>640</lengthPerEncoder><soundTrack>mono</soundTrack></audioConfig></audioConfigList></TalkAbility></body>"
+                );
+                self.queue_talk_xml(COMMAND_TALK_CAPABILITIES, channel_id(header), &xml)
             }
             COMMAND_TALK_CONFIG if header.is_modern() => {
                 let channel = channel_id(header);
@@ -671,6 +679,10 @@ impl BaichuanCamera {
             }
             COMMAND_TALK_RESET if header.is_modern() => {
                 self.require_talk_channel(header)?;
+                if self.drop_talk_reset_ack {
+                    // Simulate a stuck backchannel requiring transport disconnect for recovery.
+                    return Ok(());
+                }
                 self.talk_channel = None;
                 self.queue_talk_xml(COMMAND_TALK_RESET, channel_id(header), "<body/>")
             }
@@ -1086,5 +1098,29 @@ mod tests {
             .handle_message(header(COMMAND_TALK_RESET, channel, 2), &[])
             .unwrap();
         assert_eq!(camera.talk_channel, None);
+    }
+
+    #[test]
+    fn fake_talkback_supports_half_duplex_and_stuck_reset_simulation() {
+        let mut camera = camera();
+        camera.authenticated = true;
+        camera.half_duplex_talk = true;
+        camera.drop_talk_reset_ack = true;
+        let channel = 0;
+        camera
+            .handle_message(header(COMMAND_STREAM, channel, 2), &[])
+            .unwrap();
+        let _ = camera.take_outbox();
+        camera
+            .handle_message(header(COMMAND_TALK_CAPABILITIES, channel, 2), &[])
+            .unwrap();
+        let packets = camera.take_outbox();
+        assert_eq!(packets.len(), 1);
+        camera
+            .handle_message(header(COMMAND_TALK_RESET, channel, 2), &[])
+            .unwrap();
+        // Reset ACK suppressed: talk channel stays stuck until transport closes/unsubscribes.
+        assert_eq!(camera.talk_channel, Some(channel));
+        assert!(camera.take_outbox().is_empty());
     }
 }

@@ -24,9 +24,12 @@ import {
 	SourceSessionRemovedSchema,
 	SubscriptionResultSchema,
 	SubscriptionStreamStateSchema,
+	TalkbackDuplexMode,
 	TalkbackStateSchema,
 	type LiveQualityDiagnostics,
-	type Notification
+	type Notification,
+	type Ok,
+	type Request
 } from './proto/webrtc_pb';
 
 const api = vi.hoisted(() => ({
@@ -71,6 +74,7 @@ class FakeDataChannel {
 	readonly mediaSubscriptionIds: string[] = [];
 	delayTalkbackStart = false;
 	replyToTalkbackStart?: () => void;
+	onRequest?: (req: Request) => Ok | null;
 
 	constructor(
 		readonly label: string,
@@ -134,6 +138,7 @@ class FakeDataChannel {
 						})
 					}
 				: undefined;
+		const override = this.onRequest?.(request) ?? null;
 		const response = create(ControlEnvelopeSchema, {
 			message: {
 				case: 'response',
@@ -146,7 +151,7 @@ class FakeDataChannel {
 							? { case: 'error', value: { message: 'Stream capacity reached' } }
 							: {
 									case: 'ok',
-									value: create(OkSchema, { result })
+									value: override ?? create(OkSchema, { result })
 								}
 				})
 			}
@@ -2707,6 +2712,93 @@ describe('LivePeer', () => {
 		await peer.startTalkback({ all: true });
 		expect(peer.isTalkbackActiveFor('front-door')).toBe(true);
 		expect(peer.isTalkbackActiveFor('side-door')).toBe(true);
+		await peer.close();
+	});
+
+	it('maps duplex & doorbell flags, evicts on force-stop notification, and invokes doorbell/chime settings RPCs', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'doorbell-ctrl',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		const connection = FakePeerConnection.latest!;
+		connection.channels[0].onmessage?.(
+			notification({
+				case: 'initialCapabilities',
+				value: create(ServerCapabilitiesSchema, {
+					accessSession: { role: AccessRole.ADMINISTRATOR },
+					cameras: [
+						{
+							sourceId: 'front-door',
+							deviceCapabilities: {
+								twoWayAudio: true,
+								talkbackDuplex: TalkbackDuplexMode.HALF_DUPLEX,
+								quickReplies: [{ assetId: '1', displayName: 'Leave package' }],
+								chimes: [{ assetId: 'c1', displayName: 'Hallway' }],
+								doorbell: {
+									autoReply: true,
+									doorbellVolumes: true,
+									buttonSound: true,
+									doorbellLed: true,
+									chimeSettings: true,
+									hardwiredChime: true
+								}
+							}
+						}
+					]
+				})
+			})
+		);
+
+		expect(peer.cameraAudioAssets['front-door']?.talkbackDuplex).toBe('half');
+		expect(peer.cameraAudioAssets['front-door']?.doorbell).toEqual({
+			autoReply: true,
+			doorbellVolumes: true,
+			buttonSound: true,
+			doorbellLed: true,
+			chimeSettings: true,
+			hardwiredChime: true
+		});
+
+		const sender = { replaceTrack: vi.fn(async () => undefined) };
+		Object.defineProperty(connection.transceivers[0], 'sender', { value: sender });
+		const track = { kind: 'audio', stop: vi.fn() } as unknown as MediaStreamTrack;
+		vi.stubGlobal('navigator', {
+			mediaDevices: {
+				getUserMedia: vi.fn(async () => ({
+					getTracks: () => [track],
+					getAudioTracks: () => [track]
+				}))
+			}
+		});
+
+		await peer.startTalkback({ sourceId: 'front-door' });
+		expect(peer.talkbackActive).toBe(true);
+		connection.channels[0].onmessage?.(
+			notification({
+				case: 'talkbackState',
+				value: create(TalkbackStateSchema, {
+					ownerSessionId: 'doorbell-ctrl',
+					target: { selection: { case: 'sourceId', value: 'front-door' } },
+					activeSourceIds: [],
+					failedSourceIds: ['front-door']
+				})
+			})
+		);
+		expect(peer.talkbackActive).toBe(false);
+		expect(peer.talkbackError).toContain('released');
+
+		connection.channels[0].onRequest = (req) => {
+			if (req.command.case === 'talkbackCommand' && req.command.value.action.case === 'forceStop') {
+				return create(OkSchema, { result: { case: undefined, value: undefined } });
+			}
+			return null;
+		};
+
+		await peer.forceStopTalkback();
 		await peer.close();
 	});
 });

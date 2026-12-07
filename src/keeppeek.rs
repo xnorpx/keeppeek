@@ -20,7 +20,7 @@ use crate::{
 use recording::{PendingCameraRecording, recording_request_state};
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::IpAddr,
     sync::mpsc::{self, Receiver, Sender, SyncSender},
     thread::JoinHandle,
@@ -37,6 +37,82 @@ const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) const CAMERA_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 // Allow an in-flight camera request (up to five seconds) to finish before the control deadline.
 const CAMERA_STOP_BUDGET: Duration = Duration::from_secs(6);
+const DOORBELL_PRESS_DEDUP_MS: u64 = 5_000;
+const DOORBELL_DEDUP_MAX: usize = 1024;
+
+#[derive(Default)]
+struct BoundedIdSet {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl BoundedIdSet {
+    fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if self.ids.contains(&id) {
+            return;
+        }
+        if self.ids.len() >= DOORBELL_DEDUP_MAX
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.ids.remove(&oldest);
+        }
+        self.ids.insert(id.clone());
+        self.order.push_back(id);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DoorbellPressDedup {
+    last_press_ms: HashMap<String, i64>,
+    camera_order: VecDeque<String>,
+    accepted_ids: BoundedIdSet,
+    suppressed_ids: BoundedIdSet,
+}
+
+impl DoorbellPressDedup {
+    pub(super) fn should_skip(&mut self, event: &TimelineEvent) -> bool {
+        if event.kind != "doorbell_press" || self.accepted_ids.contains(&event.id) {
+            return false;
+        }
+        if self.suppressed_ids.contains(&event.id) {
+            return true;
+        }
+        if let Some(&last_ms) = self.last_press_ms.get(&event.camera_id)
+            && event.start_time_ms.abs_diff(last_ms) < DOORBELL_PRESS_DEDUP_MS
+        {
+            self.suppressed_ids.insert(event.id.clone());
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn record_accepted(&mut self, event: &TimelineEvent) {
+        if event.kind != "doorbell_press" {
+            return;
+        }
+        self.accepted_ids.insert(event.id.clone());
+        if let Some(last_ms) = self.last_press_ms.get_mut(&event.camera_id) {
+            *last_ms = (*last_ms).max(event.start_time_ms);
+            return;
+        }
+        if self.last_press_ms.len() >= DOORBELL_DEDUP_MAX
+            && let Some(oldest) = self.camera_order.pop_front()
+        {
+            self.last_press_ms.remove(&oldest);
+        }
+        self.last_press_ms
+            .insert(event.camera_id.clone(), event.start_time_ms);
+        self.camera_order.push_back(event.camera_id.clone());
+    }
+
+    pub(super) fn is_suppressed(&self, event_id: &str) -> bool {
+        self.suppressed_ids.contains(event_id)
+    }
+}
 
 pub(crate) type ProfileApplicationResult =
     anyhow::Result<Vec<crate::profiles::CameraRuntimeApplication>>;
@@ -581,6 +657,7 @@ pub struct KeepPeekLoop {
         std::sync::Arc<std::sync::RwLock<crate::profiles::RuntimeProfileStatus>>,
     next_recording_status_check: std::time::Instant,
     recording_status_cursor: Option<String>,
+    doorbell_dedup: DoorbellPressDedup,
 }
 
 impl KeepPeekLoop {
@@ -630,6 +707,7 @@ impl KeepPeekLoop {
             )),
             next_recording_status_check: std::time::Instant::now(),
             recording_status_cursor: None,
+            doorbell_dedup: DoorbellPressDedup::default(),
         }
     }
 
@@ -2180,7 +2258,8 @@ impl KeepPeekLoop {
             }
             KeepPeekEvent::TimelineEventStarted { event } => {
                 let event = *event;
-                if self.privacy_active(&event.camera_id) {
+                if self.privacy_active(&event.camera_id) || self.doorbell_dedup.should_skip(&event)
+                {
                     return;
                 }
                 if let Some(storage) = &self.storage {
@@ -2193,6 +2272,7 @@ impl KeepPeekLoop {
                     if let Err(error) = events.insert(event.clone()) {
                         tracing::warn!(%event_id, %camera_id, %kind, %error, "unable to store camera event");
                     } else {
+                        self.doorbell_dedup.record_accepted(&event);
                         self.publish_event_revision(
                             &event,
                             Trigger::EventCreated,
@@ -2204,7 +2284,8 @@ impl KeepPeekLoop {
                 }
             }
             KeepPeekEvent::TimelineEventImages { event, images } => {
-                if self.privacy_active(&event.camera_id) {
+                if self.privacy_active(&event.camera_id) || self.doorbell_dedup.should_skip(&event)
+                {
                     return;
                 }
                 if let Some(storage) = &self.storage {
@@ -2213,6 +2294,7 @@ impl KeepPeekLoop {
                 if let Some(events) = self.events.clone() {
                     match events.commit_native_images(*event, &images) {
                         Ok(event) => {
+                            self.doorbell_dedup.record_accepted(&event);
                             let attachment_path = events
                                 .thumbnail_path(&event.camera_id, &event.id)
                                 .ok()
@@ -2277,7 +2359,7 @@ impl KeepPeekLoop {
                 event_id,
                 jpeg,
             } => {
-                if self.privacy_active(&camera_id) {
+                if self.privacy_active(&camera_id) || self.doorbell_dedup.is_suppressed(&event_id) {
                     return;
                 }
                 if let Some(events) = self.events.clone() {
@@ -4062,5 +4144,80 @@ mod tests {
         let updated = recorder.stream_statuses.get(&ip).unwrap();
         assert!(updated.errors.is_empty());
         assert!(updated.connected.is_empty());
+    }
+
+    #[test]
+    fn doorbell_press_dedup_suppresses_cross_protocol_duplicates_without_blocking_motion() {
+        let mut loop_ = KeepPeekLoop::new(Shutdown::new(), None);
+        let make = |camera_id: &str, id: &str, kind: &str, ts: i64| TimelineEvent {
+            id: id.to_owned(),
+            revision: 1,
+            camera_id: camera_id.to_owned(),
+            stream: None,
+            source: crate::storage::metadata::EventSource::Camera,
+            kind: kind.to_owned(),
+            start_time_ms: ts,
+            end_time_ms: Some(ts),
+            confidence: None,
+            bbox: None,
+            bbox_attachment_id: None,
+            zone: None,
+            text: None,
+            payload: None,
+            attachments: Vec::new(),
+            canonical_attachment_id: None,
+            icon_key: String::new(),
+            rejected_icon_key: None,
+            thumbnail_filename: None,
+        };
+        let first = make("front-door", "bc-1", "doorbell_press", 10_000);
+        let dup_onvif = make("front-door", "onvif-1", "doorbell_press", 11_200);
+        let motion = make("front-door", "motion-1", "motion", 11_300);
+        let next_press = make("front-door", "bc-2", "doorbell_press", 16_000);
+
+        // Unpersisted press (storage failure) must not populate the dedup watermark.
+        assert!(!loop_.doorbell_dedup.should_skip(&first));
+        assert!(!loop_.doorbell_dedup.should_skip(&dup_onvif));
+        assert!(!loop_.doorbell_dedup.is_suppressed("onvif-1"));
+
+        // Once persisted, same-ID updates remain allowed while distinct duplicates are suppressed.
+        assert!(!loop_.doorbell_dedup.should_skip(&first));
+        loop_.doorbell_dedup.record_accepted(&first);
+        assert!(!loop_.doorbell_dedup.should_skip(&first));
+        assert!(loop_.doorbell_dedup.should_skip(&dup_onvif));
+        assert!(loop_.doorbell_dedup.is_suppressed("onvif-1"));
+        assert!(!loop_.doorbell_dedup.should_skip(&motion));
+        assert!(!loop_.doorbell_dedup.should_skip(&next_press));
+        loop_.doorbell_dedup.record_accepted(&next_press);
+
+        // Out-of-order earlier timestamps must not regress the monotonic watermark.
+        let earlier = make("front-door", "bc-0", "doorbell_press", 9_000);
+        assert!(!loop_.doorbell_dedup.should_skip(&earlier));
+        loop_.doorbell_dedup.record_accepted(&earlier);
+        let near_latest = make("front-door", "onvif-2", "doorbell_press", 17_000);
+        assert!(loop_.doorbell_dedup.should_skip(&near_latest));
+
+        // Extreme negative timestamps must use unsigned abs_diff without i64 overflow.
+        let min_ts = make("extreme-cam", "min-1", "doorbell_press", i64::MIN);
+        assert!(!loop_.doorbell_dedup.should_skip(&min_ts));
+        loop_.doorbell_dedup.record_accepted(&min_ts);
+        let far_future = make("extreme-cam", "max-1", "doorbell_press", 0);
+        assert!(!loop_.doorbell_dedup.should_skip(&far_future));
+
+        // FIFO capacity eviction drops only the oldest entries rather than clearing all history.
+        for idx in 0..DOORBELL_DEDUP_MAX {
+            let id = format!("fill-{idx}");
+            let cam = format!("cam-{idx}");
+            let ev = make(&cam, &id, "doorbell_press", 50_000);
+            assert!(!loop_.doorbell_dedup.should_skip(&ev));
+            loop_.doorbell_dedup.record_accepted(&ev);
+        }
+        let recent_dup = make(
+            &format!("cam-{}", DOORBELL_DEDUP_MAX - 1),
+            "recent-dup",
+            "doorbell_press",
+            51_000,
+        );
+        assert!(loop_.doorbell_dedup.should_skip(&recent_dup));
     }
 }

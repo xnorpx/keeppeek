@@ -1,7 +1,14 @@
 use super::{
     AudioConfig, AudioEncoding, BAICHUAN_PORT, Camera, CameraBrand, CameraCapabilities,
-    CameraConfig, CameraPorts, DeviceInfo, DiscoveredCamera, ImagingSettings, IrCutMode,
-    MediaProfile, PtzInfo, PtzPreset, VideoConfig, VideoEncoding,
+    CameraConfig, CameraPorts, DeviceInfo, DiscoveredCamera, DoorbellCapabilities, ImagingSettings,
+    IrCutMode, MediaProfile, PtzInfo, PtzPreset, TalkbackDuplexMode, VideoConfig, VideoEncoding,
+};
+mod doorbell;
+pub(crate) use doorbell::{
+    AUTO_REPLY_TIMEOUT_MAX_SECS, CHIME_EVENT_KIND_BYTES_MAX, CHIME_EVENT_RULES_MAX,
+    CHIME_SILENT_MAX_SECS, CHIME_VOLUME_MAX, DOORBELL_VOLUME_MAX, ReolinkAutoReply,
+    ReolinkChimeEventRule, ReolinkChimeSettings, ReolinkChimeUpdate, ReolinkDoorbellSettings,
+    ReolinkHardwiredChimeType, parse_id_value,
 };
 use reo_proto::{
     EncryptionMode, LoginParams,
@@ -56,6 +63,9 @@ pub(crate) struct ReolinkDoorbellCapabilities {
     pub quick_replies: bool,
     pub auto_reply: bool,
     pub chime: bool,
+    pub doorbell_led: bool,
+    pub chime_settings: bool,
+    pub hardwired_chime: bool,
     pub visitor_volume: Option<u8>,
     pub talk_and_reply_volume: Option<u8>,
     pub visitor_loudspeaker: Option<bool>,
@@ -64,7 +74,19 @@ pub(crate) struct ReolinkDoorbellCapabilities {
 }
 
 impl ReolinkDoorbellCapabilities {
+    pub(crate) const fn doorbell_flags(&self) -> DoorbellCapabilities {
+        DoorbellCapabilities {
+            auto_reply: self.auto_reply,
+            doorbell_volumes: self.visitor_volume.is_some() || self.talk_and_reply_volume.is_some(),
+            button_sound: self.visitor_loudspeaker.is_some(),
+            doorbell_led: self.doorbell_led,
+            chime_settings: self.chime_settings,
+            hardwired_chime: self.hardwired_chime,
+        }
+    }
+
     pub(crate) fn apply_audio_assets(self, capabilities: &mut CameraCapabilities) {
+        capabilities.doorbell = self.doorbell_flags();
         let asset = |(asset_id, display_name)| super::CameraAudioAsset {
             asset_id,
             display_name,
@@ -1139,11 +1161,21 @@ impl ReolinkClient {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn get_doorbell_capabilities(
         &self,
         channel: u32,
         username: &str,
     ) -> anyhow::Result<ReolinkDoorbellCapabilities> {
+        let ability = self.get_ability_for_channel(username, channel)?;
+        Ok(self.get_doorbell_capabilities_with_ability(channel, Some(ability)))
+    }
+
+    fn get_doorbell_capabilities_with_ability(
+        &self,
+        channel: u32,
+        ability: Option<CameraCapabilities>,
+    ) -> ReolinkDoorbellCapabilities {
         let events = self
             .api_call("GetEvents", Some(serde_json::json!({ "channel": channel })))
             .ok();
@@ -1175,6 +1207,12 @@ impl ReolinkClient {
                 .and_then(Value::as_u64)
                 .and_then(|value| u8::try_from(value).ok())
         };
+        let visitor_volume = volume("visitorVolume");
+        let talk_and_reply_volume = volume("talkAndReplyVolume");
+        let visitor_loudspeaker = audio_config
+            .and_then(|cfg| cfg.get("visitorLoudspeaker"))
+            .and_then(Value::as_u64)
+            .map(|value| value != 0);
         let auto_reply = self
             .api_call(
                 "GetAutoReply",
@@ -1187,20 +1225,30 @@ impl ReolinkClient {
                         config.is_object() && reply_channel_matches(config, channel)
                     })
             });
-        let ability = self.get_ability_for_channel(username, channel)?;
-        Ok(ReolinkDoorbellCapabilities {
+        let assets = self.get_audio_assets(channel);
+        let hardwired_chime = self.hardwired_chime_supported(channel);
+        let has_doorbell_evidence = visitor_events
+            || auto_reply
+            || visitor_volume.is_some()
+            || talk_and_reply_volume.is_some()
+            || visitor_loudspeaker.is_some()
+            || assets.chime
+            || assets.quick_replies
+            || hardwired_chime;
+        let doorbell_led = has_doorbell_evidence && self.doorbell_led_supported(channel);
+        ReolinkDoorbellCapabilities {
             visitor_events,
             auto_reply,
-            visitor_volume: volume("visitorVolume"),
-            talk_and_reply_volume: volume("talkAndReplyVolume"),
-            visitor_loudspeaker: audio_config
-                .and_then(|cfg| cfg.get("visitorLoudspeaker"))
-                .and_then(Value::as_u64)
-                .map(|value| value != 0),
-            audio: ability.audio || self.enc_reports_audio(channel),
-            talkback: ability.two_way_audio,
-            ..self.get_audio_assets(channel)
-        })
+            doorbell_led,
+            chime_settings: assets.chime,
+            hardwired_chime,
+            visitor_volume,
+            talk_and_reply_volume,
+            visitor_loudspeaker,
+            audio: ability.as_ref().is_some_and(|a| a.audio) || self.enc_reports_audio(channel),
+            talkback: ability.is_some_and(|a| a.two_way_audio),
+            ..assets
+        }
     }
 
     pub(crate) fn get_audio_output_capabilities(
@@ -1209,13 +1257,7 @@ impl ReolinkClient {
         username: &str,
     ) -> ReolinkDoorbellCapabilities {
         let ability = self.get_ability_for_channel(username, channel).ok();
-        let audio = ability.as_ref().is_some_and(|ability| ability.audio)
-            || self.enc_reports_audio(channel);
-        ReolinkDoorbellCapabilities {
-            audio,
-            talkback: ability.is_some_and(|ability| ability.two_way_audio),
-            ..self.get_audio_assets(channel)
-        }
+        self.get_doorbell_capabilities_with_ability(channel, ability)
     }
 
     fn enc_reports_audio(&self, channel: u32) -> bool {
@@ -1390,6 +1432,8 @@ impl ReolinkClient {
             two_way_audio,
             quick_replies: Vec::new(),
             chimes: Vec::new(),
+            talkback_duplex: TalkbackDuplexMode::Unknown,
+            doorbell: DoorbellCapabilities::default(),
         })
     }
 
@@ -2164,17 +2208,16 @@ impl ReolinkClient {
         let ir_mode = client.get_ir_lights(0).ok();
         let presets = client.get_ptz_presets(0).unwrap_or_default();
         let mut capabilities = client.get_ability(&config.username).unwrap_or_default();
-        if let Ok(doorbell) = client.get_doorbell_capabilities(0, &config.username) {
-            tracing::debug!(
-                visitor_events = doorbell.visitor_events,
-                talkback = doorbell.talkback,
-                quick_replies = doorbell.quick_replies,
-                auto_reply = doorbell.auto_reply,
-                chime = doorbell.chime,
-                "Reolink doorbell capabilities"
-            );
-            doorbell.apply_audio_assets(&mut capabilities);
-        }
+        let doorbell = client.get_doorbell_capabilities_with_ability(0, Some(capabilities.clone()));
+        tracing::debug!(
+            visitor_events = doorbell.visitor_events,
+            talkback = doorbell.talkback,
+            quick_replies = doorbell.quick_replies,
+            auto_reply = doorbell.auto_reply,
+            chime = doorbell.chime,
+            "Reolink doorbell capabilities"
+        );
+        doorbell.apply_audio_assets(&mut capabilities);
 
         if profiles
             .first()

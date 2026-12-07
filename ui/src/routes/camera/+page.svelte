@@ -7,6 +7,7 @@
 	import CameraConfigurationEditor from '$lib/components/CameraConfigurationEditor.svelte';
 	import CameraCatalogEvidence from '$lib/components/CameraCatalogEvidence.svelte';
 	import CameraOverview from '$lib/components/CameraOverview.svelte';
+	import DoorbellSettingsPanel from '$lib/components/DoorbellSettingsPanel.svelte';
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
 	import PrivacyScheduleEditor from '$lib/components/PrivacyScheduleEditor.svelte';
 	import PrivacyStatus from '$lib/components/PrivacyStatus.svelte';
@@ -103,6 +104,7 @@
 	let mobileMode = $state<MobileCameraMode>('live');
 	let catalogLookupSequence = 0;
 	let activeSection = $state('overview');
+	let administrator = $state(false);
 	let cameraId = $derived(
 		page.url.searchParams.get('camera')?.trim() || page.url.searchParams.get('id')?.trim() || ''
 	);
@@ -179,6 +181,33 @@
 			: livePeer.talkbackActive
 	);
 	let talkbackError = $derived(livePeer.talkbackError);
+	let doorbellCapabilities = $derived(
+		livePeer.cameraAudioAssets?.[cameraId]?.doorbell ??
+			(camera?.capabilities?.doorbell
+				? {
+						autoReply: camera.capabilities.doorbell.auto_reply,
+						doorbellVolumes: camera.capabilities.doorbell.doorbell_volumes,
+						buttonSound: camera.capabilities.doorbell.button_sound,
+						doorbellLed: camera.capabilities.doorbell.doorbell_led,
+						chimeSettings: camera.capabilities.doorbell.chime_settings,
+						hardwiredChime: camera.capabilities.doorbell.hardwired_chime
+					}
+				: undefined)
+	);
+	let doorbellQuickReplies = $derived(
+		livePeer.cameraAudioAssets?.[cameraId]?.quickReplies ??
+			(camera?.quick_replies ?? []).map((asset) => ({
+				id: asset.asset_id,
+				label: asset.display_name
+			}))
+	);
+	let doorbellChimes = $derived(
+		livePeer.cameraAudioAssets?.[cameraId]?.chimes ??
+			(camera?.chimes ?? []).map((asset) => ({
+				id: asset.asset_id,
+				label: asset.display_name
+			}))
+	);
 	async function toggleTalkback(): Promise<void> {
 		if (!camera) return;
 		if (talkbackActive) {
@@ -293,12 +322,19 @@
 		} catch {
 			playbackPreferences = defaultPlaybackPreferences();
 		}
+		const closeAccessState =
+			typeof controlClient.onAccessState === 'function'
+				? controlClient.onAccessState((state) => {
+						administrator = state.session?.role === 'administrator';
+					})
+				: () => {};
 		const releasePeer = livePeer.hold();
 		const media = window.matchMedia('(max-width: 767px)');
 		const update = () => (mobileViewport = media.matches);
 		update();
 		media.addEventListener('change', update);
 		return () => {
+			closeAccessState();
 			media.removeEventListener('change', update);
 			releasePeer();
 		};
@@ -1602,6 +1638,22 @@
 								/>
 							{/if}
 						{/key}
+					</div>
+				{/if}
+				{#if doorbellCapabilities}
+					<div class="mt-4">
+						<DoorbellSettingsPanel
+							{cameraId}
+							capabilities={doorbellCapabilities}
+							quickReplies={doorbellQuickReplies}
+							chimes={doorbellChimes}
+							canEdit={administrator}
+							ongetdoorbell={(sourceId) => controlClient.getDoorbellSettings(sourceId)}
+							onsetdoorbell={(sourceId, update) =>
+								controlClient.setDoorbellSettings(sourceId, update)}
+							ongetchime={(sourceId, chimeId) => controlClient.getChimeSettings(sourceId, chimeId)}
+							onsetchime={(sourceId, update) => controlClient.setChimeSettings(sourceId, update)}
+						/>
 					</div>
 				{/if}
 			</section>
