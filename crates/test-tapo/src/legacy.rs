@@ -439,7 +439,8 @@ fn execute_ds(
         .and_then(|p| p.get("request"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let expected_tag = legacy_tapo_tag(&ctx.hashed_pw, &ctx.cnonce, encrypted_b64, seq);
+    let wire_json = std::str::from_utf8(&req.body)?;
+    let expected_tag = legacy_tapo_tag(&ctx.hashed_pw, &ctx.cnonce, wire_json, seq);
     let supplied_tag = req.header("tapo_tag").unwrap_or_default();
     if !ct_eq_str(supplied_tag, &expected_tag) {
         return Ok((

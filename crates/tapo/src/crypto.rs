@@ -431,6 +431,14 @@ impl fmt::Debug for KeyExchangeParams {
 /// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or
 /// [`ErrorKind::MalformedResponse`] if `nonce` is missing or empty.
 pub fn parse_key_exchange(header: &str) -> Result<KeyExchangeParams, Error> {
+    let trimmed = header.trim();
+    if !trimmed.is_empty() && !trimmed.contains('=') {
+        return Ok(KeyExchangeParams {
+            nonce: trimmed.trim_matches('"').to_owned(),
+            username: "admin".to_owned(),
+            algorithm: HashAlgorithm::Md5,
+        });
+    }
     let mut nonce: Option<String> = None;
     let mut username: Option<String> = None;
     let mut algorithm = HashAlgorithm::Md5;

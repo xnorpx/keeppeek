@@ -604,7 +604,15 @@ fn negotiate_digest_and_key_exchange(
     let mut auth_header: Option<Zeroizing<String>> = None;
     for attempt in 0..AUTH_ATTEMPTS_MAX {
         write_stream_post(stream, config, target, auth_header.as_ref(), deadline)?;
-        let (head, trailing) = read_http_response_head(stream, &*config.cancelled, deadline)?;
+        let (head, trailing) = match read_http_response_head(stream, &*config.cancelled, deadline) {
+            Ok(pair) => pair,
+            Err(err) if matches!(err.kind(), ErrorKind::Transport) && attempt > 0 => {
+                *stream = reconnect_media_stream(config)?;
+                write_stream_post(stream, config, target, auth_header.as_ref(), deadline)?;
+                read_http_response_head(stream, &*config.cancelled, deadline)?
+            }
+            Err(err) => return Err(err),
+        };
         if head.status == 200 {
             let kx = head
                 .key_exchange
@@ -643,8 +651,18 @@ fn negotiate_digest_and_key_exchange(
         );
         ctx.set_custom_cnonce(cnonce);
         auth_header = Some(Zeroizing::new(parsed.respond(&ctx)?.to_string()));
+        if head.connection_close {
+            *stream = reconnect_media_stream(config)?;
+        }
     }
     Err(Error::new(ErrorKind::InvalidMediaSecret))
+}
+
+fn reconnect_media_stream(config: &MediaClientConfig) -> Result<TcpStream, Error> {
+    let stream = TcpStream::connect_timeout(&config.addr, CONNECT_TIMEOUT)?;
+    let _ = stream.set_read_timeout(Some(IO_POLL_SLICE));
+    let _ = stream.set_write_timeout(Some(IO_POLL_SLICE));
+    Ok(stream)
 }
 
 fn write_stream_post(
@@ -691,6 +709,7 @@ struct HttpResponseHead {
     www_auth: Option<String>,
     key_exchange: Option<String>,
     content_type: Option<String>,
+    connection_close: bool,
 }
 
 fn read_http_response_head(
@@ -741,6 +760,7 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
     let mut www_auth = None;
     let mut key_exchange = None;
     let mut content_type = None;
+    let mut connection_close = resp.version == Some(0);
     for header in resp.headers {
         let val = std::str::from_utf8(header.value)
             .map(str::trim)
@@ -751,6 +771,8 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
             key_exchange = Some(val.to_owned());
         } else if header.name.eq_ignore_ascii_case("content-type") {
             content_type = Some(val.to_owned());
+        } else if header.name.eq_ignore_ascii_case("connection") {
+            connection_close = val.eq_ignore_ascii_case("close");
         }
     }
     Ok(HttpResponseHead {
@@ -758,6 +780,7 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
         www_auth,
         key_exchange,
         content_type,
+        connection_close,
     })
 }
 

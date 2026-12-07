@@ -570,7 +570,7 @@ fn tls12_x509_v1_cert_supported_by_pin_and_insecure_local() {
     let addr = listener.local_addr().unwrap();
 
     let server = thread::spawn(move || {
-        for _ in 0..4 {
+        for _ in 0..6 {
             let (tcp, _) = listener.accept().unwrap();
             let cfg = Arc::clone(&server_cfg);
             thread::spawn(move || {

@@ -528,9 +528,11 @@ impl WorkerState {
                 Ok(val) => return Ok(val),
                 Err(err) => {
                     self.handle_failure(&err);
+                    let retryable_err =
+                        err.is_session_expired() || matches!(err.kind(), ErrorKind::Transport);
                     let can_retry = attempt + 1 < max_attempts
                         && idempotency == RequestIdempotency::IdempotentRead
-                        && err.is_session_expired();
+                        && retryable_err;
                     last_err = err;
                     if !can_retry {
                         return Err(last_err);

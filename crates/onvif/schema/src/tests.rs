@@ -813,3 +813,39 @@ fn operation_create_pullpoint_subscription() {
         "http://192.168.88.108/onvif/Subscription?Idx=5"
     );
 }
+
+#[test]
+fn profile_accepts_empty_analytics_module_and_rule_without_parameters() {
+    let ser = r#"<?xml version="1.0" encoding="utf-8"?>
+        <tt:Profile token="profile_1" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <tt:Name>mainStream</tt:Name>
+            <tt:VideoAnalyticsConfiguration token="vac_1">
+                <tt:Name>VideoAnalytics</tt:Name>
+                <tt:UseCount>1</tt:UseCount>
+                <tt:AnalyticsEngineConfiguration>
+                    <tt:AnalyticsModule Name="MyCellMotionModule" Type="tt:CellMotionEngine">
+                        <tt:Parameters />
+                    </tt:AnalyticsModule>
+                    <tt:AnalyticsModule />
+                </tt:AnalyticsEngineConfiguration>
+                <tt:RuleEngineConfiguration>
+                    <tt:Rule Name="MyMotionDetectorRule" Type="tt:CellMotionDetector">
+                        <tt:Parameters />
+                    </tt:Rule>
+                    <tt:Rule />
+                </tt:RuleEngineConfiguration>
+            </tt:VideoAnalyticsConfiguration>
+        </tt:Profile>
+        "#;
+
+    let des: tt::Profile = yaserde::de::from_str(ser).unwrap();
+    let vac = des.video_analytics_configuration.unwrap();
+    assert_eq!(vac.analytics_engine_configuration.analytics_module.len(), 2);
+    assert!(
+        vac.analytics_engine_configuration.analytics_module[1]
+            .parameters
+            .is_none()
+    );
+    assert_eq!(vac.rule_engine_configuration.rule.len(), 2);
+    assert!(vac.rule_engine_configuration.rule[1].parameters.is_none());
+}

@@ -583,7 +583,10 @@ fn unwrap_single_child_item(item: &Value) -> Result<Value, Error> {
             extract_suspension_secs(item),
         ));
     }
-    if let Some(inner) = item.pointer("/result/response_data") {
+    if let Some(inner) = item
+        .pointer("/result/response_data")
+        .or_else(|| item.pointer("/result/responseData"))
+    {
         return Ok(inner.clone());
     }
     if let Some(result) = item.get("result") {
@@ -704,11 +707,20 @@ pub(crate) fn check_top_error(value: &Value) -> Result<(), Error> {
 }
 
 pub(crate) fn extract_suspension_secs(value: &Value) -> Option<u64> {
-    if let Some(sec) = value
-        .pointer("/result/data/sec_left")
-        .and_then(Value::as_u64)
-        .filter(|&secs| secs > 0)
-        && value.pointer("/result/data/max_time").is_some()
+    let suspended_code = value
+        .get("error_code")
+        .and_then(Value::as_i64)
+        .is_some_and(|c| matches!(c, -40404 | -40408))
+        || value
+            .pointer("/result/data/code")
+            .and_then(Value::as_i64)
+            .is_some_and(|c| matches!(c, -40404 | -40408));
+    if (suspended_code || value.pointer("/result/data/max_time").is_some())
+        && let Some(sec) = value
+            .pointer("/result/data/sec_left")
+            .or_else(|| value.pointer("/result/data/retry_after"))
+            .and_then(Value::as_u64)
+            .filter(|&secs| secs > 0)
     {
         return Some(sec);
     }

@@ -105,7 +105,7 @@ fn klap_v1_v2_fallback_replay_and_false_positive_text() {
     let (st, sid, hs1_body) =
         http_post_raw(v1.klap_address(), "/app/handshake1", None, &local_seed);
     assert_eq!(st, 200);
-    assert_eq!(hs1_body.len(), 32);
+    assert_eq!(hs1_body.len(), 48);
     let remote_seed = &hs1_body[..16];
     let mut hs2_in = remote_seed.to_vec();
     hs2_in.extend_from_slice(&v1_auth);
@@ -113,7 +113,7 @@ fn klap_v1_v2_fallback_replay_and_false_positive_text() {
         v1.klap_address(),
         "/app/handshake2",
         sid.as_deref(),
-        &md5_bytes(&hs2_in),
+        &sha256_bytes(&hs2_in),
     );
     assert_eq!(st2, 200);
 
@@ -227,7 +227,26 @@ fn open_digest_stream(
         .find_map(|l| l.strip_prefix("WWW-Authenticate: "))
         .unwrap();
     let mut prompt = WwwAuthenticateHeader::parse(www).unwrap();
-    let ctx = AuthContext::new_with_method(user, pass, target, None::<&[u8]>, HttpMethod::POST);
+    let digest_pw = if www.contains("encrypt_type=\"3\"") {
+        let hex: String = sha256_bytes(pass.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        hex
+    } else {
+        let hex: String = md5_bytes(pass.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        hex
+    };
+    let ctx = AuthContext::new_with_method(
+        user,
+        digest_pw.as_str(),
+        target,
+        None::<&[u8]>,
+        HttpMethod::POST,
+    );
     let auth_hdr = prompt.respond(&ctx).unwrap().to_header_string();
 
     let mut tcp = TcpStream::connect(fake.media_address()).unwrap();
@@ -246,13 +265,17 @@ fn open_digest_stream(
     }
     let hdr_str = String::from_utf8_lossy(&hdr);
     assert!(hdr_str.starts_with("HTTP/1.1 200"));
-    let kex = hdr_str
+    let kex_raw = hdr_str
         .lines()
         .find_map(|l| l.strip_prefix("Key-Exchange: "))
         .unwrap()
-        .trim()
+        .trim();
+    let kex = kex_raw
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("nonce="))
+        .map_or(kex_raw, |v| v.trim_matches('"'))
         .to_owned();
-    let key = md5_bytes(format!("{kex}:{pass}").as_bytes());
+    let key = md5_bytes(format!("{kex}:{digest_pw}").as_bytes());
     let iv = md5_bytes(format!("{user}:{kex}").as_bytes());
     (tcp, hdr_str.into_owned(), key, iv)
 }

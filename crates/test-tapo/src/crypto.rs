@@ -137,7 +137,7 @@ pub fn legacy_session_keys(
     nonce: &str,
     hashed_password: &str,
 ) -> ([u8; 16], [u8; 16]) {
-    let hashed_key = sha256_hex_upper(format!("{hashed_password}{cnonce}{nonce}").as_bytes());
+    let hashed_key = sha256_hex_upper(format!("{cnonce}{hashed_password}{nonce}").as_bytes());
     let lsk_full = sha256_bytes(format!("lsk{cnonce}{nonce}{hashed_key}").as_bytes());
     let ivb_full = sha256_bytes(format!("ivb{cnonce}{nonce}{hashed_key}").as_bytes());
     let mut lsk = [0_u8; 16];
@@ -175,14 +175,14 @@ pub fn klap_v1_handshake1_hash(local_seed: &[u8], auth_hash: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(local_seed.len() + auth_hash.len());
     buf.extend_from_slice(local_seed);
     buf.extend_from_slice(auth_hash);
-    md5_bytes(&buf).to_vec()
+    sha256_bytes(&buf).to_vec()
 }
 
 pub fn klap_v1_handshake2_hash(remote_seed: &[u8], auth_hash: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(remote_seed.len() + auth_hash.len());
     buf.extend_from_slice(remote_seed);
     buf.extend_from_slice(auth_hash);
-    md5_bytes(&buf).to_vec()
+    sha256_bytes(&buf).to_vec()
 }
 
 pub fn klap_v2_handshake1_hash(local_seed: &[u8], remote_seed: &[u8], auth_hash: &[u8]) -> Vec<u8> {

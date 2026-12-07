@@ -158,7 +158,9 @@ fn apply_batch_anomaly(anomaly: BatchAnomaly, responses: &mut Vec<Value>) {
 
 fn handle_control_child(req: &Value, state: &mut State) -> anyhow::Result<DispatchOutcome> {
     let params = req.get("params").unwrap_or(&Value::Null);
-    let Some(device_id) = params.get("device_id").and_then(Value::as_str) else {
+    let child_ctrl = params.get("childControl");
+    let container = child_ctrl.unwrap_or(params);
+    let Some(device_id) = container.get("device_id").and_then(Value::as_str) else {
         return Ok(DispatchOutcome::Json(err_json(-40210, "missing device_id")));
     };
     if !state
@@ -172,16 +174,24 @@ fn handle_control_child(req: &Value, state: &mut State) -> anyhow::Result<Dispat
             "unknown child device_id",
         )));
     }
-    let Some(request_data) = params.get("requestData") else {
+    let Some(request_data) = container
+        .get("request_data")
+        .or_else(|| container.get("requestData"))
+    else {
         return Ok(DispatchOutcome::Json(err_json(
             -40210,
             "missing requestData",
         )));
     };
+    let response_key = if child_ctrl.is_some() {
+        "response_data"
+    } else {
+        "responseData"
+    };
     match dispatch_json(request_data, state, Some(device_id))? {
         DispatchOutcome::Json(inner) => Ok(DispatchOutcome::Json(json!({
             "error_code": 0,
-            "result": { "responseData": inner }
+            "result": { response_key: inner }
         }))),
         DispatchOutcome::RawText(raw) => Ok(DispatchOutcome::RawText(raw)),
     }
@@ -213,6 +223,7 @@ fn dispatch_single(
         | "getMsgPushConfig" => Ok(handle_state_read(method, state, child_id)),
         "getSdCardStatus"
         | "getClockStatus"
+        | "getUserID"
         | "searchDateWithVideo"
         | "searchVideoOfDay"
         | "searchDetectionList" => Ok(handle_storage_and_events(method, params, state, child_id)),
@@ -618,6 +629,7 @@ fn handle_storage_and_events(
                 }
             }
         })),
+        "getUserID" => ok_json(json!({ "user_id": state.media_slots.active_vod_user_id })),
         "searchDateWithVideo" => ok_json(json!({
             "playback": {"search_date_result": [{"date": "20231114"}]}
         })),

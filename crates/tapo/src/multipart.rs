@@ -80,13 +80,21 @@ impl MultipartDecoder {
     /// or [`ErrorKind::LimitExceeded`] if the header exceeds [`HEADER_BYTES_MAX`].
     pub fn from_content_type(content_type: Option<&str>) -> Result<Self, Error> {
         let Some(ct) = content_type else {
-            return Self::with_boundary(DEFAULT_DEVICE_BOUNDARY);
+            return Self::with_default_boundaries();
         };
         if ct.len() > HEADER_BYTES_MAX {
             return Err(Error::new(ErrorKind::LimitExceeded));
         }
-        let boundary = extract_boundary_param(ct)?.unwrap_or(DEFAULT_DEVICE_BOUNDARY);
-        Self::with_boundary(boundary)
+        extract_boundary_param(ct)?.map_or_else(Self::with_default_boundaries, Self::with_boundary)
+    }
+
+    fn with_default_boundaries() -> Result<Self, Error> {
+        let mut decoder = Self::with_boundary(DEFAULT_DEVICE_BOUNDARY)?;
+        for legacy in ["--data-boundary--", DEFAULT_CLIENT_BOUNDARY] {
+            decoder.candidates.push(legacy.as_bytes().to_vec());
+            decoder.candidates.push(format!("--{legacy}").into_bytes());
+        }
+        Ok(decoder)
     }
 
     /// Builds a decoder expecting `boundary` (supporting both `--<b>` and `<b>` on the wire).

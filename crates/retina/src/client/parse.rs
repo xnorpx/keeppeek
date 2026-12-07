@@ -415,7 +415,9 @@ fn parse_sdp(bytes: &[u8]) -> Result<sdp_types::Session, sdp_types::ParserError>
             let repaired = text.and_then(|text| {
                 let (version, rest) = text.split_once('\n')?;
                 let (origin, session) = rest.split_once('\n')?;
-                if !session.starts_with("s=Session streamed by \"TP-LINK RTSP Server\"") {
+                if !session.starts_with("s=Session streamed by \"TP-LINK RTSP Server\"")
+                    && !session.starts_with("s=Session streamed by \"TP-Link RTSP Server\"")
+                {
                     return None;
                 }
                 let (ids, address) = origin.split_once(" 1 IN IP4 ")?;
@@ -849,6 +851,31 @@ mod tests {
         let (response, body) = sdp_response(include_bytes!("testdata/tplink_sdp.txt"));
         let p = super::parse_describe(url, &response, &body).unwrap();
         assert_eq!(p.streams.len(), 2);
+    }
+
+    #[test]
+    fn tplink_mixed_case_sdp_with_extra_origin_field() {
+        init_logging();
+        let url = Url::parse("rtsp://127.0.0.1/stream1").unwrap();
+        let sdp = concat!(
+            "v=0\r\n",
+            "o=- 14665860 31787219 1 IN IP4 192.168.6.110\r\n",
+            "s=Session streamed by \"TP-Link RTSP Server\"\r\n",
+            "i=stream1\r\n",
+            "t=0 0\r\n",
+            "m=video 0 RTP/AVP 96\r\n",
+            "a=rtpmap:96 H264/90000\r\n",
+            "a=fmtp:96 packetization-mode=1;profile-level-id=640032;sprop-parameter-sets=Z2QAMqzZQKAv+XARAAADAAEAAAMAU8WLZAA=,aO48sA==\r\n",
+            "a=control:track1\r\n",
+            "m=audio 0 RTP/AVP 8\r\n",
+            "a=rtpmap:8 PCMA/8000\r\n",
+            "a=control:track2\r\n",
+        );
+        let (response, body) = sdp_response(sdp.as_bytes());
+        let p = super::parse_describe(url, &response, &body).unwrap();
+        assert_eq!(p.streams.len(), 2);
+        assert_eq!(&*p.streams[0].encoding_name, "h264");
+        assert_eq!(&*p.streams[1].encoding_name, "pcma");
     }
 
     #[test]

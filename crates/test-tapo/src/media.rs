@@ -9,7 +9,8 @@ use digest_auth::{Algorithm, AlgorithmType, AuthContext, AuthorizationHeader, Ht
 use serde_json::{Value, json};
 
 use crate::crypto::{
-    MediaDigestAlg, aes128_cbc_decrypt, aes128_cbc_encrypt, ct_eq_str, media_aes_key_iv,
+    MediaDigestAlg, aes128_cbc_decrypt, aes128_cbc_encrypt, ct_eq_str, md5_hex_upper,
+    media_aes_key_iv, sha256_hex_upper,
 };
 use crate::http::{RawHttpRequest, read_http_request, send_reply};
 use crate::legacy::{reap_finished, register_socket};
@@ -149,9 +150,15 @@ fn authenticate_digest(req: &RawHttpRequest, shared: &Shared) -> DigestOutcome {
         return DigestOutcome::Unauthorized { stale: false };
     };
     let media_digest = shared.state.lock().unwrap().profile.media_digest;
-    let expected_alg = match media_digest {
-        MediaDigestAlg::Md5 => Algorithm::new(AlgorithmType::MD5, false),
-        MediaDigestAlg::Sha256 => Algorithm::new(AlgorithmType::SHA2_256, false),
+    let (expected_alg, digest_pw) = match media_digest {
+        MediaDigestAlg::Md5 => (
+            Algorithm::new(AlgorithmType::MD5, false),
+            md5_hex_upper(shared.media_password.as_bytes()),
+        ),
+        MediaDigestAlg::Sha256 => (
+            Algorithm::new(AlgorithmType::MD5, false),
+            sha256_hex_upper(shared.media_password.as_bytes()),
+        ),
     };
     if auth.realm != REALM
         || !ct_eq_str(&auth.username, &shared.media_username)
@@ -165,7 +172,7 @@ fn authenticate_digest(req: &RawHttpRequest, shared: &Shared) -> DigestOutcome {
     let supplied = auth.response.clone();
     let context = AuthContext::new_with_method(
         shared.media_username.as_str(),
-        shared.media_password.as_str(),
+        digest_pw.as_str(),
         req.target.as_str(),
         None::<&[u8]>,
         HttpMethod::POST,
@@ -226,9 +233,9 @@ fn format_media_nonce(counter: u64) -> String {
 fn build_digest_challenge(shared: &Shared, stale: bool) -> Vec<u8> {
     let state = shared.state.lock().unwrap();
     let nonce = format_media_nonce(state.media_nonce_counter);
-    let alg = match state.profile.media_digest {
-        MediaDigestAlg::Md5 => "MD5",
-        MediaDigestAlg::Sha256 => "SHA-256",
+    let enc_attr = match state.profile.media_digest {
+        MediaDigestAlg::Md5 => "",
+        MediaDigestAlg::Sha256 => ", encrypt_type=\"3\"",
     };
     let opaque_attr = state
         .profile
@@ -238,7 +245,7 @@ fn build_digest_challenge(shared: &Shared, stale: bool) -> Vec<u8> {
         .unwrap_or_default();
     let stale_attr = if stale { ", stale=true" } else { "" };
     format!(
-        "HTTP/1.1 401 Unauthorized\r\nServer: Streamd\r\nX-Preconn: 1\r\nX-Hb: 5\r\nWWW-Authenticate: Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm={alg}, encrypt_type=\"3\", qop=\"auth\"{opaque_attr}{stale_attr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 401 Unauthorized\r\nServer: Streamd\r\nX-Preconn: 1\r\nX-Hb: 5\r\nWWW-Authenticate: Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm=\"MD5\"{enc_attr}, qop=\"auth\"{opaque_attr}{stale_attr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     )
     .into_bytes()
 }
@@ -301,12 +308,13 @@ fn begin_stream_session(
     query: &str,
     shared: &Shared,
 ) -> anyhow::Result<StreamSessionCtx> {
-    let (kex_nonce, boundary_mode) = {
+    let (kex_nonce, boundary_mode, media_digest) = {
         let mut state = shared.state.lock().unwrap();
         state.session_counter = state.session_counter.saturating_add(1);
         (
             format!("kex-{:08}", state.session_counter),
             state.profile.boundary_mode,
+            state.profile.media_digest,
         )
     };
     let (header_ct, part_boundary) = match boundary_mode {
@@ -318,8 +326,16 @@ fn begin_stream_session(
             ("multipart/mixed".to_owned(), LEGACY_BOUNDARY)
         }
     };
+    let (enc_type, digest_pw) = match media_digest {
+        MediaDigestAlg::Md5 => ("0", md5_hex_upper(shared.media_password.as_bytes())),
+        MediaDigestAlg::Sha256 => ("3", sha256_hex_upper(shared.media_password.as_bytes())),
+    };
+    let kex_header = format!(
+        "nonce=\"{kex_nonce}\", username=\"{}\", encrypt_type=\"{enc_type}\"",
+        shared.media_username
+    );
     let resp_head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {header_ct}\r\nKey-Exchange: {kex_nonce}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {header_ct}\r\nKey-Exchange: {kex_header}\r\nConnection: close\r\n\r\n"
     );
     socket.write_all(resp_head.as_bytes())?;
     socket.flush()?;
@@ -327,8 +343,7 @@ fn begin_stream_session(
     let child_id = url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == "deviceId")
         .map(|(_, v)| v.into_owned());
-    let (aes_key, aes_iv) =
-        media_aes_key_iv(&shared.media_username, &shared.media_password, &kex_nonce);
+    let (aes_key, aes_iv) = media_aes_key_iv(&shared.media_username, &digest_pw, &kex_nonce);
     Ok(StreamSessionCtx {
         conn_id,
         kex_nonce,
@@ -551,7 +566,7 @@ fn handle_preview(
             state.media_slots.preview_owner_conn = Some(ctx.conn_id);
         }
         state.session_counter = state.session_counter.saturating_add(1);
-        let sid = format!("preview-{:06}", state.session_counter);
+        let sid = state.session_counter.to_string();
         let (video, audio, encrypt) = resolve_media_codecs(&state, ctx.child_id.as_deref());
         (sid, encrypt, generate_mpeg_ts(video, audio))
     };
@@ -625,7 +640,7 @@ fn handle_talk_setup(
         state.media_slots.talk_active = true;
         state.media_slots.talk_owner_conn = Some(ctx.conn_id);
         state.session_counter = state.session_counter.saturating_add(1);
-        format!("talk-{:06}", state.session_counter)
+        state.session_counter.to_string()
     };
 
     ctx.talk_state = Some(ActiveTalk {
@@ -648,7 +663,8 @@ fn handle_sdvod(
     shared: &Shared,
 ) -> anyhow::Result<()> {
     let supplied_uid = vod
-        .get("user_id")
+        .get("client_id")
+        .or_else(|| vod.get("user_id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
     let (session_id, ts_bytes) = {
@@ -666,7 +682,7 @@ fn handle_sdvod(
             return write_json_part(socket, ctx.part_boundary, &err);
         }
         state.session_counter = state.session_counter.saturating_add(1);
-        let sid = format!("sdvod-{:06}", state.session_counter);
+        let sid = state.session_counter.to_string();
         let (video, audio, _) = resolve_media_codecs(&state, ctx.child_id.as_deref());
         (sid, generate_mpeg_ts(video, audio))
     };
@@ -682,7 +698,12 @@ fn handle_sdvod(
         1,
         "0",
         &ts_bytes,
-    )
+    )?;
+    let finished = json!({
+        "type": "notification",
+        "params": { "event_type": "stream_status", "status": "finished" }
+    });
+    write_json_part(socket, ctx.part_boundary, &finished)
 }
 
 fn finalize_talk(ctx: &mut StreamSessionCtx, shared: &Shared, cleanly_closed: bool) {

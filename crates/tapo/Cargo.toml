@@ -42,6 +42,7 @@ rcgen = { version = "0.14", default-features = false, features = [
   "aws_lc_rs",
   "pem",
 ] }
+test-tapo = { workspace = true }
 
 [lints]
 workspace = true

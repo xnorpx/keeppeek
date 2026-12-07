@@ -185,7 +185,7 @@ impl LegacyClient {
         let stok = r2["result"]["stok"].as_str().unwrap().to_owned();
         let start_seq = r2["result"]["start_seq"].as_u64().unwrap();
 
-        let hashed_key = sha256_upper(format!("{hashed_pw}{cnonce}{nonce}").as_bytes());
+        let hashed_key = sha256_upper(format!("{cnonce}{hashed_pw}{nonce}").as_bytes());
         let lsk_full = Sha256::digest(format!("lsk{cnonce}{nonce}{hashed_key}").as_bytes());
         let ivb_full = Sha256::digest(format!("ivb{cnonce}{nonce}{hashed_key}").as_bytes());
         let mut lsk = [0_u8; 16];
@@ -206,16 +206,17 @@ impl LegacyClient {
     fn call(&mut self, fake: &FakeTapo, inner: &Value) -> (u16, Value) {
         let plain = serde_json::to_vec(inner).unwrap();
         let enc_b64 = BASE64.encode(aes_encrypt(&self.lsk, &self.ivb, &plain));
-        let pwd_cnonce = sha256_upper(format!("{}{}", self.hashed_pw, self.cnonce).as_bytes());
-        let tag = sha256_upper(format!("{pwd_cnonce}{enc_b64}{}", self.seq).as_bytes());
         let outer = json!({"method":"securePassthrough","params":{"request":enc_b64}});
+        let outer_text = outer.to_string();
+        let pwd_cnonce = sha256_upper(format!("{}{}", self.hashed_pw, self.cnonce).as_bytes());
+        let tag = sha256_upper(format!("{pwd_cnonce}{outer_text}{}", self.seq).as_bytes());
         let path = format!("/stok={}/ds", self.stok);
         let seq_str = self.seq.to_string();
         let (status, resp) = tls_post(
             fake,
             &path,
             &[("Seq", &seq_str), ("Tapo_tag", &tag)],
-            outer.to_string().as_bytes(),
+            outer_text.as_bytes(),
         );
         if status == 200 && resp["error_code"] == 0 {
             self.seq += 1;
