@@ -123,6 +123,14 @@ type EventPublisher = Box<dyn Fn(&TimelineEvent) + Send + Sync>;
 enum CameraRoute {
     Retina(RtspTransport),
     ReoProto(CameraTransport),
+    Tapo8800,
+}
+
+fn resolve_camera_route_for_runtime(camera: &Camera) -> anyhow::Result<CameraRoute> {
+    if crate::tapo::uses_tapo_8800_media(camera) {
+        return Ok(CameraRoute::Tapo8800);
+    }
+    resolve_configured_camera_route(&camera.config, camera.is_reolink)
 }
 
 fn resolve_camera_route(
@@ -658,12 +666,21 @@ pub struct KeepPeekLoop {
     next_recording_status_check: std::time::Instant,
     recording_status_cursor: Option<String>,
     doorbell_dedup: DoorbellPressDedup,
+    tapo_doorbell: crate::tapo::doorbell::DoorbellManager,
+    tapo_pullpoint_dedup: std::sync::Arc<crate::tapo::events::PullPointDedupIndex>,
 }
 
 impl KeepPeekLoop {
     pub fn new(shutdown: Shutdown, storage: Option<StorageHandle>) -> Self {
         let (tx, rx) = mpsc::sync_channel(CHANNEL_BUFFER);
         let (command_tx, command_rx) = mpsc::channel();
+        let health = HealthRegistry::new();
+        let tapo_doorbell = crate::tapo::doorbell::DoorbellManager::new(
+            tx.clone(),
+            storage.clone(),
+            Some(health.events.clone()),
+            shutdown.clone(),
+        );
         Self {
             rx,
             tx,
@@ -688,7 +705,7 @@ impl KeepPeekLoop {
             event_publisher: None,
             native_commits: native::Commits::default(),
             live: None,
-            health: HealthRegistry::new(),
+            health,
             status_tx: None,
             stream_statuses: HashMap::new(),
             battery_uids: HashMap::new(),
@@ -708,6 +725,10 @@ impl KeepPeekLoop {
             next_recording_status_check: std::time::Instant::now(),
             recording_status_cursor: None,
             doorbell_dedup: DoorbellPressDedup::default(),
+            tapo_doorbell,
+            tapo_pullpoint_dedup: std::sync::Arc::new(
+                crate::tapo::events::PullPointDedupIndex::new(),
+            ),
         }
     }
 
@@ -862,7 +883,14 @@ impl KeepPeekLoop {
     }
 
     pub fn set_health_registry(&mut self, health: HealthRegistry) {
+        self.tapo_doorbell
+            .set_events_registry(health.events.clone());
         self.health = health;
+    }
+
+    /// Overrides the Tapo UDP doorbell listener bind address for deterministic tests.
+    pub const fn set_tapo_doorbell_bind_addr(&mut self, addr: std::net::SocketAddr) {
+        self.tapo_doorbell.set_bind_addr(addr);
     }
 
     pub fn set_status_sender(&mut self, status_tx: FacadeSender<RouterMessage>) {
@@ -1072,14 +1100,12 @@ impl KeepPeekLoop {
         enable_sub: bool,
     ) -> anyhow::Result<()> {
         self.ensure_worker_slot(camera)?;
-        let route = resolve_configured_camera_route(&camera.config, camera.is_reolink).map_err(
-            |error| {
-                anyhow::anyhow!(
-                    "invalid stream configuration for camera '{}': {error}",
-                    camera.config.name.as_deref().unwrap_or("unnamed"),
-                )
-            },
-        )?;
+        let route = resolve_camera_route_for_runtime(camera).map_err(|error| {
+            anyhow::anyhow!(
+                "invalid stream configuration for camera '{}': {error}",
+                camera.config.name.as_deref().unwrap_or("unnamed"),
+            )
+        })?;
         if !self.effective_camera_policy(&camera.config).available
             || self.remain_privacy_suspended(camera.config.ip)?
         {
@@ -1359,7 +1385,7 @@ impl KeepPeekLoop {
                 status.revision == self.runtime_profiles.revision,
                 "runtime profile transition was superseded"
             );
-            let route = resolve_configured_camera_route(&camera.config, camera.is_reolink)?;
+            let route = resolve_camera_route_for_runtime(camera)?;
             self.replace_camera_events(camera, route)?;
             drop(status);
         } else if let Some(ingest) = &self.camera_ingest {
@@ -1408,6 +1434,9 @@ impl KeepPeekLoop {
             CameraRoute::ReoProto(transport) => {
                 self.add_reolink_media_camera(camera, enable_main, enable_sub, transport);
             }
+            CameraRoute::Tapo8800 => {
+                self.add_tapo_media_camera(camera, enable_main, enable_sub);
+            }
         }
     }
 
@@ -1422,6 +1451,7 @@ impl KeepPeekLoop {
                 ingest.activate_camera(camera, self.effective_recording_mode(&camera.config));
             }
         }
+        self.tapo_doorbell.sync_camera(camera);
         let vendor = matches!(
             camera.config.events.mode,
             EventMode::Auto | EventMode::Vendor
@@ -1452,7 +1482,7 @@ impl KeepPeekLoop {
                 self.tx.clone(),
                 self.health.events.clone(),
                 self.privacy.clone().unwrap_or_default(),
-                event_shutdown,
+                event_shutdown.clone(),
             ) {
                 Ok(handles) => workers.event_handles.extend(handles),
                 Err(_) => {
@@ -1465,9 +1495,110 @@ impl KeepPeekLoop {
                 self.add_reolink_event_camera(camera);
             } else if crate::dahua::Route::for_camera(camera).is_some() {
                 self.add_dahua_event_camera(camera);
+            } else if crate::tapo::is_tapo_camera(camera) {
+                self.add_tapo_event_camera(camera, event_shutdown);
             } else if !camera.is_reolink {
                 self.add_isapi_event_camera(camera);
             }
+        }
+    }
+
+    fn add_tapo_event_camera(&mut self, camera: &Camera, shutdown: Shutdown) {
+        match crate::tapo::events::spawn_poller(
+            camera,
+            self.tx.clone(),
+            self.storage.clone(),
+            Some(self.health.events.clone()),
+            std::sync::Arc::clone(&self.tapo_pullpoint_dedup),
+            shutdown,
+        ) {
+            Ok(Some(handle)) => {
+                self.camera_workers
+                    .get_mut(&camera.config.ip)
+                    .expect("camera workers were registered before Tapo event startup")
+                    .event_handles
+                    .push(handle);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    camera_ip = %camera.config.ip,
+                    %error,
+                    "unable to start Tapo detection reconciliation worker"
+                );
+            }
+        }
+    }
+
+    fn add_tapo_media_camera(&mut self, camera: &Camera, enable_main: bool, enable_sub: bool) {
+        let worker_shutdown = self
+            .camera_workers
+            .entry(camera.config.ip)
+            .or_insert_with(CameraWorkers::new)
+            .shutdown
+            .clone();
+        let spawn_sub = enable_sub && (!enable_main || camera.profiles.len() > 1);
+        for (idx, (stream_kind, enabled)) in [
+            (StreamKind::Main, enable_main),
+            (StreamKind::Sub, spawn_sub),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !enabled {
+                continue;
+            }
+            let video_meta = camera
+                .profiles
+                .get(idx)
+                .and_then(|profile| profile.video.as_ref())
+                .map_or_else(
+                    || VideoMeta {
+                        encoding: VideoEncoding::H264,
+                        width: 0,
+                        height: 0,
+                        framerate: 0.0,
+                    },
+                    |video| VideoMeta {
+                        encoding: video.encoding.clone(),
+                        width: video.width,
+                        height: video.height,
+                        framerate: video.framerate,
+                    },
+                );
+            let media_loop = match crate::tapo::media::TapoMediaLoop::from_camera(
+                camera,
+                stream_kind,
+                video_meta,
+                crate::tapo::media::TapoMediaSinks {
+                    storage: self.storage.clone(),
+                    live: self.live.clone(),
+                    health: self.health.clone(),
+                    tx: self.tx.clone(),
+                    shutdown: worker_shutdown.clone(),
+                },
+            ) {
+                Ok(media_loop) => media_loop,
+                Err(error) => {
+                    tracing::warn!(
+                        ip = %camera.config.ip,
+                        stream = %stream_kind,
+                        %error,
+                        "unable to start Tapo TCP 8800 media stream"
+                    );
+                    continue;
+                }
+            };
+            self.expect_stream(camera.config.ip, camera.config.name.as_deref(), stream_kind);
+            let handle = std::thread::Builder::new()
+                .name(format!("tapo-8800-{}-{stream_kind}", camera.config.ip))
+                .spawn(move || media_loop.run())
+                .expect("failed to spawn Tapo TCP 8800 media worker");
+            self.camera_workers
+                .get_mut(&camera.config.ip)
+                .expect("camera worker group was registered before spawning")
+                .handles
+                .push(handle);
         }
     }
 
@@ -1765,6 +1896,10 @@ impl KeepPeekLoop {
                                 channel: route.channel.one_based(),
                             }
                         })
+                    })
+                    .or_else(|| {
+                        crate::tapo::talkback::route_for_camera(camera)
+                            .map(crate::rtsp::VendorTalkback::Tapo)
                     }),
                 storage: self.storage.clone(),
                 live: self.live.clone(),
@@ -1879,7 +2014,7 @@ impl KeepPeekLoop {
     }
 
     fn restart_camera(&mut self, camera: &Camera) -> anyhow::Result<()> {
-        let route = resolve_configured_camera_route(&camera.config, camera.is_reolink)?;
+        let route = resolve_camera_route_for_runtime(camera)?;
         self.camera_definitions
             .insert(camera.config.ip, camera.clone());
         if self
@@ -1920,6 +2055,7 @@ impl KeepPeekLoop {
     }
 
     fn stop_camera_events(&mut self, camera_ip: IpAddr) -> anyhow::Result<()> {
+        self.tapo_doorbell.remove_camera(camera_ip);
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
         }
@@ -1968,6 +2104,7 @@ impl KeepPeekLoop {
     }
 
     fn begin_camera_stop(&mut self, camera_ip: IpAddr) {
+        self.tapo_doorbell.remove_camera(camera_ip);
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
         }
@@ -2181,6 +2318,7 @@ impl KeepPeekLoop {
         if let Some(camera_ingest) = self.camera_ingest.take() {
             camera_ingest.join();
         }
+        self.tapo_doorbell.stop();
         drop(self.tx);
 
         tracing::info!("KeepPeek loop stopped");
@@ -2262,6 +2400,17 @@ impl KeepPeekLoop {
                 {
                     return;
                 }
+                if crate::tapo::events::is_reconciled_event(&event)
+                    && self.tapo_pullpoint_dedup.matches_primary(
+                        &event.camera_id,
+                        &event.kind,
+                        event.start_time_ms,
+                        event.end_time_ms.unwrap_or(event.start_time_ms),
+                    )
+                {
+                    return;
+                }
+                self.tapo_pullpoint_dedup.record_primary_event(&event);
                 if let Some(storage) = &self.storage {
                     storage.note_camera_event(&event.camera_id);
                 }
@@ -2401,6 +2550,14 @@ impl KeepPeekLoop {
     ) {
         if self.privacy_active(&event.camera_id) {
             return;
+        }
+        if trigger == Trigger::EventEnded {
+            if let Some(end_ms) = event.end_time_ms {
+                self.tapo_pullpoint_dedup
+                    .record_primary_ended(&event.id, end_ms);
+            }
+        } else {
+            self.tapo_pullpoint_dedup.record_primary_event(event);
         }
         if let Some(publish) = &self.event_publisher {
             publish(event);
