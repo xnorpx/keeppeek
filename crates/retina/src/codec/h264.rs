@@ -719,7 +719,7 @@ impl Depacketizer {
 
     fn note_stray_bytes_after_zeros(&mut self, stray_byte: u8) {
         if !self.seen_stray_bytes_after_zeros {
-            log::warn!(
+            log::debug!(
                 "H.264 NAL ended at 00 00 00 {stray_byte:02x}; discarding stray bytes up to \
                  next start code or payload end. Will not log about this again for this stream."
             );
@@ -1288,7 +1288,7 @@ impl InternalParameters {
             if let Some(stray_byte) = process_annex_b(Bytes::from(part), &mut nal_fn)?
                 && !seen_stray_bytes_after_zeros
             {
-                log::warn!(
+                log::debug!(
                     "sprop-parameter-sets NAL ended at 00 00 00 {stray_byte:02x}; discarding \
                      stray bytes up to next start code or payload end. Will not log about this \
                      again for this SDP."
@@ -3874,5 +3874,46 @@ mod tests {
             };
             assert_eq!(frame.is_disposable(), want);
         }
+    }
+
+    #[test]
+    fn h264_and_tapo_trailer_depacketize_with_zero_warning_flags() {
+        init_logging();
+        let sps =
+            b"\x67\x4d\x00\x2a\x95\xa8\x1e\x00\x89\xf9\x61\x00\x00\x03\x00\x01\x00\x00\x03\x00\x32\x84";
+        let pps = b"\x68\xee\x3c\x80";
+        let idr = b"\x65\x88\x84\x21";
+        let mut p_with_tapo_trailer = b"\x41\x9a\x22\x11".to_vec();
+        p_with_tapo_trailer.extend_from_slice(&TAPO_TRAILER);
+        let mut d = super::Depacketizer::new(90_000, None).unwrap();
+        let push = |d: &mut super::Depacketizer, seq: u16, ts: i64, mark: bool, bytes: &[u8]| {
+            d.push(
+                ReceivedPacketBuilder {
+                    ctx: crate::PacketContext::dummy(),
+                    stream_id: 0,
+                    timestamp: crate::Timestamp {
+                        timestamp: ts,
+                        clock_rate: NonZeroU32::new(90_000).unwrap(),
+                        start: 0,
+                    },
+                    ssrc: 0,
+                    sequence_number: seq,
+                    loss: 0,
+                    mark,
+                    payload_type: 96,
+                }
+                .build(bytes.iter().copied())
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        push(&mut d, 0, 0, false, sps);
+        push(&mut d, 1, 0, false, pps);
+        push(&mut d, 2, 0, true, idr);
+        assert!(matches!(d.pull(), Some(Ok(CodecItem::VideoFrame(_)))));
+        push(&mut d, 3, 4500, true, &p_with_tapo_trailer);
+        assert!(matches!(d.pull(), Some(Ok(CodecItem::VideoFrame(_)))));
+        assert!(!d.seen_single_fragment_fu_a);
+        assert!(!d.seen_inconsistent_fu_a_nal_hdr);
     }
 }

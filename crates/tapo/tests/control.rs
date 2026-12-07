@@ -181,6 +181,45 @@ fn control_builders_preserve_unknown_fields_and_validate_bounds() {
         ErrorKind::InvalidInput
     );
     assert!(set_speaker_volume(80).is_ok());
+
+    let ai_json = json!({
+        "people_detection": { "detection": { "enabled": "on", "sensitivity": "50", "preserve_me": "yes" } }
+    });
+    let ai_cfg = tapo::control::AiDetectorKind::People
+        .parse_response(&ai_json, None)
+        .unwrap();
+    let ai_req = tapo::control::set_ai_detector(
+        tapo::control::AiDetectorKind::People,
+        &ai_cfg,
+        false,
+        Some("80"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ai_req.params.as_ref().unwrap()["people_detection"]["detection"]["enabled"],
+        "off"
+    );
+    assert_eq!(
+        ai_req.params.as_ref().unwrap()["people_detection"]["detection"]["sensitivity"],
+        "80"
+    );
+    assert_eq!(
+        ai_req.params.as_ref().unwrap()["people_detection"]["detection"]["preserve_me"],
+        "yes"
+    );
+    assert_eq!(
+        tapo::control::set_ai_detector(
+            tapo::control::AiDetectorKind::People,
+            &ai_cfg,
+            true,
+            Some(" "),
+            None,
+        )
+        .unwrap_err()
+        .kind(),
+        ErrorKind::InvalidInput
+    );
 }
 
 #[test]

@@ -37,13 +37,14 @@ use std::{
 };
 use tapo::blocking::{ControlClient, RequestIdempotency};
 use tapo::control::{
-    goto_preset as tapo_goto_preset_req, probe_alarm as tapo_probe_alarm,
+    AiDetectorKind as TapoAiDetectorKind, goto_preset as tapo_goto_preset_req,
+    probe_ai_detector as tapo_probe_ai_detector, probe_alarm as tapo_probe_alarm,
     probe_audio_config as tapo_probe_audio_config, probe_lens_mask as tapo_probe_lens_mask,
     probe_motion_detection as tapo_probe_motion_detection,
     probe_motor_capability as tapo_probe_motor_capability,
     probe_night_vision as tapo_probe_night_vision, probe_presets as tapo_probe_presets,
     probe_video_qualities as tapo_probe_video_qualities, probe_white_lamp as tapo_probe_white_lamp,
-    set_alarm_enabled as tapo_set_alarm_enabled,
+    set_ai_detector as tapo_set_ai_detector, set_alarm_enabled as tapo_set_alarm_enabled,
     set_microphone_volume as tapo_set_microphone_volume,
     set_motion_detection as tapo_set_motion_detection,
     set_night_vision_mode as tapo_set_night_vision_mode, set_privacy_mode as tapo_set_privacy_mode,
@@ -52,9 +53,9 @@ use tapo::control::{
 use tapo::error::{Error as TapoError, ErrorKind as TapoErrorKind};
 use tapo::model::{
     AlarmConfig as TapoAlarmConfig, AudioConfig as TapoAudioConfig,
-    MotionConfig as TapoMotionConfig, MotorCapability as TapoMotorCapability,
-    NightVisionMode as TapoNightVisionMode, Preset as TapoPreset,
-    PrivacyConfig as TapoPrivacyConfig, VideoQuality as TapoVideoQuality,
+    DetectorConfig as TapoDetectorConfig, MotionConfig as TapoMotionConfig,
+    MotorCapability as TapoMotorCapability, NightVisionMode as TapoNightVisionMode,
+    Preset as TapoPreset, PrivacyConfig as TapoPrivacyConfig, VideoQuality as TapoVideoQuality,
     WhiteLampConfig as TapoWhiteLampConfig,
 };
 use url::Url;
@@ -4265,8 +4266,9 @@ fn apply_onvif_updates(
 struct TapoReadState {
     snapshot: DeviceSnapshot,
     motion: Option<TapoMotionConfig>,
-    white_lamp: Option<TapoWhiteLampConfig>,
     alarm: Option<TapoAlarmConfig>,
+    ai_detectors: std::collections::BTreeMap<TapoAiDetectorKind, TapoDetectorConfig>,
+    white_lamp: Option<TapoWhiteLampConfig>,
     presets: Vec<TapoPreset>,
 }
 
@@ -4279,6 +4281,7 @@ struct TapoPlan {
     white_lamp: Option<(bool, Option<u8>)>,
     motion_enabled: Option<bool>,
     alarm_enabled: Option<bool>,
+    ai_detectors: Vec<(TapoAiDetectorKind, bool, Option<String>)>,
     goto_preset: Option<String>,
     sections: Vec<String>,
     unsupported: Vec<String>,
@@ -4319,7 +4322,7 @@ fn read_tapo_state(
         &mut settings,
         deadline,
     )?;
-    let (motion, alarm) = read_tapo_motion_and_alarm(
+    let (motion, alarm, ai_detectors) = read_tapo_motion_and_alarm(
         camera,
         &client,
         child_id,
@@ -4343,8 +4346,9 @@ fn read_tapo_state(
             settings,
         },
         motion,
-        white_lamp,
         alarm,
+        ai_detectors,
+        white_lamp,
         presets,
     })
 }
@@ -4401,6 +4405,12 @@ fn read_tapo_imaging_and_lighting(
     Ok(white_lamp)
 }
 
+type TapoMotionReadTuple = (
+    Option<TapoMotionConfig>,
+    Option<TapoAlarmConfig>,
+    std::collections::BTreeMap<TapoAiDetectorKind, TapoDetectorConfig>,
+);
+
 fn read_tapo_motion_and_alarm(
     camera: &CameraEntry,
     client: &ControlClient,
@@ -4408,7 +4418,7 @@ fn read_tapo_motion_and_alarm(
     supported: &mut Vec<&'static str>,
     settings: &mut Map<String, Value>,
     deadline: Instant,
-) -> Result<(Option<TapoMotionConfig>, Option<TapoAlarmConfig>), ControlCommandError> {
+) -> Result<TapoMotionReadTuple, ControlCommandError> {
     let motion = tapo_probe_sub(
         camera,
         client,
@@ -4425,14 +4435,27 @@ fn read_tapo_motion_and_alarm(
         |val| TapoAlarmConfig::from_json(&val),
         deadline,
     )?;
-    if motion.is_some() || alarm.is_some() {
+    let mut ai_detectors = std::collections::BTreeMap::new();
+    for kind in TapoAiDetectorKind::ALL {
+        if let Some(cfg) = tapo_probe_sub(
+            camera,
+            client,
+            child_id,
+            tapo_probe_ai_detector(kind, None),
+            |val| kind.parse_response(&val, None),
+            deadline,
+        )? {
+            ai_detectors.insert(kind, cfg);
+        }
+    }
+    if motion.is_some() || alarm.is_some() || !ai_detectors.is_empty() {
         supported.push("motion");
         settings.insert(
             "motion".to_owned(),
-            tapo_motion_json(motion.as_ref(), alarm.as_ref()),
+            tapo_motion_json(motion.as_ref(), alarm.as_ref(), &ai_detectors),
         );
     }
-    Ok((motion, alarm))
+    Ok((motion, alarm, ai_detectors))
 }
 
 fn tapo_probe_sub<T>(
@@ -4626,7 +4649,21 @@ fn tapo_lighting_json(
     })
 }
 
-fn tapo_motion_json(motion: Option<&TapoMotionConfig>, alarm: Option<&TapoAlarmConfig>) -> Value {
+fn tapo_motion_json(
+    motion: Option<&TapoMotionConfig>,
+    alarm: Option<&TapoAlarmConfig>,
+    ai_detectors: &std::collections::BTreeMap<TapoAiDetectorKind, TapoDetectorConfig>,
+) -> Value {
+    let mut ai_map = Map::new();
+    for (kind, cfg) in ai_detectors {
+        ai_map.insert(
+            kind.key().to_owned(),
+            json!({
+                "enabled": cfg.enabled,
+                "sensitivity": cfg.sensitivity,
+            }),
+        );
+    }
     json!({
         "enabled": motion.map(|cfg| cfg.enabled),
         "digital_sensitivity": motion.and_then(|cfg| cfg.digital_sensitivity.as_deref()),
@@ -4637,6 +4674,7 @@ fn tapo_motion_json(motion: Option<&TapoMotionConfig>, alarm: Option<&TapoAlarmC
             "alarm_volume": cfg.alarm_volume,
             "alarm_duration": cfg.alarm_duration,
         })),
+        "ai_detection": ai_map,
     })
 }
 
@@ -4673,7 +4711,12 @@ fn update_tapo_settings(
     apply_tapo_plan(camera, &client, child_id, &before, &plan, deadline)?;
     let after = read_tapo_settings(camera, deadline);
     let (verified, warnings) = collect_verified_sections(after, &plan.sections);
-    verify_tapo_motion_readback(plan.motion_enabled, &verified, &plan.sections)?;
+    verify_tapo_motion_readback(
+        plan.motion_enabled,
+        &plan.ai_detectors,
+        &verified,
+        &plan.sections,
+    )?;
     Ok(UpdateOutcome {
         validated: true,
         diff_before: plan.diff_before,
@@ -4688,26 +4731,48 @@ fn update_tapo_settings(
 
 fn verify_tapo_motion_readback(
     expected_enabled: Option<bool>,
+    expected_ai: &[(TapoAiDetectorKind, bool, Option<String>)],
     verified: &Map<String, Value>,
     applied_sections: &[String],
 ) -> Result<(), PartialWriteError> {
-    let Some(expected) = expected_enabled else {
-        return Ok(());
-    };
-    let actual = verified
-        .get("motion")
-        .and_then(|m| m.get("enabled"))
-        .and_then(Value::as_bool);
-    if actual != Some(expected) {
-        return Err(PartialWriteError::at_section(
-            applied_sections.to_vec(),
-            "motion",
-            ControlCommandError::new(
-                proto::ErrorCode::Rejected,
-                502,
-                format!("Tapo motion state was {actual:?} after requesting {expected}"),
-            ),
-        ));
+    if let Some(expected) = expected_enabled {
+        let actual = verified
+            .get("motion")
+            .and_then(|m| m.get("enabled"))
+            .and_then(Value::as_bool);
+        if actual != Some(expected) {
+            return Err(PartialWriteError::at_section(
+                applied_sections.to_vec(),
+                "motion",
+                ControlCommandError::new(
+                    proto::ErrorCode::Rejected,
+                    502,
+                    format!("Tapo motion state was {actual:?} after requesting {expected}"),
+                ),
+            ));
+        }
+    }
+    for &(kind, expected, _) in expected_ai {
+        let actual = verified
+            .get("motion")
+            .and_then(|m| m.get("ai_detection"))
+            .and_then(|ai| ai.get(kind.key()))
+            .and_then(|item| item.get("enabled"))
+            .and_then(Value::as_bool);
+        if actual != Some(expected) {
+            return Err(PartialWriteError::at_section(
+                applied_sections.to_vec(),
+                "motion",
+                ControlCommandError::new(
+                    proto::ErrorCode::Rejected,
+                    502,
+                    format!(
+                        "Tapo {} detection state was {actual:?} after requesting {expected}",
+                        kind.key()
+                    ),
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -4849,7 +4914,11 @@ fn plan_tapo_motion(
     obj: &Map<String, Value>,
     plan: &mut TapoPlan,
 ) -> Result<(), ControlCommandError> {
-    reject_unknown_keys(obj, &["enabled", "alarm_enabled", "alarm"], "motion")?;
+    reject_unknown_keys(
+        obj,
+        &["enabled", "alarm_enabled", "alarm", "ai_detection"],
+        "motion",
+    )?;
     let motion_enabled = optional_bool(obj, "enabled")?;
     let alarm_enabled = if let Some(alarm_val) = obj.get("alarm").filter(|v| !v.is_null()) {
         let alarm_obj = alarm_val
@@ -4860,21 +4929,72 @@ fn plan_tapo_motion(
     } else {
         optional_bool(obj, "alarm_enabled")?
     };
-    if motion_enabled.is_none() && alarm_enabled.is_none() {
+    let (ai_detectors, ai_unsupported) = parse_tapo_ai_detector_updates(before, obj)?;
+    if motion_enabled.is_none()
+        && alarm_enabled.is_none()
+        && ai_detectors.is_empty()
+        && !ai_unsupported
+    {
         return Err(invalid(
-            "motion update must specify enabled or alarm.enabled",
+            "motion update must specify enabled, alarm.enabled, or ai_detection",
         ));
     }
     if (motion_enabled.is_some() && before.motion.is_none())
         || (alarm_enabled.is_some() && before.alarm.is_none())
+        || ai_unsupported
     {
         plan.unsupported.push("motion".to_owned());
         return Ok(());
     }
     plan.motion_enabled = motion_enabled;
     plan.alarm_enabled = alarm_enabled;
+    plan.ai_detectors = ai_detectors;
     record_tapo_section_diff(before, plan, "motion", obj);
     Ok(())
+}
+
+type TapoAiUpdateList = Vec<(TapoAiDetectorKind, bool, Option<String>)>;
+
+fn parse_tapo_ai_detector_updates(
+    before: &TapoReadState,
+    obj: &Map<String, Value>,
+) -> Result<(TapoAiUpdateList, bool), ControlCommandError> {
+    let Some(ai_val) = obj.get("ai_detection").filter(|v| !v.is_null()) else {
+        return Ok((Vec::new(), false));
+    };
+    let ai_obj = ai_val
+        .as_object()
+        .ok_or_else(|| invalid("motion.ai_detection must be a JSON object"))?;
+    let mut updates = Vec::new();
+    for (raw_key, spec) in ai_obj {
+        let kind = TapoAiDetectorKind::ALL
+            .into_iter()
+            .find(|k| k.key() == raw_key.as_str())
+            .ok_or_else(|| invalid(&format!("unsupported motion.ai_detection.{raw_key}")))?;
+        let Some(existing) = before.ai_detectors.get(&kind) else {
+            return Ok((Vec::new(), true));
+        };
+        let (enabled, sensitivity) = match spec {
+            Value::Bool(b) => (*b, None),
+            Value::Object(item) => {
+                reject_unknown_keys(item, &["enabled", "sensitivity"], "motion.ai_detection")?;
+                let enabled = optional_bool(item, "enabled")?.unwrap_or(existing.enabled);
+                let sensitivity = match item.get("sensitivity") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Number(num)) => Some(num.to_string()),
+                    Some(_) => optional_printable_str(item, "sensitivity", 32)?,
+                };
+                (enabled, sensitivity)
+            }
+            _ => {
+                return Err(invalid(&format!(
+                    "motion.ai_detection.{raw_key} must be a boolean or object"
+                )));
+            }
+        };
+        updates.push((kind, enabled, sensitivity));
+    }
+    Ok((updates, false))
 }
 
 fn plan_tapo_ptz(
@@ -5097,7 +5217,37 @@ fn apply_tapo_motion_and_ptz(
         .map_err(|err| map_tapo_partial(camera, applied, "motion", &err))?;
         record_applied_section(applied, "motion");
     }
+    apply_tapo_ai_detectors(camera, client, child_id, before, plan, deadline, applied)?;
     apply_tapo_ptz(camera, client, child_id, plan, deadline, applied)
+}
+
+fn apply_tapo_ai_detectors(
+    camera: &CameraEntry,
+    client: &ControlClient,
+    child_id: Option<&str>,
+    before: &TapoReadState,
+    plan: &TapoPlan,
+    deadline: Instant,
+    applied: &mut Vec<String>,
+) -> Result<(), PartialWriteError> {
+    for (kind, enabled, sensitivity) in &plan.ai_detectors {
+        let _ = remaining_timeout(deadline)
+            .map_err(|err| PartialWriteError::at_section(applied.clone(), "motion", err))?;
+        let current = before.ai_detectors.get(kind).ok_or_else(|| {
+            PartialWriteError::at_section(
+                applied.clone(),
+                "motion",
+                unavailable(&format!(
+                    "missing Tapo {} detection configuration",
+                    kind.key()
+                )),
+            )
+        })?;
+        let sub = tapo_set_ai_detector(*kind, current, *enabled, sensitivity.as_deref(), None)
+            .map_err(|err| map_tapo_partial(camera, applied, "motion", &err))?;
+        send_tapo_write_sub(camera, client, child_id, sub, deadline, applied, "motion")?;
+    }
+    Ok(())
 }
 
 fn apply_tapo_ptz(

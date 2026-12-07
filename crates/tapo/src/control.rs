@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{Error, ErrorKind};
 use crate::legacy::{BatchSubRequest, format_on_off};
-use crate::model::{AlarmConfig, MotionConfig, NightVisionMode, WhiteLampConfig};
+use crate::model::{AlarmConfig, DetectorConfig, MotionConfig, NightVisionMode, WhiteLampConfig};
 
 /// Builds a `getDeviceInfo` request for legacy HTTPS cameras.
 #[must_use]
@@ -376,6 +376,179 @@ pub fn set_speaker_volume(volume: u8) -> Result<BatchSubRequest, Error> {
         "setSpeakerVolume",
         Some(json!({ "audio_config": { "speaker": { "volume": volume } } })),
     ))
+}
+
+/// Supported Tapo AI / smart detector modules for uniform read-modify-write control.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AiDetectorKind {
+    /// Person / human detection (`getPersonDetectionConfig`).
+    People,
+    /// Vehicle detection (`getVehicleDetectionConfig`).
+    Vehicle,
+    /// Pet / animal detection (`getPetDetectionConfig`).
+    Pet,
+    /// Package detection (`getPackageDetectionConfig`).
+    Package,
+    /// Line-crossing detection (`getLinecrossingDetectionConfig`).
+    LineCrossing,
+    /// Camera tamper / occlusion detection (`getTamperDetectionConfig`).
+    Tamper,
+    /// Baby-cry / audio detection (`getBCDConfig`).
+    BabyCry,
+}
+
+impl AiDetectorKind {
+    /// All supported AI / smart detector kinds in stable display order.
+    pub const ALL: [Self; 7] = [
+        Self::People,
+        Self::Vehicle,
+        Self::Pet,
+        Self::Package,
+        Self::LineCrossing,
+        Self::Tamper,
+        Self::BabyCry,
+    ];
+
+    /// Stable KeepPeek JSON key for this detector.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::People => "people",
+            Self::Vehicle => "vehicle",
+            Self::Pet => "pet",
+            Self::Package => "package",
+            Self::LineCrossing => "line_crossing",
+            Self::Tamper => "tamper",
+            Self::BabyCry => "baby_cry",
+        }
+    }
+
+    const fn wire_spec(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ) {
+        match self {
+            Self::People => (
+                "getPersonDetectionConfig",
+                "setPersonDetectionConfig",
+                "people_detection",
+                "detection",
+                "detection_chn",
+            ),
+            Self::Vehicle => (
+                "getVehicleDetectionConfig",
+                "setVehicleDetectionConfig",
+                "vehicle_detection",
+                "detection",
+                "detection_chn",
+            ),
+            Self::Pet => (
+                "getPetDetectionConfig",
+                "setPetDetectionConfig",
+                "pet_detection",
+                "detection",
+                "detection_chn",
+            ),
+            Self::Package => (
+                "getPackageDetectionConfig",
+                "setPackageDetectionConfig",
+                "package_detection",
+                "detection",
+                "detection_chn",
+            ),
+            Self::LineCrossing => (
+                "getLinecrossingDetectionConfig",
+                "setLinecrossingDetectionConfig",
+                "linecrossing_detection",
+                "detection",
+                "detection_chn",
+            ),
+            Self::Tamper => (
+                "getTamperDetectionConfig",
+                "setTamperDetectionConfig",
+                "tamper_detection",
+                "tamper_det",
+                "tamper_det_chn",
+            ),
+            Self::BabyCry => (
+                "getBCDConfig",
+                "setBCDConfig",
+                "sound_detection",
+                "bcd",
+                "bcd_chn",
+            ),
+        }
+    }
+
+    /// Parses a `DetectorConfig` from a Tapo response JSON for this detector kind.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::MalformedResponse`] if the detector block is invalid.
+    pub fn parse_response(
+        self,
+        value: &Value,
+        chn_id: Option<u32>,
+    ) -> Result<DetectorConfig, Error> {
+        let (_, _, section, item_key, chn_key) = self.wire_spec();
+        DetectorConfig::from_section(value, section, item_key, chn_key, chn_id)
+    }
+}
+
+/// Builds a Tapo AI/smart detector probe subrequest.
+#[must_use]
+pub fn probe_ai_detector(kind: AiDetectorKind, chn_id: Option<u32>) -> BatchSubRequest {
+    let (get_method, _, section, item_key, _) = kind.wire_spec();
+    let mut body = Map::new();
+    body.insert("name".to_owned(), json!([item_key]));
+    if let Some(id) = chn_id {
+        body.insert("chn_id".to_owned(), json!([id]));
+    }
+    BatchSubRequest::new(
+        get_method,
+        Some(Value::Object(Map::from_iter([(
+            section.to_owned(),
+            Value::Object(body),
+        )]))),
+    )
+}
+
+/// Builds a read-modify-write Tapo AI/smart detector update preserving unknown fields.
+///
+/// # Errors
+/// Returns [`ErrorKind::InvalidInput`] if `sensitivity` is empty, >32 bytes, or control chars.
+pub fn set_ai_detector(
+    kind: AiDetectorKind,
+    current: &DetectorConfig,
+    enabled: bool,
+    sensitivity: Option<&str>,
+    chn_id: Option<u32>,
+) -> Result<BatchSubRequest, Error> {
+    let (_, set_method, section, item_key, chn_key) = kind.wire_spec();
+    let mut fields = current.raw_fields.clone();
+    fields.insert(
+        "enabled".to_owned(),
+        Value::String(format_on_off(enabled).to_owned()),
+    );
+    if let Some(sens) = sensitivity {
+        let trimmed = sens.trim();
+        if trimmed.is_empty() || trimmed.len() > 32 || trimmed.chars().any(char::is_control) {
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
+        fields.insert("sensitivity".to_owned(), Value::String(trimmed.to_owned()));
+    }
+    let payload = chn_id.map_or_else(
+        || json!({ section: { item_key: fields } }),
+        |id| {
+            let key = id.to_string();
+            json!({ section: { "chn_id": [id], chn_key: { key: fields } } })
+        },
+    );
+    Ok(BatchSubRequest::new(set_method, Some(payload)))
 }
 
 /// Builds a `setMicrophoneVolume` request bounded to `0..=100`.

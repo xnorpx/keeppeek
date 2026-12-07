@@ -270,7 +270,7 @@ fn admin_onboarding_tool_definitions() -> Vec<ToolDefinition> {
         ),
         tool_def(
             "get_camera_device_settings",
-            "Inspect live on-camera hardware settings and supported sections via Reolink, Hikvision ISAPI, Dahua CGI, or ONVIF.",
+            "Inspect live on-camera hardware settings and supported sections via Reolink, Hikvision ISAPI, Dahua CGI, TP-Link Tapo, or ONVIF.",
             single_string_arg_schema("camera_id", 256),
             open_world_read,
         ),
@@ -626,7 +626,7 @@ fn update_camera_device_settings_schema() -> Value {
                     "lighting": { "type": "object" },
                     "motion": {
                         "type": "object",
-                        "description": "Motion detection settings (enabled, sensitivity, and on ISAPI Motion 2.0: target_types, full_grid, notify_surveillance_center, rules)."
+                        "description": "Motion detection settings (enabled, sensitivity; ISAPI Motion 2.0 adds target_types, full_grid, notify_surveillance_center, rules; Tapo adds alarm and ai_detection)."
                     },
                     "osd": { "type": "object" },
                     "time": { "type": "object" },

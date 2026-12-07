@@ -362,10 +362,20 @@ impl InorderParser {
                             self.ssrc, ssrc
                         ));
                     }
-                    UnknownRtcpSsrcPolicy::Default | UnknownRtcpSsrcPolicy::DropPackets => {
+                    UnknownRtcpSsrcPolicy::Default => {
                         if !self.seen_unknown_rtcp_session {
                             warn!(
                                 "saw unknown rtcp ssrc {ssrc}; rtp session has ssrc {s:?}",
+                                s = self.ssrc
+                            );
+                            self.seen_unknown_rtcp_session = true;
+                        }
+                        return Ok(None);
+                    }
+                    UnknownRtcpSsrcPolicy::DropPackets => {
+                        if !self.seen_unknown_rtcp_session {
+                            log::debug!(
+                                "dropping unknown rtcp ssrc {ssrc}; rtp session has ssrc {s:?}",
                                 s = self.ssrc
                             );
                             self.seen_unknown_rtcp_session = true;

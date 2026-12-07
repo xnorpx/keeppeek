@@ -175,6 +175,7 @@ struct MockTapoState {
     supports_ptz: bool,
     methods: Vec<String>,
     motion: Value,
+    ai_people: Value,
     white_lamp: Value,
     night_vision: Value,
     lens_mask: Value,
@@ -193,6 +194,11 @@ impl MockTapoState {
                 "enabled": "on",
                 "digital_sensitivity": "65",
                 "custom_vendor_flag": "keep_me"
+            }),
+            ai_people: json!({
+                "enabled": "on",
+                "sensitivity": "50",
+                "custom_ai_flag": "keep_ai"
             }),
             white_lamp: json!({
                 "force_wtl_state": "off",
@@ -515,6 +521,16 @@ fn dispatch_tapo_subrequest(sub: &Value, state: &mut MockTapoState) -> Value {
             state.methods.push("setDetectionConfig".to_owned());
             if let Some(det) = params.pointer("/motion_detection/motion_det") {
                 state.motion = det.clone();
+            }
+            json!({})
+        }
+        "getPersonDetectionConfig" => {
+            json!({ "people_detection": { "detection": state.ai_people.clone() } })
+        }
+        "setPersonDetectionConfig" => {
+            state.methods.push("setPersonDetectionConfig".to_owned());
+            if let Some(det) = params.pointer("/people_detection/detection") {
+                state.ai_people = det.clone();
             }
             json!({})
         }
@@ -1460,7 +1476,11 @@ fn tapo_mcp_device_settings_motion_rmw_and_redacted_errors() {
                 "settings": {
                     "imaging": { "privacy_mode": false, "night_vision_mode": "auto" },
                     "lighting": { "white_lamp": { "force_state": true, "intensity_level": 75 } },
-                    "motion": { "enabled": false, "alarm": { "enabled": true } },
+                    "motion": {
+                        "enabled": false,
+                        "alarm": { "enabled": true },
+                        "ai_detection": { "people": { "enabled": false, "sensitivity": "75" } }
+                    },
                     "encoder": { "speaker_volume": 40, "mic_volume": 85 },
                     "ptz": { "goto_preset": "2" }
                 }
@@ -1469,12 +1489,19 @@ fn tapo_mcp_device_settings_motion_rmw_and_redacted_errors() {
         .unwrap();
     assert_eq!(applied["applied"], true);
     assert_eq!(applied["verified_settings"]["motion"]["enabled"], false);
+    assert_eq!(
+        applied["verified_settings"]["motion"]["ai_detection"]["people"]["enabled"],
+        false
+    );
     assert_no_secrets(&applied.to_string());
 
     let st = mock.state.lock().unwrap();
     assert_eq!(st.motion["enabled"], "off");
     assert_eq!(st.motion["digital_sensitivity"], "65");
     assert_eq!(st.motion["custom_vendor_flag"], "keep_me");
+    assert_eq!(st.ai_people["enabled"], "off");
+    assert_eq!(st.ai_people["sensitivity"], "75");
+    assert_eq!(st.ai_people["custom_ai_flag"], "keep_ai");
     assert_eq!(st.white_lamp["force_wtl_state"], "on");
     assert_eq!(st.white_lamp["wtl_intensity_level"], "75");
     assert_eq!(st.white_lamp["wtl_custom_field"], "preserve_lamp");

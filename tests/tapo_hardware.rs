@@ -859,3 +859,68 @@ fn tapo_hardware_tls_pinning_and_tcp_8800_challenge() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires live Tapo LAN cameras and KEEPPEEK_TAPO_HW_TEST=1"]
+fn tapo_hardware_onvif_topics_and_monotonic_rtp_timestamps() {
+    if !hw_test_enabled() {
+        return;
+    }
+    let password = load_camera_password();
+    for target in &LIVE_TARGETS {
+        let ev_ep = EventEndpoint::new(format!(
+            "http://{}:{ONVIF_PORT}/onvif/device_service",
+            target.ip
+        ))
+        .expect("valid ONVIF event endpoint");
+        let mut ev_client = EventClient::new(
+            ev_ep,
+            SoapCreds {
+                username: CAMERA_USERNAME.to_owned(),
+                password: password.clone().to_string(),
+            },
+        )
+        .expect("valid ONVIF event client");
+        let svc = ev_client
+            .discover(CONNECT_TIMEOUT)
+            .expect("ONVIF event discovery")
+            .expect("Tapo event service");
+        let kinds: Vec<String> = svc.kinds().iter().map(ToString::to_string).collect();
+        for expected in ["motion", "person", "line_crossing", "tamper"] {
+            assert!(
+                kinds.iter().any(|k| k == expected),
+                "{} missing expected normalized ONVIF topic kind {expected}; got {kinds:?}",
+                target.label
+            );
+        }
+        if target.label == "C200" {
+            assert!(
+                kinds.iter().any(|k| k == "intrusion"),
+                "C200 must normalize Intrusion topic; got {kinds:?}"
+            );
+        }
+
+        for path in ["stream1", "stream2"] {
+            let (mut drv, _) = open_rtsp_playing(target, path, &password)
+                .unwrap_or_else(|e| panic!("{} /{path} failed: {e:#}", target.label));
+            let mut prev: Option<u64> = None;
+            let mut frames = 0_u32;
+            while frames < 25 {
+                if let CodecItem::VideoFrame(vf) = drv.next_item().expect("RTSP item") {
+                    if let Some(elapsed) = vf.timestamp().elapsed_duration() {
+                        let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+                        if let Some(p) = prev {
+                            assert!(
+                                us > p,
+                                "{} /{path} non-monotonic RTP timestamp",
+                                target.label
+                            );
+                        }
+                        prev = Some(us);
+                    }
+                    frames += 1;
+                }
+            }
+        }
+    }
+}

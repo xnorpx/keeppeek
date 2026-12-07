@@ -1818,6 +1818,8 @@ impl KeepPeekLoop {
             .or_insert_with(CameraWorkers::new)
             .shutdown
             .clone();
+        let mut spawned_main = false;
+        let mut spawned_sub = false;
         for (i, profile) in camera.profiles.iter().enumerate() {
             let stream_kind = if i == 0 {
                 StreamKind::Main
@@ -1829,6 +1831,20 @@ impl KeepPeekLoop {
                 1 => camera.config.sub_rtsp_url.as_ref(),
                 _ => None,
             };
+            let has_manual_override = manual_stream_uri.is_some_and(|uri| !uri.trim().is_empty());
+            if !has_manual_override
+                && profile
+                    .video
+                    .as_ref()
+                    .is_some_and(|video| video.encoding == VideoEncoding::JPEG)
+            {
+                continue;
+            }
+            if (stream_kind == StreamKind::Main && (spawned_main || !enable_main))
+                || (stream_kind == StreamKind::Sub && (spawned_sub || !enable_sub))
+            {
+                continue;
+            }
             let Some(stream_uri) = manual_stream_uri
                 .filter(|stream_uri| !stream_uri.trim().is_empty())
                 .cloned()
@@ -1836,6 +1852,10 @@ impl KeepPeekLoop {
             else {
                 continue;
             };
+            match stream_kind {
+                StreamKind::Main => spawned_main = true,
+                StreamKind::Sub => spawned_sub = true,
+            }
             let video_meta = profile.video.as_ref().map_or_else(
                 || VideoMeta {
                     encoding: VideoEncoding::Unknown("rtsp".to_owned()),
@@ -4381,5 +4401,32 @@ mod tests {
             51_000,
         );
         assert!(loop_.doorbell_dedup.should_skip(&recent_dup));
+    }
+
+    #[test]
+    fn add_rtsp_camera_skips_jpeg_profiles_and_duplicate_sub_workers() {
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut camera = runtime_rtsp_camera(addr);
+        let base_profile = camera.profiles[0].clone();
+        camera.profiles[0].name = "mainStream".to_owned();
+        camera.profiles[0].stream_uri = Some(format!("rtsp://{addr}/stream1"));
+        let mut sub_profile = base_profile.clone();
+        sub_profile.token = "profile_2".to_owned();
+        sub_profile.name = "subStream".to_owned();
+        sub_profile.stream_uri = Some(format!("rtsp://{addr}/stream2"));
+        let mut jpeg_profile = base_profile;
+        jpeg_profile.token = "profile_3".to_owned();
+        jpeg_profile.name = "jpegStream".to_owned();
+        jpeg_profile.stream_uri = Some(format!("rtsp://{addr}/stream8"));
+        if let Some(video) = jpeg_profile.video.as_mut() {
+            video.encoding = VideoEncoding::JPEG;
+        }
+        camera.profiles.push(sub_profile);
+        camera.profiles.push(jpeg_profile);
+        recorder.add_rtsp_camera(&camera, true, true, RtspTransport::Tcp);
+        assert_eq!(recorder.camera_workers[&addr.ip()].handles.len(), 2);
     }
 }

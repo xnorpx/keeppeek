@@ -765,13 +765,15 @@ impl MotionConfig {
     }
 }
 
-/// Generic AI/sound detector state (`enabled` + optional sensitivity).
+/// Generic AI/sound detector state (`enabled` + optional sensitivity), preserving unknown fields.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DetectorConfig {
     /// Whether this detector is enabled.
     pub enabled: bool,
     /// Optional numeric or string sensitivity.
     pub sensitivity: Option<String>,
+    /// Original fields preserved verbatim for safe read-modify-write.
+    pub raw_fields: BTreeMap<String, Value>,
 }
 
 impl DetectorConfig {
@@ -795,9 +797,11 @@ impl DetectorConfig {
             .get("enabled")
             .and_then(parse_on_off)
             .ok_or_else(|| Error::new(ErrorKind::MalformedResponse))?;
+        let raw_fields = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         Ok(Self {
             enabled,
             sensitivity: obj.get("sensitivity").and_then(scalar_to_string),
+            raw_fields,
         })
     }
 }

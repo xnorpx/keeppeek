@@ -94,29 +94,47 @@ To avoid locking out cameras on your LAN:
 ### Verified live hardware matrix
 
 Live hardware verification (`tests/tapo_hardware.rs`, gated behind
-`KEEPPEEK_TAPO_HW_TEST=1`) was executed against all three LAN Tapo cameras on
-`2026-12-06` (`5 passed, 0 failed`).
+`KEEPPEEK_TAPO_HW_TEST=1`) and 20-second `keeppeek-camera test` sustained
+stream/MP4 checks were executed against all three LAN Tapo cameras on
+`2026-12-06`–`2026-12-07`:
 
-| Model     | Firmware / HW rev                       | Open TCP ports               | Verified RTSP (`/stream1`, `/stream2` via Retina)                                                                                                   | ONVIF capabilities (`2020`)                                                                                                                                 | HTTPS (`443`) TLS & TCP `8800`                                                                               | Live `hw-verify` (`2026-12-06`)                                                                                                                 |
-| --------- | --------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tapo C121 | `1.9.4 Build 260813 Rel.79754n` / `1.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `2560x1440@20fps` + PCMA 8 kHz; `/stream2` H.264 `640x360@20fps` + PCMA 8 kHz (`/stream6`/`7` `404`)                               | No PTZ (`OnvifPtzInfo = None`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics: `TPSmartEvent`, `People`, `LineCross`, `Tamper`, `CellMotion`) | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2` video+audio, PullPoint `PT60S` (0 invalid), TLS pin + `8800`                            |
-| Tapo C225 | `1.3.2 Build 260811 Rel.84955n` / `2.0` | `443, 554, 2020, 8443, 8800` | `/stream1` H.264 `2688x1520@10fps` live (`25fps` ONVIF profile) + PCMA 8 kHz; `/stream2` H.264 `1280x720@25fps` + PCMA 8 kHz (`/stream6`/`7` `404`) | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics)                                      | **TLS 1.2 (`X.509 v1`, 1024-bit RSA)**, `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `401 Streamd` | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2`, PullPoint `PT60S`, PTZ `GetPresets`/`GetStatus`/120ms move+`Stop`, TLS v1 pin + `8800` |
-| Tapo C200 | `1.4.6 Build 260709 Rel.27675n` / `5.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `1920x1080@15fps` + PCMA 8 kHz; `/stream2` H.264 `1280x720@15fps` + PCMA 8 kHz (`/stream6`/`7` `404`)                              | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 6 topics: adds `Intrusion`)                    | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2`, PullPoint `PT60S`, PTZ `GetPresets`/`GetStatus`/120ms move+`Stop`, TLS pin + `8800`    |
+| Model     | Firmware / HW rev                       | Open TCP ports               | Sustained 20s RTSP (`/stream1`, `/stream2` via Retina)                                                                                                           | ONVIF capabilities (`2020`)                                                                                                                                                                      | HTTPS (`443`) TLS & TCP `8800`                                                                               | Live Verification                                                                                                                                             |
+| --------- | --------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tapo C121 | `1.9.4 Build 260813 Rel.79754n` / `1.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `2560x1440@20.0fps` (`598 kbps`, 398f) + PCMA 8 kHz; `/stream2` H.264 `640x360@19.9fps` (`77 kbps`, 397f, FFmpeg 0 warn) (`/stream6`/`7` `404`) | No PTZ (`OnvifPtzInfo = None`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics normalizing to `motion`, `person`, `line_crossing`, `tamper`)                                        | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/topics/monotonic RTP, 0 Retina warnings, `/stream2` MP4 0 FFmpeg warnings (note `/stream1` emits Tapo fw SEI 764 quirk), TLS pin + `8800` |
+| Tapo C225 | `1.3.2 Build 260811 Rel.84955n` / `2.0` | `443, 554, 2020, 8443, 8800` | `/stream1` H.264 `2688x1520@25.0fps` (`98 kbps`, 496f, FFmpeg 0 warn) + PCMA 8 kHz; `/stream2` H.264 `1280x720@25.0fps` (`32 kbps`, 497f, FFmpeg 0 warn)         | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics normalizing to `motion`, `person`, `line_crossing`, `tamper`)              | **TLS 1.2 (`X.509 v1`, 1024-bit RSA)**, `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `401 Streamd` | **PASS** — ONVIF ID/topics/PTZ `ContinuousMove`+`Stop`, 0 Retina warnings, both main+sub MP4s 0 FFmpeg warnings, TLS v1 pin + `8800`                          |
+| Tapo C200 | `1.4.6 Build 260709 Rel.27675n` / `5.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `1920x1080@15.0fps` (`1443 kbps`, 299f, FFmpeg 0 warn) + PCMA 8 kHz; `/stream2` H.264 `1280x720@11.9fps` (`303 kbps`, 239f, FFmpeg 0 warn)      | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 6 topics normalizing to `motion`, `person`, `line_crossing`, `intrusion`, `tamper`) | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/topics/PTZ `ContinuousMove`+`Stop`, 0 Retina warnings, both main+sub MP4s 0 FFmpeg warnings, TLS pin + `8800`                             |
 
 **Observed firmware quirks handled by KeepPeek:**
 
-- **Mixed-case RTSP SDP (`crates/retina`):** Tapo C121, C225, and C200 emit
-  `o=- <id> <ver> 1 IN IP4 <ip>` and `s=Session streamed by "TP-Link RTSP Server"`
-  (mixed-case `"TP-Link"`). Retina matches both `"TP-LINK"` and `"TP-Link"` so
-  RTSP ingest succeeds without manual SDP workarounds.
-- **ONVIF `GetProfiles`, PullPoint duration, and audio sample rate (`crates/onvif`, `src/cameras/mod.rs`):**
+- **Mixed-case RTSP SDP & RTCP SSRC (`crates/retina`):** Tapo C121, C225, and C200 emit
+  `o=- <id> <ver> 1 IN IP4 <ip>`, `s=Session streamed by "TP-Link RTSP Server"`
+  (mixed-case `"TP-Link"`), and initial RTCP Sender Reports whose SSRC differs
+  from the RTP media stream. KeepPeek routes Tapo RTSP sessions with
+  `UnknownRtcpSsrcPolicy::DropPackets` and lowers handled Tapo H.264 `00 00 00 <stray>`
+  trailer logs to `debug`, achieving zero Retina warnings across all 6 streams.
+- **C121 fw `1.9.4` `SEI type 764` (`IPC-DETECTED-BOX`):** On `/stream1`, Tapo
+  C121 firmware emits proprietary `nal_unit_type = 6` SEI messages where its
+  declared `payloadSize` (`66`/`82`/`50`) counts EBSP `0x03` emulation-prevention
+  bytes, leaving 1–2 fewer RBSP bytes after `0x03` unescaping (`FFmpeg` logs
+  `SEI type 764 size 66 truncated at 65`). Retina passes these SEI bytes through
+  verbatim without truncating the bitstream.
+- **JPEG profile deduplication (`src/keeppeek.rs`):** Tapo ONVIF advertises a
+  third `jpegStream` profile (`/stream8` MJPEG at up to `113 fps` / `24 Mbps`).
+  `add_rtsp_camera` skips `VideoEncoding::JPEG`-only profiles and never spawns
+  duplicate `StreamKind::Sub` loops, eliminating sub-stream DTS collisions.
+- **ONVIF `GetProfiles`, `PullPoint` topics, duration, and audio sample rate (`crates/onvif`, `src/cameras/mod.rs`):**
   Tapo C121 (`1.9.4`) emits trailing empty `<tt:AnalyticsModule />` and
   `<tt:Rule />` elements inside `<tt:VideoAnalyticsConfiguration>`, Tapo
-  PullPoint rejects whole-second `InitialTerminationTime` values formatted with
-  trailing `.000S` (`PT60.000S` -> `ter:InvalidArgVal`, fixed by emitting
-  `PT60S`), and Tapo ONVIF reports `AudioEncoderConfiguration/SampleRate = 16000`
-  in Hz directly rather than kHz (`raw >= 1000` is kept as Hz instead of
-  multiplied by `1000`).
+  PullPoint rejects `.000S` (`PT60S` emitted instead), Tapo reports
+  `SampleRate = 16000` in Hz directly, and Tapo PullPoint AI topics (`RuleEngine/PeopleDetector/People`,
+  `LineCrossDetector/LineCross`, `IntrusionDetector/Intrusion`,
+  `TamperDetector/Tamper`, `TPSmartEventDetector/TPSmartEvent`) normalize directly
+  into KeepPeek event kinds alongside `motion`.
+- **On-camera AI & motion controls (`mcp_device_settings`):** `CameraProtocol::Tapo`
+  supports read, dry-run, write, and readback for `motion.enabled`, `motion.alarm`,
+  and `motion.ai_detection` (`people`, `vehicle`, `pet`, `package`, `line_crossing`,
+  `tamper`, `baby_cry`) via TP-Link Cloud credentials (`cloud_email` + `cloud_password`)
+  over port `443`/`80`.
 - **X.509 v1 1024-bit RSA TLS 1.2 certificates (Tapo C225):** See [TLS pinning guide](#tls-pinning-guide).
 
 ### Camera family caveats

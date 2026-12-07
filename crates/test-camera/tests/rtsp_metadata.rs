@@ -289,6 +289,7 @@ impl Client {
             core: RtspClient::new(ClientOptions {
                 response_timeout: Duration::from_secs(3),
                 credentials: None,
+                ..ClientOptions::default()
             }),
             socket: None,
             video_frames: 0,

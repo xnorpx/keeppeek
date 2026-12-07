@@ -159,6 +159,7 @@ impl BlockingRtsp {
         Self::describe_with_shutdown(url, credentials, Shutdown::new())
     }
 
+    #[cfg(test)]
     fn describe_with_shutdown(
         url: Url,
         credentials: Credentials,
@@ -173,9 +174,26 @@ impl BlockingRtsp {
         shutdown: Shutdown,
         op_deadline: Option<Instant>,
     ) -> anyhow::Result<Self> {
+        Self::describe_with_options(
+            url,
+            credentials,
+            shutdown,
+            op_deadline,
+            retina::client::UnknownRtcpSsrcPolicy::Default,
+        )
+    }
+
+    fn describe_with_options(
+        url: Url,
+        credentials: Credentials,
+        shutdown: Shutdown,
+        op_deadline: Option<Instant>,
+        unknown_rtcp_ssrc: retina::client::UnknownRtcpSsrcPolicy,
+    ) -> anyhow::Result<Self> {
         let mut driver = Self {
             client: RtspClient::new(ClientOptions {
                 credentials: Some(credentials),
+                unknown_rtcp_ssrc,
                 ..ClientOptions::default()
             }),
             shutdown,
@@ -1810,13 +1828,24 @@ impl RtspLoop {
     }
 
     fn try_describe(&self, url: &Url) -> anyhow::Result<BlockingRtsp> {
-        BlockingRtsp::describe_with_shutdown(
+        let is_tapo = self.camera_brand.as_deref().is_some_and(|brand| {
+            let lower = brand.to_ascii_lowercase();
+            lower.contains("tp-link") || lower.contains("tapo")
+        });
+        let rtcp_policy = if is_tapo {
+            retina::client::UnknownRtcpSsrcPolicy::DropPackets
+        } else {
+            retina::client::UnknownRtcpSsrcPolicy::Default
+        };
+        BlockingRtsp::describe_with_options(
             url.clone(),
             Credentials {
                 username: self.username.clone(),
                 password: self.password.clone(),
             },
             self.shutdown.clone(),
+            None,
+            rtcp_policy,
         )
     }
 
