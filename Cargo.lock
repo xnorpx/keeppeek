@@ -7257,6 +7257,7 @@ dependencies = [
  "tempfile",
  "test-dahua",
  "test-hikvision",
+ "test-tapo",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -7296,6 +7297,25 @@ dependencies = [
  "ureq",
  "url",
  "xml",
+]
+
+[[package]]
+name = "test-tapo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "digest_auth",
+ "httparse",
+ "md-5 0.11.0",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.0",
+ "subtle",
+ "url",
 ]
 
 [[package]]
