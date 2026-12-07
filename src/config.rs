@@ -50,6 +50,7 @@ const MANAGED_CAMERA_KEYS: &[&str] = &[
     "event_recording_stream",
     "recorded_audio",
     "live_audio",
+    "tapo",
 ];
 const RUNTIME_PROFILE_IDENTITY_SCHEMA: &str = "identity_schema";
 const RUNTIME_PROFILE_IDENTITY_SCHEMA_VERSION: i64 = 1;
@@ -6047,10 +6048,15 @@ mode = "notify"
         assert!(!saved.contains("cloud-secret"));
 
         let before = std::fs::read(&path).unwrap();
-        let mut invalid = cam;
+        let mut invalid = cam.clone();
         invalid.tapo.as_mut().unwrap().event_poll_interval_secs = Some(0);
         assert!(upsert_camera(&path, &invalid).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        cam.tapo = None;
+        upsert_camera(&path, &cam).unwrap();
+        let cleared = load_cameras(&path).unwrap();
+        assert!(cleared["cameras"][0].tapo.is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

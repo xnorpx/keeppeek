@@ -27,6 +27,7 @@ use crate::{AUTH_ATTEMPTS_MAX, CONNECT_TIMEOUT, HEADER_BYTES_MAX, REQUEST_TIMEOU
 const IO_POLL_SLICE: Duration = Duration::from_millis(100);
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 const PENDING_PARTS_MAX: usize = 64;
+const SESSION_QUEUES_MAX: usize = 32;
 
 /// Optional query parameters appended to `POST /stream` on port 8800.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -404,6 +405,11 @@ impl MediaClient {
     }
 
     fn enqueue_session_part(&mut self, sid: u64, part: MultipartPart) -> Result<(), Error> {
+        if !self.session_queues.contains_key(&sid)
+            && self.session_queues.len() >= SESSION_QUEUES_MAX
+        {
+            return Err(Error::new(ErrorKind::LimitExceeded));
+        }
         let queue = self.session_queues.entry(sid).or_default();
         if queue.len() >= PENDING_PARTS_MAX {
             return Err(Error::new(ErrorKind::LimitExceeded));
@@ -818,4 +824,42 @@ fn check_cancelled(cancelled: &(dyn Fn() -> bool + Send + Sync)) -> Result<(), E
         return Err(Error::new(ErrorKind::Cancelled));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_queues_are_capped_at_session_queues_max() {
+        let mut client = MediaClient {
+            stream: None,
+            keys: MediaSessionKeys::derive("admin", "nonce1", "0123456789ABCDEF0123456789ABCDEF")
+                .unwrap(),
+            decoder: MultipartDecoder::with_boundary("--device-stream-boundary--").unwrap(),
+            demuxer: TsDemuxer::new(),
+            cancelled: Arc::new(|| false),
+            timeout: Duration::from_secs(1),
+            window_size: None,
+            next_seq: 1,
+            session_queues: BTreeMap::new(),
+            pending_samples: Vec::new(),
+            last_acked_seq: 0,
+        };
+        let part = MultipartPart {
+            content_type: "video/mp2t".to_owned(),
+            encrypted: false,
+            session_id: Some(1),
+            data_sequence: None,
+            body: Vec::new(),
+        };
+        for sid in 1..=u64::try_from(SESSION_QUEUES_MAX).unwrap() {
+            client.enqueue_session_part(sid, part.clone()).unwrap();
+        }
+        client.enqueue_session_part(1, part.clone()).unwrap();
+        let err = client
+            .enqueue_session_part(u64::try_from(SESSION_QUEUES_MAX + 1).unwrap(), part)
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::LimitExceeded);
+    }
 }

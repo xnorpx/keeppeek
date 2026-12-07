@@ -400,6 +400,28 @@ impl TapoMediaLoop {
                 .normalize(pts_90khz_to_duration(pts))
         });
         let data = Bytes::from(sample.data);
+        self.publish_audio_sample(
+            webrtc_codec,
+            storage_codec,
+            sample_rate_hz,
+            duration,
+            timestamp,
+            received_at,
+            data,
+        );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn publish_audio_sample(
+        &self,
+        webrtc_codec: WebRtcAudioCodec,
+        storage_codec: StorageAudioCodec,
+        sample_rate_hz: u32,
+        duration: Duration,
+        timestamp: Option<Duration>,
+        received_at: Instant,
+        data: Bytes,
+    ) {
         if let Some(live) = &self.live {
             live.publish_audio(
                 Source {

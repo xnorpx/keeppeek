@@ -836,19 +836,11 @@ pub(in crate::server) fn ptz_capability(camera: &CameraEntry) -> proto::PtzCapab
                 relative: false,
             }
         }
-        Some(VendorControl::Tapo) => {
+        Some(VendorControl::Tapo) | Some(VendorControl::OnvifPtz(_)) => {
             let caps = tapo_ptz_capabilities(camera);
-            proto::PtzCapability {
-                supported: caps.continuous_move || caps.presets,
-                continuous: caps.continuous_move,
-                zoom: false,
-                presets: caps.presets,
-                relative: false,
-            }
-        }
-        Some(VendorControl::OnvifPtz(_)) => {
-            let caps = tapo_ptz_capabilities(camera);
-            let zoom = !is_tapo_camera_entry(camera) && caps.continuous_move;
+            let zoom = matches!(vendor_control(camera), Some(VendorControl::OnvifPtz(_)))
+                && !is_tapo_camera_entry(camera)
+                && caps.continuous_move;
             proto::PtzCapability {
                 supported: caps.continuous_move || caps.presets,
                 continuous: caps.continuous_move,

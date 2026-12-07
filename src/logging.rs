@@ -183,6 +183,30 @@ fn configure_secret_redaction(hub: &LogHub, config_path: &Path) -> anyhow::Resul
             log_only_values.push(camera.ip.to_string());
             username_values.push(camera.username);
             secret_values.push(camera.password);
+            if let Some(tapo) = camera.tapo.as_ref() {
+                for field in [
+                    tapo.account_username.as_deref(),
+                    tapo.cloud_email.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !field.is_empty() && !field.contains("{secret:") {
+                        username_values.push(field.to_owned());
+                    }
+                }
+                for field in [
+                    tapo.account_password.as_deref(),
+                    tapo.cloud_password.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !field.is_empty() && !field.contains("{secret:") {
+                        secret_values.push(field.to_owned());
+                    }
+                }
+            }
             log_only_values.extend(camera.uid);
             log_only_values.extend(camera.main_rtsp_url);
             log_only_values.extend(camera.sub_rtsp_url);
