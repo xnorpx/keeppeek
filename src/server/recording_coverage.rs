@@ -1977,6 +1977,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut camera_configs = HashMap::new();
         camera_configs.insert("Exterior".to_owned(), vec![make_camera(10, "front")]);
@@ -2079,6 +2080,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         camera.name = Some("front".to_owned());
         let mut camera_configs = HashMap::new();

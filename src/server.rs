@@ -3203,6 +3203,7 @@ impl ServerControlHandler {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let (camera, onvif_error) = if request.query_onvif.unwrap_or(true) {
             match probe_onvif_camera(&config) {
@@ -14637,6 +14638,7 @@ fn save_camera_connection_settings(
             update.recorded_audio,
             existing_config.as_ref(),
         )?,
+        tapo: existing_config.as_ref().and_then(|c| c.tapo.clone()),
     };
     if config.event_pre_recording_duration_secs > 30 {
         return Err(ControlCommandError::new(
@@ -16084,6 +16086,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut state = ServerState::empty();
         state.cameras = Arc::new(RwLock::new(vec![camera_entry(&config, None)]));
@@ -16455,6 +16458,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             };
         let battery_cfg = make_camera(
             battery_ip,
@@ -16780,6 +16784,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let config = Config::default();
         let storage = StorageConfig::default();
@@ -16884,6 +16889,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let config = Config::default();
         let storage = StorageConfig::default();
@@ -26511,6 +26517,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let camera_configs = HashMap::from([
             (
@@ -26697,6 +26704,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let camera_configs = HashMap::from([("cameras".to_owned(), vec![camera])]);
 
@@ -26794,6 +26802,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let configs = HashMap::from([("cameras".to_owned(), vec![config.clone()])]);
         let state = ServerState::new(
@@ -26901,6 +26910,7 @@ mod tests {
                 https: None,
                 rtsp: None,
                 onvif: None,
+                media: None,
             },
             profiles: Vec::new(),
             event_service: None,
@@ -26952,6 +26962,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         }
     }
 
@@ -27396,6 +27407,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let camera_configs = HashMap::from([("cameras".to_owned(), vec![camera])]);
         let state = ServerState::new(
@@ -27536,6 +27548,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             },
             groups: vec!["cameras".to_owned()],
             battery_uid: None,
@@ -27597,6 +27610,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let camera_configs = HashMap::from([
             ("Exterior".to_owned(), vec![front.clone()]),

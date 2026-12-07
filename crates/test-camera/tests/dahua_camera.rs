@@ -45,6 +45,7 @@ fn config_for(
         event_recording_stream: EventRecordingStream::Main,
         recorded_audio: RecordedAudioSettings::default(),
         live_audio: LiveAudioSettings::default(),
+        tapo: None,
     }
 }
 

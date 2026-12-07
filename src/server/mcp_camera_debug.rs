@@ -2603,6 +2603,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let cam_b = CameraConfig {
             ip: "192.0.2.11".parse().unwrap(),

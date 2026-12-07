@@ -2679,6 +2679,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             },
             device: DeviceInfo::default(),
             reported_manufacturer: None,
@@ -3734,6 +3735,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
 
         assert_eq!(
@@ -3804,6 +3806,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             },
             device: DeviceInfo::default(),
             reported_manufacturer: None,
@@ -3894,6 +3897,7 @@ mod tests {
                     event_recording_stream: Default::default(),
                     recorded_audio: Default::default(),
                     live_audio: Default::default(),
+                    tapo: None,
                 },
                 device: DeviceInfo::default(),
                 reported_manufacturer: None,
@@ -4071,6 +4075,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut runtime_cam = Camera {
             config: cfg.clone(),
