@@ -322,9 +322,12 @@
 		} catch {
 			playbackPreferences = defaultPlaybackPreferences();
 		}
-		const closeAccessState = controlClient.onAccessState((state) => {
-			administrator = state.session?.role === 'administrator';
-		});
+		const closeAccessState =
+			typeof controlClient.onAccessState === 'function'
+				? controlClient.onAccessState((state) => {
+						administrator = state.session?.role === 'administrator';
+					})
+				: () => {};
 		const releasePeer = livePeer.hold();
 		const media = window.matchMedia('(max-width: 767px)');
 		const update = () => (mobileViewport = media.matches);

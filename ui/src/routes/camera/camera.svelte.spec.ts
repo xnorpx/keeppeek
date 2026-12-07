@@ -45,6 +45,10 @@ vi.mock('$lib/capability-context', () => ({
 }));
 vi.mock('$lib/control-context', () => ({
 	useControlClient: () => ({
+		onAccessState: vi.fn((listener: (state: { status: string; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		}),
 		getCameraDetails: vi.fn(async () => mockState.details),
 		getCameraSettings: vi.fn(async () => mockState.settings),
 		getConfigurationSnapshot: vi.fn(async () => ({
