@@ -32,6 +32,7 @@
 # Events and integrations
 
 - [Native camera events](./native-camera-events.md)
+- [TP-Link Tapo cameras](./tapo.md)
 - [Battery cameras and push ingest](./battery-cameras-and-push-ingest.md)
 - [External analysis](./external-analysis.md)
 - [Notifications and integrations](./notifications-and-integrations.md)
