@@ -499,7 +499,7 @@ mod tests {
         let camera = tapo_entry(fake.legacy_address().port(), &fake.tls_cert().sha256_hex);
 
         let mut hold =
-            TapoPtzHold::start(camera.clone(), 90, 200, None, Duration::from_millis(80)).unwrap();
+            TapoPtzHold::start(camera, 90, 200, None, Duration::from_millis(80)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         let passthrough_count = loop {
             let count = fake

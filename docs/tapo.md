@@ -93,15 +93,15 @@ To avoid locking out cameras on your LAN:
 
 ### Verified live hardware matrix
 
-The baseline observations below come from read-only live hardware probing
-(`hw-probe`). Live Wave 3 control, event, talkback, and `sdvod` verification
-rows are marked so `hw-verify` can append measured results directly.
+Live hardware verification (`tests/tapo_hardware.rs`, gated behind
+`KEEPPEEK_TAPO_HW_TEST=1`) was executed against all three LAN Tapo cameras on
+`2026-12-06` (`5 passed, 0 failed`).
 
-| Model     | Firmware / HW rev  | Open TCP ports               | Verified RTSP (`/stream1`, `/stream2`)                                                                           | ONVIF capabilities (`2020`)                                                                     | HTTPS (`443`) TLS & cert | Wave 3 `hw-verify` metrics   |
-| --------- | ------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------ | ---------------------------- |
-| Tapo C121 | `1.9.4` / hw `1.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `2560x1440@20fps` + PCMA 8 kHz; `/stream2` `640x360@20fps` + PCMA 8 kHz (`/stream6`/`7` `404`)  | No PTZ; PullPoint (5 topics: `TPSmartEvent`, `People`, `LineCross`, `Tamper`, `CellMotion`)     | TLS 1.3 (`X.509 v3`)     | _Pending Wave 3 `hw-verify`_ |
-| Tapo C225 | `1.3.2` / hw `2.0` | `443, 554, 2020, 8443, 8800` | `/stream1` H.264 `2688x1520@25fps` + PCMA 8 kHz; `/stream2` `1280x720@25fps` + PCMA 8 kHz (`/stream6`/`7` `404`) | ONVIF PTZ (`ver20/ptz/wsdl`, `PTZTOKEN`/`PTZNODETOKEN`); PullPoint (5 topics)                   | **TLS 1.2 (`X.509 v1`)** | _Pending Wave 3 `hw-verify`_ |
-| Tapo C200 | `1.4.6` / hw `5.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `1920x1080@15fps` + PCMA 8 kHz; `/stream2` `1280x720@15fps` + PCMA 8 kHz (`/stream6`/`7` `404`) | ONVIF PTZ (`ver20/ptz/wsdl`, `PTZTOKEN`/`PTZNODETOKEN`); PullPoint (6 topics: adds `Intrusion`) | TLS 1.3 (`X.509 v3`)     | _Pending Wave 3 `hw-verify`_ |
+| Model     | Firmware / HW rev                       | Open TCP ports               | Verified RTSP (`/stream1`, `/stream2` via Retina)                                                                                                   | ONVIF capabilities (`2020`)                                                                                                                                 | HTTPS (`443`) TLS & TCP `8800`                                                                               | Live `hw-verify` (`2026-12-06`)                                                                                                                 |
+| --------- | --------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tapo C121 | `1.9.4 Build 260813 Rel.79754n` / `1.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `2560x1440@20fps` + PCMA 8 kHz; `/stream2` H.264 `640x360@20fps` + PCMA 8 kHz (`/stream6`/`7` `404`)                               | No PTZ (`OnvifPtzInfo = None`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics: `TPSmartEvent`, `People`, `LineCross`, `Tamper`, `CellMotion`) | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2` video+audio, PullPoint `PT60S` (0 invalid), TLS pin + `8800`                            |
+| Tapo C225 | `1.3.2 Build 260811 Rel.84955n` / `2.0` | `443, 554, 2020, 8443, 8800` | `/stream1` H.264 `2688x1520@10fps` live (`25fps` ONVIF profile) + PCMA 8 kHz; `/stream2` H.264 `1280x720@25fps` + PCMA 8 kHz (`/stream6`/`7` `404`) | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 5 topics)                                      | **TLS 1.2 (`X.509 v1`, 1024-bit RSA)**, `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `401 Streamd` | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2`, PullPoint `PT60S`, PTZ `GetPresets`/`GetStatus`/120ms move+`Stop`, TLS v1 pin + `8800` |
+| Tapo C200 | `1.4.6 Build 260709 Rel.27675n` / `5.0` | `443, 554, 2020, 8800`       | `/stream1` H.264 `1920x1080@15fps` + PCMA 8 kHz; `/stream2` H.264 `1280x720@15fps` + PCMA 8 kHz (`/stream6`/`7` `404`)                              | ONVIF PTZ (`ver20/ptz/wsdl`, `profile_1`/`PTZNODETOKEN`); audio `16000` Hz; PullPoint (`max_pull_points=10`, 6 topics: adds `Intrusion`)                    | TLS 1.3 (`X.509 v3`), `PinnedSha256` ok / wrong pin -> `TlsMismatch`; `8800` `HTTP/1.0 401 Streamd`          | **PASS** — ONVIF ID/audio, Retina `/stream1`+`/stream2`, PullPoint `PT60S`, PTZ `GetPresets`/`GetStatus`/120ms move+`Stop`, TLS pin + `8800`    |
 
 **Observed firmware quirks handled by KeepPeek:**
 
@@ -109,12 +109,15 @@ rows are marked so `hw-verify` can append measured results directly.
   `o=- <id> <ver> 1 IN IP4 <ip>` and `s=Session streamed by "TP-Link RTSP Server"`
   (mixed-case `"TP-Link"`). Retina matches both `"TP-LINK"` and `"TP-Link"` so
   RTSP ingest succeeds without manual SDP workarounds.
-- **ONVIF `GetProfiles` and audio sample rate (`crates/onvif`, `src/cameras/mod.rs`):**
+- **ONVIF `GetProfiles`, PullPoint duration, and audio sample rate (`crates/onvif`, `src/cameras/mod.rs`):**
   Tapo C121 (`1.9.4`) emits trailing empty `<tt:AnalyticsModule />` and
-  `<tt:Rule />` elements inside `<tt:VideoAnalyticsConfiguration>`, and Tapo
-  ONVIF reports `AudioEncoderConfiguration/SampleRate = 16000` in Hz directly
-  rather than kHz (`raw >= 1000` is kept as Hz instead of multiplied by `1000`).
-- **X.509 v1 TLS 1.2 certificates (Tapo C225):** See [TLS pinning guide](#tls-pinning-guide).
+  `<tt:Rule />` elements inside `<tt:VideoAnalyticsConfiguration>`, Tapo
+  PullPoint rejects whole-second `InitialTerminationTime` values formatted with
+  trailing `.000S` (`PT60.000S` -> `ter:InvalidArgVal`, fixed by emitting
+  `PT60S`), and Tapo ONVIF reports `AudioEncoderConfiguration/SampleRate = 16000`
+  in Hz directly rather than kHz (`raw >= 1000` is kept as Hz instead of
+  multiplied by `1000`).
+- **X.509 v1 1024-bit RSA TLS 1.2 certificates (Tapo C225):** See [TLS pinning guide](#tls-pinning-guide).
 
 ### Camera family caveats
 
@@ -170,14 +173,17 @@ explicit policies:
 ### Why Tapo C225 needs direct SPKI verification (`X.509 v1` over TLS 1.2)
 
 Live Tapo C225 firmware serves **TLS 1.2** (`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`)
-with an **X.509 v1** leaf certificate (omitting the ASN.1 `[0] version` tag).
-Standard `webpki` v3 certificate parsing inside `rustls::crypto::verify_tls12_signature`
-rejects X.509 v1 certificates with `UnsupportedCertVersion`.
+with an **X.509 v1** leaf certificate (omitting the ASN.1 `[0] version` tag) and
+a **1024-bit RSA** key (`RSA_PKCS1_SHA512`). Standard `webpki` v3 certificate
+parsing inside `rustls::crypto::verify_tls12_signature` rejects X.509 v1
+certificates with `UnsupportedCertVersion` and rejects RSA keys under 2048 bits.
 
 `crates/tapo` (`TlsPolicy::PinnedSha256` and `TlsPolicy::InsecureLocal`) parses
 the leaf certificate's SubjectPublicKeyInfo (`SPKI`) directly and verifies TLS
-1.2/1.3 handshake signatures against that key, so **X.509 v1, v2, and v3**
-certificates work securely under `pinned_sha256` without weakening verification.
+1.2/1.3 handshake signatures against that key (including legacy 1024-bit RSA TLS
+1.2 signatures when the leaf cert is pinned or explicitly trusted on LAN), so
+**X.509 v1, v2, and v3** certificates work securely under `pinned_sha256`
+without weakening `strict` WebPKI verification.
 
 ### How to obtain and pin `tls_sha256`
 

@@ -445,7 +445,12 @@ fn validate_lifetime(lifetime: Duration) -> Result<(), ProtocolError> {
 }
 
 fn duration_text(duration: Duration) -> String {
-    format!("PT{}.{:03}S", duration.as_secs(), duration.subsec_millis())
+    // Tapo ONVIF firmware rejects whole-second durations with trailing `.000S` (`ter:InvalidArgVal`).
+    if duration.subsec_millis() == 0 {
+        format!("PT{}S", duration.as_secs())
+    } else {
+        format!("PT{}.{:03}S", duration.as_secs(), duration.subsec_millis())
+    }
 }
 
 fn security_header(token: &UsernameToken) -> Element {
@@ -491,5 +496,16 @@ impl fmt::Debug for Request {
             .debug_struct("Request")
             .field("action", &self.action)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_whole_seconds_without_trailing_fractional_zeroes() {
+        assert_eq!(duration_text(Duration::from_secs(60)), "PT60S");
+        assert_eq!(duration_text(Duration::from_millis(1500)), "PT1.500S");
     }
 }

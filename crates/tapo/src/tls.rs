@@ -210,16 +210,57 @@ fn verify_cert_handshake_signature(
         if alg.public_key_alg_id().as_ref() != spki_alg_id {
             continue;
         }
-        return match alg.verify_signature(spki_key, message, dss.signature()) {
-            Ok(()) => Ok(HandshakeSignatureValid::assertion()),
-            Err(_) => Err(rustls::Error::InvalidCertificate(
-                CertificateError::BadSignature,
-            )),
-        };
+        if alg
+            .verify_signature(spki_key, message, dss.signature())
+            .is_ok()
+        {
+            return Ok(HandshakeSignatureValid::assertion());
+        }
+    }
+    if !is_tls13
+        && is_rsa_spki_alg_id(spki_alg_id)
+        && verify_legacy_rsa1024_tls12_signature(dss.scheme, spki_key, message, dss.signature())
+    {
+        return Ok(HandshakeSignatureValid::assertion());
     }
     Err(rustls::Error::InvalidCertificate(
         CertificateError::BadSignature,
     ))
+}
+
+fn is_rsa_spki_alg_id(alg_id: &[u8]) -> bool {
+    const RSA_OID_WITH_NULL: [u8; 13] = [
+        0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    ];
+    const RSA_OID_NO_PARAMS: [u8; 11] = [
+        0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+    ];
+    alg_id == RSA_OID_WITH_NULL || alg_id == RSA_OID_NO_PARAMS
+}
+
+// ponytail: Tapo C225 firmware pairs its X.509 v1 cert with a 1024-bit RSA key over TLS 1.2.
+// PinnedSha256 and InsecureLocal accept legacy 1024-bit RSA TLS 1.2 signatures; Strict stays >= 2048.
+fn verify_legacy_rsa1024_tls12_signature(
+    scheme: SignatureScheme,
+    spki_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> bool {
+    let alg = match scheme {
+        SignatureScheme::RSA_PKCS1_SHA512 => {
+            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY
+        }
+        SignatureScheme::RSA_PKCS1_SHA256 => {
+            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY
+        }
+        SignatureScheme::RSA_PKCS1_SHA1 => {
+            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
+        }
+        _ => return false,
+    };
+    aws_lc_rs::signature::UnparsedPublicKey::new(alg, spki_key)
+        .verify(message, signature)
+        .is_ok()
 }
 
 fn extract_cert_spki(cert_der: &[u8]) -> Result<(&[u8], &[u8]), rustls::Error> {
