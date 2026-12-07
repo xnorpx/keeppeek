@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { DoorbellCapabilityFlags } from '$lib/stream-peer.svelte';
 	import {
 		HardwiredChimeType,
@@ -70,6 +71,40 @@
 	let chimeLedEnabled = $state(true);
 	let chimeSilentSecs = $state(0);
 	let hardwiredType = $state<HardwiredChimeType>(HardwiredChimeType.UNSPECIFIED);
+	let loadedHardwiredType = $state<HardwiredChimeType>(HardwiredChimeType.UNSPECIFIED);
+	let loadSeq = 0;
+
+	function resetFormState(): void {
+		loading = false;
+		saving = false;
+		error = null;
+		statusMessage = null;
+		loadedCameraId = null;
+		autoReplyEnabled = false;
+		autoReplyFileId = '1';
+		autoReplyTimeoutSecs = 10;
+		talkAndReplyVolume = 70;
+		visitorVolume = 80;
+		speakerVolume = 75;
+		buttonSoundEnabled = true;
+		indicatorLedEnabled = true;
+		selectedChimeId = '';
+		chimeVolume = 3;
+		chimeLedEnabled = true;
+		chimeSilentSecs = 0;
+		hardwiredType = HardwiredChimeType.UNSPECIFIED;
+		loadedHardwiredType = HardwiredChimeType.UNSPECIFIED;
+	}
+
+	let previousCameraId = untrack(() => cameraId);
+	$effect(() => {
+		const currentCameraId = cameraId;
+		if (currentCameraId !== previousCameraId) {
+			previousCameraId = currentCameraId;
+			loadSeq += 1;
+			resetFormState();
+		}
+	});
 
 	let hasDoorbellFields = $derived(
 		capabilities.autoReply ||
@@ -78,6 +113,13 @@
 			capabilities.doorbellLed
 	);
 	let hasChimeFields = $derived(capabilities.chimeSettings || capabilities.hardwiredChime);
+
+	function clampedInt(value: number, min: number, max: number, label: string): number {
+		if (!Number.isFinite(value)) {
+			throw new Error(`${label} must be a number between ${min} and ${max}.`);
+		}
+		return Math.max(min, Math.min(max, Math.round(value)));
+	}
 
 	function applyDoorbellResult(result: DoorbellSettingsResult): void {
 		if (result.autoReply) {
@@ -115,91 +157,140 @@
 		if (result.silentSecs !== undefined) {
 			chimeSilentSecs = result.silentSecs;
 		}
+		loadedHardwiredType = result.hardwiredChimeType;
 		hardwiredType = result.hardwiredChimeType;
 	}
 
-	async function loadSettings(): Promise<void> {
+	async function loadSettings(overrideChimeId?: string): Promise<void> {
+		const requestCameraId = cameraId;
+		const seq = ++loadSeq;
 		loading = true;
 		error = null;
 		statusMessage = null;
 		try {
 			const tasks: Promise<void>[] = [];
-			if (hasDoorbellFields) {
-				tasks.push(ongetdoorbell(cameraId).then(applyDoorbellResult));
+			if (hasDoorbellFields && overrideChimeId === undefined) {
+				tasks.push(
+					ongetdoorbell(requestCameraId).then((result) => {
+						if (seq === loadSeq && requestCameraId === cameraId) {
+							applyDoorbellResult(result);
+						}
+					})
+				);
 			}
 			if (hasChimeFields) {
-				const chimeId = selectedChimeId || chimes[0]?.id;
-				tasks.push(ongetchime(cameraId, chimeId).then(applyChimeResult));
+				const chimeId = overrideChimeId ?? (selectedChimeId || chimes[0]?.id);
+				tasks.push(
+					ongetchime(requestCameraId, chimeId).then((result) => {
+						if (seq === loadSeq && requestCameraId === cameraId) {
+							applyChimeResult(result);
+						}
+					})
+				);
 			}
 			await Promise.all(tasks);
-			loadedCameraId = cameraId;
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				loadedCameraId = requestCameraId;
+			}
 		} catch (caught) {
-			error = caught instanceof Error ? caught.message : 'Unable to read doorbell settings.';
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				error = caught instanceof Error ? caught.message : 'Unable to read doorbell settings.';
+			}
 		} finally {
-			loading = false;
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				loading = false;
+			}
 		}
 	}
 
 	async function saveDoorbellSettings(): Promise<void> {
+		const requestCameraId = cameraId;
+		const seq = ++loadSeq;
 		saving = true;
 		error = null;
 		statusMessage = null;
 		try {
+			const trimmedFileId = autoReplyFileId.trim();
+			if (capabilities.autoReply && autoReplyEnabled && trimmedFileId === '') {
+				throw new Error('Select or enter an auto-reply clip ID when auto-reply is enabled.');
+			}
+			const includeAutoReply = capabilities.autoReply && (autoReplyEnabled || trimmedFileId !== '');
 			const update: DoorbellSettingsUpdate = {
-				...(capabilities.autoReply
+				...(includeAutoReply
 					? {
 							autoReply: {
 								enabled: autoReplyEnabled,
-								fileId: autoReplyFileId,
-								timeoutSecs: Math.max(0, Math.min(300, Math.round(autoReplyTimeoutSecs)))
+								fileId: trimmedFileId,
+								timeoutSecs: clampedInt(autoReplyTimeoutSecs, 0, 300, 'Auto-reply delay')
 							}
 						}
 					: {}),
 				...(capabilities.doorbellVolumes
 					? {
-							talkAndReplyVolume: Math.max(0, Math.min(100, Math.round(talkAndReplyVolume))),
-							visitorVolume: Math.max(0, Math.min(100, Math.round(visitorVolume))),
-							speakerVolume: Math.max(0, Math.min(100, Math.round(speakerVolume)))
+							talkAndReplyVolume: clampedInt(
+								talkAndReplyVolume,
+								0,
+								100,
+								'Talk / quick-reply volume'
+							),
+							visitorVolume: clampedInt(visitorVolume, 0, 100, 'Visitor volume'),
+							speakerVolume: clampedInt(speakerVolume, 0, 100, 'Speaker volume')
 						}
 					: {}),
 				...(capabilities.buttonSound ? { buttonSoundEnabled } : {}),
 				...(capabilities.doorbellLed ? { indicatorLedEnabled } : {})
 			};
-			const saved = await onsetdoorbell(cameraId, update);
-			applyDoorbellResult(saved);
-			statusMessage = 'Doorbell settings saved.';
+			const saved = await onsetdoorbell(requestCameraId, update);
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				applyDoorbellResult(saved);
+				statusMessage = 'Doorbell settings saved.';
+			}
 		} catch (caught) {
-			error = caught instanceof Error ? caught.message : 'Unable to save doorbell settings.';
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				error = caught instanceof Error ? caught.message : 'Unable to save doorbell settings.';
+			}
 		} finally {
-			saving = false;
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				saving = false;
+			}
 		}
 	}
 
 	async function saveChimeSettings(): Promise<void> {
+		const requestCameraId = cameraId;
+		const seq = ++loadSeq;
 		saving = true;
 		error = null;
 		statusMessage = null;
 		try {
+			const includeHardwired =
+				capabilities.hardwiredChime &&
+				hardwiredType !== HardwiredChimeType.UNSPECIFIED &&
+				hardwiredType !== loadedHardwiredType;
 			const update: ChimeSettingsUpdate = {
 				...(selectedChimeId ? { chimeId: selectedChimeId } : {}),
 				...(capabilities.chimeSettings
 					? {
-							volume: Math.max(0, Math.min(4, Math.round(chimeVolume))),
+							volume: clampedInt(chimeVolume, 0, 4, 'Chime volume'),
 							ledEnabled: chimeLedEnabled,
-							silentSecs: Math.max(0, Math.min(43_200, Math.round(chimeSilentSecs)))
+							silentSecs: clampedInt(chimeSilentSecs, 0, 43_200, 'Chime silent timer')
 						}
 					: {}),
-				...(capabilities.hardwiredChime && hardwiredType !== HardwiredChimeType.UNSPECIFIED
-					? { hardwiredChimeType: hardwiredType }
-					: {})
+				...(includeHardwired ? { hardwiredChimeType: hardwiredType } : {})
 			};
-			const saved = await onsetchime(cameraId, update);
-			applyChimeResult(saved);
-			statusMessage = 'Chime settings saved.';
+			const saved = await onsetchime(requestCameraId, update);
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				applyChimeResult(saved);
+				statusMessage = 'Chime settings saved.';
+			}
 		} catch (caught) {
-			error = caught instanceof Error ? caught.message : 'Unable to save chime settings.';
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				error = caught instanceof Error ? caught.message : 'Unable to save chime settings.';
+			}
 		} finally {
-			saving = false;
+			if (seq === loadSeq && requestCameraId === cameraId) {
+				saving = false;
+			}
 		}
 	}
 </script>
@@ -352,8 +443,10 @@
 						<label class="block space-y-1">
 							<span class="text-text-muted">Wireless chime</span>
 							<select
+								aria-label="Wireless chime"
 								disabled={loading || saving}
 								bind:value={selectedChimeId}
+								onchange={(event) => void loadSettings(event.currentTarget.value)}
 								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1"
 							>
 								{#each chimes as chime (chime.id)}

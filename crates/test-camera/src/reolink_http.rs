@@ -78,7 +78,7 @@ struct FakeDoorbellState {
     speaker_volume: u8,
     visitor_loudspeaker: u8,
     auto_reply_enable: u8,
-    auto_reply_file_id: u64,
+    auto_reply_file_id: Value,
     auto_reply_timeout: u32,
     power_led_on: bool,
     chime_volume: u8,
@@ -97,7 +97,7 @@ impl Default for FakeDoorbellState {
             speaker_volume: 75,
             visitor_loudspeaker: 1,
             auto_reply_enable: 0,
-            auto_reply_file_id: 1,
+            auto_reply_file_id: json!(1),
             auto_reply_timeout: 10,
             power_led_on: true,
             chime_volume: 3,
@@ -159,134 +159,6 @@ fn handle_request(request: &Request, state: &ReolinkHttpState) -> Response {
                 "subStream": stream_config(&state.sub, 1024)
             }
         }),
-        "GetAudioCfg" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({
-                "AudioCfg": {
-                    "audioType": "aac",
-                    "sampleRate": 16000,
-                    "bitRate": 64,
-                    "channel": requested_channel(&payload),
-                    "volume": db.speaker_volume,
-                    "visitorVolume": db.visitor_volume,
-                    "talkAndReplyVolume": db.talk_and_reply_volume,
-                    "visitorLoudspeaker": db.visitor_loudspeaker
-                }
-            })
-        }
-        "SetAudioCfg" => match update_doorbell_audio(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "GetEvents" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({
-                "Events": {
-                    "visitor": {
-                        "support": 1,
-                        "alarm_state": db.visitor_alarm_state,
-                        "channel": requested_channel(&payload)
-                    }
-                }
-            })
-        }
-        "GetAudioFileList" => json!({
-            "AudioFileList": {
-                "supportAudioPlay": 1,
-                "audioFile": [{ "id": 1, "name": "Hello" }]
-            }
-        }),
-        "GetAutoReply" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({
-                "AutoReply": {
-                    "enable": db.auto_reply_enable,
-                    "fileId": db.auto_reply_file_id,
-                    "timeout": db.auto_reply_timeout
-                }
-            })
-        }
-        "SetAutoReply" => match update_auto_reply(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "GetPowerLed" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({
-                "PowerLed": { "state": if db.power_led_on { "On" } else { "Off" } }
-            })
-        }
-        "SetPowerLed" => match update_power_led(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "GetDingDongList" => json!({
-            "DingDongList": {
-                "dingDong": [{ "id": "fake-chime-1", "name": "Fake Chime", "online": 1 }]
-            }
-        }),
-        "GetDingDongCfg" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let type_list: Vec<Value> = db
-                .chime_event_rules
-                .iter()
-                .map(|(kind, valid, music_id)| {
-                    json!({ "type": kind, "valid": valid, "musicId": music_id })
-                })
-                .collect();
-            json!({
-                "DingDongCfg": {
-                    "id": "fake-chime-1",
-                    "volume": db.chime_volume,
-                    "led": db.chime_led,
-                    "silent": db.chime_silent_secs,
-                    "typeList": type_list
-                }
-            })
-        }
-        "SetDingDongCfg" => match update_ding_dong_cfg(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "GetDingDongSilent" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({ "DingDongSilent": { "time": db.chime_silent_secs } })
-        }
-        "SetDingDongSilent" => match update_ding_dong_silent(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "GetDingDongCtrl" => {
-            let db = state
-                .doorbell
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            json!({ "DingDongCtrl": { "type": db.hardwired_chime_type } })
-        }
-        "SetDingDongCtrl" => match update_ding_dong_ctrl(&payload, &state.doorbell) {
-            Ok(()) => json!({}),
-            Err(detail) => return error_response(&command, detail),
-        },
-        "QuickReplyPlay" => json!({}),
-        "DingDongOpt" => handle_ding_dong_opt(&payload, &state.doorbell),
         "GetOsd" => json!({ "Osd": { "osdChannel": { "name": "Fake Reo-Proto" } } }),
         "GetImage" => json!({
             "Image": { "bright": 128, "contrast": 128, "saturation": 128, "sharpen": 128 }
@@ -323,7 +195,11 @@ fn handle_request(request: &Request, state: &ReolinkHttpState) -> Response {
             None => return error_response(&command, "missing motion enable value"),
         },
         "Logout" => json!({}),
-        _ => return error_response(&command, "unsupported fake Reolink command"),
+        other => match handle_doorbell_command(other, &payload, state) {
+            Some(Ok(value)) => value,
+            Some(Err(detail)) => return error_response(&command, detail),
+            None => return error_response(&command, "unsupported fake Reolink command"),
+        },
     };
     Response::json(&json!([{ "cmd": command, "code": 0, "value": value }]))
 }
@@ -450,8 +326,8 @@ fn update_auto_reply(
     if let Some(v) = ar.get("enable").and_then(Value::as_u64) {
         db.auto_reply_enable = u8::from(v != 0);
     }
-    if let Some(v) = ar.get("fileId").and_then(Value::as_u64) {
-        db.auto_reply_file_id = v;
+    if let Some(file_id) = ar.get("fileId").filter(|v| !v.is_null()) {
+        db.auto_reply_file_id = file_id.clone();
     }
     if let Some(v) = ar.get("timeout").and_then(Value::as_u64) {
         db.auto_reply_timeout = u32::try_from(v).map_err(|_| "invalid timeout")?;
@@ -565,10 +441,158 @@ fn update_ding_dong_ctrl(
     Ok(())
 }
 
+fn handle_doorbell_command(
+    command: &str,
+    payload: &Value,
+    state: &ReolinkHttpState,
+) -> Option<Result<Value, &'static str>> {
+    match command {
+        "GetAudioCfg" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(json!({
+                "AudioCfg": {
+                    "audioType": "aac",
+                    "sampleRate": 16000,
+                    "bitRate": 64,
+                    "channel": requested_channel(payload),
+                    "volume": db.speaker_volume,
+                    "visitorVolume": db.visitor_volume,
+                    "talkAndReplyVolume": db.talk_and_reply_volume,
+                    "visitorLoudspeaker": db.visitor_loudspeaker
+                }
+            })))
+        }
+        "SetAudioCfg" => Some(update_doorbell_audio(payload, &state.doorbell).map(|()| json!({}))),
+        "GetEvents" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(json!({
+                "Events": {
+                    "visitor": {
+                        "support": 1,
+                        "alarm_state": db.visitor_alarm_state,
+                        "channel": requested_channel(payload)
+                    }
+                }
+            })))
+        }
+        "GetAudioFileList" => Some(Ok(json!({
+            "AudioFileList": {
+                "supportAudioPlay": 1,
+                "audioFile": [{ "id": 1, "name": "Hello" }]
+            }
+        }))),
+        "GetAutoReply" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(json!({
+                "AutoReply": {
+                    "enable": db.auto_reply_enable,
+                    "fileId": db.auto_reply_file_id,
+                    "timeout": db.auto_reply_timeout
+                }
+            })))
+        }
+        "SetAutoReply" => Some(update_auto_reply(payload, &state.doorbell).map(|()| json!({}))),
+        "GetPowerLed" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(json!({
+                "PowerLed": { "state": if db.power_led_on { "On" } else { "Off" } }
+            })))
+        }
+        "SetPowerLed" => Some(update_power_led(payload, &state.doorbell).map(|()| json!({}))),
+        "GetDingDongList" => Some(Ok(json!({
+            "DingDongList": {
+                "dingDong": [{ "id": "fake-chime-1", "name": "Fake Chime", "online": 1 }]
+            }
+        }))),
+        "GetDingDongCfg" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let type_list: Vec<Value> = db
+                .chime_event_rules
+                .iter()
+                .map(|(kind, valid, music_id)| {
+                    json!({ "type": kind, "valid": valid, "musicId": music_id })
+                })
+                .collect();
+            Some(Ok(json!({
+                "DingDongCfg": {
+                    "id": "fake-chime-1",
+                    "volume": db.chime_volume,
+                    "led": db.chime_led,
+                    "silent": db.chime_silent_secs,
+                    "typeList": type_list
+                }
+            })))
+        }
+        "SetDingDongCfg" => {
+            Some(update_ding_dong_cfg(payload, &state.doorbell).map(|()| json!({})))
+        }
+        "GetDingDongSilent" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(
+                json!({ "DingDongSilent": { "time": db.chime_silent_secs } }),
+            ))
+        }
+        "SetDingDongSilent" => {
+            Some(update_ding_dong_silent(payload, &state.doorbell).map(|()| json!({})))
+        }
+        "GetDingDongCtrl" => {
+            let db = state
+                .doorbell
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Some(Ok(
+                json!({ "DingDongCtrl": { "type": db.hardwired_chime_type } }),
+            ))
+        }
+        "SetDingDongCtrl" => {
+            Some(update_ding_dong_ctrl(payload, &state.doorbell).map(|()| json!({})))
+        }
+        "QuickReplyPlay" => Some(Ok(json!({}))),
+        "DingDongOpt" => Some(Ok(handle_ding_dong_opt(payload, &state.doorbell))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::requested_channel;
-    use serde_json::json;
+    use super::{ReolinkHttpServer, requested_channel};
+    use crate::media::{Codec, VideoSource};
+    use serde_json::{Value, json};
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+
+    fn http_post(port: u16, cmd: &str, body: Value) -> Value {
+        let payload = serde_json::to_string(&body).unwrap();
+        let req = format!(
+            "POST /cgi-bin/api.cgi?cmd={cmd} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        );
+        let mut stream =
+            TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (_, json_body) = raw.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str::<Value>(json_body).unwrap()
+    }
 
     #[test]
     fn requested_channel_preserves_nonzero_channel_identity() {
@@ -585,5 +609,112 @@ mod tests {
     fn ability_fixture_has_one_entry_per_logical_channel() {
         assert_eq!(super::ability_channels(3).len(), 3);
         assert_eq!(super::ability_channels(0).len(), 1);
+    }
+
+    #[test]
+    fn doorbell_and_chime_http_fixtures_round_trip() {
+        let server = ReolinkHttpServer::start(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            "admin".to_owned(),
+            "secret".to_owned(),
+            VideoSource {
+                codec: Codec::H264,
+                width: 1920,
+                height: 1080,
+                fps: 15,
+                frame_interval: std::time::Duration::from_millis(66),
+                frames: Vec::new(),
+            },
+            VideoSource {
+                codec: Codec::H264,
+                width: 640,
+                height: 360,
+                fps: 15,
+                frame_interval: std::time::Duration::from_millis(66),
+                frames: Vec::new(),
+            },
+            0,
+            1,
+        )
+        .unwrap();
+        let port = server.address().port();
+
+        let events = http_post(port, "GetEvents", json!([{ "param": { "channel": 0 } }]));
+        assert_eq!(events[0]["value"]["Events"]["visitor"]["support"], 1);
+
+        let set_ar = http_post(
+            port,
+            "SetAutoReply",
+            json!([{ "param": { "AutoReply": { "enable": 1, "fileId": "clip-2", "timeout": 25 } } }]),
+        );
+        assert_eq!(set_ar[0]["code"], 0);
+        let get_ar = http_post(port, "GetAutoReply", json!([{ "param": {} }]));
+        assert_eq!(get_ar[0]["value"]["AutoReply"]["fileId"], "clip-2");
+
+        let set_audio = http_post(
+            port,
+            "SetAudioCfg",
+            json!([{ "param": { "AudioCfg": { "visitorVolume": 60, "visitorLoudspeaker": 0 } } }]),
+        );
+        assert_eq!(set_audio[0]["code"], 0);
+        let get_audio = http_post(port, "GetAudioCfg", json!([{ "param": { "channel": 0 } }]));
+        assert_eq!(get_audio[0]["value"]["AudioCfg"]["visitorVolume"], 60);
+
+        let set_led = http_post(
+            port,
+            "SetPowerLed",
+            json!([{ "param": { "PowerLed": { "state": "Off" } } }]),
+        );
+        assert_eq!(set_led[0]["code"], 0);
+        assert_eq!(
+            http_post(port, "GetPowerLed", json!([{ "param": {} }]))[0]["value"]["PowerLed"]["state"],
+            "Off"
+        );
+
+        let chimes = http_post(port, "GetDingDongList", json!([{ "param": {} }]));
+        assert_eq!(
+            chimes[0]["value"]["DingDongList"]["dingDong"][0]["id"],
+            "fake-chime-1"
+        );
+        let _ = http_post(
+            port,
+            "DingDongOpt",
+            json!([{ "param": { "option": 2, "volLevel": 4, "ledState": 0 } }]),
+        );
+        let opt = http_post(port, "DingDongOpt", json!([{ "param": { "option": 1 } }]));
+        assert_eq!(opt[0]["value"]["DingDongOpt"]["volLevel"], 4);
+
+        let _ = http_post(
+            port,
+            "SetDingDongSilent",
+            json!([{ "param": { "time": 120 } }]),
+        );
+        assert_eq!(
+            http_post(port, "GetDingDongSilent", json!([{ "param": {} }]))[0]["value"]["DingDongSilent"]
+                ["time"],
+            120
+        );
+
+        let _ = http_post(
+            port,
+            "SetDingDongCfg",
+            json!([{ "param": { "typeList": [{ "type": "visitor", "valid": 1, "musicId": 3 }] } }]),
+        );
+        assert_eq!(
+            http_post(port, "GetDingDongCfg", json!([{ "param": {} }]))[0]["value"]["DingDongCfg"]
+                ["typeList"][0]["musicId"],
+            3
+        );
+
+        let _ = http_post(
+            port,
+            "SetDingDongCtrl",
+            json!([{ "param": { "DingDongCtrl": { "type": "mechanical" } } }]),
+        );
+        assert_eq!(
+            http_post(port, "GetDingDongCtrl", json!([{ "param": {} }]))[0]["value"]["DingDongCtrl"]
+                ["type"],
+            "mechanical"
+        );
     }
 }

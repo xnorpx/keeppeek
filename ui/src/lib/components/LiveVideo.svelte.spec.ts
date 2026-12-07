@@ -785,6 +785,20 @@ describe('Live frame readiness cover', () => {
 			await page.getByRole('button', { name: 'Force stop' }).click();
 			expect(state.forceStopTalkback).toHaveBeenCalledTimes(1);
 			await view.unmount();
+
+			// Unrelated talkback errors (such as quick-reply failures) should not show Force stop.
+			state.talkbackError = 'Quick-reply clip failed on camera';
+			const view2 = await render(LiveVideo, {
+				cameraId: 'front-door',
+				stream: 'main'
+			});
+			expect(view2.container.textContent).toContain('Quick-reply clip failed on camera');
+			expect(
+				Array.from(view2.container.querySelectorAll('button')).some((btn) =>
+					btn.textContent?.includes('Force stop')
+				)
+			).toBe(false);
+			await view2.unmount();
 		} finally {
 			state.talkbackError = null;
 			delete state.cameraAudioAssets['front-door'];

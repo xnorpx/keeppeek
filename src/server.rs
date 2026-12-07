@@ -600,8 +600,22 @@ fn sensitive_administrator_operation(
             Some(camera_control_command::Action::SetManufacturer(_)) => {
                 Some("camera_manufacturer_update")
             }
+            Some(camera_control_command::Action::SetDoorbellSettings(_)) => {
+                Some("camera_doorbell_settings_update")
+            }
+            Some(camera_control_command::Action::SetChimeSettings(_)) => {
+                Some("camera_chime_settings_update")
+            }
             _ => None,
         },
+        Some(control_request::Command::TalkbackCommand(command))
+            if matches!(
+                command.action,
+                Some(proto::talkback_command::Action::ForceStop(_))
+            ) =>
+        {
+            Some("talkback_force_stop")
+        }
         Some(control_request::Command::CameraConfigurationCommand(command)) => {
             match command.action {
                 Some(camera_configuration_command::Action::Discover(_)) => {
@@ -18676,6 +18690,122 @@ mod tests {
             get_chime.response.result,
             Some(control_response::Result::Ok(_))
         ));
+
+        // Sleeping / BCUDP cameras reject doorbell & chime control with 501 before login.
+        let mut bcudp_config = config;
+        bcudp_config.ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
+        bcudp_config.transport = CameraTransport::Udp;
+        state.upsert_camera(camera_entry(&bcudp_config, None));
+        let bcudp_get = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 310,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::GetDoorbellSettings(GetDoorbellSettings {
+                            source_id: "127.0.0.2".to_owned(),
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            bcudp_get.response.result,
+            Some(control_response::Result::Error(ref e))
+                if e.code == proto::ErrorCode::UnsupportedRequest as i32
+        ));
+
+        // Invalid IDs fail validation with InvalidRequest (400) before login.
+        let bad_file_id = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 311,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::SetDoorbellSettings(SetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            auto_reply: Some(DoorbellAutoReply {
+                                enabled: true,
+                                file_id: "   ".to_owned(),
+                                timeout_secs: 15,
+                            }),
+                            ..Default::default()
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            bad_file_id.response.result,
+            Some(control_response::Result::Error(ref e))
+                if e.code == proto::ErrorCode::InvalidRequest as i32
+        ));
+        let bad_chime_id = handler.handle_for_session(
+            admin,
+            proto::Request {
+                request_id: 312,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::GetChimeSettings(GetChimeSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                            chime_id: Some("   ".to_owned()),
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            bad_chime_id.response.result,
+            Some(control_response::Result::Error(ref e))
+                if e.code == proto::ErrorCode::InvalidRequest as i32
+        ));
+
+        // Per-camera CameraAccess restriction blocks restricted viewers from reading settings.
+        let restricted = state
+            .access_manager
+            .create_credential("Restricted", None, AccessRole::User, None, 1_000)
+            .unwrap();
+        state
+            .access_manager
+            .set_camera_access(
+                restricted.metadata.id,
+                restricted.metadata.revision,
+                crate::access::CameraAccess::default(),
+            )
+            .unwrap();
+        let restricted_session = SessionId::from_u64(34);
+        bind_credential_test_session(&state, restricted_session, restricted.access_key);
+        let denied_scoped = handler.handle_for_session(
+            restricted_session,
+            proto::Request {
+                request_id: 313,
+                command: Some(control_request::Command::CameraControlCommand(
+                    proto::CameraControlCommand {
+                        action: Some(Action::GetDoorbellSettings(GetDoorbellSettings {
+                            source_id: "127.0.0.1".to_owned(),
+                        })),
+                    },
+                )),
+            },
+        );
+        assert!(matches!(
+            denied_scoped.response.result,
+            Some(control_response::Result::Error(_))
+        ));
+
+        // Sensitive admin actions must emit audit events.
+        let audit = state.access_manager.list_audit(20);
+        for action in [
+            "talkback_force_stop",
+            "camera_doorbell_settings_update",
+            "camera_chime_settings_update",
+        ] {
+            assert!(
+                audit.iter().any(|event| event.action == action),
+                "missing audit event for {action}"
+            );
+        }
+
         stop.send(()).unwrap();
         worker.join().unwrap();
     }

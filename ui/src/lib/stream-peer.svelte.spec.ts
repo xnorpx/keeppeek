@@ -5,11 +5,7 @@ import {
 	AccessRole,
 	CameraInfoSchema,
 	CameraUpdatedSchema,
-	ChimeSettingsResultSchema,
 	DeliveryTransport,
-	DoorbellAutoReplySchema,
-	DoorbellSettingsResultSchema,
-	HardwiredChimeType,
 	MediaKind,
 	type SubscribeMedia,
 	ConnectionUpdateSchema,
@@ -2799,64 +2795,10 @@ describe('LivePeer', () => {
 			if (req.command.case === 'talkbackCommand' && req.command.value.action.case === 'forceStop') {
 				return create(OkSchema, { result: { case: undefined, value: undefined } });
 			}
-			if (req.command.case === 'cameraControlCommand') {
-				const action = req.command.value.action;
-				if (action.case === 'getDoorbellSettings' || action.case === 'setDoorbellSettings') {
-					return create(OkSchema, {
-						result: {
-							case: 'doorbellSettingsResult',
-							value: create(DoorbellSettingsResultSchema, {
-								sourceId: 'front-door',
-								talkAndReplyVolume: 65,
-								visitorVolume: 85,
-								speakerVolume: 75,
-								buttonSoundEnabled: true,
-								indicatorLedEnabled: false,
-								autoReply: create(DoorbellAutoReplySchema, {
-									enabled: true,
-									fileId: '1',
-									timeoutSecs: 15
-								})
-							})
-						}
-					});
-				}
-				if (action.case === 'getChimeSettings' || action.case === 'setChimeSettings') {
-					return create(OkSchema, {
-						result: {
-							case: 'chimeSettingsResult',
-							value: create(ChimeSettingsResultSchema, {
-								sourceId: 'front-door',
-								chimeId: 'c1',
-								volume: 3,
-								ledEnabled: true,
-								silentSecs: 600,
-								hardwiredChimeType: HardwiredChimeType.MECHANICAL
-							})
-						}
-					});
-				}
-			}
 			return null;
 		};
 
 		await peer.forceStopTalkback();
-		const doorbell = await peer.setDoorbellSettings('front-door', {
-			talkAndReplyVolume: 65,
-			indicatorLedEnabled: false
-		});
-		expect(doorbell.talkAndReplyVolume).toBe(65);
-		expect(doorbell.indicatorLedEnabled).toBe(false);
-
-		const chime = await peer.setChimeSettings('front-door', {
-			chimeId: 'c1',
-			volume: 3,
-			silentSecs: 600,
-			hardwiredChimeType: HardwiredChimeType.MECHANICAL
-		});
-		expect(chime.volume).toBe(3);
-		expect(chime.hardwiredChimeType).toBe(HardwiredChimeType.MECHANICAL);
-
 		await peer.close();
 	});
 });

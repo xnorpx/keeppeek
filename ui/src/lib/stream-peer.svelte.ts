@@ -22,18 +22,10 @@ import {
 	StopTalkbackSchema,
 	TalkbackTargetSchema,
 	AllTalkbackTargetsSchema,
-	DoorbellAutoReplySchema,
 	ForceStopTalkbackSchema,
-	GetChimeSettingsSchema,
-	GetDoorbellSettingsSchema,
-	HardwiredChimeType,
-	SetChimeSettingsSchema,
-	SetDoorbellSettingsSchema,
 	TalkbackDuplexMode,
 	UnsubscribeSchema,
 	VideoQuality,
-	type ChimeSettingsResult,
-	type DoorbellSettingsResult,
 	type Ok,
 	type Request,
 	type SubscribeMedia,
@@ -565,129 +557,6 @@ export class LivePeer {
 					}
 				})
 			});
-		});
-	}
-
-	getDoorbellSettings(sourceId: string): Promise<DoorbellSettingsResult> {
-		return this.enqueueCommand(async () => {
-			const result = await this.request({
-				case: 'cameraControlCommand',
-				value: create(CameraControlCommandSchema, {
-					action: {
-						case: 'getDoorbellSettings',
-						value: create(GetDoorbellSettingsSchema, { sourceId })
-					}
-				})
-			});
-			if (result.case !== 'doorbellSettingsResult') {
-				throw new Error('Unexpected doorbell settings response.');
-			}
-			return result.value;
-		});
-	}
-
-	setDoorbellSettings(
-		sourceId: string,
-		update: {
-			autoReply?: { enabled: boolean; fileId: string; timeoutSecs: number };
-			talkAndReplyVolume?: number;
-			visitorVolume?: number;
-			speakerVolume?: number;
-			buttonSoundEnabled?: boolean;
-			indicatorLedEnabled?: boolean;
-		}
-	): Promise<DoorbellSettingsResult> {
-		return this.enqueueCommand(async () => {
-			const result = await this.request({
-				case: 'cameraControlCommand',
-				value: create(CameraControlCommandSchema, {
-					action: {
-						case: 'setDoorbellSettings',
-						value: create(SetDoorbellSettingsSchema, {
-							sourceId,
-							...(update.autoReply
-								? { autoReply: create(DoorbellAutoReplySchema, update.autoReply) }
-								: {}),
-							...(update.talkAndReplyVolume !== undefined
-								? { talkAndReplyVolume: update.talkAndReplyVolume }
-								: {}),
-							...(update.visitorVolume !== undefined
-								? { visitorVolume: update.visitorVolume }
-								: {}),
-							...(update.speakerVolume !== undefined
-								? { speakerVolume: update.speakerVolume }
-								: {}),
-							...(update.buttonSoundEnabled !== undefined
-								? { buttonSoundEnabled: update.buttonSoundEnabled }
-								: {}),
-							...(update.indicatorLedEnabled !== undefined
-								? { indicatorLedEnabled: update.indicatorLedEnabled }
-								: {})
-						})
-					}
-				})
-			});
-			if (result.case !== 'doorbellSettingsResult') {
-				throw new Error('Unexpected doorbell settings response.');
-			}
-			return result.value;
-		});
-	}
-
-	getChimeSettings(sourceId: string, chimeId?: string): Promise<ChimeSettingsResult> {
-		return this.enqueueCommand(async () => {
-			const result = await this.request({
-				case: 'cameraControlCommand',
-				value: create(CameraControlCommandSchema, {
-					action: {
-						case: 'getChimeSettings',
-						value: create(GetChimeSettingsSchema, {
-							sourceId,
-							...(chimeId ? { chimeId } : {})
-						})
-					}
-				})
-			});
-			if (result.case !== 'chimeSettingsResult') {
-				throw new Error('Unexpected chime settings response.');
-			}
-			return result.value;
-		});
-	}
-
-	setChimeSettings(
-		sourceId: string,
-		update: {
-			chimeId?: string;
-			volume?: number;
-			ledEnabled?: boolean;
-			silentSecs?: number;
-			hardwiredChimeType?: HardwiredChimeType;
-		}
-	): Promise<ChimeSettingsResult> {
-		return this.enqueueCommand(async () => {
-			const result = await this.request({
-				case: 'cameraControlCommand',
-				value: create(CameraControlCommandSchema, {
-					action: {
-						case: 'setChimeSettings',
-						value: create(SetChimeSettingsSchema, {
-							sourceId,
-							...(update.chimeId ? { chimeId: update.chimeId } : {}),
-							...(update.volume !== undefined ? { volume: update.volume } : {}),
-							...(update.ledEnabled !== undefined ? { ledEnabled: update.ledEnabled } : {}),
-							...(update.silentSecs !== undefined ? { silentSecs: update.silentSecs } : {}),
-							...(update.hardwiredChimeType !== undefined
-								? { hardwiredChimeType: update.hardwiredChimeType }
-								: {})
-						})
-					}
-				})
-			});
-			if (result.case !== 'chimeSettingsResult') {
-				throw new Error('Unexpected chime settings response.');
-			}
-			return result.value;
 		});
 	}
 

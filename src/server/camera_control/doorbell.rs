@@ -6,15 +6,11 @@
 use super::super::{CameraEntry, ControlCommandError, ServerState, control_ok, logged_in_reolink};
 use crate::api::proto;
 use crate::cameras::reolink::{
-    ReolinkAutoReply, ReolinkChimeEventRule, ReolinkChimeSettings, ReolinkChimeUpdate,
-    ReolinkDoorbellSettings, ReolinkHardwiredChimeType,
+    AUTO_REPLY_TIMEOUT_MAX_SECS, CHIME_EVENT_KIND_BYTES_MAX, CHIME_EVENT_RULES_MAX,
+    CHIME_SILENT_MAX_SECS, CHIME_VOLUME_MAX, DOORBELL_VOLUME_MAX, ReolinkAutoReply,
+    ReolinkChimeEventRule, ReolinkChimeSettings, ReolinkChimeUpdate, ReolinkDoorbellSettings,
+    ReolinkHardwiredChimeType, parse_id_value,
 };
-
-const MAX_DOORBELL_VOLUME: u32 = 100;
-const MAX_AUTO_REPLY_TIMEOUT_SECS: u32 = 300;
-const MAX_CHIME_VOLUME: u32 = 4;
-const MAX_CHIME_SILENT_SECS: u32 = 43_200;
-const MAX_CHIME_EVENT_RULES: usize = 16;
 
 pub(in crate::server) fn handle_get_doorbell_settings(
     state: &ServerState,
@@ -54,6 +50,9 @@ pub(in crate::server) fn handle_get_chime_settings(
     state: &ServerState,
     request: &proto::GetChimeSettings,
 ) -> Result<control_ok::Result, ControlCommandError> {
+    if let Some(chime_id) = request.chime_id.as_deref() {
+        parse_id_value(chime_id).map_err(|error| invalid(error.to_string()))?;
+    }
     let camera = find_reolink_camera(state, &request.source_id)?;
     let control = camera_control(&camera)?;
     let mut client = login_client(control)?;
@@ -97,9 +96,17 @@ fn find_reolink_camera(
     state: &ServerState,
     source_id: &str,
 ) -> Result<CameraEntry, ControlCommandError> {
-    state.camera(source_id).ok_or_else(|| {
+    let camera = state.camera(source_id).ok_or_else(|| {
         ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
-    })
+    })?;
+    if super::is_reolink_bcudp(&camera) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::UnsupportedRequest,
+            501,
+            "doorbell settings are unsupported for sleeping or BCUDP cameras",
+        ));
+    }
+    Ok(camera)
 }
 
 fn camera_control(
@@ -147,9 +154,10 @@ fn validate_volume(name: &str, value: Option<u32>) -> Result<Option<u8>, Control
     let Some(level) = value else {
         return Ok(None);
     };
-    if level > MAX_DOORBELL_VOLUME {
+    let max_volume = u32::from(DOORBELL_VOLUME_MAX);
+    if level > max_volume {
         return Err(invalid(format!(
-            "{name} must be between 0 and {MAX_DOORBELL_VOLUME}"
+            "{name} must be between 0 and {max_volume}"
         )));
     }
     Ok(Some(level as u8))
@@ -162,11 +170,12 @@ fn validate_doorbell_update(
         .auto_reply
         .as_ref()
         .map(|cfg| {
-            if cfg.timeout_secs > MAX_AUTO_REPLY_TIMEOUT_SECS {
+            if cfg.timeout_secs > AUTO_REPLY_TIMEOUT_MAX_SECS {
                 return Err(invalid(format!(
-                    "auto_reply.timeout_secs must be <= {MAX_AUTO_REPLY_TIMEOUT_SECS}"
+                    "auto_reply.timeout_secs must be <= {AUTO_REPLY_TIMEOUT_MAX_SECS}"
                 )));
             }
+            parse_id_value(&cfg.file_id).map_err(|error| invalid(error.to_string()))?;
             Ok(ReolinkAutoReply {
                 enabled: cfg.enabled,
                 file_id: cfg.file_id.clone(),
@@ -194,22 +203,26 @@ fn validate_doorbell_update(
 fn validate_chime_request(
     request: &proto::SetChimeSettings,
 ) -> Result<Vec<ReolinkChimeEventRule>, ControlCommandError> {
-    if request.volume.is_some_and(|v| v > MAX_CHIME_VOLUME) {
+    if let Some(chime_id) = request.chime_id.as_deref() {
+        parse_id_value(chime_id).map_err(|error| invalid(error.to_string()))?;
+    }
+    let max_chime_volume = u32::from(CHIME_VOLUME_MAX);
+    if request.volume.is_some_and(|v| v > max_chime_volume) {
         return Err(invalid(format!(
-            "chime volume must be between 0 and {MAX_CHIME_VOLUME}"
+            "chime volume must be between 0 and {max_chime_volume}"
         )));
     }
     if request
         .silent_secs
-        .is_some_and(|secs| secs > MAX_CHIME_SILENT_SECS)
+        .is_some_and(|secs| secs > CHIME_SILENT_MAX_SECS)
     {
         return Err(invalid(format!(
-            "chime silent_secs must be between 0 and {MAX_CHIME_SILENT_SECS}"
+            "chime silent_secs must be between 0 and {CHIME_SILENT_MAX_SECS}"
         )));
     }
-    if request.event_rules.len() > MAX_CHIME_EVENT_RULES {
+    if request.event_rules.len() > CHIME_EVENT_RULES_MAX {
         return Err(invalid(format!(
-            "chime event_rules must have at most {MAX_CHIME_EVENT_RULES} entries"
+            "chime event_rules must have at most {CHIME_EVENT_RULES_MAX} entries"
         )));
     }
     if request.volume.is_none()
@@ -225,7 +238,7 @@ fn validate_chime_request(
         .iter()
         .map(|rule| {
             let trimmed = rule.event_kind.trim();
-            if trimmed.is_empty() || trimmed.len() > 64 {
+            if trimmed.is_empty() || trimmed.len() > CHIME_EVENT_KIND_BYTES_MAX {
                 return Err(invalid("invalid chime event_kind"));
             }
             Ok(ReolinkChimeEventRule {

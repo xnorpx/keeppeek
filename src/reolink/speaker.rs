@@ -294,13 +294,13 @@ impl Talkback {
         Ok(())
     }
 
-    pub(super) fn drive(
+    fn check_timeouts_and_route(
         &mut self,
         session: &mut BcSession,
         live: &Publisher,
         source: &str,
         now: Instant,
-    ) -> Result<Option<Instant>, reo_proto::BcError> {
+    ) -> Result<Option<Option<Instant>>, reo_proto::BcError> {
         if let Some(deadline) = self.reset_deadline {
             if now >= deadline {
                 self.telemetry.reset_timeouts = self.telemetry.reset_timeouts.saturating_add(1);
@@ -314,7 +314,7 @@ impl Talkback {
                     "talkback reset acknowledgement timed out",
                 ));
             }
-            return Ok(Some(deadline));
+            return Ok(Some(Some(deadline)));
         }
         if self
             .route
@@ -323,7 +323,7 @@ impl Talkback {
         {
             self.close_at(session, now)?;
             if let Some(deadline) = self.reset_deadline {
-                return Ok(Some(deadline));
+                return Ok(Some(Some(deadline)));
             }
         }
         if !self.subscription_pending
@@ -337,11 +337,24 @@ impl Talkback {
                 let open_deadline = started + OPEN_TIMEOUT;
                 if now >= open_deadline {
                     self.fail_at(session, Some(live), source, now)?;
-                    return Ok(self.reset_deadline);
+                    return Ok(Some(self.reset_deadline));
                 }
-                return Ok(Some(open_deadline));
+                return Ok(Some(Some(open_deadline)));
             }
-            return Ok(None);
+            return Ok(Some(None));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn drive(
+        &mut self,
+        session: &mut BcSession,
+        live: &Publisher,
+        source: &str,
+        now: Instant,
+    ) -> Result<Option<Instant>, reo_proto::BcError> {
+        if let Some(next_wake) = self.check_timeouts_and_route(session, live, source, now)? {
+            return Ok(next_wake);
         }
         let (Some(blocks), Some(route)) = (&mut self.blocks, &self.route) else {
             return Ok(None);
@@ -375,6 +388,9 @@ impl Talkback {
         frame: AudioFrame,
         now: Instant,
     ) -> Result<(), reo_proto::BcError> {
+        self.telemetry.blocks_sent = 0;
+        self.telemetry.dropped_samples = 0;
+        self.telemetry.underruns = 0;
         self.route = Some(route);
         self.pending = Some(frame);
         self.sequence = 0;

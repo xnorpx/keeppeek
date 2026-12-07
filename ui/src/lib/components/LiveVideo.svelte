@@ -314,6 +314,13 @@
 		);
 	}
 
+	let canForceStopTalkback = $derived(
+		talkbackControls &&
+			typeof livePeer.forceStopTalkback === 'function' &&
+			activeTalkbackError !== null &&
+			/\b(owned|already|busy|active|session)\b/i.test(activeTalkbackError)
+	);
+
 	function forceStopTalkback(): Promise<void> {
 		return runCameraCommand(() => livePeer.forceStopTalkback());
 	}
@@ -842,7 +849,7 @@
 					: 'top-10'}"
 		>
 			<p role="status" class="min-w-0 flex-1">{activeTalkbackError}</p>
-			{#if talkbackControls && typeof livePeer.forceStopTalkback === 'function'}
+			{#if canForceStopTalkback}
 				<button
 					type="button"
 					class="shrink-0 rounded-xs border border-destructive/40 px-1.5 py-0.5 text-[11px] font-medium hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

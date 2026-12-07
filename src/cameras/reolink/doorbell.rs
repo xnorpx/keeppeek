@@ -18,7 +18,7 @@ pub const AUTO_REPLY_TIMEOUT_MAX_SECS: u32 = 300;
 pub const CHIME_VOLUME_MAX: u8 = 4;
 pub const CHIME_SILENT_MAX_SECS: u32 = 43_200;
 pub const CHIME_EVENT_RULES_MAX: usize = 16;
-const CHIME_EVENT_KIND_BYTES_MAX: usize = 64;
+pub const CHIME_EVENT_KIND_BYTES_MAX: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReolinkAutoReply {
@@ -108,7 +108,7 @@ pub struct ReolinkChimeUpdate<'a> {
 impl ReolinkClient {
     /// Bounded read-only visitor alarm poll (`GetEvents`) for multi-protocol fallback.
     /// UNTESTED ON HARDWARE.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn get_visitor_alarm_state(&self, channel: u32) -> anyhow::Result<Option<bool>> {
         let reply = self.api_call("GetEvents", Some(serde_json::json!({ "channel": channel })))?;
         anyhow::ensure!(
@@ -207,7 +207,7 @@ impl ReolinkClient {
     fn get_doorbell_audio_settings(
         &self,
         channel: u32,
-    ) -> anyhow::Result<ReolinkDoorbellAudioSettings> {
+    ) -> anyhow::Result<Option<ReolinkDoorbellAudioSettings>> {
         let reply = self.api_call(
             "GetAudioCfg",
             Some(serde_json::json!({ "channel": channel })),
@@ -216,12 +216,14 @@ impl ReolinkClient {
             reply_channel_matches(&reply, channel),
             "GetAudioCfg channel mismatch"
         );
-        let cfg = reply.get("AudioCfg").unwrap_or(&Value::Null);
+        let Some(cfg) = reply.get("AudioCfg").filter(|v| v.is_object()) else {
+            return Ok(None);
+        };
         anyhow::ensure!(
             reply_channel_matches(cfg, channel),
             "GetAudioCfg object channel mismatch"
         );
-        Ok(ReolinkDoorbellAudioSettings {
+        let parsed = ReolinkDoorbellAudioSettings {
             talk_and_reply_volume: parse_u8_field(cfg, "talkAndReplyVolume"),
             visitor_volume: parse_u8_field(cfg, "visitorVolume"),
             speaker_volume: parse_u8_field(cfg, "volume"),
@@ -229,7 +231,8 @@ impl ReolinkClient {
                 .get("visitorLoudspeaker")
                 .and_then(Value::as_u64)
                 .map(|value| value != 0),
-        })
+        };
+        Ok((parsed != ReolinkDoorbellAudioSettings::default()).then_some(parsed))
     }
 
     /// Updates supported fields in `SetAudioCfg`. UNTESTED ON HARDWARE.
@@ -266,22 +269,15 @@ impl ReolinkClient {
 
     /// Reads doorbell status/ring indicator LED via `GetPowerLed`. UNTESTED ON HARDWARE.
     pub(crate) fn get_doorbell_led(&self, channel: u32) -> anyhow::Result<Option<bool>> {
-        let reply = self.api_call(
-            "GetPowerLed",
-            Some(serde_json::json!({ "channel": channel })),
-        )?;
-        anyhow::ensure!(
-            reply_channel_matches(&reply, channel),
-            "GetPowerLed channel mismatch"
-        );
-        let Some(led) = reply.get("PowerLed").filter(|v| v.is_object()) else {
+        let led = self.get_power_led(channel)?;
+        if !led.is_object() {
             return Ok(None);
-        };
+        }
         anyhow::ensure!(
-            reply_channel_matches(led, channel),
+            reply_channel_matches(&led, channel),
             "GetPowerLed object channel mismatch"
         );
-        let state = led.get("state").and_then(Value::as_str).map(|s| s.trim());
+        let state = led.get("state").and_then(Value::as_str).map(str::trim);
         Ok(match state {
             Some(s) if s.eq_ignore_ascii_case("on") => Some(true),
             Some(s) if s.eq_ignore_ascii_case("off") => Some(false),
@@ -291,15 +287,7 @@ impl ReolinkClient {
 
     /// Updates doorbell status/ring indicator LED via `SetPowerLed`. UNTESTED ON HARDWARE.
     pub(crate) fn set_doorbell_led(&self, channel: u32, enabled: bool) -> anyhow::Result<()> {
-        let state = if enabled { "On" } else { "Off" };
-        let param = serde_json::json!({
-            "PowerLed": {
-                "channel": channel,
-                "state": state,
-            }
-        });
-        self.api_call("SetPowerLed", Some(param))?;
-        Ok(())
+        self.set_power_led(channel, if enabled { "On" } else { "Off" })
     }
 
     /// Reads all supported doorbell settings for `channel`. UNTESTED ON HARDWARE.
@@ -307,10 +295,10 @@ impl ReolinkClient {
         &self,
         channel: u32,
     ) -> anyhow::Result<ReolinkDoorbellSettings> {
-        let audio = self.get_doorbell_audio_settings(channel).ok();
+        let audio = self.get_doorbell_audio_settings(channel).ok().flatten();
         let auto_reply = self.get_auto_reply(channel).ok().flatten();
         let indicator_led_enabled = self.get_doorbell_led(channel).ok().flatten();
-        if audio.is_none() && auto_reply.is_none() && indicator_led_enabled.is_none() {
+        if audio.is_none() && auto_reply.is_none() {
             anyhow::bail!("doorbell settings are unavailable on channel {channel}");
         }
         Ok(ReolinkDoorbellSettings {
@@ -694,7 +682,7 @@ fn value_to_id(value: Option<&Value>) -> Option<String> {
     value.as_u64().map(|n| n.to_string())
 }
 
-fn parse_id_value(raw: &str) -> anyhow::Result<Value> {
+pub fn parse_id_value(raw: &str) -> anyhow::Result<Value> {
     let trimmed = raw.trim();
     anyhow::ensure!(
         !trimmed.is_empty() && trimmed.len() <= super::DOORBELL_ASSET_TEXT_BYTES_MAX,
@@ -967,6 +955,34 @@ mod tests {
             chime.hardwired_chime_type,
             ReolinkHardwiredChimeType::DigitalPositive
         );
+
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn non_doorbell_power_led_does_not_enable_doorbell_capabilities_or_settings() {
+        let server = rouille::Server::new("127.0.0.1:0", move |request| {
+            let cmd = request.get_param("cmd").unwrap_or_default();
+            let value = match cmd.as_str() {
+                "GetAbility" => serde_json::json!({
+                    "Ability": { "abilityChn": [{ "talkCfg": { "permit": 1 }, "audioCfg": { "permit": 1 } }] }
+                }),
+                "GetPowerLed" => serde_json::json!({ "PowerLed": { "state": "On" } }),
+                "GetAudioCfg" => serde_json::json!({ "AudioCfg": { "channel": 0, "audioType": "aac" } }),
+                _ => serde_json::json!({}),
+            };
+            rouille::Response::json(&serde_json::json!([{ "cmd": cmd, "code": 0, "value": value }]))
+        })
+        .unwrap();
+        let port = server.server_addr().port();
+        let (worker, stop) = server.stoppable();
+        let client = ReolinkClient::new_with_http_port(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(port));
+
+        let caps = client.get_doorbell_capabilities(0, "RLC-810A").unwrap();
+        assert!(!caps.doorbell_flags().any());
+        assert!(!caps.doorbell_led);
+        assert!(client.get_doorbell_settings(0).is_err());
 
         stop.send(()).unwrap();
         worker.join().unwrap();

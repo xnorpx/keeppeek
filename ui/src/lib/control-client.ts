@@ -149,6 +149,7 @@ import {
 	CreateExportJobSchema,
 	DataChannelKind,
 	DiscoverCamerasSchema,
+	DoorbellAutoReplySchema,
 	DownloadExportSchema,
 	EventAttachmentDescriptorSchema,
 	EventExportSeedSchema,
@@ -171,8 +172,11 @@ import {
 	GetCameraDiscoverySchema,
 	GetCameraOnboardingDefaultsSchema,
 	GetCameraSnapshotSchema,
+	GetChimeSettingsSchema,
+	GetDoorbellSettingsSchema,
 	GetExportJobSchema,
 	GetMotionDetectionSchema,
+	HardwiredChimeType,
 	ListAccessAuditSchema,
 	ListAccessCredentialsSchema,
 	ListAccessSessionsSchema,
@@ -203,6 +207,8 @@ import {
 	ServerCommandSchema,
 	SetAccessCredentialEnabledSchema,
 	SetCameraManufacturerSchema,
+	SetChimeSettingsSchema,
+	SetDoorbellSettingsSchema,
 	SetMotionDetectionSchema,
 	SetStoredMediaPlaybackSchema,
 	StoredMediaCommandSchema,
@@ -225,6 +231,8 @@ import {
 	type AccessSession as ProtoAccessSession,
 	type ActivityAnalyticsChunk,
 	type ActivityAnalyticsError,
+	type ChimeSettingsResult,
+	type DoorbellSettingsResult,
 	type Event as ProtoEvent,
 	type EventSearchHit as ProtoEventSearchHit,
 	type EventSearchMediaObject as ProtoEventSearchMediaObject,
@@ -2360,6 +2368,109 @@ export class ControlClient {
 			throw new Error('Server returned an unexpected motion detection response.');
 		}
 		return motionDetection(result.value);
+	}
+
+	async getDoorbellSettings(sourceId: string): Promise<DoorbellSettingsResult> {
+		const command = create(CameraControlCommandSchema, {
+			action: {
+				case: 'getDoorbellSettings',
+				value: create(GetDoorbellSettingsSchema, { sourceId })
+			}
+		});
+		const result = await this.request({ case: 'cameraControlCommand', value: command });
+		if (result.case !== 'doorbellSettingsResult') {
+			throw new Error('Server returned an unexpected doorbell settings response.');
+		}
+		return result.value;
+	}
+
+	async setDoorbellSettings(
+		sourceId: string,
+		update: {
+			autoReply?: { enabled: boolean; fileId: string; timeoutSecs: number };
+			talkAndReplyVolume?: number;
+			visitorVolume?: number;
+			speakerVolume?: number;
+			buttonSoundEnabled?: boolean;
+			indicatorLedEnabled?: boolean;
+		}
+	): Promise<DoorbellSettingsResult> {
+		const command = create(CameraControlCommandSchema, {
+			action: {
+				case: 'setDoorbellSettings',
+				value: create(SetDoorbellSettingsSchema, {
+					sourceId,
+					...(update.autoReply
+						? { autoReply: create(DoorbellAutoReplySchema, update.autoReply) }
+						: {}),
+					...(update.talkAndReplyVolume !== undefined
+						? { talkAndReplyVolume: update.talkAndReplyVolume }
+						: {}),
+					...(update.visitorVolume !== undefined ? { visitorVolume: update.visitorVolume } : {}),
+					...(update.speakerVolume !== undefined ? { speakerVolume: update.speakerVolume } : {}),
+					...(update.buttonSoundEnabled !== undefined
+						? { buttonSoundEnabled: update.buttonSoundEnabled }
+						: {}),
+					...(update.indicatorLedEnabled !== undefined
+						? { indicatorLedEnabled: update.indicatorLedEnabled }
+						: {})
+				})
+			}
+		});
+		const result = await this.request({ case: 'cameraControlCommand', value: command });
+		if (result.case !== 'doorbellSettingsResult') {
+			throw new Error('Server returned an unexpected doorbell settings response.');
+		}
+		return result.value;
+	}
+
+	async getChimeSettings(sourceId: string, chimeId?: string): Promise<ChimeSettingsResult> {
+		const command = create(CameraControlCommandSchema, {
+			action: {
+				case: 'getChimeSettings',
+				value: create(GetChimeSettingsSchema, {
+					sourceId,
+					...(chimeId ? { chimeId } : {})
+				})
+			}
+		});
+		const result = await this.request({ case: 'cameraControlCommand', value: command });
+		if (result.case !== 'chimeSettingsResult') {
+			throw new Error('Server returned an unexpected chime settings response.');
+		}
+		return result.value;
+	}
+
+	async setChimeSettings(
+		sourceId: string,
+		update: {
+			chimeId?: string;
+			volume?: number;
+			ledEnabled?: boolean;
+			silentSecs?: number;
+			hardwiredChimeType?: HardwiredChimeType;
+		}
+	): Promise<ChimeSettingsResult> {
+		const command = create(CameraControlCommandSchema, {
+			action: {
+				case: 'setChimeSettings',
+				value: create(SetChimeSettingsSchema, {
+					sourceId,
+					...(update.chimeId ? { chimeId: update.chimeId } : {}),
+					...(update.volume !== undefined ? { volume: update.volume } : {}),
+					...(update.ledEnabled !== undefined ? { ledEnabled: update.ledEnabled } : {}),
+					...(update.silentSecs !== undefined ? { silentSecs: update.silentSecs } : {}),
+					...(update.hardwiredChimeType !== undefined
+						? { hardwiredChimeType: update.hardwiredChimeType }
+						: {})
+				})
+			}
+		});
+		const result = await this.request({ case: 'cameraControlCommand', value: command });
+		if (result.case !== 'chimeSettingsResult') {
+			throw new Error('Server returned an unexpected chime settings response.');
+		}
+		return result.value;
 	}
 
 	private async ptzRequest(command: import('./proto/webrtc_pb').PtzCommand) {
@@ -5958,6 +6069,32 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 					audio: null
 				};
 			});
+		const rawDoorbell = camera.deviceCapabilities?.doorbell;
+		const doorbell =
+			rawDoorbell &&
+			(rawDoorbell.autoReply ||
+				rawDoorbell.doorbellVolumes ||
+				rawDoorbell.buttonSound ||
+				rawDoorbell.doorbellLed ||
+				rawDoorbell.chimeSettings ||
+				rawDoorbell.hardwiredChime)
+				? {
+						auto_reply: rawDoorbell.autoReply,
+						doorbell_volumes: rawDoorbell.doorbellVolumes,
+						button_sound: rawDoorbell.buttonSound,
+						doorbell_led: rawDoorbell.doorbellLed,
+						chime_settings: rawDoorbell.chimeSettings,
+						hardwired_chime: rawDoorbell.hardwiredChime
+					}
+				: undefined;
+		const quickReplies = (camera.deviceCapabilities?.quickReplies ?? []).map((asset) => ({
+			asset_id: asset.assetId,
+			display_name: asset.displayName
+		}));
+		const chimes = (camera.deviceCapabilities?.chimes ?? []).map((asset) => ({
+			asset_id: asset.assetId,
+			display_name: asset.displayName
+		}));
 		return {
 			id: camera.sourceId,
 			ip: camera.ip ?? camera.sourceId,
@@ -5984,8 +6121,11 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 				recording: camera.deviceCapabilities?.recording ?? false,
 				analytics: camera.deviceCapabilities?.analytics ?? false,
 				imaging: camera.deviceCapabilities?.imaging ?? false,
-				two_way_audio: camera.deviceCapabilities?.twoWayAudio ?? false
+				two_way_audio: camera.deviceCapabilities?.twoWayAudio ?? false,
+				...(doorbell ? { doorbell } : {})
 			},
+			...(quickReplies.length > 0 ? { quick_replies: quickReplies } : {}),
+			...(chimes.length > 0 ? { chimes } : {}),
 			...(camera.groupIds.length > 0 ? { group_ids: [...camera.groupIds] } : {}),
 			profiles
 		};

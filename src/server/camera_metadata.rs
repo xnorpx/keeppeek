@@ -25,7 +25,10 @@ impl CameraEntry {
         answered_metadata: bool,
         wake: Option<crate::battery_wake::BatteryWakeHealth>,
     ) -> bool {
-        if wake.is_some_and(|state| state.registered || state.wake_pending_age_ms.is_some()) {
+        if self.sleep_when_idle
+            || self.configuration.transport == crate::cameras::CameraTransport::Udp
+            || wake.is_some_and(|state| state.registered || state.wake_pending_age_ms.is_some())
+        {
             return false;
         }
         // A wired Reolink may also supply a P2P UID. The existing metadata request
