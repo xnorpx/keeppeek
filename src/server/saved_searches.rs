@@ -727,6 +727,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut entry = super::super::camera_entry(&config, None);
         entry.groups = vec![group.to_owned()];

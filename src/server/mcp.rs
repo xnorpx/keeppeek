@@ -7281,6 +7281,7 @@ display_name = "Front Door"
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             })
             .collect::<Vec<_>>();
         let mut camera_configs = HashMap::new();
