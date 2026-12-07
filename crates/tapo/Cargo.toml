@@ -1,0 +1,47 @@
+[package]
+name = "tapo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Sans-I/O and blocking TP-Link Tapo local camera control, KLAP, and port 8800 media protocol"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
+
+[features]
+default = ["ureq"]
+ureq = ["dep:ureq", "dep:rand"]
+
+[dependencies]
+aws-lc-rs = { workspace = true }
+base64 = "0.23.1"
+digest_auth = { workspace = true }
+httparse = { workspace = true }
+md-5 = "0.11.0"
+rand = { workspace = true, features = ["thread_rng"], optional = true }
+rustls = { version = "=0.23.46", default-features = false, features = [
+  "std",
+  "tls12",
+  "aws_lc_rs",
+] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+subtle = { workspace = true }
+ureq = { workspace = true, optional = true }
+url = { workspace = true }
+webpki-root-certs = "1.0.12"
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = [
+  "aws_lc_rs",
+  "pem",
+] }
+
+[lints]
+workspace = true
