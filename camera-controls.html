@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a8bdf1af.js"></script>
+        <script src="toc-b11c5dda.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -235,7 +235,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <ul>
 <li>Continuous movement belongs to one controlling WebRTC session; transitions are serialized and concurrent commands are rejected while another is in flight.</li>
 <li>KeepPeek sends a stop on disconnect or uncertain movement acknowledgement. If stop cannot be confirmed, KeepPeek reports the error and retains ownership rather than assuming the camera is idle—inspect the camera directly and keep the camera’s own movement timeout enabled.</li>
-<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), Dahua/EmpireTech uses Dahua HTTP CGI (1-based <code>ptz.cgi</code> direction/zoom codes with speed <code>1..=8</code> and <code>getPresets</code>), while Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
+<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), Dahua/EmpireTech uses Dahua HTTP CGI (1-based <code>ptz.cgi</code> direction/zoom codes with speed <code>1..=8</code> and <code>getPresets</code>), Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported), and TP-Link Tapo uses Tapo HTTPS (<code>443</code>) / KLAP (<code>80</code>) step/preset control (<code>ptz_step_ms</code>) when <code>cloud_email</code> / <code>cloud_password</code> are configured or ONVIF PTZ (<code>ver20/ptz/wsdl</code>) via the Camera Account on supported models (such as Tapo C225 and C200). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
 </ul>
 <p>For non-mechanical magnification on live views, recordings, or event images, use <a href="./digital-zoom.html">Digital zoom and pan</a>.</p>
 <h2 id="motion-detection-switch"><a class="header" href="#motion-detection-switch">Motion detection switch</a></h2>
@@ -264,6 +264,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <tr><td><strong>Reolink</strong></td><td>Powered, direct camera on <code>reo-proto</code> TCP (not battery/UDP); channel grants CGI talk permission (<code>talkCfg</code> or <code>talk</code> with <code>ver &gt; 0</code>) AND read-only Baichuan probe confirms compatible mono ADPCM speaker profile at 8 or 16 kHz (<code>FDX</code>/<code>HDX</code>/<code>fullDuplex</code>/<code>halfDuplex</code>).</td><td>Native Baichuan IMA ADPCM (8/16 kHz mono)</td></tr>
 <tr><td><strong>Hikvision / Annke</strong></td><td>ISAPI audio discovery reports an explicit enabled speaker channel (a microphone channel alone never enables <strong>Talk</strong>).</td><td>Raw ISAPI 8 kHz mono G.711 A-law or mu-law (bounded 300 s session)</td></tr>
 <tr><td><strong>Dahua / EmpireTech</strong></td><td><code>devAudioOutput.cgi?action=getCollect</code> reports speaker support AND <code>AudioOutputCaps</code> or <code>EncodeConfig</code> positively confirms a G.711 codec and sample rate (<code>8</code>–<code>48</code> kHz).</td><td>Raw Dahua HTTP chunked G.711 mu-law (<code>G.711Mu</code>) or A-law (<code>G.711A</code>)</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>TCP <code>8800</code> HTTP Digest session (<code>account_username</code> / <code>account_password</code>) with confirmed speaker capability and negotiated codec over a backchannel-only session (<code>mode: "aec"</code> on wire without client-side AEC).</td><td>Encrypted TCP <code>8800</code> MPEG-TS (<code>audio/mp2t</code>, <code>pcma</code> 8 kHz, <code>pcmu</code> 16 kHz, <code>aac</code>, or <code>opus</code>)</td></tr>
 <tr><td><strong>Other ONVIF / RTSP</strong></td><td>Browser <strong>Talk</strong> is unavailable unless a supported speaker adapter confirms a speaker channel.</td><td>Not supported</td></tr>
 </tbody>
 </table>
@@ -293,9 +294,10 @@ Editing either RTSP URL invalidates prior verification.</li>
 <li><strong>Hikvision/Annke (<code>test-hikvision</code>):</strong> Covers HTTP Digest, motion config read-back, capability updates, PTZ session ownership and original-target disconnect cleanup, ISAPI audio busy/open/close, raw G.711 speaker writes, full-duplex progress, cancellation, expiry, and malformed responses.</li>
 <li><strong>Dahua/EmpireTech (<code>test-dahua</code>):</strong> Covers HTTP Digest (and opt-in Basic policy), 1-based vs 0-based channel mapping, <code>MotionDetect</code> read-back, PTZ ownership and stop cleanup, capability-gated G.711 talkback upload closure, and MCP snapshot/device-settings read-back.</li>
 <li><strong>Reolink:</strong> Covers CGI talk permission + read-only Baichuan speaker-profile verification, talkback routing/retirement on config change or removal, idle activity vs enabled detector state, and channel-0 PTZ behavior.</li>
+<li><strong>TP-Link Tapo (<code>test-tapo</code>):</strong> Covers Legacy HTTPS <code>encrypt_type=3</code> and old hashed login, strict monotonic <code>seq</code> ordering, <code>-40404</code> lockout/suspension, KLAP v1/v2 fallback, H200 hub <code>controlChild</code> sensitivity preservation, TCP <code>8800</code> Digest + AES-128-CBC MPEG-TS framing, backchannel-only talkback slot contention, and <code>sdvod</code> download bounds.</li>
 <li><strong>Browser E2E:</strong> Verifies Administrator-only Talk/Broadcast gating and User quick-reply/chime permissions in Peek.</li>
 </ul>
-<p>Real-world speaker volume, latency, half- vs full-duplex behavior, and firmware quirks still vary by physical camera model, firmware version, account permissions, and network topology—test directly on your hardware before relying on controls. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md">camera control reference</a> for protocol-level vendor mappings.</p>
+<p>Real-world speaker volume, latency, half- vs full-duplex behavior, and firmware quirks still vary by physical camera model, firmware version, account permissions, and network topology—test directly on your hardware before relying on controls. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md">camera control reference</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a> for protocol-level vendor mappings.</p>
 <h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>

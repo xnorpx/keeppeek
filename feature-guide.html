@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a8bdf1af.js"></script>
+        <script src="toc-b11c5dda.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -256,7 +256,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Record without analytics</strong></td><td>Configure cameras only</td><td>No detector, cloud account, or notification service is required for recording or playback.</td></tr>
-<tr><td><strong>Use camera-native analytics</strong></td><td>Enable a supported native adapter (<code>auto</code> default)</td><td>Supports Reolink, Hikvision/Annke ISAPI, ONVIF PullPoint, and RTSP metadata; capabilities vary by model and firmware (<a href="./native-camera-events.html">Native camera events</a>).</td></tr>
+<tr><td><strong>Use camera-native analytics</strong></td><td>Enable a supported native adapter (<code>auto</code> default)</td><td>Supports Reolink, Hikvision/Annke ISAPI, Dahua CGI, TP-Link Tapo, ONVIF PullPoint, and RTSP metadata; capabilities vary by model and firmware (<a href="./native-camera-events.html">Native camera events</a>, <a href="./tapo.html">TP-Link Tapo cameras</a>).</td></tr>
 <tr><td><strong>Run custom AI / detection</strong></td><td>Connect an external WebRTC analysis service</td><td>Subscribes to encoded streams and publishes events over the API; KeepPeek does not host models (<a href="./external-analysis.html">External analysis</a>).</td></tr>
 <tr><td><strong>Send human alerts</strong></td><td>Create rules in <strong>Settings &gt; Notifications</strong></td><td>Supports Browser, Pushover, Webhook, and opt-in bounded Keeppeek Service mobile push signaling (109-byte signed signal, off by default). Rule matching does not confirm delivery; the <strong>Forwarder</strong> rule action is unavailable (<a href="./notifications-and-integrations.html">Notifications and integrations</a>).</td></tr>
 <tr><td><strong>Automate or monitor</strong></td><td>Configure MQTT 5, Home Assistant card, or Prometheus</td><td>MQTT 5 runs from <strong>Settings &gt; Integrations</strong>; the Home Assistant card connects browser-to-recorder directly; Prometheus scrapes <code>GET /metrics</code> (<a href="./notifications-and-integrations.html">Notifications and integrations</a>, <a href="./home-assistant.html">Home Assistant</a>).</td></tr>

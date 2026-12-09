@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a8bdf1af.js"></script>
+        <script src="toc-b11c5dda.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -331,7 +331,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Record without analytics</strong></td><td>Configure cameras only</td><td>No detector, cloud account, or notification service is required for recording or playback.</td></tr>
-<tr><td><strong>Use camera-native analytics</strong></td><td>Enable a supported native adapter (<code>auto</code> default)</td><td>Supports Reolink, Hikvision/Annke ISAPI, ONVIF PullPoint, and RTSP metadata; capabilities vary by model and firmware (<a href="#native-camera-events-1">Native camera events</a>).</td></tr>
+<tr><td><strong>Use camera-native analytics</strong></td><td>Enable a supported native adapter (<code>auto</code> default)</td><td>Supports Reolink, Hikvision/Annke ISAPI, Dahua CGI, TP-Link Tapo, ONVIF PullPoint, and RTSP metadata; capabilities vary by model and firmware (<a href="#native-camera-events-1">Native camera events</a>, <a href="#tp-link-tapo-cameras">TP-Link Tapo cameras</a>).</td></tr>
 <tr><td><strong>Run custom AI / detection</strong></td><td>Connect an external WebRTC analysis service</td><td>Subscribes to encoded streams and publishes events over the API; KeepPeek does not host models (<a href="#external-analysis">External analysis</a>).</td></tr>
 <tr><td><strong>Send human alerts</strong></td><td>Create rules in <strong>Settings &gt; Notifications</strong></td><td>Supports Browser, Pushover, Webhook, and opt-in bounded Keeppeek Service mobile push signaling (109-byte signed signal, off by default). Rule matching does not confirm delivery; the <strong>Forwarder</strong> rule action is unavailable (<a href="#notifications-and-integrations">Notifications and integrations</a>).</td></tr>
 <tr><td><strong>Automate or monitor</strong></td><td>Configure MQTT 5, Home Assistant card, or Prometheus</td><td>MQTT 5 runs from <strong>Settings &gt; Integrations</strong>; the Home Assistant card connects browser-to-recorder directly; Prometheus scrapes <code>GET /metrics</code> (<a href="#notifications-and-integrations">Notifications and integrations</a>, <a href="#home-assistant-card">Home Assistant</a>).</td></tr>
@@ -880,7 +880,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <ul>
 <li>Continuous movement belongs to one controlling WebRTC session; transitions are serialized and concurrent commands are rejected while another is in flight.</li>
 <li>KeepPeek sends a stop on disconnect or uncertain movement acknowledgement. If stop cannot be confirmed, KeepPeek reports the error and retains ownership rather than assuming the camera is idle—inspect the camera directly and keep the camera’s own movement timeout enabled.</li>
-<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), Dahua/EmpireTech uses Dahua HTTP CGI (1-based <code>ptz.cgi</code> direction/zoom codes with speed <code>1..=8</code> and <code>getPresets</code>), while Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
+<li>Control transport is independent of media backend: Hikvision/Annke uses ISAPI HTTP (signed per-axis speeds scaled to reported spaces), Dahua/EmpireTech uses Dahua HTTP CGI (1-based <code>ptz.cgi</code> direction/zoom codes with speed <code>1..=8</code> and <code>getPresets</code>), Reolink uses Reolink HTTP on <strong>channel 0</strong> even when media uses <code>reo-proto</code> (directional movement + speed <code>1..64</code>; arbitrary NVR channel control is not supported), and TP-Link Tapo uses Tapo HTTPS (<code>443</code>) / KLAP (<code>80</code>) step/preset control (<code>ptz_step_ms</code>) when <code>cloud_email</code> / <code>cloud_password</code> are configured or ONVIF PTZ (<code>ver20/ptz/wsdl</code>) via the Camera Account on supported models (such as Tapo C225 and C200). Speed scales differ across vendors, and missing axes or presets are never software-emulated.</li>
 </ul>
 <p>For non-mechanical magnification on live views, recordings, or event images, use <a href="#digital-zoom-and-pan">Digital zoom and pan</a>.</p>
 <h2 id="motion-detection-switch"><a class="header" href="#motion-detection-switch">Motion detection switch</a></h2>
@@ -909,6 +909,7 @@ Editing either RTSP URL invalidates prior verification.</li>
 <tr><td><strong>Reolink</strong></td><td>Powered, direct camera on <code>reo-proto</code> TCP (not battery/UDP); channel grants CGI talk permission (<code>talkCfg</code> or <code>talk</code> with <code>ver &gt; 0</code>) AND read-only Baichuan probe confirms compatible mono ADPCM speaker profile at 8 or 16 kHz (<code>FDX</code>/<code>HDX</code>/<code>fullDuplex</code>/<code>halfDuplex</code>).</td><td>Native Baichuan IMA ADPCM (8/16 kHz mono)</td></tr>
 <tr><td><strong>Hikvision / Annke</strong></td><td>ISAPI audio discovery reports an explicit enabled speaker channel (a microphone channel alone never enables <strong>Talk</strong>).</td><td>Raw ISAPI 8 kHz mono G.711 A-law or mu-law (bounded 300 s session)</td></tr>
 <tr><td><strong>Dahua / EmpireTech</strong></td><td><code>devAudioOutput.cgi?action=getCollect</code> reports speaker support AND <code>AudioOutputCaps</code> or <code>EncodeConfig</code> positively confirms a G.711 codec and sample rate (<code>8</code>–<code>48</code> kHz).</td><td>Raw Dahua HTTP chunked G.711 mu-law (<code>G.711Mu</code>) or A-law (<code>G.711A</code>)</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>TCP <code>8800</code> HTTP Digest session (<code>account_username</code> / <code>account_password</code>) with confirmed speaker capability and negotiated codec over a backchannel-only session (<code>mode: "aec"</code> on wire without client-side AEC).</td><td>Encrypted TCP <code>8800</code> MPEG-TS (<code>audio/mp2t</code>, <code>pcma</code> 8 kHz, <code>pcmu</code> 16 kHz, <code>aac</code>, or <code>opus</code>)</td></tr>
 <tr><td><strong>Other ONVIF / RTSP</strong></td><td>Browser <strong>Talk</strong> is unavailable unless a supported speaker adapter confirms a speaker channel.</td><td>Not supported</td></tr>
 </tbody>
 </table>
@@ -938,9 +939,10 @@ Editing either RTSP URL invalidates prior verification.</li>
 <li><strong>Hikvision/Annke (<code>test-hikvision</code>):</strong> Covers HTTP Digest, motion config read-back, capability updates, PTZ session ownership and original-target disconnect cleanup, ISAPI audio busy/open/close, raw G.711 speaker writes, full-duplex progress, cancellation, expiry, and malformed responses.</li>
 <li><strong>Dahua/EmpireTech (<code>test-dahua</code>):</strong> Covers HTTP Digest (and opt-in Basic policy), 1-based vs 0-based channel mapping, <code>MotionDetect</code> read-back, PTZ ownership and stop cleanup, capability-gated G.711 talkback upload closure, and MCP snapshot/device-settings read-back.</li>
 <li><strong>Reolink:</strong> Covers CGI talk permission + read-only Baichuan speaker-profile verification, talkback routing/retirement on config change or removal, idle activity vs enabled detector state, and channel-0 PTZ behavior.</li>
+<li><strong>TP-Link Tapo (<code>test-tapo</code>):</strong> Covers Legacy HTTPS <code>encrypt_type=3</code> and old hashed login, strict monotonic <code>seq</code> ordering, <code>-40404</code> lockout/suspension, KLAP v1/v2 fallback, H200 hub <code>controlChild</code> sensitivity preservation, TCP <code>8800</code> Digest + AES-128-CBC MPEG-TS framing, backchannel-only talkback slot contention, and <code>sdvod</code> download bounds.</li>
 <li><strong>Browser E2E:</strong> Verifies Administrator-only Talk/Broadcast gating and User quick-reply/chime permissions in Peek.</li>
 </ul>
-<p>Real-world speaker volume, latency, half- vs full-duplex behavior, and firmware quirks still vary by physical camera model, firmware version, account permissions, and network topology—test directly on your hardware before relying on controls. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md">camera control reference</a> for protocol-level vendor mappings.</p>
+<p>Real-world speaker volume, latency, half- vs full-duplex behavior, and firmware quirks still vary by physical camera model, firmware version, account permissions, and network topology—test directly on your hardware before relying on controls. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md">camera control reference</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a> for protocol-level vendor mappings.</p>
 <h2 id="troubleshooting-1"><a class="header" href="#troubleshooting-1">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>
@@ -2025,6 +2027,7 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.live_audio]</code></td><td><code>LiveAudioSettings</code></td><td>Live listener A/V timing offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#live-audio-timing">Live audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.recorded_audio]</code></td><td><code>RecordedAudioSettings</code></td><td>Recorded playback and export audio offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#recorded-audio-timing">Recorded-audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.events]</code></td><td><code>EventConfig</code></td><td>File-only camera-native event transport/filters</td><td>Operator (file-only)</td><td>Restart</td><td><a href="#native-camera-events">Native camera events</a></td></tr>
+<tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.tapo]</code></td><td><code>TapoCameraConfig</code></td><td>TP-Link Tapo control, TLS, hub, and media options</td><td>Operator</td><td>Live (UI/API reconnect) / Restart (file)</td><td><a href="#tapo-camera-settings">Tapo camera settings</a></td></tr>
 <tr><td><code>[isapi_callbacks]</code></td><td><code>isapi::callbacks::Config</code></td><td>Dedicated Hikvision ISAPI callback listener</td><td>Operator</td><td>Restart</td><td><a href="#isapi-event-callbacks">ISAPI event callbacks</a></td></tr>
 <tr><td><code>[camera_ingest]</code></td><td><code>camera_ingest::Config</code></td><td>Local FTP/SMTP push ingest &amp; battery sleep mode</td><td>Operator</td><td>Restart</td><td><a href="#camera-push-ingest">Camera push ingest</a></td></tr>
 <tr><td><code>[storage]</code></td><td><code>StorageToml</code></td><td>Recording paths, budgets, safety, pre-roll</td><td>Operator</td><td>Restart (paths/budgets) / Live (policy)</td><td><a href="#recording-storage">Recording storage</a></td></tr>
@@ -2126,7 +2129,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tr><th>Section / fields</th><th>Secret-reference behavior</th></tr>
 </thead>
 <tbody>
-<tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code> and <code>.events</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
+<tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code>, <code>.events</code>, and <code>.tapo</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
 <tr><td><code>[isapi_callbacks].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[isapi_callbacks]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[camera_ingest].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[camera_ingest]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[event_forwarder.mqtt].password</code></td><td>Accepts literal or reference; the MQTT writer stores supplied passwords in <code>secrets.toml</code> under <code>MQTT_PASSWORD</code>.</td></tr>
@@ -2379,6 +2382,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tr><td><code>event_pre_recording_duration_secs</code></td><td><code>u64</code></td><td>Shared default or <code>0</code></td><td><code>0..=30</code> seconds; <code>0</code> disables pre-roll allocation.</td></tr>
 <tr><td><code>event_recording_stream</code></td><td><code>EventRecordingStream</code></td><td>Shared default or <code>"main"</code></td><td><code>"main"</code> or <code>"sub"</code> for <code>event-only</code>; <code>event-boost</code> always boosts to main.</td></tr>
 <tr><td><code>events</code></td><td><code>EventConfig</code></td><td>Defaults below</td><td>File-only native camera event policy; preserved by API edits.</td></tr>
+<tr><td><code>tapo</code></td><td>Optional <code>TapoCameraConfig</code></td><td>Absent</td><td>TP-Link Tapo control, TLS, hub, and TCP <code>8800</code> media options.</td></tr>
 <tr><td><code>recorded_audio</code></td><td><code>RecordedAudioSettings</code></td><td>All inherit (<code>0</code>)</td><td>Recorded playback/export audio offset table.</td></tr>
 <tr><td><code>live_audio</code></td><td><code>LiveAudioSettings</code></td><td>All inherit (<code>0</code>)</td><td>Live listener audio offset table.</td></tr>
 </tbody>
@@ -2457,6 +2461,38 @@ main_offset_ms = 0
 <li><code>event-only</code> stores only accepted event windows from <code>event_recording_stream</code> (<code>main</code> or <code>sub</code>). <code>event-boost</code> records <code>sub</code> continuously and promotes to <code>main</code> during event windows.</li>
 <li>Setting <code>event_pre_recording_duration_secs &gt; 0</code> (<code>1..=30</code>) allocates bounded encoded pre-roll history (governed globally by <code>[storage].pre_recording_stream_max_bytes</code> and <code>pre_recording_global_max_bytes</code>). In <code>event-boost</code>, persistence is delayed by up to the pre-roll duration so an event can replace pending <code>sub</code> footage with <code>main</code> footage; a crash can lose this uncommitted window. <code>0</code> keeps immediate admission.</li>
 <li>Camera pre-roll changes use per-source restart when available (otherwise report restart required); <code>[storage]</code> memory-budget changes require an application restart. Whole-GOP eviction can shorten coverage under duration or memory pressure; privacy activation, stream discontinuities, and storage failures invalidate buffered pre-roll history.</li>
+</ul>
+<h3 id="tapo-camera-settings"><a class="header" href="#tapo-camera-settings">Tapo camera settings</a></h3>
+<p><strong>Type:</strong> <code>TapoCameraConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[&lt;namespace&gt;.&lt;camera-key&gt;.tapo]</code> (e.g., <code>[cameras.front_tapo.tapo]</code>, optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Live (UI/API reconnect) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/tapo.rs">src/cameras/tapo.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/crates/tapo/src/lib.rs">crates/tapo/src/lib.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">docs/tapo.md</a></p>
+<p>Configures first-class local TP-Link Tapo control, TLS pinning, hub child routing, dual-lens probing, and TCP <code>8800</code> media/talkback/<code>sdvod</code> behavior. Wired RTSP-capable Tapo cameras using only a Camera Account on RTSP (<code>554</code>) and ONVIF (<code>2020</code>) do not require this section unless overriding ports, TLS pinning, dual-lens probing, or cloud-account control.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>protocol</code></td><td><code>TapoControlProtocol</code></td><td><code>"auto"</code></td><td><code>"auto"</code>, <code>"legacy_https"</code>, <code>"klap_v1"</code>, <code>"klap_v2"</code>, or <code>"klap_auto"</code>.</td></tr>
+<tr><td><code>control_port</code></td><td>Optional <code>u16</code></td><td>Absent (<code>443</code> for Legacy HTTPS; <code>80</code> for KLAP)</td><td>Nonzero TCP port (<code>1..=65535</code>) for Tapo control.</td></tr>
+<tr><td><code>media_port</code></td><td>Optional <code>u16</code></td><td>Absent (<code>8800</code>)</td><td>Nonzero TCP port (<code>1..=65535</code>) for Tapo TCP <code>8800</code> media, talkback, and <code>sdvod</code>.</td></tr>
+<tr><td><code>media_backend</code></td><td><code>TapoMediaBackend</code></td><td><code>"rtsp"</code></td><td><code>"rtsp"</code> (Retina RTSP default) or <code>"tapo-8800"</code> (for non-RTSP battery/hub cameras or explicit TCP <code>8800</code> encrypted MPEG-TS ingest).</td></tr>
+<tr><td><code>account_username</code></td><td>Optional <code>String</code></td><td>Absent (defaults to camera <code>username</code>)</td><td>Camera Account username for RTSP, ONVIF, and TCP <code>8800</code>. Supports <code>{secret:KEY}</code>. Rejects empty values, control chars, and <code>"none"</code> (CVE-2022-37255).</td></tr>
+<tr><td><code>account_password</code></td><td>Optional <code>String</code></td><td>Absent (defaults to camera <code>password</code>)</td><td>Camera Account password for RTSP, ONVIF, and TCP <code>8800</code>. Supports <code>{secret:KEY}</code>.</td></tr>
+<tr><td><code>cloud_email</code></td><td>Optional <code>String</code></td><td>Absent</td><td>TP-Link Cloud account email required for port <code>80</code> KLAP control (<code>klap_v1</code>/<code>klap_v2</code>/<code>klap_auto</code>); optional/unused for port <code>443</code> Legacy HTTPS (which uses username <code>"admin"</code>). Supports <code>{secret:KEY}</code>. Rejects empty values, control chars, and <code>"none"</code>.</td></tr>
+<tr><td><code>cloud_password</code></td><td>Optional <code>String</code></td><td>Absent</td><td>TP-Link Cloud account password for port <code>443</code> Legacy HTTPS (alone with username <code>"admin"</code>) and port <code>80</code> KLAP control. Supports <code>{secret:KEY}</code>.</td></tr>
+<tr><td><code>tls_mode</code></td><td><code>TapoTlsMode</code></td><td><code>"strict"</code> (or <code>"pinned_sha256"</code> when <code>tls_sha256</code> set)</td><td><code>"pinned_sha256"</code>, <code>"strict"</code>, or <code>"insecure_local"</code>. Certificate verification is never silently disabled; <code>"insecure_local"</code> is an explicit LAN opt-in.</td></tr>
+<tr><td><code>tls_sha256</code></td><td>Optional <code>String</code></td><td>Absent</td><td>64-character hexadecimal SHA-256 fingerprint of the camera’s leaf DER certificate (case-insensitive; supports X.509 v1/v2/v3 certs such as Tapo C225). Required when <code>tls_mode = "pinned_sha256"</code>.</td></tr>
+<tr><td><code>child_device_id</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Hub child device ID (<code>1..=128</code> bytes, no control chars) for H200/H100 hubs (<code>controlChild</code> control routing, stable child identity, and TCP <code>8800</code> <code>deviceId</code> queries).</td></tr>
+<tr><td><code>event_poll_interval_secs</code></td><td>Optional <code>u64</code></td><td>Absent (<code>60</code> seconds at runtime)</td><td>Bounded <code>searchDetectionList</code> event reconciliation interval in seconds (<code>1..=86,400</code>).</td></tr>
+<tr><td><code>ptz_step_ms</code></td><td>Optional <code>u64</code></td><td>Absent (<code>250</code> ms at runtime)</td><td>Bounded held-PTZ step cadence in milliseconds (<code>50..=10,000</code>).</td></tr>
+<tr><td><code>doorbell_listen_udp</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the <strong>unauthenticated, best-effort</strong> UDP port <code>20005</code> doorbell ring listener. Enable only on trusted LANs.</td></tr>
+<tr><td><code>dual_lens</code></td><td><code>bool</code></td><td><code>false</code></td><td>Opt-in probe for secondary lens RTSP paths (<code>stream6</code>/<code>stream7</code>) on dual-lens models; leaves single-lens cameras untouched when <code>false</code>.</td></tr>
+<tr><td><code>media_channel</code></td><td>Optional <code>u32</code></td><td>Absent (<code>0</code>)</td><td>TCP <code>8800</code> preview stream channel selector (<code>0..=15</code>) when <code>media_backend = "tapo-8800"</code> on multi-lens Tapo cameras (e.g., wide vs. telephoto lens).</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Secret preservation and validation:</strong> Resolved <code>{secret:KEY}</code> references in <code>account_username</code>, <code>account_password</code>, <code>cloud_email</code>, and <code>cloud_password</code> are never written back to <code>config.toml</code> or exposed in <code>Debug</code>/<code>Display</code>/API responses; failed validation rejects the candidate without mutating persisted config.</li>
+<li><strong>Lockout protection (<code>-40404</code>):</strong> KeepPeek never probes port <code>443</code>/<code>80</code> during unconfigured discovery and serializes all Legacy HTTPS and KLAP requests per physical <code>(host, control_port, protocol)</code> endpoint so <code>seq</code> stays monotonic and lockout windows are honored. See <a href="#tp-link-tapo-cameras">TP-Link Tapo cameras</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">docs/tapo.md</a>.</li>
 </ul>
 <h2 id="isapi-event-callbacks"><a class="header" href="#isapi-event-callbacks">ISAPI event callbacks</a></h2>
 <p><strong>Type:</strong> <code>isapi::callbacks::Config</code> &amp; <code>Source</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[isapi_callbacks]</code> (optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/isapi/callbacks.rs">src/isapi/callbacks.rs</a></p>
@@ -3796,6 +3832,7 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 <tr><td><strong>Reolink (Baichuan / <code>reo-proto</code>)</strong></td><td>Native Baichuan alarm push (<code>StartMotionAlarm</code> / <code>AlarmEventList</code>) over the camera session.</td><td><code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, <code>doorbell_press</code> (finite 5 s-deduplicated point event from <code>visitor</code> with serialized JPEG thumbnail), plus <code>motion</code> when <code>record_generic_motion_events = true</code>.</td><td>Scoped to the camera’s configured Baichuan channel. No automatic failover from a failing Baichuan media session.</td></tr>
 <tr><td><strong>Hikvision / Annke / HiWatch (ISAPI)</strong></td><td>Persistent <code>GET /ISAPI/Event/notification/alertStream</code> (multipart XML/JSON, HTTP Digest; no Basic downgrade) or opt-in <code>[isapi_callbacks]</code> HTTP push.</td><td><code>person</code>, <code>vehicle</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>tamper</code>, <code>alarm</code>, ANPR, named target collections, plus opt-in <code>motion</code> (VMD).</td><td>Up to 16 explicitly correlated JPEGs per event. Channel derived from matching <code>101/102</code> (ch 1) or <code>201/202</code> (ch 2) URLs; conflicting URLs fail.</td></tr>
 <tr><td><strong>Dahua / EmpireTech (HTTP CGI)</strong></td><td>Persistent <code>GET /cgi-bin/eventManager.cgi?action=attach&amp;codes=[All]</code> (multipart <code>Code=...</code> / <code>data={...}</code>, HTTP Digest; Basic off by default).</td><td><code>person</code> (<code>SmartMotionHuman</code>), <code>vehicle</code> (<code>SmartMotionVehicle</code>), <code>line_crossing</code>, <code>intrusion</code>, <code>face</code>, <code>tamper</code> (<code>VideoBlind</code>), <code>video_loss</code>, <code>audio_detected</code> (<code>AudioMutation</code>), <code>alarm</code> (<code>AlarmLocal</code>), VTO call/access (<code>Invite</code>, <code>CallNoAnswered</code>, <code>Hangup</code>, <code>BackKeyLight</code>, <code>AccessControl</code>), plus opt-in <code>motion</code> (<code>VideoMotion</code> / <code>VideoMotionInfo</code>).</td><td>Serialized <code>snapshot.cgi?channel=&lt;n&gt;</code> JPEG fetch (<code>&lt;= 1 MiB</code>). 1-based channel from <code>/cam/realmonitor?channel=&lt;n&gt;</code> mapped to 0-based event <code>index=0</code>.</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>ONVIF PullPoint (<code>2020</code>, Camera Account), optional bounded <code>searchDetectionList</code> reconciliation (<code>event_poll_interval_secs</code> over Legacy HTTPS/KLAP with Cloud Account), and opt-in unauthenticated best-effort UDP <code>20005</code> doorbell ring listener (<code>doorbell_listen_udp</code>).</td><td><code>person</code>, <code>vehicle</code>, <code>pet</code>, <code>package</code>, <code>line_crossing</code>, <code>tamper</code>, audio events (<code>baby_cry</code>, <code>bark</code>, <code>meow</code>, <code>glass_break</code>), <code>doorbell_press</code>, <code>video_loss</code>, plus opt-in <code>motion</code> (<code>record_generic_motion_events = true</code>).</td><td>Single device or H200 hub child (<code>child_device_id</code>); deduplicated across ONVIF PullPoint and <code>searchDetectionList</code> polling by <code>(device_id, child_id, channel, kind, start_ms, end_ms)</code>.</td></tr>
 <tr><td><strong>Generic ONVIF PullPoint</strong></td><td>ONVIF Event Service subscription (WS-Security UsernameToken + HTTP Digest challenge; no Basic/token-free downgrade; 90s lease, 1–30s backoff).</td><td>18 namespace-aware kinds: <code>motion</code>, <code>tamper</code>, <code>digital_input</code>, <code>audio_detected</code>, <code>video_loss</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>loitering</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>face</code>, <code>license_plate</code>, <code>package</code>, <code>object_count</code>, <code>doorbell_press</code>.</td><td>0–1 optional JPEG snapshot (<code>&lt;= 1 MiB</code>, 2s budget). One subscription per device IP; narrow multi-channel devices with opaque <code>source_tokens</code>.</td></tr>
 <tr><td><strong>RTSP metadata (<code>rtsp-metadata</code>)</strong></td><td>ONVIF metadata tracks on existing RTSP workers (supports <code>vnd.onvif.metadata+gzip</code>; EXI unsupported). Does not contact an ONVIF Event Service.</td><td>Same namespace-aware ONVIF event and Profile T/M object mapping as PullPoint.</td><td>Uses one active main/sub metadata consumer with a 5-second inactivity handoff.</td></tr>
 </tbody>
@@ -3847,6 +3884,7 @@ snapshots = true
 <li><code>snapshots</code>: <code>true</code> by default; controls optional ONVIF snapshot fetches.</li>
 <li><code>[isapi_callbacks]</code>: optional camera-to-server HTTP Digest callback listener in <code>config.toml</code> for eligible non-Reolink cameras. Configuring callbacks suppresses that camera’s pull worker to prevent duplicate events; store callback passwords in <code>secrets.toml</code> via <code>{secret:KEY}</code>.</li>
 <li><code>[camera_ingest]</code>: optional local FTP and SMTP push ingest listener for battery-powered or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and <code>sleep_when_idle</code> (“Peek”) mode. See <a href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a> for ports, firewall rules, and examples.</li>
+<li><code>[cameras.&lt;name&gt;.tapo]</code>: optional Tapo settings including <code>event_poll_interval_secs</code> (<code>searchDetectionList</code> reconciliation) and opt-in <code>doorbell_listen_udp</code> (unauthenticated best-effort UDP <code>20005</code> ring listener; keep <code>false</code> on untrusted LANs). See <a href="#tp-link-tapo-cameras">TP-Link Tapo cameras</a> and <a href="#tapo-camera-settings">Configuration reference</a>.</li>
 </ul>
 <p>Authentication failures are reported as terminal errors rather than downgraded or retried across policies. See <a href="#native-camera-events">Configuration reference</a> for complete field limits and secret-reference rules.</p>
 <h2 id="event-lifecycle-timestamps-and-images"><a class="header" href="#event-lifecycle-timestamps-and-images">Event lifecycle, timestamps, and images</a></h2>
@@ -3882,7 +3920,55 @@ snapshots = true
 </tbody>
 </table>
 </div>
-<p>For wire-level protocol limits and hardware diagnostics, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/onvif-events.md">ONVIF events</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>. For model-based detections, see <a href="#external-analysis">External analysis</a>; for alerting and MQTT, see <a href="#notifications-and-integrations">Notifications and integrations</a>.</p>
+<p>For wire-level protocol limits and hardware diagnostics, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/onvif-events.md">ONVIF events</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo</a>. For model-based detections, see <a href="#external-analysis">External analysis</a>; for alerting and MQTT, see <a href="#notifications-and-integrations">Notifications and integrations</a>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="tp-link-tapo-cameras"><a class="header" href="#tp-link-tapo-cameras">TP-Link Tapo cameras</a></h1>
+<p>KeepPeek supports TP-Link Tapo cameras, H100/H200 hubs, and doorbells locally on your LAN with no cloud runtime dependency. Wired RTSP-capable Tapo models work out of the box with a <strong>Camera Account</strong> over RTSP (<code>554</code>) and ONVIF (<code>2020</code>), while <code>[cameras.&lt;id&gt;.tapo]</code> adds optional Legacy HTTPS (<code>443</code>), KLAP v1/v2 (<code>80</code>), TCP <code>8800</code> encrypted media/talkback/<code>sdvod</code>, hub child routing, dual-lens probing, and TLS leaf certificate pinning.</p>
+<p>For wire-level protocol details, hardware quirks, and firmware verification tables, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a>.</p>
+<h2 id="two-separate-tapo-credentials"><a class="header" href="#two-separate-tapo-credentials">Two separate Tapo credentials</a></h2>
+<p>Tapo devices use two independent accounts:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Credential</th><th>Where configured in Tapo app</th><th>What it unlocks in KeepPeek</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Camera Account</strong></td><td><strong>Device Settings → Advanced Settings → Camera Account</strong></td><td>RTSP (<code>554</code>), ONVIF (<code>2020</code> PTZ &amp; PullPoint events), and TCP <code>8800</code> media/talkback (<code>Digest</code>)</td></tr>
+<tr><td><strong>TP-Link Cloud Account</strong></td><td>Your TP-Link / Tapo app email and password</td><td>Port <code>443</code> Legacy HTTPS control, port <code>80</code> KLAP v1/v2, H100/H200 <code>controlChild</code>, <code>sdvod</code></td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Wired cameras without cloud credentials:</strong> Models such as the Tapo C121, C225, and C200 work with <strong>Camera Account</strong> credentials alone for Retina RTSP video, ONVIF PullPoint events, and ONVIF PTZ (on PTZ models).</li>
+<li><strong>Avoid <code>-40404</code> lockouts:</strong> Tapo port <code>443</code> counts failed login attempts (typically a 10-attempt budget) and temporarily suspends login with <code>-40404</code>. KeepPeek avoids unauthenticated port <code>443</code> probing during discovery and routes configured Tapo control through one serialized worker per physical device.</li>
+</ul>
+<h2 id="tls-pinning-for-port-443-control"><a class="header" href="#tls-pinning-for-port-443-control">TLS pinning for port 443 control</a></h2>
+<p>Tapo cameras serve self-signed certificates on port <code>443</code>, and some models (including Tapo C225) use TLS 1.2 with X.509 v1 leaf certificates. KeepPeek defaults to <code>"strict"</code> when <code>tls_sha256</code> is unset and <code>"pinned_sha256"</code> when <code>tls_sha256</code> is provided (<code>"insecure_local"</code> is an explicit LAN-only opt-in). See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md#tls-pinning-guide">the TLS pinning guide</a> for extracting and pinning the 64-character SHA-256 leaf fingerprint.</p>
+<h2 id="example-configuration-secretstoml--configtoml"><a class="header" href="#example-configuration-secretstoml--configtoml">Example configuration (<code>secrets.toml</code> + <code>config.toml</code>)</a></h2>
+<p>Keep passwords and cloud credentials in <code>secrets.toml</code> using <code>{secret:KEY}</code> references (never literal plaintext):</p>
+<pre><code class="language-toml"># secrets.toml
+TAPO_CAM_USER = "replace-with-camera-account-user"
+TAPO_CAM_PASS = "replace-with-camera-account-password"
+TPLINK_CLOUD_EMAIL = "replace-with-tplink-cloud-email"
+TPLINK_CLOUD_PASS = "replace-with-tplink-cloud-password"
+</code></pre>
+<pre><code class="language-toml"># config.toml
+[cameras.front_tapo]
+ip = "192.0.2.20"
+display_name = "Front Tapo C225"
+username = "{secret:TAPO_CAM_USER}"
+password = "{secret:TAPO_CAM_PASS}"
+onvif_port = 2020
+
+[cameras.front_tapo.tapo]
+protocol = "auto"
+media_backend = "rtsp"
+cloud_email = "{secret:TPLINK_CLOUD_EMAIL}"
+cloud_password = "{secret:TPLINK_CLOUD_PASS}"
+tls_mode = "pinned_sha256"
+tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+</code></pre>
+<p>See <a href="#tapo-camera-settings">Tapo camera settings</a> for every field (<code>protocol</code>, <code>control_port</code>, <code>media_port</code>, <code>media_backend</code>, <code>child_device_id</code>, <code>dual_lens</code>, <code>doorbell_listen_udp</code>, <code>event_poll_interval_secs</code>, <code>ptz_step_ms</code>, and credential/TLS fields), <a href="#camera-controls">Camera controls</a>, and <a href="#native-camera-events-1">Native camera events</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="battery-cameras-and-push-ingest"><a class="header" href="#battery-cameras-and-push-ingest">Battery cameras and push ingest</a></h1>
 <p>Battery- and solar-powered IP cameras (such as Reolink Argus models) sleep most of the time to conserve battery. Opening a 24/7 video connection to them keeps their radio and encoder awake and drains the battery quickly.</p>
@@ -4805,7 +4891,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>,
 <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-29-total"><a class="header" href="#available-mcp-tools-29-total">Available MCP tools (29 total)</a></h2>
+<h2 id="available-mcp-tools-30-total"><a class="header" href="#available-mcp-tools-30-total">Available MCP tools (30 total)</a></h2>
 <h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-18"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-18">Read-only, dry-run, onboarding, and secret-handoff tools (18)</a></h3>
 <p>These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 <code>plan_configuration_change</code> always runs as a dry-run preview and remains available even when
@@ -4837,8 +4923,8 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-write-tools-7"><a class="header" href="#opt-in-keeppeek-configuration-write-tools-7">Opt-in KeepPeek configuration write tools (7)</a></h3>
-<p>Configuration write tools require all three conditions:</p>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
+<p>Configuration and live camera control write tools require all three conditions:</p>
 <ol>
 <li><code>[mcp].allow_writes = true</code> in <code>config.toml</code>.</li>
 <li>An <strong>Administrator</strong> credential (or trusted-local Administrator access).</li>
@@ -4857,6 +4943,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List (read-only), save draft, activate, or delete notification rules (<code>push</code>/<code>webhook</code>/<code>forwarder</code> require <code>{secret:KEY}</code> or <code>destination_ref</code>).</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically.</td></tr>
+<tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive PTZ movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) when writable.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5040,7 +5127,7 @@ credential.</p>
 <li>Raw values loaded from <code>secrets.toml</code> (including URL percent-encoded variants) are scrubbed.</li>
 <li>Fields with credential-like names (<code>password</code>, <code>secret</code>, <code>token</code>, <code>access_key</code>, <code>verifier</code>, <code>cookie</code>, <code>authorization</code>, <code>api_key</code>, <code>private_key</code>) are redacted unless they are already <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references.</li>
 <li>Embedded URL credentials (<code>scheme://user:pass@host</code>) are scrubbed while <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> tokens remain visible for safe editing.</li>
-<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>SecretRedactor</code> is bypassed by default on <code>capture</code> and <code>compare_transports</code> (both default <code>include_raw_auth: true</code> — pass <code>include_raw_auth: false</code> to redact), bypassed on authorized <code>read_artifact</code> responses (so <code>traces.jsonl</code>, <code>capture.pcapng</code>, and <code>protocol_transcript.json</code> download intact with SHA-256 parity), bypassed on <code>inspect_pipeline</code> only when <code>include_raw_auth: true</code> is passed (defaults to <code>false</code>), and bypassed on <code>export_repro_fixture</code> only when <code>strip_credentials: false</code> is passed (defaults to <code>true</code>). <code>SecretRedactor</code> remains strictly enforced on all other 28 MCP tools, error messages, disallowed cameras, and whenever <code>export_repro_fixture</code> runs with <code>strip_credentials: true</code>.</li>
+<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>SecretRedactor</code> is bypassed by default on <code>capture</code> and <code>compare_transports</code> (both default <code>include_raw_auth: true</code> — pass <code>include_raw_auth: false</code> to redact), bypassed on authorized <code>read_artifact</code> responses (so <code>traces.jsonl</code>, <code>capture.pcapng</code>, and <code>protocol_transcript.json</code> download intact with SHA-256 parity), bypassed on <code>inspect_pipeline</code> only when <code>include_raw_auth: true</code> is passed (defaults to <code>false</code>), and bypassed on <code>export_repro_fixture</code> only when <code>strip_credentials: false</code> is passed (defaults to <code>true</code>). <code>SecretRedactor</code> remains strictly enforced on all other 29 MCP tools, error messages, disallowed cameras, and whenever <code>export_repro_fixture</code> runs with <code>strip_credentials: true</code>.</li>
 </ul>
 <h3 id="dns-rebinding-and-cross-origin-protection"><a class="header" href="#dns-rebinding-and-cross-origin-protection">DNS rebinding and cross-origin protection</a></h3>
 <p><code>POST /mcp</code> validates the <code>Host</code> header and enforces an explicit browser origin allowlist:</p>
@@ -5320,7 +5407,7 @@ playback.</p>
 <tbody>
 <tr><td><strong>Reolink</strong></td><td>Dedicated <code>reo-proto</code> backend for Baichuan over TCP or UDP, with ONVIF and RTSP fallback paths</td><td>First-class discovery, authentication, main/sub media, supported controls (including confirmed-speaker <strong>Talk</strong>), and native camera events</td></tr>
 <tr><td><strong>Dahua and compatible OEM/rebrand models</strong></td><td>ONVIF discovery and profile queries, RTSP media through Retina, and a plain-Rust Dahua HTTP CGI adapter for capabilities, controls, talkback, and events</td><td>Supported family (including verified EmpireTech models) covering H.264/H.265/AAC/G.711 media, CGI events, PTZ, and capability-gated talkback; each OEM model and firmware still requires validation; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a></td></tr>
-<tr><td><strong>Tapo (supported models)</strong></td><td>ONVIF discovery and profile queries where available, with RTSP media through Retina or explicit stream URLs</td><td>Supported mainstream vendor through the standards path; exact capabilities depend on model and firmware</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>Dedicated plain-Rust <code>crates/tapo</code> protocol support (Legacy HTTPS <code>443</code>, KLAP v1/v2 <code>80</code>, TCP <code>8800</code> media/talkback/<code>sdvod</code>, H100/H200 hubs, dual-lens <code>stream6</code>/<code>stream7</code>, and TLS leaf pinning) paired with Camera Account ONVIF (<code>2020</code> PTZ/PullPoint) and Retina RTSP (<code>554</code>)</td><td>First-class local integration covering wired RTSP models (such as C121, C225, and C200) without cloud credentials plus optional <code>[cameras.&lt;id&gt;.tapo]</code> control, non-RTSP <code>tapo-8800</code> battery/hub streams, and capability-gated talkback; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a></td></tr>
 <tr><td><strong>Hikvision / Annke</strong></td><td>SADP discovery, ONVIF/RTSP media, and a plain-Rust ISAPI event worker</td><td>Native event support depends on model, firmware, channel mapping, and enabled device rules; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a></td></tr>
 <tr><td><strong>Other ONVIF cameras</strong></td><td>ONVIF discovery and device/profile queries, then RTSP media</td><td>Support depends on the device’s standards implementation and must be validated per model</td></tr>
 <tr><td><strong>Generic or unknown cameras</strong></td><td>Explicit main and/or sub RTSP URLs</td><td>Recording works without a recognized brand; discovery, controls, metadata, and native events may be unavailable</td></tr>
@@ -5342,10 +5429,10 @@ playback.</p>
 </thead>
 <tbody>
 <tr><td><strong>Discovery</strong></td><td>ONVIF WS-Discovery, Reolink discovery, Hikvision SADP, bounded local port probes</td><td>Find candidate devices and collect safe identity hints</td></tr>
-<tr><td><strong>Device queries and control</strong></td><td>ONVIF SOAP plus supported Reolink HTTP/Baichuan, Hikvision ISAPI, and Dahua HTTP CGI commands</td><td>Read device info, profiles, capabilities, imaging state, PTZ, and supported speaker talkback</td></tr>
+<tr><td><strong>Device queries and control</strong></td><td>ONVIF SOAP plus supported Reolink HTTP/Baichuan, Hikvision ISAPI, Dahua HTTP CGI, and Tapo HTTPS/KLAP/8800 commands</td><td>Read device info, profiles, capabilities, imaging state, PTZ, and supported speaker talkback</td></tr>
 <tr><td><strong>Generic media ingest</strong></td><td>RTSP/RTP through Retina (TCP or UDP)</td><td>Receive standards-based media, including explicit main/sub URLs</td></tr>
-<tr><td><strong>Reolink media ingest</strong></td><td>Baichuan through <code>reo-proto</code> (TCP or UDP)</td><td>Receive complete Reolink video and audio frames without requiring RTSP</td></tr>
-<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, Dahua HTTP CGI, ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored/live events using explicit event evidence</td></tr>
+<tr><td><strong>Reolink / Tapo media ingest</strong></td><td>Baichuan through <code>reo-proto</code> (TCP or UDP) and Tapo TCP <code>8800</code> (<code>tapo-8800</code>)</td><td>Receive complete Reolink or non-RTSP Tapo battery/hub video and audio frames without RTSP</td></tr>
+<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, Dahua HTTP CGI, Tapo (<code>searchDetectionList</code> / UDP <code>20005</code>), ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored/live events using explicit event evidence</td></tr>
 <tr><td><strong>Viewer and service delivery</strong></td><td>WebRTC (RTP/UDP + SCTP data channels)</td><td>Deliver live/recorded media, protobuf control, and events without exposing camera credentials</td></tr>
 </tbody>
 </table>

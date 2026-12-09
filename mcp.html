@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a8bdf1af.js"></script>
+        <script src="toc-b11c5dda.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -478,7 +478,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>,
 <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-29-total"><a class="header" href="#available-mcp-tools-29-total">Available MCP tools (29 total)</a></h2>
+<h2 id="available-mcp-tools-30-total"><a class="header" href="#available-mcp-tools-30-total">Available MCP tools (30 total)</a></h2>
 <h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-18"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-18">Read-only, dry-run, onboarding, and secret-handoff tools (18)</a></h3>
 <p>These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 <code>plan_configuration_change</code> always runs as a dry-run preview and remains available even when
@@ -510,8 +510,8 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-write-tools-7"><a class="header" href="#opt-in-keeppeek-configuration-write-tools-7">Opt-in KeepPeek configuration write tools (7)</a></h3>
-<p>Configuration write tools require all three conditions:</p>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
+<p>Configuration and live camera control write tools require all three conditions:</p>
 <ol>
 <li><code>[mcp].allow_writes = true</code> in <code>config.toml</code>.</li>
 <li>An <strong>Administrator</strong> credential (or trusted-local Administrator access).</li>
@@ -530,6 +530,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List (read-only), save draft, activate, or delete notification rules (<code>push</code>/<code>webhook</code>/<code>forwarder</code> require <code>{secret:KEY}</code> or <code>destination_ref</code>).</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically.</td></tr>
+<tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive PTZ movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) when writable.</td></tr>
 </tbody>
 </table>
 </div>
@@ -713,7 +714,7 @@ credential.</p>
 <li>Raw values loaded from <code>secrets.toml</code> (including URL percent-encoded variants) are scrubbed.</li>
 <li>Fields with credential-like names (<code>password</code>, <code>secret</code>, <code>token</code>, <code>access_key</code>, <code>verifier</code>, <code>cookie</code>, <code>authorization</code>, <code>api_key</code>, <code>private_key</code>) are redacted unless they are already <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references.</li>
 <li>Embedded URL credentials (<code>scheme://user:pass@host</code>) are scrubbed while <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> tokens remain visible for safe editing.</li>
-<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>SecretRedactor</code> is bypassed by default on <code>capture</code> and <code>compare_transports</code> (both default <code>include_raw_auth: true</code> — pass <code>include_raw_auth: false</code> to redact), bypassed on authorized <code>read_artifact</code> responses (so <code>traces.jsonl</code>, <code>capture.pcapng</code>, and <code>protocol_transcript.json</code> download intact with SHA-256 parity), bypassed on <code>inspect_pipeline</code> only when <code>include_raw_auth: true</code> is passed (defaults to <code>false</code>), and bypassed on <code>export_repro_fixture</code> only when <code>strip_credentials: false</code> is passed (defaults to <code>true</code>). <code>SecretRedactor</code> remains strictly enforced on all other 28 MCP tools, error messages, disallowed cameras, and whenever <code>export_repro_fixture</code> runs with <code>strip_credentials: true</code>.</li>
+<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>SecretRedactor</code> is bypassed by default on <code>capture</code> and <code>compare_transports</code> (both default <code>include_raw_auth: true</code> — pass <code>include_raw_auth: false</code> to redact), bypassed on authorized <code>read_artifact</code> responses (so <code>traces.jsonl</code>, <code>capture.pcapng</code>, and <code>protocol_transcript.json</code> download intact with SHA-256 parity), bypassed on <code>inspect_pipeline</code> only when <code>include_raw_auth: true</code> is passed (defaults to <code>false</code>), and bypassed on <code>export_repro_fixture</code> only when <code>strip_credentials: false</code> is passed (defaults to <code>true</code>). <code>SecretRedactor</code> remains strictly enforced on all other 29 MCP tools, error messages, disallowed cameras, and whenever <code>export_repro_fixture</code> runs with <code>strip_credentials: true</code>.</li>
 </ul>
 <h3 id="dns-rebinding-and-cross-origin-protection"><a class="header" href="#dns-rebinding-and-cross-origin-protection">DNS rebinding and cross-origin protection</a></h3>
 <p><code>POST /mcp</code> validates the <code>Host</code> header and enforces an explicit browser origin allowlist:</p>

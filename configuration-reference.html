@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7e148c9d.js";
+            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a8bdf1af.js"></script>
+        <script src="toc-b11c5dda.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -197,6 +197,7 @@
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.live_audio]</code></td><td><code>LiveAudioSettings</code></td><td>Live listener A/V timing offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#live-audio-timing">Live audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.recorded_audio]</code></td><td><code>RecordedAudioSettings</code></td><td>Recorded playback and export audio offset</td><td>Operator</td><td>Live (no ingress restart)</td><td><a href="#recorded-audio-timing">Recorded-audio timing</a></td></tr>
 <tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.events]</code></td><td><code>EventConfig</code></td><td>File-only camera-native event transport/filters</td><td>Operator (file-only)</td><td>Restart</td><td><a href="#native-camera-events">Native camera events</a></td></tr>
+<tr><td><code>[&lt;namespace&gt;.&lt;camera-key&gt;.tapo]</code></td><td><code>TapoCameraConfig</code></td><td>TP-Link Tapo control, TLS, hub, and media options</td><td>Operator</td><td>Live (UI/API reconnect) / Restart (file)</td><td><a href="#tapo-camera-settings">Tapo camera settings</a></td></tr>
 <tr><td><code>[isapi_callbacks]</code></td><td><code>isapi::callbacks::Config</code></td><td>Dedicated Hikvision ISAPI callback listener</td><td>Operator</td><td>Restart</td><td><a href="#isapi-event-callbacks">ISAPI event callbacks</a></td></tr>
 <tr><td><code>[camera_ingest]</code></td><td><code>camera_ingest::Config</code></td><td>Local FTP/SMTP push ingest &amp; battery sleep mode</td><td>Operator</td><td>Restart</td><td><a href="#camera-push-ingest">Camera push ingest</a></td></tr>
 <tr><td><code>[storage]</code></td><td><code>StorageToml</code></td><td>Recording paths, budgets, safety, pre-roll</td><td>Operator</td><td>Restart (paths/budgets) / Live (policy)</td><td><a href="#recording-storage">Recording storage</a></td></tr>
@@ -298,7 +299,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tr><th>Section / fields</th><th>Secret-reference behavior</th></tr>
 </thead>
 <tbody>
-<tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code> and <code>.events</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
+<tr><td>Root settings, <code>[camera_defaults]</code>, camera entries (including <code>ip</code>, <code>.events</code>, and <code>.tapo</code>), <code>[storage]</code> (including <code>named_volumes</code> and <code>archive</code>), <code>[sharing].public_origin</code>, <code>[external_auth]</code>, and other ordinary sections</td><td>Strings (including inside arrays/tables) are resolved before typed deserialization; resolved values must still satisfy field types and bounds. <code>[external_auth]</code> secrets (<code>client_secret</code>, <code>shared_secret</code>) <strong>must</strong> be complete <code>{secret:...}</code> references (inline secrets rejected).</td></tr>
 <tr><td><code>[isapi_callbacks].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[isapi_callbacks]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[camera_ingest].sources[].password</code></td><td><strong>Must</strong> contain a <code>{secret:...}</code> reference in <code>config.toml</code> (inline passwords rejected before resolution). Other strings in <code>[camera_ingest]</code> also resolve before deserialization.</td></tr>
 <tr><td><code>[event_forwarder.mqtt].password</code></td><td>Accepts literal or reference; the MQTT writer stores supplied passwords in <code>secrets.toml</code> under <code>MQTT_PASSWORD</code>.</td></tr>
@@ -551,6 +552,7 @@ password = "{secret:MQTT_PASSWORD}"
 <tr><td><code>event_pre_recording_duration_secs</code></td><td><code>u64</code></td><td>Shared default or <code>0</code></td><td><code>0..=30</code> seconds; <code>0</code> disables pre-roll allocation.</td></tr>
 <tr><td><code>event_recording_stream</code></td><td><code>EventRecordingStream</code></td><td>Shared default or <code>"main"</code></td><td><code>"main"</code> or <code>"sub"</code> for <code>event-only</code>; <code>event-boost</code> always boosts to main.</td></tr>
 <tr><td><code>events</code></td><td><code>EventConfig</code></td><td>Defaults below</td><td>File-only native camera event policy; preserved by API edits.</td></tr>
+<tr><td><code>tapo</code></td><td>Optional <code>TapoCameraConfig</code></td><td>Absent</td><td>TP-Link Tapo control, TLS, hub, and TCP <code>8800</code> media options.</td></tr>
 <tr><td><code>recorded_audio</code></td><td><code>RecordedAudioSettings</code></td><td>All inherit (<code>0</code>)</td><td>Recorded playback/export audio offset table.</td></tr>
 <tr><td><code>live_audio</code></td><td><code>LiveAudioSettings</code></td><td>All inherit (<code>0</code>)</td><td>Live listener audio offset table.</td></tr>
 </tbody>
@@ -629,6 +631,38 @@ main_offset_ms = 0
 <li><code>event-only</code> stores only accepted event windows from <code>event_recording_stream</code> (<code>main</code> or <code>sub</code>). <code>event-boost</code> records <code>sub</code> continuously and promotes to <code>main</code> during event windows.</li>
 <li>Setting <code>event_pre_recording_duration_secs &gt; 0</code> (<code>1..=30</code>) allocates bounded encoded pre-roll history (governed globally by <code>[storage].pre_recording_stream_max_bytes</code> and <code>pre_recording_global_max_bytes</code>). In <code>event-boost</code>, persistence is delayed by up to the pre-roll duration so an event can replace pending <code>sub</code> footage with <code>main</code> footage; a crash can lose this uncommitted window. <code>0</code> keeps immediate admission.</li>
 <li>Camera pre-roll changes use per-source restart when available (otherwise report restart required); <code>[storage]</code> memory-budget changes require an application restart. Whole-GOP eviction can shorten coverage under duration or memory pressure; privacy activation, stream discontinuities, and storage failures invalidate buffered pre-roll history.</li>
+</ul>
+<h3 id="tapo-camera-settings"><a class="header" href="#tapo-camera-settings">Tapo camera settings</a></h3>
+<p><strong>Type:</strong> <code>TapoCameraConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[&lt;namespace&gt;.&lt;camera-key&gt;.tapo]</code> (e.g., <code>[cameras.front_tapo.tapo]</code>, optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Live (UI/API reconnect) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/tapo.rs">src/cameras/tapo.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/crates/tapo/src/lib.rs">crates/tapo/src/lib.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">docs/tapo.md</a></p>
+<p>Configures first-class local TP-Link Tapo control, TLS pinning, hub child routing, dual-lens probing, and TCP <code>8800</code> media/talkback/<code>sdvod</code> behavior. Wired RTSP-capable Tapo cameras using only a Camera Account on RTSP (<code>554</code>) and ONVIF (<code>2020</code>) do not require this section unless overriding ports, TLS pinning, dual-lens probing, or cloud-account control.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>protocol</code></td><td><code>TapoControlProtocol</code></td><td><code>"auto"</code></td><td><code>"auto"</code>, <code>"legacy_https"</code>, <code>"klap_v1"</code>, <code>"klap_v2"</code>, or <code>"klap_auto"</code>.</td></tr>
+<tr><td><code>control_port</code></td><td>Optional <code>u16</code></td><td>Absent (<code>443</code> for Legacy HTTPS; <code>80</code> for KLAP)</td><td>Nonzero TCP port (<code>1..=65535</code>) for Tapo control.</td></tr>
+<tr><td><code>media_port</code></td><td>Optional <code>u16</code></td><td>Absent (<code>8800</code>)</td><td>Nonzero TCP port (<code>1..=65535</code>) for Tapo TCP <code>8800</code> media, talkback, and <code>sdvod</code>.</td></tr>
+<tr><td><code>media_backend</code></td><td><code>TapoMediaBackend</code></td><td><code>"rtsp"</code></td><td><code>"rtsp"</code> (Retina RTSP default) or <code>"tapo-8800"</code> (for non-RTSP battery/hub cameras or explicit TCP <code>8800</code> encrypted MPEG-TS ingest).</td></tr>
+<tr><td><code>account_username</code></td><td>Optional <code>String</code></td><td>Absent (defaults to camera <code>username</code>)</td><td>Camera Account username for RTSP, ONVIF, and TCP <code>8800</code>. Supports <code>{secret:KEY}</code>. Rejects empty values, control chars, and <code>"none"</code> (CVE-2022-37255).</td></tr>
+<tr><td><code>account_password</code></td><td>Optional <code>String</code></td><td>Absent (defaults to camera <code>password</code>)</td><td>Camera Account password for RTSP, ONVIF, and TCP <code>8800</code>. Supports <code>{secret:KEY}</code>.</td></tr>
+<tr><td><code>cloud_email</code></td><td>Optional <code>String</code></td><td>Absent</td><td>TP-Link Cloud account email required for port <code>80</code> KLAP control (<code>klap_v1</code>/<code>klap_v2</code>/<code>klap_auto</code>); optional/unused for port <code>443</code> Legacy HTTPS (which uses username <code>"admin"</code>). Supports <code>{secret:KEY}</code>. Rejects empty values, control chars, and <code>"none"</code>.</td></tr>
+<tr><td><code>cloud_password</code></td><td>Optional <code>String</code></td><td>Absent</td><td>TP-Link Cloud account password for port <code>443</code> Legacy HTTPS (alone with username <code>"admin"</code>) and port <code>80</code> KLAP control. Supports <code>{secret:KEY}</code>.</td></tr>
+<tr><td><code>tls_mode</code></td><td><code>TapoTlsMode</code></td><td><code>"strict"</code> (or <code>"pinned_sha256"</code> when <code>tls_sha256</code> set)</td><td><code>"pinned_sha256"</code>, <code>"strict"</code>, or <code>"insecure_local"</code>. Certificate verification is never silently disabled; <code>"insecure_local"</code> is an explicit LAN opt-in.</td></tr>
+<tr><td><code>tls_sha256</code></td><td>Optional <code>String</code></td><td>Absent</td><td>64-character hexadecimal SHA-256 fingerprint of the camera’s leaf DER certificate (case-insensitive; supports X.509 v1/v2/v3 certs such as Tapo C225). Required when <code>tls_mode = "pinned_sha256"</code>.</td></tr>
+<tr><td><code>child_device_id</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Hub child device ID (<code>1..=128</code> bytes, no control chars) for H200/H100 hubs (<code>controlChild</code> control routing, stable child identity, and TCP <code>8800</code> <code>deviceId</code> queries).</td></tr>
+<tr><td><code>event_poll_interval_secs</code></td><td>Optional <code>u64</code></td><td>Absent (<code>60</code> seconds at runtime)</td><td>Bounded <code>searchDetectionList</code> event reconciliation interval in seconds (<code>1..=86,400</code>).</td></tr>
+<tr><td><code>ptz_step_ms</code></td><td>Optional <code>u64</code></td><td>Absent (<code>250</code> ms at runtime)</td><td>Bounded held-PTZ step cadence in milliseconds (<code>50..=10,000</code>).</td></tr>
+<tr><td><code>doorbell_listen_udp</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the <strong>unauthenticated, best-effort</strong> UDP port <code>20005</code> doorbell ring listener. Enable only on trusted LANs.</td></tr>
+<tr><td><code>dual_lens</code></td><td><code>bool</code></td><td><code>false</code></td><td>Opt-in probe for secondary lens RTSP paths (<code>stream6</code>/<code>stream7</code>) on dual-lens models; leaves single-lens cameras untouched when <code>false</code>.</td></tr>
+<tr><td><code>media_channel</code></td><td>Optional <code>u32</code></td><td>Absent (<code>0</code>)</td><td>TCP <code>8800</code> preview stream channel selector (<code>0..=15</code>) when <code>media_backend = "tapo-8800"</code> on multi-lens Tapo cameras (e.g., wide vs. telephoto lens).</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Secret preservation and validation:</strong> Resolved <code>{secret:KEY}</code> references in <code>account_username</code>, <code>account_password</code>, <code>cloud_email</code>, and <code>cloud_password</code> are never written back to <code>config.toml</code> or exposed in <code>Debug</code>/<code>Display</code>/API responses; failed validation rejects the candidate without mutating persisted config.</li>
+<li><strong>Lockout protection (<code>-40404</code>):</strong> KeepPeek never probes port <code>443</code>/<code>80</code> during unconfigured discovery and serializes all Legacy HTTPS and KLAP requests per physical <code>(host, control_port, protocol)</code> endpoint so <code>seq</code> stays monotonic and lockout windows are honored. See <a href="./tapo.html">TP-Link Tapo cameras</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">docs/tapo.md</a>.</li>
 </ul>
 <h2 id="isapi-event-callbacks"><a class="header" href="#isapi-event-callbacks">ISAPI event callbacks</a></h2>
 <p><strong>Type:</strong> <code>isapi::callbacks::Config</code> &amp; <code>Source</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[isapi_callbacks]</code> (optional) | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/isapi/callbacks.rs">src/isapi/callbacks.rs</a></p>
