@@ -160,6 +160,7 @@ fn start_raw_http_server(responses: Vec<&'static str>) -> RawHttpServer {
         while iter.peek().is_some() && !stop_thread.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
                     let response = iter.next().unwrap();
                     read_http_request_head(&mut stream);
                     stream.write_all(response.as_bytes()).unwrap();
