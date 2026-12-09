@@ -167,6 +167,8 @@ pub struct DeviceProfile {
     pub(crate) media_digest: MediaDigestAlg,
     pub(crate) media_opaque: Option<String>,
     pub(crate) boundary_mode: MultipartBoundaryMode,
+    pub(crate) kex_omit_encrypt_type: bool,
+    pub(crate) auth_401_keep_alive_cookie_body: bool,
     pub(crate) encrypt_video: bool,
     pub(crate) video_codec: VideoCodecFixture,
     pub(crate) audio_codec: AudioCodecFixture,
@@ -346,6 +348,8 @@ impl DeviceProfile {
             media_digest: MediaDigestAlg::Md5,
             media_opaque: Some("tapo-opaque-01".to_owned()),
             boundary_mode: MultipartBoundaryMode::Advertised,
+            kex_omit_encrypt_type: false,
+            auth_401_keep_alive_cookie_body: false,
             encrypt_video: false,
             video_codec: VideoCodecFixture::H264,
             audio_codec: AudioCodecFixture::Pcma8k,
@@ -402,6 +406,18 @@ impl DeviceProfile {
     /// Sets the multipart boundary mode emitted by port 8800.
     pub const fn with_boundary_mode(mut self, mode: MultipartBoundaryMode) -> Self {
         self.boundary_mode = mode;
+        self
+    }
+
+    /// Omits `encrypt_type` from the `200 Key-Exchange` header (reproducing go2rtc #2765/#1918).
+    pub const fn with_kex_omit_encrypt_type(mut self, omit: bool) -> Self {
+        self.kex_omit_encrypt_type = omit;
+        self
+    }
+
+    /// Emits `Connection: keep-alive`, `Content-Length: 14`, and `Set-Cookie` on 401 challenges (reproducing #1174).
+    pub const fn with_auth_401_keep_alive_cookie_body(mut self, enabled: bool) -> Self {
+        self.auth_401_keep_alive_cookie_body = enabled;
         self
     }
 

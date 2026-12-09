@@ -283,6 +283,7 @@ pub struct State {
     pub digest_counts: BTreeMap<(String, String), u32>,
     pub media_slots: MediaSlotState,
     pub download_window_acks: Vec<u64>,
+    pub preview_channels: Vec<u32>,
     pub session_counter: u64,
 }
 

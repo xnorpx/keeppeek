@@ -2826,12 +2826,18 @@ impl ServerControlHandler {
                 if camera.info.model.is_none() {
                     camera_metadata::enqueue_if_incomplete(&self.state, &camera.info.id);
                 }
+                let discovered = camera_control::discovered_kinds_for_camera(&self.state, &camera);
                 Ok(control_ok::Result::MotionDetectionResult(
-                    proto_motion_detection(motion_detection_status(&camera)),
+                    proto_motion_detection(camera_control::status(&camera, &discovered)),
                 ))
             }
             Some(camera_control_command::Action::SetMotionDetection(update)) => {
-                let result = set_camera_motion(&self.state, &update.source_id, update.enabled)?;
+                let result = set_camera_motion(
+                    &self.state,
+                    &update.source_id,
+                    update.enabled,
+                    update.detection_type.as_deref(),
+                )?;
                 Ok(control_ok::Result::MotionDetectionResult(
                     proto_motion_detection(result),
                 ))
@@ -8453,6 +8459,17 @@ fn proto_motion_detection(motion: MotionDetection) -> proto::MotionDetectionResu
         controllable: motion.controllable,
         enabled: motion.enabled,
         error: motion.error,
+        detections: motion
+            .detections
+            .into_iter()
+            .map(|d| proto::DetectionControl {
+                detection_type: d.detection_type,
+                supported: d.supported,
+                controllable: d.controllable,
+                enabled: d.enabled,
+                error: d.error,
+            })
+            .collect(),
     }
 }
 
@@ -10406,12 +10423,17 @@ impl ServerState {
             self.health.events.record_service(ip, service);
         }
         for profile in &identified.profiles {
-            if self
-                .health
+            self.health
                 .events
-                .record_snapshot(ip, profile.snapshot_uri.as_deref())
+                .record_snapshot(ip, profile.snapshot_uri.as_deref());
+            if profile
+                .video
+                .as_ref()
+                .is_some_and(|v| v.encoding == crate::cameras::VideoEncoding::JPEG)
             {
-                break;
+                self.health
+                    .events
+                    .record_rtsp_jpeg(ip, profile.stream_uri.as_deref());
             }
         }
     }
@@ -10494,6 +10516,30 @@ fn apply_identified_fields_locked(
     }
     if let Some(catalog) = catalog_match {
         enrich_profile_summaries_from_catalog(&mut camera.info.profiles, catalog);
+    }
+    if let Some(ptz) = &identified.ptz {
+        apply_identified_ptz_locked(camera, ptz);
+    }
+}
+
+fn apply_identified_ptz_locked(camera: &mut CameraEntry, ptz: &crate::cameras::PtzInfo) {
+    camera.info.capabilities.ptz = true;
+    let Some(runtime) = &mut camera.runtime_camera else {
+        return;
+    };
+    runtime.capabilities.ptz = true;
+    if let Some(existing) = &mut runtime.ptz {
+        existing.continuous_move |= ptz.continuous_move;
+        existing.absolute_move |= ptz.absolute_move;
+        existing.relative_move |= ptz.relative_move;
+        if existing.onvif.is_none() {
+            existing.onvif.clone_from(&ptz.onvif);
+        }
+        if existing.presets.is_empty() && !ptz.presets.is_empty() {
+            existing.presets.clone_from(&ptz.presets);
+        }
+    } else {
+        runtime.ptz = Some(ptz.clone());
     }
 }
 
@@ -15168,16 +15214,18 @@ fn set_camera_manufacturer(
     Ok(state.camera_info(&refreshed))
 }
 
+#[cfg(test)]
 fn motion_detection_status(camera: &CameraEntry) -> MotionDetection {
-    camera_control::status(camera)
+    camera_control::status(camera, &[])
 }
 
 fn set_camera_motion(
     state: &ServerState,
     camera_id: &str,
     enabled: bool,
+    detection_type: Option<&str>,
 ) -> Result<MotionDetection, ControlCommandError> {
-    camera_control::set_motion(state, camera_id, enabled)
+    camera_control::set_motion(state, camera_id, enabled, detection_type)
 }
 
 const fn camera_backend_name(backend: CameraBackend) -> &'static str {
@@ -17901,6 +17949,7 @@ mod tests {
                             proto::SetMotionDetection {
                                 source_id: "missing-camera".to_owned(),
                                 enabled: false,
+                                detection_type: None,
                             },
                         )),
                     },
@@ -26853,6 +26902,7 @@ mod tests {
                 }),
                 audio: None,
             }],
+            ptz: None,
             main_rtsp_url: None,
             sub_rtsp_url: None,
         };
@@ -26913,6 +26963,7 @@ mod tests {
                 media: None,
             },
             profiles: Vec::new(),
+            ptz: None,
             event_service: None,
             clues: Vec::new(),
             onvif_answered: false,
@@ -26933,6 +26984,53 @@ mod tests {
         assert_eq!(info.profiles[0].resolution.as_deref(), Some("3840x2160"));
         assert!(!info.capabilities.ptz);
         assert!(!info.capabilities.two_way_audio);
+    }
+
+    #[test]
+    fn identified_camera_propagates_onvif_ptz_to_entry_and_runtime_capabilities() {
+        let config = Config::default();
+        let storage = StorageConfig::default();
+        let camera_cfg = test_camera_config("192.0.2.83", Some("Tapo C225"), CameraBackend::Retina);
+        let configured = HashMap::from([("cameras".to_owned(), vec![camera_cfg])]);
+        let cameras = crate::cameras::configured_cameras(&configured);
+        let state = ServerState::new(
+            &config,
+            &configured,
+            &cameras,
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        );
+        let previous = state.camera("192.0.2.83").unwrap();
+        assert!(!camera_control::ptz_capability(&previous).supported);
+
+        let identified = crate::cameras::identify::IdentifiedCamera {
+            ptz: Some(crate::cameras::PtzInfo {
+                continuous_move: true,
+                onvif: Some(crate::cameras::OnvifPtzInfo {
+                    service_url: "http://192.0.2.83:2020/onvif/ptz_service".to_owned(),
+                    profile_token: "profile_1".to_owned(),
+                    node_token: Some("node_1".to_owned()),
+                }),
+                ..crate::cameras::PtzInfo::default()
+            }),
+            onvif_answered: true,
+            ..crate::cameras::identify::IdentifiedCamera::default()
+        };
+        state.apply_identified_camera(&previous, &identified);
+        let updated = state.camera("192.0.2.83").unwrap();
+        assert!(updated.info.capabilities.ptz);
+        assert!(
+            updated
+                .runtime_camera
+                .as_ref()
+                .and_then(|runtime| runtime.ptz.as_ref())
+                .and_then(|ptz| ptz.onvif.as_ref())
+                .is_some()
+        );
+        let ptz_cap = camera_control::ptz_capability(&updated);
+        assert!(ptz_cap.supported);
+        assert!(ptz_cap.continuous);
     }
 
     fn test_camera_config(
@@ -27005,6 +27103,7 @@ mod tests {
                 }),
                 audio: None,
             }],
+            ptz: None,
             main_rtsp_url: None,
             sub_rtsp_url: None,
         };

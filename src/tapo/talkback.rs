@@ -18,13 +18,13 @@ use crate::shutdown::Shutdown;
 use crate::webrtc::audio::{AudioCodec as WebRtcAudioCodec, encode_g711};
 
 const TALKBACK_TIMEOUT: Duration = Duration::from_secs(10);
-const TALKBACK_CHUNK_BYTES_MAX: usize = 1_600;
+const DIRECT_TALKBACK_FRAME_BYTES: usize = 160;
 const CLOCK_90KHZ: u64 = 90_000;
 const PCMA_8K_BYTES_PER_SEC: u64 = 8_000;
 const BUSY_AUDIO_SLOT_CODE: i64 = -52412;
 
 const _: () = {
-    assert!(TALKBACK_CHUNK_BYTES_MAX > 0);
+    assert!(DIRECT_TALKBACK_FRAME_BYTES > 0 && DIRECT_TALKBACK_FRAME_BYTES <= 160);
     assert!(CLOCK_90KHZ.is_multiple_of(PCMA_8K_BYTES_PER_SEC / 4));
 };
 
@@ -80,6 +80,7 @@ pub const fn is_talkback_busy(error: &TapoError) -> bool {
 /// Exclusive backchannel-only Tapo TCP 8800 talkback uploader.
 pub struct TapoTalkbackSession {
     session: Option<TalkbackSession>,
+    hub_child: bool,
     pts_90khz: u64,
 }
 
@@ -112,17 +113,24 @@ impl TapoTalkbackSession {
         cfg.timeout = TALKBACK_TIMEOUT;
         let stop_flag = shutdown.clone();
         cfg.cancelled = Arc::new(move || stop_flag.is_cancelled());
+        let is_hub_child = route.child_device_id.is_some();
         cfg.params = MediaStreamParams {
             device_id: route.child_device_id.clone(),
             player_id: Some(uuid::Uuid::new_v4().to_string()),
-            stream_type: route.child_device_id.as_ref().map(|_| "video".to_owned()),
+            stream_type: is_hub_child.then(|| "talk".to_owned()),
+            talk_mode: is_hub_child.then(|| "aec".to_owned()),
             start_time: None,
         };
         let cnonce = super::random_cnonce_hex();
         let client = MediaClient::connect(cfg, &cnonce)?;
-        let session = client.into_talkback(TapoAudioCodec::Pcma8k, true)?;
+        let session = if is_hub_child {
+            client.into_hub_child_talkback(TapoAudioCodec::Pcma8k, true)?
+        } else {
+            client.into_talkback(TapoAudioCodec::Pcma8k, true)?
+        };
         Ok(Self {
             session: Some(session),
+            hub_child: is_hub_child,
             pts_90khz: 0,
         })
     }
@@ -158,7 +166,19 @@ impl TapoTalkbackSession {
         let Some(session) = self.session.as_mut() else {
             return Err(TapoError::new(TapoErrorKind::Cancelled));
         };
-        for chunk in pcma_bytes.chunks(TALKBACK_CHUNK_BYTES_MAX) {
+        if self.hub_child {
+            if let Err(err) = session.send_audio_frame(Some(self.pts_90khz), pcma_bytes) {
+                self.close_inner();
+                return Err(err);
+            }
+            let delta_ticks = (pcma_bytes.len() as u64)
+                .saturating_mul(CLOCK_90KHZ)
+                .checked_div(PCMA_8K_BYTES_PER_SEC)
+                .unwrap_or(0);
+            self.pts_90khz = self.pts_90khz.saturating_add(delta_ticks);
+            return Ok(());
+        }
+        for chunk in pcma_bytes.chunks(DIRECT_TALKBACK_FRAME_BYTES) {
             let pts = self.pts_90khz;
             if let Err(err) = session.send_audio_frame(Some(pts), chunk) {
                 self.close_inner();

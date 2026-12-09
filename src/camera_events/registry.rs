@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc::{SyncSender, TrySendError},
 };
 use std::time::Instant;
@@ -57,6 +57,7 @@ pub struct Registry {
     observed: Arc<Mutex<HashMap<IpAddr, Vec<String>>>>,
     services: Arc<Mutex<HashMap<IpAddr, onvif::event::Service>>>,
     snapshot_endpoints: Arc<Mutex<HashMap<IpAddr, onvif::event::Endpoint>>>,
+    rtsp_jpeg_endpoints: Arc<Mutex<HashMap<IpAddr, String>>>,
     analytics_catalog: Arc<Mutex<Option<RecordingCatalogHandle>>>,
 }
 
@@ -78,6 +79,7 @@ pub(super) struct Slot {
     pub evidence: Mutex<Evidence>,
     pub shutdown: Shutdown,
     queued: AtomicUsize,
+    initialized_as_changed: AtomicBool,
     policy: EventConfig,
     metadata_owner: Mutex<MetadataOwner>,
     interruptions: Mutex<(Option<Instant>, Option<Instant>)>,
@@ -205,6 +207,36 @@ impl Registry {
         self.snapshot_endpoints
             .lock()
             .expect("snapshot endpoint registry is not poisoned")
+            .get(&ip)
+            .cloned()
+    }
+
+    pub(crate) fn record_rtsp_jpeg(&self, ip: IpAddr, uri: Option<&str>) -> bool {
+        let Some(uri) = uri else {
+            return false;
+        };
+        let Ok(validated) = crate::cameras::validate_pinned_rtsp_endpoint(uri, ip) else {
+            return false;
+        };
+        if validated.as_str().len() > 2048 {
+            return false;
+        }
+        let mut endpoints = self
+            .rtsp_jpeg_endpoints
+            .lock()
+            .expect("rtsp jpeg endpoint registry is not poisoned");
+        if endpoints.len() >= SNAPSHOT_ENDPOINTS_MAX && !endpoints.contains_key(&ip) {
+            tracing::warn!(camera_ip = %ip, "RTSP JPEG endpoint evidence capacity exceeded");
+            return false;
+        }
+        endpoints.insert(ip, validated.into());
+        true
+    }
+
+    pub(super) fn rtsp_jpeg_endpoint(&self, ip: IpAddr) -> Option<String> {
+        self.rtsp_jpeg_endpoints
+            .lock()
+            .expect("rtsp jpeg endpoint registry is not poisoned")
             .get(&ip)
             .cloned()
     }
@@ -346,6 +378,7 @@ impl Registry {
             }),
             shutdown,
             queued: AtomicUsize::new(0),
+            initialized_as_changed: AtomicBool::new(false),
             policy,
             metadata_owner: Mutex::new(MetadataOwner::default()),
             interruptions: Mutex::new((None, None)),
@@ -507,6 +540,10 @@ impl Registry {
             .lock()
             .expect("snapshot endpoint registry is not poisoned")
             .remove(&ip);
+        self.rtsp_jpeg_endpoints
+            .lock()
+            .expect("rtsp jpeg endpoint registry is not poisoned")
+            .remove(&ip);
     }
 
     pub(crate) fn metadata(
@@ -569,6 +606,15 @@ impl Registry {
 }
 
 impl Slot {
+    pub(super) fn set_initialized_as_changed(&self, enabled: bool) {
+        self.initialized_as_changed
+            .store(enabled, Ordering::Release);
+    }
+
+    pub(super) fn initialized_as_changed(&self) -> bool {
+        self.initialized_as_changed.load(Ordering::Acquire)
+    }
+
     fn metadata(
         &self,
         profile: StreamKind,
@@ -976,5 +1022,20 @@ mod tests {
         registry.remove(ip);
         assert!(registry.service(ip).is_none());
         assert!(registry.snapshot(ip).is_none());
+    }
+
+    #[test]
+    fn rtsp_jpeg_evidence_is_ip_bound_and_removed_cleanly() {
+        let registry = Registry::default();
+        let ip: IpAddr = "192.0.2.50".parse().unwrap();
+        let valid = "rtsp://192.0.2.50:554/stream8";
+        assert!(registry.record_rtsp_jpeg(ip, Some(valid)));
+        assert_eq!(registry.rtsp_jpeg_endpoint(ip).as_deref(), Some(valid));
+        assert!(!registry.record_rtsp_jpeg(ip, Some("http://192.0.2.50/snap.jpg")));
+        assert!(!registry.record_rtsp_jpeg(ip, Some("rtsp://user:pass@192.0.2.50/stream8")));
+        assert!(!registry.record_rtsp_jpeg(ip, Some("rtsp://192.0.2.51/stream8")));
+        assert_eq!(registry.rtsp_jpeg_endpoint(ip).as_deref(), Some(valid));
+        registry.remove(ip);
+        assert!(registry.rtsp_jpeg_endpoint(ip).is_none());
     }
 }

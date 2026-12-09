@@ -97,44 +97,64 @@ fn release_connection_slots(conn_id: u64, shared: &Shared) {
 
 fn handle_connection(conn_id: u64, socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
     let mut reader = BufReader::new(socket);
-    let Some(req) = read_http_request(&mut reader, false)? else {
-        return Ok(());
-    };
-    let auth_outcome = authenticate_digest(&req, shared);
-    let scripted = {
-        let mut state = shared.state.lock().unwrap();
-        state.push_request(CapturedRequest {
-            server: "media",
-            method: req.method.clone(),
-            target: req.target.clone(),
-            headers: req.headers.clone(),
-            body: Vec::new(),
-            authenticated: matches!(auth_outcome, DigestOutcome::Authenticated),
-        })?;
-        state.scripts.pop_front()
-    };
-    shared.changed.notify_all();
-    if let Some(reply) = scripted {
-        return send_reply(reader.get_mut(), reply, shared);
-    }
+    let keep_alive_401 = shared
+        .state
+        .lock()
+        .unwrap()
+        .profile
+        .auth_401_keep_alive_cookie_body;
+    for _ in 0..4 {
+        let Some(req) = read_http_request(&mut reader, false)? else {
+            return Ok(());
+        };
+        let auth_outcome = authenticate_digest(&req, shared);
+        let authenticated = matches!(auth_outcome, DigestOutcome::Authenticated);
+        if authenticated && keep_alive_401 {
+            let cookie = req.header("cookie").unwrap_or_default();
+            anyhow::ensure!(
+                cookie.contains("TP_HTTP_COOKIE=testcookie123"),
+                "expected Cookie header on keep-alive retry, got {cookie:?}"
+            );
+        }
+        let scripted = {
+            let mut state = shared.state.lock().unwrap();
+            state.push_request(CapturedRequest {
+                server: "media",
+                method: req.method.clone(),
+                target: req.target.clone(),
+                headers: req.headers.clone(),
+                body: Vec::new(),
+                authenticated,
+            })?;
+            state.scripts.pop_front()
+        };
+        shared.changed.notify_all();
+        if let Some(reply) = scripted {
+            return send_reply(reader.get_mut(), reply, shared);
+        }
 
-    match auth_outcome {
-        DigestOutcome::Unauthorized { stale } => {
-            let challenge = build_digest_challenge(shared, stale);
-            reader.get_mut().write_all(&challenge)?;
-            reader.get_mut().flush()?;
+        match auth_outcome {
+            DigestOutcome::Unauthorized { stale } => {
+                let challenge = build_digest_challenge(shared, stale);
+                reader.get_mut().write_all(&challenge)?;
+                reader.get_mut().flush()?;
+                if !keep_alive_401 {
+                    return Ok(());
+                }
+                continue;
+            }
+            DigestOutcome::Authenticated => {}
+        }
+
+        let (path, query) = req.target.split_once('?').unwrap_or((&req.target, ""));
+        if req.method != "POST" || path != "/stream" {
+            let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            reader.get_mut().write_all(resp)?;
             return Ok(());
         }
-        DigestOutcome::Authenticated => {}
+        return serve_stream_session(conn_id, &mut reader, &req, query, shared);
     }
-
-    let (path, query) = req.target.split_once('?').unwrap_or((&req.target, ""));
-    if req.method != "POST" || path != "/stream" {
-        let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        reader.get_mut().write_all(resp)?;
-        return Ok(());
-    }
-    serve_stream_session(conn_id, &mut reader, &req, query, shared)
+    Ok(())
 }
 
 enum DigestOutcome {
@@ -244,6 +264,12 @@ fn build_digest_challenge(shared: &Shared, stale: bool) -> Vec<u8> {
         .map(|o| format!(", opaque=\"{o}\""))
         .unwrap_or_default();
     let stale_attr = if stale { ", stale=true" } else { "" };
+    if state.profile.auth_401_keep_alive_cookie_body {
+        return format!(
+            "HTTP/1.1 401 Unauthorized\r\nServer: Streamd\r\nX-Preconn: 1\r\nX-Hb: 5\r\nWWW-Authenticate: Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm=\"MD5\"{enc_attr}, qop=\"auth\"{opaque_attr}{stale_attr}\r\nSet-Cookie: TP_HTTP_COOKIE=testcookie123; path=/\r\nContent-Length: 14\r\nConnection: keep-alive\r\n\r\nUnauthorized!\n"
+        )
+        .into_bytes();
+    }
     format!(
         "HTTP/1.1 401 Unauthorized\r\nServer: Streamd\r\nX-Preconn: 1\r\nX-Hb: 5\r\nWWW-Authenticate: Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm=\"MD5\"{enc_attr}, qop=\"auth\"{opaque_attr}{stale_attr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     )
@@ -257,6 +283,7 @@ struct StreamSessionCtx {
     aes_iv: [u8; 16],
     part_boundary: &'static str,
     child_id: Option<String>,
+    hub_talk_route_ok: bool,
     talk_state: Option<ActiveTalk>,
 }
 
@@ -308,13 +335,14 @@ fn begin_stream_session(
     query: &str,
     shared: &Shared,
 ) -> anyhow::Result<StreamSessionCtx> {
-    let (kex_nonce, boundary_mode, media_digest) = {
+    let (kex_nonce, boundary_mode, media_digest, omit_kex_enc) = {
         let mut state = shared.state.lock().unwrap();
         state.session_counter = state.session_counter.saturating_add(1);
         (
             format!("kex-{:08}", state.session_counter),
             state.profile.boundary_mode,
             state.profile.media_digest,
+            state.profile.kex_omit_encrypt_type,
         )
     };
     let (header_ct, part_boundary) = match boundary_mode {
@@ -330,19 +358,37 @@ fn begin_stream_session(
         MediaDigestAlg::Md5 => ("0", md5_hex_upper(shared.media_password.as_bytes())),
         MediaDigestAlg::Sha256 => ("3", sha256_hex_upper(shared.media_password.as_bytes())),
     };
-    let kex_header = format!(
-        "nonce=\"{kex_nonce}\", username=\"{}\", encrypt_type=\"{enc_type}\"",
-        shared.media_username
-    );
+    let kex_header = if omit_kex_enc {
+        format!(
+            "nonce=\"{kex_nonce}\", username=\"{}\"",
+            shared.media_username
+        )
+    } else {
+        format!(
+            "nonce=\"{kex_nonce}\", username=\"{}\", encrypt_type=\"{enc_type}\"",
+            shared.media_username
+        )
+    };
     let resp_head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {header_ct}\r\nKey-Exchange: {kex_header}\r\nConnection: close\r\n\r\n"
     );
     socket.write_all(resp_head.as_bytes())?;
     socket.flush()?;
 
-    let child_id = url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == "deviceId")
-        .map(|(_, v)| v.into_owned());
+    let mut child_id = None;
+    let mut query_type = None;
+    let mut query_mode = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "deviceId" {
+            child_id = Some(v.into_owned());
+        } else if k == "type" {
+            query_type = Some(v.into_owned());
+        } else if k == "mode" {
+            query_mode = Some(v.into_owned());
+        }
+    }
+    let hub_talk_route_ok = child_id.is_none()
+        || (query_type.as_deref() == Some("talk") && query_mode.as_deref() == Some("aec"));
     let (aes_key, aes_iv) = media_aes_key_iv(&shared.media_username, &digest_pw, &kex_nonce);
     Ok(StreamSessionCtx {
         conn_id,
@@ -351,6 +397,7 @@ fn begin_stream_session(
         aes_iv,
         part_boundary,
         child_id,
+        hub_talk_route_ok,
         talk_state: None,
     })
 }
@@ -496,6 +543,11 @@ fn record_talk_frame(part: ClientPart, ctx: &mut StreamSessionCtx) -> anyhow::Re
             "X-Session-Id mismatch on audio/mp2t"
         );
     }
+    if ctx.child_id.is_some() && (!ctx.hub_talk_route_ok || !part.encrypted) {
+        // Real Tapo H200 hubs accept the talk session with error_code=0 but silently
+        // discard audio frames unless opened with type=talk&mode=aec and AES-encrypted (#2013).
+        return Ok(());
+    }
     let bytes = if part.encrypted {
         aes128_cbc_decrypt(&ctx.aes_key, &ctx.aes_iv, &part.body)?
     } else {
@@ -555,8 +607,20 @@ fn handle_preview(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
+    let requested_channels: Vec<u32> = params
+        .pointer("/preview/channels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|v| u32::try_from(v).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+
     let (session_id, encrypt, ts_bytes) = {
         let mut state = shared.state.lock().unwrap();
+        state.preview_channels.extend(requested_channels);
         if wants_audio && state.media_slots.talk_active {
             let err = json!({"type":"response","seq":seq,"params":{"error_code":-52412,"msg":"audio slot busy"}});
             return write_json_part(socket, ctx.part_boundary, &err);

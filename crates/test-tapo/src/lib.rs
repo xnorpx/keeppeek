@@ -227,6 +227,7 @@ impl Builder {
                     expired_user_id_remaining: 0,
                 },
                 download_window_acks: Vec::new(),
+                preview_channels: Vec::new(),
                 session_counter: 0,
             }),
         })
@@ -401,13 +402,19 @@ impl FakeTapo {
             .clone()
     }
 
-    /// Clears captured requests, mutations, talk uploads, and window ACKs.
+    /// Returns recorded preview channel IDs requested on TCP 8800 (`params.preview.channels`).
+    pub fn preview_channels(&self) -> Vec<u32> {
+        self.shared.state.lock().unwrap().preview_channels.clone()
+    }
+
+    /// Clears captured requests, mutations, talk uploads, preview channels, and window ACKs.
     pub fn reset_records(&self) {
         let mut state = self.shared.state.lock().unwrap();
         state.requests.clear();
         state.mutations.clear();
         state.talk_uploads.clear();
         state.download_window_acks.clear();
+        state.preview_channels.clear();
     }
 
     /// Sets or clears legacy login temporary suspension (`retry_after` seconds).

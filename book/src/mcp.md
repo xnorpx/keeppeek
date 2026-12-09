@@ -334,7 +334,7 @@ http://127.0.0.1:<port>/mcp/secret-entry?token=<256-bit-single-use-token>
 - Form responses enforce `Cache-Control: no-store`, `Referrer-Policy: same-origin`,
   `X-Frame-Options: DENY`, and a strict Content Security Policy.
 
-## Available MCP tools (29 total)
+## Available MCP tools (30 total)
 
 ### Read-only, dry-run, onboarding, and secret-handoff tools (18)
 
@@ -363,9 +363,9 @@ These tools do not modify persisted KeepPeek configuration or on-camera hardware
 | `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                               |
 | `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                  |
 
-### Opt-in KeepPeek configuration write tools (7)
+### Opt-in KeepPeek configuration and device control write tools (8)
 
-Configuration write tools require all three conditions:
+Configuration and live camera control write tools require all three conditions:
 
 1. `[mcp].allow_writes = true` in `config.toml`.
 2. An **Administrator** credential (or trusted-local Administrator access).
@@ -380,6 +380,7 @@ Configuration write tools require all three conditions:
 | `manage_notification_rule`      | Administrator | List (read-only), save draft, activate, or delete notification rules (`push`/`webhook`/`forwarder` require `{secret:KEY}` or `destination_ref`). |
 | `set_runtime_profile`           | Administrator | Activate or update runtime profile selection.                                                                                                    |
 | `set_logging_filter`            | Administrator | Update the live diagnostic log filter atomically.                                                                                                |
+| `control_camera_ptz`            | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive PTZ movement (`move`, `stop`, `goto_preset`) when writable.                 |
 
 ### Opt-in on-camera hardware write tool (1)
 
@@ -534,7 +535,7 @@ Every MCP response, configuration snapshot, dry-run diff, probe diagnostic, log 
 - Raw values loaded from `secrets.toml` (including URL percent-encoded variants) are scrubbed.
 - Fields with credential-like names (`password`, `secret`, `token`, `access_key`, `verifier`, `cookie`, `authorization`, `api_key`, `private_key`) are redacted unless they are already `{secret:KEY}` or `{secret:KEY|url}` references.
 - Embedded URL credentials (`scheme://user:pass@host`) are scrubbed while `{secret:KEY}` and `{secret:KEY|url}` tokens remain visible for safe editing.
-- **Explicit `camera_debugging` boundary:** When `[mcp].allow_camera_debugging = true`, `SecretRedactor` is bypassed by default on `capture` and `compare_transports` (both default `include_raw_auth: true` — pass `include_raw_auth: false` to redact), bypassed on authorized `read_artifact` responses (so `traces.jsonl`, `capture.pcapng`, and `protocol_transcript.json` download intact with SHA-256 parity), bypassed on `inspect_pipeline` only when `include_raw_auth: true` is passed (defaults to `false`), and bypassed on `export_repro_fixture` only when `strip_credentials: false` is passed (defaults to `true`). `SecretRedactor` remains strictly enforced on all other 28 MCP tools, error messages, disallowed cameras, and whenever `export_repro_fixture` runs with `strip_credentials: true`.
+- **Explicit `camera_debugging` boundary:** When `[mcp].allow_camera_debugging = true`, `SecretRedactor` is bypassed by default on `capture` and `compare_transports` (both default `include_raw_auth: true` — pass `include_raw_auth: false` to redact), bypassed on authorized `read_artifact` responses (so `traces.jsonl`, `capture.pcapng`, and `protocol_transcript.json` download intact with SHA-256 parity), bypassed on `inspect_pipeline` only when `include_raw_auth: true` is passed (defaults to `false`), and bypassed on `export_repro_fixture` only when `strip_credentials: false` is passed (defaults to `true`). `SecretRedactor` remains strictly enforced on all other 29 MCP tools, error messages, disallowed cameras, and whenever `export_repro_fixture` runs with `strip_credentials: true`.
 
 ### DNS rebinding and cross-origin protection
 

@@ -75,26 +75,37 @@ pub struct MultipartDecoder {
 impl MultipartDecoder {
     /// Builds a decoder from an optional HTTP `Content-Type` header value.
     ///
+    /// Always accepts standard Tapo wire boundaries in addition to any advertised boundary
+    /// so header-vs-wire mismatches cannot stall decoding.
+    ///
     /// # Errors
     /// Returns [`ErrorKind::MalformedResponse`] if the header is present but invalid,
     /// or [`ErrorKind::LimitExceeded`] if the header exceeds [`HEADER_BYTES_MAX`].
     pub fn from_content_type(content_type: Option<&str>) -> Result<Self, Error> {
-        let Some(ct) = content_type else {
-            return Self::with_default_boundaries();
+        let mut decoder = match content_type {
+            None => Self::with_default_boundaries()?,
+            Some(ct) => {
+                if ct.len() > HEADER_BYTES_MAX {
+                    return Err(Error::new(ErrorKind::LimitExceeded));
+                }
+                match extract_boundary_param(ct)? {
+                    Some(boundary) => Self::with_boundary(boundary)?,
+                    None => Self::with_default_boundaries()?,
+                }
+            }
         };
-        if ct.len() > HEADER_BYTES_MAX {
-            return Err(Error::new(ErrorKind::LimitExceeded));
+        for fallback in [
+            DEFAULT_DEVICE_BOUNDARY,
+            "--data-boundary--",
+            DEFAULT_CLIENT_BOUNDARY,
+        ] {
+            push_boundary_candidates(&mut decoder.candidates, fallback);
         }
-        extract_boundary_param(ct)?.map_or_else(Self::with_default_boundaries, Self::with_boundary)
+        Ok(decoder)
     }
 
     fn with_default_boundaries() -> Result<Self, Error> {
-        let mut decoder = Self::with_boundary(DEFAULT_DEVICE_BOUNDARY)?;
-        for legacy in ["--data-boundary--", DEFAULT_CLIENT_BOUNDARY] {
-            decoder.candidates.push(legacy.as_bytes().to_vec());
-            decoder.candidates.push(format!("--{legacy}").into_bytes());
-        }
-        Ok(decoder)
+        Self::with_boundary(DEFAULT_DEVICE_BOUNDARY)
     }
 
     /// Builds a decoder expecting `boundary` (supporting both `--<b>` and `<b>` on the wire).
@@ -109,13 +120,8 @@ impl MultipartDecoder {
         {
             return Err(Error::new(ErrorKind::InvalidInput));
         }
-        let mut candidates = Vec::with_capacity(2);
-        let prefixed = format!("--{trimmed}").into_bytes();
-        // Tapo firmware sometimes omits the extra "--" when boundary already starts with "--".
-        if trimmed.starts_with("--") {
-            candidates.push(trimmed.as_bytes().to_vec());
-        }
-        candidates.push(prefixed);
+        let mut candidates = Vec::with_capacity(6);
+        push_boundary_candidates(&mut candidates, trimmed);
         Ok(Self {
             candidates,
             buffer: Vec::with_capacity(8192),
@@ -163,7 +169,7 @@ impl MultipartDecoder {
     }
 
     fn step_parse(&mut self) -> Result<Option<MultipartPart>, Error> {
-        for _ in 0..8 {
+        for _ in 0..16 {
             match self.phase {
                 Phase::Boundary => {
                     if !self.read_boundary()? {
@@ -188,20 +194,38 @@ impl MultipartDecoder {
             .iter()
             .take_while(|&&b| b == b'\r' || b == b'\n')
             .count();
-        self.padding_bytes += padding;
-        if self.padding_bytes > HEADER_BYTES_MAX {
-            return Err(Error::new(ErrorKind::LimitExceeded));
-        }
-        self.buffer.drain(..padding);
+        self.discard_padding(padding)?;
         if self.buffer.is_empty() {
             return Ok(false);
         }
-        let max_candidate_len = self
-            .candidates
-            .iter()
-            .map(Vec::len)
-            .max()
-            .expect("at least one boundary candidate exists");
+        if let Some(res) = self.try_consume_boundary_at_start()? {
+            return Ok(res);
+        }
+        if let Some(pos) = find_candidate_offset(&self.candidates, &self.buffer, 1) {
+            self.discard_padding(pos)?;
+            return Ok(true);
+        }
+        let keep_tail = tail_prefix_len(&self.candidates, &self.buffer);
+        let discard = self.buffer.len().saturating_sub(keep_tail);
+        if discard > 0 {
+            self.discard_padding(discard)?;
+        }
+        Ok(false)
+    }
+
+    fn discard_padding(&mut self, count: usize) -> Result<(), Error> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.padding_bytes = self.padding_bytes.saturating_add(count);
+        if self.padding_bytes > HEADER_BYTES_MAX {
+            return Err(Error::new(ErrorKind::LimitExceeded));
+        }
+        self.buffer.drain(..count);
+        Ok(())
+    }
+
+    fn try_consume_boundary_at_start(&mut self) -> Result<Option<bool>, Error> {
         let mut any_prefix = false;
         let mut matched_len: Option<usize> = None;
         for cand in &self.candidates {
@@ -234,12 +258,13 @@ impl MultipartDecoder {
             self.buffer.drain(..consume);
             self.phase = next_phase;
             self.padding_bytes = 0;
-            return Ok(true);
+            return Ok(Some(true));
         }
-        if !any_prefix || self.buffer.len() >= max_candidate_len + 2 {
-            return Err(Error::new(ErrorKind::MalformedResponse));
+        let max_candidate_len = self.candidates.iter().map(Vec::len).max().unwrap_or(0);
+        if any_prefix && self.buffer.len() < max_candidate_len + 2 {
+            return Ok(Some(false));
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn read_headers(&mut self) -> Result<bool, Error> {
@@ -293,6 +318,55 @@ impl fmt::Debug for MultipartDecoder {
             .field("finished", &self.is_finished())
             .finish_non_exhaustive()
     }
+}
+
+fn push_boundary_candidates(candidates: &mut Vec<Vec<u8>>, boundary: &str) {
+    if boundary.starts_with("--") {
+        let raw = boundary.as_bytes().to_vec();
+        if !candidates.contains(&raw) {
+            candidates.push(raw);
+        }
+    }
+    let prefixed = format!("--{boundary}").into_bytes();
+    if !candidates.contains(&prefixed) {
+        candidates.push(prefixed);
+    }
+}
+
+fn find_candidate_offset(candidates: &[Vec<u8>], buf: &[u8], start: usize) -> Option<usize> {
+    if start >= buf.len() {
+        return None;
+    }
+    (start..buf.len()).find(|&pos| {
+        let tail = &buf[pos..];
+        candidates.iter().any(|cand| {
+            tail.starts_with(cand)
+                && (tail.len() == cand.len()
+                    || tail[cand.len()..].starts_with(b"\r\n")
+                    || tail[cand.len()..].starts_with(b"\n")
+                    || tail[cand.len()..].starts_with(b"--"))
+        })
+    })
+}
+
+fn tail_prefix_len(candidates: &[Vec<u8>], buf: &[u8]) -> usize {
+    let max_len = candidates
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .min(buf.len());
+    for len in (1..=max_len).rev() {
+        let suffix = &buf[buf.len() - len..];
+        if candidates.iter().any(|cand| {
+            (suffix.len() <= cand.len() && cand.starts_with(suffix))
+                || (suffix.len() == cand.len() + 1 && suffix.starts_with(cand))
+        }) {
+            return len;
+        }
+    }
+    0
 }
 
 fn parse_part_headers(bytes: &[u8]) -> Result<PartHeaders, Error> {

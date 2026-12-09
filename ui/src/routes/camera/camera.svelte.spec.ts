@@ -26,7 +26,28 @@ const mockState = vi.hoisted(() => ({
 		audioTrackId: string;
 		estimatedBitrateBps: number | null;
 	},
-	configure: vi.fn(async () => undefined)
+	configure: vi.fn(async () => undefined),
+	setMotionDetection: vi.fn(
+		async (_sourceId: string, enabled: boolean, detectionType?: string) => ({
+			supported: true,
+			controllable: true,
+			enabled,
+			error: null,
+			...(detectionType
+				? {
+						detections: [
+							{
+								detection_type: detectionType,
+								supported: true,
+								controllable: true,
+								enabled,
+								error: null
+							}
+						]
+					}
+				: {})
+		})
+	)
 }));
 
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
@@ -71,7 +92,8 @@ vi.mock('$lib/control-context', () => ({
 			cameras: mockState.details?.health ? [mockState.details.health] : []
 		})),
 		searchCameraCatalog: vi.fn(async () => []),
-		searchEventMetadata: vi.fn(async () => ({ hits: [] }))
+		searchEventMetadata: vi.fn(async () => ({ hits: [] })),
+		setMotionDetection: mockState.setMotionDetection
 	})
 }));
 vi.mock('$lib/stream-peer-context', () => ({
@@ -495,6 +517,67 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		await expect.element(page.getByRole('heading', { name: 'Wired Event Camera' })).toBeVisible();
 		expect(view.container.querySelector('[data-camera-battery-toggle]')).toBeNull();
 		expect(view.container.querySelector('video')).not.toBeNull();
+
+		await view.unmount();
+	});
+
+	it('renders all 8 canonical detections, gray-outs unsupported ones, and toggles supported detectors', async () => {
+		await page.viewport(1440, 900);
+		mockState.cameraId = 'wired-event-only';
+		mockState.setMotionDetection.mockClear();
+		const details = makeArgusDetails(false);
+		details.camera = {
+			...details.camera,
+			id: 'wired-event-only',
+			ip: '192.0.2.88',
+			name: 'Tapo Camera',
+			backend: 'retina',
+			transport: 'tcp',
+			is_reolink: false,
+			event_types: ['person', 'tamper']
+		};
+		details.motion_detection = {
+			supported: true,
+			controllable: true,
+			enabled: true,
+			error: null,
+			detections: [
+				{
+					detection_type: 'motion',
+					supported: true,
+					controllable: true,
+					enabled: true,
+					error: null
+				},
+				{
+					detection_type: 'line_crossing',
+					supported: true,
+					controllable: true,
+					enabled: false,
+					error: null
+				}
+			]
+		};
+		mockState.details = details;
+
+		const view = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Tapo Camera' })).toBeVisible();
+
+		const intrusionCard = view.container.querySelector('[data-detection-type="intrusion"]');
+		expect(intrusionCard?.getAttribute('data-detection-supported')).toBe('false');
+		expect(intrusionCard?.className).toContain('opacity-45');
+		const intrusionSwitch = page
+			.getByRole('switch', { name: 'Intrusion detection' })
+			.element() as HTMLInputElement;
+		expect(intrusionSwitch.disabled).toBe(true);
+
+		const lineSwitch = page.getByRole('switch', { name: 'Line crossing detection' });
+		await userEvent.click(lineSwitch);
+		expect(mockState.setMotionDetection).toHaveBeenCalledWith(
+			'wired-event-only',
+			true,
+			'line_crossing'
+		);
 
 		await view.unmount();
 	});

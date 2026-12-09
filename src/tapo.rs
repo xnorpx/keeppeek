@@ -64,6 +64,15 @@ pub fn uses_tapo_8800_media(camera: &Camera) -> bool {
 pub(crate) fn media_credentials(
     camera_config: &crate::cameras::CameraConfig,
 ) -> anyhow::Result<::tapo::credentials::MediaCredentials> {
+    if let Some(cloud_pw) = camera_config
+        .tapo
+        .as_ref()
+        .and_then(|cfg| cfg.cloud_password.as_deref())
+        .filter(|pw| !pw.is_empty())
+    {
+        let secret = ::tapo::credentials::MediaSecret::raw(cloud_pw)?;
+        return Ok(::tapo::credentials::MediaCredentials::admin(secret));
+    }
     let creds = camera_account_credentials(camera_config)?;
     let secret = ::tapo::credentials::MediaSecret::raw(creds.password())?;
     Ok(::tapo::credentials::MediaCredentials::new(
@@ -176,4 +185,55 @@ pub(crate) fn query_clock_calibration(
         local_now_secs,
         timezone_offset_secs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cameras::{
+        CameraConfig, CameraTransport, events::EventConfig, tapo::TapoCameraConfig,
+    };
+
+    #[test]
+    fn media_credentials_prefers_admin_cloud_password_over_custom_camera_account() {
+        let cfg = CameraConfig {
+            events: EventConfig::default(),
+            ip: "192.0.2.1".parse().unwrap(),
+            name: None,
+            display_name: None,
+            manufacturer: Some("TP-Link".to_owned()),
+            username: "Admin1".to_owned(),
+            password: "rtsp-pass".to_owned(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Auto,
+            transport: CameraTransport::Tcp,
+            record_generic_motion_events: false,
+            recording_mode: Default::default(),
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: Some(TapoCameraConfig {
+                cloud_email: Some("owner@example.com".to_owned()),
+                cloud_password: Some("cloud-pass".to_owned()),
+                ..Default::default()
+            }),
+        };
+        let creds = media_credentials(&cfg).unwrap();
+        assert_eq!(creds.username(), "admin");
+        let digest = ::tapo::crypto::media_password_digest(
+            creds.secret(),
+            ::tapo::crypto::HashAlgorithm::Sha256,
+        )
+        .unwrap();
+        assert_eq!(
+            digest.as_str(),
+            ::tapo::crypto::legacy_sha256_password_hash("cloud-pass").as_str()
+        );
+    }
 }

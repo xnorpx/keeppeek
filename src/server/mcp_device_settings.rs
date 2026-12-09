@@ -818,13 +818,92 @@ fn baichuan_probe_options(
     Ok(options)
 }
 
+type CanonicalDetectionState<'a> = (&'a str, (bool, bool, Option<bool>));
+
+fn canonical_detections_map(entries: &[CanonicalDetectionState<'_>]) -> Value {
+    let mut map = Map::new();
+    for &kind in crate::api::CANONICAL_DETECTION_TYPES.iter() {
+        let (supported, controllable, enabled) = entries
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, state)| *state)
+            .unwrap_or((false, false, None));
+        map.insert(
+            kind.to_owned(),
+            json!({
+                "supported": supported,
+                "controllable": controllable,
+                "enabled": enabled,
+            }),
+        );
+    }
+    Value::Object(map)
+}
+
+fn parse_canonical_detections_patch(
+    obj: &Map<String, Value>,
+) -> Result<Vec<(&'static str, bool)>, ControlCommandError> {
+    let Some(val) = obj.get("detections").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let map = val
+        .as_object()
+        .ok_or_else(|| invalid("motion.detections must be a JSON object"))?;
+    let mut updates = Vec::with_capacity(map.len());
+    for (raw_key, spec) in map {
+        let canonical = crate::api::CANONICAL_DETECTION_TYPES
+            .into_iter()
+            .find(|k| *k == raw_key.as_str())
+            .ok_or_else(|| invalid(&format!("unsupported motion.detections.{raw_key}")))?;
+        let enabled = match spec {
+            Value::Bool(b) => *b,
+            Value::Object(item) => {
+                reject_unknown_keys(item, &["enabled"], "motion.detections")?;
+                optional_bool(item, "enabled")?.ok_or_else(|| {
+                    invalid(&format!("motion.detections.{raw_key}.enabled is required"))
+                })?
+            }
+            _ => {
+                return Err(invalid(&format!(
+                    "motion.detections.{raw_key} must be a boolean or {{enabled}} object"
+                )));
+            }
+        };
+        updates.push((canonical, enabled));
+    }
+    Ok(updates)
+}
+
 fn bcudp_settings_to_snapshot(settings: &crate::reolink::BaichuanDeviceSettings) -> DeviceSnapshot {
+    let detections = canonical_detections_map(&[
+        (
+            "motion",
+            (settings.pir.supported, true, settings.pir.enabled),
+        ),
+        (
+            "person",
+            (
+                settings.ai_people.supported,
+                false,
+                settings.ai_people.enabled,
+            ),
+        ),
+        (
+            "vehicle",
+            (
+                settings.ai_vehicle.supported,
+                false,
+                settings.ai_vehicle.enabled,
+            ),
+        ),
+    ]);
     let mut map = empty_sections_map();
     map.insert(
         "motion".to_owned(),
         json!({
             "enabled": settings.pir.enabled,
             "sensitivity": settings.pir.sensitivity,
+            "detections": detections,
             "pir": {
                 "supported": settings.pir.supported,
                 "enabled": settings.pir.enabled,
@@ -1051,11 +1130,29 @@ fn read_reolink_motion(client: &ReolinkClient) -> Option<Value> {
     if enabled.is_none() && md_alarm.is_none() && ai_people.is_none() && ai_vehicle.is_none() {
         return None;
     }
+    let ai_state = client
+        .get_ai_state(0)
+        .ok()
+        .map(|val| super::camera_control::parse_reolink_ai_state(&val));
+    let has_ai = |kind: &str, legacy_ok: bool| -> (bool, bool, Option<bool>) {
+        let supported = ai_state
+            .as_ref()
+            .map_or(legacy_ok, |map| map.get(kind).is_some_and(|d| d.supported));
+        (supported, false, None)
+    };
+    let detections = canonical_detections_map(&[
+        ("motion", (enabled.is_some(), enabled.is_some(), enabled)),
+        ("person", has_ai("person", ai_people.is_some())),
+        ("vehicle", has_ai("vehicle", ai_vehicle.is_some())),
+        ("animal", has_ai("animal", false)),
+        ("package", has_ai("package", false)),
+    ]);
     Some(json!({
         "enabled": enabled,
         "md_alarm": md_alarm,
         "ai_alarm": { "people": ai_people, "vehicle": ai_vehicle },
         "ranges": { "sensitivity": [0, REOLINK_MD_SENSITIVITY_MAX], "ai_sensitivity": [0, REOLINK_AI_SENSITIVITY_MAX] },
+        "detections": detections,
     }))
 }
 
@@ -1571,10 +1668,20 @@ fn parse_reolink_motion_update(
             "sensitivity",
             "ai_people_sensitivity",
             "ai_vehicle_sensitivity",
+            "detections",
         ],
         "motion",
     )?;
-    plan.motion_enabled = optional_bool(obj, "enabled")?;
+    let mut motion_enabled = optional_bool(obj, "enabled")?;
+    for (kind, flag) in parse_canonical_detections_patch(obj)? {
+        if kind == "motion" {
+            motion_enabled = Some(motion_enabled.unwrap_or(flag));
+        } else {
+            plan.unsupported.push("motion".to_owned());
+            return Ok(());
+        }
+    }
+    plan.motion_enabled = motion_enabled;
     plan.motion_sensitivity = optional_u32_range(obj, "sensitivity", 0, max_md_sensitivity)?;
     plan.ai_people_sensitivity =
         optional_u32_range(obj, "ai_people_sensitivity", 0, REOLINK_AI_SENSITIVITY_MAX)?;
@@ -2077,14 +2184,41 @@ fn read_isapi_motion(
     if motion.is_none() && trigger.is_none() && rules.is_empty() {
         return None;
     }
+    let target_types = motion.as_ref().and_then(Motion::target_types);
+    let target_entry = |token: &str| {
+        target_types.map_or((false, false, None), |items| {
+            (true, true, Some(items.iter().any(|t| t == token)))
+        })
+    };
+    let rule_entry = |name: &str| {
+        rules
+            .get(name)
+            .and_then(Value::as_bool)
+            .map_or((false, false, None), |flag| (true, true, Some(flag)))
+    };
+    let detections = canonical_detections_map(&[
+        (
+            "motion",
+            (
+                motion.is_some(),
+                motion.is_some(),
+                motion.as_ref().map(Motion::enabled),
+            ),
+        ),
+        ("person", target_entry("human")),
+        ("vehicle", target_entry("vehicle")),
+        ("line_crossing", rule_entry("line")),
+        ("intrusion", rule_entry("field")),
+    ]);
     Some(json!({
         "enabled": motion.as_ref().map(Motion::enabled),
         "sensitivity": motion.as_ref().and_then(Motion::sensitivity),
-        "target_types": motion.as_ref().and_then(Motion::target_types),
+        "target_types": target_types,
         "grid": motion.as_ref().and_then(Motion::grid).map(isapi_motion_grid_json),
         "notify_surveillance_center": trigger.as_ref().map(EventTrigger::notifies_center),
         "rules": Value::Object(rules),
         "ranges": { "sensitivity": [0, ISAPI_SENSITIVITY_MAX] },
+        "detections": detections,
     }))
 }
 
@@ -2489,6 +2623,7 @@ struct IsapiMotionPatch<'a> {
     full_grid: bool,
     notify_center: bool,
     rules: Option<&'a Map<String, Value>>,
+    detections: Vec<(&'static str, bool)>,
 }
 
 fn parse_isapi_motion_patch(
@@ -2503,6 +2638,7 @@ fn parse_isapi_motion_patch(
             "full_grid",
             "notify_surveillance_center",
             "rules",
+            "detections",
         ],
         "motion",
     )?;
@@ -2528,15 +2664,17 @@ fn parse_isapi_motion_patch(
                 .ok_or_else(|| invalid("motion.rules must be a JSON object"))
         })
         .transpose()?;
+    let detections = parse_canonical_detections_patch(obj)?;
     if enabled.is_none()
         && sensitivity.is_none()
         && target_types.is_none()
         && full_grid != Some(true)
         && notify_center != Some(true)
         && rules.is_none()
+        && detections.is_empty()
     {
         return Err(invalid(
-            "motion update must specify enabled, sensitivity, target_types, full_grid, notify_surveillance_center, or rules",
+            "motion update must specify enabled, sensitivity, target_types, full_grid, notify_surveillance_center, rules, or detections",
         ));
     }
     Ok(IsapiMotionPatch {
@@ -2546,6 +2684,7 @@ fn parse_isapi_motion_patch(
         full_grid: full_grid == Some(true),
         notify_center: notify_center == Some(true),
         rules,
+        detections,
     })
 }
 
@@ -2556,18 +2695,55 @@ fn plan_isapi_motion(
     plan: &mut IsapiPlan,
     deadline: Instant,
 ) -> Result<(), ControlCommandError> {
-    let patch = parse_isapi_motion_patch(obj)?;
+    let mut patch = parse_isapi_motion_patch(obj)?;
+    let mut extra_rules = Map::new();
+    let mut target_toggles = Vec::new();
+    for &(kind, flag) in &patch.detections {
+        match kind {
+            "motion" => patch.enabled = Some(patch.enabled.unwrap_or(flag)),
+            "person" => target_toggles.push(("human", flag)),
+            "vehicle" => target_toggles.push(("vehicle", flag)),
+            "line_crossing" => {
+                extra_rules.insert("line".to_owned(), Value::Bool(flag));
+            }
+            "intrusion" => {
+                extra_rules.insert("field".to_owned(), Value::Bool(flag));
+            }
+            _ => {
+                plan.unsupported.push("motion".to_owned());
+                return Ok(());
+            }
+        }
+    }
     let before = read_isapi_motion(client, channel, deadline).unwrap_or(Value::Null);
     let mut after = before.clone();
     if patch.enabled.is_some()
         || patch.sensitivity.is_some()
         || patch.target_types.is_some()
+        || !target_toggles.is_empty()
         || patch.full_grid
     {
         let query = Motion::query(channel).map_err(|_| invalid("invalid camera channel"))?;
         let mut motion = client
             .query_until(&query, deadline)
             .map_err(|_| unavailable("ISAPI motion query failed"))?;
+        if !target_toggles.is_empty() {
+            let Some(existing) = motion.target_types() else {
+                plan.unsupported.push("motion".to_owned());
+                return Ok(());
+            };
+            let mut next = patch
+                .target_types
+                .take()
+                .unwrap_or_else(|| existing.to_vec());
+            for (token, enable) in target_toggles {
+                next.retain(|item| item != token);
+                if enable && next.len() < 8 {
+                    next.push(token.to_owned());
+                }
+            }
+            patch.target_types = Some(next);
+        }
         apply_motion_mutations(&mut motion, &patch, &mut after)?;
         plan.motion = Some(motion);
     }
@@ -2586,6 +2762,9 @@ fn plan_isapi_motion(
     }
     if let Some(rules_obj) = patch.rules {
         plan_isapi_rules(client, channel, rules_obj, &mut after, plan, deadline)?;
+    }
+    if !extra_rules.is_empty() {
+        plan_isapi_rules(client, channel, &extra_rules, &mut after, plan, deadline)?;
     }
     plan.diff_before.insert("motion".to_owned(), before);
     plan.diff_after.insert("motion".to_owned(), after);
@@ -3083,10 +3262,12 @@ fn read_dahua_motion(
 ) -> Option<Value> {
     let config = client.motion_detect_config().ok()?;
     let motion = config.channel(channel)?;
+    let detections = canonical_detections_map(&[("motion", (true, true, Some(motion.enabled)))]);
     Some(json!({
         "enabled": motion.enabled,
         "sensitivity": motion.sensitivity,
         "ranges": { "sensitivity": [0, DAHUA_SENSITIVITY_MAX] },
+        "detections": detections,
     }))
 }
 
@@ -3427,11 +3608,21 @@ fn plan_dahua_motion(
     obj: &Map<String, Value>,
     plan: &mut DahuaPlan,
 ) -> Result<(), ControlCommandError> {
-    reject_unknown_keys(obj, &["enabled", "sensitivity"], "motion")?;
-    let enabled = optional_bool(obj, "enabled")?;
+    reject_unknown_keys(obj, &["enabled", "sensitivity", "detections"], "motion")?;
+    let mut enabled = optional_bool(obj, "enabled")?;
+    for (kind, flag) in parse_canonical_detections_patch(obj)? {
+        if kind == "motion" {
+            enabled = Some(enabled.unwrap_or(flag));
+        } else {
+            plan.unsupported.push("motion".to_owned());
+            return Ok(());
+        }
+    }
     let sensitivity = optional_u32_range(obj, "sensitivity", 0, DAHUA_SENSITIVITY_MAX)?;
     if enabled.is_none() && sensitivity.is_none() {
-        return Err(invalid("motion update must specify enabled or sensitivity"));
+        return Err(invalid(
+            "motion update must specify enabled, sensitivity, or detections",
+        ));
     }
     let before = read_dahua_motion(client, channel)
         .ok_or_else(|| unavailable("Dahua MotionDetect configuration is unavailable"))?;
@@ -3590,12 +3781,42 @@ fn resolve_onvif_media_endpoint(
     })
 }
 
+fn read_camera_ptz_section(camera: &CameraEntry) -> Option<Value> {
+    let cap = super::camera_control::ptz_capability(camera);
+    if !cap.supported {
+        return None;
+    }
+    let presets_json = if cap.presets {
+        super::camera_control::presets(camera)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|preset| json!({ "id": preset.preset_id, "name": preset.name }))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    Some(json!({
+        "supported": cap.supported,
+        "continuous_supported": cap.continuous,
+        "zoom_supported": cap.zoom,
+        "presets_supported": cap.presets,
+        "relative_supported": cap.relative,
+        "transport": super::camera_control::ptz_transport_label(camera),
+        "presets": presets_json,
+    }))
+}
+
 fn read_onvif_settings(
     camera: &CameraEntry,
     deadline: Instant,
 ) -> Result<DeviceSnapshot, ControlCommandError> {
     let endpoint = resolve_onvif_media_endpoint(camera, deadline)?;
-    read_onvif_snapshot(&endpoint, deadline)
+    let mut snapshot = read_onvif_snapshot(&endpoint, deadline)?;
+    if let Some(ptz) = read_camera_ptz_section(camera) {
+        snapshot.supported_sections.push("ptz");
+        snapshot.settings.insert("ptz".to_owned(), ptz);
+    }
+    Ok(snapshot)
 }
 
 fn read_onvif_snapshot(
@@ -4339,6 +4560,12 @@ fn read_tapo_state(
         &mut settings,
         deadline,
     )?;
+    if !supported.contains(&"ptz")
+        && let Some(ptz) = read_camera_ptz_section(camera)
+    {
+        supported.push("ptz");
+        settings.insert("ptz".to_owned(), ptz);
+    }
     Ok(TapoReadState {
         snapshot: DeviceSnapshot {
             protocol: CameraProtocol::Tapo,
@@ -4664,6 +4891,27 @@ fn tapo_motion_json(
             }),
         );
     }
+    let ai_entry = |kind: TapoAiDetectorKind| {
+        ai_detectors
+            .get(&kind)
+            .map_or((false, false, None), |cfg| (true, true, Some(cfg.enabled)))
+    };
+    let detections = canonical_detections_map(&[
+        (
+            "motion",
+            (
+                motion.is_some(),
+                motion.is_some(),
+                motion.map(|cfg| cfg.enabled),
+            ),
+        ),
+        ("person", ai_entry(TapoAiDetectorKind::People)),
+        ("vehicle", ai_entry(TapoAiDetectorKind::Vehicle)),
+        ("animal", ai_entry(TapoAiDetectorKind::Pet)),
+        ("package", ai_entry(TapoAiDetectorKind::Package)),
+        ("line_crossing", ai_entry(TapoAiDetectorKind::LineCrossing)),
+        ("tamper", ai_entry(TapoAiDetectorKind::Tamper)),
+    ]);
     json!({
         "enabled": motion.map(|cfg| cfg.enabled),
         "digital_sensitivity": motion.and_then(|cfg| cfg.digital_sensitivity.as_deref()),
@@ -4675,6 +4923,7 @@ fn tapo_motion_json(
             "alarm_duration": cfg.alarm_duration,
         })),
         "ai_detection": ai_map,
+        "detections": detections,
     })
 }
 
@@ -4916,10 +5165,16 @@ fn plan_tapo_motion(
 ) -> Result<(), ControlCommandError> {
     reject_unknown_keys(
         obj,
-        &["enabled", "alarm_enabled", "alarm", "ai_detection"],
+        &[
+            "enabled",
+            "alarm_enabled",
+            "alarm",
+            "ai_detection",
+            "detections",
+        ],
         "motion",
     )?;
-    let motion_enabled = optional_bool(obj, "enabled")?;
+    let mut motion_enabled = optional_bool(obj, "enabled")?;
     let alarm_enabled = if let Some(alarm_val) = obj.get("alarm").filter(|v| !v.is_null()) {
         let alarm_obj = alarm_val
             .as_object()
@@ -4929,14 +5184,36 @@ fn plan_tapo_motion(
     } else {
         optional_bool(obj, "alarm_enabled")?
     };
-    let (ai_detectors, ai_unsupported) = parse_tapo_ai_detector_updates(before, obj)?;
+    let (mut ai_detectors, mut ai_unsupported) = parse_tapo_ai_detector_updates(before, obj)?;
+    for (canonical, enabled) in parse_canonical_detections_patch(obj)? {
+        if canonical == "motion" {
+            motion_enabled = Some(motion_enabled.unwrap_or(enabled));
+            continue;
+        }
+        let mapped = match canonical {
+            "person" => Some(TapoAiDetectorKind::People),
+            "vehicle" => Some(TapoAiDetectorKind::Vehicle),
+            "animal" => Some(TapoAiDetectorKind::Pet),
+            "package" => Some(TapoAiDetectorKind::Package),
+            "line_crossing" => Some(TapoAiDetectorKind::LineCrossing),
+            "tamper" => Some(TapoAiDetectorKind::Tamper),
+            _ => None,
+        };
+        if let Some(kind) = mapped
+            && before.ai_detectors.contains_key(&kind)
+        {
+            ai_detectors.push((kind, enabled, None));
+        } else {
+            ai_unsupported = true;
+        }
+    }
     if motion_enabled.is_none()
         && alarm_enabled.is_none()
         && ai_detectors.is_empty()
         && !ai_unsupported
     {
         return Err(invalid(
-            "motion update must specify enabled, alarm.enabled, or ai_detection",
+            "motion update must specify enabled, alarm.enabled, ai_detection, or detections",
         ));
     }
     if (motion_enabled.is_some() && before.motion.is_none())
@@ -6611,6 +6888,7 @@ mod tests {
             full_grid: true,
             notify_center: false,
             rules: None,
+            detections: Vec::new(),
         };
         apply_motion_mutations(&mut motion, &patch, &mut after).unwrap();
         assert_eq!(after["sensitivity"], 80);
@@ -7720,5 +7998,81 @@ mod tests {
         assert_eq!(partial._http_status, 503);
         assert!(partial.message.contains("applied_sections=[pir]"));
         assert!(partial.message.contains("failed_section=motion"));
+    }
+
+    #[test]
+    fn canonical_detections_map_and_patch_cover_all_8_kinds() {
+        let map = canonical_detections_map(&[
+            ("motion", (true, true, Some(true))),
+            ("person", (true, false, None)),
+        ]);
+        for kind in crate::api::CANONICAL_DETECTION_TYPES {
+            assert!(map.get(kind).is_some(), "missing canonical key {kind}");
+        }
+        assert_eq!(map["motion"]["enabled"], true);
+        assert_eq!(map["person"]["supported"], true);
+        assert_eq!(map["person"]["controllable"], false);
+        assert_eq!(map["intrusion"]["supported"], false);
+        assert_eq!(map["intrusion"]["controllable"], false);
+
+        let patch_obj = json!({
+            "detections": {
+                "motion": false,
+                "line_crossing": { "enabled": true }
+            }
+        });
+        let parsed = parse_canonical_detections_patch(patch_obj.as_object().unwrap()).unwrap();
+        assert_eq!(parsed, vec![("line_crossing", true), ("motion", false)]);
+
+        let bad_obj = json!({ "detections": { "bogus": true } });
+        assert!(parse_canonical_detections_patch(bad_obj.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn read_camera_ptz_section_reports_onvif_ptz_and_omits_fixed_cameras() {
+        let mut cfg = base_camera_config(Ipv4Addr::LOCALHOST, "tapo-c225");
+        cfg.manufacturer = Some("TP-Link".to_owned());
+        let fixed_entry = super::super::camera_entry(&cfg, None);
+        assert!(read_camera_ptz_section(&fixed_entry).is_none());
+
+        let runtime = Camera {
+            config: cfg.clone(),
+            device: DeviceInfo {
+                manufacturer: Some("TP-Link".to_owned()),
+                model: Some("Tapo C225".to_owned()),
+                ..Default::default()
+            },
+            reported_manufacturer: Some("TP-Link".to_owned()),
+            hostname: None,
+            mac_address: None,
+            ports: CameraPorts {
+                onvif: Some(2020),
+                ..Default::default()
+            },
+            capabilities: CameraCapabilities {
+                ptz: true,
+                ..Default::default()
+            },
+            event_service: None,
+            profiles: Vec::new(),
+            is_reolink: false,
+            ptz: Some(crate::cameras::PtzInfo {
+                continuous_move: true,
+                onvif: Some(crate::cameras::OnvifPtzInfo {
+                    service_url: "http://127.0.0.1:2020/onvif/ptz_service".to_owned(),
+                    profile_token: "profile_1".to_owned(),
+                    node_token: Some("node_1".to_owned()),
+                }),
+                ..Default::default()
+            }),
+            imaging: None,
+        };
+        let ptz_entry = super::super::camera_entry(&cfg, Some(&runtime));
+        let section = read_camera_ptz_section(&ptz_entry).expect("onvif ptz section");
+        assert_eq!(section["supported"], true);
+        assert_eq!(section["continuous_supported"], true);
+        assert_eq!(section["presets_supported"], true);
+        assert_eq!(section["zoom_supported"], false);
+        assert_eq!(section["transport"], "onvif");
     }
 }

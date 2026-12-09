@@ -349,6 +349,11 @@ pub(super) fn capture_live_frame(
         Err(error) if error._http_status == 504 => return Err(error),
         Err(_) => {}
     }
+    match capture_rtsp_jpeg_frame(camera, deadline, shutdown) {
+        Ok(frame) => return Ok(frame),
+        Err(error) if error._http_status == 504 => return Err(error),
+        Err(_) => {}
+    }
     Err(ControlCommandError::new(
         proto::ErrorCode::Unavailable,
         503,
@@ -648,6 +653,91 @@ fn capture_onvif_frame(
     Ok(CapturedFrame {
         jpeg_bytes: bytes,
         source: "onvif",
+    })
+}
+
+fn resolve_rtsp_jpeg_uri(camera: &CameraEntry) -> Option<String> {
+    let pick_jpeg = |profiles: &[crate::cameras::MediaProfile]| -> Option<String> {
+        profiles.iter().find_map(|profile| {
+            let is_jpeg = profile
+                .video
+                .as_ref()
+                .is_some_and(|v| v.encoding == crate::cameras::VideoEncoding::JPEG);
+            if !is_jpeg {
+                return None;
+            }
+            profile.stream_uri.as_deref().and_then(|uri| {
+                crate::cameras::validate_pinned_rtsp_endpoint(uri, camera.configuration.ip)
+                    .ok()
+                    .map(String::from)
+            })
+        })
+    };
+    if let Some(uri) = camera
+        .runtime_camera
+        .as_ref()
+        .and_then(|runtime| pick_jpeg(&runtime.profiles))
+    {
+        return Some(uri);
+    }
+    let port = camera
+        .configuration
+        .onvif_port
+        .or(camera.info.ports.onvif)
+        .filter(|port| *port != 0)?;
+    let mut cfg = camera.configuration.clone();
+    cfg.onvif_port = Some(port);
+    crate::cameras::probe_onvif_camera_with_deadline(&cfg, None)
+        .ok()
+        .and_then(|probed| pick_jpeg(&probed.profiles))
+}
+
+fn capture_rtsp_jpeg_frame(
+    camera: &CameraEntry,
+    deadline: Instant,
+    shutdown: Option<&crate::shutdown::Shutdown>,
+) -> Result<CapturedFrame, ControlCommandError> {
+    let budget = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
+    let rtsp_uri = resolve_rtsp_jpeg_uri(camera).ok_or_else(|| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "RTSP MJPEG snapshot profile is not available for this camera",
+        )
+    })?;
+    let creds = onvif_snapshot_credentials(camera)?;
+    let transport = match camera.configuration.transport {
+        crate::cameras::CameraTransport::Tcp => crate::rtsp::RtspTransport::Tcp,
+        crate::cameras::CameraTransport::Udp => crate::rtsp::RtspTransport::Udp,
+    };
+    let own_shutdown = crate::shutdown::Shutdown::new();
+    let shutdown_ref = shutdown.unwrap_or(&own_shutdown);
+    let bytes = crate::rtsp::capture_rtsp_jpeg_frame(
+        &rtsp_uri,
+        &creds.username,
+        &creds.password,
+        transport,
+        Instant::now() + budget,
+        shutdown_ref,
+    )
+    .map_err(|error| {
+        if Instant::now() >= deadline {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                504,
+                "snapshot capture exceeded MCP request timeout",
+            )
+        } else {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                503,
+                format!("RTSP MJPEG snapshot capture failed: {error}"),
+            )
+        }
+    })?;
+    Ok(CapturedFrame {
+        jpeg_bytes: bytes,
+        source: "rtsp_jpeg",
     })
 }
 

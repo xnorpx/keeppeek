@@ -5,6 +5,12 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { useControlClient } from '$lib/control-context';
 	import { capabilityActions } from '$lib/capability-actions';
+	import {
+		CANONICAL_DETECTION_TYPES,
+		detectionLabel,
+		normalizeDetectionType,
+		supportedDetectionSet
+	} from '$lib/detections';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { decodeEventKeyframePreview } from '$lib/event-keyframe-preview';
 	import EventDetailDrawer from '$lib/components/EventDetailDrawer.svelte';
@@ -75,7 +81,7 @@
 	const MAX_EVENT_KEYFRAME_BYTES = 4 * 1_048_576;
 	const MAX_RETAINED_PAGE_TOKENS = 32;
 	const MAX_EVENT_PREVIEW_CACHE = 96;
-	const eventKinds = ['all', 'person', 'vehicle', 'motion', 'story'] as const;
+	const eventKinds = ['all', ...CANONICAL_DETECTION_TYPES, 'story'] as const;
 	const imageFilters: readonly { value: EventImageFilter; label: string }[] = [
 		{ value: 'all', label: 'Any image' },
 		{ value: 'with', label: 'With image' },
@@ -242,6 +248,7 @@
 	let availableTypes = $derived(
 		[...new Set(records.map((record) => record.event.kind.toLocaleLowerCase()))].toSorted()
 	);
+	let supportedKinds = $derived(supportedDetectionSet(cameras, filters.cameraId));
 	let noResultsClauses = $derived.by(() => {
 		const update = noResultsSuggestion?.update ?? {};
 		const constrains = (key: keyof EventBrowserFilters) =>
@@ -1861,8 +1868,16 @@
 					onchange={(event) => updateFilters({ type: event.currentTarget.value || null })}
 				>
 					{#each eventKinds as kind (kind)}
-						<option value={kind === 'all' ? '' : kind}>
-							{kind === 'all' ? 'All types' : kind.charAt(0).toUpperCase() + kind.slice(1)}
+						{@const canonical = normalizeDetectionType(kind)}
+						{@const supported =
+							!canonical ||
+							!supportedKinds ||
+							supportedKinds.has(canonical) ||
+							availableTypes.includes(kind) ||
+							filters.type === kind}
+						{@const label = detectionLabel(kind)}
+						<option value={kind === 'all' ? '' : kind} disabled={!supported}>
+							{supported ? label : `${label} (unavailable)`}
 						</option>
 					{/each}
 					{#if filters.type && !eventKinds.includes(filters.type as (typeof eventKinds)[number]) && !availableTypes.includes(filters.type)}

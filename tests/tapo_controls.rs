@@ -1511,15 +1511,85 @@ fn tapo_mcp_device_settings_motion_rmw_and_redacted_errors() {
     assert_eq!(st.mic_volume, 85);
     drop(st);
 
-    // WebRTC SetMotionDetection read-modify-write preserves unknown vendor fields too.
+    // WebRTC GetMotionDetection reports all 8 canonical types, and SetMotionDetection toggles individual detectors + base motion cleanly.
     let mut peer = WebRtcPeer::connect(&harness.base_url());
-    let set_motion = peer.send_command(
+    let get_motion = peer.send_command(
+        7,
+        proto::request::Command::CameraControlCommand(proto::CameraControlCommand {
+            action: Some(proto::camera_control_command::Action::GetMotionDetection(
+                proto::GetMotionDetection {
+                    source_id: "127.0.0.1".to_owned(),
+                },
+            )),
+        }),
+    );
+    let Some(proto::response::Result::Ok(proto::Ok {
+        result: Some(proto::ok::Result::MotionDetectionResult(ref motion_state)),
+    })) = get_motion.result
+    else {
+        panic!("expected MotionDetectionResult from GetMotionDetection");
+    };
+    let detection_types: Vec<&str> = motion_state
+        .detections
+        .iter()
+        .map(|d| d.detection_type.as_str())
+        .collect();
+    assert_eq!(
+        detection_types,
+        vec![
+            "motion",
+            "person",
+            "vehicle",
+            "animal",
+            "package",
+            "line_crossing",
+            "intrusion",
+            "tamper",
+        ]
+    );
+    let intrusion = motion_state
+        .detections
+        .iter()
+        .find(|d| d.detection_type == "intrusion")
+        .unwrap();
+    assert!(!intrusion.supported);
+    assert!(!intrusion.controllable);
+
+    let set_person = peer.send_command(
         8,
         proto::request::Command::CameraControlCommand(proto::CameraControlCommand {
             action: Some(proto::camera_control_command::Action::SetMotionDetection(
                 proto::SetMotionDetection {
                     source_id: "127.0.0.1".to_owned(),
                     enabled: true,
+                    detection_type: Some("person".to_owned()),
+                },
+            )),
+        }),
+    );
+    let Some(proto::response::Result::Ok(proto::Ok {
+        result: Some(proto::ok::Result::MotionDetectionResult(ref person_updated)),
+    })) = set_person.result
+    else {
+        panic!("expected MotionDetectionResult when toggling person detection");
+    };
+    let person_row = person_updated
+        .detections
+        .iter()
+        .find(|d| d.detection_type == "person")
+        .unwrap();
+    assert!(person_row.supported && person_row.controllable);
+    assert_eq!(person_row.enabled, Some(true));
+
+    // WebRTC SetMotionDetection read-modify-write preserves unknown vendor fields too.
+    let set_motion = peer.send_command(
+        9,
+        proto::request::Command::CameraControlCommand(proto::CameraControlCommand {
+            action: Some(proto::camera_control_command::Action::SetMotionDetection(
+                proto::SetMotionDetection {
+                    source_id: "127.0.0.1".to_owned(),
+                    enabled: true,
+                    detection_type: None,
                 },
             )),
         }),
@@ -1586,7 +1656,7 @@ fn tapo_mcp_device_settings_motion_rmw_and_redacted_errors() {
 fn tapo_hub_child_motion_and_half_duplex_talkback_metadata() {
     let fake_ptz = FakeTapo::builder()
         .profile(DeviceProfile::ptz())
-        .credentials(CLOUD_EMAIL, CLOUD_SECRET)
+        .credentials("admin", CLOUD_SECRET)
         .media_credentials(CAMERA_USER, CAMERA_SECRET)
         .start()
         .unwrap();
@@ -1680,7 +1750,7 @@ main_rtsp_url = "rtsp://127.0.0.2:1/stream1"
     // Hub child motion read-modify-write through FakeTapo H200 preserves digital_sensitivity.
     let fake_hub = FakeTapo::builder()
         .profile(DeviceProfile::h200_hub())
-        .credentials(CLOUD_EMAIL, CLOUD_SECRET)
+        .credentials("admin", CLOUD_SECRET)
         .media_credentials(CAMERA_USER, CAMERA_SECRET)
         .start()
         .unwrap();
@@ -1698,7 +1768,6 @@ main_rtsp_url = "rtsp://127.0.0.1:1/stream1"
 protocol = "legacy_https"
 control_port = {}
 media_port = {}
-cloud_email = "{{secret:CLOUD_EMAIL}}"
 cloud_password = "{{secret:CLOUD_PASS}}"
 tls_mode = "pinned_sha256"
 tls_sha256 = "{}"

@@ -11,23 +11,28 @@ use digest_auth::{AuthContext, HttpMethod};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::credentials::MediaCredentials;
+use crate::credentials::{MediaCredentials, MediaSecret};
 use crate::crypto::{
     HashAlgorithm, MediaSessionKeys, decrypt_media_payload, encrypt_media_payload,
-    media_password_digest, parse_key_exchange,
+    media_password_digest, parse_encrypt_type_param, parse_key_exchange_with_fallback,
 };
 use crate::error::{Error, ErrorKind};
 use crate::legacy::{extract_suspension_secs, parse_bounded_json};
 use crate::multipart::{
     DEFAULT_CLIENT_BOUNDARY, MultipartDecoder, MultipartPart, encode_multipart_part,
 };
-use crate::ts::{AudioCodec, DemuxedSample, TsDemuxer, TsMuxer};
+use crate::ts::{
+    AudioCodec, DemuxedSample, HUB_CHILD_TALKBACK_FRAME_BYTES, HUB_CHILD_TALKBACK_PTS_STEP_90KHZ,
+    TsDemuxer, TsMuxer,
+};
 use crate::{AUTH_ATTEMPTS_MAX, CONNECT_TIMEOUT, HEADER_BYTES_MAX, REQUEST_TIMEOUT};
 
 const IO_POLL_SLICE: Duration = Duration::from_millis(100);
+const CLOSE_NOTIFY_TIMEOUT: Duration = Duration::from_millis(150);
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 const PENDING_PARTS_MAX: usize = 64;
 const SESSION_QUEUES_MAX: usize = 32;
+const COOKIE_BYTES_MAX: usize = 512;
 
 /// Optional query parameters appended to `POST /stream` on port 8800.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -36,8 +41,10 @@ pub struct MediaStreamParams {
     pub device_id: Option<String>,
     /// Stable per-session UUID (`playerId`, also sent as `X-Client-UUID`).
     pub player_id: Option<String>,
-    /// Stream mode (`"video"` for child live view, `"sdvod"` for recording download).
+    /// Stream mode (`"video"` for child live view, `"talk"` for hub talkback, `"sdvod"` for VOD).
     pub stream_type: Option<String>,
+    /// Optional talk mode appended as `mode` query parameter (for hub-child `"aec"` talkback).
+    pub talk_mode: Option<String>,
     /// Start timestamp in seconds for `sdvod` playback.
     pub start_time: Option<i64>,
 }
@@ -60,6 +67,10 @@ impl MediaStreamParams {
         if let Some(kind) = &self.stream_type {
             validate_param(kind)?;
             pairs.push(("type", kind.clone()));
+        }
+        if let Some(mode) = &self.talk_mode {
+            validate_param(mode)?;
+            pairs.push(("mode", mode.clone()));
         }
         if let Some(start) = self.start_time {
             pairs.push(("start_time", start.to_string()));
@@ -128,6 +139,7 @@ impl fmt::Debug for MediaClientConfig {
 pub struct MediaClient {
     stream: Option<TcpStream>,
     keys: MediaSessionKeys,
+    stream_encrypted: bool,
     decoder: MultipartDecoder,
     demuxer: TsDemuxer,
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -155,19 +167,20 @@ impl MediaClient {
         let _ = stream.set_write_timeout(Some(IO_POLL_SLICE));
         let deadline = Instant::now() + config.timeout;
 
-        let (key_exchange_hdr, content_type_hdr, trailing) =
+        let negotiated =
             negotiate_digest_and_key_exchange(&mut stream, &config, &target, cnonce, deadline)?;
-        let kx = parse_key_exchange(&key_exchange_hdr)?;
+        let kx = parse_key_exchange_with_fallback(&negotiated.key_exchange, negotiated.algo)?;
         let digest_hex = media_password_digest(config.credentials.secret(), kx.algorithm)?;
         let keys = MediaSessionKeys::derive(&kx.username, &kx.nonce, &digest_hex)?;
-        let mut decoder = MultipartDecoder::from_content_type(content_type_hdr.as_deref())?;
-        if !trailing.is_empty() {
-            decoder.push(&trailing)?;
+        let mut decoder = MultipartDecoder::from_content_type(negotiated.content_type.as_deref())?;
+        if !negotiated.trailing.is_empty() {
+            decoder.push(&negotiated.trailing)?;
         }
 
         Ok(Self {
             stream: Some(stream),
             keys,
+            stream_encrypted: negotiated.stream_encrypted,
             decoder,
             demuxer: TsDemuxer::new(),
             cancelled: config.cancelled,
@@ -279,14 +292,7 @@ impl MediaClient {
         codec: AudioCodec,
         encrypt_audio: bool,
     ) -> Result<TalkbackSession, Error> {
-        let req = json!({
-            "type": "request",
-            "params": {
-                "method": "get",
-                "talk": { "mode": "aec" }
-            }
-        });
-        let session_id = self.send_session_request(req, false)?;
+        let session_id = self.request_talk_session()?;
         let mut muxer = TsMuxer::new(codec);
         let init_ts = muxer.header_packets();
         let mut session = TalkbackSession {
@@ -294,10 +300,52 @@ impl MediaClient {
             session_id,
             muxer,
             encrypt_audio,
+            hub_child: false,
+            hub_buf: Vec::new(),
+            hub_pts_90khz: 0,
+            hub_pts_initialized: false,
             closed: false,
         };
         session.send_ts_chunk(&init_ts)?;
         Ok(session)
+    }
+
+    /// Starts an H200 hub-child backchannel session using 1504-byte (8 TS packet) groups.
+    ///
+    /// Unlike direct cameras, hub children omit standalone initialization headers and wrap
+    /// every 960-byte (120 ms) PCMA payload with repeated PAT+PMT headers.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::TalkbackBusy`] when the child audio slot is occupied, or
+    /// transport/auth errors.
+    pub fn into_hub_child_talkback(
+        mut self,
+        codec: AudioCodec,
+        encrypt_audio: bool,
+    ) -> Result<TalkbackSession, Error> {
+        let session_id = self.request_talk_session()?;
+        Ok(TalkbackSession {
+            client: self,
+            session_id,
+            muxer: TsMuxer::new_hub_child(codec),
+            encrypt_audio,
+            hub_child: true,
+            hub_buf: Vec::with_capacity(HUB_CHILD_TALKBACK_FRAME_BYTES),
+            hub_pts_90khz: 0,
+            hub_pts_initialized: false,
+            closed: false,
+        })
+    }
+
+    fn request_talk_session(&mut self) -> Result<u64, Error> {
+        let req = json!({
+            "type": "request",
+            "params": {
+                "method": "get",
+                "talk": { "mode": "aec" }
+            }
+        });
+        self.send_session_request(req, false)
     }
 
     /// Reads and decrypts the next part belonging to `session_id`, sending window ACKs if enabled.
@@ -370,7 +418,7 @@ impl MediaClient {
                 }
                 return Ok(None);
             };
-            if part.content_type != "video/mp2t" {
+            if part.content_type != "video/mp2t" || part.body.is_empty() {
                 continue;
             }
             self.demuxer.push(&part.body)?;
@@ -391,13 +439,26 @@ impl MediaClient {
 
     fn shutdown_socket(&mut self) {
         self.session_queues.clear();
-        if let Some(stream) = self.stream.take() {
-            let _ = stream.shutdown(Shutdown::Both);
+        if let Some(mut stream) = self.stream.take() {
+            send_closing_boundary(&mut stream);
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(CLOSE_NOTIFY_TIMEOUT));
+            let mut drain = [0_u8; 64];
+            let _ = stream.read(&mut drain);
         }
     }
 
     fn decrypt_if_needed(&self, part: &MultipartPart) -> Result<Vec<u8>, Error> {
-        if part.encrypted {
+        if part.body.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Some Tapo firmwares set X-If-Encrypt: 1 on the HTTP 200 /stream response rather than
+        // repeating it on each media part while still sending plaintext JSON control replies.
+        let encrypted = part.encrypted
+            || (self.stream_encrypted
+                && (part.content_type != "application/json"
+                    || !part.body.trim_ascii_start().starts_with(b"{")));
+        if encrypted {
             decrypt_media_payload(&self.keys, &part.body)
         } else {
             Ok(part.body.clone())
@@ -524,6 +585,10 @@ pub struct TalkbackSession {
     session_id: u64,
     muxer: TsMuxer,
     encrypt_audio: bool,
+    hub_child: bool,
+    hub_buf: Vec<u8>,
+    hub_pts_90khz: u64,
+    hub_pts_initialized: bool,
     closed: bool,
 }
 
@@ -546,6 +611,12 @@ impl TalkbackSession {
         if self.closed {
             return Err(Error::new(ErrorKind::Cancelled));
         }
+        if samples.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
+        if self.hub_child {
+            return self.send_hub_child_samples(pts_90khz, samples);
+        }
         let ts_bytes = self.muxer.mux_audio_frame(pts_90khz, samples)?;
         if let Err(err) = self.send_ts_chunk(&ts_bytes) {
             self.abort();
@@ -556,7 +627,51 @@ impl TalkbackSession {
 
     /// Cleanly closes the talkback session and releases the camera audio slot.
     pub fn close(mut self) {
+        self.flush_hub_tail();
         self.abort();
+    }
+
+    fn send_hub_child_samples(
+        &mut self,
+        pts_90khz: Option<u64>,
+        samples: &[u8],
+    ) -> Result<(), Error> {
+        if !self.hub_pts_initialized {
+            self.hub_pts_initialized = true;
+            if let Some(pts) = pts_90khz {
+                self.hub_pts_90khz = pts;
+            }
+        }
+        if self.hub_buf.len().saturating_add(samples.len()) > crate::MEDIA_PART_MAX / 2 {
+            self.abort();
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
+        self.hub_buf.extend_from_slice(samples);
+        while self.hub_buf.len() >= HUB_CHILD_TALKBACK_FRAME_BYTES {
+            let chunk: Vec<u8> = self
+                .hub_buf
+                .drain(..HUB_CHILD_TALKBACK_FRAME_BYTES)
+                .collect();
+            let group = self.muxer.mux_hub_child_group(self.hub_pts_90khz, &chunk)?;
+            if let Err(err) = self.send_ts_chunk(&group) {
+                self.abort();
+                return Err(err);
+            }
+            self.hub_pts_90khz = self
+                .hub_pts_90khz
+                .saturating_add(HUB_CHILD_TALKBACK_PTS_STEP_90KHZ);
+        }
+        Ok(())
+    }
+
+    fn flush_hub_tail(&mut self) {
+        if !self.closed && self.hub_child && !self.hub_buf.is_empty() {
+            self.hub_buf.resize(HUB_CHILD_TALKBACK_FRAME_BYTES, 0xD5);
+            let tail = std::mem::take(&mut self.hub_buf);
+            if let Ok(group) = self.muxer.mux_hub_child_group(self.hub_pts_90khz, &tail) {
+                let _ = self.send_ts_chunk(&group);
+            }
+        }
     }
 
     fn send_ts_chunk(&mut self, ts_bytes: &[u8]) -> Result<(), Error> {
@@ -600,30 +715,68 @@ impl fmt::Debug for TalkbackSession {
     }
 }
 
+fn send_closing_boundary(stream: &mut TcpStream) {
+    let _ = stream.set_write_timeout(Some(CLOSE_NOTIFY_TIMEOUT));
+    let delimiter = format!("--{DEFAULT_CLIENT_BOUNDARY}--\r\n");
+    let _ = stream.write_all(delimiter.as_bytes());
+    let _ = stream.flush();
+}
+
+struct NegotiatedStreamHead {
+    key_exchange: String,
+    content_type: Option<String>,
+    stream_encrypted: bool,
+    trailing: Vec<u8>,
+    algo: HashAlgorithm,
+}
+
 fn negotiate_digest_and_key_exchange(
     stream: &mut TcpStream,
     config: &MediaClientConfig,
     target: &str,
     cnonce: &str,
     deadline: Instant,
-) -> Result<(String, Option<String>, Vec<u8>), Error> {
+) -> Result<NegotiatedStreamHead, Error> {
     let mut auth_header: Option<Zeroizing<String>> = None;
+    let mut cookie: Option<String> = None;
+    let mut negotiated_algo = HashAlgorithm::Md5;
+    let mut sha256_fallback_tried = false;
     for attempt in 0..AUTH_ATTEMPTS_MAX {
-        write_stream_post(stream, config, target, auth_header.as_ref(), deadline)?;
+        write_stream_post(
+            stream,
+            config,
+            target,
+            auth_header.as_ref(),
+            cookie.as_deref(),
+            deadline,
+        )?;
         let (head, trailing) = match read_http_response_head(stream, &*config.cancelled, deadline) {
             Ok(pair) => pair,
             Err(err) if matches!(err.kind(), ErrorKind::Transport) && attempt > 0 => {
                 *stream = reconnect_media_stream(config)?;
-                write_stream_post(stream, config, target, auth_header.as_ref(), deadline)?;
+                write_stream_post(
+                    stream,
+                    config,
+                    target,
+                    auth_header.as_ref(),
+                    cookie.as_deref(),
+                    deadline,
+                )?;
                 read_http_response_head(stream, &*config.cancelled, deadline)?
             }
             Err(err) => return Err(err),
         };
         if head.status == 200 {
-            let kx = head
+            let key_exchange = head
                 .key_exchange
                 .ok_or_else(|| Error::new(ErrorKind::MalformedResponse))?;
-            return Ok((kx, head.content_type, trailing));
+            return Ok(NegotiatedStreamHead {
+                key_exchange,
+                content_type: head.content_type,
+                stream_encrypted: head.stream_encrypted,
+                trailing,
+                algo: negotiated_algo,
+            });
         }
         if head.status != 401 {
             return Err(Error::with_http_status(
@@ -631,37 +784,128 @@ fn negotiate_digest_and_key_exchange(
                 head.status,
             ));
         }
+        if let Some(new_cookie) = head.set_cookie {
+            cookie = Some(new_cookie);
+        }
         let challenge_raw = head
             .www_auth
             .ok_or_else(|| Error::new(ErrorKind::InvalidMediaSecret))?;
-        let algo = if challenge_raw.contains("encrypt_type=\"3\"") {
-            HashAlgorithm::Sha256
-        } else {
-            HashAlgorithm::Md5
+        let explicit_algo = parse_encrypt_type_param(&challenge_raw);
+        let default_algo = match config.credentials.secret() {
+            MediaSecret::Sha256Hex(_) => HashAlgorithm::Sha256,
+            MediaSecret::Raw(_) | MediaSecret::Md5Hex(_) => HashAlgorithm::Md5,
         };
-        let params = challenge_raw
-            .strip_prefix("Digest ")
-            .or_else(|| challenge_raw.strip_prefix("digest "))
-            .ok_or_else(|| Error::new(ErrorKind::InvalidMediaSecret))?;
-        let mut parsed = digest_auth::parse(params)?;
-        if auth_header.is_some() && (!parsed.stale || attempt + 1 == AUTH_ATTEMPTS_MAX) {
-            return Err(Error::with_http_status(ErrorKind::InvalidMediaSecret, 401));
-        }
-        let digest_pw = media_password_digest(config.credentials.secret(), algo)?;
-        let mut ctx = AuthContext::new_with_method(
-            config.credentials.username(),
-            digest_pw.as_str(),
+        negotiated_algo = explicit_algo.unwrap_or(default_algo);
+        let (header, chosen_algo, used_fallback) = build_digest_response(
+            &challenge_raw,
+            config,
             target,
-            None::<&[u8]>,
-            HttpMethod::POST,
-        );
-        ctx.set_custom_cnonce(cnonce);
-        auth_header = Some(Zeroizing::new(parsed.respond(&ctx)?.to_string()));
+            cnonce,
+            negotiated_algo,
+            explicit_algo.is_some(),
+            sha256_fallback_tried,
+            auth_header.is_some(),
+            attempt,
+        )?;
+        negotiated_algo = chosen_algo;
+        sha256_fallback_tried |= used_fallback;
+        auth_header = Some(header);
         if head.connection_close {
             *stream = reconnect_media_stream(config)?;
+        } else {
+            drain_response_body(
+                stream,
+                head.content_length,
+                trailing.len(),
+                &*config.cancelled,
+                deadline,
+            )?;
         }
     }
     Err(Error::new(ErrorKind::InvalidMediaSecret))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_digest_response(
+    challenge_raw: &str,
+    config: &MediaClientConfig,
+    target: &str,
+    cnonce: &str,
+    algo: HashAlgorithm,
+    explicit_encrypt_type: bool,
+    sha256_fallback_tried: bool,
+    had_auth: bool,
+    attempt: usize,
+) -> Result<(Zeroizing<String>, HashAlgorithm, bool), Error> {
+    let params = challenge_raw
+        .strip_prefix("Digest ")
+        .or_else(|| challenge_raw.strip_prefix("digest "))
+        .ok_or_else(|| Error::new(ErrorKind::InvalidMediaSecret))?;
+    let mut parsed = digest_auth::parse(params)?;
+    let can_try_sha256_fallback = had_auth
+        && !parsed.stale
+        && !explicit_encrypt_type
+        && !sha256_fallback_tried
+        && attempt + 1 < AUTH_ATTEMPTS_MAX
+        && matches!(config.credentials.secret(), MediaSecret::Raw(_));
+    if had_auth && ((!parsed.stale && !can_try_sha256_fallback) || attempt + 1 == AUTH_ATTEMPTS_MAX)
+    {
+        return Err(Error::with_http_status(ErrorKind::InvalidMediaSecret, 401));
+    }
+    let chosen_algo = if can_try_sha256_fallback {
+        HashAlgorithm::Sha256
+    } else {
+        algo
+    };
+    let digest_pw = media_password_digest(config.credentials.secret(), chosen_algo)?;
+    let mut ctx = AuthContext::new_with_method(
+        config.credentials.username(),
+        digest_pw.as_str(),
+        target,
+        None::<&[u8]>,
+        HttpMethod::POST,
+    );
+    ctx.set_custom_cnonce(cnonce);
+    Ok((
+        Zeroizing::new(parsed.respond(&ctx)?.to_string()),
+        chosen_algo,
+        can_try_sha256_fallback,
+    ))
+}
+
+fn drain_response_body(
+    stream: &mut TcpStream,
+    content_length: Option<usize>,
+    already_read: usize,
+    cancelled: &(dyn Fn() -> bool + Send + Sync),
+    deadline: Instant,
+) -> Result<(), Error> {
+    let Some(total) = content_length else {
+        return Ok(());
+    };
+    if total > HEADER_BYTES_MAX {
+        return Err(Error::new(ErrorKind::LimitExceeded));
+    }
+    let mut remaining = total.saturating_sub(already_read);
+    let mut scratch = [0u8; 512];
+    while remaining > 0 {
+        check_cancelled(cancelled)?;
+        if Instant::now() >= deadline {
+            return Err(Error::new(ErrorKind::Timeout));
+        }
+        let want = remaining.min(scratch.len());
+        match stream.read(&mut scratch[..want]) {
+            Ok(0) => return Err(Error::new(ErrorKind::Transport)),
+            Ok(n) => remaining = remaining.saturating_sub(n),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(err) => return Err(Error::from(err)),
+        }
+    }
+    Ok(())
 }
 
 fn reconnect_media_stream(config: &MediaClientConfig) -> Result<TcpStream, Error> {
@@ -676,6 +920,7 @@ fn write_stream_post(
     config: &MediaClientConfig,
     target: &str,
     auth: Option<&Zeroizing<String>>,
+    cookie: Option<&str>,
     deadline: Instant,
 ) -> Result<(), Error> {
     let mut req = Zeroizing::new(format!(
@@ -684,6 +929,9 @@ fn write_stream_post(
     ));
     if let Some(player_id) = &config.params.player_id {
         req.push_str(&format!("X-Client-UUID: {player_id}\r\n"));
+    }
+    if let Some(cookie_val) = cookie {
+        req.push_str(&format!("Cookie: {cookie_val}\r\n"));
     }
     if let Some(auth_val) = auth {
         req.push_str(&format!("Authorization: {}\r\n", auth_val.as_str()));
@@ -715,7 +963,10 @@ struct HttpResponseHead {
     www_auth: Option<String>,
     key_exchange: Option<String>,
     content_type: Option<String>,
+    content_length: Option<usize>,
+    set_cookie: Option<String>,
     connection_close: bool,
+    stream_encrypted: bool,
 }
 
 fn read_http_response_head(
@@ -766,7 +1017,10 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
     let mut www_auth = None;
     let mut key_exchange = None;
     let mut content_type = None;
+    let mut content_length = None;
+    let mut set_cookie = None;
     let mut connection_close = resp.version == Some(0);
+    let mut stream_encrypted = false;
     for header in resp.headers {
         let val = std::str::from_utf8(header.value)
             .map(str::trim)
@@ -777,8 +1031,14 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
             key_exchange = Some(val.to_owned());
         } else if header.name.eq_ignore_ascii_case("content-type") {
             content_type = Some(val.to_owned());
+        } else if header.name.eq_ignore_ascii_case("content-length") {
+            content_length = val.parse::<usize>().ok();
+        } else if header.name.eq_ignore_ascii_case("set-cookie") {
+            set_cookie = extract_cookie_pair(val);
         } else if header.name.eq_ignore_ascii_case("connection") {
             connection_close = val.eq_ignore_ascii_case("close");
+        } else if header.name.eq_ignore_ascii_case("x-if-encrypt") {
+            stream_encrypted = val == "1" || val.eq_ignore_ascii_case("true");
         }
     }
     Ok(HttpResponseHead {
@@ -786,8 +1046,23 @@ fn parse_http_head(bytes: &[u8]) -> Result<HttpResponseHead, Error> {
         www_auth,
         key_exchange,
         content_type,
+        content_length,
+        set_cookie,
         connection_close,
+        stream_encrypted,
     })
+}
+
+fn extract_cookie_pair(header_val: &str) -> Option<String> {
+    let pair = header_val.split(';').next()?.trim();
+    if pair.is_empty()
+        || pair.len() > COOKIE_BYTES_MAX
+        || !pair.contains('=')
+        || pair.bytes().any(|b| b.is_ascii_control())
+    {
+        return None;
+    }
+    Some(pair.to_owned())
 }
 
 fn check_media_json_error(json: &Value) -> Result<(), Error> {
@@ -836,6 +1111,7 @@ mod tests {
             stream: None,
             keys: MediaSessionKeys::derive("admin", "nonce1", "0123456789ABCDEF0123456789ABCDEF")
                 .unwrap(),
+            stream_encrypted: false,
             decoder: MultipartDecoder::with_boundary("--device-stream-boundary--").unwrap(),
             demuxer: TsDemuxer::new(),
             cancelled: Arc::new(|| false),

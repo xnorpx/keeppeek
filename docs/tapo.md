@@ -39,10 +39,10 @@ facade.
 Tapo cameras split local authentication across two completely separate accounts.
 Mixing them up is the most common setup error.
 
-| Credential                   | Where configured                                                          | Services authenticated                                                                                      | Notes                                                                                                                                        |
-| ---------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Camera Account**        | Tapo mobile app: **Device Settings → Advanced Settings → Camera Account** | **RTSP** (`554`), **ONVIF** (`2020`, including ONVIF PTZ & PullPoint events), **TCP `8800`** media/talkback | Configured via `account_username` / `account_password` (falls back to camera `username` / `password`). Works even without cloud credentials. |
-| **2. TP-Link Cloud Account** | Your TP-Link / Tapo app login (`cloud_email` + `cloud_password`)          | **Legacy HTTPS** (`443`, old hashed login and `encrypt_type=3` `securePassthrough`), **KLAP v1/v2** (`80`)  | Required only for Tapo HTTPS/KLAP device control, H100/H200 hub `controlChild`, `searchDetectionList`, and `sdvod`.                          |
+| Credential                   | Where configured                                                                 | Services authenticated                                                                                                   | Notes                                                                                                                                        |
+| ---------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Camera Account**        | Tapo mobile app: **Device Settings → Advanced Settings → Camera Account**        | **RTSP** (`554`), **ONVIF** (`2020`, including ONVIF PTZ & PullPoint events), **TCP `8800`** media/talkback              | Configured via `account_username` / `account_password` (falls back to camera `username` / `password`). Works even without cloud credentials. |
+| **2. TP-Link Cloud Account** | Your TP-Link / Tapo app password (`cloud_password`, plus `cloud_email` for KLAP) | **Legacy HTTPS** (`443`, username `"admin"` + `cloud_password`), **KLAP v1/v2** (`80`, `cloud_email` + `cloud_password`) | Required only for Tapo HTTPS/KLAP device control, H100/H200 hub `controlChild`, `searchDetectionList`, and `sdvod`.                          |
 
 ### Camera Account (`account_username` / `account_password`)
 
@@ -59,10 +59,12 @@ Tapo C121, C225, and C200—the **Camera Account** alone is enough for:
 Per CVE-2022-37255 hardening, `crates/tapo` and KeepPeek reject empty usernames
 and the `"none"` username.
 
-### TP-Link Cloud Account (`cloud_email` / `cloud_password`) and `-40404` lockout risk
+### TP-Link Cloud Account (`cloud_password` / `cloud_email`) and `-40404` lockout risk
 
-Port `443` (Legacy HTTPS) and port `80` (KLAP) validate the **TP-Link Cloud
-Account** (`cloud_email` + `cloud_password`), not the Camera Account.
+Port `443` (Legacy HTTPS) validates username `"admin"` with your **TP-Link Cloud
+Account password** (`cloud_password` alone suffices; `cloud_email` is not sent),
+whereas port `80` (KLAP) requires both `cloud_email` and `cloud_password` — neither
+uses the Camera Account.
 
 > **Warning — `-40404` lockout risk:** Tapo firmware enforces strict per-device
 > failed-login counters (`max_time`, typically `10` attempts) and suspends
@@ -133,8 +135,8 @@ stream/MP4 checks were executed against all three LAN Tapo cameras on
 - **On-camera AI & motion controls (`mcp_device_settings`):** `CameraProtocol::Tapo`
   supports read, dry-run, write, and readback for `motion.enabled`, `motion.alarm`,
   and `motion.ai_detection` (`people`, `vehicle`, `pet`, `package`, `line_crossing`,
-  `tamper`, `baby_cry`) via TP-Link Cloud credentials (`cloud_email` + `cloud_password`)
-  over port `443`/`80`.
+  `tamper`, `baby_cry`) via TP-Link Cloud credentials (`cloud_password` on port `443`,
+  or `cloud_email` + `cloud_password` on port `80`).
 - **X.509 v1 1024-bit RSA TLS 1.2 certificates (Tapo C225):** See [TLS pinning guide](#tls-pinning-guide).
 
 ### Camera family caveats
@@ -265,8 +267,7 @@ protocol = "legacy_https"
 control_port = 443
 media_port = 8800
 media_backend = "rtsp"
-cloud_email = "{secret:TPLINK_CLOUD_EMAIL}"
-cloud_password = "{secret:TPLINK_CLOUD_PASS}"
+cloud_password = "{secret:TPLINK_CLOUD_PASS}" # optional cloud_email not needed on port 443
 tls_mode = "pinned_sha256"
 tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 event_poll_interval_secs = 30

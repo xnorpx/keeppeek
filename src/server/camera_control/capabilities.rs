@@ -1143,10 +1143,10 @@ mod tests {
         assert_eq!(cmds[2].code, "GotoPreset");
         assert_eq!(cmds[2].arg2, 2);
 
-        let initial_motion = status(&state.camera("127.0.0.1").unwrap());
+        let initial_motion = status(&state.camera("127.0.0.1").unwrap(), &[]);
         assert!(initial_motion.controllable);
         assert_eq!(initial_motion.enabled, Some(true));
-        let toggled = set_motion(&state, "127.0.0.1", false).unwrap();
+        let toggled = set_motion(&state, "127.0.0.1", false, None).unwrap();
         assert_eq!(toggled.enabled, Some(false));
 
         let non_ptz_fake = test_dahua::FakeDahua::builder()

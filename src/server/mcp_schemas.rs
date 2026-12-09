@@ -1,4 +1,4 @@
-//! Complete MCP JSON Schema definitions for all 28 KeepPeek MCP tools.
+//! Complete MCP JSON Schema definitions for all 30 KeepPeek MCP tools.
 //!
 //! Every tool declares explicit parameter properties, types, bounds, enums, and
 //! secret-reference constraints so LLM clients can construct valid requests
@@ -279,6 +279,17 @@ fn admin_onboarding_tool_definitions() -> Vec<ToolDefinition> {
             "Preview (dry_run defaults to true) or apply bounded on-camera hardware setting updates when [mcp].allow_camera_device_writes is true; excludes firmware, factory reset, password, and network changes.",
             update_camera_device_settings_schema(),
             device_write_annotations,
+        ),
+        tool_def(
+            "control_camera_ptz",
+            "Inspect PTZ capabilities and presets (`status`, `list_presets`) or drive pan/tilt/zoom movement (`move`, `stop`, `goto_preset`; requires Administrator and `[mcp].allow_writes = true`).",
+            control_camera_ptz_schema(),
+            ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: true,
+            },
         ),
     ]
 }
@@ -604,6 +615,26 @@ fn request_secret_entry_schema() -> Value {
     })
 }
 
+fn control_camera_ptz_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["camera_id", "action"],
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "action": {
+                "type": "string",
+                "enum": ["status", "move", "stop", "goto_preset", "list_presets"]
+            },
+            "pan": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+            "tilt": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+            "zoom": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+            "duration_ms": { "type": "integer", "minimum": 100, "maximum": 5000 },
+            "preset_id": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn update_camera_device_settings_schema() -> Value {
     json!({
         "type": "object",
@@ -626,7 +657,7 @@ fn update_camera_device_settings_schema() -> Value {
                     "lighting": { "type": "object" },
                     "motion": {
                         "type": "object",
-                        "description": "Motion detection settings (enabled, sensitivity; ISAPI Motion 2.0 adds target_types, full_grid, notify_surveillance_center, rules; Tapo adds alarm and ai_detection)."
+                        "description": "Motion and smart detection settings (enabled, sensitivity, canonical detections map across motion/person/vehicle/animal/package/line_crossing/intrusion/tamper; ISAPI Motion 2.0 adds target_types, full_grid, notify_surveillance_center, rules; Tapo adds alarm and ai_detection)."
                     },
                     "osd": { "type": "object" },
                     "time": { "type": "object" },

@@ -34,8 +34,12 @@ pub enum AudioCodecFixture {
     Pcmu16k,
     /// Opus audio elementary stream (`0x06` + `Opus` descriptor).
     Opus,
-    /// Valid audio track whose samples are constant digital silence.
+    /// AAC ADTS 16 kHz mono elementary stream (`0x0F`).
+    AacAdts,
+    /// Valid audio track whose samples are constant digital silence (`0xD5`).
     DigitalSilencePcma8k,
+    /// Valid audio track alternating `0xD5`/`0x55` idle PCMA fill bytes.
+    AlternatingSilencePcma8k,
 }
 
 /// Generates a deterministic, valid synthetic MPEG-TS byte stream for the requested codecs.
@@ -70,7 +74,9 @@ fn build_video_access_unit(video: VideoCodecFixture, frame_index: usize) -> Vec<
         VideoCodecFixture::H264 => {
             if frame_index == 0 {
                 let mut au = Vec::new();
-                au.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xe5, 0x88, 0x68, 0x40]);
+                au.extend_from_slice(&[
+                    0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x05, 0x01, 0x6c, 0x80,
+                ]);
                 au.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
                 au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
                 au
@@ -83,7 +89,9 @@ fn build_video_access_unit(video: VideoCodecFixture, frame_index: usize) -> Vec<
                 vec![0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]
             } else {
                 let mut au = Vec::new();
-                au.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xe5, 0x88, 0x68, 0x40]);
+                au.extend_from_slice(&[
+                    0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x05, 0x01, 0x6c, 0x80,
+                ]);
                 au.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
                 au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
                 au
@@ -121,10 +129,20 @@ fn build_audio_access_unit(audio: AudioCodecFixture) -> Vec<u8> {
             // Minimal valid Opus packet (config 31 CELT FB 20ms, 1 frame) with non-zero payload.
             vec![0xf8, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde]
         }
+        AudioCodecFixture::AacAdts => {
+            // 7-byte ADTS header (AAC-LC, 16 kHz, mono, frame_len = 15) + 8 payload bytes.
+            vec![
+                0xff, 0xf1, 0x60, 0x40, 0x01, 0xff, 0xfc, 0x21, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc,
+                0xde,
+            ]
+        }
         AudioCodecFixture::DigitalSilencePcma8k => {
             // Digital silence in A-law (`0xD5` represents PCM 0).
             vec![0xD5; 160]
         }
+        AudioCodecFixture::AlternatingSilencePcma8k => (0_usize..160)
+            .map(|i| if i % 2 == 0 { 0xD5 } else { 0x55 })
+            .collect(),
     }
 }
 
@@ -162,7 +180,9 @@ fn push_pmt(out: &mut Vec<u8>, cc: &mut u8, video: VideoCodecFixture, audio: Aud
     }
     match audio {
         AudioCodecFixture::None => {}
-        AudioCodecFixture::Pcma8k | AudioCodecFixture::DigitalSilencePcma8k => {
+        AudioCodecFixture::Pcma8k
+        | AudioCodecFixture::DigitalSilencePcma8k
+        | AudioCodecFixture::AlternatingSilencePcma8k => {
             let desc = [0x05, 0x04, b'P', b'C', b'M', b'A'];
             append_pmt_entry(&mut streams, 0x90, AUDIO_PID, &desc);
         }
@@ -173,6 +193,9 @@ fn push_pmt(out: &mut Vec<u8>, cc: &mut u8, video: VideoCodecFixture, audio: Aud
         AudioCodecFixture::Opus => {
             let desc = [0x05, 0x04, b'O', b'p', b'u', b's', 0x7f, 0x02, 0x80, 0x02];
             append_pmt_entry(&mut streams, 0x06, AUDIO_PID, &desc);
+        }
+        AudioCodecFixture::AacAdts => {
+            append_pmt_entry(&mut streams, 0x0f, AUDIO_PID, &[]);
         }
     }
     let pcr_pid = if video == VideoCodecFixture::None {

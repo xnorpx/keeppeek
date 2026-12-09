@@ -10,9 +10,13 @@ use serde_json::{Value, json};
 use tapo::credentials::{MediaCredentials, MediaSecret};
 use tapo::crypto::{HashAlgorithm, MediaSessionKeys, decrypt_media_payload, media_password_digest};
 use tapo::error::ErrorKind;
-use tapo::media::{MediaClient, MediaClientConfig};
+use tapo::media::{MediaClient, MediaClientConfig, MediaStreamParams};
 use tapo::multipart::{MultipartDecoder, encode_multipart_part};
-use tapo::ts::{AudioCodec, SampleCodec, TsDemuxer};
+use tapo::ts::{
+    AudioCodec, HUB_CHILD_TALKBACK_FRAME_BYTES, HUB_CHILD_TALKBACK_GROUP_BYTES,
+    HUB_CHILD_TALKBACK_PTS_STEP_90KHZ, SampleCodec, TS_PACKET_LEN, TsDemuxer, TsMuxer,
+};
+use test_tapo::{DeviceProfile, FakeTapo};
 
 fn md5_hex(s: &str) -> String {
     Md5::digest(s.as_bytes())
@@ -180,4 +184,111 @@ fn talkback_maps_busy_52411_error() {
     let err = client.into_talkback(AudioCodec::Pcma8k, false).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::TalkbackBusy);
     let _ = server.join();
+}
+
+#[test]
+fn hub_child_talkback_uses_talk_query_encrypts_and_emits_1504_byte_groups() {
+    // Reproduces go2rtc #2013: D230/C420 behind H200 hub requires type=talk&mode=aec in URL,
+    // AES encryption, repeated PAT+PMT (PMT=66, ES=68, PCR=0x100), CC=0 reset, 960B payload/group.
+    let fake = FakeTapo::builder()
+        .profile(DeviceProfile::h200_hub())
+        .media_credentials("admin", "HubSecret!")
+        .start()
+        .unwrap();
+    let child_id = fake.profile().children()[0].device_id.clone();
+
+    let mut cfg = MediaClientConfig::new(
+        fake.media_address(),
+        MediaCredentials::admin(MediaSecret::raw("HubSecret!").unwrap()),
+    );
+    cfg.params = MediaStreamParams {
+        device_id: Some(child_id.clone()),
+        player_id: Some("player-hub-1".to_owned()),
+        stream_type: Some("talk".to_owned()),
+        talk_mode: Some("aec".to_owned()),
+        start_time: None,
+    };
+
+    let client = MediaClient::connect(cfg, "cn-hub").unwrap();
+    let mut talk = client
+        .into_hub_child_talkback(AudioCodec::Pcma8k, true)
+        .unwrap();
+    talk.send_audio_frame(Some(0), &vec![0x2A; HUB_CHILD_TALKBACK_FRAME_BYTES])
+        .unwrap();
+    talk.send_audio_frame(None, &[0x33; 100]).unwrap();
+    talk.close();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while fake.talk_uploads().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let reqs = fake.requests();
+    let media_req = reqs
+        .iter()
+        .rfind(|r| r.server() == "media" && r.authenticated())
+        .unwrap();
+    assert!(media_req.target().contains("type=talk"));
+    assert!(media_req.target().contains("mode=aec"));
+    assert!(media_req.target().contains(&child_id));
+
+    let uploads = fake.talk_uploads();
+    assert_eq!(uploads.len(), 1);
+    assert!(uploads[0].cleanly_closed);
+    // 1st full 960B group + 1 flushed padded 960B tail group on close().
+    assert_eq!(uploads[0].frames.len(), 2);
+    for (idx, group) in uploads[0].frames.iter().enumerate() {
+        assert_eq!(group.len(), HUB_CHILD_TALKBACK_GROUP_BYTES);
+        // PAT maps to PMT PID 66.
+        assert_eq!(u16::from_be_bytes([group[15], group[16]]) & 0x1FFF, 66);
+        // PMT packet PID == 66, PCR PID == 0x100, stream_type == 0x90, ES PID == 68.
+        let pmt = &group[TS_PACKET_LEN..TS_PACKET_LEN * 2];
+        assert_eq!(u16::from_be_bytes([pmt[1], pmt[2]]) & 0x1FFF, 66);
+        assert_eq!(u16::from_be_bytes([pmt[13], pmt[14]]) & 0x1FFF, 0x0100);
+        assert_eq!(pmt[17], 0x90);
+        assert_eq!(u16::from_be_bytes([pmt[18], pmt[19]]) & 0x1FFF, 68);
+        // PES header in 3rd packet: ES PID 68, CC == 0, PES_packet_length == 960, PTS += 10800.
+        let pes_pkt = &group[TS_PACKET_LEN * 2..TS_PACKET_LEN * 3];
+        assert_eq!(u16::from_be_bytes([pes_pkt[1], pes_pkt[2]]) & 0x1FFF, 68);
+        assert_eq!(pes_pkt[3] & 0x0F, 0);
+        assert_eq!(u16::from_be_bytes([pes_pkt[8], pes_pkt[9]]), 960);
+        let b = &pes_pkt[13..18];
+        let pts = (u64::from(b[0] & 0x0E) << 29)
+            | (u64::from(b[1]) << 22)
+            | (u64::from(b[2] & 0xFE) << 14)
+            | (u64::from(b[3]) << 7)
+            | (u64::from(b[4]) >> 1);
+        assert_eq!(pts, (idx as u64) * HUB_CHILD_TALKBACK_PTS_STEP_90KHZ);
+    }
+}
+
+#[test]
+fn direct_talkback_20ms_frame_fits_single_ts_packet_and_reopens_cleanly() {
+    // Reproduces go2rtc #2645 and #1836/#547.
+    let mut muxer = TsMuxer::new(AudioCodec::Pcma8k);
+    let one_packet = muxer.mux_audio_frame(Some(1_800), &[0x44; 160]).unwrap();
+    assert_eq!(one_packet.len(), TS_PACKET_LEN);
+
+    let fake = FakeTapo::builder()
+        .profile(DeviceProfile::direct_fixed())
+        .media_credentials("admin", "TalkAgain1")
+        .start()
+        .unwrap();
+    for i in 0..2 {
+        let cfg = MediaClientConfig::new(
+            fake.media_address(),
+            MediaCredentials::admin(MediaSecret::raw("TalkAgain1").unwrap()),
+        );
+        let client = MediaClient::connect(cfg, &format!("cn-reopen-{i}")).unwrap();
+        let mut talk = client.into_talkback(AudioCodec::Pcma8k, true).unwrap();
+        talk.send_audio_frame(Some(0), &[0x11; 160]).unwrap();
+        talk.close();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while fake.is_talk_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let uploads = fake.talk_uploads();
+    assert_eq!(uploads.len(), 2);
+    assert!(uploads.iter().all(|u| u.cleanly_closed));
 }

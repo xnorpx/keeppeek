@@ -656,6 +656,125 @@ fn tapo_hardware_retina_rtsp_streams_1_and_2() {
     }
 }
 
+#[test]
+#[ignore = "requires live Tapo LAN cameras and KEEPPEEK_TAPO_HW_TEST=1"]
+fn tapo_hardware_rtsp_jpeg_stream8_snapshot() {
+    if !hw_test_enabled() {
+        return;
+    }
+    let password = load_camera_password();
+    for target in &LIVE_TARGETS {
+        let (mut stream1_drv, _) = open_rtsp_playing(target, "stream1", &password)
+            .unwrap_or_else(|err| panic!("{} /stream1 open failed: {err:#}", target.label));
+        let url = Url::parse(&format!("rtsp://{}:{RTSP_PORT}/stream8", target.ip))
+            .expect("valid stream8 URL");
+        let creds = RtspCredentials {
+            username: CAMERA_USERNAME.to_owned(),
+            password: password.clone().to_string(),
+        };
+        let mut jpeg_drv = RtspDriver::new(creds, Instant::now() + RTSP_DEADLINE);
+        jpeg_drv
+            .apply(Input::Command {
+                time: rtsp_now(),
+                command: Command::Describe { url },
+            })
+            .expect("DESCRIBE /stream8");
+        jpeg_drv
+            .wait_state(ClientState::Described)
+            .expect("Described /stream8");
+        let jpeg_idx = jpeg_drv
+            .client
+            .streams()
+            .expect("streams")
+            .iter()
+            .position(|s| {
+                matches!(s.media(), "video" | "image")
+                    && s.encoding_name().eq_ignore_ascii_case("jpeg")
+            })
+            .unwrap_or_else(|| panic!("{} /stream8 missing JPEG stream", target.label));
+        jpeg_drv
+            .apply(Input::Command {
+                time: rtsp_now(),
+                command: Command::Setup { stream: jpeg_idx },
+            })
+            .expect("SETUP /stream8");
+        jpeg_drv
+            .wait_state(ClientState::Described)
+            .expect("Setup /stream8");
+        jpeg_drv
+            .apply(Input::Command {
+                time: rtsp_now(),
+                command: Command::Play,
+            })
+            .expect("PLAY /stream8");
+        jpeg_drv
+            .wait_state(ClientState::Playing)
+            .expect("Playing /stream8");
+        let mut jpeg_bytes = None;
+        for _ in 0..16 {
+            if let CodecItem::VideoFrame(frame) = jpeg_drv.next_item().expect("/stream8 item") {
+                jpeg_bytes = Some(frame.into_data());
+                break;
+            }
+        }
+        drop(jpeg_drv);
+        let bytes =
+            jpeg_bytes.unwrap_or_else(|| panic!("{} /stream8 yielded no JPEG", target.label));
+        let (w, h) = assert_valid_scene_jpeg(&bytes, 640, 360, target.label);
+
+        let mut continued_frames = 0_u32;
+        while continued_frames < 3 {
+            if let CodecItem::VideoFrame(_) = stream1_drv.next_item().expect("/stream1 continues") {
+                continued_frames += 1;
+            }
+        }
+        println!(
+            "[stream8] {} ({}) jpeg={}x{} bytes={} stream1_continued_frames={continued_frames}",
+            target.label,
+            target.ip,
+            w,
+            h,
+            bytes.len()
+        );
+    }
+}
+
+fn assert_valid_scene_jpeg(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+    label: &str,
+) -> (u32, u32) {
+    let rgb =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+            .decode()
+            .unwrap_or_else(|err| panic!("{label} /stream8 failed full JPEG decode: {err}"))
+            .to_rgb8();
+    assert_eq!(
+        (rgb.width(), rgb.height()),
+        (expected_width, expected_height),
+        "{label} unexpected /stream8 JPEG size"
+    );
+
+    let (mut min_luma, mut max_luma) = (u8::MAX, u8::MIN);
+    for (_, y, pixel) in rgb.enumerate_pixels() {
+        if y < 32 {
+            continue;
+        }
+        let luma = ((u16::from(pixel[0]) * 54
+            + u16::from(pixel[1]) * 183
+            + u16::from(pixel[2]) * 19)
+            >> 8) as u8;
+        min_luma = min_luma.min(luma);
+        max_luma = max_luma.max(luma);
+    }
+    assert!(
+        max_luma.saturating_sub(min_luma) > 16,
+        "{label} /stream8 decoded degenerate flat image below top MCU row (min={min_luma}, max={max_luma})"
+    );
+    (rgb.width(), rgb.height())
+}
+
 fn verify_pullpoint_target(target: &TapoTarget, password: &str) {
     let endpoint = EventEndpoint::new(format!(
         "http://{}:{ONVIF_PORT}/onvif/device_service",

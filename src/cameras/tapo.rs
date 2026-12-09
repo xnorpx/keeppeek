@@ -24,6 +24,7 @@ const CONTROL_POOL_ENTRIES_MAX: usize = 256;
 const CREDENTIAL_FIELD_BYTES_MAX: usize = 1024;
 const CHILD_DEVICE_ID_BYTES_MAX: usize = 128;
 const EVENT_POLL_INTERVAL_SECS_MAX: u64 = 86_400;
+const MEDIA_CHANNEL_MAX: u32 = 15;
 const PTZ_STEP_MS_MIN: u64 = 50;
 const PTZ_STEP_MS_MAX: u64 = 10_000;
 const RTSP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -194,6 +195,9 @@ pub struct TapoCameraConfig {
     /// Opt-in flag enabling `stream6` and `stream7` RTSP probing for dual-lens models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dual_lens: Option<bool>,
+    /// Optional TCP `8800` preview stream channel selector (`0..=15`) for multi-lens cameras.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_channel: Option<u32>,
 }
 
 impl fmt::Debug for TapoCameraConfig {
@@ -221,6 +225,7 @@ impl fmt::Debug for TapoCameraConfig {
             .field("ptz_step_ms", &self.ptz_step_ms)
             .field("doorbell_listen_udp", &self.doorbell_listen_udp)
             .field("dual_lens", &self.dual_lens)
+            .field("media_channel", &self.media_channel)
             .finish()
     }
 }
@@ -290,6 +295,19 @@ impl TapoCameraConfig {
         self.cloud_email.is_some() && self.cloud_password.is_some()
     }
 
+    /// Returns true when required control credentials exist for the effective Tapo protocol.
+    #[must_use]
+    pub const fn has_control_credentials(&self) -> bool {
+        if self
+            .effective_protocol()
+            .uses_klap(self.effective_control_port())
+        {
+            self.has_cloud_credentials()
+        } else {
+            self.cloud_password.is_some()
+        }
+    }
+
     /// Returns literal credential values so log and MCP redactors can scrub them.
     #[must_use]
     pub fn redaction_values(&self) -> Vec<String> {
@@ -348,7 +366,11 @@ impl TapoCameraConfig {
         if let Some(child_id) = self.child_device_id.as_deref() {
             validate_child_device_id(child_id)?;
         }
-        validate_numeric_cadences(self.event_poll_interval_secs, self.ptz_step_ms)?;
+        validate_numeric_cadences(
+            self.event_poll_interval_secs,
+            self.ptz_step_ms,
+            self.media_channel,
+        )?;
         let _ = TapoTlsPolicy::resolve(self.tls_mode, self.tls_sha256.as_deref())?;
         Ok(())
     }
@@ -419,6 +441,7 @@ fn validate_child_device_id(child_id: &str) -> anyhow::Result<()> {
 fn validate_numeric_cadences(
     event_poll_interval_secs: Option<u64>,
     ptz_step_ms: Option<u64>,
+    media_channel: Option<u32>,
 ) -> anyhow::Result<()> {
     if let Some(secs) = event_poll_interval_secs {
         anyhow::ensure!(
@@ -430,6 +453,12 @@ fn validate_numeric_cadences(
         anyhow::ensure!(
             (PTZ_STEP_MS_MIN..=PTZ_STEP_MS_MAX).contains(&step_ms),
             "tapo.ptz_step_ms must be between {PTZ_STEP_MS_MIN} and {PTZ_STEP_MS_MAX}"
+        );
+    }
+    if let Some(channel) = media_channel {
+        anyhow::ensure!(
+            channel <= MEDIA_CHANNEL_MAX,
+            "tapo.media_channel must be at most {MEDIA_CHANNEL_MAX}"
         );
     }
     Ok(())
@@ -634,7 +663,7 @@ fn build_control_spec(
     let key = TapoControlKey::from_camera_config(config, tapo_cfg);
     let is_klap = key.protocol.uses_klap(key.control_port);
     let tls_policy = TapoTlsPolicy::from_config(tapo_cfg)?;
-    let (user, pass) = resolve_control_credentials(config, tapo_cfg)?;
+    let (user, pass) = resolve_control_credentials(config, tapo_cfg, is_klap)?;
     let addr = SocketAddr::new(config.ip, key.control_port);
     let origin = if is_klap {
         format!("http://{addr}")
@@ -671,12 +700,19 @@ fn build_control_spec(
 fn resolve_control_credentials<'a>(
     config: &'a CameraConfig,
     tapo_cfg: &'a TapoCameraConfig,
+    is_klap: bool,
 ) -> anyhow::Result<(&'a str, &'a str)> {
-    if let (Some(email), Some(password)) = (
-        tapo_cfg.cloud_email.as_deref(),
-        tapo_cfg.cloud_password.as_deref(),
-    ) {
-        return Ok((email, password));
+    if is_klap {
+        if let (Some(email), Some(password)) = (
+            tapo_cfg.cloud_email.as_deref(),
+            tapo_cfg.cloud_password.as_deref(),
+        ) {
+            return Ok((email, password));
+        }
+        anyhow::bail!("tapo KLAP control requires both cloud_email and cloud_password")
+    }
+    if let Some(password) = tapo_cfg.cloud_password.as_deref() {
+        return Ok(("admin", password));
     }
     if tapo_cfg.protocol == Some(TapoControlProtocol::LegacyHttps) {
         let user = tapo_cfg
@@ -691,7 +727,9 @@ fn resolve_control_credentials<'a>(
             return Ok((user, pass));
         }
     }
-    anyhow::bail!("tapo control credentials (cloud_email and cloud_password) are not configured")
+    anyhow::bail!(
+        "tapo Legacy HTTPS control requires cloud_password (or explicit account credentials)"
+    )
 }
 
 fn hash_control_spec(
@@ -977,7 +1015,7 @@ fn has_control_credentials(config: &CameraConfig) -> bool {
     let Some(tapo_cfg) = &config.tapo else {
         return false;
     };
-    tapo_cfg.has_cloud_credentials()
+    tapo_cfg.has_control_credentials()
         || (tapo_cfg.protocol == Some(TapoControlProtocol::LegacyHttps)
             && !tapo_cfg
                 .account_username
@@ -1425,5 +1463,50 @@ mod tests {
         let debug = format!("{resolved:?}");
         assert!(!debug.contains("acc-secret"));
         assert!(!debug.contains("cloud-secret"));
+    }
+
+    #[test]
+    fn legacy_https_uses_admin_username_even_when_cloud_email_present() {
+        let legacy_only_pw: CameraConfig = toml::from_str(
+            r#"
+            ip = "192.0.2.10"
+            username = "Admin1"
+            password = "cam-password"
+            [tapo]
+            protocol = "legacy_https"
+            cloud_password = "cloud-secret"
+            "#,
+        )
+        .unwrap();
+        let tapo_cfg = legacy_only_pw.tapo.as_ref().unwrap();
+        assert!(tapo_cfg.has_control_credentials());
+        assert_eq!(
+            resolve_control_credentials(&legacy_only_pw, tapo_cfg, false).unwrap(),
+            ("admin", "cloud-secret")
+        );
+        assert!(resolve_control_credentials(&legacy_only_pw, tapo_cfg, true).is_err());
+
+        let with_email: CameraConfig = toml::from_str(
+            r#"
+            ip = "192.0.2.11"
+            username = "Admin1"
+            password = "cam-password"
+            [tapo]
+            protocol = "auto"
+            cloud_email = "owner@example.invalid"
+            cloud_password = "cloud-secret"
+            "#,
+        )
+        .unwrap();
+        let email_tapo = with_email.tapo.as_ref().unwrap();
+        assert!(email_tapo.has_control_credentials());
+        assert_eq!(
+            resolve_control_credentials(&with_email, email_tapo, false).unwrap(),
+            ("admin", "cloud-secret")
+        );
+        assert_eq!(
+            resolve_control_credentials(&with_email, email_tapo, true).unwrap(),
+            ("owner@example.invalid", "cloud-secret")
+        );
     }
 }

@@ -8,9 +8,11 @@ use super::{
     published_snapshot_capability,
 };
 
-const NATIVE_EVENT_TYPES: [&str; 9] = [
+const NATIVE_EVENT_TYPES: [&str; 11] = [
     "person",
     "vehicle",
+    "animal",
+    "package",
     "motion",
     "line_crossing",
     "intrusion",
@@ -19,6 +21,7 @@ const NATIVE_EVENT_TYPES: [&str; 9] = [
     "tamper",
     "alarm",
 ];
+const REOLINK_FALLBACK_EVENT_TYPES: [&str; 3] = ["motion", "person", "vehicle"];
 const THUMBNAIL_SIZE_BYTES_MAX: u64 = 1024 * 1024;
 
 impl ServerState {
@@ -146,7 +149,7 @@ pub(super) fn event_types(camera: &CameraInfo) -> Vec<proto::EventType> {
     let kinds: &[&str] = if native {
         &NATIVE_EVENT_TYPES
     } else {
-        &PUBLISHED_DETECTION_EVENT_TYPES
+        &REOLINK_FALLBACK_EVENT_TYPES
     };
     kinds
         .iter()

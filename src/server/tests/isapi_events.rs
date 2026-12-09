@@ -306,7 +306,7 @@ fn hikvision_motion_toggle_uses_shared_control_and_preserves_detection_layout() 
     assert!(initial.supported && initial.controllable);
     assert_eq!(initial.enabled, Some(true));
     for enabled in [false, true] {
-        let actual = set_camera_motion(&state, "127.0.0.1", enabled).unwrap();
+        let actual = set_camera_motion(&state, "127.0.0.1", enabled, None).unwrap();
         assert_eq!(actual.enabled, Some(enabled));
         assert!(actual.error.is_none());
         let xml = String::from_utf8(
@@ -675,11 +675,11 @@ fn camera_motion_errors_never_echo_camera_response_secrets() {
     let state = ServerState::empty();
     let camera = camera_entry(&config, None);
     state.upsert_camera(camera.clone());
-    let status = camera_control::status(&camera);
+    let status = camera_control::status(&camera, &[]);
     assert!(status.error.is_some());
     assert!(status.enabled.is_none());
     assert!(!serde_json::to_string(&status).unwrap().contains(secret));
-    let error = camera_control::set_motion(&state, "127.0.0.1", false).unwrap_err();
+    let error = camera_control::set_motion(&state, "127.0.0.1", false, None).unwrap_err();
     assert!(!error.message.contains(secret));
 }
 

@@ -542,6 +542,7 @@ pub(crate) struct ProbedOnvifCamera {
     pub(crate) scopes: Vec<String>,
     pub(crate) event_service: Option<onvif::event::Service>,
     pub(crate) profiles: Vec<MediaProfile>,
+    pub(crate) ptz: Option<PtzInfo>,
     pub(crate) main_rtsp_url: Option<String>,
     pub(crate) sub_rtsp_url: Option<String>,
 }
@@ -1105,19 +1106,36 @@ const fn normalize_ip_addr(ip: IpAddr) -> IpAddr {
 /// Rejects non-HTTP(S) schemes, embedded credentials, fragments, DNS hostnames, and foreign IPs.
 /// Rewrites unspecified hosts (`0.0.0.0` or `::`) to `camera_ip`.
 pub(crate) fn validate_pinned_onvif_endpoint(raw: &str, camera_ip: IpAddr) -> anyhow::Result<Url> {
+    validate_pinned_endpoint(raw, camera_ip, &["http", "https"])
+}
+
+/// Rejects non-RTSP schemes, embedded credentials, fragments, DNS hostnames, and foreign IPs.
+/// Rewrites unspecified hosts (`0.0.0.0` or `::`) to `camera_ip`.
+pub(crate) fn validate_pinned_rtsp_endpoint(raw: &str, camera_ip: IpAddr) -> anyhow::Result<Url> {
+    validate_pinned_endpoint(raw, camera_ip, &["rtsp"])
+}
+
+fn validate_pinned_endpoint(
+    raw: &str,
+    camera_ip: IpAddr,
+    allowed_schemes: &[&str],
+) -> anyhow::Result<Url> {
     let mut endpoint = Url::parse(raw.trim())?;
-    if !matches!(endpoint.scheme(), "http" | "https") {
-        anyhow::bail!("ONVIF endpoint must use HTTP or HTTPS");
+    if !allowed_schemes.contains(&endpoint.scheme()) {
+        anyhow::bail!(
+            "camera endpoint scheme {:?} is not allowed",
+            endpoint.scheme()
+        );
     }
     if !endpoint.username().is_empty() || endpoint.password().is_some() {
-        anyhow::bail!("ONVIF endpoint must not contain credentials");
+        anyhow::bail!("camera endpoint must not contain credentials");
     }
     if endpoint.fragment().is_some() {
-        anyhow::bail!("ONVIF endpoint must not contain a fragment");
+        anyhow::bail!("camera endpoint must not contain a fragment");
     }
     let host_str = endpoint
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("ONVIF endpoint has no host"))?;
+        .ok_or_else(|| anyhow::anyhow!("camera endpoint has no host"))?;
     let trimmed_host = host_str
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
@@ -1125,15 +1143,15 @@ pub(crate) fn validate_pinned_onvif_endpoint(raw: &str, camera_ip: IpAddr) -> an
     let endpoint_ip = normalize_ip_addr(
         trimmed_host
             .parse::<IpAddr>()
-            .map_err(|_| anyhow::anyhow!("ONVIF endpoint host must be an IP literal"))?,
+            .map_err(|_| anyhow::anyhow!("camera endpoint host must be an IP literal"))?,
     );
     let target_ip = normalize_ip_addr(camera_ip);
     if endpoint_ip.is_unspecified() {
         endpoint
             .set_ip_host(target_ip)
-            .map_err(|()| anyhow::anyhow!("failed to rewrite unspecified ONVIF endpoint host"))?;
+            .map_err(|()| anyhow::anyhow!("failed to rewrite unspecified camera endpoint host"))?;
     } else if endpoint_ip != target_ip {
-        anyhow::bail!("ONVIF endpoint host does not match the camera IP address");
+        anyhow::bail!("camera endpoint host does not match the camera IP address");
     }
     Ok(endpoint)
 }
@@ -1899,6 +1917,7 @@ fn probe_onvif_streams_on_port(
         scopes,
         event_service: camera.event_service,
         profiles: camera.profiles,
+        ptz: camera.ptz,
         main_rtsp_url: streams.main_rtsp_url,
         sub_rtsp_url: streams.sub_rtsp_url,
     })
@@ -1930,6 +1949,7 @@ pub(crate) fn probe_onvif_device_at_url(
         scopes,
         event_service: camera.event_service,
         profiles: camera.profiles,
+        ptz: camera.ptz,
         main_rtsp_url: streams.main_rtsp_url,
         sub_rtsp_url: streams.sub_rtsp_url,
     })

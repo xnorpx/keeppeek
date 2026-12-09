@@ -30,11 +30,15 @@ use crate::storage::{
 };
 use crate::webrtc::{
     Publisher, Source,
-    audio::{AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame},
+    audio::{
+        AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame, decode_g711, encode_g711,
+    },
 };
 
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
+const AUTH_FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
+const SUSPENDED_MAX_WAIT: Duration = Duration::from_secs(300);
 const MEDIA_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOCK_90KHZ_NS_NUM: u64 = 100_000;
 const CLOCK_90KHZ_NS_DEN: u64 = 9;
@@ -60,6 +64,8 @@ pub struct TapoMediaLoop {
     pub credentials: MediaCredentials,
     /// KeepPeek stream role (`main` maps to `"HD"`, `sub` maps to `"VGA"`).
     pub stream: StreamKind,
+    /// Preview channel index (`0..=15`) sent on TCP 8800 (`tapo.media_channel`).
+    pub channel: u32,
     /// Initial video metadata hints.
     pub video_meta: VideoMeta,
     /// Optional recording storage handle.
@@ -123,6 +129,12 @@ impl TapoMediaLoop {
             .tapo
             .as_ref()
             .and_then(|cfg| cfg.child_device_id.clone());
+        let channel = camera
+            .config
+            .tapo
+            .as_ref()
+            .and_then(|cfg| cfg.media_channel)
+            .unwrap_or(0);
         Ok(Self {
             camera_ip: camera.config.ip,
             camera_name: camera.config.name.clone(),
@@ -131,6 +143,7 @@ impl TapoMediaLoop {
             child_device_id,
             credentials,
             stream,
+            channel,
             video_meta,
             storage: sinks.storage,
             live: sinks.live,
@@ -175,7 +188,17 @@ impl TapoMediaLoop {
                         backoff = RECONNECT_MIN;
                     }
                     self.emit_session_error(&mut stats, &err);
-                    if self.shutdown.wait_timeout(backoff) {
+                    let wait = match err.kind() {
+                        TapoErrorKind::Suspended { retry_after_secs } => Duration::from_secs(
+                            retry_after_secs.clamp(1, SUSPENDED_MAX_WAIT.as_secs()),
+                        ),
+                        TapoErrorKind::InvalidMediaSecret => {
+                            backoff = backoff.max(AUTH_FAILURE_COOLDOWN);
+                            backoff
+                        }
+                        _ => backoff,
+                    };
+                    if self.shutdown.wait_timeout(wait) {
                         break;
                     }
                     backoff = (backoff * 2).min(RECONNECT_MAX);
@@ -197,7 +220,7 @@ impl TapoMediaLoop {
             StreamKind::Main => "HD",
             StreamKind::Sub => "VGA",
         };
-        let session_id = client.start_preview(0, resolution, "default", false)?;
+        let session_id = client.start_preview(self.channel, resolution, "default", false)?;
         self.on_session_connected(stats, video_timestamps, audio_timestamps);
 
         let mut session = SessionRuntime {
@@ -208,6 +231,8 @@ impl TapoMediaLoop {
             video_timestamps,
             audio_timestamps,
             audio_codec_label: None,
+            has_established_keyframe: false,
+            reported_missing_params: false,
             reported_opus: false,
             reported_silence: false,
         };
@@ -246,6 +271,7 @@ impl TapoMediaLoop {
             device_id: self.child_device_id.clone(),
             player_id: Some(uuid::Uuid::new_v4().to_string()),
             stream_type: self.child_device_id.as_ref().map(|_| "video".to_owned()),
+            talk_mode: None,
             start_time: None,
         };
         let cnonce = super::random_cnonce_hex();
@@ -307,6 +333,24 @@ impl TapoMediaLoop {
     ) {
         if sample.discontinuity {
             session.video_timestamps.begin_session();
+            session.has_established_keyframe = false;
+        }
+        if sample.missing_parameter_sets {
+            if !session.reported_missing_params {
+                session.reported_missing_params = true;
+                tracing::debug!(
+                    camera_ip = %self.camera_ip,
+                    stream = %self.stream,
+                    "skipping Tapo TCP 8800 frame without parameter sets"
+                );
+            }
+            return;
+        }
+        if !session.has_established_keyframe {
+            if !sample.is_keyframe {
+                return;
+            }
+            session.has_established_keyframe = true;
         }
         let avcc = Bytes::from(nal::annexb_to_avcc(&sample.data));
         if avcc.is_empty() {
@@ -316,6 +360,13 @@ impl TapoMediaLoop {
             TapoVideoCodec::H264 => (StorageVideoCodec::H264, VideoEncoding::H264),
             TapoVideoCodec::H265 => (StorageVideoCodec::H265, VideoEncoding::H265),
         };
+        if let Some((w, h)) = resolve_inband_dimensions(video_codec, &avcc)
+            && w > 0
+            && h > 0
+        {
+            session.meta.width = u32::from(w);
+            session.meta.height = u32::from(h);
+        }
         session.meta.encoding = encoding.clone();
         session.stats.set_stream_info(
             encoding,
@@ -379,65 +430,108 @@ impl TapoMediaLoop {
             session.audio_timestamps.begin_session();
         }
         session.stats.on_audio_frame(sample.data.len());
-        let Some((webrtc_codec, storage_codec, sample_rate_hz)) = map_audio_codec(audio_codec)
-        else {
-            if !session.reported_opus {
-                session.reported_opus = true;
-                tracing::debug!(
-                    camera_ip = %self.camera_ip,
-                    stream = %self.stream,
-                    "Tapo Opus audio track demuxed; live/storage Opus ingest is not active"
-                );
-            }
+        let Some(prepared) = self.prepare_audio_sample(audio_codec, &sample.data, session) else {
             return;
         };
-        session.audio_codec_label = Some(storage_codec.to_string());
+        session.audio_codec_label = Some(prepared.storage_codec.to_string());
         let received_at = Instant::now();
-        let duration = estimate_audio_duration(audio_codec, sample.data.len(), sample_rate_hz);
+        let duration =
+            estimate_audio_duration(audio_codec, prepared.data.len(), prepared.sample_rate_hz);
         let timestamp = sample.pts_90khz.map(|pts| {
             session
                 .audio_timestamps
                 .normalize(pts_90khz_to_duration(pts))
         });
-        let data = Bytes::from(sample.data);
-        self.publish_audio_sample(
-            webrtc_codec,
-            storage_codec,
-            sample_rate_hz,
+        self.publish_audio_sample(AudioPublishParams {
+            webrtc_codec: prepared.webrtc_codec,
+            storage_codec: prepared.storage_codec,
+            sample_rate_hz: prepared.sample_rate_hz,
+            channel_count: prepared.channel_count,
+            raw_aac_config: prepared.raw_aac_config,
             duration,
             timestamp,
             received_at,
-            data,
-        );
+            data: prepared.data,
+        });
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn publish_audio_sample(
+    fn prepare_audio_sample(
         &self,
-        webrtc_codec: WebRtcAudioCodec,
-        storage_codec: StorageAudioCodec,
-        sample_rate_hz: u32,
-        duration: Duration,
-        timestamp: Option<Duration>,
-        received_at: Instant,
-        data: Bytes,
-    ) {
+        audio_codec: TapoAudioCodec,
+        raw: &[u8],
+        session: &mut SessionRuntime<'_>,
+    ) -> Option<PreparedAudioSample> {
+        match audio_codec {
+            TapoAudioCodec::Pcma8k => Some(PreparedAudioSample {
+                webrtc_codec: WebRtcAudioCodec::G711Alaw,
+                storage_codec: StorageAudioCodec::G711Alaw,
+                sample_rate_hz: 8_000,
+                channel_count: 1,
+                raw_aac_config: None,
+                data: Bytes::copy_from_slice(raw),
+            }),
+            TapoAudioCodec::Pcmu16k => Some(PreparedAudioSample {
+                webrtc_codec: WebRtcAudioCodec::G711Ulaw,
+                storage_codec: StorageAudioCodec::G711Ulaw,
+                sample_rate_hz: 8_000,
+                channel_count: 1,
+                raw_aac_config: None,
+                data: downsample_pcmu_16k_to_8k(raw)?,
+            }),
+            TapoAudioCodec::Aac => {
+                let (rate, channels, asc, payload) = parse_adts_frame(raw)?;
+                Some(PreparedAudioSample {
+                    webrtc_codec: WebRtcAudioCodec::Aac,
+                    storage_codec: StorageAudioCodec::Aac,
+                    sample_rate_hz: rate,
+                    channel_count: channels,
+                    raw_aac_config: Some(asc),
+                    data: Bytes::copy_from_slice(payload),
+                })
+            }
+            TapoAudioCodec::Opus => {
+                if !session.reported_opus {
+                    session.reported_opus = true;
+                    tracing::debug!(
+                        camera_ip = %self.camera_ip,
+                        stream = %self.stream,
+                        "Tapo Opus audio track demuxed; live/storage Opus ingest is not active"
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    fn publish_audio_sample(&self, params: AudioPublishParams) {
         if let Some(live) = &self.live {
-            live.publish_audio(
-                Source {
-                    camera_ip: self.camera_ip,
-                    stream: self.stream,
-                },
-                WebRtcAudioFrame {
-                    codec: webrtc_codec,
-                    sample_rate_hz,
-                    channel_count: 1,
-                    duration: Some(duration),
-                    timestamp,
-                    received_at,
-                    data: data.clone(),
-                },
-            );
+            let frame = WebRtcAudioFrame {
+                codec: params.webrtc_codec,
+                sample_rate_hz: params.sample_rate_hz,
+                channel_count: params.channel_count,
+                duration: Some(params.duration),
+                timestamp: params.timestamp,
+                received_at: params.received_at,
+                data: params.data.clone(),
+            };
+            if let Some(asc) = params.raw_aac_config.as_ref() {
+                live.publish_audio_with_config(
+                    Source {
+                        camera_ip: self.camera_ip,
+                        stream: self.stream,
+                    },
+                    frame,
+                    asc,
+                );
+            } else {
+                live.publish_audio(
+                    Source {
+                        camera_ip: self.camera_ip,
+                        stream: self.stream,
+                    },
+                    frame,
+                );
+            }
         }
         if let Some(storage) = &self.storage {
             storage.ingest_stream(
@@ -448,14 +542,14 @@ impl TapoMediaLoop {
                 ),
                 RecordingFrame {
                     source_rtp: None,
-                    received_at,
-                    timestamp,
+                    received_at: params.received_at,
+                    timestamp: params.timestamp,
                     frame: MediaFrame::Audio(AudioFrame {
-                        codec: storage_codec,
-                        sample_rate: sample_rate_hz,
-                        raw_aac_config: None,
-                        duration,
-                        data,
+                        codec: params.storage_codec,
+                        sample_rate: params.sample_rate_hz,
+                        raw_aac_config: params.raw_aac_config.and_then(asc_to_mp4_aac_config),
+                        duration: params.duration,
+                        data: params.data,
                     }),
                 },
             );
@@ -470,6 +564,14 @@ impl TapoMediaLoop {
             });
             tracing::debug!(ip = %self.camera_ip, stream = %self.stream, "Tapo camera sleeping");
             return;
+        }
+        if matches!(err.kind(), TapoErrorKind::InvalidMediaSecret) {
+            tracing::warn!(
+                ip = %self.camera_ip,
+                stream = %self.stream,
+                error = %err,
+                "Tapo TCP 8800 authentication rejected; verify tapo.cloud_password and enable Third-Party Compatibility in the Tapo app"
+            );
         }
         let _ = self.tx.send(KeepPeekEvent::StreamError {
             camera_ip: self.camera_ip,
@@ -531,27 +633,114 @@ struct SessionRuntime<'a> {
     video_timestamps: &'a mut SessionTimestampNormalizer,
     audio_timestamps: &'a mut SessionTimestampNormalizer,
     audio_codec_label: Option<String>,
+    has_established_keyframe: bool,
+    reported_missing_params: bool,
     reported_opus: bool,
     reported_silence: bool,
 }
 
-const fn map_audio_codec(
-    codec: TapoAudioCodec,
-) -> Option<(WebRtcAudioCodec, StorageAudioCodec, u32)> {
+struct PreparedAudioSample {
+    webrtc_codec: WebRtcAudioCodec,
+    storage_codec: StorageAudioCodec,
+    sample_rate_hz: u32,
+    channel_count: u8,
+    raw_aac_config: Option<[u8; 2]>,
+    data: Bytes,
+}
+
+struct AudioPublishParams {
+    webrtc_codec: WebRtcAudioCodec,
+    storage_codec: StorageAudioCodec,
+    sample_rate_hz: u32,
+    channel_count: u8,
+    raw_aac_config: Option<[u8; 2]>,
+    duration: Duration,
+    timestamp: Option<Duration>,
+    received_at: Instant,
+    data: Bytes,
+}
+
+fn resolve_inband_dimensions(codec: TapoVideoCodec, avcc: &[u8]) -> Option<(u16, u16)> {
     match codec {
-        TapoAudioCodec::Pcma8k => Some((
-            WebRtcAudioCodec::G711Alaw,
-            StorageAudioCodec::G711Alaw,
-            8_000,
-        )),
-        TapoAudioCodec::Pcmu16k => Some((
-            WebRtcAudioCodec::G711Ulaw,
-            StorageAudioCodec::G711Ulaw,
-            16_000,
-        )),
-        TapoAudioCodec::Aac => Some((WebRtcAudioCodec::Aac, StorageAudioCodec::Aac, 16_000)),
-        TapoAudioCodec::Opus => None,
+        TapoVideoCodec::H264 => {
+            let (Some(sps), Some(pps)) = nal::extract_h264_sps_pps(avcc) else {
+                return None;
+            };
+            nal::h264_pixel_dimensions(&sps, &pps)
+        }
+        TapoVideoCodec::H265 => {
+            let (Some(vps), Some(sps), Some(pps)) = nal::extract_h265_params(avcc) else {
+                return None;
+            };
+            nal::h265_pixel_dimensions(&vps, &sps, &pps)
+        }
     }
+}
+
+/// Decimates 16 kHz G.711 mu-law (from newer Tapo firmware, e.g. C120) to 8 kHz for WebRTC/MP4.
+#[must_use]
+pub fn downsample_pcmu_16k_to_8k(ulaw_16k: &[u8]) -> Option<Bytes> {
+    if ulaw_16k.is_empty() {
+        return None;
+    }
+    let pcm_16k = decode_g711(WebRtcAudioCodec::G711Ulaw, ulaw_16k)?;
+    let mut pcm_8k = Vec::with_capacity(pcm_16k.len() / 2 + 2);
+    for &[a_lo, a_hi, b_lo, b_hi] in pcm_16k.as_chunks::<4>().0 {
+        let a = i32::from(i16::from_le_bytes([a_lo, a_hi]));
+        let b = i32::from(i16::from_le_bytes([b_lo, b_hi]));
+        pcm_8k.extend_from_slice(&(((a + b) / 2) as i16).to_le_bytes());
+    }
+    if pcm_8k.is_empty() && pcm_16k.len() >= 2 {
+        pcm_8k.extend_from_slice(&pcm_16k[..2]);
+    }
+    encode_g711(WebRtcAudioCodec::G711Ulaw, &pcm_8k)
+}
+
+const ADTS_SAMPLE_RATES: [u32; 13] = [
+    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
+    7_350,
+];
+
+fn parse_adts_frame(raw: &[u8]) -> Option<(u32, u8, [u8; 2], &[u8])> {
+    if raw.len() < 7 || raw[0] != 0xFF || (raw[1] & 0xF0) != 0xF0 {
+        return None;
+    }
+    let protection_absent = (raw[1] & 0x01) != 0;
+    let hdr_len = if protection_absent { 7 } else { 9 };
+    if raw.len() <= hdr_len {
+        return None;
+    }
+    let profile = (raw[2] >> 6) & 0x03;
+    let sf_idx = (raw[2] >> 2) & 0x0F;
+    let sample_rate_hz = *ADTS_SAMPLE_RATES.get(usize::from(sf_idx))?;
+    let channels = ((raw[2] & 0x01) << 2) | ((raw[3] >> 6) & 0x03);
+    if channels == 0 {
+        return None;
+    }
+    let frame_len =
+        (usize::from(raw[3] & 0x03) << 11) | (usize::from(raw[4]) << 3) | usize::from(raw[5] >> 5);
+    let end = if frame_len > hdr_len && frame_len <= raw.len() {
+        frame_len
+    } else {
+        raw.len()
+    };
+    let asc =
+        ((u16::from(profile + 1) << 11) | (u16::from(sf_idx) << 7) | (u16::from(channels) << 3))
+            .to_be_bytes();
+    Some((sample_rate_hz, channels, asc, &raw[hdr_len..end]))
+}
+
+fn asc_to_mp4_aac_config(asc: [u8; 2]) -> Option<mp4::AacConfig> {
+    let [first, second] = asc;
+    let object_type = first >> 3;
+    let freq_index = mp4::SampleFreqIndex::try_from(((first & 7) << 1) | (second >> 7)).ok()?;
+    let chan_conf = mp4::ChannelConfig::try_from((second >> 3) & 15).ok()?;
+    Some(mp4::AacConfig {
+        profile: mp4::AudioObjectType::try_from(object_type).ok()?,
+        freq_index,
+        chan_conf,
+        bitrate: 64_000,
+    })
 }
 
 const fn pts_90khz_to_duration(pts: u64) -> Duration {
@@ -571,5 +760,65 @@ fn estimate_audio_duration(
             Duration::from_nanos(u64::try_from(nanos).unwrap_or(20_000_000))
         }
         _ => Duration::from_millis(20),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_inband_dimensions_parses_h264_and_h265_avcc() {
+        let mut h264_annexb = Vec::new();
+        h264_annexb.extend_from_slice(&[
+            0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0xf4, 0x05, 0x01, 0x6c, 0x80,
+        ]);
+        h264_annexb.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+        h264_annexb.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
+        let h264_avcc = nal::annexb_to_avcc(&h264_annexb);
+        assert_eq!(
+            resolve_inband_dimensions(TapoVideoCodec::H264, &h264_avcc),
+            Some((640, 352))
+        );
+
+        let mut h265_annexb = Vec::new();
+        h265_annexb.extend_from_slice(&[
+            0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+            0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5a, 0xac, 0x09,
+        ]);
+        h265_annexb.extend_from_slice(&[
+            0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00,
+            0x03, 0x00, 0x00, 0x03, 0x00, 0x5a, 0xa0, 0x05, 0x82, 0x01, 0xe1, 0x63, 0x6b, 0x92,
+            0x45, 0x2f, 0xcd, 0xc1, 0x41, 0x81, 0x41, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00,
+            0x03, 0x00, 0x0c, 0xa1,
+        ]);
+        h265_annexb.extend_from_slice(&[0, 0, 0, 1, 0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40]);
+        let h265_avcc = nal::annexb_to_avcc(&h265_annexb);
+        assert!(resolve_inband_dimensions(TapoVideoCodec::H265, &h265_avcc).is_some());
+        assert_eq!(resolve_inband_dimensions(TapoVideoCodec::H264, &[]), None);
+    }
+
+    #[test]
+    fn parse_adts_frame_extracts_asc_and_rejects_invalid_headers() {
+        let frame = [0xff, 0xf1, 0x60, 0x40, 0x01, 0x5f, 0xfc, 0xde, 0xad, 0xbe];
+        let (rate, channels, asc, payload) = parse_adts_frame(&frame).expect("valid ADTS");
+        assert_eq!(rate, 16_000);
+        assert_eq!(channels, 1);
+        assert_eq!(asc, [0x14, 0x08]);
+        assert_eq!(payload, &[0xde, 0xad, 0xbe]);
+
+        assert_eq!(
+            parse_adts_frame(&[0x00, 0xf1, 0x60, 0x40, 0x01, 0x3f, 0xfc, 0x01]),
+            None
+        );
+        assert_eq!(parse_adts_frame(&[0xff, 0xf1, 0x60]), None);
+    }
+
+    #[test]
+    fn downsample_pcmu_16k_to_8k_halves_sample_count() {
+        assert!(downsample_pcmu_16k_to_8k(&[]).is_none());
+        let input = [0xff_u8; 320];
+        let output = downsample_pcmu_16k_to_8k(&input).expect("valid 16k PCMU");
+        assert_eq!(output.len(), 160);
     }
 }

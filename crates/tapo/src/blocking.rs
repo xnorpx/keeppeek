@@ -647,26 +647,38 @@ impl WorkerState {
     }
 
     fn login_legacy(&mut self, creds: &CameraCredentials) -> Result<(), Error> {
-        let secure = match self.legacy_probe_secure {
-            Some(flag) => flag,
+        let cnonce = Zeroizing::new(random_hex_nonce(8));
+        let (status, resp1) = match self.legacy_probe_secure {
+            Some(true) => {
+                let step1_bytes =
+                    serde_json::to_vec(&build_secure_login_step1(creds.username(), &cnonce))?;
+                self.post_bytes("/", &[], None, &step1_bytes)?
+            }
+            Some(false) => {
+                let step1_bytes = serde_json::to_vec(&build_old_hashed_login(creds))?;
+                self.post_bytes("/", &[], None, &step1_bytes)?
+            }
             None => {
-                let cnonce = random_hex_nonce(8);
-                let probe = build_secure_login_step1(creds.username(), &cnonce);
-                let payload = serde_json::to_vec(&probe)?;
-                let (status, body) = self.post_bytes("/", &[], None, &payload)?;
-                let supported = status == 200 && supports_secure_login_probe(&body)?;
-                self.legacy_probe_secure = Some(supported);
-                supported
+                let probe_bytes =
+                    serde_json::to_vec(&build_secure_login_step1(creds.username(), &cnonce))?;
+                let (status, body) = self.post_bytes("/", &[], None, &probe_bytes)?;
+                if status == 200 && supports_secure_login_probe(&body)? {
+                    self.legacy_probe_secure = Some(true);
+                    (status, body)
+                } else if status == 200
+                    && parse_bounded_json(&body)
+                        .ok()
+                        .and_then(|val| val.get("error_code").and_then(Value::as_i64))
+                        == Some(-40404)
+                {
+                    (status, body)
+                } else {
+                    self.legacy_probe_secure = Some(false);
+                    let fallback_bytes = serde_json::to_vec(&build_old_hashed_login(creds))?;
+                    self.post_bytes("/", &[], None, &fallback_bytes)?
+                }
             }
         };
-        let cnonce = Zeroizing::new(random_hex_nonce(8));
-        let step1_json = if secure {
-            build_secure_login_step1(creds.username(), &cnonce)
-        } else {
-            build_old_hashed_login(creds)
-        };
-        let step1_bytes = serde_json::to_vec(&step1_json)?;
-        let (status, resp1) = self.post_bytes("/", &[], None, &step1_bytes)?;
         if status == 401 {
             if let Ok(val) = parse_bounded_json(&resp1)
                 && val.pointer("/result/data/code").and_then(Value::as_i64) == Some(-40411)

@@ -25,14 +25,18 @@ const TAPO_PTZ_STEP_MS_MIN: u64 = 50;
 const TAPO_PTZ_STEP_MS_MAX: u64 = 10_000;
 
 mod capabilities;
+mod detections;
 mod doorbell;
 mod ptz;
 pub(super) use capabilities::{DahuaReport, Report, ptz_capability};
+pub(super) use detections::{discovered_kinds_for_camera, parse_reolink_ai_state};
 pub(super) use doorbell::{
     handle_get_chime_settings, handle_get_doorbell_settings, handle_set_chime_settings,
     handle_set_doorbell_settings,
 };
-pub(super) use ptz::{Owner, close_session, handle_ptz, stop_for_privacy};
+pub(super) use ptz::{
+    Owner, close_session, handle_ptz, handle_ptz_authorized, mcp_force_stop, stop_for_privacy,
+};
 
 pub(super) enum VendorControl {
     Reolink,
@@ -46,7 +50,7 @@ pub(super) fn has_tapo_control_credentials(config: &CameraConfig) -> bool {
     let Some(tapo_cfg) = &config.tapo else {
         return false;
     };
-    tapo_cfg.has_cloud_credentials()
+    tapo_cfg.has_control_credentials()
         || (tapo_cfg.protocol == Some(TapoControlProtocol::LegacyHttps)
             && !tapo_cfg
                 .account_username
@@ -93,6 +97,17 @@ pub(super) fn vendor_control(camera: &CameraEntry) -> Option<VendorControl> {
         return Some(VendorControl::Tapo);
     }
     onvif_ptz_info(camera).map(VendorControl::OnvifPtz)
+}
+
+pub(in crate::server) fn ptz_transport_label(camera: &CameraEntry) -> &'static str {
+    match vendor_control(camera) {
+        Some(VendorControl::Reolink) => "reolink",
+        Some(VendorControl::Hikvision(_)) => "hikvision",
+        Some(VendorControl::Dahua(_)) => "dahua",
+        Some(VendorControl::Tapo) => "tapo",
+        Some(VendorControl::OnvifPtz(_)) => "onvif",
+        None => "none",
+    }
 }
 
 pub(super) fn available(camera: &CameraEntry) -> bool {
@@ -437,7 +452,9 @@ pub(super) fn stop_with_dahua_code(
     }
 }
 
-pub(super) fn presets(camera: &CameraEntry) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
+pub(in crate::server) fn presets(
+    camera: &CameraEntry,
+) -> Result<Vec<proto::PtzPreset>, ControlCommandError> {
     if !ptz_capability(camera).presets {
         return Err(unsupported("camera does not report preset support"));
     }
@@ -980,7 +997,7 @@ pub(super) fn dahua_route(camera: &CameraEntry) -> Option<crate::dahua::Route> {
     })
 }
 
-fn hikvision_client(
+pub(super) fn hikvision_client(
     camera: &CameraEntry,
     route: &crate::isapi::Route,
 ) -> anyhow::Result<::isapi::blocking::Client> {
@@ -1065,60 +1082,75 @@ fn motion_enabled(camera: &CameraEntry) -> anyhow::Result<bool> {
         .ok_or_else(|| anyhow::anyhow!("camera does not expose a boolean motion enable toggle"))
 }
 
-pub(super) fn status(camera: &CameraEntry) -> MotionDetection {
-    if is_reolink_bcudp(camera) {
-        return MotionDetection {
+pub(super) fn status(camera: &CameraEntry, discovered_kinds: &[String]) -> MotionDetection {
+    let mut base = if is_reolink_bcudp(camera) || !available(camera) {
+        MotionDetection {
             supported: camera.info.capabilities.events,
             controllable: false,
             enabled: None,
             error: None,
-        };
-    }
-    if !available(camera) {
-        return MotionDetection {
-            supported: camera.info.capabilities.events,
-            controllable: false,
-            enabled: None,
-            error: None,
-        };
-    }
-    match motion_enable_state(camera) {
-        Ok(Some(enabled)) => MotionDetection {
-            supported: true,
-            controllable: true,
-            enabled: Some(enabled),
-            error: None,
-        },
-        Ok(None) => MotionDetection {
-            supported: camera.info.capabilities.events,
-            controllable: false,
-            enabled: None,
-            error: None,
-        },
-        Err(error) => {
-            tracing::debug!(
-                camera_id = %camera.info.id,
-                %error,
-                "camera motion detection status read failed",
-            );
-            MotionDetection {
+            detections: Vec::new(),
+        }
+    } else {
+        match motion_enable_state(camera) {
+            Ok(Some(enabled)) => MotionDetection {
+                supported: true,
+                controllable: true,
+                enabled: Some(enabled),
+                error: None,
+                detections: Vec::new(),
+            },
+            Ok(None) => MotionDetection {
                 supported: camera.info.capabilities.events,
                 controllable: false,
                 enabled: None,
-                error: Some("camera motion configuration could not be read".to_owned()),
+                error: None,
+                detections: Vec::new(),
+            },
+            Err(error) => {
+                tracing::debug!(
+                    camera_id = %camera.info.id,
+                    %error,
+                    "camera motion detection status read failed",
+                );
+                MotionDetection {
+                    supported: camera.info.capabilities.events,
+                    controllable: false,
+                    enabled: None,
+                    error: Some("camera motion configuration could not be read".to_owned()),
+                    detections: Vec::new(),
+                }
             }
         }
-    }
+    };
+    base.detections = detections::build_detections(camera, &base, discovered_kinds);
+    base
 }
 
 pub(super) fn set_motion(
     state: &ServerState,
     camera_id: &str,
     enabled: bool,
+    detection_type: Option<&str>,
 ) -> Result<MotionDetection, ControlCommandError> {
     let camera = state.camera(camera_id).ok_or_else(|| {
         ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
     })?;
+    let target_kind = match detection_type.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "motion",
+        Some(raw) => detections::normalize_detection_type(raw).ok_or_else(|| {
+            ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                format!("unsupported detection_type '{raw}'"),
+            )
+        })?,
+    };
+    let discovered = discovered_kinds_for_camera(state, &camera);
+    if target_kind != "motion" {
+        detections::set_specific_detection(&camera, target_kind, enabled)?;
+        return Ok(status(&camera, &discovered));
+    }
     let motion_unavailable = is_reolink_bcudp(&camera)
         || !available(&camera)
         || matches!(vendor_control(&camera), Some(VendorControl::OnvifPtz(_)));
@@ -1150,12 +1182,22 @@ pub(super) fn set_motion(
             format!("camera motion state was {actual} after requesting {enabled}"),
         ));
     }
-    Ok(MotionDetection {
-        supported: true,
-        controllable: true,
-        enabled: Some(actual),
-        error: None,
-    })
+    let mut updated = status(&camera, &discovered);
+    updated.supported = true;
+    updated.controllable = true;
+    updated.enabled = Some(actual);
+    updated.error = None;
+    if let Some(motion_row) = updated
+        .detections
+        .iter_mut()
+        .find(|item| item.detection_type == "motion")
+    {
+        motion_row.supported = true;
+        motion_row.controllable = true;
+        motion_row.enabled = Some(actual);
+        motion_row.error = None;
+    }
+    Ok(updated)
 }
 
 fn update_motion(camera: &CameraEntry, enabled: bool) -> anyhow::Result<()> {
@@ -1227,18 +1269,18 @@ mod tests {
         camera.info.capabilities.events = true;
         state.upsert_camera(camera.clone());
 
-        let battery_status = status(&camera);
+        let battery_status = status(&camera, &[]);
         assert!(battery_status.supported);
         assert!(!battery_status.controllable);
         assert_eq!(battery_status.enabled, None);
         assert_eq!(battery_status.error, None);
 
         camera.info.capabilities.events = false;
-        let disabled_status = status(&camera);
+        let disabled_status = status(&camera, &[]);
         assert!(!disabled_status.supported);
         assert!(!disabled_status.controllable);
 
-        let err = set_motion(&state, "127.0.0.1", false).unwrap_err();
+        let err = set_motion(&state, "127.0.0.1", false, None).unwrap_err();
         assert_eq!(err.code, proto::ErrorCode::Unavailable);
 
         assert!(
@@ -1289,7 +1331,7 @@ mod tests {
             false
         });
 
-        let retina_status = status(&reolink_retina_udp);
+        let retina_status = status(&reolink_retina_udp, &[]);
         assert!(
             retina_status.error.is_some(),
             "Retina UDP Reolink camera must attempt HTTP CGI rather than short-circuiting as BCUDP"

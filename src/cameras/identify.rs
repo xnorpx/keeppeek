@@ -12,7 +12,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::Url;
 
 use super::{
-    CameraBackend, CameraConfig, CameraPorts, DeviceInfo, MediaProfile, ProbedOnvifCamera,
+    CameraBackend, CameraConfig, CameraPorts, DeviceInfo, MediaProfile, ProbedOnvifCamera, PtzInfo,
     clean_identity_text, common_onvif_probe_ports, probe_onvif_camera_with_deadline,
     probe_onvif_device_at_url, reolink, validate_pinned_onvif_endpoint,
 };
@@ -46,6 +46,7 @@ pub struct IdentifiedCamera {
     pub mac_address: Option<String>,
     pub ports: CameraPorts,
     pub profiles: Vec<MediaProfile>,
+    pub ptz: Option<PtzInfo>,
     pub event_service: Option<onvif::event::Service>,
     pub clues: Vec<String>,
     pub onvif_answered: bool,
@@ -96,6 +97,9 @@ impl IdentifiedCamera {
         self.ports.onvif.get_or_insert(probe.onvif_port);
         if self.profiles.is_empty() && !probe.profiles.is_empty() {
             self.profiles.clone_from(&probe.profiles);
+        }
+        if self.ptz.is_none() {
+            self.ptz.clone_from(&probe.ptz);
         }
         if self.event_service.is_none() {
             self.event_service.clone_from(&probe.event_service);

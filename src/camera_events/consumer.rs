@@ -70,6 +70,13 @@ impl Consumer {
                 camera.config.ip.to_string(),
                 camera.config.events.clone(),
                 camera.config.record_generic_motion_events,
+            )
+            .with_initialized_as_changed(
+                crate::cameras::tapo::should_enrich(camera)
+                    || camera
+                        .event_service
+                        .as_ref()
+                        .is_some_and(super::pullpoint::service_uses_tapo_initialized_events),
             ),
             sent,
             received,
@@ -118,6 +125,31 @@ impl Consumer {
         if self.pending.len() >= PENDING_INPUT_MAX {
             self.shutdown.wait_timeout(Duration::from_millis(25));
         } else if let Some(work) = self.work.pop_front() {
+            if self.slot.initialized_as_changed() && !self.tracker.initialized_as_changed() {
+                self.tracker.set_initialized_as_changed(true);
+                tracing::debug!(
+                    "enabled ONVIF initialized-as-changed lifecycle mode for Tapo PullPoint"
+                );
+            }
+            let notif_debug = match &work {
+                Work::Notification(notification, _, _)
+                    if tracing::enabled!(tracing::Level::TRACE) =>
+                {
+                    let topic = notification
+                        .topic
+                        .path
+                        .iter()
+                        .map(|segment| segment.local_name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let operation = notification
+                        .property_operation
+                        .as_ref()
+                        .map_or_else(|| "None".to_owned(), |op| format!("{op:?}"));
+                    Some((topic, operation))
+                }
+                _ => None,
+            };
             let changes = match work {
                 Work::Notification(notification, received, received_ms) => {
                     self.tracker.apply(&notification, received, received_ms)
@@ -130,7 +162,17 @@ impl Consumer {
                 }
             };
             match changes {
-                Ok(changes) => self.enqueue(changes),
+                Ok(changes) => {
+                    if let Some((topic, operation)) = notif_debug {
+                        tracing::trace!(
+                            %topic,
+                            %operation,
+                            changes = changes.len(),
+                            "processed ONVIF PullPoint notification"
+                        );
+                    }
+                    self.enqueue(changes);
+                }
                 Err(_) => self.slot.update(|evidence| evidence.parse_errors += 1),
             }
         } else {
@@ -350,22 +392,33 @@ impl Consumer {
 
     fn enqueue(&mut self, changes: Vec<KeepPeekEvent>) {
         for change in &changes {
-            if let KeepPeekEvent::TimelineEventStarted { event } = change {
-                self.slot.update(|evidence| {
-                    if !evidence.kinds.contains(&event.kind) {
-                        evidence.kinds.push(event.kind.clone());
+            match change {
+                KeepPeekEvent::TimelineEventStarted { event } => {
+                    tracing::debug!(
+                        event_id = %event.id,
+                        kind = %event.kind,
+                        "native camera event started"
+                    );
+                    self.slot.update(|evidence| {
+                        if !evidence.kinds.contains(&event.kind) {
+                            evidence.kinds.push(event.kind.clone());
+                        }
+                    });
+                    if let Some(snapshots) = &self.snapshots
+                        && snapshots
+                            .try_send(super::snapshot::Job {
+                                camera_id: event.camera_id.clone(),
+                                event_id: event.id.clone(),
+                            })
+                            .is_err()
+                    {
+                        self.slot.update(|evidence| evidence.snapshot_failures += 1);
                     }
-                });
-                if let Some(snapshots) = &self.snapshots
-                    && snapshots
-                        .try_send(super::snapshot::Job {
-                            camera_id: event.camera_id.clone(),
-                            event_id: event.id.clone(),
-                        })
-                        .is_err()
-                {
-                    self.slot.update(|evidence| evidence.snapshot_failures += 1);
                 }
+                KeepPeekEvent::TimelineEventEnded { id, .. } => {
+                    tracing::debug!(event_id = %id, "native camera event ended");
+                }
+                _ => {}
             }
         }
         assert!(
@@ -579,5 +632,94 @@ mod tests {
         assert!(slot.take_interruptions().0.is_some());
         assert_eq!(slot.take_interruptions(), (None, None));
         assert!(matches!(received.recv().unwrap(), Input::MetadataLost));
+    }
+
+    #[test]
+    fn dynamic_tapo_initialized_flag_opens_and_closes_person_events_on_cold_camera() {
+        let config: crate::cameras::CameraConfig = toml::from_str(
+            "ip='127.0.0.1'\nmanufacturer='TP-Link'\nusername='test'\npassword='test'\n[events]\nsnapshots=false\n",
+        )
+        .unwrap();
+        let camera = crate::cameras::configured_cameras(&std::collections::HashMap::from([(
+            "cameras".to_owned(),
+            vec![config],
+        )]))
+        .remove(&"127.0.0.1".parse().unwrap())
+        .unwrap();
+        assert!(!crate::cameras::tapo::should_enrich(&camera));
+
+        let make_pull = |active: bool, utc: &str| -> Input {
+            let xml = format!(
+                r#"<e:PullMessagesResponse xmlns:e="http://www.onvif.org/ver10/events/wsdl" xmlns:n="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tns1="http://www.onvif.org/ver10/topics">
+                    <e:CurrentTime>{utc}</e:CurrentTime>
+                    <e:TerminationTime>2026-12-09T06:00:00Z</e:TerminationTime>
+                    <n:NotificationMessage>
+                        <n:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/PeopleDetector/People</n:Topic>
+                        <n:Message><tt:Message PropertyOperation="Initialized" UtcTime="{utc}">
+                            <tt:Source>
+                                <tt:SimpleItem Name="VideoSourceConfigurationToken" Value="vsconf"/>
+                                <tt:SimpleItem Name="VideoAnalyticsConfigurationToken" Value="va"/>
+                                <tt:SimpleItem Name="Rule" Value="MyPeopleDetectorRule"/>
+                            </tt:Source>
+                            <tt:Data><tt:SimpleItem Name="IsPeople" Value="{active}"/></tt:Data>
+                        </tt:Message></n:Message>
+                    </n:NotificationMessage>
+                </e:PullMessagesResponse>"#
+            );
+            Input::Pull {
+                bytes: xml.into_bytes(),
+                received: Instant::now(),
+                received_ms: RECEIVED_MS,
+            }
+        };
+
+        // Non-Tapo cold start (flag stays false): Initialized=true is treated as a baseline.
+        let registry_std = crate::camera_events::Registry::default();
+        let shutdown_std = Shutdown::new();
+        let (tx_std, rx_std) = mpsc::sync_channel(8);
+        let slot_std = registry_std
+            .install(
+                camera.config.ip,
+                tx_std,
+                shutdown_std.clone(),
+                camera.config.events.clone(),
+            )
+            .unwrap();
+        let (out_tx_std, _out_rx_std) = mpsc::sync_channel(8);
+        let mut consumer_std =
+            Consumer::new(&camera, out_tx_std, rx_std, slot_std, shutdown_std, None);
+        consumer_std.accept(make_pull(true, "2026-12-09T04:00:01Z"));
+        assert!(consumer_std.advance());
+        assert!(consumer_std.pending.is_empty());
+
+        // Tapo discovery sets slot.set_initialized_as_changed(true) dynamically.
+        let registry = crate::camera_events::Registry::default();
+        let shutdown = Shutdown::new();
+        let (tx, rx) = mpsc::sync_channel(8);
+        let slot = registry
+            .install(
+                camera.config.ip,
+                tx,
+                shutdown.clone(),
+                camera.config.events.clone(),
+            )
+            .unwrap();
+        let (out_tx, _out_rx) = mpsc::sync_channel(8);
+        let mut consumer = Consumer::new(&camera, out_tx, rx, Arc::clone(&slot), shutdown, None);
+        slot.set_initialized_as_changed(true);
+        consumer.accept(make_pull(true, "2026-12-09T04:00:01Z"));
+        assert!(consumer.advance());
+        let Some(KeepPeekEvent::TimelineEventStarted { event }) = consumer.pending.pop_front()
+        else {
+            panic!("expected TimelineEventStarted for Tapo Initialized=true person notification");
+        };
+        assert_eq!(event.kind, "person");
+
+        consumer.accept(make_pull(false, "2026-12-09T04:00:05Z"));
+        assert!(consumer.advance());
+        assert!(matches!(
+            consumer.pending.pop_front(),
+            Some(KeepPeekEvent::TimelineEventEnded { .. })
+        ));
     }
 }

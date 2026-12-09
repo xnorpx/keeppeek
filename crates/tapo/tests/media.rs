@@ -10,11 +10,15 @@ use md5::{Digest as _, Md5};
 use serde_json::json;
 
 use tapo::credentials::{MediaCredentials, MediaSecret};
-use tapo::crypto::{HashAlgorithm, MediaSessionKeys, encrypt_media_payload, media_password_digest};
+use tapo::crypto::{
+    HashAlgorithm, MediaSessionKeys, decrypt_media_payload, encrypt_media_payload,
+    media_password_digest,
+};
 use tapo::error::ErrorKind;
 use tapo::media::{MediaClient, MediaClientConfig, MediaStreamParams};
 use tapo::multipart::{MultipartDecoder, encode_multipart_part};
 use tapo::ts::{SampleCodec, TS_PACKET_LEN, VideoCodec};
+use test_tapo::{DeviceProfile, FakeTapo, MediaDigestAlg, Reply};
 
 #[test]
 fn multipart_decoder_handles_byte_by_byte_splits_and_invalid_frames() {
@@ -238,6 +242,7 @@ fn media_client_digest_key_exchange_encrypted_preview_and_cancellation() {
         device_id: Some("child1".to_owned()),
         player_id: Some("p1".to_owned()),
         stream_type: Some("video".to_owned()),
+        talk_mode: None,
         start_time: None,
     };
     let mut client = MediaClient::connect(cfg, "cnonce123").unwrap();
@@ -262,4 +267,323 @@ fn media_client_digest_key_exchange_encrypted_preview_and_cancellation() {
         MediaClient::connect(cancel_cfg, "cn").unwrap_err().kind(),
         ErrorKind::Cancelled
     );
+}
+
+#[test]
+fn key_exchange_omitting_encrypt_type_falls_back_to_sha256_and_corrupt_decrypt_fails_cleanly() {
+    // Reproduces go2rtc #2765 / #1918: 401 WWW-Authenticate declares encrypt_type="3"
+    // while 200 OK Key-Exchange omits encrypt_type, plus wrong-key / truncated PKCS#7 never panics.
+    let fake = FakeTapo::builder()
+        .profile(
+            DeviceProfile::battery()
+                .with_media_digest(MediaDigestAlg::Sha256)
+                .with_encrypt_video(true)
+                .with_kex_omit_encrypt_type(true),
+        )
+        .media_credentials("admin", "CloudPass#1")
+        .start()
+        .unwrap();
+
+    let cfg = MediaClientConfig::new(
+        fake.media_address(),
+        MediaCredentials::admin(MediaSecret::raw("CloudPass#1").unwrap()),
+    );
+    let mut client = MediaClient::connect(cfg, "cn-kex-fallback").unwrap();
+    let sid = client.start_preview(0, "HD", "default", false).unwrap();
+    let sample = client.next_demuxed_sample(sid).unwrap().unwrap();
+    assert_eq!(sample.codec, SampleCodec::Video(VideoCodec::H265));
+    client.close();
+
+    let bad_keys = MediaSessionKeys::derive("admin", "kx1", "0".repeat(64).as_str()).unwrap();
+    for bad in [vec![], vec![0xAB; 15], vec![0xFF; 32], vec![0x00; 192]] {
+        assert_eq!(
+            decrypt_media_payload(&bad_keys, &bad).unwrap_err().kind(),
+            ErrorKind::MalformedResponse
+        );
+    }
+}
+
+#[test]
+fn keep_alive_401_drains_body_and_forwards_cookie_without_corrupting_retry() {
+    // Reproduces go2rtc #1174: HTTP 401 with Connection: keep-alive, Content-Length: 14, and Set-Cookie.
+    let fake = FakeTapo::builder()
+        .profile(
+            DeviceProfile::direct_fixed()
+                .with_media_digest(MediaDigestAlg::Sha256)
+                .with_auth_401_keep_alive_cookie_body(true),
+        )
+        .media_credentials("admin", "KeepAliveSecret")
+        .start()
+        .unwrap();
+
+    let cfg = MediaClientConfig::new(
+        fake.media_address(),
+        MediaCredentials::admin(MediaSecret::raw("KeepAliveSecret").unwrap()),
+    );
+    let mut client = MediaClient::connect(cfg, "cn-cookie-401").unwrap();
+    let sid = client.start_preview(0, "HD", "default", false).unwrap();
+    let sample = client.next_demuxed_sample(sid).unwrap().unwrap();
+    assert_eq!(sample.codec, SampleCodec::Video(VideoCodec::H264));
+    client.close();
+}
+
+#[test]
+fn unauthenticated_200_or_missing_www_authenticate_fails_closed() {
+    // Reproduces go2rtc #923 / #1325: 200 without Key-Exchange, 401 without WWW-Authenticate, username="none".
+    let fake_200 = FakeTapo::builder()
+        .replies([Reply::http(200, "application/json", br#"{"error_code":0}"#)])
+        .start()
+        .unwrap();
+    let cfg_200 = MediaClientConfig::new(
+        fake_200.media_address(),
+        MediaCredentials::admin(MediaSecret::raw("pw").unwrap()),
+    );
+    assert_eq!(
+        MediaClient::connect(cfg_200, "cn-200").unwrap_err().kind(),
+        ErrorKind::MalformedResponse
+    );
+
+    let fake_401 = FakeTapo::builder()
+        .replies([Reply::http(401, "text/plain", b"nope")])
+        .start()
+        .unwrap();
+    let cfg_401 = MediaClientConfig::new(
+        fake_401.media_address(),
+        MediaCredentials::admin(MediaSecret::raw("pw").unwrap()),
+    );
+    assert_eq!(
+        MediaClient::connect(cfg_401, "cn-401").unwrap_err().kind(),
+        ErrorKind::InvalidMediaSecret
+    );
+
+    assert_eq!(
+        tapo::crypto::parse_key_exchange(r#"nonce="abc", username="none""#)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidMediaSecret
+    );
+}
+
+#[test]
+fn multipart_decoder_resyncs_stray_prefix_and_mismatched_boundary() {
+    // Reproduces go2rtc #1433: Cont----device-stream-boundary-- and mismatched Content-Type boundary.
+    let mut decoder = MultipartDecoder::from_content_type(Some(
+        "multipart/mixed; boundary=--client-stream-boundary--",
+    ))
+    .unwrap();
+    let mut wire = b"Cont".to_vec();
+    wire.extend_from_slice(
+        &encode_multipart_part(
+            "--device-stream-boundary--",
+            "video/mp2t",
+            &[("X-Session-Id", "3"), ("X-If-Encrypt", "1")],
+            &[],
+        )
+        .unwrap(),
+    );
+    wire.extend_from_slice(
+        &encode_multipart_part(
+            "--device-stream-boundary--",
+            "video/mp2t",
+            &[("X-Session-Id", "3"), ("X-If-Encrypt", "0")],
+            &[0x47; 4],
+        )
+        .unwrap(),
+    );
+
+    let mut parts = Vec::new();
+    for chunk in wire.chunks(5) {
+        decoder.push(chunk).unwrap();
+        while let Some(part) = decoder.next_part().unwrap() {
+            parts.push(part);
+        }
+    }
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].body.is_empty());
+    assert_eq!(parts[1].body, vec![0x47; 4]);
+}
+
+#[test]
+fn stalled_session_request_times_out_cleanly_instead_of_deadlocking() {
+    // Reproduces go2rtc #2690: stalled handshake request hits read deadline instead of hanging forever.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = tcp.read(&mut buf).unwrap();
+        tcp.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp\", nonce=\"n1\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        let _ = tcp.read(&mut buf).unwrap();
+        tcp.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed; boundary=--device-stream-boundary--\r\nKey-Exchange: nonce=\"kx1\", username=\"admin\"\r\n\r\n",
+        )
+        .unwrap();
+        let _ = tcp.read(&mut buf).unwrap();
+        thread::sleep(std::time::Duration::from_millis(500));
+    });
+
+    let mut cfg = MediaClientConfig::new(
+        addr,
+        MediaCredentials::admin(MediaSecret::raw("pw").unwrap()),
+    );
+    cfg.timeout = std::time::Duration::from_millis(200);
+    let mut client = MediaClient::connect(cfg, "cn-stall").unwrap();
+    let err = client.start_preview(0, "HD", "default", false).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Timeout);
+    client.close();
+    let _ = server.join();
+}
+
+#[test]
+fn stream_level_x_if_encrypt_decrypts_parts_without_part_header() {
+    // Reproduces go2rtc #2201: HTTP 200 X-If-Encrypt: 1 encrypts stream parts without per-part header.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let secret = MediaSecret::raw("CloudSecret!").unwrap();
+    let digest_pw = media_password_digest(&secret, HashAlgorithm::Sha256).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = tcp.read(&mut buf).unwrap();
+        tcp.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"srvnonce1\", qop=\"auth\", encrypt_type=\"3\"\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        let _ = tcp.read(&mut buf).unwrap();
+        tcp.write_all(
+            concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: multipart/mixed; boundary=--device-stream-boundary--\r\n",
+                "X-If-Encrypt: 1\r\n",
+                "Key-Exchange: nonce=\"kxnonce9\", username=\"admin\", encrypt_type=\"3\"\r\n\r\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let keys = MediaSessionKeys::derive("admin", "kxnonce9", digest_pw.as_str()).unwrap();
+        let _ = tcp.read(&mut buf).unwrap();
+        let json_reply = encode_multipart_part(
+            "--device-stream-boundary--",
+            "application/json",
+            &[("X-Session-Id", "55")],
+            serde_json::to_string(
+                &json!({"type": "response", "seq": 1, "params": {"session_id": "55"}}),
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        tcp.write_all(&json_reply).unwrap();
+
+        let enc_ts = encrypt_media_payload(&keys, &minimal_h264_ts()).unwrap();
+        let ts_part = encode_multipart_part(
+            "--device-stream-boundary--",
+            "video/mp2t",
+            &[("X-Session-Id", "55"), ("X-Data-Sequence", "1")],
+            &enc_ts,
+        )
+        .unwrap();
+        tcp.write_all(&ts_part).unwrap();
+        tcp.write_all(b"----device-stream-boundary----").unwrap();
+    });
+
+    let mut cfg = MediaClientConfig::new(addr, MediaCredentials::admin(secret));
+    cfg.params.device_id = Some("child1".into());
+    let mut client = MediaClient::connect(cfg, "cn-stream-enc").unwrap();
+    let sid = client.start_preview(0, "HD", "default", false).unwrap();
+    let sample = client
+        .next_demuxed_sample(sid)
+        .unwrap()
+        .expect("expected video sample");
+    assert_eq!(sample.codec, SampleCodec::Video(VideoCodec::H264));
+    assert!(sample.is_keyframe);
+    client.close();
+    server.join().unwrap();
+}
+
+#[test]
+fn digest_sha256_fallback_succeeds_without_encrypt_type_param() {
+    // Reproduces go2rtc #2394/#2765/#2788/#849: camera expects SHA-256 Digest without advertising encrypt_type.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let secret = MediaSecret::raw("CloudSecret!").unwrap();
+    let sha_digest_pw = media_password_digest(&secret, HashAlgorithm::Sha256).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        // 1. Initial unauthenticated request -> 401 without encrypt_type.
+        let _ = tcp.read(&mut buf).unwrap();
+        tcp.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"n1\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        // 2. Client tries MD5 first -> server expects SHA-256 -> rejects with 401.
+        let n = tcp.read(&mut buf).unwrap();
+        let req2 = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(req2.to_ascii_lowercase().contains("authorization: digest"));
+        tcp.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"n2\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        // 3. Client falls back to SHA-256 -> verified and accepted.
+        let n = tcp.read(&mut buf).unwrap();
+        let req3 = std::str::from_utf8(&buf[..n]).unwrap();
+        let auth_line = req3
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+            .unwrap();
+        let auth_val = auth_line.split_once(':').unwrap().1.trim();
+        assert!(verify_digest_auth(
+            auth_val,
+            "admin",
+            "tp-cam",
+            sha_digest_pw.as_str(),
+            "n2",
+            "/stream"
+        ));
+        tcp.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed; boundary=--device-stream-boundary--\r\nKey-Exchange: nonce=\"kx1\", username=\"admin\"\r\n\r\n",
+        )
+        .unwrap();
+    });
+
+    let client = MediaClient::connect(
+        MediaClientConfig::new(addr, MediaCredentials::admin(secret)),
+        "cn-sha256-fallback",
+    )
+    .unwrap();
+    drop(client);
+    server.join().unwrap();
+
+    // Wrong password still fails promptly with InvalidMediaSecret (401).
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let server2 = thread::spawn(move || {
+        let (mut tcp, _) = listener2.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        for _ in 0..3 {
+            let n = tcp.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            let _ = tcp.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"n1\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
+            );
+        }
+    });
+    let err = MediaClient::connect(
+        MediaClientConfig::new(
+            addr2,
+            MediaCredentials::admin(MediaSecret::raw("WrongPw").unwrap()),
+        ),
+        "cn-wrong-pw",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidMediaSecret);
+    let _ = server2.join();
 }

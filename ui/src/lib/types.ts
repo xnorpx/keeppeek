@@ -50,11 +50,20 @@ export interface CameraAudioAssetSummary {
 	display_name: string;
 }
 
+export interface DetectionControl {
+	detection_type: string;
+	supported: boolean;
+	controllable: boolean;
+	enabled: boolean | null;
+	error: string | null;
+}
+
 export interface MotionDetection {
 	supported: boolean;
 	controllable: boolean;
 	enabled: boolean | null;
 	error: string | null;
+	detections?: DetectionControl[];
 }
 
 export interface CameraListItem {
@@ -74,6 +83,7 @@ export interface CameraListItem {
 	web_url?: string;
 	ports?: CameraPorts;
 	capabilities?: CameraCapabilities;
+	event_types?: string[];
 	quick_replies?: ReadonlyArray<CameraAudioAssetSummary>;
 	chimes?: ReadonlyArray<CameraAudioAssetSummary>;
 	group_ids?: string[];

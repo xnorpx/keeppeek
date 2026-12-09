@@ -13,11 +13,19 @@ use crate::{MEDIA_PART_MAX, TS_RESYNC_BYTES_MAX};
 
 /// Standard MPEG-TS packet length in bytes.
 pub const TS_PACKET_LEN: usize = 188;
+/// Hub-child (H200) talkback PCMA payload size per 120 ms group (960 samples @ 8 kHz).
+pub const HUB_CHILD_TALKBACK_FRAME_BYTES: usize = 960;
+/// Hub-child (H200) talkback MPEG-TS group size (PAT + PMT + 6 PES packets = 1504 bytes).
+pub const HUB_CHILD_TALKBACK_GROUP_BYTES: usize = 8 * TS_PACKET_LEN;
+/// Hub-child (H200) talkback PTS increment per 120 ms group at 90 kHz.
+pub const HUB_CHILD_TALKBACK_PTS_STEP_90KHZ: u64 = 10_800;
 const TS_SYNC_BYTE: u8 = 0x47;
 const TS_BUFFER_MAX: usize = 2 * MEDIA_PART_MAX;
 const PES_BUFFER_MAX: usize = MEDIA_PART_MAX;
 const PTS_WRAP_MOD: u64 = 1 << 33;
 const MAX_DISCONTINUITY_JUMP_90KHZ: u64 = 90_000 * 10;
+const MAX_CONSECUTIVE_CORRUPT_TS_PACKETS: u32 = 16;
+const MAX_CONSECUTIVE_PES_OVERFLOWS: u32 = 8;
 
 /// Detected MPEG-TS video codec from PMT evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -101,6 +109,10 @@ pub struct TsDiagnostics {
     pub missing_parameter_set_frames: u64,
     /// Total bytes discarded while resynchronizing corrupted framing.
     pub resync_discarded_bytes: u64,
+    /// Recoverable TS packets discarded due to invalid adaptation lengths.
+    pub corrupt_packets: u64,
+    /// Recoverable PES buffers dropped upon exceeding `PES_BUFFER_MAX`.
+    pub pes_overflows: u64,
 }
 
 impl TsDiagnostics {
@@ -160,6 +172,8 @@ pub struct TsDemuxer {
     param_cache: ParamSetCache,
     diagnostics: TsDiagnostics,
     resync_run_bytes: usize,
+    consecutive_corrupt_packets: u32,
+    consecutive_pes_overflows: u32,
 }
 
 impl Default for TsDemuxer {
@@ -190,6 +204,8 @@ impl TsDemuxer {
             param_cache: ParamSetCache::default(),
             diagnostics: TsDiagnostics::default(),
             resync_run_bytes: 0,
+            consecutive_corrupt_packets: 0,
+            consecutive_pes_overflows: 0,
         }
     }
 
@@ -291,7 +307,25 @@ impl TsDemuxer {
         if tei || pid == 0x1FFF || adaptation_ctrl == 0 {
             return Ok(());
         }
-        let (payload, discontinuity) = extract_ts_payload(packet, adaptation_ctrl)?;
+        let (payload, discontinuity) = match extract_ts_payload(packet, adaptation_ctrl) {
+            Ok(pair) => {
+                self.consecutive_corrupt_packets = 0;
+                pair
+            }
+            Err(err) => {
+                self.diagnostics.corrupt_packets =
+                    self.diagnostics.corrupt_packets.saturating_add(1);
+                self.consecutive_corrupt_packets =
+                    self.consecutive_corrupt_packets.saturating_add(1);
+                for track in self.tracks.values_mut() {
+                    track.pending_discontinuity = true;
+                }
+                if self.consecutive_corrupt_packets > MAX_CONSECUTIVE_CORRUPT_TS_PACKETS {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        };
         if pid == 0x0000 {
             if let Some(pmt) = parse_pat(payload, pusi) {
                 self.pmt_pid = Some(pmt);
@@ -375,15 +409,32 @@ impl TsDemuxer {
         chunk: &[u8],
         samples: &mut Vec<DemuxedSample>,
     ) -> Result<(), Error> {
+        let overflow = {
+            let track = self
+                .tracks
+                .get_mut(&pid)
+                .expect("verified track PID exists");
+            track.pes_buf.len().saturating_add(chunk.len()) > PES_BUFFER_MAX
+        };
+        if overflow {
+            let track = self
+                .tracks
+                .get_mut(&pid)
+                .expect("verified track PID exists");
+            track.pes_buf.clear();
+            track.expected_len = None;
+            track.pending_discontinuity = true;
+            self.diagnostics.pes_overflows = self.diagnostics.pes_overflows.saturating_add(1);
+            self.consecutive_pes_overflows = self.consecutive_pes_overflows.saturating_add(1);
+            if self.consecutive_pes_overflows > MAX_CONSECUTIVE_PES_OVERFLOWS {
+                return Err(Error::new(ErrorKind::LimitExceeded));
+            }
+            return Ok(());
+        }
         let track = self
             .tracks
             .get_mut(&pid)
             .expect("verified track PID exists");
-        if track.pes_buf.len().saturating_add(chunk.len()) > PES_BUFFER_MAX {
-            track.pes_buf.clear();
-            track.expected_len = None;
-            return Err(Error::new(ErrorKind::LimitExceeded));
-        }
         track.pes_buf.extend_from_slice(chunk);
         if let Some(expected) = track.expected_len
             && track.pes_buf.len() >= expected
@@ -401,6 +452,7 @@ impl TsDemuxer {
         if track.pes_buf.is_empty() {
             return None;
         }
+        self.consecutive_pes_overflows = 0;
         let raw_data = std::mem::take(&mut track.pes_buf);
         let meta = PesMeta {
             pts_90khz: track.pending_pts.take(),
@@ -461,12 +513,17 @@ fn finalize_sample(
             out
         }
         SampleCodec::Audio(audio_codec) => {
+            let payload = if audio_codec == AudioCodec::Opus {
+                strip_mpegts_opus_au_header(raw_data)
+            } else {
+                raw_data
+            };
             diagnostics.audio_packets += 1;
-            is_digital_silence = is_constant_digital_silence(audio_codec, &raw_data);
+            is_digital_silence = is_constant_digital_silence(audio_codec, &payload);
             if is_digital_silence {
                 diagnostics.silent_audio_packets += 1;
             }
-            raw_data
+            payload
         }
     };
     DemuxedSample {
@@ -703,15 +760,23 @@ fn process_h264_annexb(raw: Vec<u8>, cache: &mut ParamSetCache) -> (Vec<u8>, boo
 }
 
 fn process_h265_annexb(raw: Vec<u8>, cache: &mut ParamSetCache) -> (Vec<u8>, bool, bool) {
+    let nals = split_annexb_nals(&raw);
     let mut has_vps = false;
     let mut has_sps = false;
     let mut has_pps = false;
     let mut is_keyframe = false;
-    for nal in split_annexb_nals(&raw) {
-        let Some(&hdr) = nal.first() else {
+    let mut has_invalid_nal = false;
+    for nal in &nals {
+        if nal.len() < 2 {
+            has_invalid_nal = true;
             continue;
-        };
-        match (hdr >> 1) & 0x3F {
+        }
+        let nal_type = (nal[0] >> 1) & 0x3F;
+        if nal_type == 39 && nal.len() <= 2 {
+            has_invalid_nal = true;
+            continue;
+        }
+        match nal_type {
             32 => {
                 has_vps = true;
                 cache.h265_vps = Some(with_start_code(nal));
@@ -728,25 +793,74 @@ fn process_h265_annexb(raw: Vec<u8>, cache: &mut ParamSetCache) -> (Vec<u8>, boo
             _ => {}
         }
     }
-    if !is_keyframe || (has_vps && has_sps && has_pps) {
-        return (raw, is_keyframe, false);
+    let need_inject = is_keyframe && !(has_vps && has_sps && has_pps);
+    let missing_params = need_inject
+        && (cache.h265_vps.is_none() || cache.h265_sps.is_none() || cache.h265_pps.is_none());
+    if (!need_inject || missing_params) && !has_invalid_nal {
+        return (raw, is_keyframe, missing_params);
     }
-    let (Some(vps), Some(sps), Some(pps)) = (&cache.h265_vps, &cache.h265_sps, &cache.h265_pps)
-    else {
-        return (raw, true, true);
-    };
-    let mut injected = Vec::with_capacity(vps.len() + sps.len() + pps.len() + raw.len());
-    if !has_vps {
-        injected.extend_from_slice(vps);
+    let mut out = Vec::with_capacity(raw.len() + 128);
+    if need_inject
+        && let (Some(v), Some(s), Some(p)) = (&cache.h265_vps, &cache.h265_sps, &cache.h265_pps)
+    {
+        if !has_vps {
+            out.extend_from_slice(v);
+        }
+        if !has_sps {
+            out.extend_from_slice(s);
+        }
+        if !has_pps {
+            out.extend_from_slice(p);
+        }
     }
-    if !has_sps {
-        injected.extend_from_slice(sps);
+    for nal in &nals {
+        let nal_type = nal.first().map_or(0, |b| (b >> 1) & 0x3F);
+        if nal.len() < 2 || (nal_type == 39 && nal.len() <= 2) {
+            continue;
+        }
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(nal);
     }
-    if !has_pps {
-        injected.extend_from_slice(pps);
+    (out, is_keyframe, missing_params)
+}
+
+fn strip_mpegts_opus_au_header(raw: Vec<u8>) -> Vec<u8> {
+    if raw.len() < 3 || raw[0] != 0x7F || (raw[1] & 0xE0) != 0xE0 {
+        return raw;
     }
-    injected.extend_from_slice(&raw);
-    (injected, true, false)
+    let start_trim_flag = (raw[1] & 0x10) != 0;
+    let end_trim_flag = (raw[1] & 0x08) != 0;
+    let ext_flag = (raw[1] & 0x04) != 0;
+    let mut idx = 2usize;
+    let mut payload_len = 0usize;
+    for _ in 0..8 {
+        if idx >= raw.len() {
+            return raw;
+        }
+        let byte = raw[idx];
+        idx += 1;
+        payload_len = payload_len.saturating_add(usize::from(byte));
+        if byte != 255 {
+            break;
+        }
+    }
+    if start_trim_flag {
+        idx = idx.saturating_add(2);
+    }
+    if end_trim_flag {
+        idx = idx.saturating_add(2);
+    }
+    if ext_flag {
+        if idx >= raw.len() {
+            return raw;
+        }
+        let ext_len = usize::from(raw[idx]);
+        idx = idx.saturating_add(1 + ext_len);
+    }
+    if payload_len == 0 || idx.saturating_add(payload_len) > raw.len() {
+        return raw;
+    }
+    raw[idx..idx + payload_len].to_vec()
 }
 
 fn split_annexb_nals(data: &[u8]) -> Vec<&[u8]> {
@@ -785,13 +899,15 @@ fn is_constant_digital_silence(codec: AudioCodec, payload: &[u8]) -> bool {
     if payload.is_empty() {
         return true;
     }
-    let first = payload[0];
-    let is_fill = match codec {
-        AudioCodec::Pcma8k => matches!(first, 0xD5 | 0x55 | 0x00),
-        AudioCodec::Pcmu16k => matches!(first, 0xFF | 0x7F | 0x00),
-        AudioCodec::Opus | AudioCodec::Aac => first == 0x00,
-    };
-    is_fill && payload.iter().all(|&b| b == first)
+    match codec {
+        AudioCodec::Pcma8k => {
+            payload.iter().all(|&b| matches!(b, 0xD5 | 0x55)) || payload.iter().all(|&b| b == 0x00)
+        }
+        AudioCodec::Pcmu16k => {
+            payload.iter().all(|&b| matches!(b, 0xFF | 0x7F)) || payload.iter().all(|&b| b == 0x00)
+        }
+        AudioCodec::Opus | AudioCodec::Aac => payload.iter().all(|&b| b == 0x00),
+    }
 }
 
 /// Minimal `audio/mp2t` muxer generating PAT, PMT, and PES packets for Tapo talkback.
@@ -800,19 +916,35 @@ pub struct TsMuxer {
     codec: AudioCodec,
     audio_pid: u16,
     pmt_pid: u16,
+    pcr_pid: u16,
     pat_cc: u8,
     pmt_cc: u8,
     audio_cc: u8,
 }
 
 impl TsMuxer {
-    /// Creates an MPEG-TS talkback muxer for `codec`.
+    /// Creates an MPEG-TS talkback muxer for direct camera sessions (`PMT=0x1000, ES=0x0100`).
     #[must_use]
     pub const fn new(codec: AudioCodec) -> Self {
         Self {
             codec,
             audio_pid: 0x0100,
             pmt_pid: 0x1000,
+            pcr_pid: 0x0100,
+            pat_cc: 0,
+            pmt_cc: 0,
+            audio_cc: 0,
+        }
+    }
+
+    /// Creates an MPEG-TS talkback muxer for H200 hub children (`PMT=66, ES=68, PCR=0x0100`).
+    #[must_use]
+    pub const fn new_hub_child(codec: AudioCodec) -> Self {
+        Self {
+            codec,
+            audio_pid: 68,
+            pmt_pid: 66,
+            pcr_pid: 0x0100,
             pat_cc: 0,
             pmt_cc: 0,
             audio_cc: 0,
@@ -823,9 +955,42 @@ impl TsMuxer {
     #[must_use]
     pub fn header_packets(&mut self) -> Vec<u8> {
         let mut out = Vec::with_capacity(TS_PACKET_LEN * 2);
-        out.extend_from_slice(&self.build_pat_packet());
-        out.extend_from_slice(&self.build_pmt_packet());
+        out.extend_from_slice(&self.build_pat_packet(false));
+        out.extend_from_slice(&self.build_pmt_packet(false));
         out
+    }
+
+    /// Muxes one 960-byte PCMA hub-child frame into an 8-packet (1504-byte) MPEG-TS group.
+    ///
+    /// Matches Tapo H200 firmware framing (per go2rtc #2013): resets continuity counters to 0,
+    /// repeats PAT + PMT (literal-zero CRC32, `PMT=66`, `ES=68`, `PCR=0x0100`), and writes
+    /// `PES_packet_length = 960`.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::InvalidInput`] if `samples.len() != HUB_CHILD_TALKBACK_FRAME_BYTES`.
+    pub fn mux_hub_child_group(
+        &mut self,
+        pts_90khz: u64,
+        samples: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        if samples.len() != HUB_CHILD_TALKBACK_FRAME_BYTES {
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
+        self.pat_cc = 0;
+        self.pmt_cc = 0;
+        self.audio_cc = 0;
+        let mut out = Vec::with_capacity(HUB_CHILD_TALKBACK_GROUP_BYTES);
+        out.extend_from_slice(&self.build_pat_packet(true));
+        out.extend_from_slice(&self.build_pmt_packet(true));
+        let pes_len = u16::try_from(samples.len()).expect("hub child frame fits u16");
+        let pes = build_audio_pes(Some(pts_90khz), samples, Some(pes_len));
+        self.packetize_pes(&pes, &mut out);
+        assert_eq!(
+            out.len(),
+            HUB_CHILD_TALKBACK_GROUP_BYTES,
+            "hub-child talkback group must be exactly 1504 bytes"
+        );
+        Ok(out)
     }
 
     /// Muxes one audio frame into 188-byte MPEG-TS PES packets with optional 90 kHz PTS.
@@ -840,8 +1005,13 @@ impl TsMuxer {
         if samples.is_empty() || samples.len() > MEDIA_PART_MAX / 2 {
             return Err(Error::new(ErrorKind::InvalidInput));
         }
-        let pes = build_audio_pes(pts_90khz, samples);
-        let mut out = Vec::new();
+        let pes = build_audio_pes(pts_90khz, samples, None);
+        let mut out = Vec::with_capacity(pes.len() + TS_PACKET_LEN);
+        self.packetize_pes(&pes, &mut out);
+        Ok(out)
+    }
+
+    fn packetize_pes(&mut self, pes: &[u8], out: &mut Vec<u8>) {
         let mut offset = 0usize;
         while offset < pes.len() {
             let first = offset == 0;
@@ -868,10 +1038,9 @@ impl TsMuxer {
             out.extend_from_slice(&pkt);
             offset += take;
         }
-        Ok(out)
     }
 
-    fn build_pat_packet(&mut self) -> [u8; TS_PACKET_LEN] {
+    fn build_pat_packet(&mut self, zero_crc: bool) -> [u8; TS_PACKET_LEN] {
         let mut pkt = [0xFFu8; TS_PACKET_LEN];
         let cc = self.pat_cc;
         self.pat_cc = (self.pat_cc + 1) & 0x0F;
@@ -889,12 +1058,12 @@ impl TsMuxer {
         pkt[14] = 0x01; // program 1
         pkt[15] = 0xE0 | ((self.pmt_pid >> 8) as u8 & 0x1F);
         pkt[16] = (self.pmt_pid & 0xFF) as u8;
-        let crc = mpeg_crc32(&pkt[5..17]);
+        let crc = if zero_crc { 0 } else { mpeg_crc32(&pkt[5..17]) };
         pkt[17..21].copy_from_slice(&crc.to_be_bytes());
         pkt
     }
 
-    fn build_pmt_packet(&mut self) -> [u8; TS_PACKET_LEN] {
+    fn build_pmt_packet(&mut self, zero_crc: bool) -> [u8; TS_PACKET_LEN] {
         let mut pkt = [0xFFu8; TS_PACKET_LEN];
         let cc = self.pmt_cc;
         self.pmt_cc = (self.pmt_cc + 1) & 0x0F;
@@ -914,8 +1083,8 @@ impl TsMuxer {
         pkt[6] = 0xB0 | ((section_len >> 8) as u8 & 0x0F);
         pkt[7] = (section_len & 0xFF) as u8;
         pkt[8..13].copy_from_slice(&[0x00, 0x01, 0xC1, 0x00, 0x00]);
-        pkt[13] = 0xE0 | ((self.audio_pid >> 8) as u8 & 0x1F);
-        pkt[14] = (self.audio_pid & 0xFF) as u8;
+        pkt[13] = 0xE0 | ((self.pcr_pid >> 8) as u8 & 0x1F);
+        pkt[14] = (self.pcr_pid & 0xFF) as u8;
         pkt[15] = 0xF0;
         pkt[16] = 0x00; // program_info_length = 0
         pkt[17] = stream_type;
@@ -925,16 +1094,25 @@ impl TsMuxer {
         pkt[21] = u8::try_from(desc.len()).expect("descriptor len fits u8");
         pkt[22..22 + desc.len()].copy_from_slice(desc);
         let crc_start = 22 + desc.len();
-        let crc = mpeg_crc32(&pkt[5..crc_start]);
+        let crc = if zero_crc {
+            0
+        } else {
+            mpeg_crc32(&pkt[5..crc_start])
+        };
         pkt[crc_start..crc_start + 4].copy_from_slice(&crc.to_be_bytes());
         pkt
     }
 }
 
-fn build_audio_pes(pts_90khz: Option<u64>, payload: &[u8]) -> Vec<u8> {
+fn build_audio_pes(
+    pts_90khz: Option<u64>,
+    payload: &[u8],
+    explicit_pes_len: Option<u16>,
+) -> Vec<u8> {
     let opt_len: usize = if pts_90khz.is_some() { 5 } else { 0 };
     let pes_payload_len = 3 + opt_len + payload.len();
-    let pes_len_field = u16::try_from(pes_payload_len).unwrap_or(0);
+    let pes_len_field =
+        explicit_pes_len.unwrap_or_else(|| u16::try_from(pes_payload_len).unwrap_or(0));
     let mut pes = Vec::with_capacity(9 + opt_len + payload.len());
     pes.extend_from_slice(&[0x00, 0x00, 0x01, 0xC0]);
     pes.extend_from_slice(&pes_len_field.to_be_bytes());

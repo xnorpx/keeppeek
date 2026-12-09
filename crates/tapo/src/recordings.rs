@@ -248,6 +248,7 @@ pub fn build_sdvod_stream_params(
         device_id: device_id.map(str::to_owned),
         player_id: Some(player_id.to_owned()),
         stream_type: Some("sdvod".to_owned()),
+        talk_mode: None,
         start_time: Some(start_time_secs),
     })
 }

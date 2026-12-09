@@ -425,23 +425,62 @@ impl fmt::Debug for KeyExchangeParams {
     }
 }
 
+/// Parses an `encrypt_type` challenge or `Key-Exchange` parameter into a [`HashAlgorithm`].
+///
+/// Recognizes quoted or unquoted `encrypt_type="3"` / `encrypt_type=3` as SHA-256 and
+/// explicit MD5 values (`"0"`, `"1"`, `"2"`) as MD5; returns `None` when absent.
+#[must_use]
+pub fn parse_encrypt_type_param(header: &str) -> Option<HashAlgorithm> {
+    for token in header.split([',', ';', ' ', '\t']) {
+        let Some((key, raw_val)) = token.trim().split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("encrypt_type") {
+            continue;
+        }
+        let val = raw_val.trim().trim_matches('"');
+        if val == "3" {
+            return Some(HashAlgorithm::Sha256);
+        }
+        if matches!(val, "0" | "1" | "2") {
+            return Some(HashAlgorithm::Md5);
+        }
+    }
+    None
+}
+
 /// Parses a port 8800 `Key-Exchange` header and rejects `"none"` (CVE-2022-37255).
+///
+/// Defaults `encrypt_type` to MD5 when omitted; use [`parse_key_exchange_with_fallback`]
+/// when the `401 WWW-Authenticate` challenge already negotiated an algorithm.
 ///
 /// # Errors
 /// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or
 /// [`ErrorKind::MalformedResponse`] if `nonce` is missing or empty.
 pub fn parse_key_exchange(header: &str) -> Result<KeyExchangeParams, Error> {
+    parse_key_exchange_with_fallback(header, HashAlgorithm::Md5)
+}
+
+/// Parses a port 8800 `Key-Exchange` header, falling back to `fallback` if `encrypt_type` is omitted.
+///
+/// # Errors
+/// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or
+/// [`ErrorKind::MalformedResponse`] if `nonce` is missing or empty.
+pub fn parse_key_exchange_with_fallback(
+    header: &str,
+    fallback: HashAlgorithm,
+) -> Result<KeyExchangeParams, Error> {
     let trimmed = header.trim();
     if !trimmed.is_empty() && !trimmed.contains('=') {
         return Ok(KeyExchangeParams {
             nonce: trimmed.trim_matches('"').to_owned(),
             username: "admin".to_owned(),
-            algorithm: HashAlgorithm::Md5,
+            algorithm: fallback,
         });
     }
     let mut nonce: Option<String> = None;
     let mut username: Option<String> = None;
-    let mut algorithm = HashAlgorithm::Md5;
+    let mut algorithm = fallback;
 
     for token in header.split([',', ' ']) {
         let token = token.trim();
@@ -455,9 +494,11 @@ pub fn parse_key_exchange(header: &str) -> Result<KeyExchangeParams, Error> {
                 return Err(Error::new(ErrorKind::InvalidMediaSecret));
             }
             "username" if !val.is_empty() => username = Some(val.to_owned()),
-            "encrypt_type" if val == "3" => algorithm = HashAlgorithm::Sha256,
             _ => {}
         }
+    }
+    if let Some(explicit) = parse_encrypt_type_param(header) {
+        algorithm = explicit;
     }
 
     let nonce = nonce.ok_or_else(|| Error::new(ErrorKind::MalformedResponse))?;

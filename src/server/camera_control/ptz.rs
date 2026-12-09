@@ -139,6 +139,15 @@ pub(in crate::server) fn handle_ptz(
     session_id: SessionId,
     command: proto::PtzCommand,
 ) -> Result<control_ok::Result, ControlCommandError> {
+    super::super::camera_access::for_session(state, session_id)?;
+    handle_ptz_authorized(state, session_id, command)
+}
+
+pub(in crate::server) fn handle_ptz_authorized(
+    state: &ServerState,
+    session_id: SessionId,
+    command: proto::PtzCommand,
+) -> Result<control_ok::Result, ControlCommandError> {
     if state
         .privacy
         .decision(&command.source_id, chrono::Utc::now())
@@ -165,7 +174,6 @@ pub(in crate::server) fn handle_ptz(
             "another PTZ command is in progress",
         )
     })?;
-    super::super::camera_access::for_session(state, session_id)?;
     let camera = resolve_ptz_camera(state, &owners, &command.source_id, &action)?;
     if !matches!(action, proto::ptz_command::Action::Stop(_)) && !ptz_capability(&camera).supported
     {
@@ -454,6 +462,31 @@ pub(in crate::server) fn stop_for_privacy(state: &ServerState, source_id: &str) 
     false
 }
 
+/// Stops PTZ motion for `source_id` on behalf of MCP regardless of which session held ownership.
+pub(in crate::server) fn mcp_force_stop(
+    state: &ServerState,
+    source_id: &str,
+) -> Result<(), ControlCommandError> {
+    let mut owners = state.ptz_owners.try_lock().map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "another PTZ command is in progress",
+        )
+    })?;
+    let camera = owners
+        .get(source_id)
+        .map(|owner| owner.camera.clone())
+        .or_else(|| state.camera(source_id))
+        .ok_or_else(|| {
+            ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
+        })?;
+    if !super::available(&camera) {
+        return Err(unavailable("PTZ transport is unavailable"));
+    }
+    stop_action(&mut owners, &camera)
+}
+
 fn unavailable(message: &str) -> ControlCommandError {
     ControlCommandError::new(proto::ErrorCode::Unavailable, 502, message)
 }
@@ -492,7 +525,7 @@ mod tests {
     fn tapo_hold_max_deadline_stops_and_rejects_privacy_synchronously() {
         let fake = test_tapo::FakeTapo::builder()
             .profile(test_tapo::DeviceProfile::ptz())
-            .credentials("test", "test")
+            .credentials("admin", "test")
             .endpoint_reply("do", test_tapo::Reply::raw(br#"{"error_code":0}"#.to_vec()))
             .start()
             .unwrap();
@@ -520,7 +553,7 @@ mod tests {
 
         let blocked = test_tapo::FakeTapo::builder()
             .profile(test_tapo::DeviceProfile::ptz())
-            .credentials("test", "test")
+            .credentials("admin", "test")
             .endpoint_reply(
                 "do",
                 test_tapo::Reply::raw(br#"{"error_code":-64324}"#.to_vec()),

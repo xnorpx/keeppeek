@@ -12,19 +12,30 @@
 	import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
 	import MinusIcon from '@lucide/svelte/icons/minus';
 	import PlusIcon from '@lucide/svelte/icons/plus';
+	import XIcon from '@lucide/svelte/icons/x';
 
 	type Props = {
 		cameraId: string;
 		commandAvailable: boolean;
 		reason: string | null;
-		variant?: 'desktop' | 'mobile' | 'paper';
+		variant?: 'desktop' | 'mobile' | 'paper' | 'overlay';
+		zoomSupported?: boolean;
+		onclose?: () => void;
 	};
 
-	let { cameraId, commandAvailable, reason, variant = 'desktop' }: Props = $props();
+	let {
+		cameraId,
+		commandAvailable,
+		reason,
+		variant = 'desktop',
+		zoomSupported = true,
+		onclose
+	}: Props = $props();
 	const controlClient = useControlClient();
 	let presets = $state.raw<PtzPreset[]>([]);
 	let ptzError = $state<string | null>(null);
 	let loadingPresets = $state(false);
+	let moving = false;
 	const directions = [
 		{
 			label: 'Move up-left',
@@ -113,21 +124,33 @@
 	async function startPtz(movement: { pan: number; tilt: number; zoom: number }): Promise<void> {
 		if (!commandAvailable) return;
 		ptzError = null;
+		moving = true;
 		try {
 			await controlClient.movePtz(cameraId, movement);
 		} catch (cause) {
+			moving = false;
 			ptzError = errorMessage(cause, 'PTZ movement failed.');
 		}
 	}
 
 	async function stopPtz(): Promise<void> {
 		if (!commandAvailable) return;
+		moving = false;
 		try {
 			await controlClient.stopPtz(cameraId);
 		} catch (cause) {
 			ptzError = errorMessage(cause, 'PTZ stop failed.');
 		}
 	}
+
+	$effect(() => {
+		const activeCameraId = cameraId;
+		return () => {
+			if (!moving) return;
+			moving = false;
+			void controlClient.stopPtz(activeCameraId).catch(() => {});
+		};
+	});
 
 	function handlePointerDown(
 		event: PointerEvent,
@@ -177,9 +200,103 @@
 		? 'flex flex-col border-t border-hairline p-4 lg:border-t-0 lg:border-l'
 		: variant === 'paper'
 			? 'flex h-[394px] w-[410px] shrink-0 flex-col gap-4 rounded-lg border border-hairline bg-surface p-[18px] [font-synthesis:none]'
-			: 'flex flex-col'}
+			: variant === 'overlay'
+				? 'flex w-52 flex-col gap-2.5 rounded-md border border-hairline-strong bg-surface/95 p-3 text-foreground shadow-lg backdrop-blur-md'
+				: 'flex flex-col'}
 >
-	{#if variant === 'paper'}
+	{#if variant === 'overlay'}
+		<div class="flex items-center justify-between gap-2">
+			<span class="text-xs font-semibold tracking-wide">PTZ</span>
+			{#if onclose}
+				<button
+					type="button"
+					class="grid size-6 place-items-center rounded-xs text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					aria-label="Close PTZ controls"
+					onclick={onclose}
+				>
+					<XIcon class="size-3.5" />
+				</button>
+			{/if}
+		</div>
+		<div class="mx-auto grid grid-cols-3 grid-rows-3 gap-1">
+			{#each directions as direction (direction.label)}
+				{#if direction.movement}
+					<button
+						type="button"
+						class="grid size-10 place-items-center rounded-sm border border-hairline-strong bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {direction.position}"
+						aria-label={direction.label}
+						disabled={!commandAvailable}
+						onpointerdown={(event) => handlePointerDown(event, direction.movement)}
+						onpointerup={handlePointerEnd}
+						onpointercancel={handlePointerEnd}
+						onkeydown={(event) => handlePtzKeydown(event, direction.movement)}
+						onkeyup={handlePtzKeyup}
+					>
+						<direction.icon class="size-4" />
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="grid size-10 place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {direction.position}"
+						aria-label={direction.label}
+						disabled={!commandAvailable}
+						onclick={() => void stopPtz()}
+					>
+						<direction.icon class="size-4" />
+					</button>
+				{/if}
+			{/each}
+		</div>
+		{#if zoomSupported}
+			<div class="grid grid-cols-2 gap-1.5">
+				<button
+					type="button"
+					class="inline-flex h-8 items-center justify-center gap-1 rounded-sm border border-hairline-strong bg-raised px-2 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+					aria-label="Zoom out"
+					onpointerdown={(event) => handlePointerDown(event, { pan: 0, tilt: 0, zoom: -1 })}
+					onpointerup={handlePointerEnd}
+					onpointercancel={handlePointerEnd}
+					onkeydown={(event) => handlePtzKeydown(event, { pan: 0, tilt: 0, zoom: -1 })}
+					onkeyup={handlePtzKeyup}
+					disabled={!commandAvailable}
+				>
+					<MinusIcon class="size-3.5" />Out
+				</button>
+				<button
+					type="button"
+					class="inline-flex h-8 items-center justify-center gap-1 rounded-sm border border-hairline-strong bg-raised px-2 text-xs disabled:cursor-not-allowed disabled:opacity-45"
+					aria-label="Zoom in"
+					onpointerdown={(event) => handlePointerDown(event, { pan: 0, tilt: 0, zoom: 1 })}
+					onpointerup={handlePointerEnd}
+					onpointercancel={handlePointerEnd}
+					onkeydown={(event) => handlePtzKeydown(event, { pan: 0, tilt: 0, zoom: 1 })}
+					onkeyup={handlePtzKeyup}
+					disabled={!commandAvailable}
+				>
+					<PlusIcon class="size-3.5" />In
+				</button>
+			</div>
+		{/if}
+		{#if !commandAvailable && reason}
+			<p class="text-2xs leading-4 text-text-muted">{reason}</p>
+		{:else if presets.length > 0}
+			<div class="border-t border-hairline pt-2">
+				<p class="text-2xs font-medium text-text-muted">Presets</p>
+				<div class="mt-1 flex flex-wrap gap-1">
+					{#each presets.slice(0, 6) as preset (preset.id)}
+						<button
+							type="button"
+							class="rounded-sm border border-hairline-strong bg-raised px-2 py-1 text-2xs hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							onclick={() => void gotoPreset(preset)}
+						>
+							{preset.name}
+						</button>
+					{/each}
+				</div>
+			</div>
+		{/if}
+		{#if ptzError}<p class="text-2xs text-destructive" role="alert">{ptzError}</p>{/if}
+	{:else if variant === 'paper'}
 		<div class="flex h-[18px] shrink-0 items-center gap-2.5">
 			<h3 class="text-[15px] leading-[18px] font-semibold">Manual control</h3>
 			<span

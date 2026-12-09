@@ -8,12 +8,13 @@
 use super::{
     AuthenticatedApiRequest, CameraSettingsUpdate, ControlCommandError,
     MAX_NOTIFICATION_RULE_JSON_BYTES, ServerState, api_status, authenticate_api_bearer,
-    authenticated_api_request, camera_access, camera_configuration_revision, configuration,
-    current_config, delete_camera_settings, get_logging_settings, logging, mcp_camera_debug,
-    mcp_catalog_probe, mcp_device_settings, mcp_diagnostics, mcp_schemas, mcp_secret_handoff,
-    mcp_snapshot, notification_command_error, proto_notification_rule_record, record_access_audit,
-    restore_notification_destinations, runtime_configuration, save_camera_settings, server_health,
-    server_health_status, service_error, state_store, unix_time_ms, validate_client_id,
+    authenticated_api_request, camera_access, camera_configuration_revision, camera_control,
+    configuration, current_config, delete_camera_settings, get_logging_settings, logging,
+    mcp_camera_debug, mcp_catalog_probe, mcp_device_settings, mcp_diagnostics, mcp_schemas,
+    mcp_secret_handoff, mcp_snapshot, notification_command_error, proto_notification_rule_record,
+    record_access_audit, restore_notification_destinations, runtime_configuration,
+    save_camera_settings, server_health, server_health_status, service_error, state_store,
+    unix_time_ms, validate_client_id,
 };
 use crate::{
     access::AccessRole,
@@ -56,6 +57,9 @@ const MAX_LOG_SEARCH_LIMIT: usize = 200;
 const READ_ARTIFACT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const PROFILE_ACTIVE_SCHEMA: &str = "keeppeek.runtime-profiles.active.v1";
 const PROFILE_SELECT_SCHEMA: &str = "keeppeek.runtime-profiles.select.v2";
+const MCP_PTZ_SESSION_ID: SessionId = SessionId::from_u64(u64::MAX);
+const MCP_PTZ_DURATION_MIN_MS: u64 = 100;
+const MCP_PTZ_DURATION_MAX_MS: u64 = 5_000;
 
 #[derive(Clone, Default)]
 struct CachedSecrets {
@@ -950,6 +954,7 @@ fn dispatch_onboarding_or_write_tool(
         "update_camera_device_settings" => {
             tool_update_camera_device_settings(ctx, args).map(|r| (r, false))
         }
+        "control_camera_ptz" => tool_control_camera_ptz(ctx, args).map(|r| (r, false)),
         "camera_debugging" => tool_camera_debugging(ctx, args),
         "apply_configuration_plan" => tool_apply_configuration_plan(ctx, args).map(|r| (r, false)),
         "update_runtime_configuration" => {
@@ -1126,6 +1131,264 @@ fn tool_update_camera_device_settings(
     )
     .map_err(ToolError::from_control)?;
     Ok(ToolCallResult::json(payload))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlCameraPtzArgs {
+    camera_id: String,
+    action: String,
+    #[serde(default)]
+    pan: Option<f32>,
+    #[serde(default)]
+    tilt: Option<f32>,
+    #[serde(default)]
+    zoom: Option<f32>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    preset_id: Option<u32>,
+}
+
+fn tool_control_camera_ptz(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
+    let parsed: ControlCameraPtzArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid control_camera_ptz args: {error}"))
+    })?;
+    let camera_id = parsed.camera_id.trim();
+    if camera_id.is_empty() || camera_id.len() > 256 {
+        return Err(ToolError::invalid_params(
+            "control_camera_ptz camera_id must be 1 to 256 characters",
+        ));
+    }
+    let result = match parsed.action.as_str() {
+        "status" => {
+            ctx.require_admin()?;
+            ptz_status_response(ctx, camera_id)
+        }
+        "list_presets" => {
+            ctx.require_admin()?;
+            ptz_list_presets_response(ctx, camera_id)
+        }
+        "move" => {
+            ctx.require_write()?;
+            ptz_move_response(ctx, camera_id, &parsed)
+        }
+        "stop" => {
+            ctx.require_write()?;
+            ptz_stop_response(ctx, camera_id)
+        }
+        "goto_preset" => {
+            ctx.require_write()?;
+            ptz_goto_preset_response(ctx, camera_id, parsed.preset_id)
+        }
+        other => {
+            return Err(ToolError::invalid_params(format!(
+                "unsupported control_camera_ptz action: {other}"
+            )));
+        }
+    };
+    match result {
+        Ok(payload) => {
+            ctx.audit("mcp_control_camera_ptz", Some(camera_id), "success");
+            Ok(ToolCallResult::json(payload))
+        }
+        Err(error) => {
+            if ctx.is_admin() {
+                ctx.audit("mcp_control_camera_ptz", Some(camera_id), "failed");
+            }
+            Err(error)
+        }
+    }
+}
+
+fn ptz_status_response(ctx: &McpContext<'_>, camera_id: &str) -> Result<Value, ToolError> {
+    let camera = ctx.state.camera(camera_id).ok_or_else(|| {
+        ToolError::from_control(ControlCommandError::new(
+            proto::ErrorCode::NotFound,
+            404,
+            "camera not found",
+        ))
+    })?;
+    let cap = camera_control::ptz_capability(&camera);
+    let privacy_active = ctx
+        .state
+        .privacy
+        .decision(&camera.info.id, chrono::Utc::now())
+        .map_err(|_| {
+            ToolError::from_control(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                "camera privacy policy could not be evaluated",
+            ))
+        })?
+        .0;
+    Ok(json!({
+        "camera_id": camera.info.id,
+        "action": "status",
+        "transport": camera_control::ptz_transport_label(&camera),
+        "privacy_active": privacy_active,
+        "capabilities": {
+            "supported": cap.supported,
+            "continuous": cap.continuous,
+            "zoom": cap.zoom,
+            "presets": cap.presets,
+            "relative": cap.relative,
+        },
+    }))
+}
+
+fn ptz_list_presets_response(ctx: &McpContext<'_>, camera_id: &str) -> Result<Value, ToolError> {
+    let transport = ctx
+        .state
+        .camera(camera_id)
+        .map(|cam| camera_control::ptz_transport_label(&cam))
+        .unwrap_or("none");
+    let outcome = camera_control::handle_ptz_authorized(
+        ctx.state,
+        MCP_PTZ_SESSION_ID,
+        proto::PtzCommand {
+            source_id: camera_id.to_owned(),
+            action: Some(proto::ptz_command::Action::ListPresets(
+                proto::PtzPresetList {},
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    let presets = match outcome {
+        super::control_ok::Result::PtzResult(res) => res
+            .presets
+            .into_iter()
+            .map(|preset| json!({ "id": preset.preset_id, "name": preset.name }))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    Ok(json!({
+        "camera_id": camera_id,
+        "action": "list_presets",
+        "transport": transport,
+        "presets": presets,
+    }))
+}
+
+fn validate_ptz_axis(name: &str, value: Option<f32>) -> Result<f32, ToolError> {
+    let axis = value.unwrap_or(0.0);
+    if !axis.is_finite() || !(-1.0..=1.0).contains(&axis) {
+        return Err(ToolError::invalid_params(format!(
+            "control_camera_ptz {name} must be finite within [-1.0, 1.0]"
+        )));
+    }
+    Ok(axis)
+}
+
+fn ptz_move_response(
+    ctx: &McpContext<'_>,
+    camera_id: &str,
+    args: &ControlCameraPtzArgs,
+) -> Result<Value, ToolError> {
+    let pan = validate_ptz_axis("pan", args.pan)?;
+    let tilt = validate_ptz_axis("tilt", args.tilt)?;
+    let zoom = validate_ptz_axis("zoom", args.zoom)?;
+    if pan == 0.0 && tilt == 0.0 && zoom == 0.0 {
+        return Err(ToolError::invalid_params(
+            "control_camera_ptz move requires non-zero pan, tilt, or zoom",
+        ));
+    }
+    if let Some(ms) = args.duration_ms
+        && !(MCP_PTZ_DURATION_MIN_MS..=MCP_PTZ_DURATION_MAX_MS).contains(&ms)
+    {
+        return Err(ToolError::invalid_params(format!(
+            "control_camera_ptz duration_ms must be between {MCP_PTZ_DURATION_MIN_MS} and {MCP_PTZ_DURATION_MAX_MS}"
+        )));
+    }
+    let transport = ctx
+        .state
+        .camera(camera_id)
+        .map(|cam| camera_control::ptz_transport_label(&cam))
+        .unwrap_or("none");
+    camera_control::handle_ptz_authorized(
+        ctx.state,
+        MCP_PTZ_SESSION_ID,
+        proto::PtzCommand {
+            source_id: camera_id.to_owned(),
+            action: Some(proto::ptz_command::Action::Continuous(
+                proto::PtzContinuous { pan, tilt, zoom },
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    let stopped = if let Some(ms) = args.duration_ms {
+        let sleep_budget =
+            Duration::from_millis(ms).min(ctx.deadline.saturating_duration_since(Instant::now()));
+        if !sleep_budget.is_zero() {
+            std::thread::sleep(sleep_budget);
+        }
+        camera_control::mcp_force_stop(ctx.state, camera_id).map_err(ToolError::from_control)?;
+        true
+    } else {
+        false
+    };
+    Ok(json!({
+        "camera_id": camera_id,
+        "action": "move",
+        "transport": transport,
+        "pan": pan,
+        "tilt": tilt,
+        "zoom": zoom,
+        "duration_ms": args.duration_ms,
+        "stopped": stopped,
+    }))
+}
+
+fn ptz_stop_response(ctx: &McpContext<'_>, camera_id: &str) -> Result<Value, ToolError> {
+    let transport = ctx
+        .state
+        .camera(camera_id)
+        .map(|cam| camera_control::ptz_transport_label(&cam))
+        .unwrap_or("none");
+    camera_control::mcp_force_stop(ctx.state, camera_id).map_err(ToolError::from_control)?;
+    Ok(json!({
+        "camera_id": camera_id,
+        "action": "stop",
+        "transport": transport,
+        "stopped": true,
+    }))
+}
+
+fn ptz_goto_preset_response(
+    ctx: &McpContext<'_>,
+    camera_id: &str,
+    preset_id: Option<u32>,
+) -> Result<Value, ToolError> {
+    let preset_id = preset_id.ok_or_else(|| {
+        ToolError::invalid_params("control_camera_ptz goto_preset requires preset_id")
+    })?;
+    if preset_id == 0 || preset_id > u32::from(u16::MAX) {
+        return Err(ToolError::invalid_params(
+            "control_camera_ptz preset_id must be between 1 and 65535",
+        ));
+    }
+    let transport = ctx
+        .state
+        .camera(camera_id)
+        .map(|cam| camera_control::ptz_transport_label(&cam))
+        .unwrap_or("none");
+    camera_control::handle_ptz_authorized(
+        ctx.state,
+        MCP_PTZ_SESSION_ID,
+        proto::PtzCommand {
+            source_id: camera_id.to_owned(),
+            action: Some(proto::ptz_command::Action::GotoPreset(
+                proto::PtzPresetGoto { preset_id },
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    Ok(json!({
+        "camera_id": camera_id,
+        "action": "goto_preset",
+        "transport": transport,
+        "preset_id": preset_id,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4303,7 +4566,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 30);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4329,6 +4592,7 @@ display_name = "Front Door"
             "get_secret_entry_status",
             "get_camera_device_settings",
             "update_camera_device_settings",
+            "control_camera_ptz",
             "camera_debugging",
             "apply_configuration_plan",
             "update_runtime_configuration",
@@ -7412,5 +7676,154 @@ display_name = "Front Door"
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_control_camera_ptz_supports_actions_and_enforces_gates() {
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ptz())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let (_dir, state, router_tx) = temp_config_fixture(
+            McpConfig {
+                enabled: true,
+                allow_writes: true,
+                ..McpConfig::default()
+            },
+            "PTZ-MCP-SENTINEL",
+        );
+        let ptz_cfg = crate::cameras::CameraConfig {
+            ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            name: Some("Dahua PTZ".to_owned()),
+            display_name: None,
+            manufacturer: Some("Dahua".to_owned()),
+            username: "test".to_owned(),
+            password: "test".to_owned(),
+            onvif_port: None,
+            http_port: Some(port),
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Auto,
+            transport: CameraTransport::Tcp,
+            events: Default::default(),
+            record_generic_motion_events: false,
+            recording_mode: CameraRecordingMode::Sub,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: EventRecordingStream::Sub,
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: None,
+        };
+        state.upsert_camera(super::super::camera_entry(&ptz_cfg, None));
+        state.probe_dahua_capabilities(ptz_cfg.ip);
+
+        let call = |args: Value, extra_headers: Vec<(&str, &str)>| {
+            let headers = extra_headers
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            super::super::handle_request(
+                &mcp_post_request(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": { "name": "control_camera_ptz", "arguments": args }
+                    }),
+                    headers,
+                    "127.0.0.1:50000",
+                ),
+                &router_tx,
+                &state,
+            )
+        };
+
+        let status = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "status" }),
+            Vec::new(),
+        ));
+        assert_eq!(status["result"]["structuredContent"]["transport"], "dahua");
+        assert_eq!(
+            status["result"]["structuredContent"]["capabilities"]["supported"],
+            true
+        );
+
+        let presets = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "list_presets" }),
+            Vec::new(),
+        ));
+        assert_eq!(
+            presets["result"]["structuredContent"]["presets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Read-only header blocks move/stop/goto_preset while permitting status/list_presets.
+        let ro_move = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5 }),
+            vec![(READ_ONLY_HEADER, "true")],
+        ));
+        assert_eq!(ro_move["error"]["code"], ERROR_FORBIDDEN);
+
+        let mv = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5, "tilt": 0.25 }),
+            Vec::new(),
+        ));
+        assert_eq!(mv["result"]["structuredContent"]["stopped"], false);
+
+        let stop = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "stop" }),
+            Vec::new(),
+        ));
+        assert_eq!(stop["result"]["structuredContent"]["stopped"], true);
+
+        let goto = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "goto_preset", "preset_id": 2 }),
+            Vec::new(),
+        ));
+        assert_eq!(goto["result"]["structuredContent"]["preset_id"], 2);
+
+        // Unsupported fixed camera rejects move.
+        let unsupported = read_response_json(call(
+            json!({ "camera_id": "192.0.2.10", "action": "move", "pan": 0.5 }),
+            Vec::new(),
+        ));
+        assert!(unsupported.get("error").is_some());
+
+        // Privacy mode blocks move.
+        state
+            .privacy
+            .replace_profile_overrides(BTreeMap::from([("127.0.0.1".to_owned(), true)]))
+            .unwrap();
+        let privacy_blocked = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5 }),
+            Vec::new(),
+        ));
+        assert!(privacy_blocked.get("error").is_some());
+        state
+            .privacy
+            .replace_profile_overrides(BTreeMap::new())
+            .unwrap();
+
+        // allow_writes = false blocks write PTZ actions.
+        let mut readonly_cfg = state.mcp.config();
+        readonly_cfg.allow_writes = false;
+        state.mcp.apply_live_config(readonly_cfg);
+        let denied = read_response_json(call(
+            json!({ "camera_id": "127.0.0.1", "action": "stop" }),
+            Vec::new(),
+        ));
+        assert_eq!(denied["error"]["code"], ERROR_FORBIDDEN);
+
+        let cmds = fake.ptz_commands();
+        assert_eq!(cmds[0].action, "start");
+        assert_eq!(cmds[1].action, "stop");
+        assert_eq!(cmds[2].code, "GotoPreset");
     }
 }

@@ -660,6 +660,57 @@ pub fn probe_rtsp_video(
     anyhow::bail!("RTSP endpoint ended before delivering a video keyframe")
 }
 
+pub fn capture_rtsp_jpeg_frame(
+    rtsp_url: &str,
+    username: &str,
+    password: &str,
+    transport: RtspTransport,
+    deadline: Instant,
+    shutdown: &Shutdown,
+) -> anyhow::Result<Vec<u8>> {
+    const MAX_ITEMS: usize = 16;
+    const MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
+    let mut url = Url::parse(rtsp_url)?;
+    url.set_username("").ok();
+    url.set_password(None).ok();
+    let mut driver = BlockingRtsp::describe_with_options(
+        url,
+        Credentials {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        },
+        shutdown.clone(),
+        Some(deadline),
+        retina::client::UnknownRtcpSsrcPolicy::DropPackets,
+    )?;
+    let jpeg_stream = driver
+        .streams()
+        .iter()
+        .position(|stream| {
+            matches!(stream.media(), "video" | "image")
+                && stream.encoding_name().eq_ignore_ascii_case("jpeg")
+        })
+        .ok_or_else(|| anyhow::anyhow!("RTSP endpoint did not describe a JPEG stream"))?;
+    driver.setup(jpeg_stream, transport)?;
+    driver.play()?;
+    for _ in 0..MAX_ITEMS {
+        let Some(item) = driver.next_item(shutdown, Some(deadline))? else {
+            break;
+        };
+        if let CodecItem::VideoFrame(frame) = item {
+            let bytes = frame.into_data();
+            anyhow::ensure!(
+                !bytes.is_empty() && bytes.len() <= MAX_JPEG_BYTES,
+                "RTSP JPEG frame size {} exceeds bounds",
+                bytes.len()
+            );
+            crate::storage::events::jpeg_dimensions(&bytes)?;
+            return Ok(bytes);
+        }
+    }
+    anyhow::bail!("RTSP JPEG stream ended before delivering a valid JPEG frame")
+}
+
 #[derive(Debug, Clone)]
 pub enum VendorTalkback {
     Hikvision { channel: u32 },

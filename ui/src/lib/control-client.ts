@@ -2356,11 +2356,19 @@ export class ControlClient {
 		);
 	}
 
-	async setMotionDetection(sourceId: string, enabled: boolean): Promise<MotionDetection> {
+	async setMotionDetection(
+		sourceId: string,
+		enabled: boolean,
+		detectionType?: string
+	): Promise<MotionDetection> {
 		const command = create(CameraControlCommandSchema, {
 			action: {
 				case: 'setMotionDetection',
-				value: create(SetMotionDetectionSchema, { sourceId, enabled })
+				value: create(SetMotionDetectionSchema, {
+					sourceId,
+					enabled,
+					...(detectionType ? { detectionType } : {})
+				})
 			}
 		});
 		const result = await this.request({ case: 'cameraControlCommand', value: command });
@@ -5863,11 +5871,19 @@ function protoExportEventSeed(
 }
 
 function motionDetection(result: MotionDetectionResult): MotionDetection {
+	const detections = result.detections.map((item) => ({
+		detection_type: item.detectionType,
+		supported: item.supported,
+		controllable: item.controllable,
+		enabled: item.enabled ?? null,
+		error: item.error ?? null
+	}));
 	return {
 		supported: result.supported,
 		controllable: result.controllable,
 		enabled: result.enabled ?? null,
-		error: result.error ?? null
+		error: result.error ?? null,
+		...(detections.length > 0 ? { detections } : {})
 	};
 }
 
@@ -6095,6 +6111,9 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 			asset_id: asset.assetId,
 			display_name: asset.displayName
 		}));
+		const eventTypes = (live?.eventTypes ?? [])
+			.map((eventType) => eventType.eventType.trim())
+			.filter(Boolean);
 		return {
 			id: camera.sourceId,
 			ip: camera.ip ?? camera.sourceId,
@@ -6124,6 +6143,7 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 				two_way_audio: camera.deviceCapabilities?.twoWayAudio ?? false,
 				...(doorbell ? { doorbell } : {})
 			},
+			...(eventTypes.length > 0 ? { event_types: eventTypes } : {}),
 			...(quickReplies.length > 0 ? { quick_replies: quickReplies } : {}),
 			...(chimes.length > 0 ? { chimes } : {}),
 			...(camera.groupIds.length > 0 ? { group_ids: [...camera.groupIds] } : {}),

@@ -183,3 +183,83 @@ fn resync_bounds_corrupt_bytes_and_muxer_round_trips() {
     assert_eq!(samples[0].pts_90khz, Some(180_000));
     assert_eq!(samples[0].data, vec![0x11, 0x22, 0x33, 0x44]);
 }
+
+#[test]
+fn recovers_from_isolated_corrupt_adaptation_and_handles_alternating_silence_and_opus_au() {
+    // Reproduces go2rtc #383, #2347, #2140, and #1914.
+    let mut stream = build_pat_pmt(&[
+        (0x24, 0x0100, &[]),
+        (0x06, 0x0101, &[0x05, 0x04, b'O', b'p', b'u', b's']),
+    ]);
+
+    // 1. Corrupt TS packet (adaptation_field_length = 220 > 183): skipped, does not abort stream!
+    let mut bad_adapt = [0xFFu8; TS_PACKET_LEN];
+    bad_adapt[0..5].copy_from_slice(&[0x47, 0x01, 0x00, 0x30, 220]);
+    stream.extend_from_slice(&bad_adapt);
+
+    // 2. Valid H.265 keyframe containing an empty PREFIX_SEI_NUT (NAL 39, length 2) that must be stripped (#1914).
+    let mut h265_au = Vec::new();
+    h265_au.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60]);
+    h265_au.extend_from_slice(&[0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03]);
+    h265_au.extend_from_slice(&[0, 0, 0, 1, 0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40]);
+    h265_au.extend_from_slice(&[0, 0, 0, 1, 0x4e, 0x01]); // empty NALU type 39
+    h265_au.extend_from_slice(&[0, 0, 0, 1, 0x26, 0x01, 0xaf, 0x06]);
+    let pes_v = build_pes(0xE0, Some(90_000), &h265_au);
+    stream.extend_from_slice(&make_ts_packet(0x0100, true, 0, &pes_v));
+
+    // 3. ETSI TS 103 441 Opus AU header (0x7FE0, size = 4, raw Opus = [0xF8, 0xAA, 0xBB, 0xCC]).
+    let opus_au = [0x7F, 0xE0, 0x04, 0xF8, 0xAA, 0xBB, 0xCC];
+    let pes_o = build_pes(0xBD, Some(90_000), &opus_au);
+    stream.extend_from_slice(&make_ts_packet(0x0101, true, 0, &pes_o));
+
+    let mut demux = TsDemuxer::new();
+    demux.push(&stream).unwrap();
+    let mut samples = demux.drain_samples().unwrap();
+    samples.extend(demux.finish());
+
+    assert_eq!(demux.diagnostics().corrupt_packets, 1);
+    let h265 = samples
+        .iter()
+        .find(|s| matches!(s.codec, SampleCodec::Video(_)))
+        .unwrap();
+    assert!(!h265.data.windows(6).any(|w| w == [0, 0, 0, 1, 0x4e, 0x01]));
+    let opus = samples
+        .iter()
+        .find(|s| matches!(s.codec, SampleCodec::Audio(AudioCodec::Opus)))
+        .unwrap();
+    assert_eq!(opus.data, vec![0xF8, 0xAA, 0xBB, 0xCC]);
+
+    // Alternating 0xD5/0x55 PCMA idle fill is detected as digital silence (#2347).
+    let mut silence_stream = build_pat_pmt(&[(0x90, 0x0101, &[])]);
+    let alt: Vec<u8> = (0..64)
+        .map(|i| if i % 2 == 0 { 0xD5 } else { 0x55 })
+        .collect();
+    silence_stream.extend_from_slice(&make_ts_packet(
+        0x0101,
+        true,
+        0,
+        &build_pes(0xC0, Some(100), &alt),
+    ));
+    let mut sil_demux = TsDemuxer::new();
+    sil_demux.push(&silence_stream).unwrap();
+    let sil_samples = sil_demux.drain_samples().unwrap();
+    assert_eq!(sil_samples.len(), 1);
+    assert!(sil_samples[0].is_digital_silence);
+    assert!(sil_demux.diagnostics().audio_present_but_silent());
+}
+
+#[test]
+fn fails_closed_after_repeated_corrupt_ts_packets() {
+    let mut stream = build_pat_pmt(&[(0x1B, 0x0100, &[])]);
+    let mut bad_adapt = [0xFFu8; TS_PACKET_LEN];
+    bad_adapt[0..5].copy_from_slice(&[0x47, 0x01, 0x00, 0x30, 220]);
+    for _ in 0..17 {
+        stream.extend_from_slice(&bad_adapt);
+    }
+    let mut demux = TsDemuxer::new();
+    demux.push(&stream).unwrap();
+    assert_eq!(
+        demux.drain_samples().unwrap_err().kind(),
+        ErrorKind::MalformedResponse
+    );
+}
