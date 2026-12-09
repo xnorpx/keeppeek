@@ -37,7 +37,7 @@ const recording = {
 	duration_ms: 40_000
 };
 
-function cursor(id: string) {
+function cursor(id: string, sourceId = 'front') {
 	let archive = (_value: boolean) => {};
 	let failure = (_message: string) => {};
 	let startup = (_event: { phase: 'metadata'; contentType: string }) => {};
@@ -45,7 +45,7 @@ function cursor(id: string) {
 	const url = URL.createObjectURL(new MediaSource());
 	const playback = {
 		id,
-		sourceId: 'front',
+		sourceId,
 		streamId: 'sub',
 		url,
 		anchorTimeMs: start,
@@ -1073,5 +1073,172 @@ it('keeps saved main preference selected on sub fallback so selecting Sub exact 
 		savePlaybackPreferences(window.localStorage, previous);
 		subCursor.dispose();
 		subSwitchCursor.dispose();
+	}
+});
+
+function markDecodedVideo(video: HTMLMediaElement) {
+	Object.defineProperty(video, 'readyState', {
+		configurable: true,
+		value: HTMLMediaElement.HAVE_CURRENT_DATA,
+		writable: true
+	});
+	Object.defineProperty(video, 'currentSrc', {
+		configurable: true,
+		value: video.src,
+		writable: true
+	});
+	Object.defineProperty(video, 'videoWidth', { configurable: true, value: 640 });
+	Object.defineProperty(video, 'videoHeight', { configurable: true, value: 360 });
+	video.dispatchEvent(new Event('resize'));
+	video.dispatchEvent(new Event('loadeddata'));
+}
+
+it('clears the previous camera video and switch frame when the next camera fails to open', async () => {
+	const original = window.location.href;
+	const underDeckCursor = cursor('under-deck-cursor', 'under-deck');
+	const open = vi.fn(async ({ sourceId }: { sourceId: string }) => {
+		if (sourceId === 'front-door') {
+			throw new Error('timestamp is unavailable');
+		}
+		return underDeckCursor.playback;
+	});
+	const underDeckRecording = {
+		...recording,
+		url: 'stored:under-deck:sub'
+	};
+	const frontDoorRecording = {
+		...recording,
+		url: 'stored:front-door:sub'
+	};
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{ id: 'under-deck', name: 'Under Deck', profiles: [{ stream: 'sub', encoding: 'H264' }] },
+			{ id: 'front-door', name: 'Front Door', profiles: [{ stream: 'sub', encoding: 'H264' }] }
+		],
+		getHealth: async () => null,
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async (sourceIds: string[]) => [
+			{
+				segments: [sourceIds[0] === 'front-door' ? frontDoorRecording : underDeckRecording],
+				events: []
+			}
+		],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: open
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=under-deck&stream=sub&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+		const initialVideo = document.querySelector('video');
+		if (!initialVideo) throw new Error('Keep video is unavailable');
+		markDecodedVideo(initialVideo);
+
+		await page.getByRole('button', { name: 'Next camera, Front Door' }).click();
+
+		await vi.waitFor(() => expect(underDeckCursor.playback.close).toHaveBeenCalled());
+		expect(document.querySelector('video')).toBeNull();
+		expect(document.querySelectorAll('[data-camera-switch-frame]')).toHaveLength(0);
+		await expect.element(page.getByText('Playback unavailable', { exact: true })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Retry playback' })).toBeEnabled();
+		await expect
+			.element(page.getByRole('region', { name: 'Recorded video player' }))
+			.toHaveAttribute('data-camera-transition', 'idle');
+	} finally {
+		window.history.replaceState(null, '', original);
+		underDeckCursor.dispose();
+	}
+});
+
+it('ignores loadeddata/canplay from the previous camera while the next camera open is pending', async () => {
+	const original = window.location.href;
+	const underDeckCursor = cursor('under-deck-cursor', 'under-deck');
+	const frontDoorCursor = cursor('front-door-cursor', 'front-door');
+	const pendingFrontDoor = Promise.withResolvers<typeof frontDoorCursor.playback>();
+	const open = vi.fn(({ sourceId }: { sourceId: string }) => {
+		if (sourceId === 'front-door') return pendingFrontDoor.promise;
+		return Promise.resolve(underDeckCursor.playback);
+	});
+	const underDeckRecording = {
+		...recording,
+		url: 'stored:under-deck:sub'
+	};
+	const frontDoorRecording = {
+		...recording,
+		url: 'stored:front-door:sub'
+	};
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{ id: 'under-deck', name: 'Under Deck', profiles: [{ stream: 'sub', encoding: 'H264' }] },
+			{ id: 'front-door', name: 'Front Door', profiles: [{ stream: 'sub', encoding: 'H264' }] }
+		],
+		getHealth: async () => null,
+		getRecordingDates: async () => ['2026-10-15'],
+		getRecordingsInRange: async (sourceIds: string[]) => [
+			{
+				segments: [sourceIds[0] === 'front-door' ? frontDoorRecording : underDeckRecording],
+				events: []
+			}
+		],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: open
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(
+			null,
+			'',
+			`/keep?camera=under-deck&stream=sub&date=2026-10-15&at=${start}`
+		);
+		await render(Keep);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+		const initialVideo = document.querySelector('video');
+		if (!initialVideo) throw new Error('Keep video is unavailable');
+		markDecodedVideo(initialVideo);
+
+		await page.getByRole('button', { name: 'Next camera, Front Door' }).click();
+		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+
+		const player = page.getByRole('region', { name: 'Recorded video player' });
+		await expect.element(player).toHaveAttribute('data-camera-transition', 'loading');
+
+		initialVideo.dispatchEvent(new Event('canplay'));
+		initialVideo.dispatchEvent(new Event('loadeddata'));
+		await expect.element(player).toHaveAttribute('data-camera-transition', 'loading');
+
+		pendingFrontDoor.resolve(frontDoorCursor.playback);
+		await vi.waitFor(() =>
+			expect(document.querySelector('video')?.src).toBe(frontDoorCursor.playback.url)
+		);
+		frontDoorCursor.emitError('No first media fragment arrived.');
+
+		await expect.element(page.getByText('Playback unavailable', { exact: true })).toBeVisible();
+		expect(document.querySelectorAll('[data-camera-switch-frame]')).toHaveLength(0);
+	} finally {
+		pendingFrontDoor.resolve(frontDoorCursor.playback);
+		window.history.replaceState(null, '', original);
+		underDeckCursor.dispose();
+		frontDoorCursor.dispose();
 	}
 });

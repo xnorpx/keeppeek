@@ -887,6 +887,7 @@
 			segments = [];
 			selected = null;
 			playheadMs = null;
+			void closeStoredPlayback();
 		} finally {
 			if (version === loadVersion) loading = false;
 		}
@@ -1708,6 +1709,9 @@
 
 	function videoHasDecodedFrame(): boolean {
 		return (
+			playbackSourceCommitVersion === null &&
+			storedPlayback !== null &&
+			storedPlayback.sourceId === cameraId &&
 			playbackUrl !== null &&
 			video !== null &&
 			video.currentSrc === playbackUrl &&
@@ -1718,6 +1722,13 @@
 	}
 
 	function handlePlayerLoadedData(): void {
+		if (
+			playbackSourceCommitVersion === playbackVersion ||
+			storedPlayback === null ||
+			storedPlayback.sourceId !== cameraId
+		) {
+			return;
+		}
 		clearPlaybackStartupTimer();
 		playbackStartupPhase = 'first-frame';
 		playerError = null;
@@ -1890,8 +1901,23 @@
 		}
 		cameraSwitchPending = false;
 		cameraSwitchAnimating = false;
+		clearCameraSwitchFrame();
 		playbackNotice = null;
-		pauseFailedPlaybackSource();
+		if (storedPlayback !== null && storedPlayback.sourceId !== cameraId) {
+			selected = null;
+			playheadMs = timestampMs;
+			playing = false;
+			pendingPlay = false;
+			shuttleDirection = 0;
+			playbackStartupPhase = 'idle';
+			await closeStoredPlayback();
+			if (version !== playbackVersion) {
+				playbackFailureHandling = false;
+				return;
+			}
+		} else {
+			pauseFailedPlaybackSource();
+		}
 		playerError = terminalPlaybackFailure(message, failedSegment.stream);
 		releaseSecondaryLoads();
 		playbackFailureHandling = false;
@@ -2232,7 +2258,10 @@
 			segment.start_time_ms +
 			Math.max(0, Math.min(offsetSeconds, Math.max(0, segment.duration_ms / 1_000 - 0.001))) *
 				1_000;
-		const sameSegment = selected?.url === segment.url && storedPlayback !== null;
+		const sameSegment =
+			selected?.url === segment.url &&
+			storedPlayback !== null &&
+			storedPlayback.sourceId === cameraId;
 		const reusablePlayback =
 			storedPlayback !== null &&
 			selected?.date === segment.date &&
@@ -2312,6 +2341,7 @@
 		video?.pause();
 		if (
 			video &&
+			storedPlayback?.sourceId === cameraId &&
 			video.currentSrc === playbackUrl &&
 			video.readyState >= HTMLMediaElement.HAVE_METADATA
 		) {
@@ -3926,6 +3956,7 @@
 						<VerticalTimeline
 							segments={orderedSegments}
 							{events}
+							availableEventTypes={selectedCamera?.event_types}
 							selectedUrl={selected?.url ?? null}
 							{playheadMs}
 							{dayStartMs}
