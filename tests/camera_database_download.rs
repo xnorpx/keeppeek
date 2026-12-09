@@ -6,7 +6,7 @@ use camera_database::{
 };
 use std::{
     io::{self, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{Shutdown, TcpListener, TcpStream},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -165,6 +165,10 @@ fn start_raw_http_server(responses: Vec<&'static str>) -> RawHttpServer {
                     stream.write_all(response.as_bytes()).unwrap();
                     stream.flush().unwrap();
                     served_thread.fetch_add(1, Ordering::Release);
+                    let _ = stream.shutdown(Shutdown::Write);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut drain = [0_u8; 64];
+                    while matches!(stream.read(&mut drain), Ok(n) if n > 0) {}
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
