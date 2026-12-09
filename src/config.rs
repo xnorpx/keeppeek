@@ -50,6 +50,7 @@ const MANAGED_CAMERA_KEYS: &[&str] = &[
     "event_recording_stream",
     "recorded_audio",
     "live_audio",
+    "tapo",
 ];
 const RUNTIME_PROFILE_IDENTITY_SCHEMA: &str = "identity_schema";
 const RUNTIME_PROFILE_IDENTITY_SCHEMA_VERSION: i64 = 1;
@@ -2666,6 +2667,23 @@ fn validate_camera_audio(config: &CameraConfig, namespace: &str, name: &str) -> 
         .map_err(|error| anyhow::anyhow!("{namespace}.{name}.live_audio: {error}"))
 }
 
+fn validate_camera_tapo(
+    config: &CameraConfig,
+    secrets: &Secrets,
+    namespace: &str,
+    name: &str,
+) -> anyhow::Result<()> {
+    let Some(tapo) = config.tapo.as_ref() else {
+        return Ok(());
+    };
+    let resolved = tapo
+        .resolve_secrets(&|raw: &str| resolve_secret_references_loaded(raw, secrets))
+        .map_err(|error| anyhow::anyhow!("{namespace}.{name}.tapo: {error}"))?;
+    resolved
+        .validate()
+        .map_err(|error| anyhow::anyhow!("{namespace}.{name}.tapo: {error}"))
+}
+
 fn cameras_from_table(
     root: &toml::Table,
     secrets: &Secrets,
@@ -2689,6 +2707,7 @@ fn cameras_from_table(
             let mut config: CameraConfig = resolved.try_into()?;
             config.events.validate(config.ip)?;
             validate_camera_audio(&config, namespace, cam_name)?;
+            validate_camera_tapo(&config, secrets, namespace, cam_name)?;
             config.name = Some(cam_name.clone());
             if config.username.is_empty() {
                 config.username.clone_from(&defaults.username);
@@ -3095,6 +3114,7 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
         ("cameras".to_owned(), name)
     };
     validate_camera_audio(config, &namespace, &name)?;
+    validate_camera_tapo(config, &secrets, &namespace, &name)?;
     let camera = root
         .get_mut(&namespace)
         .and_then(toml::Value::as_table_mut)
@@ -3156,6 +3176,8 @@ fn merge_camera_fields(
             // This numeric table is a replacement. Omitted stream keys restore inheritance.
             let value = if matches!(key.as_str(), "recorded_audio" | "live_audio") {
                 value
+            } else if key == "tapo" {
+                preserve_tapo_secret_references(original.get(&key), value, secrets)?
             } else {
                 preserve_secret_reference(original.get(&key), value, secrets)?
             };
@@ -3219,6 +3241,24 @@ fn set_camera_credential(
         camera.insert(key.to_owned(), toml::Value::String(next.to_owned()));
     }
     Ok(())
+}
+
+fn preserve_tapo_secret_references(
+    existing: Option<&toml::Value>,
+    next: toml::Value,
+    secrets: &Secrets,
+) -> anyhow::Result<toml::Value> {
+    match (existing.and_then(toml::Value::as_table), next) {
+        (Some(existing), toml::Value::Table(next_table)) => {
+            let mut updated = toml::Table::new();
+            for (key, value) in next_table {
+                let preserved = preserve_secret_reference(existing.get(&key), value, secrets)?;
+                updated.insert(key, preserved);
+            }
+            Ok(toml::Value::Table(updated))
+        }
+        (_, other) => Ok(other),
+    }
 }
 
 fn preserve_secret_reference(
@@ -5680,6 +5720,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
 
         assert_eq!(upsert_camera(&path, &config).unwrap(), "existing");
@@ -5958,5 +5999,64 @@ mode = "notify"
         assert_eq!(saved.updates.channel, Some(UpdatesChannel::Main));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tapo_camera_config_resolves_preserves_secret_refs_and_rolls_back_on_error() {
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-tapo-config-{}", rand::random::<u64>()));
+        let path = dir.join("config.toml");
+        write_private_file(
+            &path,
+            br#"
+                [cameras.tapo_cam]
+                ip = "192.0.2.50"
+                username = "{secret:TAPO_USER}"
+                password = "{secret:TAPO_PASS}"
+
+                [cameras.tapo_cam.tapo]
+                protocol = "legacy_https"
+                cloud_email = "{secret:TAPO_CLOUD_EMAIL}"
+                cloud_password = "{secret:TAPO_CLOUD_PASS}"
+                tls_mode = "pinned_sha256"
+                tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            "#,
+        )
+        .unwrap();
+        write_private_file(
+            &secrets_path(&path),
+            br#"
+                TAPO_USER = "Admin1"
+                TAPO_PASS = "camera-secret"
+                TAPO_CLOUD_EMAIL = "owner@example.invalid"
+                TAPO_CLOUD_PASS = "cloud-secret"
+            "#,
+        )
+        .unwrap();
+
+        let cameras = load_cameras(&path).unwrap();
+        let mut cam = cameras["cameras"][0].clone();
+        assert_eq!(
+            cam.tapo.as_ref().unwrap().cloud_password.as_deref(),
+            Some("cloud-secret")
+        );
+
+        cam.display_name = Some("Updated Tapo".to_owned());
+        upsert_camera(&path, &cam).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("{secret:TAPO_CLOUD_PASS}"));
+        assert!(!saved.contains("cloud-secret"));
+
+        let before = std::fs::read(&path).unwrap();
+        let mut invalid = cam.clone();
+        invalid.tapo.as_mut().unwrap().event_poll_interval_secs = Some(0);
+        assert!(upsert_camera(&path, &invalid).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        cam.tapo = None;
+        upsert_camera(&path, &cam).unwrap();
+        let cleared = load_cameras(&path).unwrap();
+        assert!(cleared["cameras"][0].tapo.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

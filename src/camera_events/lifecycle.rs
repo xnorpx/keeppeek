@@ -66,6 +66,7 @@ pub(super) struct Tracker {
     camera_id: String,
     policy: EventConfig,
     record_motion: bool,
+    initialized_as_changed: bool,
     active: HashMap<Identity, Active>,
     baselines: HashSet<Identity>,
     history: History,
@@ -98,11 +99,34 @@ impl Tracker {
             camera_id,
             policy,
             record_motion,
+            initialized_as_changed: false,
             active: HashMap::with_capacity(ACTIVE_MAX),
             baselines: HashSet::with_capacity(BASELINE_MAX),
             history: History::new(),
             pending: Vec::with_capacity(ACTIVE_MAX),
             deduplicated: 0,
+        }
+    }
+
+    /// Treats ONVIF `Initialized` property notifications as live `Changed` transitions.
+    ///
+    /// Required for cameras (e.g. TP-Link Tapo) whose firmware hardcodes
+    /// `PropertyOperation="Initialized"` on every live PullPoint notification.
+    pub(super) const fn with_initialized_as_changed(mut self, enabled: bool) -> Self {
+        self.initialized_as_changed = enabled;
+        self
+    }
+
+    /// Reports whether ONVIF `Initialized` notifications are treated as `Changed` transitions.
+    pub(super) const fn initialized_as_changed(&self) -> bool {
+        self.initialized_as_changed
+    }
+
+    /// Dynamically enables or disables Tapo `Initialized`-as-`Changed` handling and clears prior baselines.
+    pub(super) fn set_initialized_as_changed(&mut self, enabled: bool) {
+        self.initialized_as_changed = enabled;
+        if enabled {
+            self.baselines.clear();
         }
     }
 
@@ -198,6 +222,13 @@ impl Tracker {
         else {
             return Ok(None);
         };
+        if self.initialized_as_changed {
+            observation.action = match observation.action {
+                Action::Initialized(true) => Action::Active,
+                Action::Initialized(false) => Action::End,
+                action => action,
+            };
+        }
         if !self.accepts_topic(&observation.payload["topic"]) {
             return Ok(None);
         }
@@ -943,5 +974,80 @@ mod tests {
             [KeepPeekEvent::TimelineEventStarted { .. }]
         ));
         assert_eq!(tracker.deduplicated(), 3);
+    }
+
+    #[test]
+    fn initialized_as_changed_opens_deduplicates_and_closes_tapo_person_events() {
+        let received = Instant::now();
+        let person = |active: bool, offset_ms: i64| {
+            message(
+                "RuleEngine/PeopleDetector/People",
+                Some("Initialized"),
+                &format!(r#"<tt:SimpleItem Name="IsPeople" Value="{active}"/>"#),
+                offset_ms,
+            )
+        };
+        let motion = message(
+            "RuleEngine/CellMotionDetector/Motion",
+            Some("Initialized"),
+            r#"<tt:SimpleItem Name="IsMotion" Value="true"/>"#,
+            0,
+        );
+
+        let mut standard = Tracker::new("camera".to_owned(), EventConfig::default(), false);
+        assert!(
+            standard
+                .apply(&person(true, 0), received, BASE_MS)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(standard.active_count(), 0);
+
+        let mut tapo = Tracker::new("camera".to_owned(), EventConfig::default(), false)
+            .with_initialized_as_changed(true);
+        let opened = tapo.apply(&person(true, 0), received, BASE_MS).unwrap();
+        assert!(matches!(
+            opened.as_slice(),
+            [KeepPeekEvent::TimelineEventStarted { event }] if event.kind == "person"
+        ));
+        assert_eq!(tapo.active_count(), 1);
+
+        assert!(
+            tapo.apply(&person(true, 0), received, BASE_MS)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(tapo.deduplicated(), 1);
+
+        assert!(
+            tapo.apply(
+                &person(true, 1_000),
+                received + Duration::from_secs(1),
+                BASE_MS + 1_000,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(tapo.active_count(), 1);
+
+        let closed = tapo
+            .apply(
+                &person(false, 1_000),
+                received + Duration::from_secs(1),
+                BASE_MS + 1_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            closed.as_slice(),
+            [KeepPeekEvent::TimelineEventEnded { end_time_ms, .. }] if *end_time_ms == BASE_MS + 1_000
+        ));
+        assert_eq!(tapo.active_count(), 0);
+
+        assert!(
+            tapo.apply(&motion, received + Duration::from_secs(2), BASE_MS + 2_000,)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(tapo.active_count(), 0);
     }
 }

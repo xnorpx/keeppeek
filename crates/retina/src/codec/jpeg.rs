@@ -445,40 +445,41 @@ impl Depacketizer {
                 });
             }
 
-            match qtable {
-                Some((precision, qtable)) => {
-                    self.data.clear();
+            // Cameras like TP-Link Tapo `/stream8` embed a complete JPEG bitstream (`SOI..EOI`)
+            // after the RFC 2435 header instead of raw entropy scan bytes.
+            if payload.starts_with(&[0xff, 0xd8]) {
+                self.data.clear();
+            } else if let Some((precision, qtable)) = qtable {
+                self.data.clear();
 
-                    make_headers(
-                        &mut self.data,
-                        type_specific,
-                        width,
-                        height,
-                        qtable,
-                        precision,
-                        dri,
-                    )?;
-
-                    self.metadata.replace(JpegFrameMetadata {
-                        start_ctx: ctx,
-                        timestamp,
-                        parameters: Some(VideoParameters {
-                            all_pixel_dimensions: AllPixelDimensions {
-                                coded: (width, height),
-                                display: (width, height),
-                            },
-                            rfc6381_codec: "mp4v.6C".to_owned(),
-                            pixel_aspect_ratio: None,
-                            frame_rate: None,
-                            extra_data: Bytes::new(),
-                            codec: super::VideoParametersCodec::Jpeg,
-                        }),
-                    });
-                }
-                None => {
-                    return Err("Invalid RTP/JPEG packet. Missing quantization tables".to_string());
-                }
+                make_headers(
+                    &mut self.data,
+                    type_specific,
+                    width,
+                    height,
+                    qtable,
+                    precision,
+                    dri,
+                )?;
+            } else {
+                return Err("Invalid RTP/JPEG packet. Missing quantization tables".to_string());
             }
+
+            self.metadata.replace(JpegFrameMetadata {
+                start_ctx: ctx,
+                timestamp,
+                parameters: Some(VideoParameters {
+                    all_pixel_dimensions: AllPixelDimensions {
+                        coded: (width, height),
+                        display: (width, height),
+                    },
+                    rfc6381_codec: "mp4v.6C".to_owned(),
+                    pixel_aspect_ratio: None,
+                    frame_rate: None,
+                    extra_data: Bytes::new(),
+                    codec: super::VideoParametersCodec::Jpeg,
+                }),
+            });
         }
 
         let metadata = match &self.metadata {
@@ -1001,5 +1002,33 @@ mod tests {
         assert!(push_packet(&mut d, 3, 7, 0, START_PACKET).is_none());
         let frame = push_packet(&mut d, 3, 8, 0, END_PACKET).unwrap();
         assert_eq!(frame.loss(), 0);
+    }
+
+    #[test]
+    fn depacketize_embedded_soi_jpeg() {
+        init_logging();
+        let mut d = super::Depacketizer::new();
+        let split = VALID_JPEG_IMAGE.len() / 2;
+        let offset_bytes = (split as u32).to_be_bytes();
+
+        let mut start_pkt = vec![0x00, 0x00, 0x00, 0x00, 0x01, 80, 0x28, 0x17];
+        start_pkt.extend_from_slice(&VALID_JPEG_IMAGE[..split]);
+
+        let mut end_pkt = vec![
+            0x00,
+            offset_bytes[1],
+            offset_bytes[2],
+            offset_bytes[3],
+            0x01,
+            80,
+            0x28,
+            0x17,
+        ];
+        end_pkt.extend_from_slice(&VALID_JPEG_IMAGE[split..]);
+
+        assert_eq_hex!(
+            push_frame(&mut d, 0, &start_pkt, &end_pkt),
+            VALID_JPEG_IMAGE
+        );
     }
 }

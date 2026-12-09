@@ -2135,3 +2135,17 @@ dashboard polling wakes a sleeping camera at most once every ~10 minutes.
   paths, half-duplex reporting, and BCUDP battery talkback are implemented best-effort against
   protocol fixtures and have **not yet been verified on physical Reolink doorbell or chime
   hardware**.
+
+## Canonical Camera Detection Controls (`CameraControlCommand` tags `2`, `4`)
+
+- `get_motion_detection` (tag `4`, `AccessRole::User`) and `set_motion_detection` (tag `2`,
+  `AccessRole::Administrator`) return `Ok.motion_detection_result` (tag `10`).
+- Top-level `MotionDetectionResult.{supported, controllable, enabled, error}` continues to
+  represent base `"motion"` detection for backwards compatibility.
+- `MotionDetectionResult.detections` (tag `5`, `repeated DetectionControl`) reports aligned
+  per-detector availability (`supported`, `controllable`, `enabled`, `error`) across all 8 canonical
+  detection types: `motion`, `person`, `vehicle`, `animal`, `package`, `line_crossing`,
+  `intrusion`, and `tamper`.
+- `SetMotionDetection.detection_type` (tag `3`, `optional string`) targets a specific canonical
+  detector when set; when omitted or `"motion"`, it toggles base motion detection. Unsupported
+  detector toggles reject with `UNAVAILABLE`.

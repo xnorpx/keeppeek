@@ -604,6 +604,7 @@ fn dahua_ptz_motion_snapshot_and_device_settings_end_to_end() {
                 proto::SetMotionDetection {
                     source_id: "127.0.0.1".to_owned(),
                     enabled: false,
+                    detection_type: None,
                 },
             )),
         }),

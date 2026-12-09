@@ -11,6 +11,11 @@
 	import { tick } from 'svelte';
 	import type { RecordingEvent, RecordingSegment } from '$lib/types';
 	import type { TimelineViewport } from '$lib/timeline-repository.svelte';
+	import {
+		CANONICAL_DETECTION_TYPES,
+		detectionLabel,
+		normalizeDetectionType
+	} from '$lib/detections';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { buildTimelineAvailability } from '$lib/timeline-availability';
 	import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
@@ -64,6 +69,8 @@
 		}
 	] as const;
 	const EVENT_FILTERS = ['all', 'person', 'vehicle', 'motion'] as const;
+	const ALL_EVENT_FILTERS = ['all', ...CANONICAL_DETECTION_TYPES] as const;
+	type TimelineEventFilter = (typeof ALL_EVENT_FILTERS)[number];
 	const EVENT_CARD_HEIGHT = 68;
 	const EVENT_CLUSTER_GAP = 72;
 	const ARROW_SCROLL_PX = 72;
@@ -79,6 +86,7 @@
 	type Props = {
 		segments: RecordingSegment[];
 		events?: RecordingEvent[];
+		availableEventTypes?: readonly string[];
 		selectedUrl: string | null;
 		playheadMs: number | null;
 		dayStartMs: number;
@@ -99,6 +107,7 @@
 	let {
 		segments,
 		events = [],
+		availableEventTypes,
 		selectedUrl,
 		playheadMs,
 		dayStartMs,
@@ -117,7 +126,26 @@
 	}: Props = $props();
 
 	let zoomIndex = $state(1);
-	let eventFilter = $state<(typeof EVENT_FILTERS)[number]>('all');
+	let eventFilter = $state<TimelineEventFilter>('all');
+	let filterPills = $derived<readonly TimelineEventFilter[]>(
+		paperFrame ? EVENT_FILTERS : ALL_EVENT_FILTERS
+	);
+	let supportedTimelineFilters = $derived.by<ReadonlySet<TimelineEventFilter> | null>(() => {
+		if (!availableEventTypes) return null;
+		const supported = new Set<TimelineEventFilter>(['all']);
+		for (const raw of availableEventTypes) {
+			const canonical = normalizeDetectionType(raw);
+			if (canonical) supported.add(canonical);
+		}
+		for (const event of events) {
+			const canonical = normalizeDetectionType(event.kind);
+			if (canonical) supported.add(canonical);
+		}
+		return supported;
+	});
+	let activeEventFilter = $derived<TimelineEventFilter>(
+		supportedTimelineFilters && !supportedTimelineFilters.has(eventFilter) ? 'all' : eventFilter
+	);
 	let clockNowMs = $state(Date.now());
 	let activeDayStartMs = $state<number | null>(null);
 	let scroller: HTMLDivElement | null = $state(null);
@@ -243,9 +271,10 @@
 	}
 
 	function eventMatchesFilter(kind: string): boolean {
-		if (eventFilter === 'all') return true;
+		if (activeEventFilter === 'all') return true;
+		if (normalizeDetectionType(kind) === activeEventFilter) return true;
 		const normalizedKind = kind.toLocaleLowerCase().replaceAll(/[-_]/g, ' ');
-		return normalizedKind.split(/\s+/).includes(eventFilter);
+		return normalizedKind.split(/\s+/).includes(activeEventFilter);
 	}
 
 	function selectEvent(event: RecordingEvent): void {
@@ -253,8 +282,9 @@
 		onSeek(event.start_time_ms);
 	}
 
-	function filterLabel(filter: (typeof EVENT_FILTERS)[number]): string {
-		return filter.charAt(0).toUpperCase() + filter.slice(1);
+	function filterLabel(filter: TimelineEventFilter): string {
+		if (filter === 'all') return 'All';
+		return detectionLabel(filter);
 	}
 
 	function seekFromPointer(event: MouseEvent) {
@@ -480,7 +510,7 @@
 			bucketMs: zoomLevel.bucketMs,
 			prefetchMs: zoomLevel.prefetchMs,
 			viewportExtentPx: extentPx,
-			eventTypes: eventFilter === 'all' ? [] : [eventFilter]
+			eventTypes: activeEventFilter === 'all' ? [] : [activeEventFilter]
 		};
 		const frame = requestAnimationFrame(() => callback(viewport));
 		return () => cancelAnimationFrame(frame);
@@ -574,17 +604,21 @@
 		aria-label="Timeline event filters"
 	>
 		<div class="flex gap-1.5">
-			{#each EVENT_FILTERS as filter (filter)}
+			{#each filterPills as filter (filter)}
+				{@const supported = supportedTimelineFilters ? supportedTimelineFilters.has(filter) : true}
+				{@const label = filterLabel(filter)}
 				<button
 					type="button"
-					class="h-6 shrink-0 rounded-full border px-2.5 text-2xs font-medium {eventFilter ===
+					disabled={!supported}
+					title={supported ? undefined : `${label} is not available on this camera`}
+					class="h-6 shrink-0 rounded-full border px-2.5 text-2xs font-medium {activeEventFilter ===
 					filter
 						? 'border-primary bg-primary text-on-primary'
-						: 'border-hairline-strong text-text-muted hover:text-foreground'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					aria-pressed={eventFilter === filter}
+						: 'border-hairline-strong text-text-muted hover:text-foreground'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-text-muted"
+					aria-pressed={activeEventFilter === filter}
 					onclick={() => (eventFilter = filter)}
 				>
-					{filterLabel(filter)}
+					{label}
 				</button>
 			{/each}
 		</div>

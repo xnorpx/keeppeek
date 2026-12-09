@@ -70,12 +70,35 @@ pub struct AudioProfileSummary {
     pub bitrate_kbps: Option<u32>,
 }
 
+/// Fixed display order for camera detection capabilities across all protocols and UI surfaces.
+pub const CANONICAL_DETECTION_TYPES: [&str; 8] = [
+    "motion",
+    "person",
+    "vehicle",
+    "animal",
+    "package",
+    "line_crossing",
+    "intrusion",
+    "tamper",
+];
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DetectionControl {
+    pub detection_type: String,
+    pub supported: bool,
+    pub controllable: bool,
+    pub enabled: Option<bool>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MotionDetection {
     pub supported: bool,
     pub controllable: bool,
     pub enabled: Option<bool>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub detections: Vec<DetectionControl>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

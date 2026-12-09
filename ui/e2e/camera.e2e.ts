@@ -473,14 +473,14 @@ test('Board 7 operates Reo-Proto PTZ over WebRTC and updates its motion setting'
 	await expect
 		.poll(() => controls.ptz.filter((request) => request.action === 'stop'))
 		.toHaveLength(2);
-	const motionSwitch = page.locator('input[role="switch"]');
+	const motionSwitch = page.getByRole('switch', { name: 'Enabled' });
 	await expect(motionSwitch).toBeChecked();
 	await motionSwitch.uncheck();
 	await expect
 		.poll(() => controls.motion)
 		.toEqual([{ sourceId: 'fake-reo-proto', enabled: false }]);
 	await expect(motionSwitch).not.toBeChecked();
-	await expect(page.getByText('Disabled', { exact: true })).toBeVisible();
+	await expect(page.getByText('Disabled', { exact: true }).first()).toBeVisible();
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.getByRole('button', { name: 'PTZ', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Fake Reo-Proto · PTZ' })).toBeVisible();

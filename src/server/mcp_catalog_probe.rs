@@ -1032,6 +1032,7 @@ fn build_probe_camera_config(plan: &ProbePlan, candidate: &ResolvedCandidate) ->
         event_recording_stream: Default::default(),
         recorded_audio: Default::default(),
         live_audio: Default::default(),
+        tapo: None,
     }
 }
 
@@ -1694,6 +1695,7 @@ mod tests {
                     event_recording_stream: Default::default(),
                     recorded_audio: Default::default(),
                     live_audio: Default::default(),
+                    tapo: None,
                 }],
             );
         }

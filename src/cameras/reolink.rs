@@ -989,6 +989,7 @@ impl ReolinkClient {
             https: p.https_port,
             rtsp: p.rtsp_port,
             onvif: p.onvif_port,
+            media: None,
         })
     }
 
@@ -2271,6 +2272,7 @@ impl ReolinkClient {
                 reverse: false,
                 presets,
                 preset_tours: false,
+                onvif: None,
             })
         } else {
             None

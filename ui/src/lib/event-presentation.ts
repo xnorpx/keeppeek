@@ -57,6 +57,7 @@ export function eventIconKey(
 	if (normalizedType === 'doorbell') return 'doorbell';
 	if (['sound', 'audio'].includes(normalizedType)) return 'sound';
 	if (normalizedType === 'story') return 'story';
+	if (normalizedType === 'tamper') return 'alert';
 	if (normalizedType.includes('outage') || normalizedType.includes('unavailable')) return 'alert';
 	return 'event';
 }

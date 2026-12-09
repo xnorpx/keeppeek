@@ -58,6 +58,7 @@ import {
 	EventSearchResultSchema,
 	ErrorCode,
 	ErrorSchema,
+	DetectionControlSchema,
 	ExportDownloadResultSchema,
 	ExportFileChunkSchema,
 	ExportJobListSchema,
@@ -940,7 +941,17 @@ class FakeDataChannel {
 												value: create(MotionDetectionResultSchema, {
 													supported: true,
 													controllable: true,
-													enabled: action.value.enabled
+													enabled: action.value.enabled,
+													detections: action.value.detectionType
+														? [
+																create(DetectionControlSchema, {
+																	detectionType: action.value.detectionType,
+																	supported: true,
+																	controllable: true,
+																	enabled: action.value.enabled
+																})
+															]
+														: []
 												})
 											}
 										: action.case === 'setManufacturer'
@@ -4839,6 +4850,17 @@ describe('ControlClient', () => {
 		});
 		expect(updatedChime.volume).toBe(3);
 		expect(updatedChime.hardwiredChimeType).toBe(HardwiredChimeType.MECHANICAL);
+
+		const personToggle = await client.setMotionDetection('front-door', true, 'person');
+		expect(personToggle.detections).toEqual([
+			{
+				detection_type: 'person',
+				supported: true,
+				controllable: true,
+				enabled: true,
+				error: null
+			}
+		]);
 		await client.close();
 	});
 });

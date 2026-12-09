@@ -41,6 +41,7 @@
 	} from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import MoonIcon from '@lucide/svelte/icons/moon';
+	import MoveIcon from '@lucide/svelte/icons/move';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import VideoOffIcon from '@lucide/svelte/icons/video-off';
@@ -80,6 +81,7 @@
 		activeEventClip?: BatteryEventClip | null;
 		oneventclipended?: (cameraId: string, eventId: string, capturedFrameUrl?: string) => void;
 		onfocus: (cameraId: string) => void;
+		onfocusptz?: (cameraId: string) => void;
 		onframepresented?: (cameraId: string) => void;
 		onframeactivitychange?: (cameraId: string, active: boolean) => void;
 		onvisibilitychange?: (visibility: GridTileVisibility) => void;
@@ -116,6 +118,7 @@
 		activeEventClip = null,
 		oneventclipended,
 		onfocus,
+		onfocusptz,
 		onframepresented,
 		onframeactivitychange,
 		onvisibilitychange,
@@ -685,6 +688,21 @@
 			<CameraIcon class="size-3.5" strokeWidth={1.75} />
 			<span class="sr-only">Open {label} camera</span>
 		</a>
+		{#if camera.capabilities?.ptz && !batterySleeping && !privacyActive && onfocusptz}
+			<button
+				type="button"
+				data-peek-tile-ptz={camera.id}
+				aria-label={`Open ${label} with PTZ controls`}
+				title="PTZ controls"
+				class="absolute top-2.5 right-2.5 z-30 hidden size-7 translate-y-[74px] place-items-center rounded-sm bg-video/75 text-white opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-video focus:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:grid"
+				onclick={(event) => {
+					event.stopPropagation();
+					onfocusptz(camera.id);
+				}}
+			>
+				<MoveIcon class="size-3.5" strokeWidth={1.75} />
+			</button>
+		{/if}
 		{#if batteryCamera && !compactStatus && !privacyActive && presentation.state !== 'offline' && onbatterysleeptoggle}
 			<button
 				type="button"

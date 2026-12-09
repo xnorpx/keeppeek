@@ -91,6 +91,18 @@ pub fn h264_pixel_dimensions(sps: &[u8], pps: &[u8]) -> Option<(u16, u16)> {
 
 pub type H265Params = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 
+pub fn h265_pixel_dimensions(vps: &[u8], sps: &[u8], pps: &[u8]) -> Option<(u16, u16)> {
+    let parameters = retina::codec::h265::parameters_from_vps_sps_pps(
+        vps,
+        sps,
+        pps,
+        retina::codec::h26x::Framing::FourByteLength,
+    )
+    .ok()?;
+    let (width, height) = parameters.pixel_dimensions();
+    Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
+}
+
 pub fn extract_h265_params(avcc: &[u8]) -> H265Params {
     let mut vps = None;
     let mut sps = None;
@@ -229,5 +241,22 @@ mod tests {
         let (sps, pps) = extract_h264_sps_pps(&avcc);
         assert_eq!(sps.unwrap(), [0x67, 0x42, 0x00, 0x1e]);
         assert_eq!(pps.unwrap(), [0x68, 0xce, 0x38, 0x80]);
+    }
+
+    #[test]
+    fn h265_dimensions_parse_from_vps_sps_pps() {
+        let vps = [
+            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00,
+            0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5a, 0xac, 0x09,
+        ];
+        let sps = [
+            0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x03, 0x00, 0x5a, 0xa0, 0x05, 0x82, 0x01, 0xe1, 0x63, 0x6b, 0x92, 0x45, 0x2f,
+            0xcd, 0xc1, 0x41, 0x81, 0x41, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00,
+            0x0c, 0xa1,
+        ];
+        let pps = [0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40];
+        let dims = h265_pixel_dimensions(&vps, &sps, &pps).unwrap();
+        assert!(dims.0 > 0 && dims.1 > 0);
     }
 }

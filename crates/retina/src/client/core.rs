@@ -63,6 +63,8 @@ pub struct ClientOptions {
     pub response_timeout: Duration,
     /// Credentials to use when the RTSP server requests Digest authentication.
     pub credentials: Option<super::Credentials>,
+    /// Policy for RTCP packets whose SSRC differs from the RTP stream.
+    pub unknown_rtcp_ssrc: super::UnknownRtcpSsrcPolicy,
 }
 
 impl Default for ClientOptions {
@@ -70,6 +72,7 @@ impl Default for ClientOptions {
         Self {
             response_timeout: DEFAULT_RESPONSE_TIMEOUT,
             credentials: None,
+            unknown_rtcp_ssrc: super::UnknownRtcpSsrcPolicy::Default,
         }
     }
 }
@@ -1702,13 +1705,17 @@ impl RtspClient {
                     stream.clock_rate_hz,
                     policy.enforce_timestamps_with_max_jump_secs,
                 )?;
+                let unknown_rtcp_ssrc = match self.options.unknown_rtcp_ssrc {
+                    super::UnknownRtcpSsrcPolicy::Default => policy.unknown_rtcp_ssrc,
+                    explicit => explicit,
+                };
                 stream.state = super::StreamState::Playing {
                     timeline,
                     rtp_handler: super::rtp::InorderParser::new(
                         init.ssrc,
                         initial_seq,
                         stream.rtp_payload_type,
-                        policy.unknown_rtcp_ssrc,
+                        unknown_rtcp_ssrc,
                     ),
                     ctx: init.ctx,
                 };

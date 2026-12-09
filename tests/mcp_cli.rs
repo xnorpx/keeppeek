@@ -144,8 +144,13 @@ display_name = "Front Door"
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
     let tools = frames[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 30);
     assert!(tools.iter().any(|tool| tool["name"] == "camera_debugging"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "control_camera_ptz")
+    );
     assert!(
         tools
             .iter()

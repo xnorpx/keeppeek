@@ -16,6 +16,7 @@
 		type MobileRecentEvent
 	} from '$lib/components/MobileCameraPage.svelte';
 	import { bestCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
+	import { alignCameraDetections, detectionLabel } from '$lib/detections';
 	import {
 		cameraUiHref as resolveCameraUiHref,
 		isBatteryCamera as isBatteryCameraHealth,
@@ -93,6 +94,8 @@
 	let testingConnection = $state(false);
 	let connectionTestResult = $state<string | null>(null);
 	let updatingMotion = $state(false);
+	let updatingDetections = $state<Record<string, boolean>>({});
+	let detectionErrors = $state<Record<string, string>>({});
 	let editingManufacturer = $state(false);
 	let manufacturerDraft = $state('');
 	let manufacturerError = $state<string | null>(null);
@@ -396,6 +399,8 @@
 		loading = true;
 		error = null;
 		motionError = null;
+		detectionErrors = {};
+		updatingDetections = {};
 		manufacturerError = null;
 		configurationError = null;
 		configurationStatus = null;
@@ -670,24 +675,66 @@
 	}
 
 	async function updateMotion(enabled: boolean) {
-		if (!camera || updatingMotion) return;
+		const targetId = camera?.id;
+		if (!targetId || updatingMotion) return;
 		updatingMotion = true;
 		motionError = null;
 		try {
-			const motionDetection = await controlClient.setMotionDetection(camera.id, enabled);
-			if (details?.camera.id === camera.id) {
+			const motionDetection = await controlClient.setMotionDetection(targetId, enabled);
+			if (details?.camera.id === targetId && cameraId === targetId) {
 				details = { ...details, motion_detection: motionDetection };
 			}
 		} catch (cause) {
-			motionError =
-				cause instanceof Error ? cause.message : 'Camera motion setting was not updated.';
+			if (cameraId === targetId) {
+				motionError =
+					cause instanceof Error ? cause.message : 'Camera motion setting was not updated.';
+			}
 		} finally {
-			updatingMotion = false;
+			if (cameraId === targetId) {
+				updatingMotion = false;
+			}
 		}
 	}
 
 	function handleMotionChange(event: Event) {
 		void updateMotion((event.currentTarget as HTMLInputElement).checked);
+	}
+
+	async function updateDetection(detectionType: string, enabled: boolean) {
+		const targetId = camera?.id;
+		if (!targetId || updatingDetections[detectionType]) return;
+		updatingDetections = { ...updatingDetections, [detectionType]: true };
+		const nextErrors = { ...detectionErrors };
+		delete nextErrors[detectionType];
+		detectionErrors = nextErrors;
+		try {
+			const motionDetection = await controlClient.setMotionDetection(
+				targetId,
+				enabled,
+				detectionType
+			);
+			if (details?.camera.id === targetId && cameraId === targetId) {
+				details = { ...details, motion_detection: motionDetection };
+			}
+		} catch (cause) {
+			if (cameraId === targetId) {
+				detectionErrors = {
+					...detectionErrors,
+					[detectionType]:
+						cause instanceof Error
+							? cause.message
+							: `${detectionLabel(detectionType)} detection was not updated.`
+				};
+			}
+		} finally {
+			if (cameraId === targetId) {
+				updatingDetections = { ...updatingDetections, [detectionType]: false };
+			}
+		}
+	}
+
+	function handleDetectionChange(detectionType: string, event: Event) {
+		void updateDetection(detectionType, (event.currentTarget as HTMLInputElement).checked);
 	}
 
 	function editManufacturer() {
@@ -1395,6 +1442,59 @@
 						{motionError ?? cameraDetails.motion_detection.error}
 					</p>
 				{/if}
+				<div class="mt-4 grid gap-2 border-t border-hairline pt-4 lg:grid-cols-4 sm:grid-cols-2">
+					{#each alignCameraDetections(cameraDetails.motion_detection, cameraDetails.camera.event_types) as item (item.detection_type)}
+						{@const label = detectionLabel(item.detection_type)}
+						{@const busy = Boolean(updatingDetections[item.detection_type])}
+						{@const itemError = detectionErrors[item.detection_type] ?? item.error}
+						{@const statusText = !item.supported
+							? 'Not available'
+							: !item.controllable
+								? 'Events only'
+								: busy
+									? 'Updating'
+									: item.enabled === true
+										? 'Enabled'
+										: item.enabled === false
+											? 'Disabled'
+											: 'Available'}
+						<div
+							data-detection-type={item.detection_type}
+							data-detection-supported={item.supported}
+							class="flex items-center justify-between gap-3 rounded-sm border border-hairline px-3 py-2 {item.supported
+								? 'bg-raised'
+								: 'bg-muted/30 opacity-45'}"
+						>
+							<div class="min-w-0">
+								<p
+									class="truncate text-xs font-medium {item.supported
+										? 'text-foreground'
+										: 'text-text-faint'}"
+								>
+									{label}
+								</p>
+								<p class="truncate text-[11px] text-text-faint">
+									{itemError ?? statusText}
+								</p>
+							</div>
+							<input
+								type="checkbox"
+								role="switch"
+								aria-label={`${label} detection`}
+								aria-disabled={!item.controllable}
+								title={!item.supported
+									? `${label} detection is not available on this camera`
+									: !item.controllable
+										? `${label} detection is managed on the camera`
+										: undefined}
+								class="size-4 shrink-0 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+								checked={item.enabled ?? false}
+								disabled={!item.controllable || busy}
+								onchange={(event) => handleDetectionChange(item.detection_type, event)}
+							/>
+						</div>
+					{/each}
+				</div>
 			</section>
 
 			<section

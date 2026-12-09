@@ -1,16 +1,149 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use super::{CameraEntry, ControlCommandError, ServerState, proto, ptz_capability, unsupported};
 use crate::server::{SessionId, control_ok};
+
+const TAPO_PTZ_MAX_HOLD: Duration = Duration::from_secs(15);
+const TAPO_PTZ_STEPS_MAX: usize = 300;
+
+const _: () = {
+    assert!(TAPO_PTZ_STEPS_MAX > 0);
+};
+
+struct TapoHoldShared {
+    cancelled: AtomicBool,
+    cv: Condvar,
+    lock: Mutex<()>,
+}
+
+pub(super) struct TapoPtzHold {
+    angle_deg: u16,
+    shared: Arc<TapoHoldShared>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl TapoPtzHold {
+    fn start(
+        camera: CameraEntry,
+        angle_deg: u16,
+        step_ms: u64,
+        child_id: Option<String>,
+        max_hold: Duration,
+    ) -> Result<Self, ControlCommandError> {
+        super::tapo_move_step(&camera, angle_deg, child_id.as_deref())?;
+        let shared = Arc::new(TapoHoldShared {
+            cancelled: AtomicBool::new(false),
+            cv: Condvar::new(),
+            lock: Mutex::new(()),
+        });
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::Builder::new()
+            .name("tapo-ptz-hold".to_owned())
+            .spawn(move || {
+                run_tapo_hold_loop(
+                    camera,
+                    angle_deg,
+                    step_ms,
+                    child_id,
+                    max_hold,
+                    worker_shared,
+                );
+            })
+            .map_err(|_| unavailable("unable to start Tapo PTZ hold scheduler"))?;
+        Ok(Self {
+            angle_deg,
+            shared,
+            worker: Some(worker),
+        })
+    }
+
+    fn cancel_and_join(&mut self) {
+        self.shared.cancelled.store(true, Ordering::Release);
+        {
+            let _guard = self
+                .shared
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.shared.cv.notify_all();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for TapoPtzHold {
+    fn drop(&mut self) {
+        self.cancel_and_join();
+    }
+}
+
+fn run_tapo_hold_loop(
+    camera: CameraEntry,
+    angle_deg: u16,
+    step_ms: u64,
+    child_id: Option<String>,
+    max_hold: Duration,
+    shared: Arc<TapoHoldShared>,
+) {
+    let step_interval = Duration::from_millis(step_ms.clamp(50, 10_000));
+    let deadline = Instant::now() + max_hold;
+    for _ in 0..TAPO_PTZ_STEPS_MAX {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
+            return;
+        }
+        let wait_for = step_interval.min(remaining);
+        let guard = shared
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_guard, _) = shared
+            .cv
+            .wait_timeout_while(guard, wait_for, |_| {
+                !shared.cancelled.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
+            return;
+        }
+        if let Err(err) = super::tapo_move_step(&camera, angle_deg, child_id.as_deref()) {
+            if !err.message.contains("privacy mode") {
+                let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
+            }
+            return;
+        }
+    }
+    let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
+}
 
 pub(in crate::server) struct Owner {
     pub session_id: SessionId,
     camera: CameraEntry,
     active_dahua_code: Option<::dahua::PtzCode>,
+    tapo_hold: Option<TapoPtzHold>,
 }
 
 pub(in crate::server) fn handle_ptz(
+    state: &ServerState,
+    session_id: SessionId,
+    command: proto::PtzCommand,
+) -> Result<control_ok::Result, ControlCommandError> {
+    super::super::camera_access::for_session(state, session_id)?;
+    handle_ptz_authorized(state, session_id, command)
+}
+
+pub(in crate::server) fn handle_ptz_authorized(
     state: &ServerState,
     session_id: SessionId,
     command: proto::PtzCommand,
@@ -41,16 +174,7 @@ pub(in crate::server) fn handle_ptz(
             "another PTZ command is in progress",
         )
     })?;
-    super::super::camera_access::for_session(state, session_id)?;
-    let camera = if matches!(action, proto::ptz_command::Action::Stop(_)) {
-        owners
-            .get(&command.source_id)
-            .map(|owner| owner.camera.clone())
-            .or_else(|| state.camera(&command.source_id))
-    } else {
-        state.camera(&command.source_id)
-    }
-    .ok_or_else(|| ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found"))?;
+    let camera = resolve_ptz_camera(state, &owners, &command.source_id, &action)?;
     if !matches!(action, proto::ptz_command::Action::Stop(_)) && !ptz_capability(&camera).supported
     {
         return Err(unsupported("camera does not report usable PTZ support"));
@@ -63,6 +187,23 @@ pub(in crate::server) fn handle_ptz(
         source_id: command.source_id,
         presets,
     }))
+}
+
+fn resolve_ptz_camera(
+    state: &ServerState,
+    owners: &HashMap<String, Owner>,
+    source_id: &str,
+    action: &proto::ptz_command::Action,
+) -> Result<CameraEntry, ControlCommandError> {
+    if matches!(action, proto::ptz_command::Action::Stop(_)) {
+        owners
+            .get(source_id)
+            .map(|owner| owner.camera.clone())
+            .or_else(|| state.camera(source_id))
+    } else {
+        state.camera(source_id)
+    }
+    .ok_or_else(|| ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found"))
 }
 
 fn execute(
@@ -88,46 +229,9 @@ fn execute(
         proto::ptz_command::Action::Continuous(continuous) => {
             move_camera(owners, camera, session_id, &continuous)?;
         }
-        proto::ptz_command::Action::Stop(_) => {
-            let active_code = owners
-                .get(&camera.info.id)
-                .and_then(|owner| owner.active_dahua_code);
-            super::stop_with_dahua_code(camera, active_code)
-                .map_err(|_| unavailable("camera PTZ stop failed"))?;
-            owners.remove(&camera.info.id);
-        }
+        proto::ptz_command::Action::Stop(_) => stop_action(owners, camera)?,
         proto::ptz_command::Action::GotoPreset(goto) => {
-            if owners.contains_key(&camera.info.id) {
-                return Err(ControlCommandError::new(
-                    proto::ErrorCode::Rejected,
-                    409,
-                    "stop continuous PTZ movement before selecting a preset",
-                ));
-            }
-            if goto.preset_id == 0 {
-                return Err(ControlCommandError::new(
-                    proto::ErrorCode::InvalidRequest,
-                    400,
-                    "PTZ preset ID must be nonzero",
-                ));
-            }
-            if !ptz_capability(camera).presets {
-                return Err(unsupported("camera does not report preset support"));
-            }
-            if super::goto_preset(camera, goto.preset_id).is_err() {
-                owners.insert(
-                    camera.info.id.clone(),
-                    Owner {
-                        session_id,
-                        camera: camera.clone(),
-                        active_dahua_code: None,
-                    },
-                );
-                safety_stop(owners, camera);
-                return Err(unavailable(
-                    "camera PTZ preset failed; its outcome may be unknown",
-                ));
-            }
+            goto_preset_action(owners, camera, session_id, goto)?;
         }
         _ => {
             return Err(unsupported(
@@ -136,6 +240,64 @@ fn execute(
         }
     }
     Ok(Vec::new())
+}
+
+fn stop_action(
+    owners: &mut HashMap<String, Owner>,
+    camera: &CameraEntry,
+) -> Result<(), ControlCommandError> {
+    let mut active_code = None;
+    if let Some(owner) = owners.get_mut(&camera.info.id) {
+        active_code = owner.active_dahua_code;
+        if let Some(mut hold) = owner.tapo_hold.take() {
+            hold.cancel_and_join();
+        }
+    }
+    super::stop_with_dahua_code(camera, active_code)
+        .map_err(|_| unavailable("camera PTZ stop failed"))?;
+    owners.remove(&camera.info.id);
+    Ok(())
+}
+
+fn goto_preset_action(
+    owners: &mut HashMap<String, Owner>,
+    camera: &CameraEntry,
+    session_id: SessionId,
+    goto: proto::PtzPresetGoto,
+) -> Result<(), ControlCommandError> {
+    if owners.contains_key(&camera.info.id) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "stop continuous PTZ movement before selecting a preset",
+        ));
+    }
+    if goto.preset_id == 0 {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "PTZ preset ID must be nonzero",
+        ));
+    }
+    if !ptz_capability(camera).presets {
+        return Err(unsupported("camera does not report preset support"));
+    }
+    if super::goto_preset(camera, goto.preset_id).is_err() {
+        owners.insert(
+            camera.info.id.clone(),
+            Owner {
+                session_id,
+                camera: camera.clone(),
+                active_dahua_code: None,
+                tapo_hold: None,
+            },
+        );
+        safety_stop(owners, camera);
+        return Err(unavailable(
+            "camera PTZ preset failed; its outcome may be unknown",
+        ));
+    }
+    Ok(())
 }
 
 fn move_camera(
@@ -155,9 +317,15 @@ fn move_camera(
         ));
     }
     let movement = super::movement(camera, continuous)?;
-    let previous_dahua_code = owners
-        .get(&camera.info.id)
-        .and_then(|owner| owner.active_dahua_code);
+    let (previous_dahua_code, previous_tapo_angle) = cancel_existing_tapo_hold(owners, camera);
+    if let Some((angle_deg, step_ms)) = movement.tapo_step() {
+        if let Some(prev_angle) = previous_tapo_angle
+            && prev_angle != angle_deg
+        {
+            let _ = super::tapo_motor_stop(camera, super::tapo_child_id(camera));
+        }
+        return move_tapo_camera(owners, camera, session_id, angle_deg, step_ms);
+    }
     let next_dahua_code = movement.dahua_code();
     owners.insert(
         camera.info.id.clone(),
@@ -165,6 +333,7 @@ fn move_camera(
             session_id,
             camera: camera.clone(),
             active_dahua_code: next_dahua_code,
+            tapo_hold: None,
         },
     );
     if movement
@@ -177,6 +346,70 @@ fn move_camera(
         ));
     }
     Ok(())
+}
+
+fn cancel_existing_tapo_hold(
+    owners: &mut HashMap<String, Owner>,
+    camera: &CameraEntry,
+) -> (Option<::dahua::PtzCode>, Option<u16>) {
+    let Some(owner) = owners.get_mut(&camera.info.id) else {
+        return (None, None);
+    };
+    let dahua_code = owner.active_dahua_code;
+    let prev_angle = owner.tapo_hold.as_mut().map(|hold| {
+        let angle = hold.angle_deg;
+        hold.cancel_and_join();
+        angle
+    });
+    owner.tapo_hold = None;
+    (dahua_code, prev_angle)
+}
+
+fn move_tapo_camera(
+    owners: &mut HashMap<String, Owner>,
+    camera: &CameraEntry,
+    session_id: SessionId,
+    angle_deg: u16,
+    step_ms: u64,
+) -> Result<(), ControlCommandError> {
+    let child_id = super::tapo_child_id(camera).map(str::to_owned);
+    match TapoPtzHold::start(
+        camera.clone(),
+        angle_deg,
+        step_ms,
+        child_id,
+        TAPO_PTZ_MAX_HOLD,
+    ) {
+        Ok(hold) => {
+            owners.insert(
+                camera.info.id.clone(),
+                Owner {
+                    session_id,
+                    camera: camera.clone(),
+                    active_dahua_code: None,
+                    tapo_hold: Some(hold),
+                },
+            );
+            Ok(())
+        }
+        Err(err) => {
+            if err._http_status >= 500 && err.code != proto::ErrorCode::UnsupportedRequest {
+                owners.insert(
+                    camera.info.id.clone(),
+                    Owner {
+                        session_id,
+                        camera: camera.clone(),
+                        active_dahua_code: None,
+                        tapo_hold: None,
+                    },
+                );
+                safety_stop(owners, camera);
+            } else {
+                owners.remove(&camera.info.id);
+            }
+            Err(err)
+        }
+    }
 }
 
 fn safety_stop(owners: &mut HashMap<String, Owner>, camera: &CameraEntry) {
@@ -199,6 +432,9 @@ pub(in crate::server) fn close_session(state: &ServerState, session_id: SessionI
         if owner.session_id != session_id {
             return true;
         }
+        if let Some(mut hold) = owner.tapo_hold.take() {
+            hold.cancel_and_join();
+        }
         if super::stop_with_dahua_code(&owner.camera, owner.active_dahua_code).is_ok() {
             return false;
         }
@@ -212,9 +448,12 @@ pub(in crate::server) fn stop_for_privacy(state: &ServerState, source_id: &str) 
         .ptz_owners
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(owner) = owners.remove(source_id) else {
+    let Some(mut owner) = owners.remove(source_id) else {
         return true;
     };
+    if let Some(mut hold) = owner.tapo_hold.take() {
+        hold.cancel_and_join();
+    }
     if super::stop_with_dahua_code(&owner.camera, owner.active_dahua_code).is_ok() {
         return true;
     }
@@ -223,6 +462,109 @@ pub(in crate::server) fn stop_for_privacy(state: &ServerState, source_id: &str) 
     false
 }
 
+/// Stops PTZ motion for `source_id` on behalf of MCP regardless of which session held ownership.
+pub(in crate::server) fn mcp_force_stop(
+    state: &ServerState,
+    source_id: &str,
+) -> Result<(), ControlCommandError> {
+    let mut owners = state
+        .ptz_owners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let camera = owners
+        .get(source_id)
+        .map(|owner| owner.camera.clone())
+        .or_else(|| state.camera(source_id))
+        .ok_or_else(|| {
+            ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
+        })?;
+    if !super::available(&camera) {
+        return Err(unavailable("PTZ transport is unavailable"));
+    }
+    stop_action(&mut owners, &camera)
+}
+
 fn unavailable(message: &str) -> ControlCommandError {
     ControlCommandError::new(proto::ErrorCode::Unavailable, 502, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cameras::CameraConfig;
+
+    fn tapo_entry(port: u16, sha256: &str) -> CameraEntry {
+        let cfg: CameraConfig = toml::from_str(&format!(
+            concat!(
+                "ip = '127.0.0.1'\n",
+                "manufacturer = 'TP-Link'\n",
+                "model = 'Tapo C225'\n",
+                "username = 'Admin1'\n",
+                "password = 'cam-secret'\n",
+                "[tapo]\n",
+                "protocol = 'legacy_https'\n",
+                "control_port = {port}\n",
+                "cloud_email = 'test'\n",
+                "cloud_password = 'test'\n",
+                "tls_mode = 'pinned_sha256'\n",
+                "tls_sha256 = '{sha256}'\n",
+            ),
+            port = port,
+            sha256 = sha256
+        ))
+        .unwrap();
+        let mut entry = crate::server::camera_entry(&cfg, None);
+        entry.info.capabilities.ptz = true;
+        entry
+    }
+
+    #[test]
+    fn tapo_hold_max_deadline_stops_and_rejects_privacy_synchronously() {
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::ptz())
+            .credentials("admin", "test")
+            .endpoint_reply("do", test_tapo::Reply::raw(br#"{"error_code":0}"#.to_vec()))
+            .start()
+            .unwrap();
+        let camera = tapo_entry(fake.legacy_address().port(), &fake.tls_cert().sha256_hex);
+
+        let mut hold =
+            TapoPtzHold::start(camera, 90, 200, None, Duration::from_millis(80)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let passthrough_count = loop {
+            let count = fake
+                .requests()
+                .iter()
+                .filter(|req| req.target().contains("stok="))
+                .count();
+            if count >= 2 || Instant::now() >= deadline {
+                break count;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            passthrough_count, 2,
+            "expected initial step + max-hold stop"
+        );
+        hold.cancel_and_join();
+
+        let blocked = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::ptz())
+            .credentials("admin", "test")
+            .endpoint_reply(
+                "do",
+                test_tapo::Reply::raw(br#"{"error_code":-64324}"#.to_vec()),
+            )
+            .start()
+            .unwrap();
+        let blocked_cam = tapo_entry(
+            blocked.legacy_address().port(),
+            &blocked.tls_cert().sha256_hex,
+        );
+        let err = TapoPtzHold::start(blocked_cam, 90, 200, None, Duration::from_millis(80))
+            .err()
+            .expect("privacy mode should fail start synchronously");
+        assert_eq!(err.code, proto::ErrorCode::Rejected);
+        assert!(err.message.contains("privacy mode"));
+    }
 }

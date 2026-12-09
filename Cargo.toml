@@ -21,10 +21,12 @@ members = [
   "crates/retina",
   "crates/rouille",
   "crates/rouille/rouille-multipart",
+  "crates/tapo",
   "crates/test-camera",
   "crates/test-dahua",
   "crates/test-frame",
   "crates/test-hikvision",
+  "crates/test-tapo",
   "crates/tiny-http",
   "examples/usage_reporting_receiver",
 ]
@@ -43,11 +45,13 @@ cap-fs-ext = { version = "=4.0.3", default-features = false, features = [
 cap-std = { version = "=4.0.3", default-features = false }
 test-dahua = { path = "crates/test-dahua", version = "0.1.0" }
 test-hikvision = { path = "crates/test-hikvision", version = "0.1.0" }
+test-tapo = { path = "crates/test-tapo", version = "0.1.0" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
   "std",
 ] }
 dahua = { path = "crates/dahua", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
+tapo = { path = "crates/tapo", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
 digest_auth = { version = "0.3.1", default-features = false }
 encoding_rs = { version = "0.8.35", default-features = false, features = [
@@ -218,11 +222,16 @@ native-tls = { workspace = true }
 toml = { version = "1.1.4" }
 onvif = { path = "crates/onvif/onvif" }
 rouille = { path = "crates/rouille" }
-schema = { path = "crates/onvif/schema", features = ["devicemgmt", "media"] }
+schema = { path = "crates/onvif/schema", features = [
+  "devicemgmt",
+  "media",
+  "ptz",
+] }
 reo-proto = { path = "crates/reo-proto" }
 retina = { path = "crates/retina" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151" }
+tapo = { workspace = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157" }
 socket2 = { version = "0.6" }
 time = { version = "0.3", features = ["macros"] }
 sha1 = { version = "0.11.0" }
@@ -287,6 +296,7 @@ rustls = { version = "=0.23.46", default-features = false, features = [
 ] }
 test-dahua = { workspace = true }
 test-hikvision = { workspace = true }
+test-tapo = { workspace = true }
 rcgen = { version = "0.14", default-features = false, features = [
   "aws_lc_rs",
   "pem",

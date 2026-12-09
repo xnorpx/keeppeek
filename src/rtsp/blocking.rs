@@ -159,6 +159,7 @@ impl BlockingRtsp {
         Self::describe_with_shutdown(url, credentials, Shutdown::new())
     }
 
+    #[cfg(test)]
     fn describe_with_shutdown(
         url: Url,
         credentials: Credentials,
@@ -173,9 +174,26 @@ impl BlockingRtsp {
         shutdown: Shutdown,
         op_deadline: Option<Instant>,
     ) -> anyhow::Result<Self> {
+        Self::describe_with_options(
+            url,
+            credentials,
+            shutdown,
+            op_deadline,
+            retina::client::UnknownRtcpSsrcPolicy::Default,
+        )
+    }
+
+    fn describe_with_options(
+        url: Url,
+        credentials: Credentials,
+        shutdown: Shutdown,
+        op_deadline: Option<Instant>,
+        unknown_rtcp_ssrc: retina::client::UnknownRtcpSsrcPolicy,
+    ) -> anyhow::Result<Self> {
         let mut driver = Self {
             client: RtspClient::new(ClientOptions {
                 credentials: Some(credentials),
+                unknown_rtcp_ssrc,
                 ..ClientOptions::default()
             }),
             shutdown,
@@ -642,10 +660,62 @@ pub fn probe_rtsp_video(
     anyhow::bail!("RTSP endpoint ended before delivering a video keyframe")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub fn capture_rtsp_jpeg_frame(
+    rtsp_url: &str,
+    username: &str,
+    password: &str,
+    transport: RtspTransport,
+    deadline: Instant,
+    shutdown: &Shutdown,
+) -> anyhow::Result<Vec<u8>> {
+    const MAX_ITEMS: usize = 16;
+    const MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
+    let mut url = Url::parse(rtsp_url)?;
+    url.set_username("").ok();
+    url.set_password(None).ok();
+    let mut driver = BlockingRtsp::describe_with_options(
+        url,
+        Credentials {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        },
+        shutdown.clone(),
+        Some(deadline),
+        retina::client::UnknownRtcpSsrcPolicy::DropPackets,
+    )?;
+    let jpeg_stream = driver
+        .streams()
+        .iter()
+        .position(|stream| {
+            matches!(stream.media(), "video" | "image")
+                && stream.encoding_name().eq_ignore_ascii_case("jpeg")
+        })
+        .ok_or_else(|| anyhow::anyhow!("RTSP endpoint did not describe a JPEG stream"))?;
+    driver.setup(jpeg_stream, transport)?;
+    driver.play()?;
+    for _ in 0..MAX_ITEMS {
+        let Some(item) = driver.next_item(shutdown, Some(deadline))? else {
+            break;
+        };
+        if let CodecItem::VideoFrame(frame) = item {
+            let bytes = frame.into_data();
+            anyhow::ensure!(
+                !bytes.is_empty() && bytes.len() <= MAX_JPEG_BYTES,
+                "RTSP JPEG frame size {} exceeds bounds",
+                bytes.len()
+            );
+            crate::storage::events::jpeg_dimensions(&bytes)?;
+            return Ok(bytes);
+        }
+    }
+    anyhow::bail!("RTSP JPEG stream ended before delivering a valid JPEG frame")
+}
+
+#[derive(Debug, Clone)]
 pub enum VendorTalkback {
     Hikvision { channel: u32 },
     Dahua { channel: u32 },
+    Tapo(crate::tapo::talkback::TapoTalkbackRoute),
 }
 
 pub struct RtspLoop {
@@ -1169,6 +1239,7 @@ enum VendorTalkbackState {
     Idle,
     Hikvision(Box<HikvisionTalkback>),
     Dahua(DahuaTalkback),
+    Tapo(Box<TapoTalkback>),
 }
 
 impl VendorTalkbackState {
@@ -1177,11 +1248,12 @@ impl VendorTalkbackState {
             Self::Idle => {}
             Self::Hikvision(state) => state.close(ip),
             Self::Dahua(state) => state.close(ip),
+            Self::Tapo(state) => state.close(ip),
         }
     }
 
     fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
-        match rtsp.talkback {
+        match &rtsp.talkback {
             Some(VendorTalkback::Hikvision { .. }) => {
                 if !matches!(self, Self::Hikvision(_)) {
                     self.close(rtsp.camera_ip);
@@ -1198,6 +1270,16 @@ impl VendorTalkbackState {
                 }
                 if let Self::Dahua(state) = self {
                     state.drive(rtsp, now);
+                }
+            }
+            Some(VendorTalkback::Tapo(route)) => {
+                let route = route.clone();
+                if !matches!(self, Self::Tapo(_)) {
+                    self.close(rtsp.camera_ip);
+                    *self = Self::Tapo(Box::default());
+                }
+                if let Self::Tapo(state) = self {
+                    state.drive(rtsp, &route, now);
                 }
             }
             None => self.close(rtsp.camera_ip),
@@ -1414,6 +1496,154 @@ impl DahuaTalkback {
             return;
         }
         self.reset_failure();
+    }
+}
+
+#[derive(Default)]
+struct TapoTalkback {
+    route: Option<TalkbackRoute>,
+    session: Option<crate::tapo::talkback::TapoTalkbackSession>,
+    failed_route: Option<TalkbackRoute>,
+    retry_after: Option<Instant>,
+    consecutive_failures: u32,
+}
+
+impl Drop for TapoTalkback {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.close();
+        }
+    }
+}
+
+impl TapoTalkback {
+    fn close(&mut self, ip: IpAddr) {
+        if let Some(session) = self.session.take() {
+            tracing::debug!(%ip, "closing Tapo talkback session");
+            session.close();
+        }
+        self.route.take();
+    }
+
+    fn reset_failure(&mut self) {
+        self.failed_route = None;
+        self.retry_after = None;
+        self.consecutive_failures = 0;
+    }
+
+    fn record_failure(
+        &mut self,
+        rtsp: &RtspLoop,
+        live: &Publisher,
+        source_id: &str,
+        route: &TalkbackRoute,
+        now: Instant,
+    ) {
+        self.close(rtsp.camera_ip);
+        talkback_record_failure(
+            live,
+            source_id,
+            route,
+            &mut self.failed_route,
+            &mut self.retry_after,
+            &mut self.consecutive_failures,
+            now,
+        );
+    }
+
+    fn drive(
+        &mut self,
+        rtsp: &RtspLoop,
+        tapo_route: &crate::tapo::talkback::TapoTalkbackRoute,
+        now: Instant,
+    ) {
+        let Some(live) = &rtsp.live else {
+            return;
+        };
+        let source_id = rtsp.camera_ip.to_string();
+        let active_route = self.route.clone();
+        let (route, frame) = match prepare_talkback_frame(
+            rtsp,
+            live,
+            &source_id,
+            active_route.as_ref(),
+            TalkbackRetryState {
+                failed_route: &mut self.failed_route,
+                retry_after: &mut self.retry_after,
+                consecutive_failures: &mut self.consecutive_failures,
+            },
+            now,
+        ) {
+            TalkbackStep::Noop => return,
+            TalkbackStep::Close => {
+                self.close(rtsp.camera_ip);
+                return;
+            }
+            TalkbackStep::Send {
+                close_previous,
+                route,
+                frame,
+            } => {
+                if close_previous {
+                    self.close(rtsp.camera_ip);
+                }
+                (route, frame)
+            }
+        };
+        if self.session.is_none() && !self.open_session(rtsp, tapo_route) {
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
+        }
+        self.route = Some(route.clone());
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if let Err(err) = session.send_pcm_s16le_8k(&frame.data) {
+            tracing::warn!(ip = %rtsp.camera_ip, error = %err, "Tapo talkback upload failed");
+            self.record_failure(rtsp, live, &source_id, &route, now);
+            return;
+        }
+        self.reset_failure();
+    }
+
+    fn open_session(
+        &mut self,
+        rtsp: &RtspLoop,
+        tapo_route: &crate::tapo::talkback::TapoTalkbackRoute,
+    ) -> bool {
+        match crate::tapo::talkback::TapoTalkbackSession::open(
+            rtsp.camera_ip,
+            tapo_route,
+            &rtsp.shutdown,
+        ) {
+            Ok(session) => {
+                tracing::debug!(
+                    ip = %rtsp.camera_ip,
+                    port = tapo_route.media_port,
+                    session_id = ?session.session_id(),
+                    "opened Tapo TCP 8800 talkback session"
+                );
+                self.session = Some(session);
+                true
+            }
+            Err(err) if crate::tapo::talkback::is_talkback_busy(&err) => {
+                tracing::warn!(
+                    ip = %rtsp.camera_ip,
+                    port = tapo_route.media_port,
+                    "Tapo talkback audio slot is busy"
+                );
+                false
+            }
+            Err(err) => {
+                tracing::warn!(
+                    ip = %rtsp.camera_ip,
+                    port = tapo_route.media_port,
+                    error = %err,
+                    "unable to open Tapo TCP 8800 talkback session"
+                );
+                false
+            }
+        }
     }
 }
 
@@ -1649,13 +1879,24 @@ impl RtspLoop {
     }
 
     fn try_describe(&self, url: &Url) -> anyhow::Result<BlockingRtsp> {
-        BlockingRtsp::describe_with_shutdown(
+        let is_tapo = self.camera_brand.as_deref().is_some_and(|brand| {
+            let lower = brand.to_ascii_lowercase();
+            lower.contains("tp-link") || lower.contains("tapo")
+        });
+        let rtcp_policy = if is_tapo {
+            retina::client::UnknownRtcpSsrcPolicy::DropPackets
+        } else {
+            retina::client::UnknownRtcpSsrcPolicy::Default
+        };
+        BlockingRtsp::describe_with_options(
             url.clone(),
             Credentials {
                 username: self.username.clone(),
                 password: self.password.clone(),
             },
             self.shutdown.clone(),
+            None,
+            rtcp_policy,
         )
     }
 
@@ -3059,5 +3300,121 @@ mod tests {
         assert_eq!(uploads.len(), 3);
         assert!(uploads.iter().all(|upload| upload.cleanly_closed));
         assert!(uploads.iter().all(|upload| upload.bytes.len() == 160));
+    }
+
+    fn test_tapo_talkback_route(media_port: u16) -> crate::tapo::talkback::TapoTalkbackRoute {
+        let secret = tapo::credentials::MediaSecret::raw("secret123").unwrap();
+        crate::tapo::talkback::TapoTalkbackRoute {
+            media_port,
+            child_device_id: None,
+            credentials: tapo::credentials::MediaCredentials::new("admin", secret).unwrap(),
+        }
+    }
+
+    #[test]
+    fn tapo_talkback_busy_notifies_route_failure_and_backs_off() {
+        use crate::webrtc::{ControlRequestHandler, SessionId, WebRtc};
+        use std::sync::{Arc, Mutex};
+
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::doorbell())
+            .media_credentials("admin", "secret123")
+            .start()
+            .unwrap();
+        fake.set_preview_audio_active(true);
+
+        let webrtc = WebRtc::new();
+        let failed = Arc::new(RecordingTalkbackHandler(Mutex::new(Vec::new())));
+        let weak: Arc<dyn ControlRequestHandler> = failed.clone();
+        webrtc.set_control_handler(Arc::downgrade(&weak));
+        let publisher = webrtc.live();
+
+        let owner = SessionId::from_u64(61);
+        let source_id = "127.0.0.1".to_owned();
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner, test_pcm_frame());
+
+        let tapo_route = test_tapo_talkback_route(fake.media_address().port());
+        let mut rtsp = test_talkback_rtsp_loop(fake.legacy_address().port(), publisher.clone());
+        rtsp.camera_brand = Some("Tapo".to_owned());
+        rtsp.talkback = Some(super::VendorTalkback::Tapo(tapo_route.clone()));
+        let mut talkback = super::TapoTalkback::default();
+        let start = Instant::now();
+        talkback.drive(&rtsp, &tapo_route, start);
+
+        assert!(!publisher.talkback_is_armed(&source_id));
+        assert!(talkback.session.is_none());
+        assert_eq!(failed.0.lock().unwrap().as_slice(), [(source_id, owner)]);
+        assert!(fake.talk_uploads().is_empty());
+
+        let retained_route = super::TalkbackRoute::for_test();
+        talkback.failed_route = Some(retained_route.clone());
+        talkback.retry_after = Some(start + Duration::from_secs(10));
+        assert!(super::talkback_in_backoff(
+            talkback.failed_route.as_ref(),
+            talkback.retry_after,
+            &retained_route,
+            start + Duration::from_millis(20),
+        ));
+        assert!(!super::talkback_in_backoff(
+            talkback.failed_route.as_ref(),
+            talkback.retry_after,
+            &retained_route,
+            start + Duration::from_secs(10),
+        ));
+    }
+
+    #[test]
+    fn tapo_talkback_sends_pcma_and_closes_cleanly_on_disarm_and_drop() {
+        use crate::webrtc::{SessionId, WebRtc};
+
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::doorbell())
+            .media_credentials("admin", "secret123")
+            .start()
+            .unwrap();
+        let webrtc = WebRtc::new();
+        let publisher = webrtc.live();
+        let source_id = "127.0.0.1".to_owned();
+        let tapo_route = test_tapo_talkback_route(fake.media_address().port());
+        let mut rtsp = test_talkback_rtsp_loop(fake.legacy_address().port(), publisher.clone());
+        rtsp.camera_brand = Some("Tapo".to_owned());
+        rtsp.talkback = Some(super::VendorTalkback::Tapo(tapo_route.clone()));
+        let mut talkback = super::TapoTalkback::default();
+        let start = Instant::now();
+
+        let owner1 = SessionId::from_u64(211);
+        assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner1, test_pcm_frame());
+        talkback.drive(&rtsp, &tapo_route, start);
+        assert!(talkback.session.is_some());
+        assert!(fake.is_talk_active());
+
+        publisher.disarm_talkback(owner1);
+        talkback.drive(&rtsp, &tapo_route, start + Duration::from_millis(20));
+        assert!(talkback.session.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (fake.is_talk_active() || fake.talk_uploads().is_empty()) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!fake.is_talk_active());
+
+        let owner2 = SessionId::from_u64(212);
+        assert!(publisher.arm_talkback(owner2, std::slice::from_ref(&source_id)));
+        publisher.route_test_talkback_audio(owner2, test_pcm_frame());
+        talkback.drive(&rtsp, &tapo_route, start + Duration::from_millis(40));
+        assert!(talkback.session.is_some());
+        drop(talkback);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (fake.is_talk_active() || fake.talk_uploads().len() < 2) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let uploads = fake.talk_uploads();
+        assert_eq!(uploads.len(), 2);
+        assert!(uploads.iter().all(|upload| !upload.frames.is_empty()));
+        assert!(!fake.is_talk_active());
     }
 }

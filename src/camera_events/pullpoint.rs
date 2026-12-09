@@ -139,6 +139,57 @@ mod service_cache_tests {
         assert_eq!(calls(&override_fake, "GetServiceCapabilities"), 1);
         assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
     }
+
+    #[test]
+    fn pullpoint_discovery_enables_tapo_initialized_mode_only_for_tp_smart_event_topics() {
+        let standard_fake = FakeOnvif::builder().start().unwrap();
+        let (mut standard_producer, _rx1) = producer(&standard_fake, None);
+        standard_producer.shutdown.cancel();
+        standard_producer.subscribe().unwrap();
+        assert!(!standard_producer.slot.initialized_as_changed());
+
+        let tapo_fake = FakeOnvif::builder().start().unwrap();
+        let events_url = tapo_fake.events_endpoint();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                format!(
+                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body><tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/events/wsdl</tds:Namespace><tds:XAddr>{events_url}</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service></tds:GetServicesResponse></s:Body></s:Envelope>"#
+                ),
+            ))
+            .unwrap();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl"><s:Body><tev:GetServiceCapabilitiesResponse><tev:Capabilities WSSubscriptionPolicySupport="false" WSPullPointSupport="true" WSPausableSubscriptionManagerInterfaceSupport="false" MaxNotificationProducers="1" MaxPullPoints="1" PersistentNotificationStorage="false"/></tev:GetServiceCapabilitiesResponse></s:Body></s:Envelope>"#,
+            ))
+            .unwrap();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                concat!(
+                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" "#,
+                    r#"xmlns:tev="http://www.onvif.org/ver10/events/wsdl" "#,
+                    r#"xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" "#,
+                    r#"xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" "#,
+                    r#"xmlns:tns1="http://www.onvif.org/ver10/topics" "#,
+                    r#"xmlns:tt="http://www.onvif.org/ver10/schema">"#,
+                    r#"<s:Body><tev:GetEventPropertiesResponse><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet>"#,
+                    r#"<wstop:TopicSet><tns1:RuleEngine>"#,
+                    r#"<tns1:PeopleDetector><tns1:People wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsPeople" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:People></tns1:PeopleDetector>"#,
+                    r#"<tns1:TPSmartEventDetector><tns1:TPSmartEvent wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsTPSmartEvent" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:TPSmartEvent></tns1:TPSmartEventDetector>"#,
+                    r#"</tns1:RuleEngine></wstop:TopicSet></tev:GetEventPropertiesResponse></s:Body></s:Envelope>"#,
+                ),
+            ))
+            .unwrap();
+        let (mut tapo_producer, _rx2) = producer(&tapo_fake, None);
+        tapo_producer.shutdown.cancel();
+        tapo_producer.subscribe().unwrap();
+        assert!(tapo_producer.slot.initialized_as_changed());
+    }
 }
 
 pub(super) struct Producer {
@@ -385,6 +436,9 @@ impl Producer {
         };
         if !service.pull_supported() {
             return Err(Unsupported.into());
+        }
+        if service_uses_tapo_initialized_events(&service) {
+            self.slot.set_initialized_as_changed(true);
         }
         let (subscription, mut clock) =
             create_subscription(&mut client, service.endpoint(), Instant::now)?;
@@ -664,4 +718,14 @@ impl Producer {
             self.shutdown.wait_timeout(remaining.min(DELIVERY_INTERVAL));
         }
     }
+}
+
+/// Detects TP-Link Tapo ONVIF event services by their vendor `TPSmartEventDetector` topic.
+pub(super) fn service_uses_tapo_initialized_events(service: &Service) -> bool {
+    service.topics().iter().any(|topic| {
+        topic
+            .path
+            .iter()
+            .any(|segment| segment.local_name == "TPSmartEventDetector")
+    })
 }

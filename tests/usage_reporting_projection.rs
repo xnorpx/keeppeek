@@ -54,6 +54,7 @@ fn canary_cameras() -> Vec<CameraInfo> {
                 https: Some(8443),
                 rtsp: Some(8554),
                 onvif: Some(8000),
+                media: None,
             },
             capabilities: CameraCapabilities {
                 ptz: false,

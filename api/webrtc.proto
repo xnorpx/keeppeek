@@ -364,6 +364,7 @@ message GetMotionDetection {
 message SetMotionDetection {
   string source_id = 1;
   bool enabled = 2;
+  optional string detection_type = 3;
 }
 
 message SetCameraManufacturer {
@@ -3307,6 +3308,15 @@ message MotionDetectionResult {
   bool controllable = 2;
   optional bool enabled = 3;
   optional string error = 4;
+  repeated DetectionControl detections = 5;
+}
+
+message DetectionControl {
+  string detection_type = 1;
+  bool supported = 2;
+  bool controllable = 3;
+  optional bool enabled = 4;
+  optional string error = 5;
 }
 
 message CameraManufacturerResult {

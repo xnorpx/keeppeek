@@ -107,9 +107,9 @@ fn run_onvif(cli: Cli) -> anyhow::Result<()> {
         .iter()
         .find(|service| service.namespace == EVENTS_NAMESPACE)
         .ok_or_else(|| anyhow::anyhow!("camera does not advertise an ONVIF Events service"))?;
-    let endpoint = validated_subscription_endpoint(&service.x_addr, camera.ip)?;
-    let events = probe_client(&endpoint, &camera);
-    report_capabilities(&events, &report);
+    let events_endpoint = validated_subscription_endpoint(&service.x_addr, camera.ip)?;
+    let events = probe_client(&events_endpoint, &camera);
+    report_capabilities(&events, &endpoint, &camera, &report);
     let subscription = event::create_pull_point_subscription(
         &events,
         &event::CreatePullPointSubscription {
@@ -151,7 +151,12 @@ fn probe_client(endpoint: &Url, camera: &CameraConfig) -> Client {
         .build()
 }
 
-fn report_capabilities(client: &Client, report: &LogHub) {
+fn report_capabilities(
+    client: &Client,
+    device_endpoint: &Url,
+    camera: &CameraConfig,
+    report: &LogHub,
+) {
     match event::get_service_capabilities(client, &event::GetServiceCapabilities {}) {
         Ok(response) => emit(
             report,
@@ -178,13 +183,60 @@ fn report_capabilities(client: &Client, report: &LogHub) {
                 "received": true, "topic_namespaces": response.topic_namespace_location,
             }),
         ),
-        Err(error) => emit(
-            report,
-            "event_properties",
-            json!({
-                "error": probe_error("GetEventProperties", error).to_string(),
-            }),
-        ),
+        Err(schema_error) => {
+            if let Ok(mut event_client) = onvif::event::Client::new(
+                match onvif::event::Endpoint::new(device_endpoint.as_str()) {
+                    Ok(ep) => ep,
+                    Err(_) => {
+                        emit(
+                            report,
+                            "event_properties",
+                            json!({
+                                "error": probe_error("GetEventProperties", schema_error).to_string(),
+                            }),
+                        );
+                        return;
+                    }
+                },
+                Credentials {
+                    username: camera.username.clone(),
+                    password: camera.password.clone(),
+                },
+            ) && let Ok(Some(service)) = event_client.discover(Duration::from_secs(5))
+            {
+                let topics: Vec<String> = service
+                    .topics()
+                    .iter()
+                    .map(|topic| {
+                        topic
+                            .path
+                            .iter()
+                            .map(|seg| seg.local_name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .collect();
+                let kinds: Vec<String> = service.kinds().iter().map(ToString::to_string).collect();
+                emit(
+                    report,
+                    "event_properties",
+                    json!({
+                        "received": true,
+                        "topic_dialects": service.topic_dialects(),
+                        "topics": topics,
+                        "kinds": kinds,
+                    }),
+                );
+            } else {
+                emit(
+                    report,
+                    "event_properties",
+                    json!({
+                        "error": probe_error("GetEventProperties", schema_error).to_string(),
+                    }),
+                );
+            }
+        }
     }
 }
 

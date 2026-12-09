@@ -12,7 +12,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::Url;
 
 use super::{
-    CameraBackend, CameraConfig, CameraPorts, DeviceInfo, MediaProfile, ProbedOnvifCamera,
+    CameraBackend, CameraConfig, CameraPorts, DeviceInfo, MediaProfile, ProbedOnvifCamera, PtzInfo,
     clean_identity_text, common_onvif_probe_ports, probe_onvif_camera_with_deadline,
     probe_onvif_device_at_url, reolink, validate_pinned_onvif_endpoint,
 };
@@ -46,12 +46,24 @@ pub struct IdentifiedCamera {
     pub mac_address: Option<String>,
     pub ports: CameraPorts,
     pub profiles: Vec<MediaProfile>,
+    pub ptz: Option<PtzInfo>,
     pub event_service: Option<onvif::event::Service>,
     pub clues: Vec<String>,
     pub onvif_answered: bool,
 }
 
 impl IdentifiedCamera {
+    /// Reports whether this identified camera matches a TP-Link Tapo camera/hub.
+    #[must_use]
+    pub fn is_tapo(&self, config: Option<&CameraConfig>) -> bool {
+        is_tapo_camera_identity(
+            self.device.manufacturer.as_deref(),
+            self.device.model.as_deref(),
+            &self.clues,
+            config,
+        )
+    }
+
     #[cfg(test)]
     pub fn from_onvif_probe(probe: &ProbedOnvifCamera) -> Self {
         let mut out = Self::default();
@@ -85,6 +97,9 @@ impl IdentifiedCamera {
         self.ports.onvif.get_or_insert(probe.onvif_port);
         if self.profiles.is_empty() && !probe.profiles.is_empty() {
             self.profiles.clone_from(&probe.profiles);
+        }
+        if self.ptz.is_none() {
+            self.ptz.clone_from(&probe.ptz);
         }
         if self.event_service.is_none() {
             self.event_service.clone_from(&probe.event_service);
@@ -487,6 +502,15 @@ fn probe_vendor_http_apis(
     .join(" ")
     .to_ascii_lowercase();
 
+    if is_tapo_camera_identity(
+        out.device.manufacturer.as_deref(),
+        out.device.model.as_deref(),
+        &out.clues,
+        Some(config),
+    ) {
+        return;
+    }
+
     let port_80_open = origins
         .iter()
         .any(|(_, is_https, port)| !*is_https && *port == 80);
@@ -783,6 +807,36 @@ fn probe_generic_http_and_rtsp(
     if out.device.model.is_none() && Instant::now() < deadline {
         probe_rtsp_banner(config, out);
     }
+    if out.ports.media.is_none() && out.is_tapo(Some(config)) && Instant::now() < deadline {
+        probe_tapo_media_port(config, out);
+    }
+}
+
+fn probe_tapo_media_port(config: &CameraConfig, out: &mut IdentifiedCamera) {
+    let media_port = config
+        .tapo
+        .as_ref()
+        .map_or(8800, super::tapo::TapoCameraConfig::effective_media_port);
+    let addr = SocketAddr::new(config.ip, media_port);
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, TCP_PROBE_TIMEOUT) else {
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(TCP_PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(TCP_PROBE_TIMEOUT));
+    let req = format!("POST /stream HTTP/1.0\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return;
+    }
+    let mut buf = [0_u8; 1024];
+    let Ok(n) = stream.read(&mut buf) else {
+        return;
+    };
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    let lower = reply.to_ascii_lowercase();
+    if lower.contains("tp-link ip-camera") || lower.contains("server: streamd") {
+        out.ports.media.get_or_insert(media_port);
+        push_clue(&mut out.clues, "TP-Link IP-Camera");
+    }
 }
 
 fn probe_http_xml_endpoints(
@@ -945,7 +999,7 @@ fn probe_rtsp_banner(config: &CameraConfig, out: &mut IdentifiedCamera) {
     }
 }
 
-fn read_rtsp_message(stream: &mut TcpStream) -> Option<String> {
+pub(super) fn read_rtsp_message(stream: &mut TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
     let mut expected_total: Option<usize> = None;
@@ -1013,7 +1067,7 @@ fn extract_rtsp_clues(message: &str, out: &mut IdentifiedCamera) {
     }
 }
 
-fn build_rtsp_auth_header(
+pub(super) fn build_rtsp_auth_header(
     response: &str,
     uri: &str,
     username: &str,
@@ -1346,6 +1400,55 @@ fn is_dahua_family(brand_lower: &str) -> bool {
         || brand_lower.contains("lorex")
 }
 
+fn is_tplink_manufacturer(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower == "tp-link" || lower.starts_with("tp-link ") || lower == "tplink" || lower == "tapo"
+}
+
+fn is_non_tplink_brand(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    !lower.is_empty() && !is_generic_manufacturer(&lower) && !is_tplink_manufacturer(&lower)
+}
+
+pub fn is_tapo_camera_identity(
+    manufacturer: Option<&str>,
+    model: Option<&str>,
+    clues: &[String],
+    config: Option<&CameraConfig>,
+) -> bool {
+    if config.is_some_and(|cfg| cfg.tapo.is_some()) {
+        return true;
+    }
+    if config
+        .and_then(CameraConfig::manufacturer_override)
+        .is_some_and(|mfr| mfr.eq_ignore_ascii_case("tapo"))
+    {
+        return true;
+    }
+    if clues
+        .iter()
+        .any(|clue| super::tapo::is_tapo_rtsp_banner(clue))
+    {
+        return true;
+    }
+    let explicit_other_brand = manufacturer.is_some_and(is_non_tplink_brand);
+    if explicit_other_brand {
+        return false;
+    }
+    let Some(model_str) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return false;
+    };
+    let lower_model = model_str.to_ascii_lowercase();
+    if lower_model == "tapo"
+        || lower_model.starts_with("tapo ")
+        || lower_model.starts_with("tapo-")
+        || lower_model.starts_with("tapo_")
+    {
+        return true;
+    }
+    manufacturer.is_some_and(is_tplink_manufacturer) && super::tapo::is_tapo_model(model_str)
+}
+
 fn onvif_scope_value(scopes: &[String], prefix: &str) -> Option<String> {
     const BASE: &str = "onvif://www.onvif.org/";
     for scope in scopes {
@@ -1402,6 +1505,7 @@ fn merge_ports(dst: &mut CameraPorts, src: &CameraPorts) {
     dst.https = dst.https.or(src.https);
     dst.rtsp = dst.rtsp.or(src.rtsp);
     dst.onvif = dst.onvif.or(src.onvif);
+    dst.media = dst.media.or(src.media);
 }
 
 fn record_http_port(ports: &mut CameraPorts, is_https: bool, port: u16) {
@@ -1714,5 +1818,41 @@ mod tests {
 
         let origins = candidate_http_origins(&config, &CameraPorts::default());
         assert!(origins.first().is_some_and(|(_, is_https, _)| *is_https));
+    }
+
+    #[test]
+    fn tapo_identification_is_conservative_and_never_probes_unconfigured_443() {
+        let mut out = IdentifiedCamera::default();
+        out.device.manufacturer = Some("TP-Link".to_owned());
+        out.device.model = Some("Archer AX73".to_owned());
+        assert!(!out.is_tapo(None));
+
+        out.device.model = Some("TL-SG108E".to_owned());
+        assert!(!out.is_tapo(None));
+
+        out.device.model = Some("Tapo C121".to_owned());
+        assert!(out.is_tapo(None));
+
+        out.device.model = Some("D235".to_owned());
+        assert!(out.is_tapo(None));
+
+        let mut rtsp_only = IdentifiedCamera::default();
+        extract_rtsp_clues(
+            "RTSP/1.0 200 OK\r\nServer: TP-Link RTSP Server\r\n\r\nv=0\r\ns=Session streamed by \"TP-Link RTSP Server\"\r\n",
+            &mut rtsp_only,
+        );
+        assert!(rtsp_only.is_tapo(None));
+
+        let fake_tapo = test_tapo::FakeTapo::builder().start().unwrap();
+        let cfg: CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nusername='Admin1'\npassword='secret'\nhttp_port={}\n",
+            fake_tapo.legacy_address().port()
+        ))
+        .unwrap();
+        let _ = identify_camera(&cfg, None, true);
+        assert!(
+            fake_tapo.requests().is_empty(),
+            "unconfigured identify_camera must never hammer Tapo TLS login"
+        );
     }
 }

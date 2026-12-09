@@ -441,6 +441,7 @@ fn gather_camera_info(
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
 
         match ReolinkClient::connect(&config) {
@@ -740,6 +741,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                     event_recording_stream: Default::default(),
                     recorded_audio: Default::default(),
                     live_audio: Default::default(),
+                    tapo: None,
                 },
                 |result| CameraConfig {
                     events: Default::default(),
@@ -763,6 +765,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                     event_recording_stream: Default::default(),
                     recorded_audio: Default::default(),
                     live_audio: Default::default(),
+                    tapo: None,
                 },
             )
         })
@@ -945,6 +948,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         }
     }
 

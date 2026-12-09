@@ -543,4 +543,32 @@ describe('VerticalTimeline', () => {
 		);
 		expect(cards).toHaveLength(1);
 	});
+
+	it('grays out and disables canonical timeline event filters not supported by the camera', async () => {
+		const dayStartMs = Date.UTC(2026, 7, 10);
+		await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				availableEventTypes: ['motion', 'person', 'line_crossing'],
+				selectedUrl: null,
+				playheadMs: null,
+				dayStartMs,
+				onSeek: vi.fn()
+			}
+		});
+
+		const lineCrossingButton = page
+			.getByRole('button', { name: 'Line crossing', exact: true })
+			.element() as HTMLButtonElement;
+		const intrusionButton = page
+			.getByRole('button', { name: 'Intrusion', exact: true })
+			.element() as HTMLButtonElement;
+		const tamperButton = page
+			.getByRole('button', { name: 'Tamper', exact: true })
+			.element() as HTMLButtonElement;
+
+		expect(lineCrossingButton.disabled).toBe(false);
+		expect(intrusionButton.disabled).toBe(true);
+		expect(tamperButton.disabled).toBe(true);
+	});
 });

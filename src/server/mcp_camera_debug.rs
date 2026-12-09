@@ -2253,6 +2253,11 @@ fn collect_camera_secrets(state: &ServerState) -> ZeroizedSecretList {
         }
         push_url_credentials(&mut secrets, camera.configuration.main_rtsp_url.as_deref());
         push_url_credentials(&mut secrets, camera.configuration.sub_rtsp_url.as_deref());
+        if let Some(tapo) = camera.configuration.tapo.as_ref() {
+            for secret in tapo.redaction_values() {
+                push_unique_secret(&mut secrets, &secret);
+            }
+        }
     }
     ZeroizedSecretList(secrets)
 }
@@ -2603,6 +2608,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let cam_b = CameraConfig {
             ip: "192.0.2.11".parse().unwrap(),

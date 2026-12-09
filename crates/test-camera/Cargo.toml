@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 test-dahua = { workspace = true }
 test-hikvision = { workspace = true }
+test-tapo = { workspace = true }
 anyhow = { version = "1.0.104" }
 clap = { version = "4", default-features = false, features = [
   "std",

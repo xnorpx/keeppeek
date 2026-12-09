@@ -568,6 +568,7 @@ fn build_ptz_info(ptz_caps: &PtzCapabilities) -> PtzInfo {
         reverse: false,
         presets,
         preset_tours: false,
+        onvif: None,
     }
 }
 

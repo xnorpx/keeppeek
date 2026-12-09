@@ -38,6 +38,30 @@ fn lookup_path(names: &[&str]) -> Option<Mapping> {
         ["RuleEngine", "CellMotionDetector", "Motion"] => {
             property(Kind::Motion, &["IsMotion", "State"])
         }
+        ["RuleEngine", "TPSmartEventDetector", "TPSmartEvent"] => property(
+            Kind::Motion,
+            &[
+                "State",
+                "IsTPSmartEvent",
+                "IsSmartEvent",
+                "IsDetected",
+                "IsMotion",
+            ],
+        ),
+        ["RuleEngine", "PeopleDetector", "People"] => property(
+            Kind::Person,
+            &["IsPeople", "State", "IsDetected", "IsMotion"],
+        ),
+        ["RuleEngine", "LineCrossDetector", "LineCross"] => {
+            property(Kind::LineCrossing, &["IsLineCross", "State", "IsDetected"])
+        }
+        ["RuleEngine", "IntrusionDetector", "Intrusion"] => property(
+            Kind::Intrusion,
+            &["IsIntrusion", "State", "IsInside", "IsDetected"],
+        ),
+        ["RuleEngine", "TamperDetector", "Tamper"] => {
+            property(Kind::Tamper, &["IsTamper", "State", "IsDetected"])
+        }
         ["RuleEngine", "MotionRegionDetector", "Motion"] | ["VideoSource", "MotionAlarm"] => {
             property(Kind::Motion, &["State", "IsMotion"])
         }

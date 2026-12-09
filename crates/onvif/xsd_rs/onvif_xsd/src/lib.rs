@@ -7086,17 +7086,17 @@ pub struct Config {
     // List of configuration parameters as defined in the correspding
     // description.
     #[yaserde(prefix = "tt", rename = "Parameters")]
-    pub parameters: ItemList,
+    pub parameters: Option<ItemList>,
 
     // Name of the configuration.
     #[yaserde(attribute = true, rename = "Name")]
-    pub name: String,
+    pub name: Option<String>,
 
     // The Type attribute specifies the type of rule and shall be equal to value
     // of one of Name attributes of ConfigDescription elements returned by
     // GetSupportedRules and GetSupportedAnalyticsModules command.
     #[yaserde(attribute = true, rename = "Type")]
-    pub _type: String,
+    pub _type: Option<String>,
 }
 
 impl Validate for Config {}

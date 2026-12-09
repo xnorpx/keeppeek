@@ -19,7 +19,9 @@
 		type GridTileDemand,
 		webDecoderBudget
 	} from '$lib/grid-stream-scheduler';
+	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
+	import { presentCameraControl } from '$lib/camera-control';
 	import PeekCameraTile from '$lib/components/PeekCameraTile.svelte';
 	import PeekDashboardSwitcher from '$lib/components/PeekDashboardSwitcher.svelte';
 	import PeekWallSettings from '$lib/components/PeekWallSettings.svelte';
@@ -64,6 +66,7 @@
 	import MaximizeIcon from '@lucide/svelte/icons/maximize';
 	import MinimizeIcon from '@lucide/svelte/icons/minimize';
 	import MoonIcon from '@lucide/svelte/icons/moon';
+	import MoveIcon from '@lucide/svelte/icons/move';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import Volume2Icon from '@lucide/svelte/icons/volume-2';
@@ -134,6 +137,8 @@
 	let broadcastTalkbackError = $derived(livePeer.talkbackError);
 	let broadcastTalkbackGroup = $state('');
 	let requestedCameraId = $derived(page.url.searchParams.get('camera')?.trim() ?? '');
+	let requestedPtzOpen = $derived(page.url.searchParams.get('ptz') === '1');
+	let focusPtzOpen = $state(false);
 	let focusQuality = $state<FocusedLivePreference>('auto');
 	let playbackPreferences = $state.raw(defaultPlaybackPreferences());
 	let focusedAudioMuted = $derived(playbackPreferences.media.muted);
@@ -336,6 +341,11 @@
 	let focusedPrivacyActive = $derived(
 		focusedCamera !== null && cameraHealthById.get(focusedCamera.id)?.privacy?.active === true
 	);
+	let focusedPtzControl = $derived(
+		focusedCamera
+			? presentCameraControl(focusedCamera, !focusedPrivacyActive)
+			: { showPtz: false, commandAvailable: false, reason: null }
+	);
 	let focusedRecordingDiagnostics = $derived(
 		presentPeekRecordingDiagnostics(
 			focusedCamera === null ? null : (cameraHealthById.get(focusedCamera.id) ?? null)
@@ -492,9 +502,9 @@
 				? lastViewerCameraId
 				: cameras[0]?.id;
 		if (!cameraId) return;
-		if (focusedCameraId !== cameraId) activateFocus(cameraId);
+		if (focusedCameraId !== cameraId) activateFocus(cameraId, requestedPtzOpen);
 		if (requestedCameraId !== cameraId) {
-			void goto(viewerHref(cameraId), { replace: true, reset: false });
+			void goto(viewerHref(cameraId, requestedPtzOpen), { replace: true, reset: false });
 		}
 	});
 
@@ -1236,10 +1246,10 @@
 		scheduleLivePlanReconcile();
 	}
 
-	function viewerHref(cameraId?: string): string {
-		return cameraId
-			? `${resolve('/viewer')}?camera=${encodeURIComponent(cameraId)}`
-			: resolve('/viewer');
+	function viewerHref(cameraId?: string, openPtz = false): string {
+		if (!cameraId) return resolve('/viewer');
+		const base = `${resolve('/viewer')}?camera=${encodeURIComponent(cameraId)}`;
+		return openPtz ? `${base}&ptz=1` : base;
 	}
 
 	function rememberViewerCamera(cameraId: string): void {
@@ -1247,7 +1257,7 @@
 		window.localStorage.setItem(lastViewerCameraKey, cameraId);
 	}
 
-	function activateFocus(cameraId: string): void {
+	function activateFocus(cameraId: string, openPtz = false): void {
 		clearBatteryEventClip(cameraId);
 		const enteringFocus = focusedCameraId === null;
 		if (enteringFocus) livePeer.resumeRecovery();
@@ -1258,6 +1268,7 @@
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
 		focusedCameraId = cameraId;
+		focusPtzOpen = openPtz;
 		focusedAudioAutoplayBlocked = false;
 		focusQuality = focusedLivePreference(playbackPreferences, cameraId);
 		focusFallbackVariant = null;
@@ -1268,15 +1279,15 @@
 		scheduleLivePlanReconcile();
 	}
 
-	function openFocus(cameraId: string): void {
+	function openFocus(cameraId: string, openPtz = false): void {
 		if (!cameraViewActive) {
 			rememberViewerCamera(cameraId);
-			void goto(viewerHref(cameraId), { reset: false });
+			void goto(viewerHref(cameraId, openPtz), { reset: false });
 			return;
 		}
-		activateFocus(cameraId);
+		activateFocus(cameraId, openPtz);
 		if (requestedCameraId !== cameraId) {
-			void goto(viewerHref(cameraId), { reset: false });
+			void goto(viewerHref(cameraId, openPtz), { reset: false });
 		}
 	}
 
@@ -1320,6 +1331,7 @@
 		wallRevealTimer = null;
 		focusReturnPending = false;
 		focusedCameraId = null;
+		focusPtzOpen = false;
 		focusedAudioAutoplayBlocked = false;
 		focusFallbackVariant = null;
 		focusPreviewPresented = false;
@@ -1801,6 +1813,22 @@
 									/>
 								{/if}
 							{/key}
+							{#if focusedCamera && focusPtzOpen && focusedPtzControl.showPtz && !focusedPrivacyActive && !isBatterySleepingOnWall(focusedCamera.id)}
+								<div
+									data-peek-focus-ptz-panel={focusedCamera.id}
+									class="pointer-events-auto absolute right-3 bottom-14 z-30 md:bottom-12"
+								>
+									<CameraPtzControl
+										cameraId={focusedCamera.id}
+										commandAvailable={focusedPtzControl.commandAvailable}
+										reason={focusedPtzControl.reason}
+										variant="overlay"
+										onclose={() => {
+											focusPtzOpen = false;
+										}}
+									/>
+								</div>
+							{/if}
 						</div>
 
 						{#snippet focusedControls()}
@@ -1913,6 +1941,24 @@
 									>
 										<GaugeIcon class="size-3.5" />
 										Increase FPS
+									</button>
+								{/if}
+								{#if focusedCamera && focusedPtzControl.showPtz && !focusedPrivacyActive && !isBatterySleepingOnWall(focusedCamera.id)}
+									<button
+										type="button"
+										data-peek-focus-ptz-toggle={focusedCamera.id}
+										aria-pressed={focusPtzOpen}
+										aria-label={focusPtzOpen ? 'Hide PTZ controls' : 'Show PTZ controls'}
+										title={focusPtzOpen ? 'Hide PTZ controls' : 'PTZ controls'}
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-medium shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0 {focusPtzOpen
+											? 'border-primary bg-primary text-on-primary'
+											: 'border-hairline-strong bg-surface/95 text-foreground hover:bg-raised'}"
+										onclick={() => {
+											focusPtzOpen = !focusPtzOpen;
+										}}
+									>
+										<MoveIcon class="size-3.5" />
+										PTZ
 									</button>
 								{/if}
 								{#if focusNotice}
@@ -2037,6 +2083,7 @@
 											onframeactivitychange={handleWallFrameActivity}
 											onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 											onfocus={openFocus}
+											onfocusptz={(cameraId) => openFocus(cameraId, true)}
 										/>
 									{:else}
 										<article
@@ -2078,6 +2125,7 @@
 										onframeactivitychange={handleWallFrameActivity}
 										onvisibilitychange={focusedCamera === null ? handleTileVisibility : undefined}
 										onfocus={openFocus}
+										onfocusptz={(cameraId) => openFocus(cameraId, true)}
 									/>
 								</div>
 							{/each}

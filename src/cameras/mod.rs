@@ -5,6 +5,7 @@ pub(crate) mod identify;
 mod network;
 mod recorded_audio;
 pub mod reolink;
+pub mod tapo;
 
 pub(crate) use recorded_audio::AudioOffsetSettings;
 pub use recorded_audio::{
@@ -307,6 +308,9 @@ pub struct CameraConfig {
     pub recorded_audio: RecordedAudioSettings,
     #[serde(default, skip_serializing_if = "LiveAudioSettings::is_default")]
     pub live_audio: LiveAudioSettings,
+    /// Optional TP-Link Tapo protocol, credential, TLS pinning, and hardware settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tapo: Option<tapo::TapoCameraConfig>,
 }
 
 impl fmt::Debug for CameraConfig {
@@ -338,6 +342,7 @@ impl fmt::Debug for CameraConfig {
             .field("event_recording_stream", &self.event_recording_stream)
             .field("recorded_audio", &self.recorded_audio)
             .field("live_audio", &self.live_audio)
+            .field("tapo", &self.tapo)
             .field("recording_mode", &self.recording_mode)
             .field(
                 "event_recording_duration_secs",
@@ -446,6 +451,9 @@ pub struct CameraPorts {
     pub https: Option<u16>,
     pub rtsp: Option<u16>,
     pub onvif: Option<u16>,
+    /// Tapo proprietary TCP media/talkback port (defaults to 8800 when Tapo media is used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -534,6 +542,7 @@ pub(crate) struct ProbedOnvifCamera {
     pub(crate) scopes: Vec<String>,
     pub(crate) event_service: Option<onvif::event::Service>,
     pub(crate) profiles: Vec<MediaProfile>,
+    pub(crate) ptz: Option<PtzInfo>,
     pub(crate) main_rtsp_url: Option<String>,
     pub(crate) sub_rtsp_url: Option<String>,
 }
@@ -584,11 +593,16 @@ pub struct AudioConfig {
     pub bitrate_kbps: Option<u32>,
 }
 
-fn onvif_audio_rate_hz(kilohertz: i32) -> Option<u32> {
-    u32::try_from(kilohertz)
-        .ok()
-        .filter(|rate| *rate > 0)
-        .and_then(|rate| rate.checked_mul(1_000))
+const ONVIF_AUDIO_SAMPLE_RATE_HZ_MAX: u32 = 1_000_000;
+
+fn onvif_audio_rate_hz(raw: i32) -> Option<u32> {
+    let rate = u32::try_from(raw).ok().filter(|rate| *rate > 0)?;
+    if rate >= 1_000 {
+        // Tapo ONVIF firmware reports Hz directly (for example 16000) instead of kHz.
+        (rate <= ONVIF_AUDIO_SAMPLE_RATE_HZ_MAX).then_some(rate)
+    } else {
+        rate.checked_mul(1_000)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,7 +630,19 @@ impl Serialize for AudioEncoding {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// ONVIF PTZ service endpoint and tokens captured during `GetServices` / `GetProfiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OnvifPtzInfo {
+    /// Pinned ONVIF PTZ service endpoint URL (`ver20/ptz/wsdl`).
+    pub service_url: String,
+    /// ONVIF media profile token paired with PTZ control.
+    pub profile_token: String,
+    /// Optional ONVIF PTZ node token from `PTZConfiguration.NodeToken`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PtzInfo {
     pub continuous_move: bool,
     pub absolute_move: bool,
@@ -626,6 +652,9 @@ pub struct PtzInfo {
     pub reverse: bool,
     pub presets: Vec<PtzPreset>,
     pub preset_tours: bool,
+    /// Captured ONVIF PTZ endpoint and tokens for Camera-Account ONVIF PTZ fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub onvif: Option<OnvifPtzInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -722,6 +751,7 @@ fn discover_scoped(
         scope.spawn(move || {
             let reolink = reolink::Reolink;
             let dahua = dahua::Dahua;
+            let tapo = tapo::Tapo;
             let cameras = run_onvif(duration, listeners, cancelled)
                 .map(|devices| {
                     devices
@@ -735,6 +765,8 @@ fn discover_scoped(
                                     reolink.name()
                                 } else if dahua.claims_device(name, hardware) {
                                     dahua.name()
+                                } else if tapo.claims_device(name, hardware) {
+                                    tapo.name()
                                 } else {
                                     "unknown"
                                 },
@@ -1074,19 +1106,36 @@ const fn normalize_ip_addr(ip: IpAddr) -> IpAddr {
 /// Rejects non-HTTP(S) schemes, embedded credentials, fragments, DNS hostnames, and foreign IPs.
 /// Rewrites unspecified hosts (`0.0.0.0` or `::`) to `camera_ip`.
 pub(crate) fn validate_pinned_onvif_endpoint(raw: &str, camera_ip: IpAddr) -> anyhow::Result<Url> {
+    validate_pinned_endpoint(raw, camera_ip, &["http", "https"])
+}
+
+/// Rejects non-RTSP schemes, embedded credentials, fragments, DNS hostnames, and foreign IPs.
+/// Rewrites unspecified hosts (`0.0.0.0` or `::`) to `camera_ip`.
+pub(crate) fn validate_pinned_rtsp_endpoint(raw: &str, camera_ip: IpAddr) -> anyhow::Result<Url> {
+    validate_pinned_endpoint(raw, camera_ip, &["rtsp"])
+}
+
+fn validate_pinned_endpoint(
+    raw: &str,
+    camera_ip: IpAddr,
+    allowed_schemes: &[&str],
+) -> anyhow::Result<Url> {
     let mut endpoint = Url::parse(raw.trim())?;
-    if !matches!(endpoint.scheme(), "http" | "https") {
-        anyhow::bail!("ONVIF endpoint must use HTTP or HTTPS");
+    if !allowed_schemes.contains(&endpoint.scheme()) {
+        anyhow::bail!(
+            "camera endpoint scheme {:?} is not allowed",
+            endpoint.scheme()
+        );
     }
     if !endpoint.username().is_empty() || endpoint.password().is_some() {
-        anyhow::bail!("ONVIF endpoint must not contain credentials");
+        anyhow::bail!("camera endpoint must not contain credentials");
     }
     if endpoint.fragment().is_some() {
-        anyhow::bail!("ONVIF endpoint must not contain a fragment");
+        anyhow::bail!("camera endpoint must not contain a fragment");
     }
     let host_str = endpoint
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("ONVIF endpoint has no host"))?;
+        .ok_or_else(|| anyhow::anyhow!("camera endpoint has no host"))?;
     let trimmed_host = host_str
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
@@ -1094,15 +1143,15 @@ pub(crate) fn validate_pinned_onvif_endpoint(raw: &str, camera_ip: IpAddr) -> an
     let endpoint_ip = normalize_ip_addr(
         trimmed_host
             .parse::<IpAddr>()
-            .map_err(|_| anyhow::anyhow!("ONVIF endpoint host must be an IP literal"))?,
+            .map_err(|_| anyhow::anyhow!("camera endpoint host must be an IP literal"))?,
     );
     let target_ip = normalize_ip_addr(camera_ip);
     if endpoint_ip.is_unspecified() {
         endpoint
             .set_ip_host(target_ip)
-            .map_err(|()| anyhow::anyhow!("failed to rewrite unspecified ONVIF endpoint host"))?;
+            .map_err(|()| anyhow::anyhow!("failed to rewrite unspecified camera endpoint host"))?;
     } else if endpoint_ip != target_ip {
-        anyhow::bail!("ONVIF endpoint host does not match the camera IP address");
+        anyhow::bail!("camera endpoint host does not match the camera IP address");
     }
     Ok(endpoint)
 }
@@ -1252,15 +1301,37 @@ fn query_onvif_with_deadline(
             error.to_string(),
         )
     })?;
-    query_onvif_at_url(config, &url, port, deadline).map(|(camera, _)| camera)
+    query_onvif_at_url(
+        config,
+        &url,
+        port,
+        OnvifProbeOptions::from_deadline(deadline),
+    )
+    .map(|(camera, _)| camera)
+}
+
+#[derive(Clone, Copy)]
+struct OnvifProbeOptions {
+    deadline: Option<Instant>,
+    include_snapshot_uri: bool,
+}
+
+impl OnvifProbeOptions {
+    const fn from_deadline(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            include_snapshot_uri: deadline.is_none(),
+        }
+    }
 }
 
 fn query_onvif_at_url(
     config: &CameraConfig,
     url: &Url,
     port: u16,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
 ) -> Result<(Camera, Vec<String>), OnvifProbeError> {
+    let deadline = options.deadline;
     let creds = Some(Credentials {
         username: config.username.clone(),
         password: config.password.clone(),
@@ -1308,16 +1379,20 @@ fn query_onvif_at_url(
         hardware_id: clean_identity_text(&dev_resp.hardware_id),
         p2p_uid: None,
     };
-    let profiles = if services.is_empty() {
-        Vec::new()
+    let (profiles, ptz) = if services.is_empty() {
+        (Vec::new(), None)
     } else {
-        query_onvif_media_profiles(config.ip, port, &services, creds, deadline, &mut ports)?
+        query_onvif_media_profiles(config.ip, port, &services, creds, options, &mut ports)?
     };
     let event_service = if deadline.is_none() && !services.is_empty() {
         query_event_service(config, &services)
     } else {
         None
     };
+    let has_ptz = ptz.is_some();
+    let has_events = event_service
+        .as_ref()
+        .is_some_and(onvif::event::Service::pull_supported);
     Ok((
         Camera {
             config: config.clone(),
@@ -1327,15 +1402,14 @@ fn query_onvif_at_url(
             mac_address,
             ports,
             capabilities: CameraCapabilities {
-                events: event_service
-                    .as_ref()
-                    .is_some_and(onvif::event::Service::pull_supported),
+                ptz: has_ptz,
+                events: has_events,
                 ..CameraCapabilities::default()
             },
             event_service,
             profiles,
             is_reolink: false,
-            ptz: None,
+            ptz,
             imaging: None,
         },
         scopes,
@@ -1416,15 +1490,16 @@ fn query_onvif_media_profiles(
     port: u16,
     services: &[devicemgmt::Service],
     creds: Option<Credentials>,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
     ports: &mut CameraPorts,
-) -> Result<Vec<MediaProfile>, OnvifProbeError> {
+) -> Result<(Vec<MediaProfile>, Option<PtzInfo>), OnvifProbeError> {
+    let deadline = options.deadline;
     let Some(media_url_str) = services
         .iter()
         .find(|s| s.namespace.contains("media/wsdl"))
         .map(|s| s.x_addr.as_str())
     else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let parsed = validate_pinned_onvif_endpoint(media_url_str, camera_ip).map_err(|error| {
         OnvifProbeError::new(
@@ -1451,31 +1526,71 @@ fn query_onvif_media_profiles(
             ) {
                 return Err(mapped);
             }
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
     };
+    let ptz = extract_onvif_ptz(camera_ip, services, &resp.profiles);
     let mut profiles = Vec::new();
     for p in &resp.profiles {
         profiles.push(build_onvif_media_profile(
             &parsed,
             creds.clone(),
-            deadline,
+            options,
             port,
             p,
             ports,
         )?);
     }
-    Ok(profiles)
+    Ok((profiles, ptz))
+}
+
+fn extract_onvif_ptz(
+    camera_ip: IpAddr,
+    services: &[devicemgmt::Service],
+    profiles: &[onvif_xsd::Profile],
+) -> Option<PtzInfo> {
+    let service = services
+        .iter()
+        .find(|svc| svc.namespace.contains("ptz/wsdl"))?;
+    let ptz_url = validate_pinned_onvif_endpoint(&service.x_addr, camera_ip).ok()?;
+    let profile = profiles
+        .iter()
+        .find(|p| p.ptz_configuration.is_some())
+        .or_else(|| profiles.first())?;
+    let profile_token = clean_identity_text(&profile.token.0)?;
+    let cfg = profile.ptz_configuration.as_ref();
+    let node_token = cfg.and_then(|c| clean_identity_text(&c.node_token.0));
+    let (continuous_move, absolute_move, relative_move) = cfg.map_or((true, false, false), |c| {
+        let cont = c.default_continuous_pan_tilt_velocity_space.is_some()
+            || c.default_continuous_zoom_velocity_space.is_some();
+        let abs = c.default_absolute_pant_tilt_position_space.is_some()
+            || c.default_absolute_zoom_position_space.is_some();
+        let rel = c.default_relative_pan_tilt_translation_space.is_some()
+            || c.default_relative_zoom_translation_space.is_some();
+        (cont || (!abs && !rel), abs, rel)
+    });
+    Some(PtzInfo {
+        continuous_move,
+        absolute_move,
+        relative_move,
+        onvif: Some(OnvifPtzInfo {
+            service_url: ptz_url.into(),
+            profile_token,
+            node_token,
+        }),
+        ..PtzInfo::default()
+    })
 }
 
 fn build_onvif_media_profile(
     media_url: &Url,
     creds: Option<Credentials>,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
     port: u16,
     p: &onvif_xsd::Profile,
     ports: &mut CameraPorts,
 ) -> Result<MediaProfile, OnvifProbeError> {
+    let deadline = options.deadline;
     let token = p.token.0.clone();
     let name = p.name.0.clone();
     let video = p.video_encoder_configuration.as_ref().map(|v| {
@@ -1539,7 +1654,7 @@ fn build_onvif_media_profile(
     if let Some(stream_uri) = &stream_uri {
         record_endpoint_port(ports, stream_uri);
     }
-    let snapshot_uri = if deadline.is_none() {
+    let snapshot_uri = if options.include_snapshot_uri {
         build_pinned_soap_client(media_url, creds, deadline, port)
             .ok()
             .and_then(|snap_client| {
@@ -1570,6 +1685,15 @@ fn configured_camera(config: &CameraConfig) -> Camera {
     let mut ports = CameraPorts {
         http: config.http_port,
         onvif: config.onvif_port,
+        media: config.tapo.as_ref().and_then(|tapo_cfg| {
+            if tapo_cfg.media_port.is_some()
+                || tapo_cfg.effective_media_backend() == tapo::TapoMediaBackend::Tapo8800
+            {
+                Some(tapo_cfg.effective_media_port())
+            } else {
+                None
+            }
+        }),
         ..CameraPorts::default()
     };
     let main_rtsp_url = configured_rtsp_url(config.main_rtsp_url.as_deref());
@@ -1678,9 +1802,30 @@ pub(crate) fn probe_onvif_camera_with_deadline(
     config: &CameraConfig,
     deadline: Option<Instant>,
 ) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    probe_onvif_camera_with_options(config, OnvifProbeOptions::from_deadline(deadline))
+}
+
+pub(crate) fn probe_onvif_camera_with_snapshot_deadline(
+    config: &CameraConfig,
+    deadline: Instant,
+) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    probe_onvif_camera_with_options(
+        config,
+        OnvifProbeOptions {
+            deadline: Some(deadline),
+            include_snapshot_uri: true,
+        },
+    )
+}
+
+fn probe_onvif_camera_with_options(
+    config: &CameraConfig,
+    options: OnvifProbeOptions,
+) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    let deadline = options.deadline;
     let candidate_ports = candidate_stream_probe_ports(config.onvif_port);
     if let [port] = candidate_ports.as_slice() {
-        return probe_onvif_streams_on_port(config, *port, deadline);
+        return probe_onvif_streams_on_port(config, *port, options);
     }
 
     let worker_count = candidate_ports
@@ -1712,7 +1857,7 @@ pub(crate) fn probe_onvif_camera_with_deadline(
                     else {
                         return;
                     };
-                    match probe_onvif_streams_on_port(config, port, deadline) {
+                    match probe_onvif_streams_on_port(config, port, options) {
                         Ok(streams) => {
                             let mut guard = result
                                 .lock()
@@ -1794,7 +1939,7 @@ fn candidate_stream_probe_ports(onvif_port: Option<u16>) -> Vec<u16> {
 fn probe_onvif_streams_on_port(
     config: &CameraConfig,
     port: u16,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
 ) -> Result<ProbedOnvifCamera, OnvifProbeError> {
     let mut probe_config = config.clone();
     probe_config.onvif_port = Some(port);
@@ -1806,7 +1951,7 @@ fn probe_onvif_streams_on_port(
             error.to_string(),
         )
     })?;
-    let (camera, scopes) = query_onvif_at_url(&probe_config, &url, port, deadline)?;
+    let (camera, scopes) = query_onvif_at_url(&probe_config, &url, port, options)?;
     let streams = probed_stream_urls(&camera.profiles);
     Ok(ProbedOnvifCamera {
         onvif_port: port,
@@ -1817,6 +1962,7 @@ fn probe_onvif_streams_on_port(
         scopes,
         event_service: camera.event_service,
         profiles: camera.profiles,
+        ptz: camera.ptz,
         main_rtsp_url: streams.main_rtsp_url,
         sub_rtsp_url: streams.sub_rtsp_url,
     })
@@ -1837,7 +1983,12 @@ pub(crate) fn probe_onvif_device_at_url(
     let port = parsed.port_or_known_default().unwrap_or(80);
     let mut probe_config = config.clone();
     probe_config.onvif_port = Some(port);
-    let (camera, scopes) = query_onvif_at_url(&probe_config, &parsed, port, deadline)?;
+    let (camera, scopes) = query_onvif_at_url(
+        &probe_config,
+        &parsed,
+        port,
+        OnvifProbeOptions::from_deadline(deadline),
+    )?;
     let streams = probed_stream_urls(&camera.profiles);
     Ok(ProbedOnvifCamera {
         onvif_port: port,
@@ -1848,6 +1999,7 @@ pub(crate) fn probe_onvif_device_at_url(
         scopes,
         event_service: camera.event_service,
         profiles: camera.profiles,
+        ptz: camera.ptz,
         main_rtsp_url: streams.main_rtsp_url,
         sub_rtsp_url: streams.sub_rtsp_url,
     })
@@ -1883,119 +2035,20 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
                 config.ip,
                 namespace,
             );
-
             if config.username.is_empty() {
                 tracing::warn!("skipping {} — no credentials", config.ip);
                 continue;
             }
-
-            let mut dahua_enriched_on_fallback = false;
-            let mut camera = match query_onvif(config) {
-                Ok(cam) => cam,
-                Err(error) if config.has_manual_rtsp_urls() => {
-                    tracing::warn!(
-                        ip = %config.ip,
-                        %error,
-                        "ONVIF query failed; using configured RTSP URLs",
-                    );
-                    configured_camera(config)
-                }
-                Err(error) if dahua::is_explicit_dahua_config(config) => {
-                    let mut cam = configured_camera(config);
-                    if dahua::enrich_camera_checked(&mut cam)
-                        && cam
-                            .profiles
-                            .iter()
-                            .any(|profile| profile.stream_uri.is_some())
-                    {
-                        dahua_enriched_on_fallback = true;
-                        cam
-                    } else {
-                        tracing::warn!(
-                            ip = %config.ip,
-                            %error,
-                            "ONVIF and Dahua CGI query failed"
-                        );
-                        continue;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!("ONVIF query failed for {}: {}", config.ip, e);
-                    continue;
-                }
+            let Some((mut camera, skip_vendor_enrich)) = resolve_initial_camera(config) else {
+                continue;
             };
-
             tracing::info!(
                 "ONVIF: {} — {} {}",
                 config.ip,
                 camera.device.manufacturer.as_deref().unwrap_or("?"),
                 camera.device.model.as_deref().unwrap_or("?"),
             );
-
-            let manufacturer = camera
-                .device
-                .manufacturer
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase();
-
-            let model = camera.device.model.as_deref().unwrap_or("").to_lowercase();
-
-            let mut is_reolink = config.backend == CameraBackend::ReoProto
-                || manufacturer.contains("reolink")
-                || model.contains("reolink")
-                || model.starts_with("rlc-")
-                || model.starts_with("rlc_")
-                || model.starts_with("rln-")
-                || model.starts_with("rln_");
-
-            if !is_reolink
-                && let Ok(ip4) = config.ip.to_string().parse::<std::net::Ipv4Addr>()
-                && reolink::probe_reolink_http(ip4)
-            {
-                tracing::debug!(
-                    ip = %config.ip,
-                    onvif_manufacturer = manufacturer,
-                    "ONVIF reports non-Reolink manufacturer but HTTP API responds \u{2014} treating as Reolink",
-                );
-                is_reolink = true;
-            }
-
-            if is_reolink {
-                camera.is_reolink = true;
-                normalize_reolink_device(&mut camera.device);
-                tracing::debug!("detected Reolink — querying HTTP API for extras");
-
-                for (i, profile) in camera.profiles.iter().enumerate() {
-                    if let Some(ref uri) = profile.stream_uri {
-                        tracing::debug!(
-                            ip = %config.ip,
-                            profile_idx = i,
-                            name = %profile.name,
-                            onvif_stream_uri = %safe_url_display(uri),
-                            "ONVIF stream URI (before Reolink merge)",
-                        );
-                    }
-                }
-
-                match reolink::ReolinkClient::connect(config) {
-                    Ok((_client, reolink_cam)) => {
-                        merge_reolink_device(&mut camera.device, reolink_cam.device);
-                        camera.mac_address = reolink_cam.mac_address;
-                        camera.ports = reolink_cam.ports;
-                        camera.capabilities = reolink_cam.capabilities;
-                        camera.ptz = reolink_cam.ptz;
-                        camera.imaging = reolink_cam.imaging;
-                        merge_reolink_profiles(&mut camera.profiles, reolink_cam.profiles);
-                    }
-                    Err(e) => {
-                        tracing::warn!("Reolink HTTP API failed for {}: {}", config.ip, e);
-                    }
-                }
-            } else if !dahua_enriched_on_fallback && dahua::should_enrich(&camera) {
-                dahua::enrich_camera(&mut camera);
-            }
-
+            apply_vendor_enrichment(&mut camera, config, skip_vendor_enrich);
             camera
                 .reported_manufacturer
                 .clone_from(&camera.device.manufacturer);
@@ -2004,12 +2057,133 @@ pub fn query_cameras(configs: &HashMap<String, Vec<CameraConfig>>) -> HashMap<Ip
             }
             apply_configured_rtsp_urls(&mut camera);
             retain_discovered_rtsp_urls(&mut camera);
-
             result.insert(config.ip, camera);
         }
     }
 
     result
+}
+
+fn resolve_initial_camera(config: &CameraConfig) -> Option<(Camera, bool)> {
+    match query_onvif(config) {
+        Ok(cam) => Some((cam, false)),
+        Err(error) if config.has_manual_rtsp_urls() => {
+            tracing::warn!(
+                ip = %config.ip,
+                %error,
+                "ONVIF query failed; using configured RTSP URLs",
+            );
+            Some((configured_camera(config), false))
+        }
+        Err(error) if dahua::is_explicit_dahua_config(config) => {
+            let mut cam = configured_camera(config);
+            if dahua::enrich_camera_checked(&mut cam)
+                && cam
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.stream_uri.is_some())
+            {
+                Some((cam, true))
+            } else {
+                tracing::warn!(ip = %config.ip, %error, "ONVIF and Dahua CGI query failed");
+                None
+            }
+        }
+        Err(error) if tapo::is_explicit_tapo_config(config) => {
+            let mut cam = configured_camera(config);
+            let enriched = tapo::enrich_camera_checked(&mut cam);
+            let tapo_media = config
+                .tapo
+                .as_ref()
+                .is_some_and(|t| t.effective_media_backend() == tapo::TapoMediaBackend::Tapo8800);
+            if enriched
+                || tapo_media
+                || cam
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.stream_uri.is_some())
+            {
+                Some((cam, true))
+            } else {
+                tracing::warn!(ip = %config.ip, %error, "ONVIF and Tapo query failed");
+                None
+            }
+        }
+        Err(e) => {
+            tracing::warn!("ONVIF query failed for {}: {}", config.ip, e);
+            None
+        }
+    }
+}
+
+fn apply_vendor_enrichment(camera: &mut Camera, config: &CameraConfig, skip_vendor_enrich: bool) {
+    let manufacturer = camera
+        .device
+        .manufacturer
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase();
+    let model = camera.device.model.as_deref().unwrap_or("").to_lowercase();
+    let mut is_reolink = config.backend == CameraBackend::ReoProto
+        || manufacturer.contains("reolink")
+        || model.contains("reolink")
+        || model.starts_with("rlc-")
+        || model.starts_with("rlc_")
+        || model.starts_with("rln-")
+        || model.starts_with("rln_");
+
+    if !is_reolink
+        && let Ok(ip4) = config.ip.to_string().parse::<Ipv4Addr>()
+        && reolink::probe_reolink_http(ip4)
+    {
+        tracing::debug!(
+            ip = %config.ip,
+            onvif_manufacturer = manufacturer,
+            "ONVIF reports non-Reolink manufacturer but HTTP API responds \u{2014} treating as Reolink",
+        );
+        is_reolink = true;
+    }
+
+    if is_reolink {
+        enrich_reolink_camera(camera, config);
+    } else if !skip_vendor_enrich && dahua::should_enrich(camera) {
+        dahua::enrich_camera(camera);
+    } else if !skip_vendor_enrich && tapo::should_enrich(camera) {
+        tapo::enrich_camera(camera);
+    }
+}
+
+fn enrich_reolink_camera(camera: &mut Camera, config: &CameraConfig) {
+    camera.is_reolink = true;
+    normalize_reolink_device(&mut camera.device);
+    tracing::debug!("detected Reolink — querying HTTP API for extras");
+
+    for (i, profile) in camera.profiles.iter().enumerate() {
+        if let Some(ref uri) = profile.stream_uri {
+            tracing::debug!(
+                ip = %config.ip,
+                profile_idx = i,
+                name = %profile.name,
+                onvif_stream_uri = %safe_url_display(uri),
+                "ONVIF stream URI (before Reolink merge)",
+            );
+        }
+    }
+
+    match reolink::ReolinkClient::connect(config) {
+        Ok((_client, reolink_cam)) => {
+            merge_reolink_device(&mut camera.device, reolink_cam.device);
+            camera.mac_address = reolink_cam.mac_address;
+            camera.ports = reolink_cam.ports;
+            camera.capabilities = reolink_cam.capabilities;
+            camera.ptz = reolink_cam.ptz;
+            camera.imaging = reolink_cam.imaging;
+            merge_reolink_profiles(&mut camera.profiles, reolink_cam.profiles);
+        }
+        Err(e) => {
+            tracing::warn!("Reolink HTTP API failed for {}: {}", config.ip, e);
+        }
+    }
 }
 
 fn record_endpoint_port(ports: &mut CameraPorts, endpoint: &str) {
@@ -2120,8 +2294,11 @@ mod tests {
     #[test]
     fn onvif_audio_sample_rates_are_declared_in_kilohertz() {
         assert_eq!(super::onvif_audio_rate_hz(48), Some(48_000));
+        assert_eq!(super::onvif_audio_rate_hz(16), Some(16_000));
         assert_eq!(super::onvif_audio_rate_hz(8), Some(8_000));
-        for invalid in [-1, 0, i32::MAX] {
+        assert_eq!(super::onvif_audio_rate_hz(16_000), Some(16_000));
+        assert_eq!(super::onvif_audio_rate_hz(48_000), Some(48_000));
+        for invalid in [-1, 0, 1_000_001, i32::MAX] {
             assert_eq!(super::onvif_audio_rate_hz(invalid), None);
         }
     }
@@ -2458,6 +2635,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
 
         let camera = configured_camera(&config);
@@ -2500,6 +2678,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let configs = HashMap::from([("cameras".to_owned(), vec![config])]);
 
@@ -2541,6 +2720,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let configs = HashMap::from([("cameras".to_owned(), vec![config])]);
 
@@ -2583,6 +2763,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut camera = Camera {
             config,
@@ -2656,6 +2837,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut camera = Camera {
             config,
@@ -2810,5 +2992,121 @@ mod tests {
         assert_eq!(scrubbed_url, "rtsp://192.0.2.9:554/stream1?<query>");
         assert!(!scrubbed_url.contains("hunter2"));
         assert!(!scrubbed_url.contains("xyz"));
+    }
+
+    fn read_mock_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read as _;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0_u8; 1024];
+        let mut expected_total = None;
+        for _ in 0..64 {
+            let Ok(n) = stream.read(&mut chunk) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if expected_total.is_none()
+                && let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let headers = String::from_utf8_lossy(&buf[..hdr_end]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0)
+                    .min(64 * 1024);
+                expected_total = Some(hdr_end + 4 + content_len);
+            }
+            if let Some(total) = expected_total
+                && buf.len() >= total
+            {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[test]
+    fn onvif_probe_captures_tapo_ptz_tokens_and_16000hz_audio() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            for _ in 0..7 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let req = read_mock_http_request(&mut stream);
+                let body = tapo_mock_onvif_soap_body(&req, port);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let config: CameraConfig = toml::from_str(&format!(
+            "ip = '127.0.0.1'\nusername = 'Admin1'\npassword = 'secret'\nonvif_port = {port}\n"
+        ))
+        .unwrap();
+        let camera = query_onvif(&config).unwrap();
+        drop(handle);
+
+        assert_eq!(camera.device.manufacturer.as_deref(), Some("tp-link"));
+        assert_eq!(camera.device.model.as_deref(), Some("Tapo C225"));
+        assert_eq!(
+            camera.profiles[0].audio.as_ref().unwrap().sample_rate,
+            Some(16_000)
+        );
+        assert!(camera.capabilities.ptz);
+        let ptz = camera.ptz.as_ref().unwrap();
+        assert!(ptz.continuous_move);
+        let onvif_ptz = ptz.onvif.as_ref().unwrap();
+        assert_eq!(
+            onvif_ptz.service_url,
+            format!("http://127.0.0.1:{port}/onvif/ptz_service")
+        );
+        assert_eq!(onvif_ptz.profile_token, "profile_1");
+        assert_eq!(onvif_ptz.node_token.as_deref(), Some("PTZNODETOKEN"));
+    }
+
+    fn tapo_mock_onvif_soap_body(req: &str, port: u16) -> String {
+        let inner = if req.contains("GetServices") {
+            format!(
+                "<tds:GetServicesResponse>\
+                 <tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace><tds:XAddr>http://127.0.0.1:{port}/onvif/media_service</tds:XAddr><tds:Version><tt:Major>1</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service>\
+                 <tds:Service><tds:Namespace>http://www.onvif.org/ver20/ptz/wsdl</tds:Namespace><tds:XAddr>http://127.0.0.1:{port}/onvif/ptz_service</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service>\
+                 </tds:GetServicesResponse>"
+            )
+        } else if req.contains("GetDeviceInformation") {
+            "<tds:GetDeviceInformationResponse><tds:Manufacturer>tp-link</tds:Manufacturer><tds:Model>Tapo C225</tds:Model><tds:FirmwareVersion>1.3.2</tds:FirmwareVersion><tds:SerialNumber>74613310</tds:SerialNumber><tds:HardwareId>2.0</tds:HardwareId></tds:GetDeviceInformationResponse>".to_owned()
+        } else if req.contains("GetProfiles") {
+            "<trt:GetProfilesResponse><trt:Profiles token=\"profile_1\"><tt:Name>mainStream</tt:Name>\
+             <tt:AudioEncoderConfiguration token=\"audio_1\"><tt:Name>G711</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>G711</tt:Encoding><tt:Bitrate>64</tt:Bitrate><tt:SampleRate>16000</tt:SampleRate><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>0</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></tt:AudioEncoderConfiguration>\
+             <tt:PTZConfiguration token=\"PTZTOKEN\"><tt:Name>PTZ</tt:Name><tt:UseCount>1</tt:UseCount><tt:NodeToken>PTZNODETOKEN</tt:NodeToken><tt:DefaultContinuousPanTiltVelocitySpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</tt:DefaultContinuousPanTiltVelocitySpace></tt:PTZConfiguration>\
+             </trt:Profiles></trt:GetProfilesResponse>".to_owned()
+        } else if req.contains("GetStreamUri") {
+            "<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://127.0.0.1:554/stream1</tt:Uri><tt:InvalidAfterConnect>false</tt:InvalidAfterConnect><tt:InvalidAfterReboot>false</tt:InvalidAfterReboot><tt:Timeout>PT0S</tt:Timeout></trt:MediaUri></trt:GetStreamUriResponse>".to_owned()
+        } else if req.contains("GetNetworkInterfaces") {
+            "<tds:GetNetworkInterfacesResponse/>".to_owned()
+        } else if req.contains("GetHostname") {
+            "<tds:GetHostnameResponse><tds:HostnameInformation><tt:FromDHCP>false</tt:FromDHCP><tt:Name>tapo-c225</tt:Name></tds:HostnameInformation></tds:GetHostnameResponse>".to_owned()
+        } else {
+            "<tds:GetScopesResponse/>".to_owned()
+        };
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\" xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\" xmlns:tt=\"http://www.onvif.org/ver10/schema\"><s:Body>{inner}</s:Body></s:Envelope>"
+        )
     }
 }

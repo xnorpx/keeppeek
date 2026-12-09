@@ -12,6 +12,10 @@ const mockState = vi.hoisted(() => ({
 	health: null as ServerHealthResponse | null,
 	healthRejectOnce: false,
 	configure: vi.fn(async () => undefined),
+	getPtzPresets: vi.fn(async () => [{ id: 1, name: 'Home' }]),
+	movePtz: vi.fn(async () => undefined),
+	stopPtz: vi.fn(async () => undefined),
+	gotoPtzPreset: vi.fn(async () => undefined),
 	getCameraSnapshot: vi.fn(async () => ({
 		dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
 		width: 640,
@@ -64,6 +68,10 @@ vi.mock('$lib/control-context', () => ({
 			layouts: []
 		})),
 		getCameraSnapshot: mockState.getCameraSnapshot,
+		getPtzPresets: mockState.getPtzPresets,
+		movePtz: mockState.movePtz,
+		stopPtz: mockState.stopPtz,
+		gotoPtzPreset: mockState.gotoPtzPreset,
 		subscribeEvents: vi.fn((options: { onEvent: typeof mockState.onEvent }) => {
 			mockState.onEvent = options.onEvent;
 			return () => {
@@ -117,6 +125,7 @@ vi.mock('$lib/peek-view-context.svelte', async (importOriginal) => {
 });
 
 import PeekPage from './+page.svelte';
+import { goto } from '$app/navigation';
 
 describe('/viewer battery Sleep / Wake controls', () => {
 	beforeEach(() => {
@@ -374,5 +383,124 @@ describe('/viewer battery Sleep / Wake controls', () => {
 		);
 
 		await view.unmount();
+	});
+
+	it('renders focused PTZ toggle and overlay controls for PTZ cameras and omits them on fixed cameras', async () => {
+		await page.viewport(1280, 800);
+		mockState.accessRole = 'administrator';
+		const fixedCamera: CameraListItem = {
+			...mockState.cameras[0]!,
+			id: 'fixed-cam',
+			name: 'Fixed Cam',
+			ip: '192.0.2.20',
+			is_reolink: false,
+			backend: 'retina',
+			transport: 'tcp',
+			capabilities: {
+				...mockState.cameras[0]!.capabilities!,
+				ptz: false
+			}
+		};
+		const ptzCamera: CameraListItem = {
+			...mockState.cameras[0]!,
+			id: 'tapo-c225',
+			name: 'Tapo C225',
+			ip: '192.0.2.21',
+			is_reolink: false,
+			backend: 'retina',
+			transport: 'tcp',
+			capabilities: {
+				...mockState.cameras[0]!.capabilities!,
+				ptz: true
+			}
+		};
+		mockState.cameras = [fixedCamera, ptzCamera];
+		mockState.health = {
+			...mockState.health!,
+			cameras: [
+				{
+					...mockState.health!.cameras[0]!,
+					id: 'fixed-cam',
+					name: 'Fixed Cam',
+					ip: '192.0.2.20',
+					state: 'healthy',
+					reason: 'healthy',
+					dimensions: {
+						...mockState.health!.cameras[0]!.dimensions!,
+						battery_configured: false,
+						battery_sleeping: null
+					}
+				},
+				{
+					...mockState.health!.cameras[0]!,
+					id: 'tapo-c225',
+					name: 'Tapo C225',
+					ip: '192.0.2.21',
+					state: 'healthy',
+					reason: 'healthy',
+					dimensions: {
+						...mockState.health!.cameras[0]!.dimensions!,
+						battery_configured: false,
+						battery_sleeping: null
+					}
+				}
+			]
+		};
+
+		// 1. Fixed camera has no PTZ toggle.
+		mockState.url = new URL('http://localhost/viewer?camera=fixed-cam');
+		const fixedView = await render(PeekPage, { props: { view: 'viewer' } });
+		expect(
+			fixedView.container.querySelector('[data-peek-focus-ptz-toggle="fixed-cam"]')
+		).toBeNull();
+		await fixedView.unmount();
+
+		// 2. PTZ camera shows toggle, opens overlay, and drives PTZ commands.
+		mockState.url = new URL('http://localhost/viewer?camera=tapo-c225');
+		const ptzView = await render(PeekPage, { props: { view: 'viewer' } });
+		const toggle = ptzView.container.querySelector<HTMLButtonElement>(
+			'[data-peek-focus-ptz-toggle="tapo-c225"]'
+		)!;
+		expect(toggle).not.toBeNull();
+		expect(ptzView.container.querySelector('[data-peek-focus-ptz-panel="tapo-c225"]')).toBeNull();
+
+		await userEvent.click(toggle);
+		const panel = ptzView.container.querySelector('[data-peek-focus-ptz-panel="tapo-c225"]')!;
+		expect(panel).not.toBeNull();
+		await vi.waitFor(() => expect(mockState.getPtzPresets).toHaveBeenCalledWith('tapo-c225'));
+
+		const panLeftBtn = panel.querySelector<HTMLButtonElement>('button[aria-label="Pan left"]')!;
+		panLeftBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+		await vi.waitFor(() =>
+			expect(mockState.movePtz).toHaveBeenCalledWith('tapo-c225', { pan: -1, tilt: 0, zoom: 0 })
+		);
+		panLeftBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+		await vi.waitFor(() => expect(mockState.stopPtz).toHaveBeenCalledWith('tapo-c225'));
+
+		const closeBtn = panel.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close PTZ controls"]'
+		)!;
+		await userEvent.click(closeBtn);
+		expect(ptzView.container.querySelector('[data-peek-focus-ptz-panel="tapo-c225"]')).toBeNull();
+		await ptzView.unmount();
+
+		// 3. Tile quick-action navigates to focused viewer with ?ptz=1, which auto-opens PTZ overlay.
+		mockState.url = new URL('http://localhost/');
+		vi.mocked(goto).mockClear();
+		const wallView = await render(PeekPage, { props: { view: 'dashboard' } });
+		const tilePtzBtn = wallView.container.querySelector<HTMLButtonElement>(
+			'[data-peek-tile-ptz="tapo-c225"]'
+		)!;
+		expect(tilePtzBtn).not.toBeNull();
+		await userEvent.click(tilePtzBtn);
+		expect(goto).toHaveBeenCalledWith('/viewer?camera=tapo-c225&ptz=1', { reset: false });
+		await wallView.unmount();
+
+		mockState.url = new URL('http://localhost/viewer?camera=tapo-c225&ptz=1');
+		const autoOpenView = await render(PeekPage, { props: { view: 'viewer' } });
+		expect(
+			autoOpenView.container.querySelector('[data-peek-focus-ptz-panel="tapo-c225"]')
+		).not.toBeNull();
+		await autoOpenView.unmount();
 	});
 });

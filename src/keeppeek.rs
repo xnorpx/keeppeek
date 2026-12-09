@@ -123,6 +123,14 @@ type EventPublisher = Box<dyn Fn(&TimelineEvent) + Send + Sync>;
 enum CameraRoute {
     Retina(RtspTransport),
     ReoProto(CameraTransport),
+    Tapo8800,
+}
+
+fn resolve_camera_route_for_runtime(camera: &Camera) -> anyhow::Result<CameraRoute> {
+    if crate::tapo::uses_tapo_8800_media(camera) {
+        return Ok(CameraRoute::Tapo8800);
+    }
+    resolve_configured_camera_route(&camera.config, camera.is_reolink)
 }
 
 fn resolve_camera_route(
@@ -658,12 +666,21 @@ pub struct KeepPeekLoop {
     next_recording_status_check: std::time::Instant,
     recording_status_cursor: Option<String>,
     doorbell_dedup: DoorbellPressDedup,
+    tapo_doorbell: crate::tapo::doorbell::DoorbellManager,
+    tapo_pullpoint_dedup: std::sync::Arc<crate::tapo::events::PullPointDedupIndex>,
 }
 
 impl KeepPeekLoop {
     pub fn new(shutdown: Shutdown, storage: Option<StorageHandle>) -> Self {
         let (tx, rx) = mpsc::sync_channel(CHANNEL_BUFFER);
         let (command_tx, command_rx) = mpsc::channel();
+        let health = HealthRegistry::new();
+        let tapo_doorbell = crate::tapo::doorbell::DoorbellManager::new(
+            tx.clone(),
+            storage.clone(),
+            Some(health.events.clone()),
+            shutdown.clone(),
+        );
         Self {
             rx,
             tx,
@@ -688,7 +705,7 @@ impl KeepPeekLoop {
             event_publisher: None,
             native_commits: native::Commits::default(),
             live: None,
-            health: HealthRegistry::new(),
+            health,
             status_tx: None,
             stream_statuses: HashMap::new(),
             battery_uids: HashMap::new(),
@@ -708,6 +725,10 @@ impl KeepPeekLoop {
             next_recording_status_check: std::time::Instant::now(),
             recording_status_cursor: None,
             doorbell_dedup: DoorbellPressDedup::default(),
+            tapo_doorbell,
+            tapo_pullpoint_dedup: std::sync::Arc::new(
+                crate::tapo::events::PullPointDedupIndex::new(),
+            ),
         }
     }
 
@@ -862,7 +883,14 @@ impl KeepPeekLoop {
     }
 
     pub fn set_health_registry(&mut self, health: HealthRegistry) {
+        self.tapo_doorbell
+            .set_events_registry(health.events.clone());
         self.health = health;
+    }
+
+    /// Overrides the Tapo UDP doorbell listener bind address for deterministic tests.
+    pub const fn set_tapo_doorbell_bind_addr(&mut self, addr: std::net::SocketAddr) {
+        self.tapo_doorbell.set_bind_addr(addr);
     }
 
     pub fn set_status_sender(&mut self, status_tx: FacadeSender<RouterMessage>) {
@@ -1072,14 +1100,12 @@ impl KeepPeekLoop {
         enable_sub: bool,
     ) -> anyhow::Result<()> {
         self.ensure_worker_slot(camera)?;
-        let route = resolve_configured_camera_route(&camera.config, camera.is_reolink).map_err(
-            |error| {
-                anyhow::anyhow!(
-                    "invalid stream configuration for camera '{}': {error}",
-                    camera.config.name.as_deref().unwrap_or("unnamed"),
-                )
-            },
-        )?;
+        let route = resolve_camera_route_for_runtime(camera).map_err(|error| {
+            anyhow::anyhow!(
+                "invalid stream configuration for camera '{}': {error}",
+                camera.config.name.as_deref().unwrap_or("unnamed"),
+            )
+        })?;
         if !self.effective_camera_policy(&camera.config).available
             || self.remain_privacy_suspended(camera.config.ip)?
         {
@@ -1359,7 +1385,7 @@ impl KeepPeekLoop {
                 status.revision == self.runtime_profiles.revision,
                 "runtime profile transition was superseded"
             );
-            let route = resolve_configured_camera_route(&camera.config, camera.is_reolink)?;
+            let route = resolve_camera_route_for_runtime(camera)?;
             self.replace_camera_events(camera, route)?;
             drop(status);
         } else if let Some(ingest) = &self.camera_ingest {
@@ -1408,6 +1434,9 @@ impl KeepPeekLoop {
             CameraRoute::ReoProto(transport) => {
                 self.add_reolink_media_camera(camera, enable_main, enable_sub, transport);
             }
+            CameraRoute::Tapo8800 => {
+                self.add_tapo_media_camera(camera, enable_main, enable_sub);
+            }
         }
     }
 
@@ -1422,6 +1451,7 @@ impl KeepPeekLoop {
                 ingest.activate_camera(camera, self.effective_recording_mode(&camera.config));
             }
         }
+        self.tapo_doorbell.sync_camera(camera);
         let vendor = matches!(
             camera.config.events.mode,
             EventMode::Auto | EventMode::Vendor
@@ -1452,7 +1482,7 @@ impl KeepPeekLoop {
                 self.tx.clone(),
                 self.health.events.clone(),
                 self.privacy.clone().unwrap_or_default(),
-                event_shutdown,
+                event_shutdown.clone(),
             ) {
                 Ok(handles) => workers.event_handles.extend(handles),
                 Err(_) => {
@@ -1465,9 +1495,110 @@ impl KeepPeekLoop {
                 self.add_reolink_event_camera(camera);
             } else if crate::dahua::Route::for_camera(camera).is_some() {
                 self.add_dahua_event_camera(camera);
+            } else if crate::tapo::is_tapo_camera(camera) {
+                self.add_tapo_event_camera(camera, event_shutdown);
             } else if !camera.is_reolink {
                 self.add_isapi_event_camera(camera);
             }
+        }
+    }
+
+    fn add_tapo_event_camera(&mut self, camera: &Camera, shutdown: Shutdown) {
+        match crate::tapo::events::spawn_poller(
+            camera,
+            self.tx.clone(),
+            self.storage.clone(),
+            Some(self.health.events.clone()),
+            std::sync::Arc::clone(&self.tapo_pullpoint_dedup),
+            shutdown,
+        ) {
+            Ok(Some(handle)) => {
+                self.camera_workers
+                    .get_mut(&camera.config.ip)
+                    .expect("camera workers were registered before Tapo event startup")
+                    .event_handles
+                    .push(handle);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    camera_ip = %camera.config.ip,
+                    %error,
+                    "unable to start Tapo detection reconciliation worker"
+                );
+            }
+        }
+    }
+
+    fn add_tapo_media_camera(&mut self, camera: &Camera, enable_main: bool, enable_sub: bool) {
+        let worker_shutdown = self
+            .camera_workers
+            .entry(camera.config.ip)
+            .or_insert_with(CameraWorkers::new)
+            .shutdown
+            .clone();
+        let spawn_sub = enable_sub && (!enable_main || camera.profiles.len() > 1);
+        for (idx, (stream_kind, enabled)) in [
+            (StreamKind::Main, enable_main),
+            (StreamKind::Sub, spawn_sub),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !enabled {
+                continue;
+            }
+            let video_meta = camera
+                .profiles
+                .get(idx)
+                .and_then(|profile| profile.video.as_ref())
+                .map_or_else(
+                    || VideoMeta {
+                        encoding: VideoEncoding::H264,
+                        width: 0,
+                        height: 0,
+                        framerate: 0.0,
+                    },
+                    |video| VideoMeta {
+                        encoding: video.encoding.clone(),
+                        width: video.width,
+                        height: video.height,
+                        framerate: video.framerate,
+                    },
+                );
+            let media_loop = match crate::tapo::media::TapoMediaLoop::from_camera(
+                camera,
+                stream_kind,
+                video_meta,
+                crate::tapo::media::TapoMediaSinks {
+                    storage: self.storage.clone(),
+                    live: self.live.clone(),
+                    health: self.health.clone(),
+                    tx: self.tx.clone(),
+                    shutdown: worker_shutdown.clone(),
+                },
+            ) {
+                Ok(media_loop) => media_loop,
+                Err(error) => {
+                    tracing::warn!(
+                        ip = %camera.config.ip,
+                        stream = %stream_kind,
+                        %error,
+                        "unable to start Tapo TCP 8800 media stream"
+                    );
+                    continue;
+                }
+            };
+            self.expect_stream(camera.config.ip, camera.config.name.as_deref(), stream_kind);
+            let handle = std::thread::Builder::new()
+                .name(format!("tapo-8800-{}-{stream_kind}", camera.config.ip))
+                .spawn(move || media_loop.run())
+                .expect("failed to spawn Tapo TCP 8800 media worker");
+            self.camera_workers
+                .get_mut(&camera.config.ip)
+                .expect("camera worker group was registered before spawning")
+                .handles
+                .push(handle);
         }
     }
 
@@ -1687,6 +1818,8 @@ impl KeepPeekLoop {
             .or_insert_with(CameraWorkers::new)
             .shutdown
             .clone();
+        let mut spawned_main = false;
+        let mut spawned_sub = false;
         for (i, profile) in camera.profiles.iter().enumerate() {
             let stream_kind = if i == 0 {
                 StreamKind::Main
@@ -1698,6 +1831,20 @@ impl KeepPeekLoop {
                 1 => camera.config.sub_rtsp_url.as_ref(),
                 _ => None,
             };
+            let has_manual_override = manual_stream_uri.is_some_and(|uri| !uri.trim().is_empty());
+            if !has_manual_override
+                && profile
+                    .video
+                    .as_ref()
+                    .is_some_and(|video| video.encoding == VideoEncoding::JPEG)
+            {
+                continue;
+            }
+            if (stream_kind == StreamKind::Main && (spawned_main || !enable_main))
+                || (stream_kind == StreamKind::Sub && (spawned_sub || !enable_sub))
+            {
+                continue;
+            }
             let Some(stream_uri) = manual_stream_uri
                 .filter(|stream_uri| !stream_uri.trim().is_empty())
                 .cloned()
@@ -1705,6 +1852,10 @@ impl KeepPeekLoop {
             else {
                 continue;
             };
+            match stream_kind {
+                StreamKind::Main => spawned_main = true,
+                StreamKind::Sub => spawned_sub = true,
+            }
             let video_meta = profile.video.as_ref().map_or_else(
                 || VideoMeta {
                     encoding: VideoEncoding::Unknown("rtsp".to_owned()),
@@ -1765,6 +1916,10 @@ impl KeepPeekLoop {
                                 channel: route.channel.one_based(),
                             }
                         })
+                    })
+                    .or_else(|| {
+                        crate::tapo::talkback::route_for_camera(camera)
+                            .map(crate::rtsp::VendorTalkback::Tapo)
                     }),
                 storage: self.storage.clone(),
                 live: self.live.clone(),
@@ -1879,7 +2034,7 @@ impl KeepPeekLoop {
     }
 
     fn restart_camera(&mut self, camera: &Camera) -> anyhow::Result<()> {
-        let route = resolve_configured_camera_route(&camera.config, camera.is_reolink)?;
+        let route = resolve_camera_route_for_runtime(camera)?;
         self.camera_definitions
             .insert(camera.config.ip, camera.clone());
         if self
@@ -1920,6 +2075,7 @@ impl KeepPeekLoop {
     }
 
     fn stop_camera_events(&mut self, camera_ip: IpAddr) -> anyhow::Result<()> {
+        self.tapo_doorbell.remove_camera(camera_ip);
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
         }
@@ -1968,6 +2124,7 @@ impl KeepPeekLoop {
     }
 
     fn begin_camera_stop(&mut self, camera_ip: IpAddr) {
+        self.tapo_doorbell.remove_camera(camera_ip);
         if let Some(callbacks) = &self.isapi_callbacks {
             callbacks.deactivate(camera_ip);
         }
@@ -2181,6 +2338,7 @@ impl KeepPeekLoop {
         if let Some(camera_ingest) = self.camera_ingest.take() {
             camera_ingest.join();
         }
+        self.tapo_doorbell.stop();
         drop(self.tx);
 
         tracing::info!("KeepPeek loop stopped");
@@ -2262,6 +2420,17 @@ impl KeepPeekLoop {
                 {
                     return;
                 }
+                if crate::tapo::events::is_reconciled_event(&event)
+                    && self.tapo_pullpoint_dedup.matches_primary(
+                        &event.camera_id,
+                        &event.kind,
+                        event.start_time_ms,
+                        event.end_time_ms.unwrap_or(event.start_time_ms),
+                    )
+                {
+                    return;
+                }
+                self.tapo_pullpoint_dedup.record_primary_event(&event);
                 if let Some(storage) = &self.storage {
                     storage.note_camera_event(&event.camera_id);
                 }
@@ -2401,6 +2570,14 @@ impl KeepPeekLoop {
     ) {
         if self.privacy_active(&event.camera_id) {
             return;
+        }
+        if trigger == Trigger::EventEnded {
+            if let Some(end_ms) = event.end_time_ms {
+                self.tapo_pullpoint_dedup
+                    .record_primary_ended(&event.id, end_ms);
+            }
+        } else {
+            self.tapo_pullpoint_dedup.record_primary_event(event);
         }
         if let Some(publish) = &self.event_publisher {
             publish(event);
@@ -2679,6 +2856,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             },
             device: DeviceInfo::default(),
             reported_manufacturer: None,
@@ -3734,6 +3912,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
 
         assert_eq!(
@@ -3804,6 +3983,7 @@ mod tests {
                 event_recording_stream: Default::default(),
                 recorded_audio: Default::default(),
                 live_audio: Default::default(),
+                tapo: None,
             },
             device: DeviceInfo::default(),
             reported_manufacturer: None,
@@ -3894,6 +4074,7 @@ mod tests {
                     event_recording_stream: Default::default(),
                     recorded_audio: Default::default(),
                     live_audio: Default::default(),
+                    tapo: None,
                 },
                 device: DeviceInfo::default(),
                 reported_manufacturer: None,
@@ -4071,6 +4252,7 @@ mod tests {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         };
         let mut runtime_cam = Camera {
             config: cfg.clone(),
@@ -4219,5 +4401,32 @@ mod tests {
             51_000,
         );
         assert!(loop_.doorbell_dedup.should_skip(&recent_dup));
+    }
+
+    #[test]
+    fn add_rtsp_camera_skips_jpeg_profiles_and_duplicate_sub_workers() {
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut camera = runtime_rtsp_camera(addr);
+        let base_profile = camera.profiles[0].clone();
+        camera.profiles[0].name = "mainStream".to_owned();
+        camera.profiles[0].stream_uri = Some(format!("rtsp://{addr}/stream1"));
+        let mut sub_profile = base_profile.clone();
+        sub_profile.token = "profile_2".to_owned();
+        sub_profile.name = "subStream".to_owned();
+        sub_profile.stream_uri = Some(format!("rtsp://{addr}/stream2"));
+        let mut jpeg_profile = base_profile;
+        jpeg_profile.token = "profile_3".to_owned();
+        jpeg_profile.name = "jpegStream".to_owned();
+        jpeg_profile.stream_uri = Some(format!("rtsp://{addr}/stream8"));
+        if let Some(video) = jpeg_profile.video.as_mut() {
+            video.encoding = VideoEncoding::JPEG;
+        }
+        camera.profiles.push(sub_profile);
+        camera.profiles.push(jpeg_profile);
+        recorder.add_rtsp_camera(&camera, true, true, RtspTransport::Tcp);
+        assert_eq!(recorder.camera_workers[&addr.ip()].handles.len(), 2);
     }
 }

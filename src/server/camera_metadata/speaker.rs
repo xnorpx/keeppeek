@@ -1,5 +1,16 @@
+use super::super::camera_control::{
+    dahua_route, execute_tapo_json, has_tapo_control_credentials, is_tapo_camera_entry,
+    tapo_child_id,
+};
 use super::{CameraEntry, ServerState};
+use crate::cameras::TalkbackDuplexMode;
+use crate::cameras::tapo::{
+    TapoCameraConfig, TapoControlPool, TapoMediaBackend, camera_account_credentials,
+};
 use std::{net::SocketAddr, sync::Arc};
+use tapo::blocking::RequestIdempotency;
+use tapo::control::probe_audio_spec;
+use tapo::model::AudioSpec;
 
 impl ServerState {
     /// Runs only on the bounded metadata queue, after CGI permission was observed for this entry.
@@ -65,6 +76,117 @@ impl ServerState {
         if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
         }
+    }
+
+    pub(in crate::server) fn probe_tapo_speaker(
+        &self,
+        previous: &CameraEntry,
+        discovered_media_port: Option<u16>,
+    ) {
+        let Some(camera) = self.camera(&previous.info.id) else {
+            return;
+        };
+        if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision)
+            || camera.info.is_reolink
+            || dahua_route(&camera).is_some()
+            || crate::isapi::Route::for_control(
+                &camera.configuration,
+                camera.info.ports.http,
+                camera.info.manufacturer.as_deref(),
+            )
+            .is_some()
+        {
+            return;
+        }
+        if !is_tapo_camera_entry(&camera) && discovered_media_port.is_none() {
+            return;
+        }
+        let media_port = camera
+            .info
+            .ports
+            .media
+            .or(discovered_media_port)
+            .or_else(|| {
+                camera
+                    .configuration
+                    .tapo
+                    .as_ref()
+                    .filter(|cfg| {
+                        cfg.media_port.is_some()
+                            || cfg.effective_media_backend() == TapoMediaBackend::Tapo8800
+                    })
+                    .map(TapoCameraConfig::effective_media_port)
+            });
+        let duplex = resolve_tapo_talkback_duplex(&camera, media_port);
+        self.apply_tapo_speaker(&camera, media_port, duplex);
+    }
+
+    fn apply_tapo_speaker(
+        &self,
+        previous: &CameraEntry,
+        media_port: Option<u16>,
+        duplex: Option<TalkbackDuplexMode>,
+    ) {
+        let mut entries = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = entries.iter_mut().find(|entry| {
+            entry.info.id == previous.info.id
+                && Arc::ptr_eq(&entry.control_revision, &previous.control_revision)
+        }) else {
+            return;
+        };
+        if let Some(port) = media_port {
+            camera.info.ports.media.get_or_insert(port);
+        }
+        let before = camera.speaker_available();
+        let before_duplex = camera.info.capabilities.talkback_duplex;
+        match duplex {
+            Some(mode) => {
+                camera.info.capabilities.two_way_audio = true;
+                camera.info.capabilities.talkback_duplex = mode;
+            }
+            None => {
+                camera.info.capabilities.two_way_audio = false;
+                camera.info.capabilities.talkback_duplex = TalkbackDuplexMode::Unknown;
+            }
+        }
+        if before && !camera.speaker_available() {
+            self.talkback.retire_source(&camera.info.id, &self.webrtc);
+        }
+        let changed = before != camera.speaker_available()
+            || before_duplex != camera.info.capabilities.talkback_duplex;
+        drop(entries);
+        if changed {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
+    }
+}
+
+fn resolve_tapo_talkback_duplex(
+    camera: &CameraEntry,
+    media_port: Option<u16>,
+) -> Option<TalkbackDuplexMode> {
+    if has_tapo_control_credentials(&camera.configuration)
+        && let Ok((_, _, client)) =
+            TapoControlPool::global().get_or_create_for_camera(&camera.configuration)
+        && let Ok(val) = execute_tapo_json(
+            &client,
+            tapo_child_id(camera),
+            probe_audio_spec(),
+            RequestIdempotency::IdempotentRead,
+        )
+        && let Ok(spec) = AudioSpec::from_json(&val)
+    {
+        return (!spec.speaker_codecs.is_empty()).then_some(TalkbackDuplexMode::HalfDuplex);
+    }
+    let has_8800_creds =
+        media_port.is_some() && camera_account_credentials(&camera.configuration).is_ok();
+    if has_8800_creds || camera.info.capabilities.two_way_audio {
+        Some(TalkbackDuplexMode::HalfDuplex)
+    } else {
+        None
     }
 }
 
@@ -267,6 +389,65 @@ mod tests {
             }
             assert!(!live.talkback_is_armed("127.0.0.1"), "{change}");
             assert!(live.talkback_is_armed("192.0.2.10"), "{change}");
+        }
+    }
+
+    #[test]
+    fn tapo_speaker_probe_advertises_half_duplex_without_touching_other_brands() {
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::ptz())
+            .credentials("owner@example.invalid", "cloud-secret")
+            .media_credentials("Admin1", "cam-secret")
+            .start()
+            .unwrap();
+        let state = crate::server::tests::media_test_state();
+
+        let tapo_cfg: crate::cameras::CameraConfig = toml::from_str(&format!(
+            "ip='127.0.0.1'\nmanufacturer='TP-Link'\nmodel='Tapo C225'\nusername='Admin1'\npassword='cam-secret'\n[tapo]\nprotocol='legacy_https'\ncontrol_port={}\nmedia_port={}\ncloud_email='owner@example.invalid'\ncloud_password='cloud-secret'\ntls_mode='pinned_sha256'\ntls_sha256='{}'\n",
+            fake.legacy_address().port(),
+            fake.media_address().port(),
+            fake.tls_cert().sha256_hex
+        ))
+        .unwrap();
+        let tapo_entry = crate::server::camera_entry(&tapo_cfg, None);
+        state.upsert_camera(tapo_entry.clone());
+        state.probe_tapo_speaker(&tapo_entry, Some(fake.media_address().port()));
+        let info = state.camera_info(&state.camera("127.0.0.1").unwrap());
+        assert!(info.capabilities.two_way_audio);
+        assert_eq!(
+            info.capabilities.talkback_duplex,
+            TalkbackDuplexMode::HalfDuplex
+        );
+
+        let mut reolink = state.camera("127.0.0.1").unwrap();
+        reolink.info.id = "192.0.2.20".to_owned();
+        reolink.info.is_reolink = true;
+        reolink.reolink_talk_duplex = TalkbackDuplexMode::FullDuplex;
+        reolink.info.capabilities.talkback_duplex = TalkbackDuplexMode::Unknown;
+        state.upsert_camera(reolink.clone());
+        state.probe_tapo_speaker(&reolink, Some(8800));
+        assert_eq!(
+            state
+                .camera("192.0.2.20")
+                .unwrap()
+                .info
+                .capabilities
+                .talkback_duplex,
+            TalkbackDuplexMode::Unknown
+        );
+
+        for (ip, mfg) in [("192.0.2.21", "Dahua"), ("192.0.2.22", "Hikvision")] {
+            let cfg: crate::cameras::CameraConfig = toml::from_str(&format!(
+                "ip='{ip}'\nmanufacturer='{mfg}'\nusername='admin'\npassword='pw'\n"
+            ))
+            .unwrap();
+            let entry = crate::server::camera_entry(&cfg, None);
+            state.upsert_camera(entry.clone());
+            state.probe_tapo_speaker(&entry, Some(8800));
+            assert_eq!(
+                state.camera(ip).unwrap().info.capabilities.talkback_duplex,
+                TalkbackDuplexMode::Unknown
+            );
         }
     }
 }

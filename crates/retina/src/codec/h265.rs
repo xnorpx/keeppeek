@@ -1895,4 +1895,49 @@ mod tests {
         assert!(new);
         assert_eq!(sets, vec![vps_with_trailing, sps, pps]);
     }
+
+    #[test]
+    fn h265_depacketizes_single_nal_ap_and_fu_with_zero_warning_flags() {
+        init_logging();
+        let mut d = super::Depacketizer::new(
+            90_000,
+            Some("profile-id=1;sprop-sps=QgEBAWAAAAMAsAAAAwAAAwBaoAWCAeFja5JFL83BQYFBAAADAAEAAAMADKE=;sprop-pps=RAHA8saNA7NA;sprop-vps=QAEMAf//AWAAAAMAsAAAAwAAAwBarAwAAAMABAAAAwAyqA=="),
+        )
+        .unwrap();
+        let push = |d: &mut super::Depacketizer, seq: u16, ts: i64, mark: bool, bytes: &[u8]| {
+            d.push(
+                ReceivedPacketBuilder {
+                    ctx: crate::PacketContext::dummy(),
+                    stream_id: 0,
+                    timestamp: crate::Timestamp {
+                        timestamp: ts,
+                        clock_rate: NonZeroU32::new(90_000).unwrap(),
+                        start: 0,
+                    },
+                    ssrc: 0,
+                    sequence_number: seq,
+                    loss: 0,
+                    mark,
+                    payload_type: 96,
+                }
+                .build(bytes.iter().copied())
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        // IDR keyframe split cleanly across FU start + end, followed by single-NAL P-frame.
+        push(&mut d, 0, 0, false, b"\x62\x01\x93\xaa\xbb");
+        push(&mut d, 1, 0, true, b"\x62\x01\x53\xcc\xdd");
+        let Some(Ok(CodecItem::VideoFrame(kf))) = d.pull() else {
+            panic!("expected H.265 keyframe");
+        };
+        assert!(kf.is_random_access_point());
+        push(&mut d, 2, 4500, true, b"\x02\x01\xee\xff");
+        let Some(Ok(CodecItem::VideoFrame(pf))) = d.pull() else {
+            panic!("expected H.265 P-frame");
+        };
+        assert!(!pf.is_random_access_point());
+        assert!(!d.seen_single_fragment_fu);
+        assert!(!d.seen_inconsistent_fu_nal_hdr);
+    }
 }

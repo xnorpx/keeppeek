@@ -255,6 +255,18 @@ Preview and apply on-camera hardware settings (`update_camera_device_settings`, 
 }
 ```
 
+Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive PTZ movement (`control_camera_ptz`; `move`, `stop`, `goto_preset` require Administrator and `[mcp].allow_writes = true`):
+
+```json
+{
+  "camera_id": "192.0.2.50",
+  "action": "move",
+  "pan": 0.5,
+  "tilt": 0.0,
+  "duration_ms": 500
+}
+```
+
 Update runtime storage retention (`update_runtime_configuration`):
 
 ```json

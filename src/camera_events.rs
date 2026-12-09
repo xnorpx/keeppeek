@@ -31,8 +31,13 @@ pub fn spawn(
     }
     let camera = &camera;
     for profile in &camera.profiles {
-        if registry.record_snapshot(camera.config.ip, profile.snapshot_uri.as_deref()) {
-            break;
+        registry.record_snapshot(camera.config.ip, profile.snapshot_uri.as_deref());
+        if profile
+            .video
+            .as_ref()
+            .is_some_and(|v| v.encoding == crate::cameras::VideoEncoding::JPEG)
+        {
+            registry.record_rtsp_jpeg(camera.config.ip, profile.stream_uri.as_deref());
         }
     }
     let (input, received) = mpsc::sync_channel(32);

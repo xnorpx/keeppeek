@@ -81,6 +81,7 @@ fn test_camera(ip: IpAddr, name: &str) -> Camera {
         event_recording_stream: Default::default(),
         recorded_audio: Default::default(),
         live_audio: Default::default(),
+        tapo: None,
     };
     Camera {
         config,

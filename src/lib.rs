@@ -33,6 +33,7 @@ pub(crate) mod shares;
 pub mod shutdown;
 pub mod stats;
 pub mod storage;
+pub mod tapo;
 #[doc(hidden)]
 pub mod test_support;
 pub mod tui;

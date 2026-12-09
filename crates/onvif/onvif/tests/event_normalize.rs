@@ -953,3 +953,68 @@ fn missing_state_is_not_inferred_from_source_key_or_detection_attributes() {
         .push(SimpleItem::new("IsMotion", "false"));
     assert!(normalize(&message).is_err());
 }
+
+#[test]
+fn tapo_pullpoint_ai_and_smart_topics_normalize_cleanly() {
+    let parse_tapo = |detector: &str, leaf: &str, item_name: &str, item_val: &str| {
+        let xml = format!(
+            r#"<n:NotificationMessage xmlns:n="http://docs.oasis-open.org/wsn/b-2"
+                xmlns:t="http://www.onvif.org/ver10/schema"
+                xmlns:q="http://www.onvif.org/ver10/topics">
+              <n:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">
+                q:RuleEngine/{detector}/{leaf}
+              </n:Topic>
+              <n:Message><t:Message UtcTime="2026-09-05T12:00:00Z" PropertyOperation="Changed">
+                <t:Source><t:SimpleItem Name="VideoSourceConfigurationToken" Value="vs1"/></t:Source>
+                <t:Data><t:SimpleItem Name="{item_name}" Value="{item_val}"/></t:Data>
+              </t:Message></n:Message>
+            </n:NotificationMessage>"#
+        );
+        parse(&xml)
+    };
+
+    for (detector, leaf, item_name, expected_kind) in [
+        ("PeopleDetector", "People", "IsPeople", Kind::Person),
+        (
+            "LineCrossDetector",
+            "LineCross",
+            "IsLineCross",
+            Kind::LineCrossing,
+        ),
+        (
+            "IntrusionDetector",
+            "Intrusion",
+            "IsIntrusion",
+            Kind::Intrusion,
+        ),
+        ("TamperDetector", "Tamper", "IsTamper", Kind::Tamper),
+        (
+            "TPSmartEventDetector",
+            "TPSmartEvent",
+            "State",
+            Kind::Motion,
+        ),
+        ("CellMotionDetector", "Motion", "IsMotion", Kind::Motion),
+    ] {
+        let msg = parse_tapo(detector, leaf, item_name, "true");
+        let det = normalize(&msg)
+            .expect("valid Tapo notification")
+            .expect("normalized detection");
+        assert_eq!(det.kind, expected_kind, "{detector}/{leaf}");
+        assert_eq!(det.active, Some(true));
+    }
+
+    // TPSmartEvent refines to explicit ObjectClass when present.
+    let mut smart_person = parse_tapo(
+        "TPSmartEventDetector",
+        "TPSmartEvent",
+        "IsTPSmartEvent",
+        "true",
+    );
+    smart_person
+        .data
+        .simple
+        .push(SimpleItem::new("Class", "Person"));
+    let det = normalize(&smart_person).unwrap().unwrap();
+    assert_eq!(det.kind, Kind::Person);
+}

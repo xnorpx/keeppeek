@@ -239,6 +239,7 @@ fn reolink_and_unknown_amcrest_without_probe_are_not_enriched() {
             event_recording_stream: Default::default(),
             recorded_audio: Default::default(),
             live_audio: Default::default(),
+            tapo: None,
         },
         None,
         Some("Amcrest"),
