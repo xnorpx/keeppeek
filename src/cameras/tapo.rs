@@ -372,6 +372,15 @@ impl TapoCameraConfig {
             self.media_channel,
         )?;
         let _ = TapoTlsPolicy::resolve(self.tls_mode, self.tls_sha256.as_deref())?;
+        if self
+            .effective_protocol()
+            .uses_klap(self.effective_control_port())
+            && (self.tls_sha256.is_some() || self.tls_mode == Some(TapoTlsMode::PinnedSha256))
+        {
+            anyhow::bail!(
+                "tapo.tls_sha256 and tapo.tls_mode = 'pinned_sha256' require legacy HTTPS (not plain HTTP KLAP)"
+            );
+        }
         Ok(())
     }
 }
@@ -1508,5 +1517,27 @@ mod tests {
             resolve_control_credentials(&with_email, email_tapo, true).unwrap(),
             ("owner@example.invalid", "cloud-secret")
         );
+    }
+
+    #[test]
+    fn klap_rejects_pinned_tls_configuration() {
+        let pin = "b".repeat(64);
+        let klap_with_sha: TapoCameraConfig = toml::from_str(&format!(
+            r#"
+            protocol = "klap_v2"
+            tls_sha256 = "{pin}"
+            "#
+        ))
+        .unwrap();
+        assert!(klap_with_sha.validate().is_err());
+
+        let port80_with_pinned_mode: TapoCameraConfig = toml::from_str(
+            r#"
+            control_port = 80
+            tls_mode = "pinned_sha256"
+            "#,
+        )
+        .unwrap();
+        assert!(port80_with_pinned_mode.validate().is_err());
     }
 }

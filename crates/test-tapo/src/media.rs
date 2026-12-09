@@ -588,10 +588,7 @@ fn handle_stream_json(
             .push(window);
         return Ok(false);
     }
-    if json_req.get("type").and_then(Value::as_str) == Some("stop") {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(json_req.get("type").and_then(Value::as_str) == Some("stop"))
 }
 
 fn handle_preview(

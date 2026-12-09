@@ -1301,15 +1301,37 @@ fn query_onvif_with_deadline(
             error.to_string(),
         )
     })?;
-    query_onvif_at_url(config, &url, port, deadline).map(|(camera, _)| camera)
+    query_onvif_at_url(
+        config,
+        &url,
+        port,
+        OnvifProbeOptions::from_deadline(deadline),
+    )
+    .map(|(camera, _)| camera)
+}
+
+#[derive(Clone, Copy)]
+struct OnvifProbeOptions {
+    deadline: Option<Instant>,
+    include_snapshot_uri: bool,
+}
+
+impl OnvifProbeOptions {
+    const fn from_deadline(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            include_snapshot_uri: deadline.is_none(),
+        }
+    }
 }
 
 fn query_onvif_at_url(
     config: &CameraConfig,
     url: &Url,
     port: u16,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
 ) -> Result<(Camera, Vec<String>), OnvifProbeError> {
+    let deadline = options.deadline;
     let creds = Some(Credentials {
         username: config.username.clone(),
         password: config.password.clone(),
@@ -1360,7 +1382,7 @@ fn query_onvif_at_url(
     let (profiles, ptz) = if services.is_empty() {
         (Vec::new(), None)
     } else {
-        query_onvif_media_profiles(config.ip, port, &services, creds, deadline, &mut ports)?
+        query_onvif_media_profiles(config.ip, port, &services, creds, options, &mut ports)?
     };
     let event_service = if deadline.is_none() && !services.is_empty() {
         query_event_service(config, &services)
@@ -1468,9 +1490,10 @@ fn query_onvif_media_profiles(
     port: u16,
     services: &[devicemgmt::Service],
     creds: Option<Credentials>,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
     ports: &mut CameraPorts,
 ) -> Result<(Vec<MediaProfile>, Option<PtzInfo>), OnvifProbeError> {
+    let deadline = options.deadline;
     let Some(media_url_str) = services
         .iter()
         .find(|s| s.namespace.contains("media/wsdl"))
@@ -1512,7 +1535,7 @@ fn query_onvif_media_profiles(
         profiles.push(build_onvif_media_profile(
             &parsed,
             creds.clone(),
-            deadline,
+            options,
             port,
             p,
             ports,
@@ -1562,11 +1585,12 @@ fn extract_onvif_ptz(
 fn build_onvif_media_profile(
     media_url: &Url,
     creds: Option<Credentials>,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
     port: u16,
     p: &onvif_xsd::Profile,
     ports: &mut CameraPorts,
 ) -> Result<MediaProfile, OnvifProbeError> {
+    let deadline = options.deadline;
     let token = p.token.0.clone();
     let name = p.name.0.clone();
     let video = p.video_encoder_configuration.as_ref().map(|v| {
@@ -1630,7 +1654,7 @@ fn build_onvif_media_profile(
     if let Some(stream_uri) = &stream_uri {
         record_endpoint_port(ports, stream_uri);
     }
-    let snapshot_uri = if deadline.is_none() {
+    let snapshot_uri = if options.include_snapshot_uri {
         build_pinned_soap_client(media_url, creds, deadline, port)
             .ok()
             .and_then(|snap_client| {
@@ -1778,9 +1802,30 @@ pub(crate) fn probe_onvif_camera_with_deadline(
     config: &CameraConfig,
     deadline: Option<Instant>,
 ) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    probe_onvif_camera_with_options(config, OnvifProbeOptions::from_deadline(deadline))
+}
+
+pub(crate) fn probe_onvif_camera_with_snapshot_deadline(
+    config: &CameraConfig,
+    deadline: Instant,
+) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    probe_onvif_camera_with_options(
+        config,
+        OnvifProbeOptions {
+            deadline: Some(deadline),
+            include_snapshot_uri: true,
+        },
+    )
+}
+
+fn probe_onvif_camera_with_options(
+    config: &CameraConfig,
+    options: OnvifProbeOptions,
+) -> Result<ProbedOnvifCamera, OnvifProbeError> {
+    let deadline = options.deadline;
     let candidate_ports = candidate_stream_probe_ports(config.onvif_port);
     if let [port] = candidate_ports.as_slice() {
-        return probe_onvif_streams_on_port(config, *port, deadline);
+        return probe_onvif_streams_on_port(config, *port, options);
     }
 
     let worker_count = candidate_ports
@@ -1812,7 +1857,7 @@ pub(crate) fn probe_onvif_camera_with_deadline(
                     else {
                         return;
                     };
-                    match probe_onvif_streams_on_port(config, port, deadline) {
+                    match probe_onvif_streams_on_port(config, port, options) {
                         Ok(streams) => {
                             let mut guard = result
                                 .lock()
@@ -1894,7 +1939,7 @@ fn candidate_stream_probe_ports(onvif_port: Option<u16>) -> Vec<u16> {
 fn probe_onvif_streams_on_port(
     config: &CameraConfig,
     port: u16,
-    deadline: Option<Instant>,
+    options: OnvifProbeOptions,
 ) -> Result<ProbedOnvifCamera, OnvifProbeError> {
     let mut probe_config = config.clone();
     probe_config.onvif_port = Some(port);
@@ -1906,7 +1951,7 @@ fn probe_onvif_streams_on_port(
             error.to_string(),
         )
     })?;
-    let (camera, scopes) = query_onvif_at_url(&probe_config, &url, port, deadline)?;
+    let (camera, scopes) = query_onvif_at_url(&probe_config, &url, port, options)?;
     let streams = probed_stream_urls(&camera.profiles);
     Ok(ProbedOnvifCamera {
         onvif_port: port,
@@ -1938,7 +1983,12 @@ pub(crate) fn probe_onvif_device_at_url(
     let port = parsed.port_or_known_default().unwrap_or(80);
     let mut probe_config = config.clone();
     probe_config.onvif_port = Some(port);
-    let (camera, scopes) = query_onvif_at_url(&probe_config, &parsed, port, deadline)?;
+    let (camera, scopes) = query_onvif_at_url(
+        &probe_config,
+        &parsed,
+        port,
+        OnvifProbeOptions::from_deadline(deadline),
+    )?;
     let streams = probed_stream_urls(&camera.profiles);
     Ok(ProbedOnvifCamera {
         onvif_port: port,

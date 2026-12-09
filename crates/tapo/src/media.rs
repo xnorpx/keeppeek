@@ -825,7 +825,10 @@ fn negotiate_digest_and_key_exchange(
     Err(Error::new(ErrorKind::InvalidMediaSecret))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Digest response construction takes protocol state directly"
+)]
 fn build_digest_response(
     challenge_raw: &str,
     config: &MediaClientConfig,

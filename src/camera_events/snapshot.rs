@@ -87,7 +87,10 @@ fn resolve_snapshot_credentials(camera: &Camera) -> (String, String) {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Snapshot worker thread takes independent runtime handles directly"
+)]
 fn run(
     mut client: Client,
     ip: IpAddr,

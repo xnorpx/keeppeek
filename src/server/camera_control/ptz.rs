@@ -467,13 +467,10 @@ pub(in crate::server) fn mcp_force_stop(
     state: &ServerState,
     source_id: &str,
 ) -> Result<(), ControlCommandError> {
-    let mut owners = state.ptz_owners.try_lock().map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Rejected,
-            409,
-            "another PTZ command is in progress",
-        )
-    })?;
+    let mut owners = state
+        .ptz_owners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let camera = owners
         .get(source_id)
         .map(|owner| owner.camera.clone())

@@ -628,7 +628,12 @@ fn control_camera_ptz_schema() -> Value {
             "pan": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
             "tilt": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
             "zoom": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
-            "duration_ms": { "type": "integer", "minimum": 100, "maximum": 5000 },
+            "duration_ms": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 5000,
+                "description": "Pulse duration in milliseconds before automatic stop (defaults to 500 ms when omitted for action='move')."
+            },
             "preset_id": { "type": "integer", "minimum": 1, "maximum": 65535 }
         },
         "additionalProperties": false

@@ -254,6 +254,11 @@ pub fn poll_detections_once(
         .tapo
         .as_ref()
         .and_then(|cfg| cfg.child_device_id.as_deref());
+    let channel = config
+        .tapo
+        .as_ref()
+        .and_then(|cfg| cfg.media_channel)
+        .unwrap_or(0);
     let calibration = super::query_clock_calibration(client, child_id, local_now_secs)?;
     let (win_start, win_end) = watermark.next_device_window(local_now_secs, &calibration);
     let camera_id = config.ip.to_string();
@@ -261,7 +266,7 @@ pub fn poll_detections_once(
     for page in 0..MAX_PAGES_PER_POLL {
         let start_index = page * DETECTION_PAGE_SIZE;
         let end_index = start_index + DETECTION_PAGE_SIZE - 1;
-        let sub = build_search_detection_list(0, win_start, win_end, start_index, end_index)?;
+        let sub = build_search_detection_list(channel, win_start, win_end, start_index, end_index)?;
         let raw_resp = super::execute_control_subrequest(
             client,
             child_id,
@@ -278,7 +283,7 @@ pub fn poll_detections_once(
         let reconciled = reconcile_detection_list(
             &camera_id,
             child_id,
-            0,
+            channel,
             &normalized,
             &calibration,
             watermark,

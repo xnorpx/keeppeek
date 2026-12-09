@@ -379,7 +379,7 @@ fn tapo_manual_and_onvif_urls_precedence_and_battery_8800_fallback() {
     assert_eq!(resolved.config.backend, CameraBackend::Auto);
 
     let battery = TapoCamera::builder(DeviceProfile::battery())
-        .credentials("Admin1", "bat-secret")
+        .credentials("admin", "bat-secret")
         .start()
         .unwrap();
     let bat_cfg = tapo_camera_config(
@@ -437,7 +437,7 @@ fn tapo_wrong_cloud_password_preserves_onvif_and_rtsp_streams() {
 fn tapo_tls_pinning_enforces_strict_mismatch_pin_and_insecure_local() {
     let fake = FakeTapo::builder()
         .profile(DeviceProfile::ptz())
-        .credentials("Admin1", "secret-pass")
+        .credentials("admin", "secret-pass")
         .start()
         .unwrap();
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -498,7 +498,7 @@ fn tapo_tls_pinning_enforces_strict_mismatch_pin_and_insecure_local() {
 fn tapo_h200_pool_shares_client_and_child_identity_survives_reorder() {
     let fake = FakeTapo::builder()
         .profile(DeviceProfile::h200_hub())
-        .credentials("Admin1", "hub-secret")
+        .credentials("admin", "hub-secret")
         .start()
         .unwrap();
     let profile = fake.profile();

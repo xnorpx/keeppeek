@@ -30,7 +30,9 @@ use url::Url;
 use zeroize::Zeroizing;
 
 const HW_TEST_ENV: &str = "KEEPPEEK_TAPO_HW_TEST";
-const CAMERA_USERNAME: &str = "Admin1";
+const HW_USER_ENV: &str = "KEEPPEEK_TAPO_HW_USER";
+const HW_TARGETS_ENV: &str = "KEEPPEEK_TAPO_HW_TARGETS";
+const DEFAULT_CAMERA_USERNAME: &str = "Admin1";
 const ONVIF_PORT: u16 = 2020;
 const RTSP_PORT: u16 = 554;
 const HTTPS_PORT: u16 = 443;
@@ -41,30 +43,65 @@ const PTZ_MOVE_DURATION: Duration = Duration::from_millis(120);
 const CHALLENGE_BYTES_MAX: usize = 8 * 1024;
 const RTSP_FRAME_ITERATIONS_MAX: usize = 4_096;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TapoTarget {
-    label: &'static str,
+    label: String,
     ip: Ipv4Addr,
     expect_ptz: bool,
 }
 
-const LIVE_TARGETS: [TapoTarget; 3] = [
-    TapoTarget {
-        label: "C121",
-        ip: Ipv4Addr::new(192, 168, 6, 110),
-        expect_ptz: false,
-    },
-    TapoTarget {
-        label: "C225",
-        ip: Ipv4Addr::new(192, 168, 6, 144),
-        expect_ptz: true,
-    },
-    TapoTarget {
-        label: "C200",
-        ip: Ipv4Addr::new(192, 168, 6, 164),
-        expect_ptz: true,
-    },
+const DEFAULT_LIVE_TARGETS: [(&str, Ipv4Addr, bool); 3] = [
+    ("C121", Ipv4Addr::new(192, 168, 6, 110), false),
+    ("C225", Ipv4Addr::new(192, 168, 6, 144), true),
+    ("C200", Ipv4Addr::new(192, 168, 6, 164), true),
 ];
+
+fn camera_username() -> String {
+    std::env::var(HW_USER_ENV)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_CAMERA_USERNAME.to_owned())
+}
+
+fn live_targets() -> Vec<TapoTarget> {
+    if let Ok(raw) = std::env::var(HW_TARGETS_ENV) {
+        let parsed: Vec<TapoTarget> = raw
+            .split(',')
+            .filter_map(|item| {
+                let item = item.trim();
+                if item.is_empty() {
+                    return None;
+                }
+                let (label, rest) = item.split_once('=')?;
+                let (ip_str, expect_ptz) = match rest.split_once(':') {
+                    Some((ip_part, ptz_flag)) => (ip_part.trim(), ptz_flag.trim() == "ptz"),
+                    None => (rest.trim(), false),
+                };
+                Some(TapoTarget {
+                    label: label.trim().to_owned(),
+                    ip: ip_str
+                        .parse()
+                        .expect("valid IPv4 in KEEPPEEK_TAPO_HW_TARGETS"),
+                    expect_ptz,
+                })
+            })
+            .collect();
+        assert!(
+            !parsed.is_empty(),
+            "{HW_TARGETS_ENV} must specify at least one label=ip[:ptz] entry"
+        );
+        return parsed;
+    }
+    DEFAULT_LIVE_TARGETS
+        .iter()
+        .map(|&(label, ip, expect_ptz)| TapoTarget {
+            label: label.to_owned(),
+            ip,
+            expect_ptz,
+        })
+        .collect()
+}
 
 fn hw_test_enabled() -> bool {
     std::env::var(HW_TEST_ENV).as_deref() == Ok("1")
@@ -87,7 +124,7 @@ fn build_camera_config(target: &TapoTarget, password: &str) -> CameraConfig {
         target.ip, target.label
     );
     let mut cfg: CameraConfig = toml::from_str(&toml_text).expect("valid camera config");
-    cfg.username = CAMERA_USERNAME.to_owned();
+    cfg.username = camera_username();
     cfg.password = password.to_owned();
     cfg
 }
@@ -341,7 +378,7 @@ fn open_rtsp_playing(
 ) -> anyhow::Result<(RtspDriver, RtspTrackSummary)> {
     let url = Url::parse(&format!("rtsp://{}:{RTSP_PORT}/{path}", target.ip))?;
     let creds = RtspCredentials {
-        username: CAMERA_USERNAME.to_owned(),
+        username: camera_username(),
         password: password.to_owned(),
     };
     let mut driver = RtspDriver::new(creds, Instant::now() + RTSP_DEADLINE);
@@ -564,7 +601,7 @@ fn build_ptz_soap_client(
     assert_eq!(url.host_str(), Some(target_ip.to_string().as_str()));
     SoapClientBuilder::new(&url)
         .credentials(Some(SoapCreds {
-            username: CAMERA_USERNAME.to_owned(),
+            username: camera_username(),
             password: password.to_owned(),
         }))
         .auth_type(AuthType::Any)
@@ -580,7 +617,7 @@ fn tapo_hardware_onvif_probe_and_identification() {
         return;
     }
     let password = load_camera_password();
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         let cam = query_live_camera(target, &password);
         assert!(
             is_tapo_identity(
@@ -633,7 +670,7 @@ fn tapo_hardware_retina_rtsp_streams_1_and_2() {
         return;
     }
     let password = load_camera_password();
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         for path in ["stream1", "stream2"] {
             let summary = verify_rtsp_stream(target, path, &password)
                 .unwrap_or_else(|err| panic!("{} /{path} failed: {err:#}", target.label));
@@ -663,13 +700,13 @@ fn tapo_hardware_rtsp_jpeg_stream8_snapshot() {
         return;
     }
     let password = load_camera_password();
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         let (mut stream1_drv, _) = open_rtsp_playing(target, "stream1", &password)
             .unwrap_or_else(|err| panic!("{} /stream1 open failed: {err:#}", target.label));
         let url = Url::parse(&format!("rtsp://{}:{RTSP_PORT}/stream8", target.ip))
             .expect("valid stream8 URL");
         let creds = RtspCredentials {
-            username: CAMERA_USERNAME.to_owned(),
+            username: camera_username(),
             password: password.clone().to_string(),
         };
         let mut jpeg_drv = RtspDriver::new(creds, Instant::now() + RTSP_DEADLINE);
@@ -720,7 +757,7 @@ fn tapo_hardware_rtsp_jpeg_stream8_snapshot() {
         drop(jpeg_drv);
         let bytes =
             jpeg_bytes.unwrap_or_else(|| panic!("{} /stream8 yielded no JPEG", target.label));
-        let (w, h) = assert_valid_scene_jpeg(&bytes, 640, 360, target.label);
+        let (w, h) = assert_valid_scene_jpeg(&bytes, 640, 360, &target.label);
 
         let mut continued_frames = 0_u32;
         while continued_frames < 3 {
@@ -784,7 +821,7 @@ fn verify_pullpoint_target(target: &TapoTarget, password: &str) {
     let mut client = EventClient::new(
         endpoint,
         SoapCreds {
-            username: CAMERA_USERNAME.to_owned(),
+            username: camera_username(),
             password: password.to_owned(),
         },
     )
@@ -845,7 +882,7 @@ fn tapo_hardware_onvif_pullpoint_events() {
         return;
     }
     let password = load_camera_password();
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         verify_pullpoint_target(target, &password);
     }
 }
@@ -857,8 +894,8 @@ fn tapo_hardware_onvif_ptz_c225_and_c200() {
         return;
     }
     let password = load_camera_password();
-    for target in LIVE_TARGETS.iter().filter(|t| t.expect_ptz) {
-        let cam = query_live_camera(target, &password);
+    for target in live_targets().into_iter().filter(|t| t.expect_ptz) {
+        let cam = query_live_camera(&target, &password);
         let ptz = cam
             .ptz
             .as_ref()
@@ -928,7 +965,7 @@ fn tapo_hardware_tls_pinning_and_tcp_8800_challenge() {
     if !hw_test_enabled() {
         return;
     }
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         let local_cfg = build_rustls_client_config(TlsPolicy::InsecureLocal)
             .expect("InsecureLocal rustls config");
         let (tls_ver, certs) = connect_tls_only(target.ip, local_cfg)
@@ -986,7 +1023,7 @@ fn tapo_hardware_onvif_topics_and_monotonic_rtp_timestamps() {
         return;
     }
     let password = load_camera_password();
-    for target in &LIVE_TARGETS {
+    for target in &live_targets() {
         let ev_ep = EventEndpoint::new(format!(
             "http://{}:{ONVIF_PORT}/onvif/device_service",
             target.ip
@@ -995,7 +1032,7 @@ fn tapo_hardware_onvif_topics_and_monotonic_rtp_timestamps() {
         let mut ev_client = EventClient::new(
             ev_ep,
             SoapCreds {
-                username: CAMERA_USERNAME.to_owned(),
+                username: camera_username(),
                 password: password.clone().to_string(),
             },
         )

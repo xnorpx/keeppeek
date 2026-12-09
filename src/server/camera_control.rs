@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
 use schema::onvif as onvif_xsd;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tapo::blocking::{ControlClient, RequestIdempotency};
 use tapo::control::{
     goto_preset as tapo_goto_preset_req, motor_move_step, motor_stop, probe_motion_detection,
@@ -595,23 +595,7 @@ pub(super) fn execute_tapo_subrequest(
     sub: BatchSubRequest,
     idempotency: RequestIdempotency,
 ) -> Result<Value, TapoError> {
-    if let Some(id) = child_id {
-        let inner = match sub.params {
-            Some(params) => json!({ "method": sub.method, "params": params }),
-            None => json!({ "method": sub.method }),
-        };
-        let resp = client.execute_child(id, inner, idempotency)?;
-        return unwrap_tapo_result(resp);
-    }
-    let mut list = client.execute_batch(&[sub], idempotency)?;
-    let item = list
-        .pop()
-        .flatten()
-        .ok_or_else(|| TapoError::new(TapoErrorKind::MalformedResponse))?;
-    if item.error_code != 0 {
-        return Err(TapoError::from_vendor_code(item.error_code, None));
-    }
-    Ok(item.result.unwrap_or(Value::Null))
+    crate::tapo::execute_control_subrequest(client, child_id, sub, idempotency)
 }
 
 pub(super) fn execute_tapo_json(
@@ -632,7 +616,7 @@ fn unwrap_tapo_result(val: Value) -> Result<Value, TapoError> {
     if let Some(code) = val.get("error_code").and_then(Value::as_i64)
         && code != 0
     {
-        let retry = val.pointer("/result/data/time").and_then(Value::as_u64);
+        let retry = crate::tapo::suspension_secs_from_value(&val);
         return Err(TapoError::from_vendor_code(code, retry));
     }
     Ok(val.get("result").cloned().unwrap_or(val))

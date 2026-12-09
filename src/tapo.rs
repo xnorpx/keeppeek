@@ -134,11 +134,10 @@ pub(crate) fn execute_control_subrequest(
             None,
         ));
     }
-    item.result
-        .ok_or_else(|| ::tapo::error::Error::new(::tapo::error::ErrorKind::MalformedResponse))
+    Ok(item.result.unwrap_or(serde_json::Value::Null))
 }
 
-fn suspension_secs_from_value(value: &serde_json::Value) -> Option<u64> {
+pub(crate) fn suspension_secs_from_value(value: &serde_json::Value) -> Option<u64> {
     [
         "/result/data/sec_left",
         "/result/data/retry_after",

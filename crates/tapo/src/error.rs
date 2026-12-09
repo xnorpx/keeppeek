@@ -154,16 +154,12 @@ impl Error {
 }
 
 const fn classify_vendor_code(code: i64, retry_after_secs: Option<u64>) -> ErrorKind {
-    if let Some(secs) = retry_after_secs
-        && secs > 0
-    {
-        return ErrorKind::Suspended {
-            retry_after_secs: secs,
-        };
-    }
     match code {
         -40404 | -40408 => ErrorKind::Suspended {
-            retry_after_secs: 60,
+            retry_after_secs: match retry_after_secs {
+                Some(secs) if secs > 0 => secs,
+                _ => 60,
+            },
         },
         -40401 | -40409 | -40413 | -40421 | -1102 | 9999 | -71103 | -71105 | -10003 => {
             ErrorKind::SessionExpired
@@ -311,5 +307,30 @@ impl From<ureq::Error> for Error {
             },
             _ => Self::new(ErrorKind::Transport),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_suspension_codes_classify_as_suspended() {
+        assert_eq!(
+            Error::from_vendor_code(-40411, Some(5)).kind(),
+            ErrorKind::InvalidCameraAccount
+        );
+        assert_eq!(
+            Error::from_vendor_code(-40404, Some(1800)).kind(),
+            ErrorKind::Suspended {
+                retry_after_secs: 1800
+            }
+        );
+        assert_eq!(
+            Error::from_vendor_code(-40408, None).kind(),
+            ErrorKind::Suspended {
+                retry_after_secs: 60
+            }
+        );
     }
 }

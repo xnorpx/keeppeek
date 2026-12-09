@@ -399,6 +399,8 @@
 		loading = true;
 		error = null;
 		motionError = null;
+		detectionErrors = {};
+		updatingDetections = {};
 		manufacturerError = null;
 		configurationError = null;
 		configurationStatus = null;
@@ -673,19 +675,24 @@
 	}
 
 	async function updateMotion(enabled: boolean) {
-		if (!camera || updatingMotion) return;
+		const targetId = camera?.id;
+		if (!targetId || updatingMotion) return;
 		updatingMotion = true;
 		motionError = null;
 		try {
-			const motionDetection = await controlClient.setMotionDetection(camera.id, enabled);
-			if (details?.camera.id === camera.id) {
+			const motionDetection = await controlClient.setMotionDetection(targetId, enabled);
+			if (details?.camera.id === targetId && cameraId === targetId) {
 				details = { ...details, motion_detection: motionDetection };
 			}
 		} catch (cause) {
-			motionError =
-				cause instanceof Error ? cause.message : 'Camera motion setting was not updated.';
+			if (cameraId === targetId) {
+				motionError =
+					cause instanceof Error ? cause.message : 'Camera motion setting was not updated.';
+			}
 		} finally {
-			updatingMotion = false;
+			if (cameraId === targetId) {
+				updatingMotion = false;
+			}
 		}
 	}
 
@@ -694,30 +701,35 @@
 	}
 
 	async function updateDetection(detectionType: string, enabled: boolean) {
-		if (!camera || updatingDetections[detectionType]) return;
+		const targetId = camera?.id;
+		if (!targetId || updatingDetections[detectionType]) return;
 		updatingDetections = { ...updatingDetections, [detectionType]: true };
 		const nextErrors = { ...detectionErrors };
 		delete nextErrors[detectionType];
 		detectionErrors = nextErrors;
 		try {
 			const motionDetection = await controlClient.setMotionDetection(
-				camera.id,
+				targetId,
 				enabled,
 				detectionType
 			);
-			if (details?.camera.id === camera.id) {
+			if (details?.camera.id === targetId && cameraId === targetId) {
 				details = { ...details, motion_detection: motionDetection };
 			}
 		} catch (cause) {
-			detectionErrors = {
-				...detectionErrors,
-				[detectionType]:
-					cause instanceof Error
-						? cause.message
-						: `${detectionLabel(detectionType)} detection was not updated.`
-			};
+			if (cameraId === targetId) {
+				detectionErrors = {
+					...detectionErrors,
+					[detectionType]:
+						cause instanceof Error
+							? cause.message
+							: `${detectionLabel(detectionType)} detection was not updated.`
+				};
+			}
 		} finally {
-			updatingDetections = { ...updatingDetections, [detectionType]: false };
+			if (cameraId === targetId) {
+				updatingDetections = { ...updatingDetections, [detectionType]: false };
+			}
 		}
 	}
 

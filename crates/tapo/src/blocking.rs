@@ -114,6 +114,12 @@ impl ControlClientBuilder {
     /// Rejects invalid origins, mismatched schemes/policies, or zero/excessive timeouts.
     pub fn build(self) -> Result<ControlClient, Error> {
         let origin = validate_origin(&self.origin)?;
+        if origin.starts_with("http://")
+            && (matches!(self.transport, ControlTransport::LegacyHttps(_))
+                || matches!(self.tls_policy, TlsPolicy::PinnedSha256(_)))
+        {
+            return Err(Error::new(ErrorKind::InvalidInput));
+        }
         if self.request_timeout.is_zero() || self.request_timeout > Duration::from_secs(60) {
             return Err(Error::new(ErrorKind::InvalidInput));
         }
@@ -1051,5 +1057,42 @@ impl<Inner: Transport> Transport for GuardedTransport<Inner> {
 
     fn is_tls(&self) -> bool {
         self.inner.is_tls()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_rejects_http_for_legacy_https_or_pinned_tls() {
+        let legacy = CameraCredentials::new("Admin1", "secret").unwrap();
+        let Err(err) = ControlClient::builder(
+            "http://127.0.0.1:443",
+            ControlTransport::LegacyHttps(legacy),
+        )
+        .tls_policy(TlsPolicy::InsecureLocal)
+        .build() else {
+            panic!("http legacy builder must fail");
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+        let klap = KlapCredentials::new("user@example.invalid", "secret").unwrap();
+        let Err(err) = ControlClient::builder(
+            "http://127.0.0.1:80",
+            ControlTransport::KlapV2(klap.clone()),
+        )
+        .tls_policy(TlsPolicy::PinnedSha256([0xAA; 32]))
+        .build() else {
+            panic!("http pinned builder must fail");
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+        assert!(
+            ControlClient::builder("http://127.0.0.1:80", ControlTransport::KlapAuto(klap))
+                .tls_policy(TlsPolicy::Strict)
+                .build()
+                .is_ok()
+        );
     }
 }

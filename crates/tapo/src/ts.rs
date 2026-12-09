@@ -26,6 +26,7 @@ const PTS_WRAP_MOD: u64 = 1 << 33;
 const MAX_DISCONTINUITY_JUMP_90KHZ: u64 = 90_000 * 10;
 const MAX_CONSECUTIVE_CORRUPT_TS_PACKETS: u32 = 16;
 const MAX_CONSECUTIVE_PES_OVERFLOWS: u32 = 8;
+const TRACKS_MAX: usize = 8;
 
 /// Detected MPEG-TS video codec from PMT evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -369,6 +370,9 @@ impl TsDemuxer {
                         self.diagnostics.unknown_stream_types.push(st);
                     }
                 }
+            }
+            if !self.tracks.contains_key(&elem_pid) && self.tracks.len() >= TRACKS_MAX {
+                continue;
             }
             self.tracks
                 .entry(elem_pid)
@@ -1150,4 +1154,36 @@ fn mpeg_crc32(data: &[u8]) -> u32 {
         }
     }
     crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_pmt_caps_tracks_at_tracks_max() {
+        let mut demuxer = TsDemuxer::new();
+        let mut section = vec![
+            0x02, 0xB0, 0x00, 0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 0x00,
+        ];
+        for idx in 0..12_u16 {
+            let pid = 0x0100 + idx;
+            section.extend_from_slice(&[
+                0x1B,
+                0xE0 | ((pid >> 8) as u8 & 0x1F),
+                (pid & 0xFF) as u8,
+                0xF0,
+                0x00,
+            ]);
+        }
+        let section_len = u16::try_from(section.len() - 3 + 4).unwrap();
+        section[1] = 0xB0 | ((section_len >> 8) as u8 & 0x0F);
+        section[2] = (section_len & 0xFF) as u8;
+        let crc = mpeg_crc32(&section);
+        section.extend_from_slice(&crc.to_be_bytes());
+        let mut pmt_payload = vec![0x00];
+        pmt_payload.extend_from_slice(&section);
+        demuxer.apply_pmt(&pmt_payload, true);
+        assert_eq!(demuxer.tracks.len(), TRACKS_MAX);
+    }
 }

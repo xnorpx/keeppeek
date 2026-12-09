@@ -572,7 +572,7 @@ fn capture_reolink_frame(
     })
 }
 
-fn resolve_onvif_snapshot_uri(camera: &CameraEntry) -> Option<String> {
+fn resolve_onvif_snapshot_uri(camera: &CameraEntry, deadline: Instant) -> Option<String> {
     if let Some(uri) = camera.runtime_camera.as_ref().and_then(|runtime| {
         runtime
             .profiles
@@ -586,9 +586,12 @@ fn resolve_onvif_snapshot_uri(camera: &CameraEntry) -> Option<String> {
         .onvif_port
         .or(camera.info.ports.onvif)
         .filter(|port| *port != 0)?;
+    let creds = onvif_snapshot_credentials(camera).ok()?;
     let mut cfg = camera.configuration.clone();
     cfg.onvif_port = Some(port);
-    crate::cameras::probe_onvif_camera_with_deadline(&cfg, None)
+    cfg.username = creds.username;
+    cfg.password = creds.password;
+    crate::cameras::probe_onvif_camera_with_snapshot_deadline(&cfg, deadline)
         .ok()
         .and_then(|probed| {
             probed
@@ -602,14 +605,15 @@ fn capture_onvif_frame(
     camera: &CameraEntry,
     deadline: Instant,
 ) -> Result<CapturedFrame, ControlCommandError> {
-    let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
-    let snapshot_uri = resolve_onvif_snapshot_uri(camera).ok_or_else(|| {
+    remaining_budget(deadline)?;
+    let snapshot_uri = resolve_onvif_snapshot_uri(camera, deadline).ok_or_else(|| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             503,
             "ONVIF snapshot URI is not available for this camera",
         )
     })?;
+    let timeout = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     let validated =
         crate::cameras::validate_pinned_onvif_endpoint(&snapshot_uri, camera.configuration.ip)
             .map_err(|_| {
@@ -656,7 +660,7 @@ fn capture_onvif_frame(
     })
 }
 
-fn resolve_rtsp_jpeg_uri(camera: &CameraEntry) -> Option<String> {
+fn resolve_rtsp_jpeg_uri(camera: &CameraEntry, deadline: Instant) -> Option<String> {
     let pick_jpeg = |profiles: &[crate::cameras::MediaProfile]| -> Option<String> {
         profiles.iter().find_map(|profile| {
             let is_jpeg = profile
@@ -685,9 +689,12 @@ fn resolve_rtsp_jpeg_uri(camera: &CameraEntry) -> Option<String> {
         .onvif_port
         .or(camera.info.ports.onvif)
         .filter(|port| *port != 0)?;
+    let creds = onvif_snapshot_credentials(camera).ok()?;
     let mut cfg = camera.configuration.clone();
     cfg.onvif_port = Some(port);
-    crate::cameras::probe_onvif_camera_with_deadline(&cfg, None)
+    cfg.username = creds.username;
+    cfg.password = creds.password;
+    crate::cameras::probe_onvif_camera_with_deadline(&cfg, Some(deadline))
         .ok()
         .and_then(|probed| pick_jpeg(&probed.profiles))
 }
@@ -697,14 +704,15 @@ fn capture_rtsp_jpeg_frame(
     deadline: Instant,
     shutdown: Option<&crate::shutdown::Shutdown>,
 ) -> Result<CapturedFrame, ControlCommandError> {
-    let budget = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
-    let rtsp_uri = resolve_rtsp_jpeg_uri(camera).ok_or_else(|| {
+    remaining_budget(deadline)?;
+    let rtsp_uri = resolve_rtsp_jpeg_uri(camera, deadline).ok_or_else(|| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             503,
             "RTSP MJPEG snapshot profile is not available for this camera",
         )
     })?;
+    let budget = remaining_budget(deadline)?.min(SNAPSHOT_HTTP_TIMEOUT);
     let creds = onvif_snapshot_credentials(camera)?;
     let transport = match camera.configuration.transport {
         crate::cameras::CameraTransport::Tcp => crate::rtsp::RtspTransport::Tcp,

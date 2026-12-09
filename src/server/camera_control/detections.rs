@@ -127,33 +127,62 @@ fn tapo_ai_kind_for_canonical(kind: &str) -> Option<AiDetectorKind> {
     }
 }
 
+fn tapo_media_channel(camera: &CameraEntry) -> Option<u32> {
+    camera
+        .configuration
+        .tapo
+        .as_ref()
+        .and_then(|cfg| cfg.media_channel)
+}
+
+fn tapo_detection_control(canonical: &str, enabled: bool) -> DetectionControl {
+    DetectionControl {
+        detection_type: canonical.to_owned(),
+        supported: true,
+        controllable: true,
+        enabled: Some(enabled),
+        error: None,
+    }
+}
+
 fn probe_tapo_detectors(camera: &CameraEntry) -> BTreeMap<&'static str, DetectionControl> {
     let Ok((_, client)) = tapo_client(camera) else {
         return BTreeMap::new();
     };
     let child_id = tapo_child_id(camera);
+    let channel = tapo_media_channel(camera);
+    let mapped: Vec<(&'static str, AiDetectorKind)> = AiDetectorKind::ALL
+        .iter()
+        .filter_map(|&ai_kind| Some((canonical_tapo_ai_kind(ai_kind)?, ai_kind)))
+        .collect();
     let mut map = BTreeMap::new();
-    for ai_kind in AiDetectorKind::ALL {
-        let Some(canonical) = canonical_tapo_ai_kind(ai_kind) else {
-            continue;
-        };
+    if child_id.is_none() {
+        let subs: Vec<_> = mapped
+            .iter()
+            .map(|(_, ai_kind)| probe_ai_detector(*ai_kind, channel))
+            .collect();
+        if let Ok(items) = client.execute_batch(&subs, RequestIdempotency::IdempotentRead) {
+            for ((canonical, ai_kind), item) in mapped.into_iter().zip(items) {
+                if let Some(res) = item
+                    && res.error_code == 0
+                    && let Some(val) = res.result
+                    && let Ok(cfg) = ai_kind.parse_response(&val, channel)
+                {
+                    map.insert(canonical, tapo_detection_control(canonical, cfg.enabled));
+                }
+            }
+            return map;
+        }
+    }
+    for (canonical, ai_kind) in mapped {
         if let Ok(val) = execute_tapo_subrequest(
             &client,
             child_id,
-            probe_ai_detector(ai_kind, None),
+            probe_ai_detector(ai_kind, channel),
             RequestIdempotency::IdempotentRead,
-        ) && let Ok(cfg) = ai_kind.parse_response(&val, None)
+        ) && let Ok(cfg) = ai_kind.parse_response(&val, channel)
         {
-            map.insert(
-                canonical,
-                DetectionControl {
-                    detection_type: canonical.to_owned(),
-                    supported: true,
-                    controllable: true,
-                    enabled: Some(cfg.enabled),
-                    error: None,
-                },
-            );
+            map.insert(canonical, tapo_detection_control(canonical, cfg.enabled));
         }
     }
     map
@@ -266,9 +295,10 @@ fn set_tapo_detector(
     let (_, client) = tapo_client(camera)
         .map_err(|err| ControlCommandError::new(proto::ErrorCode::Unavailable, 502, err.message))?;
     let child_id = tapo_child_id(camera);
-    let current = read_tapo_ai_detector(&client, child_id, ai_kind)
+    let channel = tapo_media_channel(camera);
+    let current = read_tapo_ai_detector(&client, child_id, ai_kind, channel)
         .map_err(|_| unavailable_detection(canonical_kind))?;
-    let sub = set_ai_detector(ai_kind, &current, enabled, None, None).map_err(|_| {
+    let sub = set_ai_detector(ai_kind, &current, enabled, None, channel).map_err(|_| {
         ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,
@@ -288,7 +318,7 @@ fn set_tapo_detector(
             format!("camera {canonical_kind} detection update failed"),
         )
     })?;
-    let verified = read_tapo_ai_detector(&client, child_id, ai_kind).map_err(|_| {
+    let verified = read_tapo_ai_detector(&client, child_id, ai_kind, channel).map_err(|_| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             502,
@@ -302,14 +332,15 @@ fn read_tapo_ai_detector(
     client: &ControlClient,
     child_id: Option<&str>,
     ai_kind: AiDetectorKind,
+    channel: Option<u32>,
 ) -> Result<tapo::model::DetectorConfig, tapo::error::Error> {
     let val = execute_tapo_subrequest(
         client,
         child_id,
-        probe_ai_detector(ai_kind, None),
+        probe_ai_detector(ai_kind, channel),
         RequestIdempotency::IdempotentRead,
     )?;
-    ai_kind.parse_response(&val, None)
+    ai_kind.parse_response(&val, channel)
 }
 
 fn set_isapi_detector(

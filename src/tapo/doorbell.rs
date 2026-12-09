@@ -403,6 +403,14 @@ fn spawn_worker(
     }))
 }
 
+struct MarkStopped<'a>(&'a AtomicBool);
+
+impl Drop for MarkStopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 fn run_udp_loop(
     socket: UdpSocket,
     cameras: Arc<RwLock<HashMap<IpAddr, OptedInCamera>>>,
@@ -412,6 +420,7 @@ fn run_udp_loop(
     shutdown: Shutdown,
     stop: Arc<AtomicBool>,
 ) {
+    let _mark_stopped = MarkStopped(&stop);
     let mut buf = [0_u8; MAX_DATAGRAM_BYTES];
     while !shutdown.is_cancelled() && !stop.load(Ordering::Acquire) {
         for _ in 0..MAX_PACKETS_PER_TICK {

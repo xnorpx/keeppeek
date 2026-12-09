@@ -1,7 +1,13 @@
 //! Tapo test facade combining [`FakeTapo`], ONVIF, and Tapo RTSP `stream1`/`2`/`6`/`7` paths.
 
 #[doc(inline)]
-pub use test_tapo::*;
+pub use test_tapo::{
+    AudioCodecFixture, BatchAnomaly, Builder, CONNECTIONS_MAX, CapturedRequest, ChildDevice,
+    ControlTransport, DetectionRecord, DeviceKind, DeviceProfile, FakeTapo, HUB_CHILDREN_MAX,
+    LegacyHashAlg, LegacyLoginMode, MediaDigestAlg, MultipartBoundaryMode, PtzPreset, REQUESTS_MAX,
+    RecordedMutation, Reply, SCRIPT_BYTES_MAX, SdRecording, TALK_BYTES_MAX, TS_PACKET_SIZE,
+    TalkUpload, TlsCertInfo, VideoCodecFixture, emit_doorbell_ring, generate_mpeg_ts,
+};
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};

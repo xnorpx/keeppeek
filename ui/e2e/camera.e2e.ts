@@ -473,7 +473,7 @@ test('Board 7 operates Reo-Proto PTZ over WebRTC and updates its motion setting'
 	await expect
 		.poll(() => controls.ptz.filter((request) => request.action === 'stop'))
 		.toHaveLength(2);
-	const motionSwitch = page.locator('input[role="switch"]');
+	const motionSwitch = page.getByRole('switch', { name: 'Enabled' });
 	await expect(motionSwitch).toBeChecked();
 	await motionSwitch.uncheck();
 	await expect

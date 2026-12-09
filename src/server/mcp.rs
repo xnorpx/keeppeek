@@ -59,6 +59,7 @@ const PROFILE_ACTIVE_SCHEMA: &str = "keeppeek.runtime-profiles.active.v1";
 const PROFILE_SELECT_SCHEMA: &str = "keeppeek.runtime-profiles.select.v2";
 const MCP_PTZ_SESSION_ID: SessionId = SessionId::from_u64(u64::MAX);
 const MCP_PTZ_DURATION_MIN_MS: u64 = 100;
+const MCP_PTZ_DURATION_DEFAULT_MS: u64 = 500;
 const MCP_PTZ_DURATION_MAX_MS: u64 = 5_000;
 
 #[derive(Clone, Default)]
@@ -1316,17 +1317,13 @@ fn ptz_move_response(
         },
     )
     .map_err(ToolError::from_control)?;
-    let stopped = if let Some(ms) = args.duration_ms {
-        let sleep_budget =
-            Duration::from_millis(ms).min(ctx.deadline.saturating_duration_since(Instant::now()));
-        if !sleep_budget.is_zero() {
-            std::thread::sleep(sleep_budget);
-        }
-        camera_control::mcp_force_stop(ctx.state, camera_id).map_err(ToolError::from_control)?;
-        true
-    } else {
-        false
-    };
+    let duration_ms = args.duration_ms.unwrap_or(MCP_PTZ_DURATION_DEFAULT_MS);
+    let sleep_budget = Duration::from_millis(duration_ms)
+        .min(ctx.deadline.saturating_duration_since(Instant::now()));
+    if !sleep_budget.is_zero() {
+        std::thread::sleep(sleep_budget);
+    }
+    camera_control::mcp_force_stop(ctx.state, camera_id).map_err(ToolError::from_control)?;
     Ok(json!({
         "camera_id": camera_id,
         "action": "move",
@@ -1334,8 +1331,8 @@ fn ptz_move_response(
         "pan": pan,
         "tilt": tilt,
         "zoom": zoom,
-        "duration_ms": args.duration_ms,
-        "stopped": stopped,
+        "duration_ms": duration_ms,
+        "stopped": true,
     }))
 }
 
@@ -7775,7 +7772,12 @@ display_name = "Front Door"
             json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5, "tilt": 0.25 }),
             Vec::new(),
         ));
-        assert_eq!(mv["result"]["structuredContent"]["stopped"], false);
+        assert_eq!(mv["result"]["structuredContent"]["stopped"], true);
+        assert_eq!(
+            mv["result"]["structuredContent"]["duration_ms"],
+            MCP_PTZ_DURATION_DEFAULT_MS
+        );
+        assert!(state.ptz_owners.lock().unwrap().is_empty());
 
         let stop = read_response_json(call(
             json!({ "camera_id": "127.0.0.1", "action": "stop" }),
@@ -7824,6 +7826,7 @@ display_name = "Front Door"
         let cmds = fake.ptz_commands();
         assert_eq!(cmds[0].action, "start");
         assert_eq!(cmds[1].action, "stop");
-        assert_eq!(cmds[2].code, "GotoPreset");
+        assert_eq!(cmds[2].action, "stop");
+        assert_eq!(cmds[3].code, "GotoPreset");
     }
 }
