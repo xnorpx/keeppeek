@@ -144,9 +144,5 @@
 	},
 	"dependencies": {
 		"@bufbuild/protobuf": "2.17.0"
-	},
-	"//": "Temporary Rolldown pin: 1.2.5 was published without its Linux ARM64 binding. Remove with https://github.com/xnorpx/keeppeek/issues/82.",
-	"overrides": {
-		"rolldown": "1.2.4"
 	}
 }
