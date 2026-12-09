@@ -68,7 +68,7 @@ serde_json = { version = "1.0.151", default-features = false, features = [
 ] }
 subtle = { version = "2.6.1", default-features = false }
 turso = { version = "=0.8.4", default-features = false }
-ureq = { version = "=3.5.2", default-features = false }
+ureq = { version = "=3.6.0", default-features = false }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 xml = { version = "1.4.0", default-features = false }
 yaserde = "0.13.2"
@@ -289,7 +289,7 @@ str0m = { version = "0.24.1", default-features = false, features = [
 
 [dev-dependencies]
 portable-pty = "0.9"
-rustls = { version = "=0.23.46", default-features = false, features = [
+rustls = { version = "=0.23.48", default-features = false, features = [
   "std",
   "tls12",
   "aws_lc_rs",
