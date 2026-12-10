@@ -2090,7 +2090,11 @@ fn capture_reo_proto(
         &ctx.req.password,
         EncryptionMode::BcEncrypt,
     ))))?;
-    let mut state = ReoCaptureState::default();
+    let stream_type = reo_stream_from_url(url);
+    let mut state = ReoCaptureState {
+        stream_type,
+        ..ReoCaptureState::default()
+    };
     let mut rx_buf = vec![0_u8; TCP_READ_BUF_BYTES];
 
     while Instant::now() < deadline && state.frames_captured < ctx.req.frames_max {
@@ -2118,13 +2122,36 @@ fn capture_reo_proto(
     Ok(state.frames)
 }
 
-#[derive(Default)]
 struct ReoCaptureState {
     frames: Vec<ReoFrameTranscript>,
     rx_read_buf: reo_proto::ReadBuffer,
     tx_read_buf: reo_proto::ReadBuffer,
+    stream_type: StreamType,
     stream_started: bool,
     frames_captured: u64,
+    audio_pts_us: u64,
+}
+
+impl Default for ReoCaptureState {
+    fn default() -> Self {
+        Self {
+            frames: Vec::new(),
+            rx_read_buf: reo_proto::ReadBuffer::default(),
+            tx_read_buf: reo_proto::ReadBuffer::default(),
+            stream_type: StreamType::Main,
+            stream_started: false,
+            frames_captured: 0,
+            audio_pts_us: 0,
+        }
+    }
+}
+
+fn reo_stream_from_url(url: &Url) -> StreamType {
+    if url.path().trim_matches('/').eq_ignore_ascii_case("sub") {
+        StreamType::Sub
+    } else {
+        StreamType::Main
+    }
 }
 
 fn handle_reo_tcp_chunk(
@@ -2199,12 +2226,16 @@ fn handle_reo_event(
     match event {
         BcEvent::LoggedIn(_) if !state.stream_started => {
             state.stream_started = true;
+            let (expected_width, expected_height) = match state.stream_type {
+                StreamType::Sub => (640, 360),
+                _ => (1280, 720),
+            };
             session.handle_input(BcInput::Command(BcCommand::SubscribeStream(
                 StreamSubscription {
                     channel: 0,
-                    stream_type: StreamType::Main,
-                    expected_width: 1280,
-                    expected_height: 720,
+                    stream_type: state.stream_type,
+                    expected_width,
+                    expected_height,
                 },
             )))?;
         }
@@ -2236,14 +2267,22 @@ fn handle_reo_event(
             ..
         } => {
             if let Some(elem_codec) = map_bc_audio_codec(codec) {
+                let (sample_rate_hz, channels) = if elem_codec == AudioElementaryCodec::Aac {
+                    crate::storage::adts::parse_adts(data)
+                        .map_or((16_000, 1), |info| (info.sample_rate, info.channels.max(1)))
+                } else {
+                    (8_000, 1)
+                };
                 let params = AudioStreamParams {
                     codec: elem_codec,
-                    sample_rate_hz: 16_000,
-                    channels: 1,
+                    sample_rate_hz,
+                    channels,
                     aac_profile: 2,
                 };
-                let pts_us =
-                    u64::try_from(duration.as_micros()).unwrap_or(0) * (state.frames_captured + 1);
+                let pts_us = state.audio_pts_us;
+                state.audio_pts_us = state
+                    .audio_pts_us
+                    .saturating_add(u64::try_from(duration.as_micros()).unwrap_or(0));
                 ctx.bitstream.record_audio_frame(params, pts_us, data)?;
                 state.frames_captured += 1;
             }
@@ -3145,5 +3184,150 @@ mod tests {
         .into_owned();
         assert!(!pcap.contains("pw-tight"));
         drop(server);
+    }
+
+    #[test]
+    fn reo_capture_sub_stream_and_audio_pts_avoid_false_av_drift() {
+        let root = TempDir::new();
+        let store = CaptureStore::new(root.path(), StoreLimits::default()).unwrap();
+        let mut req = CaptureRequest::new(
+            "reo-av-drift",
+            "cam-reo",
+            CaptureProtocol::ReoProto,
+            "reo://127.0.0.1:9000/sub",
+        );
+        req.duration_max_ms = 2_000;
+        let cap_dir = store.capture_dir(&req.capture_id).unwrap();
+        std::fs::create_dir_all(&cap_dir).unwrap();
+        let mut ctx = CaptureContext {
+            req: &req,
+            capture_dir: cap_dir.clone(),
+            started: Instant::now(),
+            pcap: None,
+            bitstream: BitstreamRecorder::new(&cap_dir, 1_048_576, false).unwrap(),
+            tls_decrypted: false,
+            warnings: Vec::new(),
+        };
+        let mut session = BcSession::default_client(Instant::now());
+        let parsed_url = Url::parse(&req.target_url).unwrap();
+        let mut state = ReoCaptureState {
+            stream_type: reo_stream_from_url(&parsed_url),
+            ..ReoCaptureState::default()
+        };
+        // ADTS 48 kHz mono AAC frame header (7 bytes) + 1 byte payload.
+        let adts_aac = [0xFF, 0xF1, 0x4C, 0x40, 0x01, 0x1F, 0xFC, 0xAA];
+        let idr = [
+            0_u8, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1,
+            0x65,
+        ];
+        let p_frame = [0_u8, 0, 0, 1, 0x41, 0x9a];
+
+        for i in 0..10_u64 {
+            let slice = if i == 0 { &idr[..] } else { &p_frame[..] };
+            handle_reo_event(
+                &mut ctx,
+                &mut session,
+                BcEvent::VideoFrame {
+                    stream_id: 0,
+                    channel: 0,
+                    codec: BcVideoCodec::H264,
+                    is_keyframe: i == 0,
+                    timestamp: Duration::from_millis(i * 40),
+                    data: slice,
+                },
+                &mut state,
+            )
+            .unwrap();
+            if i % 2 == 0 {
+                handle_reo_event(
+                    &mut ctx,
+                    &mut session,
+                    BcEvent::AudioFrame {
+                        stream_id: 0,
+                        codec: BcAudioCodec::Aac,
+                        data: &adts_aac,
+                        duration: Duration::from_millis(64),
+                    },
+                    &mut state,
+                )
+                .unwrap();
+            }
+        }
+        let report = ctx.bitstream.anomaly_report();
+        assert!(
+            report.av_drift_ms_max.unwrap_or(0) < 150,
+            "bogus av_drift_ms_max caused by counting video frames in audio PTS: {report:?}"
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bc_addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut rx = [0_u8; 4096];
+            let _ = sock.read(&mut rx);
+            let mut nonce_xml = [0_u8; MAX_XML_BODY];
+            let nlen =
+                auth::build_nonce_response("NONCE1", EncryptionMode::None, &mut nonce_xml).unwrap();
+            encryption::bc_xor(&mut nonce_xml[..nlen], 0);
+            write_bc_packet(
+                &mut sock,
+                COMMAND_LOGIN,
+                &nonce_xml[..nlen],
+                make_status(BC_CLASS_LEGACY, 0xDD00),
+                0,
+                None,
+            );
+            let _ = sock.read(&mut rx);
+            let mut id = CameraIdentity::default();
+            id.model.push_str("RLC-Test");
+            id.channel_count = 1;
+            let mut ok_xml = [0_u8; MAX_XML_BODY];
+            let olen = auth::build_login_confirmation(1, &id, &mut ok_xml).unwrap();
+            encryption::bc_xor(&mut ok_xml[..olen], 0);
+            write_bc_packet(
+                &mut sock,
+                COMMAND_LOGIN,
+                &ok_xml[..olen],
+                make_status(BC_CLASS_MODERN_EXT, 0),
+                0,
+                Some(0),
+            );
+            let n = sock.read(&mut rx).unwrap();
+            let subscribed = String::from_utf8_lossy(&rx[..n]).into_owned();
+            assert!(
+                subscribed.contains("subStream"),
+                "expected subStream subscription for reo://.../sub, got packet len {n}"
+            );
+            let stream_ack = b"<body><Preview version=\"1.1\"><channelId>0</channelId><handle>0</handle><streamType>subStream</streamType></Preview></body>";
+            write_bc_packet(
+                &mut sock,
+                COMMAND_STREAM,
+                stream_ack,
+                make_status(BC_CLASS_MODERN_EXT, 0),
+                0,
+                Some(0),
+            );
+            let media = build_fake_baichuan_video_payload();
+            write_bc_packet(
+                &mut sock,
+                COMMAND_STREAM,
+                &media,
+                make_status(BC_CLASS_LEGACY, 0),
+                0,
+                None,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        let mut sub_req = CaptureRequest::new(
+            "reo-sub-url",
+            "cam-reo",
+            CaptureProtocol::ReoProto,
+            format!("reo://{bc_addr}/sub"),
+        );
+        sub_req.duration_max_ms = 2_000;
+        sub_req.frames_max = 1;
+        let sub_res = run_capture(&store, &sub_req).unwrap();
+        assert_eq!(sub_res.bitstream.anomalies.video_frames, 1);
+        server.join().unwrap();
     }
 }

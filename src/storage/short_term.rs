@@ -69,6 +69,12 @@ impl ShortTermBuffer {
         drained
     }
 
+    pub(super) fn has_frame_before(&self, cutoff: Instant) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(|oldest| oldest.received_at < cutoff)
+    }
+
     pub fn drain_up_to_last_keyframe_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
         let first_kf = self
             .chunks
