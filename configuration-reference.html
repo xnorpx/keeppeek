@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-dfb321bb.js";
+            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -846,7 +846,7 @@ continuous_days = 0.0
 <tr><td><code>capacity_bytes</code></td><td>Optional <code>u64</code></td><td>Absent (no cap)</td><td>Positive owned-data byte cap (<code>1..=i64::MAX</code>).</td></tr>
 <tr><td><code>minimum_free_bytes</code></td><td><code>u64</code></td><td><code>0</code></td><td>Minimum filesystem free bytes to retain (<code>&lt;= i64::MAX</code>).</td></tr>
 <tr><td><code>critical_free_bytes</code></td><td><code>u64</code></td><td><code>0</code></td><td>Placement enforces <code>max(minimum_free_bytes, critical_free_bytes)</code> (<code>&lt;= i64::MAX</code>).</td></tr>
-<tr><td><code>warning_free_bytes</code></td><td><code>u64</code></td><td><code>0</code></td><td>Must be <code>&gt;= max(minimum_free_bytes, critical_free_bytes)</code> and <code>&lt;= i64::MAX</code>.</td></tr>
+<tr><td><code>warning_free_bytes</code></td><td><code>u64</code></td><td><code>0</code></td><td>Must be <code>&gt;= max(minimum_free_bytes, critical_free_bytes)</code> and <code>&lt;= i64::MAX</code>. <code>active</code> and <code>archive</code> volumes also reserve a proactive recording retention runway of up to <code>256 MiB</code> from <code>warning_free_bytes</code> above <code>max(minimum_free_bytes, critical_free_bytes)</code> without triggering thumbnail eviction above the floor.</td></tr>
 <tr><td><code>sources</code>, <code>groups</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td>Max <code>256</code> unique exact selectors each (<code>1..=256</code> B, no control or surrounding whitespace). Empty allows all; when populated, matching either permits placement. Must be empty on <code>metadata</code> volumes.</td></tr>
 </tbody>
 </table>
