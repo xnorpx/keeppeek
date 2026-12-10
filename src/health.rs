@@ -11,11 +11,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-#[cfg(not(windows))]
-use sysinfo::ProcessRefreshKind;
 use sysinfo::{
-    Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessesToUpdate,
-    RefreshKind, System,
+    Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind,
+    ProcessesToUpdate, RefreshKind, System,
 };
 
 const SYSTEM_SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(1);
@@ -677,6 +675,7 @@ impl SystemMonitor {
         .ok();
         let pid = Pid::from_u32(std::process::id());
         if let Some(system) = &mut system {
+            system.refresh_cpu_frequency();
             system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
         }
         Self {
@@ -695,6 +694,48 @@ impl SystemMonitor {
         }
     }
 
+    fn refresh_samples(&mut self, now: Instant) -> f64 {
+        let elapsed = now
+            .duration_since(self.last_refresh)
+            .as_secs_f64()
+            .max(0.001);
+        self.last_refresh = now;
+        let refresh_hardware = self
+            .last_hardware_refresh
+            .is_none_or(|previous| now.duration_since(previous) >= HARDWARE_REFRESH_INTERVAL);
+        if let Some(system) = &mut self.system {
+            system.refresh_cpu_usage();
+            if refresh_hardware {
+                system.refresh_cpu_frequency();
+            }
+            system.refresh_memory();
+            // ponytail: SystemMonitor::new populates static process identity fields once at startup.
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[self.pid]),
+                false,
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_disk_usage(),
+            );
+        }
+        if let Some(networks) = &mut self.networks {
+            networks.refresh(refresh_hardware);
+        }
+        if refresh_hardware {
+            // ponytail: Disk and thermal queries run on a 5-second cadence to avoid slow OS probes.
+            if let Some(disks) = &mut self.disks {
+                disks.refresh(true);
+            }
+            if let Some(components) = &mut self.components {
+                // ponytail: Startup discovers sensor topology once to avoid repeated WMI enumeration.
+                components.refresh(false);
+            }
+            self.last_hardware_refresh = Some(now);
+        }
+        elapsed
+    }
+
     pub fn snapshot(&mut self, recording_path: &Path) -> SystemHealth {
         let now = Instant::now();
         let cache_key = recording_path.to_path_buf();
@@ -705,33 +746,7 @@ impl SystemMonitor {
             return cached.clone();
         }
 
-        let elapsed = now
-            .duration_since(self.last_refresh)
-            .as_secs_f64()
-            .max(0.001);
-        self.last_refresh = now;
-        if let Some(system) = &mut self.system {
-            system.refresh_cpu_usage();
-            system.refresh_cpu_frequency();
-            system.refresh_memory();
-            system.refresh_processes(ProcessesToUpdate::Some(&[self.pid]), true);
-        }
-        if let Some(networks) = &mut self.networks {
-            networks.refresh(true);
-        }
-        let refresh_hardware = self
-            .last_hardware_refresh
-            .is_none_or(|previous| now.duration_since(previous) >= HARDWARE_REFRESH_INTERVAL);
-        if refresh_hardware {
-            // ponytail: disks and thermal sensors change slowly and trigger slow OS queries.
-            if let Some(disks) = &mut self.disks {
-                disks.refresh(true);
-            }
-            if let Some(components) = &mut self.components {
-                components.refresh(true);
-            }
-            self.last_hardware_refresh = Some(now);
-        }
+        let elapsed = self.refresh_samples(now);
 
         let system = self.system.as_ref();
         let cpus = system.map(System::cpus).unwrap_or_default();
@@ -1561,5 +1576,18 @@ mod tests {
             vec!["192.0.2.10".to_owned(), "192.0.2.11".to_owned()],
         );
         assert!(mcp_camera_debugging_health_issue(&re_enabled_debug).is_some());
+    }
+
+    #[test]
+    fn system_monitor_incremental_snapshot_preserves_process_identity() {
+        let mut monitor = SystemMonitor::new();
+        let first = monitor.snapshot(Path::new("."));
+        assert_eq!(first.process.pid, std::process::id());
+        assert!(first.process.name.is_some());
+
+        monitor.cached_snapshot = None;
+        let second = monitor.snapshot(Path::new("."));
+        assert_eq!(second.process.pid, first.process.pid);
+        assert_eq!(second.process.name, first.process.name);
     }
 }
