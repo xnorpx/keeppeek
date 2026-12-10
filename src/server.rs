@@ -13574,18 +13574,36 @@ fn collect_storage_health(
     }
 }
 
-fn append_server_health_issues(
-    system: &crate::health::SystemHealth,
-    storage: &StorageHealth,
-    webrtc: &crate::webrtc::WebRtcHealth,
-    mcp_config: &crate::config::mcp::McpConfig,
-    issues: &mut Vec<HealthIssue>,
-) {
-    if storage.safety.recording_state.as_str() == "paused" {
-        issues.push(HealthIssue {
+fn format_byte_count(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["kB", "MB", "GB", "TB", "PB", "EB"];
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1_000.0;
+    let mut unit_index = 0_usize;
+    while value >= 999.5 && unit_index + 1 < UNITS.len() {
+        value /= 1_000.0;
+        unit_index += 1;
+    }
+    let precision = if value >= 99.95 {
+        0
+    } else if value >= 9.995 {
+        1
+    } else {
+        2
+    };
+    let unit = UNITS[unit_index];
+    format!("{value:.precision$} {unit}")
+}
+
+fn storage_safety_health_issue(
+    safety: &crate::storage::safety::StorageSafetyHealthSnapshot,
+) -> Option<HealthIssue> {
+    if safety.recording_state.as_str() == "paused" {
+        return Some(HealthIssue {
             severity: "critical".to_owned(),
             scope: "storage".to_owned(),
-            message: storage.safety.last_failure.as_ref().map_or_else(
+            message: safety.last_failure.as_ref().map_or_else(
                 || {
                     "Recording is paused because storage cleanup could not restore headroom"
                         .to_owned()
@@ -13596,19 +13614,33 @@ fn append_server_health_issues(
             timeline_start_ms: None,
             timeline_end_ms: None,
         });
-    } else if matches!(storage.safety.pressure.as_str(), "warning" | "critical") {
-        issues.push(HealthIssue {
-            severity: storage.safety.pressure.as_str().to_owned(),
+    }
+    if matches!(safety.pressure.as_str(), "warning" | "critical") {
+        let available = format_byte_count(safety.available_bytes.unwrap_or(0));
+        let recovery_target = format_byte_count(safety.recovery_free_bytes);
+        return Some(HealthIssue {
+            severity: safety.pressure.as_str().to_owned(),
             scope: "storage".to_owned(),
             message: format!(
-                "Recording storage has {} bytes available; cleanup recovery target is {} bytes",
-                storage.safety.available_bytes.unwrap_or(0),
-                storage.safety.recovery_free_bytes,
+                "Recording storage has {available} available; cleanup recovery target is {recovery_target}"
             ),
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
         });
+    }
+    None
+}
+
+fn append_server_health_issues(
+    system: &crate::health::SystemHealth,
+    storage: &StorageHealth,
+    webrtc: &crate::webrtc::WebRtcHealth,
+    mcp_config: &crate::config::mcp::McpConfig,
+    issues: &mut Vec<HealthIssue>,
+) {
+    if let Some(issue) = storage_safety_health_issue(&storage.safety) {
+        issues.push(issue);
     }
     if system.memory.total_bytes > 0
         && system.memory.available_bytes.saturating_mul(100) / system.memory.total_bytes < 5
@@ -16422,6 +16454,78 @@ mod tests {
         assert!(mcp_issue.message.contains("PCAPNG"));
         assert!(mcp_issue.message.contains("camera credentials"));
         assert!(mcp_issue.message.contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn format_byte_count_formats_human_readable_si_units_and_rounding_boundaries() {
+        assert_eq!(format_byte_count(0), "0 B");
+        assert_eq!(format_byte_count(999), "999 B");
+        assert_eq!(format_byte_count(1_000), "1.00 kB");
+        assert_eq!(format_byte_count(9_994_999), "9.99 MB");
+        assert_eq!(format_byte_count(9_995_000), "10.0 MB");
+        assert_eq!(format_byte_count(99_949_999), "99.9 MB");
+        assert_eq!(format_byte_count(99_950_000), "100 MB");
+        assert_eq!(format_byte_count(512_000_000), "512 MB");
+        assert_eq!(format_byte_count(999_499_999), "999 MB");
+        assert_eq!(format_byte_count(999_500_000), "1.00 GB");
+        assert_eq!(format_byte_count(11_260_157_952), "11.3 GB");
+        assert_eq!(format_byte_count(26_843_545_600), "26.8 GB");
+        assert_eq!(format_byte_count(u64::MAX), "18.4 EB");
+    }
+
+    #[test]
+    fn storage_safety_health_issue_formats_pressure_and_paused_states() {
+        use crate::storage::safety::{
+            StoragePressure, StorageRecordingState, StorageSafetyHealthSnapshot,
+        };
+
+        let normal = StorageSafetyHealthSnapshot::default();
+        assert!(storage_safety_health_issue(&normal).is_none());
+
+        let warning = StorageSafetyHealthSnapshot {
+            pressure: StoragePressure::Warning,
+            recording_state: StorageRecordingState::Degraded,
+            available_bytes: Some(11_260_157_952),
+            recovery_free_bytes: 26_843_545_600,
+            ..StorageSafetyHealthSnapshot::default()
+        };
+        let warning_issue =
+            storage_safety_health_issue(&warning).expect("warning pressure should emit issue");
+        assert_eq!(warning_issue.severity, "warning");
+        assert_eq!(warning_issue.scope, "storage");
+        assert_eq!(
+            warning_issue.message,
+            "Recording storage has 11.3 GB available; cleanup recovery target is 26.8 GB"
+        );
+
+        let critical = StorageSafetyHealthSnapshot {
+            pressure: StoragePressure::Critical,
+            recording_state: StorageRecordingState::Degraded,
+            available_bytes: Some(512_000_000),
+            recovery_free_bytes: 2_500_000_000,
+            ..StorageSafetyHealthSnapshot::default()
+        };
+        let critical_issue =
+            storage_safety_health_issue(&critical).expect("critical pressure should emit issue");
+        assert_eq!(critical_issue.severity, "critical");
+        assert_eq!(
+            critical_issue.message,
+            "Recording storage has 512 MB available; cleanup recovery target is 2.50 GB"
+        );
+
+        let paused = StorageSafetyHealthSnapshot {
+            pressure: StoragePressure::Critical,
+            recording_state: StorageRecordingState::Paused,
+            last_failure: None,
+            ..StorageSafetyHealthSnapshot::default()
+        };
+        let paused_issue =
+            storage_safety_health_issue(&paused).expect("paused state should emit issue");
+        assert_eq!(paused_issue.severity, "critical");
+        assert_eq!(
+            paused_issue.message,
+            "Recording is paused because storage cleanup could not restore headroom"
+        );
     }
 
     #[test]
