@@ -1379,11 +1379,7 @@ fn resolve_capture_targets(
                 ));
             }
             DebugProtocol::ReoProto => {
-                targets.push((
-                    CaptureProtocol::ReoProto,
-                    "main",
-                    format!("reo://{}:{BAICHUAN_PORT}", request.target.ip),
-                ));
+                push_reo_stream_targets(&request.target, request.stream, &mut targets);
             }
         }
     }
@@ -1419,6 +1415,23 @@ fn push_rtsp_stream_targets(
     }
 }
 
+fn push_reo_stream_targets(
+    target: &DebugCameraTarget,
+    stream: DebugStream,
+    out: &mut Vec<(CaptureProtocol, &'static str, String)>,
+) {
+    let main_url = format!("reo://{}:{BAICHUAN_PORT}", target.ip);
+    let sub_url = format!("{main_url}/sub");
+    match stream {
+        DebugStream::Main => out.push((CaptureProtocol::ReoProto, "main", main_url)),
+        DebugStream::Sub => out.push((CaptureProtocol::ReoProto, "sub", sub_url)),
+        DebugStream::Both => {
+            out.push((CaptureProtocol::ReoProto, "main", main_url));
+            out.push((CaptureProtocol::ReoProto, "sub", sub_url));
+        }
+    }
+}
+
 fn resolve_primary_capture_with_label(
     target: &DebugCameraTarget,
     conn: &CameraDebugConnection,
@@ -1426,11 +1439,11 @@ fn resolve_primary_capture_with_label(
 ) -> (CaptureProtocol, &'static str, String) {
     let is_reo = matches!(target.backend.as_str(), "reo-proto" | "reo_proto");
     if is_reo && conn.main_rtsp_url.is_none() && conn.sub_rtsp_url.is_none() {
-        return (
-            CaptureProtocol::ReoProto,
-            "main",
-            format!("reo://{}:{BAICHUAN_PORT}", target.ip),
-        );
+        let base = format!("reo://{}:{BAICHUAN_PORT}", target.ip);
+        return match stream {
+            DebugStream::Sub => (CaptureProtocol::ReoProto, "sub", format!("{base}/sub")),
+            DebugStream::Main | DebugStream::Both => (CaptureProtocol::ReoProto, "main", base),
+        };
     }
     let mut rtsp = Vec::new();
     push_rtsp_stream_targets(target, conn, stream, &mut rtsp);
@@ -3214,5 +3227,74 @@ mod tests {
         assert_eq!(cache.entries.len(), ARTIFACT_SHA256_CACHE_MAX);
         drop(cache);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_capture_targets_supports_reo_proto_sub_and_both_streams() {
+        let target = DebugCameraTarget {
+            camera_id: "cam-reo".to_owned(),
+            ip: "192.0.2.10".to_owned(),
+            recording_label: "Deck".to_owned(),
+            backend: "reo-proto".to_owned(),
+            transport: "tcp".to_owned(),
+            http_port: None,
+            onvif_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+        };
+        let conn = CameraDebugConnection {
+            credentials: CameraDebugCredentials {
+                username: String::new(),
+                password: String::new(),
+                uid: None,
+            },
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+        };
+
+        let (_, sub_label, sub_url) =
+            resolve_primary_capture_with_label(&target, &conn, DebugStream::Sub);
+        assert_eq!(sub_label, "sub");
+        assert_eq!(sub_url, format!("reo://192.0.2.10:{BAICHUAN_PORT}/sub"));
+
+        let (_, main_label, main_url) =
+            resolve_primary_capture_with_label(&target, &conn, DebugStream::Main);
+        assert_eq!(main_label, "main");
+        assert_eq!(main_url, format!("reo://192.0.2.10:{BAICHUAN_PORT}"));
+
+        let req = CaptureRequest {
+            target,
+            stream: DebugStream::Both,
+            artifacts: vec![DebugArtifact::VideoBitstream],
+            protocols: vec![DebugProtocol::ReoProto],
+            protocols_explicit: true,
+            duration_seconds: 5,
+            max_bytes: 1_048_576,
+            max_storage_bytes: 4 * 1_048_576,
+            include_raw_auth: false,
+            trigger_probe: false,
+            trace_filter: None,
+            config_dir: None,
+            logging: None,
+            credentials: None,
+            connection: conn,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let both = resolve_capture_targets(&req).unwrap();
+        assert_eq!(
+            both,
+            vec![
+                (
+                    CaptureProtocol::ReoProto,
+                    "main",
+                    format!("reo://192.0.2.10:{BAICHUAN_PORT}"),
+                ),
+                (
+                    CaptureProtocol::ReoProto,
+                    "sub",
+                    format!("reo://192.0.2.10:{BAICHUAN_PORT}/sub"),
+                ),
+            ]
+        );
     }
 }

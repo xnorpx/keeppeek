@@ -610,14 +610,15 @@ impl RecordingAdmission {
                 return;
             }
         }
-        let decision = Self::legacy_decision(&mut policies, &identity, &frame, now);
+        let (decision, boost_timestamp) =
+            Self::legacy_decision(&mut policies, &identity, &frame, now);
         before_send();
         match decision {
             AdmissionDecision::Record => {
                 self.enqueue(tx, identity, frame);
             }
             AdmissionDecision::RecordAs(stream_id) => {
-                frame.timestamp = None;
+                frame.timestamp = boost_timestamp;
                 identity = identity.with_recording_stream(stream_id);
                 self.enqueue(tx, identity, frame);
             }
@@ -630,27 +631,28 @@ impl RecordingAdmission {
         identity: &RecordingStreamIdentity,
         frame: &RecordingFrame,
         now: Instant,
-    ) -> AdmissionDecision {
-        if let Some(policy) = policies.get_mut(&identity.source_id) {
-            return policy.policy.decide(
-                &identity.stream_id,
-                frame.frame.is_video(),
-                frame.is_video_keyframe(),
-                now,
-            );
-        }
-        policies
+    ) -> (AdmissionDecision, Option<Duration>) {
+        let policy = policies
             .entry(identity.source_id.clone())
             .or_insert_with(|| {
                 RecordingPolicy::new(CameraRecordingMode::default(), Duration::from_secs(60))
-            })
-            .policy
-            .decide(
+            });
+        let decision = policy.policy.decide(
+            &identity.stream_id,
+            frame.frame.is_video(),
+            frame.is_video_keyframe(),
+            now,
+        );
+        let boost_timestamp = match decision {
+            AdmissionDecision::RecordAs(_) => policy.policy.map_boost_timestamp(
                 &identity.stream_id,
                 frame.frame.is_video(),
-                frame.is_video_keyframe(),
-                now,
-            )
+                frame.received_at,
+                frame.timestamp,
+            ),
+            AdmissionDecision::Record | AdmissionDecision::Ignore => frame.timestamp,
+        };
+        (decision, boost_timestamp)
     }
 
     fn privacy_active(&self, camera_id: &str) -> bool {
@@ -1570,10 +1572,27 @@ impl WriterWorker {
             return false;
         }
         let storage_key = identity.storage_key.clone();
-        let active = self.pipeline_live_flush_active(&storage_key, Instant::now());
+        let now = Instant::now().max(frame.received_at);
+        let active = self.pipeline_live_flush_active(&storage_key, now);
+        let flush_interval = self.config.flush_interval;
+        let short_term_duration = self.config.short_term_duration;
         let pipeline = self.pipeline_for(&identity);
-        let expires = pipeline.short_term.push_for_recording(frame);
-        active || expires || pipeline.last_flush.elapsed() >= self.config.flush_interval
+        let mut expires = pipeline.short_term.push_for_recording(frame);
+        let expired_cutoff = now.checked_sub(short_term_duration);
+        if !active
+            && pipeline.medium_term.is_none()
+            && let Some(cutoff) = expired_cutoff
+        {
+            // ponytail: Discard pre-keyframe expired frames in-place before waking the writer so
+            // mid-GOP or keyframe-less streams never spin flush_dirty_stream and health.note_attempt.
+            pipeline
+                .short_term
+                .discard_expired_leading_non_keyframes(cutoff);
+            expires &= pipeline.short_term.has_frame_before(cutoff);
+        }
+        let scheduled_due = pipeline.last_flush.elapsed() >= flush_interval
+            && expired_cutoff.is_some_and(|cutoff| pipeline.short_term.has_frame_before(cutoff));
+        active || expires || scheduled_due
     }
 
     fn flush_dirty_stream(&mut self, storage_key: &str, source_id: &str, received_at: Instant) {
@@ -1809,15 +1828,17 @@ impl WriterWorker {
         publish_all: bool,
         clock: Instant,
     ) -> std::io::Result<WriteProgress> {
-        let pipeline = self.pipelines.get_mut(camera_id).unwrap();
-        pipeline.last_flush = Instant::now();
-        let frames = if publish_all {
-            pipeline.short_term.drain_all()
-        } else {
-            clock
-                .checked_sub(self.config.short_term_duration)
-                .map_or_else(Vec::new, |cutoff| pipeline.short_term.drain_before(cutoff))
+        let frames = {
+            let pipeline = self.pipelines.get_mut(camera_id).unwrap();
+            if publish_all {
+                pipeline.short_term.drain_all()
+            } else {
+                clock
+                    .checked_sub(self.config.short_term_duration)
+                    .map_or_else(Vec::new, |cutoff| pipeline.short_term.drain_before(cutoff))
+            }
         };
+        let had_frames = !frames.is_empty();
         // The per-frame writer skips undecodable history until its first video keyframe
         // and keeps all subsequent references, including across scheduled flushes.
         let batch_catalog = frames.len() > 1;
@@ -1839,6 +1860,16 @@ impl WriterWorker {
                 .recorded_duration
                 .saturating_add(written.recorded_duration);
             progress.keyframe_gap |= written.keyframe_gap;
+        }
+        let has_writer = self
+            .pipelines
+            .get(camera_id)
+            .is_some_and(|pipeline| pipeline.medium_term.is_some());
+        if (publish_all
+            || (had_frames && (has_writer || progress.accepted || first_error.is_some())))
+            && let Some(pipeline) = self.pipelines.get_mut(camera_id)
+        {
+            pipeline.last_flush = clock;
         }
         if batch_catalog
             && let Some(pipeline) = self.pipelines.get_mut(camera_id)
@@ -4186,5 +4217,191 @@ mod tests {
         admission.configure("cam1", CameraRecordingMode::Off, Duration::from_secs(60));
         assert!(!admission.allows_clip_ingest(&main));
         assert!(!admission.allows_clip_ingest(&sub));
+    }
+
+    fn key_frame_at_pts(received_at: Instant, timestamp: Duration) -> RecordingFrame {
+        let mut frame = key_frame(received_at);
+        frame.timestamp = Some(timestamp);
+        frame
+    }
+
+    fn h265_key_frame_at_pts(received_at: Instant, timestamp: Duration) -> RecordingFrame {
+        let mut frame = h265_key_frame(received_at);
+        frame.timestamp = Some(timestamp);
+        frame
+    }
+
+    #[test]
+    fn event_boost_preserves_camera_timestamps_across_tcp_bursts_and_stream_switches() {
+        let mut config = storage_config("event-boost-camera-timestamps");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        config.short_term_duration = Duration::ZERO;
+        config.flush_interval = Duration::ZERO;
+        let engine = StorageEngine::start(config);
+        let storage = engine.handle();
+        storage.configure_camera_recording(
+            "camera",
+            CameraRecordingMode::EventBoost,
+            Duration::from_millis(80),
+        );
+        let t0 = Instant::now();
+        let ingest = |stream: &str, frame: RecordingFrame, now: Instant| {
+            storage.admission.ingest_at(
+                &storage.tx,
+                RecordingStreamIdentity::new("camera", stream, "camera"),
+                frame,
+                now,
+            );
+        };
+
+        // Two sub frames arriving in a 10 us TCP read burst with 40 ms camera PTS spacing.
+        ingest("sub", key_frame_at_pts(t0, Duration::from_secs(10)), t0);
+        ingest(
+            "sub",
+            key_frame_at_pts(
+                t0 + Duration::from_micros(10),
+                Duration::from_millis(10_040),
+            ),
+            t0 + Duration::from_micros(10),
+        );
+
+        // Trigger event boost and switch to main with a smaller, independent camera PTS clock.
+        storage
+            .admission
+            .note_event_at("camera", t0 + Duration::from_millis(50));
+        ingest(
+            "main",
+            h265_key_frame_at_pts(t0 + Duration::from_millis(80), Duration::from_millis(200)),
+            t0 + Duration::from_millis(80),
+        );
+        ingest(
+            "main",
+            h265_key_frame_at_pts(
+                t0 + Duration::from_millis(80) + Duration::from_micros(10),
+                Duration::from_millis(240),
+            ),
+            t0 + Duration::from_millis(80) + Duration::from_micros(10),
+        );
+
+        // Expire boost and switch back to sub in another 10 us arrival burst.
+        ingest(
+            "sub",
+            key_frame_at_pts(
+                t0 + Duration::from_millis(140),
+                Duration::from_millis(10_140),
+            ),
+            t0 + Duration::from_millis(140),
+        );
+        ingest(
+            "sub",
+            key_frame_at_pts(
+                t0 + Duration::from_millis(140) + Duration::from_micros(10),
+                Duration::from_millis(10_180),
+            ),
+            t0 + Duration::from_millis(140) + Duration::from_micros(10),
+        );
+        engine.shutdown();
+
+        let store = LongTermStore::new(root.clone());
+        let sub_recordings = store.finalized_segments("camera/sub").unwrap();
+        assert_eq!(sub_recordings.len(), 1);
+        let mut reader = mp4::read_mp4(File::open(&sub_recordings[0]).unwrap()).unwrap();
+        let (&video_track_id, _) = reader
+            .tracks()
+            .iter()
+            .find(|(_, track)| matches!(track.track_type(), Ok(mp4::TrackType::Video)))
+            .unwrap();
+        let start_times = (1..=reader.sample_count(video_track_id).unwrap())
+            .map(|id| {
+                reader
+                    .read_sample(video_track_id, id)
+                    .unwrap()
+                    .unwrap()
+                    .start_time
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(start_times.len(), 6);
+        let sub_burst_1 = start_times[1] - start_times[0];
+        let main_burst = start_times[3] - start_times[2];
+        let sub_burst_2 = start_times[5] - start_times[4];
+        assert_eq!(sub_burst_1, 3_600, "sub burst collapsed: {start_times:?}");
+        assert_eq!(main_burst, 3_600, "main burst collapsed: {start_times:?}");
+        assert_eq!(
+            sub_burst_2, 3_600,
+            "return-to-sub burst collapsed: {start_times:?}"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scheduled_flush_after_live_drain_writes_immediately_when_short_term_expires() {
+        const STREAM: &str = "front-door/main";
+        let mut config = storage_config("scheduled-flush-after-live-drain");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        config.short_term_duration = Duration::from_secs(120);
+        config.flush_interval = Duration::from_secs(60);
+        let mut worker = WriterWorker::new(config, RecordingDemand::new(Duration::ZERO), None);
+        let identity = RecordingStreamIdentity::legacy(STREAM);
+        let t_base = Instant::now();
+        let t_oldest = t_base - Duration::from_secs(119) - Duration::from_millis(900);
+
+        worker.ingest(identity.clone(), key_frame(t_oldest));
+        worker.pipelines.get_mut(STREAM).unwrap().last_flush = t_base - Duration::from_secs(65);
+
+        // At t_base, t_oldest is 119.9 s old (< 120 s). This check must NOT reset last_flush.
+        worker.ingest(identity.clone(), key_frame(t_base));
+        assert!(worker.pipelines[STREAM].medium_term.is_none());
+
+        std::thread::sleep(Duration::from_millis(160));
+        let now = Instant::now();
+        worker.ingest(identity, key_frame(now));
+
+        assert!(
+            worker.pipelines[STREAM].medium_term.is_some(),
+            "first expired keyframe after empty scheduled flush check was delayed for another 60s"
+        );
+        worker.finalize_all();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pre_keyframe_expired_frames_do_not_spin_flush_or_health_attempts() {
+        const STREAM: &str = "front-door/main";
+        let mut config = storage_config("pre-keyframe-no-spin");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        config.short_term_duration = Duration::from_secs(10);
+        config.flush_interval = Duration::from_secs(60);
+        let mut worker = WriterWorker::new(config, RecordingDemand::new(Duration::ZERO), None);
+        let identity = RecordingStreamIdentity::legacy(STREAM);
+        let t_base = Instant::now();
+
+        let mut first_delta = inter_frame();
+        first_delta.received_at = t_base - Duration::from_secs(15);
+        worker.ingest(identity.clone(), first_delta);
+        worker.pipelines.get_mut(STREAM).unwrap().last_flush = t_base - Duration::from_secs(65);
+
+        for offset_ms in 1..50_u64 {
+            let mut delta = inter_frame();
+            delta.received_at =
+                t_base - Duration::from_secs(15) + Duration::from_millis(offset_ms * 40);
+            worker.ingest(identity.clone(), delta);
+        }
+        assert!(worker.pipelines[STREAM].medium_term.is_none());
+        assert!(
+            worker.health.snapshot().streams.is_empty(),
+            "pre-keyframe expiry must not spin flush attempts or health updates"
+        );
+
+        let expired_kf = key_frame(t_base - Duration::from_secs(11));
+        worker.ingest(identity.clone(), expired_kf);
+        worker.ingest(identity, key_frame(t_base));
+        assert!(worker.pipelines[STREAM].medium_term.is_some());
+        assert_eq!(worker.health.snapshot().streams.len(), 1);
+        worker.finalize_all();
+        let _ = std::fs::remove_dir_all(root);
     }
 }
