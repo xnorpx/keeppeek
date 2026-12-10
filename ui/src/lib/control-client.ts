@@ -979,7 +979,11 @@ export class ControlClient {
 			}
 			await this.getServerCapabilities();
 		} catch (error) {
-			if (this.externalAuthentication.error || this.#accessState.status === 'checking') {
+			if (
+				this.externalAuthentication.error ||
+				this.#accessState.status === 'checking' ||
+				this.#accessState.status === 'error'
+			) {
 				this.publishAccessState({
 					status: 'error',
 					session: null,

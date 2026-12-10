@@ -67,15 +67,12 @@
 	let hadLocalSession = $state(false);
 	let recovering = $derived(accessState.status === 'checking' && accessState.session !== null);
 	let initialChecking = $derived(accessState.status === 'checking' && accessState.session === null);
-	let localSessionInterrupted = $derived(
-		accessState.status === 'error' &&
-			(hadLocalSession ||
-				controlClient.externalAuthentication?.session?.local === true ||
-				(controlClient.externalAuthentication?.session == null &&
-					!accessState.message?.includes('HTTPS') &&
-					!accessState.message?.includes('denied') &&
-					!accessState.message?.includes('Too many')))
-	);
+	let localSessionInterrupted = $derived.by(() => {
+		if (accessState.status !== 'error') return false;
+		const status = controlClient.externalAuthentication?.errorStatus ?? null;
+		if (status === 401 || status === 403 || status === 426 || status === 429) return false;
+		return hadLocalSession || controlClient.externalAuthentication?.session?.local === true;
+	});
 	let localReconnectAttempt = 0;
 	let localReconnectInFlight = false;
 	function sendReportAudit(payload: ReportingAuditPayload): void {
@@ -398,8 +395,14 @@
 		void currentAccessState;
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		const clearPendingTimer = () => {
+			if (timer === null) return;
+			clearTimeout(timer);
+			timer = null;
+		};
 		const attemptReconnect = (resetAttempts: boolean) => {
 			if (cancelled || document.visibilityState === 'hidden') return;
+			clearPendingTimer();
 			reconnectLocalSession(resetAttempts);
 		};
 		const onResumeSignal = () => {
@@ -416,7 +419,7 @@
 		}
 		return () => {
 			cancelled = true;
-			if (timer !== null) clearTimeout(timer);
+			clearPendingTimer();
 			document.removeEventListener('visibilitychange', onResumeSignal);
 			window.removeEventListener('online', onResumeSignal);
 		};

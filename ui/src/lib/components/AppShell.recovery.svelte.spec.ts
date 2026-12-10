@@ -16,6 +16,7 @@ const connection = vi.hoisted(() => ({
 	checkAccess: vi.fn(async () => {}),
 	externalAuthentication: {
 		error: null as string | null,
+		errorStatus: null as number | null,
 		session: null as { local: boolean } | null
 	}
 }));
@@ -272,6 +273,35 @@ describe('workspace recovery', () => {
 			await vi.advanceTimersByTimeAsync(150);
 			expect(connection.checkAccess).toHaveBeenCalledTimes(2);
 
+			// Subsequent error emissions during reconnect continue advancing backoff retries.
+			connection.emit({
+				status: 'error',
+				session: null,
+				generation: 1,
+				message: 'KeepPeek could not establish a secure session.'
+			});
+			await tick();
+			await vi.advanceTimersByTimeAsync(600);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(3);
+
+			// Manual Reconnect clicks reset attempts and trigger immediately.
+			await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+			expect(connection.checkAccess).toHaveBeenCalledTimes(4);
+
+			// Direct auth failures (401/403) fall back to ExternalSignIn instead of looping local reconnect.
+			connection.externalAuthentication.errorStatus = 401;
+			connection.emit({
+				status: 'error',
+				session: null,
+				generation: 1,
+				message: 'Your session expired or was revoked. Sign in again.'
+			});
+			await tick();
+			await expect.element(page.getByRole('button', { name: 'Retry sign-in' })).toBeVisible();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(4);
+
+			connection.externalAuthentication.errorStatus = null;
 			connection.externalAuthentication.session = { local: false };
 			connection.emit({
 				status: 'sign-in-required',
@@ -281,8 +311,36 @@ describe('workspace recovery', () => {
 			});
 			await tick();
 			await vi.advanceTimersByTimeAsync(5_000);
-			expect(connection.checkAccess).toHaveBeenCalledTimes(2);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(4);
 		} finally {
+			connection.externalAuthentication.errorStatus = null;
+			connection.externalAuthentication.session = null;
+			vi.useRealTimers();
+			await view.unmount();
+		}
+	});
+
+	it('does not treat cold unauthenticated session discovery errors as interrupted local sessions', async () => {
+		vi.useFakeTimers();
+		connection.checkAccess.mockClear();
+		connection.externalAuthentication.errorStatus = 401;
+		connection.externalAuthentication.session = null;
+		const children = createRawSnippet(() => ({ render: () => '<main>Dashboard</main>' }));
+		const view = await render(AppShell, { props: { children } });
+		try {
+			connection.emit({
+				status: 'error',
+				session: null,
+				generation: 0,
+				message: 'Your session expired or was revoked. Sign in again.'
+			});
+			await tick();
+			await expect.element(page.getByRole('button', { name: 'Retry sign-in' })).toBeVisible();
+			expect(document.body.textContent).not.toContain('Reconnecting to KeepPeek');
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(1);
+		} finally {
+			connection.externalAuthentication.errorStatus = null;
 			connection.externalAuthentication.session = null;
 			vi.useRealTimers();
 			await view.unmount();

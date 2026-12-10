@@ -716,7 +716,8 @@ impl SystemMonitor {
                 ProcessRefreshKind::nothing()
                     .with_cpu()
                     .with_memory()
-                    .with_disk_usage(),
+                    .with_disk_usage()
+                    .with_tasks(),
             );
         }
         if let Some(networks) = &mut self.networks {
@@ -728,7 +729,7 @@ impl SystemMonitor {
                 disks.refresh(true);
             }
             if let Some(components) = &mut self.components {
-                // ponytail: Startup discovers sensor topology once to avoid repeated WMI enumeration.
+                // ponytail: The 5-second hardware cadence throttles OS sensor probes while preserving discovered sensors.
                 components.refresh(false);
             }
             self.last_hardware_refresh = Some(now);
@@ -1589,5 +1590,10 @@ mod tests {
         let second = monitor.snapshot(Path::new("."));
         assert_eq!(second.process.pid, first.process.pid);
         assert_eq!(second.process.name, first.process.name);
+        #[cfg(target_os = "linux")]
+        {
+            assert!(first.process.tasks.is_some());
+            assert!(second.process.tasks.is_some());
+        }
     }
 }

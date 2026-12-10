@@ -2390,6 +2390,50 @@ describe('ControlClient', () => {
 		}
 	);
 
+	it('re-publishes an error state during local reconnect when capabilities fail after session discovery', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		FakeDataChannel.localAccess = true;
+		api.createSession.mockResolvedValue({
+			session_id: 'reconnected',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		const states: Array<{ status: string; message: string | null }> = [];
+		client.onAccessState(({ status, message }) => states.push({ status, message }));
+		await client.getServerCapabilities();
+
+		// Force the initial reconnect attempt into status='error'.
+		FakeDataChannel.omitAccessSession = true;
+		FakePeerConnection.latest!.channels[0].close();
+		await vi.waitFor(() => expect(states.at(-1)?.status).toBe('error'));
+
+		// Now /auth/session succeeds (local: true), /create succeeds, but capabilities arrive with a failure.
+		FakeDataChannel.omitAccessSession = false;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				Response.json({
+					local: true,
+					bearer_enabled: true,
+					methods: [],
+					identity: null,
+					csrf_token: null
+				})
+			)
+		);
+		const statesBeforeRetry = states.length;
+		vi.spyOn(client, 'getServerCapabilities').mockRejectedValueOnce(
+			new Error('WebRTC server capabilities did not arrive.')
+		);
+		await expect(client.checkAccess()).rejects.toThrow(
+			'WebRTC server capabilities did not arrive.'
+		);
+		expect(states.length).toBe(statesBeforeRetry + 1);
+		expect(states.at(-1)?.status).toBe('error');
+		await client.close();
+	});
+
 	it('lets the recorder decide continuity when the browser clock is ahead', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		FakeDataChannel.absoluteExpiry = BigInt(Date.now() - 1);

@@ -26,6 +26,7 @@ export class ExternalAuthentication {
 	session = $state.raw<BrowserSession | null>(null);
 	busy = $state(false);
 	error = $state<string | null>(null);
+	errorStatus = $state<number | null>(null);
 	#discovery: Promise<void> | null = null;
 
 	get credential(): BrowserCredential | null {
@@ -46,6 +47,7 @@ export class ExternalAuthentication {
 	private async loadSession(): Promise<void> {
 		this.busy = true;
 		this.error = null;
+		this.errorStatus = null;
 		try {
 			const response = await (takeBootstrappedSessionResponse() ??
 				fetch('/auth/session', {
@@ -62,6 +64,7 @@ export class ExternalAuthentication {
 		} catch (error) {
 			this.session = null;
 			this.error = authenticationError(error);
+			this.errorStatus = error instanceof ApiRequestError ? error.status : null;
 			throw error;
 		} finally {
 			this.busy = false;
@@ -70,6 +73,7 @@ export class ExternalAuthentication {
 
 	async logout(): Promise<void> {
 		this.error = null;
+		this.errorStatus = null;
 		const csrf = this.session?.csrf_token;
 		if (!csrf) throw new Error('Refresh sign-in before signing out.');
 		const response = await fetch('/auth/logout', {

@@ -86,7 +86,7 @@
 		{ value: 'main', label: 'Main' },
 		{ value: 'sub', label: 'Sub' }
 	];
-	const wallRevealTimeoutMs = 1_200;
+	const wallRevealTimeoutMs = 1_500;
 	const wallFirstFrameSettleMs = 180;
 	const healthRefreshIntervalMs = 5_000;
 	const batterySnapshotIntervalMs = 600_000;
@@ -1166,6 +1166,23 @@
 		};
 	}
 
+	function pruneStagingWallTargets(grants: ReadonlyMap<string, GridStreamGrant>): void {
+		if (
+			wallRevealState !== 'staging' ||
+			!screenActive ||
+			awaitingInitialHealth ||
+			Object.keys(tileVisibility).length === 0
+		) {
+			return;
+		}
+		const admittedTargets = wallTargetCameraIds.filter((id) => grants.has(id));
+		if (admittedTargets.length === wallTargetCameraIds.length) return;
+		wallTargetCameraIds = admittedTargets;
+		if (admittedTargets.every((id) => wallFrameCameraIds.has(id))) {
+			revealWall('frames');
+		}
+	}
+
 	function reconcileLivePlans(): void {
 		if (schedulerTimer) {
 			clearTimeout(schedulerTimer);
@@ -1188,19 +1205,7 @@
 		);
 		const schedule = gridScheduler.reconcile(demands, nowMs, wallPreferences.streamingMode);
 		const grants = new Map(schedule.grants.map((grant) => [grant.cameraId, grant]));
-		if (
-			wallRevealState === 'staging' &&
-			!awaitingInitialHealth &&
-			Object.keys(tileVisibility).length > 0
-		) {
-			const admittedTargets = wallTargetCameraIds.filter((id) => grants.has(id));
-			if (admittedTargets.length !== wallTargetCameraIds.length) {
-				wallTargetCameraIds = admittedTargets;
-				if (admittedTargets.every((id) => wallFrameCameraIds.has(id))) {
-					revealWall('frames');
-				}
-			}
-		}
+		pruneStagingWallTargets(grants);
 		const limited = new Set(schedule.limitedCameraIds);
 		const queued = new Set(schedule.queuedCameraIds);
 		tileAdmissions = Object.fromEntries(
