@@ -1577,11 +1577,21 @@ impl WriterWorker {
         let flush_interval = self.config.flush_interval;
         let short_term_duration = self.config.short_term_duration;
         let pipeline = self.pipeline_for(&identity);
-        let expires = pipeline.short_term.push_for_recording(frame);
+        let mut expires = pipeline.short_term.push_for_recording(frame);
+        let expired_cutoff = now.checked_sub(short_term_duration);
+        if !active
+            && pipeline.medium_term.is_none()
+            && let Some(cutoff) = expired_cutoff
+        {
+            // ponytail: Discard pre-keyframe expired frames in-place before waking the writer so
+            // mid-GOP or keyframe-less streams never spin flush_dirty_stream and health.note_attempt.
+            pipeline
+                .short_term
+                .discard_expired_leading_non_keyframes(cutoff);
+            expires &= pipeline.short_term.has_frame_before(cutoff);
+        }
         let scheduled_due = pipeline.last_flush.elapsed() >= flush_interval
-            && now
-                .checked_sub(short_term_duration)
-                .is_some_and(|cutoff| pipeline.short_term.has_frame_before(cutoff));
+            && expired_cutoff.is_some_and(|cutoff| pipeline.short_term.has_frame_before(cutoff));
         active || expires || scheduled_due
     }
 
@@ -1859,7 +1869,7 @@ impl WriterWorker {
             || (had_frames && (has_writer || progress.accepted || first_error.is_some())))
             && let Some(pipeline) = self.pipelines.get_mut(camera_id)
         {
-            pipeline.last_flush = Instant::now();
+            pipeline.last_flush = clock;
         }
         if batch_catalog
             && let Some(pipeline) = self.pipelines.get_mut(camera_id)
@@ -4353,6 +4363,44 @@ mod tests {
             worker.pipelines[STREAM].medium_term.is_some(),
             "first expired keyframe after empty scheduled flush check was delayed for another 60s"
         );
+        worker.finalize_all();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pre_keyframe_expired_frames_do_not_spin_flush_or_health_attempts() {
+        const STREAM: &str = "front-door/main";
+        let mut config = storage_config("pre-keyframe-no-spin");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        config.short_term_duration = Duration::from_secs(10);
+        config.flush_interval = Duration::from_secs(60);
+        let mut worker = WriterWorker::new(config, RecordingDemand::new(Duration::ZERO), None);
+        let identity = RecordingStreamIdentity::legacy(STREAM);
+        let t_base = Instant::now();
+
+        let mut first_delta = inter_frame();
+        first_delta.received_at = t_base - Duration::from_secs(15);
+        worker.ingest(identity.clone(), first_delta);
+        worker.pipelines.get_mut(STREAM).unwrap().last_flush = t_base - Duration::from_secs(65);
+
+        for offset_ms in 1..50_u64 {
+            let mut delta = inter_frame();
+            delta.received_at =
+                t_base - Duration::from_secs(15) + Duration::from_millis(offset_ms * 40);
+            worker.ingest(identity.clone(), delta);
+        }
+        assert!(worker.pipelines[STREAM].medium_term.is_none());
+        assert!(
+            worker.health.snapshot().streams.is_empty(),
+            "pre-keyframe expiry must not spin flush attempts or health updates"
+        );
+
+        let expired_kf = key_frame(t_base - Duration::from_secs(11));
+        worker.ingest(identity.clone(), expired_kf);
+        worker.ingest(identity, key_frame(t_base));
+        assert!(worker.pipelines[STREAM].medium_term.is_some());
+        assert_eq!(worker.health.snapshot().streams.len(), 1);
         worker.finalize_all();
         let _ = std::fs::remove_dir_all(root);
     }

@@ -282,20 +282,25 @@ struct MicrosecondTimeline {
 
 impl MicrosecondTimeline {
     const fn advance(&mut self, timestamp: u32) -> Duration {
-        const BACKWARD_RESET_THRESHOLD_US: u32 = 1_000_000;
+        // Accept modular forward steps up to 60 s so normal frame cadence and true `u32::MAX`
+        // counter wraparounds stay continuous while mid-cycle resets (`>= 35.79 min`) re-anchor.
+        // Lowering risks false resets on >60 s stalls; raising leaks multi-minute resets as PTS gaps.
+        const FORWARD_JUMP_RESET_THRESHOLD_US: u32 = 60_000_000;
+        // Ignore sub-second backward jitter (B-frames / encoder timer wobble); re-anchor resets >= 1 s.
+        const BACKWARD_JITTER_TOLERANCE_US: u32 = 1_000_000;
 
         let Some(previous) = self.previous else {
             self.previous = Some(timestamp);
             return self.elapsed;
         };
-        let delta = timestamp.wrapping_sub(previous) as i32;
-        if delta >= 0 {
+        let forward = timestamp.wrapping_sub(previous);
+        if forward <= FORWARD_JUMP_RESET_THRESHOLD_US {
             self.previous = Some(timestamp);
             self.elapsed = self
                 .elapsed
-                .saturating_add(Duration::from_micros(delta as u64));
-        } else if previous.wrapping_sub(timestamp) >= BACKWARD_RESET_THRESHOLD_US {
-            // Re-anchor large clock resets instead of letting wrapping_sub add +71.58 minutes.
+                .saturating_add(Duration::from_micros(forward as u64));
+        } else if previous.wrapping_sub(timestamp) >= BACKWARD_JITTER_TOLERANCE_US {
+            // Re-anchor large backward or mid-cycle clock resets without inflating `elapsed`.
             self.previous = Some(timestamp);
         }
         self.elapsed
@@ -3783,6 +3788,17 @@ mod tests {
         assert_eq!(timeline.advance(5_000_000), Duration::ZERO);
         assert_eq!(timeline.advance(5_040_000), Duration::from_millis(40));
         // Large backward jump (>= 1 s) re-anchors the clock without losing monotonicity.
+        assert_eq!(timeline.advance(0), Duration::from_millis(40));
+        assert_eq!(timeline.advance(40_000), Duration::from_millis(80));
+    }
+
+    #[test]
+    fn microsecond_timeline_reanchors_mid_cycle_reset() {
+        let mut timeline = MicrosecondTimeline::default();
+
+        // Past half of the u32 microsecond range (~41.67 min): wrapping_sub(2_500_000_000) < i32::MAX.
+        assert_eq!(timeline.advance(2_500_000_000), Duration::ZERO);
+        assert_eq!(timeline.advance(2_500_040_000), Duration::from_millis(40));
         assert_eq!(timeline.advance(0), Duration::from_millis(40));
         assert_eq!(timeline.advance(40_000), Duration::from_millis(80));
     }

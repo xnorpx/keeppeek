@@ -1439,15 +1439,11 @@ fn resolve_primary_capture_with_label(
 ) -> (CaptureProtocol, &'static str, String) {
     let is_reo = matches!(target.backend.as_str(), "reo-proto" | "reo_proto");
     if is_reo && conn.main_rtsp_url.is_none() && conn.sub_rtsp_url.is_none() {
-        let mut reo = Vec::new();
-        push_reo_stream_targets(target, stream, &mut reo);
-        return reo.into_iter().next().unwrap_or_else(|| {
-            (
-                CaptureProtocol::ReoProto,
-                "main",
-                format!("reo://{}:{BAICHUAN_PORT}", target.ip),
-            )
-        });
+        let base = format!("reo://{}:{BAICHUAN_PORT}", target.ip);
+        return match stream {
+            DebugStream::Sub => (CaptureProtocol::ReoProto, "sub", format!("{base}/sub")),
+            DebugStream::Main | DebugStream::Both => (CaptureProtocol::ReoProto, "main", base),
+        };
     }
     let mut rtsp = Vec::new();
     push_rtsp_stream_targets(target, conn, stream, &mut rtsp);

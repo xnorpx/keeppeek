@@ -2217,6 +2217,58 @@ fn drain_reo_outputs(
     }
 }
 
+fn subscribe_reo_stream(
+    session: &mut BcSession,
+    state: &mut ReoCaptureState,
+) -> anyhow::Result<()> {
+    state.stream_started = true;
+    let (expected_width, expected_height) = match state.stream_type {
+        StreamType::Sub => (640, 360),
+        _ => (1280, 720),
+    };
+    session.handle_input(BcInput::Command(BcCommand::SubscribeStream(
+        StreamSubscription {
+            channel: 0,
+            stream_type: state.stream_type,
+            expected_width,
+            expected_height,
+        },
+    )))?;
+    Ok(())
+}
+
+fn record_reo_audio_frame(
+    ctx: &mut CaptureContext<'_>,
+    state: &mut ReoCaptureState,
+    codec: BcAudioCodec,
+    data: &[u8],
+    duration: Duration,
+) -> anyhow::Result<()> {
+    let Some(elem_codec) = map_bc_audio_codec(codec) else {
+        return Ok(());
+    };
+    let (sample_rate_hz, channels, aac_profile) = if elem_codec == AudioElementaryCodec::Aac {
+        crate::storage::adts::parse_adts(data).map_or((16_000, 1, 2), |info| {
+            (info.sample_rate, info.channels.max(1), info.profile)
+        })
+    } else {
+        (8_000, 1, 2)
+    };
+    let params = AudioStreamParams {
+        codec: elem_codec,
+        sample_rate_hz,
+        channels,
+        aac_profile,
+    };
+    let pts_us = state.audio_pts_us;
+    state.audio_pts_us = state
+        .audio_pts_us
+        .saturating_add(u64::try_from(duration.as_micros()).unwrap_or(0));
+    ctx.bitstream.record_audio_frame(params, pts_us, data)?;
+    state.frames_captured += 1;
+    Ok(())
+}
+
 fn handle_reo_event(
     ctx: &mut CaptureContext<'_>,
     session: &mut BcSession,
@@ -2224,21 +2276,7 @@ fn handle_reo_event(
     state: &mut ReoCaptureState,
 ) -> anyhow::Result<()> {
     match event {
-        BcEvent::LoggedIn(_) if !state.stream_started => {
-            state.stream_started = true;
-            let (expected_width, expected_height) = match state.stream_type {
-                StreamType::Sub => (640, 360),
-                _ => (1280, 720),
-            };
-            session.handle_input(BcInput::Command(BcCommand::SubscribeStream(
-                StreamSubscription {
-                    channel: 0,
-                    stream_type: state.stream_type,
-                    expected_width,
-                    expected_height,
-                },
-            )))?;
-        }
+        BcEvent::LoggedIn(_) if !state.stream_started => subscribe_reo_stream(session, state)?,
         BcEvent::VideoFrame {
             codec,
             is_keyframe,
@@ -2265,28 +2303,7 @@ fn handle_reo_event(
             data,
             duration,
             ..
-        } => {
-            if let Some(elem_codec) = map_bc_audio_codec(codec) {
-                let (sample_rate_hz, channels) = if elem_codec == AudioElementaryCodec::Aac {
-                    crate::storage::adts::parse_adts(data)
-                        .map_or((16_000, 1), |info| (info.sample_rate, info.channels.max(1)))
-                } else {
-                    (8_000, 1)
-                };
-                let params = AudioStreamParams {
-                    codec: elem_codec,
-                    sample_rate_hz,
-                    channels,
-                    aac_profile: 2,
-                };
-                let pts_us = state.audio_pts_us;
-                state.audio_pts_us = state
-                    .audio_pts_us
-                    .saturating_add(u64::try_from(duration.as_micros()).unwrap_or(0));
-                ctx.bitstream.record_audio_frame(params, pts_us, data)?;
-                state.frames_captured += 1;
-            }
-        }
+        } => record_reo_audio_frame(ctx, state, codec, data, duration)?,
         BcEvent::LoginFailed(status) => bail!("Baichuan login failed (status {status})"),
         _ => {}
     }
