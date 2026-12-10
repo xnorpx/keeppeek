@@ -64,6 +64,7 @@ pub(super) async fn initialize(connection: &turso::Connection) -> Result<()> {
         ON recording_retention_decisions(runtime_generation,expiry_eligible,expiry_at_ms,recording_id);
     CREATE INDEX IF NOT EXISTS recording_retention_camera_files ON recording_files(source_id,started_at_ms,id);
     CREATE INDEX IF NOT EXISTS recording_retention_legacy_claims ON recording_files(id) WHERE cleanup_pending=1;
+    CREATE INDEX IF NOT EXISTS recording_files_retirement_order ON recording_files(finalized,protected,cleanup_pending,retention_pending,started_at_ms,id);
     CREATE INDEX IF NOT EXISTS recording_retention_named_claims ON storage_recording_retirements(operation) WHERE complete=0;
     CREATE TABLE IF NOT EXISTS recording_retention_policies (
         camera_id TEXT PRIMARY KEY, policy_json TEXT NOT NULL CHECK(length(policy_json)<=8192),
