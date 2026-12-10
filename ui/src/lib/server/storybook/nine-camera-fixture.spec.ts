@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	nineCameraCircularStartSeparationSeconds,
+	nineCameraDemoRoot,
 	nineCameraKeyframeIntervalsSeconds,
 	nineCameraKeyframeIntervalSeconds,
 	nineCameraMinimumStartSeparationSeconds,
@@ -104,5 +106,16 @@ describe('nine-camera fixture', () => {
 		expect(withinRelativeTolerance(22.4, 25, 0.1)).toBe(false);
 		expect(withinRelativeTolerance(27.6, 25, 0.1)).toBe(false);
 		expect(withinRelativeTolerance(null, 25, 0.1)).toBe(false);
+	});
+
+	it('resolves the platform-specific nine-camera runtime root', () => {
+		const repoRoot = path.join('e:', 'src', 'keeppeek');
+		expect(nineCameraDemoRoot(repoRoot, 'linux', path.join('tmp'))).toBe(
+			path.join(repoRoot, 'target', 'nine-camera-demo')
+		);
+		expect(nineCameraDemoRoot(repoRoot, 'win32', path.join('C:', 'Temp'))).toMatch(
+			/^C:[\\/]Temp[\\/]keeppeek-nine-camera-[0-9a-f]{12}$/
+		);
+		expect(nineCameraDemoRoot()).toContain('nine-camera');
 	});
 });

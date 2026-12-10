@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 export const nineCameraKeyframeIntervalsSeconds = [1, 2] as const;
 export const nineCameraMinimumStartSeparationSeconds = 1;
 
@@ -113,4 +118,23 @@ export function withinRelativeTolerance(
 		value >= target * (1 - tolerance) &&
 		value <= target * (1 + tolerance)
 	);
+}
+
+const defaultRepositoryRoot = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	'../../../../..'
+);
+
+// ponytail: Share one nine-camera runtime directory resolver across the launcher, demo recorder, and Peek benchmark.
+export function nineCameraDemoRoot(
+	repositoryRoot = defaultRepositoryRoot,
+	platform: NodeJS.Platform = process.platform,
+	temporaryDirectory = tmpdir()
+): string {
+	return platform === 'win32'
+		? path.join(
+				temporaryDirectory,
+				`keeppeek-nine-camera-${createHash('sha256').update(repositoryRoot).digest('hex').slice(0, 12)}`
+			)
+		: path.join(repositoryRoot, 'target', 'nine-camera-demo');
 }

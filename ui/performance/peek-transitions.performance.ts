@@ -1,8 +1,9 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
 	nineCameraCircularStartSeparationSeconds,
+	nineCameraDemoRoot,
 	nineCameraMinimumStartSeparationSeconds
 } from '../src/lib/server/storybook/nine-camera-fixture';
 
@@ -75,7 +76,7 @@ const luminanceFloor = 8;
 const initialHardwareConcurrency = 18;
 const initialWallTimeoutMs = 90_000;
 const focusLoopCount = 3;
-const draftsPath = resolve('../target/nine-camera-demo/camera-drafts.json');
+const draftsPath = join(nineCameraDemoRoot(), 'camera-drafts.json');
 const reportPath = resolve('../target/peek-performance/transitions/latest.json');
 
 function wallVideo(page: Page, cameraId: string): Locator {
@@ -318,6 +319,24 @@ test('loops H.264 and H.265 focus over the nine-camera wall within frame budgets
 			(supportsH265 ? camera.profiles.find((profile) => profile.stream === 'main') : undefined) ??
 			camera.profiles.find((profile) => profile.codec === 'h264') ??
 			camera.profiles[0]!;
+		const highButton = page
+			.getByRole('group', { name: 'Live quality ceiling' })
+			.getByRole('button', { name: 'High', exact: true });
+		if ((await highButton.getAttribute('aria-pressed')) !== 'true') {
+			const delegatesNetworkAuto = camera.profiles.every(
+				(profile) => profile.codec !== 'h265' || supportsH265
+			);
+			if (delegatesNetworkAuto) {
+				await expect(focused).toHaveAttribute('data-requested-quality', 'auto', {
+					timeout: streamSettleBudgetMs
+				});
+				await expect(focused).not.toHaveAttribute('data-requested-variant', {
+					timeout: streamSettleBudgetMs
+				});
+			}
+			// ponytail: Select High once per camera so this benchmark still exercises 4K Main handovers after #131 delegated Auto.
+			await highButton.click();
+		}
 		const settleStartedAt = performance.now();
 		await expect(focused).toHaveAttribute('data-requested-variant', expectedProfile.stream, {
 			timeout: streamSettleBudgetMs
