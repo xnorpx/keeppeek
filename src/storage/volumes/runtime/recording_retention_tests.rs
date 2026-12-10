@@ -157,16 +157,28 @@ fn recording(
     started: i64,
     finalized: bool,
 ) -> anyhow::Result<(Object, PathBuf)> {
+    recording_with_bytes(manager, catalog, started, finalized, 8)
+}
+
+pub(super) fn recording_with_bytes(
+    manager: &Manager,
+    catalog: &RecordingCatalog,
+    started: i64,
+    finalized: bool,
+    bytes: u64,
+) -> anyhow::Result<(Object, PathBuf)> {
     let object = Object {
         kind: Kind::Recording,
         id: uuid::Uuid::new_v4().to_string(),
     };
     let reservation = manager
-        .reserve(VolumeRole::Active, "camera", &[], object.clone(), 8)?
+        .reserve(VolumeRole::Active, "camera", &[], object.clone(), bytes)?
         .unwrap();
     let path = reservation.path().to_path_buf();
     let mut file = reservation.open()?;
-    file.write_all(b"initdata")?;
+    let mut payload = b"initdata".to_vec();
+    payload.resize(usize::try_from(bytes)?, 0);
+    file.write_all(&payload)?;
     catalog.handle().upsert_recording(CatalogRecording {
         id: object.id.clone(),
         stream_id: "camera/main".into(),
@@ -728,5 +740,276 @@ fn missing_root_retains_recording_journal_until_the_same_root_returns() -> anyho
     );
     drop(restored);
     catalog.shutdown();
+    Ok(())
+}
+
+#[test]
+fn named_retirement_selects_oldest_eligible_across_many_recordings_within_deadline()
+-> anyhow::Result<()> {
+    let (_root, catalog, manager) = tests::fixture(16_384)?;
+    let mut ids = Vec::new();
+    for index in 0..250_i64 {
+        let (object, _path) = recording(&manager, &catalog, 10_000 + index, true)?;
+        if index < 5 {
+            catalog.handle().set_recording_protected(&object.id, true)?;
+        }
+        ids.push(object.id);
+    }
+    let started = std::time::Instant::now();
+    let job = begin(&catalog, "primary")?;
+    assert_eq!(job.location.object.id, ids[5]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "retirement admission took too long: {:?}",
+        started.elapsed()
+    );
+    drop(manager);
+    catalog.shutdown();
+    Ok(())
+}
+
+#[test]
+fn refused_allocation_chains_multiple_retirements_until_demand_fits() -> anyhow::Result<()> {
+    let (_root, catalog, manager) = tests::fixture(64)?;
+    let (_, first_path) = recording_with_bytes(&manager, &catalog, 1_000, true, 32)?;
+    let (_, second_path) = recording_with_bytes(&manager, &catalog, 2_000, true, 32)?;
+    let worker = worker::Worker::start(manager.clone())?;
+    let object = Object {
+        kind: Kind::Export,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    assert!(
+        manager
+            .reserve(VolumeRole::Export, "camera", &[], object.clone(), 48)
+            .is_err()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if !first_path.exists() && !second_path.exists() && usage(&catalog)? == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!first_path.exists());
+    assert!(!second_path.exists());
+    assert_eq!(usage(&catalog)?, 0);
+    let reservation = manager.reserve(VolumeRole::Export, "camera", &[], object, 48)?;
+    assert!(reservation.is_some());
+    worker.shutdown()?;
+    drop(reservation);
+    drop(manager);
+    catalog.shutdown();
+    Ok(())
+}
+
+fn seed_proactive_thumbnail(
+    manager: &Manager,
+    catalog: &RecordingCatalog,
+) -> anyhow::Result<Object> {
+    use crate::storage::{
+        catalog::locations::images,
+        metadata::{EventAttachment, EventSource, TimelineEvent},
+    };
+    let object_id = uuid::Uuid::new_v4().to_string();
+    let object = Object {
+        kind: Kind::Thumbnail,
+        id: object_id.clone(),
+    };
+    let jpeg = b"fake-jpeg-bytes";
+    let mut writer = manager
+        .reserve(
+            VolumeRole::Thumbnail,
+            "camera",
+            &[],
+            object.clone(),
+            jpeg.len() as u64,
+        )?
+        .unwrap()
+        .open()?;
+    writer.write_all(jpeg)?;
+    let evidence = writer.seal_image()?;
+    let event = TimelineEvent {
+        id: "proactive-thumb-event".to_owned(),
+        revision: 1,
+        camera_id: "camera".to_owned(),
+        stream: Some("sub".to_owned()),
+        source: EventSource::KeepPeek,
+        kind: "person".to_owned(),
+        start_time_ms: 1_000,
+        end_time_ms: None,
+        confidence: None,
+        bbox: None,
+        bbox_attachment_id: Some("snapshot".to_owned()),
+        zone: None,
+        text: None,
+        payload: None,
+        attachments: vec![EventAttachment {
+            id: "snapshot".to_owned(),
+            attachment_type: "snapshot".to_owned(),
+            content_type: "image/jpeg".to_owned(),
+            byte_len: Some(jpeg.len() as u64),
+            ordinal: 0,
+            timestamp_ms: Some(1_000),
+            text: None,
+        }],
+        canonical_attachment_id: Some("snapshot".to_owned()),
+        icon_key: "person".to_owned(),
+        rejected_icon_key: None,
+        thumbnail_filename: Some(format!("{object_id}.jpg")),
+    };
+    catalog
+        .handle()
+        .volume_location(Request::CommitImages(Box::new(images::Commit {
+            event,
+            publication: None,
+            images: vec![images::Image {
+                attachment_id: "snapshot".into(),
+                object_id,
+                evidence,
+            }],
+        })))?;
+    Ok(object)
+}
+
+fn shared_proactive_fixture() -> anyhow::Result<(PathBuf, RecordingCatalog, Manager)> {
+    use crate::storage::volumes::{PlacementRule, PlacementStrategy};
+    let base = std::env::temp_dir();
+    #[cfg(unix)]
+    let base = std::fs::canonicalize(base)?;
+    let path = base.join(format!("keeppeek-proactive-thumb-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path)?;
+    let media_root = path.join("media");
+    let images_root = path.join("images");
+    tests::create_root(&media_root)?;
+    tests::create_root(&images_root)?;
+    let available = fs4::available_space(&media_root)?;
+    let headroom = (available / 4).clamp(4096, 64 * 1024 * 1024);
+    let floor = available.saturating_sub(headroom);
+    let warning = floor.saturating_add(headroom.saturating_mul(2));
+    let make_volume = |id: &str, root: PathBuf, roles: Vec<VolumeRole>| Volume {
+        id: VolumeId::parse(id).unwrap(),
+        root,
+        roles,
+        state: VolumeState::Enabled,
+        priority: 0,
+        capacity_bytes: Some(1_000_000_000_000),
+        minimum_free_bytes: floor,
+        warning_free_bytes: warning,
+        critical_free_bytes: floor,
+        sources: vec![],
+        groups: vec![],
+    };
+    let catalog = RecordingCatalog::open(&path.join("catalog.db"))?;
+    let configuration = VolumeConfiguration {
+        volumes: vec![
+            make_volume(
+                "media",
+                media_root,
+                vec![VolumeRole::Active, VolumeRole::Archive],
+            ),
+            make_volume("images", images_root, vec![VolumeRole::Thumbnail]),
+        ],
+        placement: vec![
+            PlacementRule {
+                role: VolumeRole::Active,
+                source: None,
+                group: None,
+                candidates: vec![VolumeId::parse("media").unwrap()],
+                strategy: PlacementStrategy::Priority,
+                allow_fallback: false,
+            },
+            PlacementRule {
+                role: VolumeRole::Thumbnail,
+                source: None,
+                group: None,
+                candidates: vec![VolumeId::parse("images").unwrap()],
+                strategy: PlacementStrategy::Priority,
+                allow_fallback: false,
+            },
+        ],
+    };
+    let manager = Manager::new(configuration, catalog.handle())?;
+    Ok((path, catalog, manager))
+}
+
+#[test]
+fn proactive_runway_skips_thumbnail_volume_and_image_pressure_above_floor() -> anyhow::Result<()> {
+    let (path, catalog, manager) = shared_proactive_fixture()?;
+    let thumb = seed_proactive_thumbnail(&manager, &catalog)?;
+    let (held, _) = recording(&manager, &catalog, 1000, true)?;
+    catalog.handle().set_recording_protected(&held.id, true)?;
+    let (eligible, _) = recording(&manager, &catalog, 2000, true)?;
+    let ops = manager.collect_priority_retirements();
+    assert_eq!(ops.len(), 1);
+    assert!(manager.take_priority_operations().is_empty());
+    assert!(manager.finish_recording_retirement(&ops[0])?);
+    assert_eq!(
+        catalog
+            .handle()
+            .volume_location(Request::Lookup(eligible))?,
+        Reply::Location(None)
+    );
+    assert!(matches!(
+        catalog
+            .handle()
+            .volume_location(Request::Lookup(thumb.clone()))?,
+        Reply::Location(Some(_))
+    ));
+    assert!(
+        manager
+            .queue_recording_retention(&VolumeId::parse("media")?, 0)?
+            .is_none()
+    );
+    assert!(
+        manager
+            .queue_recording_retention(&VolumeId::parse("images")?, 0)?
+            .is_none()
+    );
+    assert!(matches!(
+        catalog.handle().volume_location(Request::Lookup(thumb))?,
+        Reply::Location(Some(_))
+    ));
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(&path)?;
+    Ok(())
+}
+
+#[test]
+fn oversize_request_does_not_clear_existing_pressure_demand() -> anyhow::Result<()> {
+    let (root, catalog, manager) = tests::fixture(64)?;
+    let (_, first_path) = recording_with_bytes(&manager, &catalog, 1_000, true, 32)?;
+    let (_, second_path) = recording_with_bytes(&manager, &catalog, 2_000, true, 32)?;
+    let primary = VolumeId::parse("primary")?;
+    let worker = worker::Worker::start(manager.clone())?;
+    assert!(
+        manager
+            .reserve(
+                VolumeRole::Export,
+                "camera",
+                &[],
+                Object {
+                    kind: Kind::Export,
+                    id: uuid::Uuid::new_v4().to_string(),
+                },
+                48,
+            )
+            .is_err()
+    );
+    assert!(manager.queue_recording_retention(&primary, 128)?.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if !first_path.exists() && !second_path.exists() && usage(&catalog)? == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!first_path.exists());
+    assert!(!second_path.exists());
+    assert_eq!(usage(&catalog)?, 0);
+    worker.shutdown()?;
+    drop(manager);
+    catalog.shutdown();
+    let _ = std::fs::remove_dir_all(root);
     Ok(())
 }

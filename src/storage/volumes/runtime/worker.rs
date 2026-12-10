@@ -15,6 +15,7 @@ use std::{
 
 const QUEUE_CAPACITY: usize = 64;
 const SCAN_LIMIT: usize = 4_096;
+const PRIORITY_BURST_MAX: usize = 16;
 const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 const FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(1);
 const UNINDEXED_BACKOFF_MAX: Duration = Duration::from_secs(3_600);
@@ -123,6 +124,7 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
             || manager.inner.rescan_requested.swap(false, Ordering::AcqRel)
         {
             scan.wake();
+            scan.enqueue_priority(manager.take_priority_operations(), Instant::now());
         }
         if cancelled.load(Ordering::Acquire) {
             break;
@@ -134,8 +136,11 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
                     continue;
                 }
                 let first_failure = !scan.has_logged_failure(&id);
-                let outcome = run_job(&manager, &id, cancelled, first_failure);
-                scan.record_outcome(&id, outcome, Instant::now());
+                let result = run_job(&manager, &id, cancelled, first_failure);
+                scan.record_outcome(&id, result.outcome, Instant::now());
+                if let Some(follow_up) = result.follow_up {
+                    scan.enqueue_priority(vec![follow_up], Instant::now());
+                }
                 worked = true;
             }
             Ok(None) => {}
@@ -163,6 +168,21 @@ enum JobOutcome {
     Unrecoverable,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct RunOutcome {
+    outcome: JobOutcome,
+    follow_up: Option<String>,
+}
+
+impl RunOutcome {
+    const fn simple(outcome: JobOutcome) -> Self {
+        Self {
+            outcome,
+            follow_up: None,
+        }
+    }
+}
+
 #[cfg(test)]
 fn process(manager: &Manager, id: &str, cancelled: &AtomicBool) {
     let _ = run_job(manager, id, cancelled, true);
@@ -173,24 +193,23 @@ fn run_job(
     id: &str,
     cancelled: &AtomicBool,
     warn_on_failure: bool,
-) -> JobOutcome {
+) -> RunOutcome {
     if cancelled.load(Ordering::Acquire) {
-        return JobOutcome::Deferred;
+        return RunOutcome::simple(JobOutcome::Deferred);
     }
     if matches!(
         manager.inner.catalog.reader_leases().is_move_active(id),
         Ok(true)
     ) {
-        return JobOutcome::Deferred;
+        return RunOutcome::simple(JobOutcome::Deferred);
     }
     match execute(manager, id, cancelled) {
-        Ok(()) => JobOutcome::Completed,
+        Ok(result) => result,
         Err(error) => {
-            if cancelled.load(Ordering::Acquire) {
-                return JobOutcome::Deferred;
-            }
-            if error.is::<crate::storage::catalog::readers::MoveWorkerActive>() {
-                return JobOutcome::Deferred;
+            if cancelled.load(Ordering::Acquire)
+                || error.is::<crate::storage::catalog::readers::MoveWorkerActive>()
+            {
+                return RunOutcome::simple(JobOutcome::Deferred);
             }
             if error.is::<super::recording_recovery::UnindexedRecordingBytes>() {
                 if warn_on_failure {
@@ -206,7 +225,7 @@ fn run_job(
                         "volume move attempt failed; unindexed recovery still backed off"
                     );
                 }
-                return JobOutcome::Unindexed;
+                return RunOutcome::simple(JobOutcome::Unindexed);
             }
             if error.is::<super::recording_recovery::UnrecoverableRecording>() {
                 if warn_on_failure {
@@ -222,36 +241,41 @@ fn run_job(
                         "volume move recovery mismatch; recovery still backed off"
                     );
                 }
-                return JobOutcome::Unrecoverable;
+                return RunOutcome::simple(JobOutcome::Unrecoverable);
             }
             if warn_on_failure {
                 tracing::warn!(job_id = id, %error, "volume move attempt failed; journal retained for next scan");
             } else {
                 tracing::debug!(job_id = id, %error, "volume move attempt failed; retry backed off");
             }
-            JobOutcome::Failed
+            RunOutcome::simple(JobOutcome::Failed)
         }
     }
 }
 
-fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Result<()> {
-    if manager.recover_pending_recording(id)? {
-        return Ok(());
+fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Result<RunOutcome> {
+    if manager.recover_pending_recording(id)? || manager.recover_pending_image(id)? {
+        return Ok(RunOutcome::simple(JobOutcome::Completed));
     }
-    if manager.recover_pending_image(id)? {
-        return Ok(());
+    match manager.step_recording_retirement(id)? {
+        super::recording_retention::RetirementStep::Completed { follow_up } => {
+            return Ok(RunOutcome {
+                outcome: JobOutcome::Completed,
+                follow_up,
+            });
+        }
+        super::recording_retention::RetirementStep::Deferred => {
+            return Ok(RunOutcome::simple(JobOutcome::Deferred));
+        }
+        super::recording_retention::RetirementStep::NotFound => {}
     }
-    if manager.finish_recording_retirement(id)? {
-        return Ok(());
-    }
-    if manager.finish_export_retirement(id)? {
-        return Ok(());
-    }
-    if manager.retire_unused_image(id)? {
-        return Ok(());
+    if manager.finish_export_retirement(id)? || manager.retire_unused_image(id)? {
+        return Ok(RunOutcome::simple(JobOutcome::Completed));
     }
     match manager.admit_archive(id)? {
-        super::archive::ArchiveStep::Completed => return Ok(()),
+        super::archive::ArchiveStep::Completed => {
+            return Ok(RunOutcome::simple(JobOutcome::Completed));
+        }
         super::archive::ArchiveStep::NotPending | super::archive::ArchiveStep::Admitted => {}
     }
     let Reply::OptionalMove(job) = manager
@@ -262,10 +286,11 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
         anyhow::bail!("invalid move journal reply");
     };
     let Some(job) = job else {
-        return Ok(());
+        return Ok(RunOutcome::simple(JobOutcome::Completed));
     };
     if job.cancellation_requested {
-        return manager.finish_cancelled_move(id);
+        manager.finish_cancelled_move(id)?;
+        return Ok(RunOutcome::simple(JobOutcome::Completed));
     }
     match job.phase.as_str() {
         "reserved" | "verified" | "file_published" => {
@@ -280,7 +305,7 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
         "cancelled" => {}
         _ => anyhow::bail!("unknown move phase"),
     }
-    Ok(())
+    Ok(RunOutcome::simple(JobOutcome::Completed))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +325,8 @@ struct FailureState {
 
 struct Scan {
     after: Option<String>,
+    priority_pending: VecDeque<String>,
+    priority_burst: usize,
     pending: VecDeque<String>,
     seen: usize,
     next: Instant,
@@ -313,6 +340,8 @@ impl Scan {
     fn new() -> Self {
         Self {
             after: None,
+            priority_pending: VecDeque::new(),
+            priority_burst: 0,
             pending: VecDeque::new(),
             seen: 0,
             next: Instant::now(),
@@ -326,6 +355,22 @@ impl Scan {
     fn wake(&mut self) {
         self.rescan_after_pass |= self.active || self.after.is_some();
         self.next = Instant::now();
+    }
+
+    fn enqueue_priority(&mut self, operations: Vec<String>, now: Instant) {
+        for operation in operations {
+            if self.priority_pending.len() >= super::recording_retention::PRIORITY_OPERATIONS_MAX {
+                break;
+            }
+            if !self.is_backed_off(&operation, now)
+                && !self
+                    .priority_pending
+                    .iter()
+                    .any(|existing| existing == &operation)
+            {
+                self.priority_pending.push_front(operation);
+            }
+        }
     }
 
     fn defer(&mut self) {
@@ -415,20 +460,35 @@ impl Scan {
         self.next.saturating_duration_since(now).min(IDLE_POLL_MAX)
     }
 
+    fn start_pass(&mut self, manager: &Manager) -> anyhow::Result<bool> {
+        if Instant::now() < self.next {
+            return Ok(false);
+        }
+        manager.recover_roots()?;
+        self.priority_burst = 0;
+        let mut priority = manager.take_priority_operations();
+        priority.extend(manager.collect_priority_retirements());
+        self.enqueue_priority(priority, Instant::now());
+        self.seen = 0;
+        if self.after.is_none() {
+            self.pass_seen.clear();
+        }
+        self.active = true;
+        Ok(true)
+    }
+
     fn next(&mut self, manager: &Manager) -> anyhow::Result<Option<String>> {
-        if !self.active {
-            if Instant::now() < self.next {
-                return Ok(None);
-            }
-            manager.recover_roots()?;
-            manager.check_recording_pressure();
-            self.seen = 0;
-            if self.after.is_none() {
-                self.pass_seen.clear();
-            }
-            self.active = true;
+        if !self.active && !self.start_pass(manager)? {
+            return Ok(None);
+        }
+        if self.priority_burst < PRIORITY_BURST_MAX
+            && let Some(id) = self.priority_pending.pop_front()
+        {
+            self.priority_burst += 1;
+            return Ok(Some(id));
         }
         if let Some(id) = self.pending.pop_front() {
+            self.priority_burst = 0;
             return Ok(Some(id));
         }
         if self.seen >= SCAN_LIMIT {
@@ -456,7 +516,7 @@ impl Scan {
             self.pass_seen.clear();
             self.defer();
             // ponytail: Coalesce wakes without restarting a pass or starving later jobs.
-            if std::mem::take(&mut self.rescan_after_pass) {
+            if std::mem::take(&mut self.rescan_after_pass) || !self.priority_pending.is_empty() {
                 self.next = Instant::now();
             }
             return Ok(None);
@@ -469,6 +529,7 @@ impl Scan {
             }
         }
         self.pending.extend(jobs);
+        self.priority_burst = 0;
         Ok(self.pending.pop_front())
     }
 }
@@ -789,8 +850,8 @@ mod tests {
                 &cancelled,
                 !live_scan.has_logged_unindexed(&operation),
             );
-            assert_eq!(first, JobOutcome::Unindexed);
-            live_scan.record_outcome(&operation, first, Instant::now());
+            assert_eq!(first.outcome, JobOutcome::Unindexed);
+            live_scan.record_outcome(&operation, first.outcome, Instant::now());
 
             let second = run_job(
                 &fixture.manager,
@@ -798,7 +859,7 @@ mod tests {
                 &cancelled,
                 !live_scan.has_logged_unindexed(&operation),
             );
-            assert_eq!(second, JobOutcome::Unindexed);
+            assert_eq!(second.outcome, JobOutcome::Unindexed);
         });
         assert_eq!(warnings.load(Ordering::Relaxed), 1);
 
@@ -887,8 +948,8 @@ mod tests {
                 &cancelled,
                 !scan.has_logged_failure(&operation),
             );
-            assert_eq!(first, JobOutcome::Unrecoverable);
-            scan.record_outcome(&operation, first, now);
+            assert_eq!(first.outcome, JobOutcome::Unrecoverable);
+            scan.record_outcome(&operation, first.outcome, now);
             assert!(scan.has_logged_failure(&operation));
             assert!(scan.is_backed_off(&operation, now + Duration::from_secs(30)));
 
@@ -898,8 +959,8 @@ mod tests {
                 &cancelled,
                 !scan.has_logged_failure(&operation),
             );
-            assert_eq!(second, JobOutcome::Unrecoverable);
-            scan.record_outcome(&operation, second, now + SCAN_INTERVAL);
+            assert_eq!(second.outcome, JobOutcome::Unrecoverable);
+            scan.record_outcome(&operation, second.outcome, now + SCAN_INTERVAL);
         });
         assert_eq!(warnings.load(Ordering::Relaxed), 1);
 
@@ -916,6 +977,72 @@ mod tests {
         scan.defer();
         assert!(scan.next >= Instant::now() + SCAN_INTERVAL - Duration::from_millis(50));
 
+        drop(manager);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn priority_retirements_yield_to_normal_journal_work_after_burst_limit() -> anyhow::Result<()> {
+        let fixture = fixture()?;
+        let mut scan = Scan::new();
+        let now = Instant::now();
+        let priority_ops: Vec<String> = (0..=PRIORITY_BURST_MAX)
+            .map(|index| format!("prio-{index}"))
+            .collect();
+        scan.enqueue_priority(priority_ops, now);
+        for step in 0..PRIORITY_BURST_MAX {
+            let next = scan.next(&fixture.manager)?.expect("priority job");
+            assert!(next.starts_with("prio-"), "step {step} got {next}");
+        }
+        assert_eq!(scan.next(&fixture.manager)?, Some(fixture.job_id));
+        assert!(
+            scan.next(&fixture.manager)?
+                .is_some_and(|op| op.starts_with("prio-"))
+        );
+        fixture.catalog.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn reader_lease_blocked_retirement_defers_without_rescan_spin() -> anyhow::Result<()> {
+        use crate::storage::catalog::locations::recordings::Reason;
+        let (root, catalog, manager) = crate::storage::volumes::runtime::tests::fixture(64)?;
+        let (object, _) = super::super::recording_retention_tests::recording_with_bytes(
+            &manager, &catalog, 1_000, true, 32,
+        )?;
+        let (_fragments, reader) =
+            catalog
+                .handle()
+                .leased_media_fragments_in_range("camera/main", 1_000, 1_100)?;
+        let crate::storage::catalog::locations::Reply::RecordingRetirement(Some(job)) = catalog
+            .handle()
+            .volume_location(Request::RecordingRetention(
+                crate::storage::catalog::locations::recordings::Action::Begin {
+                    volume: "primary".into(),
+                    reason: Reason::Capacity,
+                },
+            ))?
+        else {
+            anyhow::bail!("expected pending retirement");
+        };
+        assert_eq!(job.location.object.id, object.id);
+
+        let mut scan = Scan::new();
+        let first = scan.next(&manager)?;
+        assert_eq!(first, Some(job.operation.clone()));
+        let cancelled = AtomicBool::new(false);
+        let result = run_job(&manager, &job.operation, &cancelled, true);
+        assert_eq!(result.outcome, JobOutcome::Deferred);
+        assert_eq!(result.follow_up, None);
+        scan.record_outcome(&job.operation, result.outcome, Instant::now());
+        assert!(!manager.inner.rescan_requested.load(Ordering::Acquire));
+        assert!(manager.take_priority_operations().is_empty());
+        assert_eq!(scan.next(&manager)?, None);
+        assert!(scan.idle_wait(Instant::now()) > Duration::ZERO);
+
+        drop(reader);
         drop(manager);
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);

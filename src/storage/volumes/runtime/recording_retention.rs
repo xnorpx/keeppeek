@@ -3,6 +3,34 @@
 use super::{Manager, Publication, Reply, Request, VolumeHealth, VolumeState};
 use crate::storage::catalog::locations::recordings::{Action, Job, Reason};
 
+// ponytail: Reserve a 256 MiB runway from warning_free_bytes so full volumes reclaim ahead of floor stalls.
+const PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const PRIORITY_OPERATIONS_MAX: usize = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RetirementStep {
+    NotFound,
+    Completed { follow_up: Option<String> },
+    Deferred,
+}
+
+fn proactive_pressure_runway_bytes(volume: &super::super::Volume) -> u64 {
+    // Non-recording volumes sharing a filesystem must not trigger recording runway checks above their floor.
+    let serves_recordings = volume.roles.iter().any(|role| {
+        matches!(
+            role,
+            super::super::VolumeRole::Active | super::super::VolumeRole::Archive
+        )
+    });
+    if !serves_recordings {
+        return 0;
+    }
+    volume
+        .warning_free_bytes
+        .saturating_sub(volume.minimum_free_bytes.max(volume.critical_free_bytes))
+        .min(PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES)
+}
+
 impl Manager {
     pub(crate) fn queue_recording_expiry(
         &self,
@@ -26,28 +54,212 @@ impl Manager {
         {
             return Ok(());
         }
-        if matches!(
+        if let Reply::RecordingRetirement(Some(job)) =
             self.inner
                 .catalog
                 .volume_location(Request::RecordingRetention(Action::Expire {
                     volume: id.to_string(),
                     recording_id: recording_id.into(),
-                }))?,
-            Reply::RecordingRetirement(Some(_))
-        ) {
-            self.inner
-                .rescan_requested
-                .store(true, std::sync::atomic::Ordering::Release);
+                }))?
+        {
+            self.push_priority_operation(job.operation);
         }
         Ok(())
     }
 
-    pub(super) fn check_recording_pressure(&self) {
-        // ponytail: Inspect at most 32 configured volumes in the existing periodic scan.
+    pub(super) fn push_priority_operation(&self, operation: String) {
+        let mut queue = self
+            .inner
+            .priority_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !queue.iter().any(|existing| existing == &operation)
+            && queue.len() < PRIORITY_OPERATIONS_MAX
+        {
+            queue.push_back(operation);
+        }
+        self.inner
+            .rescan_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn take_priority_operations(&self) -> Vec<String> {
+        self.inner
+            .priority_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect()
+    }
+
+    pub(super) fn collect_priority_retirements(&self) -> Vec<String> {
+        let mut operations = Vec::new();
         for volume in &self.inner.configuration.volumes {
-            if let Err(error) = self.queue_recording_retention(&volume.id, 0) {
-                tracing::warn!(volume = %volume.id, %error, "volume pressure inspection deferred");
+            match self.inspect_volume_retention(&volume.id, 0, false) {
+                Ok(Some(operation)) => operations.push(operation),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(volume = %volume.id, %error, "volume pressure inspection deferred");
+                }
             }
+        }
+        operations
+    }
+
+    fn record_pressure_demand(
+        &self,
+        id: &super::super::VolumeId,
+        required_bytes: u64,
+    ) -> (u64, u64) {
+        let mut demand = self
+            .inner
+            .pressure_demand_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if required_bytes > 0 {
+            demand.next_generation = demand.next_generation.wrapping_add(1);
+            let generation = demand.next_generation;
+            let entry = demand.volumes.entry(id.clone()).or_insert((0, generation));
+            entry.0 = entry.0.max(required_bytes);
+            entry.1 = generation;
+            return *entry;
+        }
+        demand
+            .volumes
+            .get(id)
+            .copied()
+            .unwrap_or((0, demand.next_generation))
+    }
+
+    fn clear_pressure_demand(&self, id: &super::super::VolumeId) {
+        self.inner
+            .pressure_demand_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .volumes
+            .remove(id);
+    }
+
+    fn clear_pressure_demand_if(&self, id: &super::super::VolumeId, generation: u64) {
+        let mut demand = self
+            .inner
+            .pressure_demand_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if demand
+            .volumes
+            .get(id)
+            .is_some_and(|&(_, current)| current == generation)
+        {
+            demand.volumes.remove(id);
+        }
+    }
+
+    pub(super) fn queue_recording_retention(
+        &self,
+        id: &super::super::VolumeId,
+        required_bytes: u64,
+    ) -> anyhow::Result<Option<String>> {
+        self.inspect_volume_retention(id, required_bytes, true)
+    }
+
+    fn inspect_volume_retention(
+        &self,
+        id: &super::super::VolumeId,
+        required_bytes: u64,
+        notify_worker: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let volume = self
+            .inner
+            .configuration
+            .volumes
+            .iter()
+            .find(|volume| volume.id == *id)
+            .ok_or_else(|| anyhow::anyhow!("retention volume is not configured"))?;
+        if !matches!(volume.state, VolumeState::Enabled | VolumeState::Draining) {
+            self.clear_pressure_demand(id);
+            return Ok(None);
+        }
+        if volume
+            .capacity_bytes
+            .is_some_and(|cap| required_bytes > cap)
+        {
+            return Ok(None);
+        }
+        let observations = self.inner.observations(std::slice::from_ref(id))?;
+        let observation = observations.first().expect("configured volume observation");
+        if observation.health != VolumeHealth::Online {
+            return Ok(None);
+        }
+        let floor = volume.minimum_free_bytes.max(volume.critical_free_bytes);
+        let max_reclaimable = observation
+            .available_bytes
+            .saturating_add(observation.owned_bytes)
+            .saturating_sub(floor);
+        if required_bytes > max_reclaimable {
+            return Ok(None);
+        }
+        let (tracked, generation) = self.record_pressure_demand(id, required_bytes);
+        let disk_required = tracked.max(proactive_pressure_runway_bytes(volume));
+        let reason = if volume
+            .capacity_bytes
+            .is_some_and(|cap| observation.owned_bytes.saturating_add(tracked) > cap)
+        {
+            Reason::Capacity
+        } else if observation.available_bytes < floor.saturating_add(disk_required) {
+            Reason::DiskPressure
+        } else {
+            self.clear_pressure_demand_if(id, generation);
+            return Ok(None);
+        };
+        let allow_image_fallback = matches!(reason, Reason::Capacity)
+            || observation.available_bytes < floor.saturating_add(tracked);
+        self.admit_pressure_retention(id, reason, allow_image_fallback, notify_worker, generation)
+    }
+
+    fn admit_pressure_retention(
+        &self,
+        id: &super::super::VolumeId,
+        reason: Reason,
+        allow_image_fallback: bool,
+        notify_worker: bool,
+        demand_generation: u64,
+    ) -> anyhow::Result<Option<String>> {
+        let result = self
+            .inner
+            .catalog
+            .volume_location(Request::RecordingRetention(Action::Begin {
+                volume: id.to_string(),
+                reason,
+            }))?;
+        match result {
+            Reply::RecordingRetirement(Some(job)) => {
+                if notify_worker {
+                    self.push_priority_operation(job.operation.clone());
+                }
+                Ok(Some(job.operation))
+            }
+            Reply::RecordingRetirement(None) => {
+                let admitted = allow_image_fallback
+                    && matches!(
+                        self.inner
+                            .catalog
+                            .volume_location(Request::ImagePressure(id.to_string()))?,
+                        Reply::ImagePressure(true)
+                    );
+                if admitted {
+                    if notify_worker {
+                        self.inner
+                            .rescan_requested
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                } else {
+                    // Clear tracked demand only if no newer pressure demand superseded it concurrently.
+                    self.clear_pressure_demand_if(id, demand_generation);
+                }
+                Ok(None)
+            }
+            _ => anyhow::bail!("invalid recording retention reply"),
         }
     }
 
@@ -70,79 +282,10 @@ impl Manager {
         }
     }
 
-    pub(super) fn queue_recording_retention(
+    pub(super) fn step_recording_retirement(
         &self,
-        id: &super::super::VolumeId,
-        required_bytes: u64,
-    ) -> anyhow::Result<()> {
-        let volume = self
-            .inner
-            .configuration
-            .volumes
-            .iter()
-            .find(|volume| volume.id == *id)
-            .ok_or_else(|| anyhow::anyhow!("retention volume is not configured"))?;
-        if !matches!(volume.state, VolumeState::Enabled | VolumeState::Draining)
-            || volume
-                .capacity_bytes
-                .is_some_and(|cap| required_bytes > cap)
-        {
-            return Ok(());
-        }
-        let observations = self.inner.observations(std::slice::from_ref(id))?;
-        let observation = observations.first().expect("configured volume observation");
-        if observation.health != VolumeHealth::Online {
-            return Ok(());
-        }
-        let reason = if volume
-            .capacity_bytes
-            .is_some_and(|cap| observation.owned_bytes.saturating_add(required_bytes) > cap)
-        {
-            Reason::Capacity
-        } else if observation.available_bytes
-            < volume
-                .minimum_free_bytes
-                .max(volume.critical_free_bytes)
-                .saturating_add(required_bytes)
-        {
-            Reason::DiskPressure
-        } else {
-            return Ok(());
-        };
-        self.admit_pressure_retention(id, reason)
-    }
-
-    fn admit_pressure_retention(
-        &self,
-        id: &super::super::VolumeId,
-        reason: Reason,
-    ) -> anyhow::Result<()> {
-        let result = self
-            .inner
-            .catalog
-            .volume_location(Request::RecordingRetention(Action::Begin {
-                volume: id.to_string(),
-                reason,
-            }))?;
-        let admitted = match result {
-            Reply::RecordingRetirement(Some(_)) => true,
-            Reply::RecordingRetirement(None) => matches!(
-                self.inner
-                    .catalog
-                    .volume_location(Request::ImagePressure(id.to_string()))?,
-                Reply::ImagePressure(true)
-            ),
-            _ => anyhow::bail!("invalid recording retention reply"),
-        };
-        if admitted {
-            self.inner
-                .rescan_requested
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn finish_recording_retirement(&self, operation: &str) -> anyhow::Result<bool> {
+        operation: &str,
+    ) -> anyhow::Result<RetirementStep> {
         let Reply::RecordingRetirement(job) = self
             .inner
             .catalog
@@ -151,10 +294,10 @@ impl Manager {
             anyhow::bail!("invalid recording retirement reply");
         };
         let Some(job) = job else {
-            return Ok(false);
+            return Ok(RetirementStep::NotFound);
         };
         if job.acknowledged {
-            return Ok(true);
+            return Ok(RetirementStep::Completed { follow_up: None });
         }
         let _worker = self.inner.catalog.claim_volume_move(operation)?;
         let location = &job.location;
@@ -178,10 +321,39 @@ impl Manager {
             .reader_leases()
             .conflicts(&location.object.id, &path.to_string_lossy())?
         {
-            return Ok(true);
+            return Ok(RetirementStep::Deferred);
         }
         self.remove_recording(index, &job)?;
-        Ok(true)
+        let follow_up = match self.inspect_volume_retention(
+            &self.inner.configuration.volumes[index].id,
+            0,
+            false,
+        ) {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!(
+                    volume = %self.inner.configuration.volumes[index].id,
+                    %error,
+                    "volume follow-up retention deferred"
+                );
+                None
+            }
+        };
+        Ok(RetirementStep::Completed { follow_up })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_recording_retirement(&self, operation: &str) -> anyhow::Result<bool> {
+        match self.step_recording_retirement(operation)? {
+            RetirementStep::NotFound => Ok(false),
+            RetirementStep::Deferred => Ok(true),
+            RetirementStep::Completed { follow_up } => {
+                if let Some(next) = follow_up {
+                    self.push_priority_operation(next);
+                }
+                Ok(true)
+            }
+        }
     }
 
     fn remove_recording(&self, index: usize, job: &Job) -> anyhow::Result<()> {
