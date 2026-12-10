@@ -86,7 +86,8 @@
 		{ value: 'main', label: 'Main' },
 		{ value: 'sub', label: 'Sub' }
 	];
-	const wallRevealTimeoutMs = 5_000;
+	const wallRevealTimeoutMs = 1_200;
+	const wallFirstFrameSettleMs = 180;
 	const healthRefreshIntervalMs = 5_000;
 	const batterySnapshotIntervalMs = 600_000;
 	const backgroundWarmDurationMs = 5 * 60 * 1_000;
@@ -285,6 +286,7 @@
 		peekViewState.wallRevealed ? 'frames' : 'staging'
 	);
 	let wallRevealTimer: ReturnType<typeof setTimeout> | null = null;
+	let wallSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	let healthRefreshInFlight = false;
 	let focusReturnPending = $state(false);
 	let wallRevealed = $derived(wallRevealState !== 'staging');
@@ -677,6 +679,7 @@
 			window.clearInterval(healthTimer);
 			if (schedulerTimer) clearTimeout(schedulerTimer);
 			if (wallRevealTimer) clearTimeout(wallRevealTimer);
+			if (wallSettleTimer) clearTimeout(wallSettleTimer);
 			clearBackgroundCadenceTimers();
 		};
 	});
@@ -796,7 +799,26 @@
 	async function loadDashboard(): Promise<void> {
 		const coldStart = !peekViewState.loaded;
 		const refresh = peekViewState.refresh(controlClient);
-		if (!coldStart) {
+		if (coldStart) {
+			const cachedCameras = controlClient.peekCachedCameras?.() ?? [];
+			const prewarmPlans: LivePeerPlan[] = cachedCameras.flatMap((camera) => {
+				if (camera.profiles.length === 0) return [];
+				const isSleepingBattery =
+					camera.backend === 'reo-proto' &&
+					camera.transport === 'udp' &&
+					dashboardBatteryPreference(playbackPreferences, camera.id) === 'sleeping';
+				if (isSleepingBattery) return [];
+				const variantId = selectRecordedStream(camera, {
+					preference: 'low',
+					isEncodingSupported: browserSupportsLiveEncoding
+				}).selectedStream;
+				if (variantId === null) return [];
+				return [{ cameraId: camera.id, quality: 'low', active: false, audio: false, variantId }];
+			});
+			if (prewarmPlans.length > 0) {
+				void livePeer.configure(prewarmPlans, 'reconcile').catch(() => undefined);
+			}
+		} else {
 			if (!peekViewState.wallRevealed || transition?.destination === 'dashboard') {
 				armWallReveal();
 			}
@@ -846,6 +868,8 @@
 					.slice(0, wallCapacity)
 					.map((camera) => camera.id);
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
+		if (wallSettleTimer) clearTimeout(wallSettleTimer);
+		wallSettleTimer = null;
 		if (wallTargetCameraIds.length === 0) {
 			revealWall('frames');
 			return;
@@ -860,7 +884,19 @@
 		const ready = new Set(wallFrameCameraIds);
 		ready.add(cameraId);
 		wallFrameCameraIds = ready;
-		if (!wallTargetCameraIds.every((target) => ready.has(target))) return;
+		if (!wallTargetCameraIds.every((target) => ready.has(target))) {
+			if (wallRevealState === 'staging' && ready.size > 0 && wallSettleTimer === null) {
+				wallSettleTimer = setTimeout(() => {
+					wallSettleTimer = null;
+					revealWall('timeout');
+				}, wallFirstFrameSettleMs);
+			}
+			return;
+		}
+		if (wallSettleTimer) {
+			clearTimeout(wallSettleTimer);
+			wallSettleTimer = null;
+		}
 		if (wallRevealState === 'staging') {
 			revealWall('frames');
 			return;
@@ -889,6 +925,8 @@
 		peekViewState.markWallRevealed();
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
+		if (wallSettleTimer) clearTimeout(wallSettleTimer);
+		wallSettleTimer = null;
 		const currentTransition = peekViewState.transition;
 		if (reason !== 'timeout' && currentTransition?.destination === 'dashboard') {
 			peekViewState.finishTransition(currentTransition);
@@ -1150,6 +1188,19 @@
 		);
 		const schedule = gridScheduler.reconcile(demands, nowMs, wallPreferences.streamingMode);
 		const grants = new Map(schedule.grants.map((grant) => [grant.cameraId, grant]));
+		if (
+			wallRevealState === 'staging' &&
+			!awaitingInitialHealth &&
+			Object.keys(tileVisibility).length > 0
+		) {
+			const admittedTargets = wallTargetCameraIds.filter((id) => grants.has(id));
+			if (admittedTargets.length !== wallTargetCameraIds.length) {
+				wallTargetCameraIds = admittedTargets;
+				if (admittedTargets.every((id) => wallFrameCameraIds.has(id))) {
+					revealWall('frames');
+				}
+			}
+		}
 		const limited = new Set(schedule.limitedCameraIds);
 		const queued = new Set(schedule.queuedCameraIds);
 		tileAdmissions = Object.fromEntries(
@@ -1197,7 +1248,6 @@
 	function isBatteryCamera(cameraId: string): boolean {
 		const health = cameraHealthById.get(cameraId) ?? null;
 		if (health !== null) return isBatteryCameraHealth(health);
-		if (!nonAdministratorUser) return false;
 		const camera = cameras.find((item) => item.id === cameraId);
 		return camera?.backend === 'reo-proto' && camera?.transport === 'udp';
 	}
@@ -1267,6 +1317,8 @@
 		focusReturnPending = false;
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
+		if (wallSettleTimer) clearTimeout(wallSettleTimer);
+		wallSettleTimer = null;
 		focusedCameraId = cameraId;
 		focusPtzOpen = openPtz;
 		focusedAudioAutoplayBlocked = false;
@@ -1329,6 +1381,8 @@
 		stopBackgroundCadence();
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
 		wallRevealTimer = null;
+		if (wallSettleTimer) clearTimeout(wallSettleTimer);
+		wallSettleTimer = null;
 		focusReturnPending = false;
 		focusedCameraId = null;
 		focusPtzOpen = false;
@@ -2048,11 +2102,11 @@
 						data-peek-wall-content
 						data-peek-layout-id={activeLayout?.id}
 						inert={!wallRevealed || focusedCamera !== null}
-						class="layout-wall grid grid-cols-2 gap-2.5 transition-[opacity,transform] duration-500 ease-out motion-reduce:transform-none motion-reduce:transition-none md:grid-cols-3 {activeLayout
+						class="layout-wall grid grid-cols-2 gap-2.5 transition-[opacity,transform] duration-150 ease-out motion-reduce:transform-none motion-reduce:transition-none md:grid-cols-3 {activeLayout
 							? 'saved-layout'
 							: '2xl:grid-cols-4'} {wallRevealed
 							? 'translate-y-0 opacity-100'
-							: 'pointer-events-none translate-y-5 opacity-0'}"
+							: 'pointer-events-none translate-y-1.5 opacity-0'}"
 					>
 						{#if activeLayout}
 							{#each activeLayout.items as item, cameraIndex (item.cameraId)}
@@ -2133,7 +2187,7 @@
 					</div>
 					<div
 						data-peek-wall-placeholder
-						class="layout-wall pointer-events-none absolute inset-0 grid grid-cols-2 gap-2.5 transition-[opacity,transform] duration-300 ease-out motion-reduce:transform-none motion-reduce:transition-none md:grid-cols-3 {activeLayout
+						class="layout-wall pointer-events-none absolute inset-0 grid grid-cols-2 gap-2.5 transition-[opacity,transform] duration-150 ease-out motion-reduce:transform-none motion-reduce:transition-none md:grid-cols-3 {activeLayout
 							? 'saved-layout'
 							: '2xl:grid-cols-4'} {wallRevealed
 							? '-translate-y-3 opacity-0'

@@ -875,3 +875,45 @@ test('uses a compatible H.264 main on the wall when the substream is H.265', asy
 		'main'
 	);
 });
+
+test('reveals the wall quickly after the first camera presents a frame even when another waits for a keyframe', async ({
+	page
+}) => {
+	await mockControlPeer(page, {
+		cameras: [
+			frontDoorVideoCamera,
+			{
+				...frontDoorVideoCamera,
+				id: 'slow-keyframe',
+				ip: '192.0.2.42',
+				name: 'Slow Keyframe'
+			}
+		],
+		health: {
+			status: 'healthy',
+			cameras: [
+				{
+					id: 'front-door',
+					state: 'healthy',
+					lifecycle: 'Connected',
+					last_error: null,
+					streams: []
+				},
+				{
+					id: 'slow-keyframe',
+					state: 'healthy',
+					lifecycle: 'Connected',
+					last_error: null,
+					streams: []
+				}
+			]
+		}
+	});
+	await page.goto('/');
+
+	const wall = page.locator('[data-peek-wall]');
+	await expect(wall).toHaveAttribute('data-peek-wall-state', 'staging');
+	await presentMockVideoFrame(page.locator('[data-peek-camera="front-door"] video'));
+	await expect(wall).toHaveAttribute('data-peek-wall-state', 'ready', { timeout: 1_000 });
+	await expect(wall.locator('[data-peek-wall-content]')).toHaveCSS('opacity', '1');
+});

@@ -4,6 +4,7 @@ import { ApiRequestError, createSession, deleteSession } from './api';
 import { AacAudioPlayback } from './audio-playback';
 import { replaceKnownCamera } from './camera-inventory';
 import { liveVariant, safeBitrate } from './live-quality';
+import { createPeerConnection } from './rtc-peer-certificate';
 import { isEdgeOnWindows } from './recorded-playback-policy';
 import {
 	ControlEnvelopeSchema,
@@ -914,7 +915,7 @@ export class LivePeer {
 	}
 
 	private preparePeer(topologyKey: string) {
-		const peer = new RTCPeerConnection();
+		const peer = createPeerConnection();
 		const controlChannel = peer.createDataChannel('control-channel', {
 			negotiated: true,
 			id: 0,
@@ -1037,7 +1038,7 @@ export class LivePeer {
 	): Promise<void> {
 		const offer = await peer.createOffer();
 		await peer.setLocalDescription(offer);
-		await waitForIceGathering(peer);
+		// ponytail: The /create endpoint uses ICE-Lite, so the browser checks server answer candidates without waiting for local ICE gathering.
 
 		if (peer !== this.#peer || !peer.localDescription) return;
 
@@ -2142,25 +2143,6 @@ function waitForDataChannel(channel: RTCDataChannel): Promise<void> {
 			finish(closed());
 			previousClose?.call(channel, event);
 		};
-	});
-}
-
-function waitForIceGathering(peer: RTCPeerConnection): Promise<void> {
-	if (peer.iceGatheringState === 'complete') return Promise.resolve();
-	return new Promise((resolve) => {
-		const timer = setTimeout(() => {
-			peer.removeEventListener('icegatheringstatechange', changed);
-			resolve();
-		}, 2_000);
-		const changed = () => {
-			if (peer.iceGatheringState === 'complete') {
-				clearTimeout(timer);
-				peer.removeEventListener('icegatheringstatechange', changed);
-				resolve();
-			}
-		};
-		peer.addEventListener('icegatheringstatechange', changed);
-		changed();
 	});
 }
 

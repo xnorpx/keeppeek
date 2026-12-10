@@ -156,37 +156,60 @@ export class PeekViewState {
 		this.#wallRevealed = true;
 	}
 
+	async #loadLayouts(
+		controller: ControlClient,
+		capabilities: { capabilityIds: readonly string[] } | null
+	): Promise<{ registry: PeekLayoutRegistry | null; error: string | null }> {
+		if (!capabilities) return { registry: this.#layoutRegistry, error: this.#layoutError };
+		if (!capabilities.capabilityIds.includes('keeppeek.peek-layouts.v1')) {
+			return { registry: null, error: null };
+		}
+		try {
+			return { registry: await controller.getPeekLayoutRegistry(), error: null };
+		} catch (cause) {
+			return {
+				registry: this.#layoutRegistry,
+				error: cause instanceof Error ? cause.message : 'Failed to load saved Peek layouts.'
+			};
+		}
+	}
+
 	async #refreshNow(controller: ControlClient, generation: number): Promise<void> {
 		const hadSnapshot = this.#loaded && this.#error === null;
 		const inventoryRevision = this.#inventoryRevision;
+		if (!this.#loaded && this.#cameras.length === 0) {
+			const cached = controller.peekCachedCameras?.() ?? [];
+			if (cached.length > 0) this.#cameras = cached;
+		}
 		try {
-			const [camerasResult, healthResult, capabilitiesResult] = await Promise.allSettled([
-				controller.getCameras(),
-				controller.getHealth(),
-				controller.getServerCapabilities()
-			]);
+			const capabilitiesPromise = Promise.resolve(controller.getServerCapabilities?.() ?? null);
+			const layoutsPromise = capabilitiesPromise.then(
+				(capabilities) => this.#loadLayouts(controller, capabilities),
+				() => ({
+					registry: this.#layoutRegistry,
+					error: 'Failed to load saved Peek layouts.'
+				})
+			);
+			const [camerasResult, healthResult, capabilitiesResult, layoutResult] =
+				await Promise.allSettled([
+					controller.getCameras(),
+					controller.getHealth(),
+					capabilitiesPromise,
+					layoutsPromise
+				]);
 			if (generation !== this.#generation) return;
 			if (inventoryRevision === this.#inventoryRevision) {
 				if (camerasResult.status === 'rejected') throw camerasResult.reason;
 				this.#cameras = camerasResult.value;
 			}
 			if (healthResult.status === 'fulfilled') this.#serverHealth = healthResult.value;
-			if (capabilitiesResult.status === 'fulfilled') {
-				if (capabilitiesResult.value.capabilityIds.includes('keeppeek.peek-layouts.v1')) {
-					try {
-						const layoutRegistry = await controller.getPeekLayoutRegistry();
-						if (generation !== this.#generation) return;
-						this.#layoutRegistry = layoutRegistry;
-						this.#layoutError = null;
-					} catch (cause) {
-						if (generation !== this.#generation) return;
-						this.#layoutError =
-							cause instanceof Error ? cause.message : 'Failed to load saved Peek layouts.';
-					}
-				} else {
-					this.#layoutRegistry = null;
-					this.#layoutError = null;
-				}
+			if (
+				capabilitiesResult.status === 'fulfilled' &&
+				capabilitiesResult.value !== null &&
+				layoutResult.status === 'fulfilled'
+			) {
+				this.#layoutRegistry = layoutResult.value.registry;
+				this.#layoutError = layoutResult.value.error;
 			}
 			this.#error = null;
 		} catch (cause) {

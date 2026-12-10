@@ -11,7 +11,14 @@ import AppShell from './AppShell.svelte';
 import CameraAccessDialog from './CameraAccessDialog.svelte';
 import { cameraAccessCapability } from '$lib/control-client-camera-access';
 
-const connection = vi.hoisted(() => ({ emit: (_state: AccessConnectionState) => {} }));
+const connection = vi.hoisted(() => ({
+	emit: (_state: AccessConnectionState) => {},
+	checkAccess: vi.fn(async () => {}),
+	externalAuthentication: {
+		error: null as string | null,
+		session: null as { local: boolean } | null
+	}
+}));
 let peekState: import('$lib/peek-view-context.svelte').PeekViewState;
 vi.mock('$lib/peek-view-context.svelte', async (original) => {
 	const module = await original<typeof import('$lib/peek-view-context.svelte')>();
@@ -35,12 +42,12 @@ vi.mock('$lib/control-context', () => ({
 			return () => {};
 		},
 		onCapabilities: () => () => {},
-		checkAccess: async () => {},
+		checkAccess: () => connection.checkAccess(),
 		closeOnPageHide: () => {},
 		getHealth: async () => null,
 		getCameras: async () => [],
 		runtimeProfiles: { watchShellProfile: async () => ({ close: async () => {} }) },
-		externalAuthentication: { error: null }
+		externalAuthentication: connection.externalAuthentication
 	}),
 	useControlClient: vi.fn()
 }));
@@ -229,5 +236,56 @@ describe('workspace recovery', () => {
 				null
 			)
 		).toBe(true);
+	});
+
+	it('avoids flashing Sign in during cold checking and auto-reconnects interrupted local sessions', async () => {
+		vi.useFakeTimers();
+		connection.checkAccess.mockClear();
+		connection.externalAuthentication.session = null;
+		const children = createRawSnippet(() => ({ render: () => '<main>Dashboard</main>' }));
+		const view = await render(AppShell, { props: { children } });
+		try {
+			await tick();
+			expect(view.container.querySelector('[data-shell-connecting]')).not.toBeNull();
+			expect(document.title).toBe('KeepPeek');
+			expect(document.body.textContent).not.toContain('Sign in');
+			expect(connection.checkAccess).toHaveBeenCalledTimes(1);
+
+			const session = admin('local-admin');
+			connection.externalAuthentication.session = { local: true };
+			connection.emit({ status: 'authenticated', session, generation: 1, message: null });
+			await tick();
+
+			connection.emit({
+				status: 'error',
+				session: null,
+				generation: 1,
+				message: 'The recorder connection was interrupted. Retry to reconnect.'
+			});
+			await tick();
+			await expect
+				.element(page.getByRole('heading', { name: 'Reconnecting to KeepPeek' }))
+				.toBeVisible();
+			expect(document.body.textContent).not.toContain('Retry sign-in');
+			expect(connection.checkAccess).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(150);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(2);
+
+			connection.externalAuthentication.session = { local: false };
+			connection.emit({
+				status: 'sign-in-required',
+				session: null,
+				generation: 1,
+				message: null
+			});
+			await tick();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(connection.checkAccess).toHaveBeenCalledTimes(2);
+		} finally {
+			connection.externalAuthentication.session = null;
+			vi.useRealTimers();
+			await view.unmount();
+		}
 	});
 });

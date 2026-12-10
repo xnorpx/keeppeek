@@ -47,13 +47,14 @@ export class ExternalAuthentication {
 		this.busy = true;
 		this.error = null;
 		try {
-			const response = await fetch('/auth/session', {
-				credentials: 'same-origin',
-				cache: 'no-store',
-				redirect: 'error',
-				headers: { Accept: 'application/json' },
-				signal: AbortSignal.timeout(10_000)
-			});
+			const response = await (takeBootstrappedSessionResponse() ??
+				fetch('/auth/session', {
+					credentials: 'same-origin',
+					cache: 'no-store',
+					redirect: 'error',
+					headers: { Accept: 'application/json' },
+					signal: AbortSignal.timeout(10_000)
+				}));
 			if (!response.ok) throw new ApiRequestError(response.status, 'Sign-in is unavailable.');
 			const value: unknown = await response.json();
 			if (!isBrowserSession(value)) throw new Error('Invalid sign-in response.');
@@ -93,6 +94,14 @@ export function authenticationError(error: unknown): string {
 		if (error.status === 429) return 'Too many sign-in attempts. Wait a moment, then retry.';
 	}
 	return 'KeepPeek or the sign-in provider is unavailable. Retry when the connection is restored.';
+}
+
+function takeBootstrappedSessionResponse(): Promise<Response> | null {
+	if (typeof window === 'undefined') return null;
+	const bootstrapWindow = window as Window & {
+		__keeppeekTakeAuthBootstrap?: () => Promise<Response> | null;
+	};
+	return bootstrapWindow.__keeppeekTakeAuthBootstrap?.() ?? null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {

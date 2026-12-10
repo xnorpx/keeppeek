@@ -1,4 +1,5 @@
 import { StoredFrameClock } from './stored-frame-clock';
+import { createPeerConnection } from './rtc-peer-certificate';
 import type {
 	ActivityAnalyticsStatusData,
 	ActivitySummaryData,
@@ -3373,7 +3374,7 @@ export class ControlClient {
 		const generation = this.#transportGeneration;
 		const credential = this.#accessKey;
 		const previous = this.#previousSession;
-		const peer = new RTCPeerConnection();
+		const peer = createPeerConnection();
 		this.#peer = peer;
 		const control = this.openControlChannels(peer);
 		const opening = watchControlOpening(control, () => this.controlTransportLost(peer));

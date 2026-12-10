@@ -80,7 +80,7 @@
 	}
 </script>
 
-<svelte:head><title>Sign in · KeepPeek</title></svelte:head>
+<svelte:head><title>{waiting ? 'KeepPeek' : 'Sign in · KeepPeek'}</title></svelte:head>
 
 {#if session?.bearer_enabled && session.methods.length === 0}
 	<RemoteSignIn state={accessState} {onsignin} {onretry} />
