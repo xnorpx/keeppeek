@@ -118,6 +118,7 @@ import {
 	EventMessageSchema,
 	EventOrigin,
 	EventSchema,
+	EventSubscriptionDeliverySchema,
 	ErrorCode,
 	ErrorSchema,
 	EffectiveBoolValueSchema,
@@ -1360,6 +1361,18 @@ export async function mockControlPeer(
 			return error
 				? encodedError(request.requestId, error)
 				: encodedOk(request.requestId, { case: 'subscriptionResult', value: result });
+		}
+		if (request.command.case === 'subscribeEvents') {
+			return encodedOk(request.requestId, {
+				case: 'subscriptionResult',
+				value: create(SubscriptionResultSchema, {
+					subscriptionId: request.command.value.subscriptionId,
+					delivery: {
+						case: 'events',
+						value: create(EventSubscriptionDeliverySchema, { attachmentRoutes: [] })
+					}
+				})
+			});
 		}
 		if (request.command.case === 'unsubscribe') {
 			requests.mediaUnsubscriptions.push([...request.command.value.subscriptionIds]);

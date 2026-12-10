@@ -15,6 +15,7 @@ import {
 } from '../src/lib/server/storybook/demo-video';
 import {
 	nineCameraCircularStartSeparationSeconds,
+	nineCameraDemoRoot,
 	nineCameraKeyframeIntervalSeconds,
 	nineCameraMinimumStartSeparationSeconds,
 	nineCameraProfiles,
@@ -30,7 +31,7 @@ const { demo } = nineCameraLiveStory;
 const viewport = demo.viewport;
 const outputDirectory = resolve(process.env.DEMO_OUTPUT_DIR ?? 'test-results/demo-videos/assets');
 const recordingDirectory = resolve('test-results/nine-camera-demo-playwright/recordings');
-const draftsPath = resolve('../target/nine-camera-demo/camera-drafts.json');
+const draftsPath = join(nineCameraDemoRoot(), 'camera-drafts.json');
 const scenarioStem = join(outputDirectory, nineCameraLiveStory.paper.scenarioId);
 const recordingTailMs = 500;
 const nineCameraHardwareConcurrency = 18;

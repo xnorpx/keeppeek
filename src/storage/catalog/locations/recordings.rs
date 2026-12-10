@@ -362,6 +362,126 @@ pub(super) async fn dispatch(
     Ok(Reply::Bound)
 }
 
+const SPARSE_VOLUME_RECORDINGS_MAX: i64 = 256;
+
+const CANDIDATE_FENCES_SQL: &str = "
+    AND (?3=0 OR (r.retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)
+        AND EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=r.source_id OR p.camera_id='')
+        AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=r.id)))
+    AND NOT EXISTS(SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=r.source_id)
+    AND NOT EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=r.id AND d.deadline_ms>?2)
+    AND NOT EXISTS(SELECT 1 FROM storage_recording_retirements WHERE recording_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM archive_replicas q WHERE q.kind='recording' AND q.recording_id=r.id AND (q.state IN('ready','deleting') OR q.local_evicted!=0))
+    AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.recording_id=r.id AND c.active=1)
+    AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.active=1 AND replace(c.path,char(92),'/') COLLATE NOCASE=a.destination_path)
+    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND (m.phase NOT IN ('complete','cancelled') OR m.receipt_acknowledged=0))
+    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.source_operation=a.operation AND m.phase IN ('published','retiring','complete'))";
+
+fn sparse_volume_candidate_query_sql() -> String {
+    // ponytail: Drive sparse volumes from storage_volume_object_page so sibling dense volumes are not scanned.
+    format!(
+        "SELECT a.operation,r.id FROM storage_volume_allocations a INDEXED BY storage_volume_object_page
+        JOIN recording_files r ON r.id=a.object_id
+        WHERE a.volume_id=?1 AND a.state='published' AND a.kind='recording'
+        AND r.finalized=1 AND r.protected=0 AND r.cleanup_pending=0 AND r.retention_pending=0
+        {CANDIDATE_FENCES_SQL}
+        ORDER BY r.started_at_ms,r.id LIMIT 1"
+    )
+}
+
+fn candidate_query_sql(by_id: bool) -> String {
+    // ponytail: Drive the unordered oldest-first scan through recording_files_retirement_order and
+    // split maintenance claim OR checks so every fence uses an index seek with zero temp sort.
+    // Multi-dense-volume setups above SPARSE_VOLUME_RECORDINGS_MAX still scan past sibling rows;
+    // add a per-volume ordered index if multiple dense recording volumes share one catalog.
+    if by_id {
+        format!(
+            "SELECT a.operation,r.id FROM recording_files r
+            JOIN storage_volume_allocations a ON a.kind='recording' AND a.object_id=r.id
+            WHERE r.id=?4 AND a.volume_id=?1 AND a.state='published'
+            AND r.finalized=1 AND r.protected=0 AND r.cleanup_pending=0 AND r.retention_pending=0
+            {CANDIDATE_FENCES_SQL}
+            LIMIT 1"
+        )
+    } else {
+        format!(
+            "SELECT a.operation,r.id FROM recording_files r INDEXED BY recording_files_retirement_order
+            JOIN storage_volume_allocations a ON a.kind='recording' AND a.object_id=r.id
+            WHERE r.finalized=1 AND r.protected=0 AND r.cleanup_pending=0 AND r.retention_pending=0
+            AND a.volume_id=?1 AND a.state='published'
+            {CANDIDATE_FENCES_SQL}
+            ORDER BY r.started_at_ms,r.id LIMIT 1"
+        )
+    }
+}
+
+async fn count_published_recordings_bounded(
+    connection: &turso::Connection,
+    volume: &str,
+) -> anyhow::Result<i64> {
+    let limit = SPARSE_VOLUME_RECORDINGS_MAX + 1;
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*) FROM (
+                SELECT 1 FROM storage_volume_allocations INDEXED BY storage_volume_object_page
+                WHERE volume_id=?1 AND state='published' AND kind='recording'
+                LIMIT ?2
+            )",
+            turso::params![volume, limit],
+        )
+        .await?;
+    let count = rows
+        .next()
+        .await?
+        .map(|row| row.get::<i64>(0))
+        .transpose()?
+        .unwrap_or(0);
+    Ok(count)
+}
+
+async fn is_writable_binding(connection: &turso::Connection, volume: &str) -> anyhow::Result<bool> {
+    let mut rows = connection
+        .query(
+            "SELECT 1 FROM storage_volume_bindings WHERE id=?1 AND writable=1 LIMIT 1",
+            [volume],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+async fn select_retirement_candidate(
+    connection: &turso::Connection,
+    volume: &str,
+    reason: Reason,
+    recording_id: Option<&str>,
+) -> anyhow::Result<Option<(String, String)>> {
+    let now_ms = super::super::retention::now_ms()?;
+    let expiry = i64::from(matches!(reason, Reason::Expiry));
+    let mut rows = if let Some(id) = recording_id {
+        let sql = candidate_query_sql(true);
+        connection
+            .query(&sql, turso::params![volume, now_ms, expiry, id])
+            .await?
+    } else {
+        let published_count = count_published_recordings_bounded(connection, volume).await?;
+        if published_count == 0 {
+            return Ok(None);
+        }
+        let sql = if published_count <= SPARSE_VOLUME_RECORDINGS_MAX {
+            sparse_volume_candidate_query_sql()
+        } else {
+            candidate_query_sql(false)
+        };
+        connection
+            .query(&sql, turso::params![volume, now_ms, expiry])
+            .await?
+    };
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    Ok(Some((row.get(0)?, row.get(1)?)))
+}
+
 async fn begin(
     connection: &turso::Connection,
     volume: &str,
@@ -376,28 +496,14 @@ async fn begin(
     }
     drop(pending);
     super::super::retention::runtime::ensure_admission_ready(connection).await?;
-    let mut rows = connection.query(format!("SELECT a.operation,r.id FROM storage_volume_allocations a
-        JOIN recording_files r ON r.id=a.object_id JOIN storage_volume_bindings b ON b.id=a.volume_id
-        WHERE a.volume_id=?1 AND a.kind='recording' AND a.state='published' AND b.writable=1
-        AND r.finalized=1 AND r.protected=0 AND r.cleanup_pending=0 AND r.retention_pending=0
-        AND (?3=0 OR (r.retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)
-            AND EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=r.source_id OR p.camera_id='')
-            AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=r.id)))
-        AND NOT EXISTS(SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=r.source_id)
-        AND NOT EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=r.id AND d.deadline_ms>?2)
-        AND NOT EXISTS(SELECT 1 FROM storage_recording_retirements WHERE recording_id=r.id)
-        AND NOT EXISTS(SELECT 1 FROM archive_replicas q WHERE q.kind='recording' AND q.recording_id=r.id AND (q.state IN('ready','deleting') OR q.local_evicted!=0))
-        AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.active=1 AND (c.recording_id=r.id OR replace(c.path,char(92),'/') COLLATE NOCASE=a.destination_path))
-        AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND (m.phase NOT IN ('complete','cancelled') OR m.receipt_acknowledged=0))
-        AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.source_operation=a.operation AND m.phase IN ('published','retiring','complete'))
-        {} ORDER BY r.started_at_ms,r.id LIMIT 1",if recording_id.is_some(){"AND r.id=?4"} else {"AND ?4 IS NULL"}),
-        turso::params![volume, super::super::retention::now_ms()?,i64::from(matches!(reason,Reason::Expiry)),recording_id]).await?;
-    let Some(row) = rows.next().await? else {
+    if !is_writable_binding(connection, volume).await? {
+        return Ok(None);
+    }
+    let Some((operation, recording)) =
+        select_retirement_candidate(connection, volume, reason, recording_id).await?
+    else {
         return Ok(None);
     };
-    let operation: String = row.get(0)?;
-    let recording: String = row.get(1)?;
-    drop(rows);
     super::super::retention::ensure_cleanup_allowed(connection, &recording).await?;
     let expiry = matches!(reason, Reason::Expiry);
     let journal_reason = if expiry {
@@ -519,4 +625,151 @@ pub(super) async fn ensure_active(
         "recording retirement owns this object"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn retirement_candidate_plan_uses_ordered_index_without_temp_sort() -> anyhow::Result<()> {
+        pollster::block_on(async {
+            let root = crate::storage::catalog::tests::test_dir("retirement-query-plan");
+            let catalog =
+                crate::storage::catalog::RecordingCatalog::open(&root.join("catalog.db"))?;
+            catalog.shutdown();
+            let database = turso::Builder::new_local(root.join("catalog.db").to_str().unwrap())
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            let explain = format!("EXPLAIN QUERY PLAN {}", candidate_query_sql(false));
+            let mut rows = connection
+                .query(&explain, ("media", 1_000_i64, 0_i64))
+                .await?;
+            let mut plan_lines = Vec::new();
+            while let Some(row) = rows.next().await? {
+                plan_lines.push(row.get::<String>(3)?);
+            }
+            let joined = plan_lines.join("\n");
+            assert!(
+                joined.contains("recording_files_retirement_order"),
+                "expected recording_files_retirement_order in plan:\n{joined}"
+            );
+            assert!(
+                !joined.contains("USE SORTER") && !joined.contains("USE TEMP B-TREE"),
+                "unexpected sorter in plan:\n{joined}"
+            );
+            assert!(
+                !joined.contains("SCAN "),
+                "unexpected full scan in plan:\n{joined}"
+            );
+            let sparse_explain =
+                format!("EXPLAIN QUERY PLAN {}", sparse_volume_candidate_query_sql());
+            let mut sparse_rows = connection
+                .query(&sparse_explain, ("media", 1_000_i64, 0_i64))
+                .await?;
+            let mut sparse_lines = Vec::new();
+            while let Some(row) = sparse_rows.next().await? {
+                sparse_lines.push(row.get::<String>(3)?);
+            }
+            let sparse_joined = sparse_lines.join("\n");
+            assert!(
+                sparse_joined.contains("storage_volume_object_page"),
+                "expected storage_volume_object_page in sparse plan:\n{sparse_joined}"
+            );
+            assert!(
+                !sparse_joined.contains("SCAN "),
+                "unexpected full scan in sparse plan:\n{sparse_joined}"
+            );
+            Ok(())
+        })
+    }
+
+    async fn seed_sparse_test_catalog(
+        connection: &turso::Connection,
+        dense_rows: i64,
+    ) -> anyhow::Result<()> {
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+        for volume in ["media", "exports", "sparse"] {
+            connection
+                .execute(
+                    "INSERT INTO storage_volume_bindings(id,generation,root,filesystem,root_identity,writable,minimum_free_bytes)
+                     VALUES (?1,1,?2,'ntfs',?3,1,0)",
+                    (volume, format!("D:/{volume}"), format!("id-{volume}")),
+                )
+                .await?;
+        }
+        for index in 0..dense_rows {
+            let rec = format!("rec-media-{index:04}");
+            let op = format!("op-media-{index:04}");
+            let key = format!("cam/{index:04}.mp4");
+            let dest = format!("D:/media/{key}");
+            connection
+                .execute(
+                    "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,protected,cleanup_pending,retention_pending,file_bytes)
+                     VALUES (?1,'cam/sub','cam','sub',?2,?3,?4,0,16,1,0,0,0,1024)",
+                    (rec.as_str(), 1_000 + index, 1_500 + index, dest.as_str()),
+                )
+                .await?;
+            connection
+                .execute(
+                    "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state)
+                     VALUES (?1,'recording',?2,'media',1,?3,?4,1024,1024,'published')",
+                    (op.as_str(), rec.as_str(), key.as_str(), dest.as_str()),
+                )
+                .await?;
+        }
+        for (index, started_at_ms, protected) in [
+            ("prot-0", 500_i64, 1_i64),
+            ("prot-1", 501, 1),
+            ("elig-late", 700, 0),
+            ("elig-early", 600, 0),
+        ] {
+            let rec = format!("rec-sparse-{index}");
+            let op = format!("op-sparse-{index}");
+            let key = format!("sparse/{index}.mp4");
+            let dest = format!("D:/sparse/{key}");
+            connection
+                .execute(
+                    "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,protected,cleanup_pending,retention_pending,file_bytes)
+                     VALUES (?1,'cam/sub','cam','sub',?2,?3,?4,0,16,1,?5,0,0,1024)",
+                    (rec.as_str(), started_at_ms, started_at_ms + 100, dest.as_str(), protected),
+                )
+                .await?;
+            connection
+                .execute(
+                    "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,location_revision,file_identity,digest,state)
+                     VALUES (?1,'recording',?2,'sparse',1,?3,?4,1024,1024,1,?5,zeroblob(32),'published')",
+                    (op.as_str(), rec.as_str(), key.as_str(), dest.as_str(), rec.as_str()),
+                )
+                .await?;
+        }
+        connection.execute_batch("COMMIT").await?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_and_sparse_volumes_do_not_scan_dense_sibling_volume() -> anyhow::Result<()> {
+        pollster::block_on(async {
+            let root = crate::storage::catalog::tests::test_dir("sparse-volume-retirement");
+            let catalog =
+                crate::storage::catalog::RecordingCatalog::open(&root.join("catalog.db"))?;
+            catalog.shutdown();
+            let database = turso::Builder::new_local(root.join("catalog.db").to_str().unwrap())
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            seed_sparse_test_catalog(&connection, 400).await?;
+            let exports_job = begin(&connection, "exports", Reason::DiskPressure, None).await?;
+            let sparse_job = begin(&connection, "sparse", Reason::DiskPressure, None).await?;
+            assert!(exports_job.is_none());
+            assert_eq!(
+                sparse_job
+                    .as_ref()
+                    .map(|job| job.location.object.id.as_str()),
+                Some("rec-sparse-elig-early")
+            );
+            Ok(())
+        })
+    }
 }

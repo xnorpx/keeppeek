@@ -544,10 +544,12 @@
 		configurationStatus = null;
 		editingConfiguration = true;
 		await tick();
-		document.getElementById('configuration')?.scrollIntoView({
-			behavior: 'smooth',
-			block: 'start'
-		});
+		if (!mobileViewport) {
+			document.getElementById('configuration')?.scrollIntoView({
+				behavior: 'smooth',
+				block: 'start'
+			});
+		}
 	}
 
 	function closeConfiguration(): void {

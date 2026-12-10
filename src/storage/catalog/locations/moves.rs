@@ -164,6 +164,13 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
         "TEXT CHECK(cancellation IS NULL OR length(cancellation) <= 2048)",
     )
     .await?;
+    connection
+        .execute(
+            "CREATE INDEX IF NOT EXISTS storage_volume_move_object_state
+                ON storage_volume_moves(kind,object_id,phase,receipt_acknowledged)",
+            (),
+        )
+        .await?;
     Ok(())
 }
 
@@ -547,4 +554,54 @@ async fn publish(connection: &turso::Connection, job: &Job) -> anyhow::Result<()
     connection.execute("UPDATE storage_volume_allocations SET object_id = ?2, state = 'published', bytes = ?3, location_revision = ?4 WHERE operation = ?1",
         turso::params![job.destination_operation.clone(), job.object.id.clone(), to_i64(job.source.bytes, "copy bytes")?, to_i64(next_revision, "location revision")?]).await?;
     transition(connection, job, "file_published", "published").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_migrates_pre_receipt_acknowledged_moves_table() -> anyhow::Result<()> {
+        pollster::block_on(async {
+            let root = crate::storage::catalog::tests::test_dir("moves-legacy-migration");
+            let db_path = root.join("catalog.db");
+            let database = turso::Builder::new_local(db_path.to_str().unwrap())
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            connection
+                .execute_batch(
+                    "CREATE TABLE storage_volume_allocations (operation TEXT PRIMARY KEY);
+                     CREATE TABLE storage_volume_moves (
+                         id TEXT PRIMARY KEY,
+                         kind TEXT NOT NULL,
+                         object_id TEXT NOT NULL,
+                         source_operation TEXT NOT NULL,
+                         destination_operation TEXT NOT NULL UNIQUE,
+                         source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                         phase TEXT NOT NULL
+                     );",
+                )
+                .await?;
+            initialize(&connection).await?;
+            let mut cols = connection
+                .query("PRAGMA table_info(storage_volume_moves)", ())
+                .await?;
+            let mut has_receipt = false;
+            while let Some(row) = cols.next().await? {
+                if row.get::<String>(1)? == "receipt_acknowledged" {
+                    has_receipt = true;
+                }
+            }
+            assert!(has_receipt);
+            let mut indexes = connection
+                .query(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'storage_volume_move_object_state'",
+                    (),
+                )
+                .await?;
+            assert!(indexes.next().await?.is_some());
+            Ok(())
+        })
+    }
 }

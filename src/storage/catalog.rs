@@ -1834,6 +1834,7 @@ impl RecordingCatalogHandle {
         }
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn claim_automatic_cleanup(
         &self,
         mut filter: CleanupFilter,
@@ -3802,6 +3803,8 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                      REFERENCES recording_keyframes(recording_id, fragment_sequence)
                      ON DELETE CASCADE
              );
+             CREATE INDEX IF NOT EXISTS recording_event_keyframes_recording
+                 ON recording_event_keyframes(recording_id, fragment_sequence);
              CREATE TABLE IF NOT EXISTS recording_event_search_terms (
                  event_id TEXT NOT NULL REFERENCES recording_events(id) ON DELETE CASCADE,
                  field TEXT NOT NULL,
@@ -6230,134 +6233,158 @@ async fn load_stream_coverage_and_bytes(
     Ok((streams, attributed_by_recording))
 }
 
-async fn catalog_coverage_in_transaction(
+struct CoverageFileMeta {
+    stream_idx: usize,
+    attributed_bytes: Option<u64>,
+    coverage_ms: u64,
+}
+
+struct SelectedRecordingByIndex {
+    stream_idx: usize,
+    coverage_ms: u64,
+    file_bytes: u64,
+    selected_ms: u64,
+}
+
+async fn load_coverage_file_metadata(
     connection: &turso::Connection,
-    window: std::ops::Range<i64>,
-) -> anyhow::Result<CatalogCoverageSnapshot> {
-    let mut state_rows = connection
+    streams: &mut [CatalogStreamCoverage],
+    stream_index: &std::collections::HashMap<String, usize>,
+    attributed_by_recording: &std::collections::HashMap<String, u64>,
+) -> anyhow::Result<std::collections::HashMap<String, CoverageFileMeta>> {
+    let mut coverage_files =
+        std::collections::HashMap::with_capacity(attributed_by_recording.len());
+    let mut rows = connection
         .query(
-            "SELECT revision, updated_at_ms FROM recording_catalog_state WHERE id = 1",
+            "SELECT recording_id, stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms
+             FROM recording_coverage_files",
             (),
         )
         .await?;
-    let state = state_rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("recording catalog state is unavailable"))?;
-    let revision = to_u64(state.get(0)?, "recording catalog revision")?;
-    let updated_at_ms = state.get(1)?;
-    drop(state_rows);
+    while let Some(row) = rows.next().await? {
+        let recording_id = row.get::<String>(0)?;
+        let stream_id = row.get::<String>(1)?;
+        let Some(&stream_idx) = stream_index.get(&stream_id) else {
+            continue;
+        };
+        let fragment_count = to_u64(row.get(2)?, "playable fragment count")?;
+        let fragment_bytes = to_u64(row.get(3)?, "playable fragment bytes")?;
+        let coverage_ms = to_u64(row.get(4)?, "recording coverage duration")?;
+        let committed_at_ms = row.get::<i64>(5)?;
+        let stream = &mut streams[stream_idx];
+        stream.playable_fragments = stream.playable_fragments.saturating_add(fragment_count);
+        stream.fragment_bytes = stream.fragment_bytes.saturating_add(fragment_bytes);
+        if stream
+            .last_catalog_commit_at_ms
+            .is_none_or(|prev| committed_at_ms > prev)
+        {
+            stream.last_catalog_commit_at_ms = Some(committed_at_ms);
+        }
+        let attributed_bytes = attributed_by_recording.get(&recording_id).copied();
+        coverage_files.insert(
+            recording_id,
+            CoverageFileMeta {
+                stream_idx,
+                attributed_bytes,
+                coverage_ms,
+            },
+        );
+    }
+    Ok(coverage_files)
+}
 
-    let (mut streams, attributed_by_recording) =
-        load_stream_coverage_and_bytes(connection, coverage_bucket_ms(&window)).await?;
-
-    let mut playable_rows = connection
+async fn collect_coverage_ranges(
+    connection: &turso::Connection,
+    window: &std::ops::Range<i64>,
+    streams: &mut [CatalogStreamCoverage],
+    coverage_files: std::collections::HashMap<String, CoverageFileMeta>,
+) -> anyhow::Result<(Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>)> {
+    // ponytail: Scan recording_coverage_ranges sequentially once with no SQL JOIN or temp sort,
+    // then sort per stream in memory to avoid 16 MiB SQLite page-cache thrashing at 250k+ files.
+    let mut retained_by_stream = vec![Vec::new(); streams.len()];
+    let mut selected_by_stream = vec![Vec::new(); streams.len()];
+    let mut selected_recordings =
+        std::collections::HashMap::<String, SelectedRecordingByIndex>::new();
+    let mut range_rows = connection
         .query(
-            "SELECT stream_id, COALESCE(SUM(fragment_count), 0),
-                    COALESCE(SUM(fragment_bytes), 0), MAX(committed_at_ms)
-                         FROM recording_coverage_files
-                         GROUP BY stream_id",
+            "SELECT recording_id, start_ms, end_ms FROM recording_coverage_ranges",
             (),
         )
         .await?;
-    while let Some(row) = playable_rows.next().await? {
-        let stream_id = row.get::<String>(0)?;
-        if let Some(stream) = streams.get_mut(&stream_id) {
-            stream.playable_fragments = to_u64(row.get(1)?, "playable fragment count")?;
-            stream.fragment_bytes = to_u64(row.get(2)?, "playable fragment bytes")?;
-            stream.last_catalog_commit_at_ms = row.get(3)?;
+    while let Some(row) = range_rows.next().await? {
+        let recording_id = row.get::<String>(0)?;
+        let Some(meta) = coverage_files.get(&recording_id) else {
+            continue;
+        };
+        let start_ms = row.get::<i64>(1)?;
+        let end_ms = row.get::<i64>(2)?;
+        retained_by_stream[meta.stream_idx].push((start_ms, end_ms));
+        if start_ms < window.end
+            && end_ms > window.start
+            && let Some(file_bytes) = meta.attributed_bytes
+        {
+            let clamped_start = start_ms.max(window.start);
+            let clamped_end = end_ms.min(window.end);
+            let selected_ms = u64::try_from(clamped_end.saturating_sub(clamped_start)).unwrap_or(0);
+            let selected =
+                selected_recordings
+                    .entry(recording_id)
+                    .or_insert(SelectedRecordingByIndex {
+                        stream_idx: meta.stream_idx,
+                        coverage_ms: meta.coverage_ms,
+                        file_bytes,
+                        selected_ms: 0,
+                    });
+            selected.selected_ms = selected.selected_ms.saturating_add(selected_ms);
+            selected_by_stream[meta.stream_idx].push((clamped_start, clamped_end));
         }
     }
-    drop(playable_rows);
-    let mut bound_rows = connection
-        .query(
-            "SELECT s.stream_id, c.start_ms, c.end_ms
-             FROM recording_coverage_ranges AS c
-             JOIN recording_coverage_files AS s ON s.recording_id = c.recording_id
-             ORDER BY s.stream_id, c.start_ms, c.end_ms",
-            (),
-        )
-        .await?;
-    let mut retained_accumulators = BTreeMap::<String, CoverageAccumulator>::new();
-    while let Some(row) = bound_rows.next().await? {
-        let stream_id = row.get::<String>(0)?;
-        retained_accumulators
-            .entry(stream_id)
-            .or_default()
-            .push((row.get(1)?, row.get(2)?));
+    drop(range_rows);
+    drop(coverage_files);
+    for selected in selected_recordings.into_values() {
+        let stream = &mut streams[selected.stream_idx];
+        let selected_bytes = u128::from(selected.file_bytes)
+            .saturating_mul(u128::from(selected.selected_ms))
+            .checked_div(u128::from(selected.coverage_ms))
+            .unwrap_or(0)
+            .try_into()
+            .unwrap_or(u64::MAX);
+        stream.selected_fragment_bytes = stream
+            .selected_fragment_bytes
+            .saturating_add(selected_bytes);
     }
-    drop(bound_rows);
-    for (stream_id, accumulator) in retained_accumulators {
-        if let Some(stream) = streams.get_mut(&stream_id) {
+    Ok((retained_by_stream, selected_by_stream))
+}
+
+fn finalize_stream_range_summaries(
+    window: &std::ops::Range<i64>,
+    streams: &mut [CatalogStreamCoverage],
+    mut retained_by_stream: Vec<Vec<(i64, i64)>>,
+    mut selected_by_stream: Vec<Vec<(i64, i64)>>,
+) {
+    let bucket_ms = i64::try_from(coverage_bucket_ms(window)).unwrap_or(i64::MAX);
+    for (stream_idx, stream) in streams.iter_mut().enumerate() {
+        let retained = &mut retained_by_stream[stream_idx];
+        if !retained.is_empty() {
+            retained.sort_unstable();
+            let mut accumulator = CoverageAccumulator::default();
+            for &(start_ms, end_ms) in retained.iter() {
+                accumulator.push((start_ms, end_ms));
+            }
             let summary = accumulator.finish();
             stream.oldest_recording_at_ms = summary.first_start_ms;
             stream.newest_recording_at_ms = summary.last_end_ms;
             stream.retained_coverage_ms = summary.duration_ms;
         }
-    }
-
-    let selected_sql = "SELECT s.recording_id, s.stream_id, MAX(?1, c.start_ms), MIN(?2, c.end_ms),
-              s.coverage_ms
-         FROM recording_coverage_ranges AS c
-         JOIN recording_coverage_files AS s ON s.recording_id = c.recording_id
-         WHERE c.start_ms < ?2 AND c.end_ms > ?1
-         ORDER BY s.stream_id, c.start_ms, c.end_ms";
-    let mut selected_rows = connection
-        .query(selected_sql, (window.start, window.end))
-        .await?;
-    let mut accumulators = BTreeMap::<String, CoverageAccumulator>::new();
-    let mut selected_recordings = BTreeMap::<String, SelectedRecordingBytes>::new();
-    let bucket_ms = i64::try_from(coverage_bucket_ms(&window)).unwrap_or(i64::MAX);
-    let mut bucket_accumulators = BTreeMap::<(String, i64), CoverageAccumulator>::new();
-    while let Some(row) = selected_rows.next().await? {
-        let recording_id = row.get::<String>(0)?;
-        let stream_id = row.get::<String>(1)?;
-        if streams.contains_key(&stream_id)
-            && let Some(&file_bytes) = attributed_by_recording.get(&recording_id)
-        {
-            let start_ms = row.get::<i64>(2)?;
-            let end_ms = row.get::<i64>(3)?;
-            let selected_ms = u64::try_from(end_ms.saturating_sub(start_ms)).unwrap_or(0);
-            let coverage_ms = to_u64(row.get(4)?, "recording coverage duration")?;
-            let selected =
-                selected_recordings
-                    .entry(recording_id)
-                    .or_insert_with(|| SelectedRecordingBytes {
-                        stream_id: stream_id.clone(),
-                        coverage_ms,
-                        file_bytes,
-                        selected_ms: 0,
-                    });
-            selected.selected_ms = selected.selected_ms.saturating_add(selected_ms);
-            accumulators
-                .entry(stream_id.clone())
-                .or_default()
-                .push((start_ms, end_ms));
-            add_bucket_coverage(
-                &mut bucket_accumulators,
-                &stream_id,
-                start_ms,
-                end_ms,
-                bucket_ms,
-            );
-        }
-    }
-    drop(selected_rows);
-    for selected in selected_recordings.into_values() {
-        if let Some(stream) = streams.get_mut(&selected.stream_id) {
-            let selected_bytes = u128::from(selected.file_bytes)
-                .saturating_mul(u128::from(selected.selected_ms))
-                .checked_div(u128::from(selected.coverage_ms))
-                .unwrap_or(0)
-                .try_into()
-                .unwrap_or(u64::MAX);
-            stream.selected_fragment_bytes = stream
-                .selected_fragment_bytes
-                .saturating_add(selected_bytes);
-        }
-    }
-    for (stream_id, accumulator) in accumulators {
-        if let Some(stream) = streams.get_mut(&stream_id) {
+        let selected = &mut selected_by_stream[stream_idx];
+        if !selected.is_empty() {
+            selected.sort_unstable();
+            let mut accumulator = CoverageAccumulator::default();
+            let mut buckets = BTreeMap::<i64, CoverageAccumulator>::new();
+            for &(start_ms, end_ms) in selected.iter() {
+                accumulator.push((start_ms, end_ms));
+                add_stream_bucket_coverage(&mut buckets, start_ms, end_ms, bucket_ms);
+            }
             let summary = accumulator.finish();
             stream.selected_coverage_ms = summary.duration_ms;
             stream.selected_first_start_ms = summary.first_start_ms;
@@ -6365,18 +6392,23 @@ async fn catalog_coverage_in_transaction(
             stream.largest_gap_ms = summary.largest_gap_ms;
             stream.ranges = summary.ranges;
             stream.range_count = summary.range_count;
+            stream.buckets = buckets
+                .into_iter()
+                .map(|(bucket_start_ms, bucket)| CatalogCoverageBucket {
+                    start_ms: bucket_start_ms.max(window.start),
+                    end_ms: bucket_start_ms.saturating_add(bucket_ms).min(window.end),
+                    coverage_ms: bucket.finish().duration_ms,
+                })
+                .collect();
         }
     }
-    for ((stream_id, bucket_start_ms), accumulator) in bucket_accumulators {
-        if let Some(stream) = streams.get_mut(&stream_id) {
-            let summary = accumulator.finish();
-            stream.buckets.push(CatalogCoverageBucket {
-                start_ms: bucket_start_ms.max(window.start),
-                end_ms: bucket_start_ms.saturating_add(bucket_ms).min(window.end),
-                coverage_ms: summary.duration_ms,
-            });
-        }
-    }
+}
+
+async fn load_coverage_deletions(
+    connection: &turso::Connection,
+    window: &std::ops::Range<i64>,
+    streams: &mut BTreeMap<String, CatalogStreamCoverage>,
+) -> anyhow::Result<()> {
     let mut deletion_rows = connection
         .query(
             "SELECT stream_id, source_id, logical_stream_id,
@@ -6412,7 +6444,7 @@ async fn catalog_coverage_in_transaction(
                 last_catalog_commit_at_ms: None,
                 ranges: Vec::new(),
                 range_count: 0,
-                bucket_ms: coverage_bucket_ms(&window),
+                bucket_ms: coverage_bucket_ms(window),
                 buckets: Vec::new(),
                 deletions: Vec::new(),
             });
@@ -6429,6 +6461,55 @@ async fn catalog_coverage_in_transaction(
             stream.deletions.remove(0);
         }
     }
+    Ok(())
+}
+
+async fn catalog_coverage_in_transaction(
+    connection: &turso::Connection,
+    window: std::ops::Range<i64>,
+) -> anyhow::Result<CatalogCoverageSnapshot> {
+    let mut state_rows = connection
+        .query(
+            "SELECT revision, updated_at_ms FROM recording_catalog_state WHERE id = 1",
+            (),
+        )
+        .await?;
+    let state = state_rows
+        .next()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("recording catalog state is unavailable"))?;
+    let revision = to_u64(state.get(0)?, "recording catalog revision")?;
+    let updated_at_ms = state.get(1)?;
+    drop(state_rows);
+
+    let (streams_map, attributed_by_recording) =
+        load_stream_coverage_and_bytes(connection, coverage_bucket_ms(&window)).await?;
+    let mut stream_list: Vec<CatalogStreamCoverage> = streams_map.into_values().collect();
+    let stream_index: std::collections::HashMap<String, usize> = stream_list
+        .iter()
+        .enumerate()
+        .map(|(idx, stream)| (stream.stream_id.clone(), idx))
+        .collect();
+    let coverage_files = load_coverage_file_metadata(
+        connection,
+        &mut stream_list,
+        &stream_index,
+        &attributed_by_recording,
+    )
+    .await?;
+    let (retained_by_stream, selected_by_stream) =
+        collect_coverage_ranges(connection, &window, &mut stream_list, coverage_files).await?;
+    finalize_stream_range_summaries(
+        &window,
+        &mut stream_list,
+        retained_by_stream,
+        selected_by_stream,
+    );
+    let mut streams: BTreeMap<String, CatalogStreamCoverage> = stream_list
+        .into_iter()
+        .map(|stream| (stream.stream_id.clone(), stream))
+        .collect();
+    load_coverage_deletions(connection, &window, &mut streams).await?;
 
     Ok(CatalogCoverageSnapshot {
         revision,
@@ -6456,9 +6537,8 @@ fn coverage_bucket_ms(window: &std::ops::Range<i64>) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn add_bucket_coverage(
-    buckets: &mut BTreeMap<(String, i64), CoverageAccumulator>,
-    stream_id: &str,
+fn add_stream_bucket_coverage(
+    buckets: &mut BTreeMap<i64, CoverageAccumulator>,
     start_ms: i64,
     end_ms: i64,
     bucket_ms: i64,
@@ -6468,7 +6548,7 @@ fn add_bucket_coverage(
         let bucket_start_ms = cursor_ms.div_euclid(bucket_ms).saturating_mul(bucket_ms);
         let chunk_end_ms = end_ms.min(bucket_start_ms.saturating_add(bucket_ms));
         buckets
-            .entry((stream_id.to_owned(), bucket_start_ms))
+            .entry(bucket_start_ms)
             .or_default()
             .push((cursor_ms, chunk_end_ms));
         cursor_ms = chunk_end_ms;
@@ -6499,13 +6579,6 @@ struct CoverageRangeSummary {
     first_start_ms: Option<i64>,
     last_end_ms: Option<i64>,
     largest_gap_ms: u64,
-}
-
-struct SelectedRecordingBytes {
-    stream_id: String,
-    coverage_ms: u64,
-    file_bytes: u64,
-    selected_ms: u64,
 }
 
 impl CoverageAccumulator {
@@ -9624,12 +9697,9 @@ BEGIN
     SET oldest_start_ms = CASE
             WHEN fragments IS NULL OR fragments <= 1 OR fragment_bytes IS NULL
                 OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
-                OR typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
-                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
-                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
-                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
-                OR OLD.start_ms = oldest_start_ms
-                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+                OR typeof(OLD.start_ms) != 'integer'
+                OR oldest_start_ms IS NULL
+                OR OLD.start_ms <= oldest_start_ms
             THEN NULL
             ELSE oldest_start_ms
         END,
@@ -9639,9 +9709,8 @@ BEGIN
                 OR typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
                 OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
                 OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
-                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
-                OR OLD.start_ms = oldest_start_ms
-                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
+                OR newest_end_ms IS NULL
+                OR OLD.start_ms + OLD.duration_ms >= newest_end_ms
             THEN NULL
             ELSE newest_end_ms
         END,
@@ -9650,13 +9719,6 @@ BEGIN
                 OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
             THEN NULL
             WHEN fragments = 1 THEN CASE WHEN fragment_bytes = OLD.byte_len THEN 0 ELSE NULL END
-            WHEN typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
-                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
-                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
-                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
-                OR OLD.start_ms = oldest_start_ms
-                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
-            THEN NULL
             ELSE fragments - 1
         END,
         fragment_bytes = CASE
@@ -9664,18 +9726,48 @@ BEGIN
                 OR typeof(OLD.byte_len) != 'integer' OR OLD.byte_len < 0 OR fragment_bytes < OLD.byte_len
             THEN NULL
             WHEN fragments = 1 THEN CASE WHEN fragment_bytes = OLD.byte_len THEN 0 ELSE NULL END
-            WHEN typeof(OLD.start_ms) != 'integer' OR typeof(OLD.duration_ms) != 'integer'
-                OR (OLD.duration_ms > 0 AND OLD.start_ms > 9223372036854775807 - OLD.duration_ms)
-                OR (OLD.duration_ms < 0 AND OLD.start_ms < -9223372036854775808 - OLD.duration_ms)
-                OR oldest_start_ms IS NULL OR newest_end_ms IS NULL
-                OR OLD.start_ms = oldest_start_ms
-                OR OLD.start_ms + OLD.duration_ms = newest_end_ms
-            THEN NULL
             ELSE fragment_bytes - OLD.byte_len
         END
     WHERE singleton = 1;
 END;
 ";
+
+async fn seed_fragment_totals_if_missing(connection: &turso::Connection) -> anyhow::Result<()> {
+    let row = query_optional_row_cached(connection, FRAGMENT_STATS_FAST_SQL, ()).await?;
+    let needs_seed = row
+        .and_then(|row| parse_fast_fragment_stats(&row).ok().flatten())
+        .is_none();
+    if !needs_seed {
+        return Ok(());
+    }
+    let has_fragments =
+        query_optional_row_cached(connection, "SELECT 1 FROM recording_fragments LIMIT 1", ())
+            .await?
+            .is_some();
+    if has_fragments {
+        // ponytail: Defer non-empty totals recovery until a reader queries stats so startup stays constant-time.
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO recording_fragment_totals (
+                     singleton, fragments, fragment_bytes, oldest_start_ms, newest_end_ms
+                 ) VALUES (1, NULL, NULL, NULL, NULL)",
+                (),
+            )
+            .await?;
+    } else {
+        store_fragment_totals(
+            connection,
+            &read_cache::FragmentCatalogStats {
+                fragments: 0,
+                fragment_bytes: 0,
+                oldest_recording_at_ms: None,
+                newest_recording_at_ms: None,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
 
 async fn initialize_fragment_totals(connection: &turso::Connection) -> anyhow::Result<()> {
     let manage_tx = connection.is_autocommit()?;
@@ -9694,19 +9786,7 @@ async fn initialize_fragment_totals(connection: &turso::Connection) -> anyhow::R
                  );",
             )
             .await?;
-        let row = query_optional_row_cached(
-            connection,
-            FRAGMENT_STATS_FAST_SQL,
-            (),
-        )
-        .await?;
-        let needs_seed = row
-            .and_then(|row| parse_fast_fragment_stats(&row).ok().flatten())
-            .is_none();
-        if needs_seed {
-            let stats = compute_fragment_catalog_stats(connection).await?;
-            store_fragment_totals(connection, &stats).await?;
-        }
+        seed_fragment_totals_if_missing(connection).await?;
         connection
             .execute_batch(FRAGMENT_TOTALS_TRIGGERS_SQL)
             .await?;
@@ -9790,6 +9870,142 @@ async fn compute_fragment_catalog_stats(
     })
 }
 
+async fn resolve_exact_covered_oldest_start_ms(
+    connection: &turso::Connection,
+) -> anyhow::Result<Option<i64>> {
+    let Some(covered_row) = query_optional_row_cached(
+        connection,
+        "SELECT recording_id, start_ms
+         FROM recording_coverage_ranges INDEXED BY recording_coverage_ranges_time
+         ORDER BY start_ms
+         LIMIT 1",
+        (),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let recording_id = covered_row.get::<String>(0)?;
+    let range_start_ms = covered_row.get::<i64>(1)?;
+    let Some(frag_row) = query_optional_row_cached(
+        connection,
+        "SELECT MIN(start_ms)
+         FROM recording_fragments INDEXED BY recording_fragments_recording_time
+         WHERE recording_id = ?1",
+        turso::params![recording_id],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    match frag_row.get::<Option<i64>>(0)? {
+        Some(actual_min) if actual_min == range_start_ms => Ok(Some(range_start_ms)),
+        _ => Ok(None),
+    }
+}
+
+async fn resolve_exact_oldest_fragment_start_ms(
+    connection: &turso::Connection,
+    total_fragments: u64,
+    total_fragment_bytes: u64,
+) -> anyhow::Result<Option<i64>> {
+    if query_optional_row_cached(
+        connection,
+        "SELECT 1
+         FROM recording_files AS r INDEXED BY recording_files_cleanup
+         JOIN recording_coverage_files AS c ON c.recording_id = r.id
+         WHERE r.finalized = 0
+         LIMIT 1",
+        (),
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(None);
+    }
+    let Some(active_row) = query_optional_row_cached(
+        connection,
+        "SELECT COUNT(*), COALESCE(SUM(f.byte_len), 0), MIN(f.start_ms)
+         FROM recording_files AS r INDEXED BY recording_files_cleanup
+         JOIN recording_fragments AS f INDEXED BY recording_fragments_recording_time
+           ON f.recording_id = r.id
+         WHERE r.finalized = 0",
+        (),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let active_count = to_u64(active_row.get(0)?, "active fragment count")?;
+    let active_bytes = to_u64(active_row.get(1)?, "active fragment bytes")?;
+    let active_min = active_row.get::<Option<i64>>(2)?;
+    if active_count > 0 && active_min.is_none() {
+        return Ok(None);
+    }
+    let Some(covered_row) = query_optional_row_cached(
+        connection,
+        "SELECT COALESCE(SUM(fragment_count), 0), COALESCE(SUM(fragment_bytes), 0)
+         FROM recording_coverage_files",
+        (),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let covered_count = to_u64(covered_row.get(0)?, "covered fragment count")?;
+    let covered_bytes = to_u64(covered_row.get(1)?, "covered fragment bytes")?;
+    if active_count.checked_add(covered_count) != Some(total_fragments)
+        || active_bytes.checked_add(covered_bytes) != Some(total_fragment_bytes)
+    {
+        return Ok(None);
+    }
+    let covered_min = if covered_count > 0 {
+        let Some(min_start) = resolve_exact_covered_oldest_start_ms(connection).await? else {
+            return Ok(None);
+        };
+        Some(min_start)
+    } else {
+        None
+    };
+    Ok(match (covered_min, active_min) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    })
+}
+
+async fn resolve_fragment_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::FragmentCatalogStats> {
+    if let Ok(Some(row)) = query_optional_row_cached(connection, FRAGMENT_STATS_FAST_SQL, ()).await
+    {
+        let fragments = row
+            .get::<Option<i64>>(0)?
+            .map(|value| to_u64(value, "fragment count"))
+            .transpose()?;
+        let fragment_bytes = row
+            .get::<Option<i64>>(1)?
+            .map(|value| to_u64(value, "fragment bytes"))
+            .transpose()?;
+        let oldest = row.get::<Option<i64>>(2)?;
+        let newest = row.get::<Option<i64>>(3)?;
+        if let (Some(fragments), Some(fragment_bytes), None, Some(newest)) =
+            (fragments, fragment_bytes, oldest, newest)
+            && fragments > 0
+            && let Some(min_start) =
+                resolve_exact_oldest_fragment_start_ms(connection, fragments, fragment_bytes)
+                    .await?
+        {
+            return Ok(read_cache::FragmentCatalogStats {
+                fragments,
+                fragment_bytes,
+                oldest_recording_at_ms: Some(min_start),
+                newest_recording_at_ms: Some(newest),
+            });
+        }
+    }
+    compute_fragment_catalog_stats(connection).await
+}
+
 async fn query_fragment_catalog_stats(
     connection: &turso::Connection,
 ) -> anyhow::Result<read_cache::FragmentCatalogStats> {
@@ -9806,7 +10022,7 @@ async fn query_fragment_catalog_stats(
             {
                 return Ok(existing);
             }
-            let stats = compute_fragment_catalog_stats(connection).await?;
+            let stats = resolve_fragment_catalog_stats(connection).await?;
             let _ = store_fragment_totals(connection, &stats).await;
             anyhow::Ok(stats)
         }
@@ -9824,7 +10040,7 @@ async fn query_fragment_catalog_stats(
             }
         }
     }
-    compute_fragment_catalog_stats(connection).await
+    resolve_fragment_catalog_stats(connection).await
 }
 
 async fn query_file_catalog_stats(
@@ -12906,6 +13122,249 @@ mod turso_profile_tests {
         assert_eq!(empty.fragment_bytes, 0);
         assert_eq!(empty.oldest_recording_at_ms, None);
         assert_eq!(empty.newest_recording_at_ms, None);
+    }
+
+    fn seed_test_recording_with_fragments(
+        handle: &RecordingCatalogHandle,
+        root: &Path,
+        id: &str,
+        started_at_ms: i64,
+        fragments: &[(u64, i64, u64, u64, bool)],
+        finalize: bool,
+    ) {
+        let media_path = root.join(format!("{id}.mp4"));
+        std::fs::write(&media_path, [0_u8; 64]).unwrap();
+        let ended_at_ms = fragments
+            .iter()
+            .map(|&(_, s, d, _, _)| s + i64::try_from(d).unwrap())
+            .max()
+            .unwrap_or(started_at_ms);
+        handle
+            .upsert_recording(CatalogRecording {
+                id: id.into(),
+                stream_id: "cam/main".into(),
+                source_id: Some("cam".into()),
+                logical_stream_id: Some("main".into()),
+                started_at_ms,
+                ended_at_ms: Some(ended_at_ms),
+                path: media_path.to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 8,
+                finalized: false,
+            })
+            .unwrap();
+        for &(sequence, start_ms, duration_ms, byte_len, random_access) in fragments {
+            handle
+                .insert_fragment_with_keyframe(
+                    CatalogFragment {
+                        recording_id: id.into(),
+                        sequence,
+                        start_ms,
+                        duration_ms,
+                        byte_offset: 8,
+                        byte_len,
+                        random_access,
+                    },
+                    CatalogKeyframe {
+                        recording_id: id.into(),
+                        fragment_sequence: sequence,
+                        byte_offset: 8,
+                        byte_len: 50,
+                    },
+                )
+                .unwrap();
+        }
+        if finalize {
+            handle.update_recording_path(id, &media_path, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn oldest_deletion_preserves_fragment_counts_and_heals_via_coverage_ranges() {
+        let root = tests::test_dir("fragment-totals-oldest-heal");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        for (id, start, bytes) in [
+            ("rec-oldest", 1_000_i64, 100_u64),
+            ("rec-second", 2_000_i64, 250_u64),
+            ("rec-newest", 5_000_i64, 400_u64),
+        ] {
+            seed_test_recording_with_fragments(
+                &handle,
+                &root,
+                id,
+                start,
+                &[(
+                    0,
+                    start,
+                    if id == "rec-newest" { 700 } else { 500 },
+                    bytes,
+                    true,
+                )],
+                true,
+            );
+        }
+        handle.delete_recording("rec-oldest").unwrap();
+        catalog.shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            let mut rows = conn.query(FRAGMENT_STATS_FAST_SQL, ()).await.unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<Option<i64>>(0).unwrap(), Some(2));
+            assert_eq!(row.get::<Option<i64>>(1).unwrap(), Some(650));
+            assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
+            assert_eq!(row.get::<Option<i64>>(3).unwrap(), Some(5_700));
+        });
+        drop(conn);
+        drop(lease);
+
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        let healed = reopened.handle().stats().unwrap();
+        assert_eq!(healed.fragments, 2);
+        assert_eq!(healed.fragment_bytes, 650);
+        assert_eq!(healed.oldest_recording_at_ms, Some(2_000));
+        assert_eq!(healed.newest_recording_at_ms, Some(5_700));
+    }
+
+    #[test]
+    fn oldest_deletion_heals_correctly_with_empty_early_finalized_recording() {
+        let root = tests::test_dir("fragment-totals-empty-early");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        seed_test_recording_with_fragments(&handle, &root, "rec-empty-early", 500, &[], true);
+        seed_test_recording_with_fragments(
+            &handle,
+            &root,
+            "rec-oldest",
+            1_000,
+            &[(0, 1_000, 500, 100, true)],
+            true,
+        );
+        seed_test_recording_with_fragments(
+            &handle,
+            &root,
+            "rec-second",
+            2_000,
+            &[(0, 2_000, 500, 250, true)],
+            true,
+        );
+        handle.delete_recording("rec-oldest").unwrap();
+        catalog.shutdown();
+
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        let healed = reopened.handle().stats().unwrap();
+        assert_eq!(healed.fragments, 1);
+        assert_eq!(healed.fragment_bytes, 250);
+        assert_eq!(healed.oldest_recording_at_ms, Some(2_000));
+        assert_eq!(healed.newest_recording_at_ms, Some(2_500));
+    }
+
+    #[test]
+    fn oldest_deletion_heals_correctly_with_leading_non_playable_fragment() {
+        let root = tests::test_dir("fragment-totals-non-playable-lead");
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        seed_test_recording_with_fragments(
+            &handle,
+            &root,
+            "rec-oldest",
+            500,
+            &[(0, 500, 500, 50, true)],
+            true,
+        );
+        seed_test_recording_with_fragments(
+            &handle,
+            &root,
+            "rec-A",
+            1_000,
+            &[(0, 1_000, 500, 100, false), (1, 2_000, 500, 120, true)],
+            true,
+        );
+        seed_test_recording_with_fragments(
+            &handle,
+            &root,
+            "rec-B",
+            1_500,
+            &[(0, 1_500, 500, 200, true)],
+            true,
+        );
+        handle.delete_recording("rec-oldest").unwrap();
+        catalog.shutdown();
+
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        let healed = reopened.handle().stats().unwrap();
+        assert_eq!(healed.fragments, 3);
+        assert_eq!(healed.fragment_bytes, 420);
+        assert_eq!(healed.oldest_recording_at_ms, Some(1_000));
+        assert_eq!(healed.newest_recording_at_ms, Some(2_500));
+    }
+
+    #[test]
+    fn oldest_deletion_heals_correctly_with_uncovered_finalized_recording() {
+        let root = tests::test_dir("fragment-totals-uncovered-finalized");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            conn.execute(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
+                 VALUES
+                   ('rec-old','cam-1/main','cam-1','main',500,1000,'/old.mp4',0,100,1),
+                   ('rec-uncovered','cam-1/main','cam-1','main',1200,2000,'/uncovered.mp4',0,100,1),
+                   ('rec-covered','cam-1/main','cam-1','main',3000,4000,'/covered.mp4',0,100,1)",
+                (),
+            )
+            .await
+            .unwrap();
+            for (id, start_ms, duration_ms, byte_len) in [
+                ("rec-old", 500_i64, 500_u64, 50_u64),
+                ("rec-uncovered", 1_200, 800, 111),
+                ("rec-covered", 3_000, 1_000, 222),
+            ] {
+                insert_fragments_with_keyframes(
+                    &conn,
+                    vec![(
+                        CatalogFragment {
+                            recording_id: id.into(),
+                            sequence: 0,
+                            start_ms,
+                            duration_ms,
+                            byte_offset: 100,
+                            byte_len,
+                            random_access: true,
+                        },
+                        CatalogKeyframe {
+                            recording_id: id.into(),
+                            fragment_sequence: 0,
+                            byte_offset: 100,
+                            byte_len: 64,
+                        },
+                    )],
+                )
+                .await
+                .unwrap();
+            }
+            rebuild_recording_coverage(&conn, "rec-covered")
+                .await
+                .unwrap();
+            conn.execute(
+                "DELETE FROM recording_fragments WHERE recording_id = 'rec-old'",
+                (),
+            )
+            .await
+            .unwrap();
+            let stats = query_fragment_catalog_stats(&conn).await.unwrap();
+            assert_eq!(stats.fragments, 2);
+            assert_eq!(stats.fragment_bytes, 333);
+            assert_eq!(stats.oldest_recording_at_ms, Some(1_200));
+            assert_eq!(stats.newest_recording_at_ms, Some(4_000));
+        });
     }
 
     #[test]

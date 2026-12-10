@@ -54,12 +54,20 @@ pub struct Manager {
     inner: Arc<Inner>,
 }
 
+#[derive(Default)]
+struct PressureDemandState {
+    next_generation: u64,
+    volumes: std::collections::HashMap<super::VolumeId, (u64, u64)>,
+}
+
 struct Inner {
     configuration: VolumeConfiguration,
     catalog: RecordingCatalogHandle,
     roots: Vec<OnceLock<Root>>,
     admission: Mutex<()>,
     rescan_requested: std::sync::atomic::AtomicBool,
+    pressure_demand_bytes: Mutex<PressureDemandState>,
+    priority_operations: Mutex<std::collections::VecDeque<String>>,
 }
 
 /// Durable capacity ownership that has not yet created its file.
@@ -450,6 +458,8 @@ impl Manager {
                 roots,
                 admission: Mutex::new(()),
                 rescan_requested: std::sync::atomic::AtomicBool::new(false),
+                pressure_demand_bytes: Mutex::new(PressureDemandState::default()),
+                priority_operations: Mutex::new(std::collections::VecDeque::new()),
             }),
         })
     }
