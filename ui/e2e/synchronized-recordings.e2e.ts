@@ -642,7 +642,6 @@ test('an interrupted comparison clears old frames and returns paused at its last
 		const seen = await firstTime();
 		await interruptCardPeer(page);
 		await expect(videos).toHaveCount(0);
-		await page.getByRole('button', { name: 'Retry sign-in', exact: true }).click({ timeout: 8000 });
 		await expect(videos).toHaveCount(2, { timeout: 15_000 });
 		await expect(play).toHaveAttribute('aria-pressed', 'false');
 		await expect(page.getByRole('combobox', { name: 'Audio source', exact: true })).toHaveValue(

@@ -65,6 +65,57 @@
 						document.documentElement.dataset.theme = 'dark';
 						document.documentElement.dataset.themePreference = 'dark';
 					}
+					const verifying =
+						window.location.hash.split('?')[0] === '#verify-administrator' ||
+						/(?:^\?|&)verification=complete(?:&|$)/.test(window.location.search);
+					if (!verifying) {
+						if (typeof window.fetch === 'function') {
+							let authBoot = window.fetch('/auth/session', {
+								credentials: 'same-origin',
+								cache: 'no-store',
+								redirect: 'error',
+								headers: { Accept: 'application/json' },
+								signal:
+									typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+										? AbortSignal.timeout(10000)
+										: undefined
+							});
+							authBoot.catch(() => {});
+							Object.defineProperty(window, '__keeppeekTakeAuthBootstrap', {
+								configurable: true,
+								enumerable: false,
+								value: () => {
+									const pending = authBoot;
+									authBoot = null;
+									return pending;
+								}
+							});
+						}
+						if (
+							typeof window.RTCPeerConnection === 'function' &&
+							typeof window.RTCPeerConnection.generateCertificate === 'function'
+						) {
+							const certificatePromise = window.RTCPeerConnection.generateCertificate({
+								name: 'ECDSA',
+								namedCurve: 'P-256'
+							}).then(
+								(certificate) => {
+									Object.defineProperty(window, '__keeppeekReadyRtcCertificate', {
+										configurable: true,
+										enumerable: false,
+										value: certificate
+									});
+									return certificate;
+								},
+								() => null
+							);
+							Object.defineProperty(window, '__keeppeekRtcCertificate', {
+								configurable: true,
+								enumerable: false,
+								value: certificatePromise
+							});
+						}
+					}
 				}
 			}
 		</script>

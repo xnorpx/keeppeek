@@ -46,6 +46,7 @@
 	const closeBrowserLogging = verificationWindow ? () => {} : initializeBrowserLogging();
 	onDestroy(closeBrowserLogging);
 	const shellHealthRefreshIntervalMs = 5_000;
+	const localReconnectDelaysMs = [150, 600, 1_500, 3_000, 5_000] as const;
 
 	let { children }: { children: Snippet } = $props();
 	const controlClient = setControlClient();
@@ -63,7 +64,17 @@
 		generation: 0
 	});
 	let workspaceRevision = $state(0);
+	let hadLocalSession = $state(false);
 	let recovering = $derived(accessState.status === 'checking' && accessState.session !== null);
+	let initialChecking = $derived(accessState.status === 'checking' && accessState.session === null);
+	let localSessionInterrupted = $derived.by(() => {
+		if (accessState.status !== 'error') return false;
+		const status = controlClient.externalAuthentication?.errorStatus ?? null;
+		if (status === 401 || status === 403 || status === 426 || status === 429) return false;
+		return hadLocalSession || controlClient.externalAuthentication?.session?.local === true;
+	});
+	let localReconnectAttempt = 0;
+	let localReconnectInFlight = false;
 	function sendReportAudit(payload: ReportingAuditPayload): void {
 		if (accessState.status !== 'authenticated' || accessState.session?.role !== 'administrator') {
 			return;
@@ -276,6 +287,68 @@
 		};
 	});
 
+	function reconnectLocalSession(resetAttempts = false): void {
+		if (resetAttempts) localReconnectAttempt = 0;
+		if (localReconnectInFlight) return;
+		localReconnectInFlight = true;
+		void controlClient
+			.checkAccess()
+			.catch(() => undefined)
+			.finally(() => {
+				localReconnectInFlight = false;
+			});
+	}
+
+	function handleAccessStateChange(state: AccessConnectionState): void {
+		const wasAuthenticated = accessState.status === 'authenticated';
+		const previousPrincipalId = accessState.session?.principalId ?? null;
+		const previous = accessState;
+		const authorityChanged = workspaceAccessChanged(previous, state.session, state.cameraSourceIds);
+		if (authorityChanged) workspaceRevision += 1;
+		if (
+			state.session?.local === true ||
+			controlClient.externalAuthentication?.session?.local === true
+		) {
+			hadLocalSession = true;
+		} else if (
+			state.session?.local === false ||
+			controlClient.externalAuthentication?.session?.local === false
+		) {
+			hadLocalSession = false;
+		}
+		if (state.status === 'authenticated') localReconnectAttempt = 0;
+		accessState = state;
+		if (!state.session || authorityChanged) {
+			if (previous.session) void livePeer.close().catch(() => undefined);
+			peekViewState.reset();
+		} else if (
+			state.status === 'authenticated' &&
+			previous.session &&
+			(state.cameraSourceIds?.length ?? 0) > (previous.cameraSourceIds?.length ?? 0)
+		) {
+			void peekViewState.refreshCameraInventory(controlClient);
+		}
+		if (
+			state.status !== 'authenticated' ||
+			!previous.session ||
+			authorityChanged ||
+			state.session?.role !== 'administrator'
+		) {
+			reportSession.cancel();
+			reportOpen = false;
+			reportingStatus = null;
+		}
+		const authenticated = state.status === 'authenticated';
+		if (authenticated && (!wasAuthenticated || previousPrincipalId !== state.session?.principalId))
+			livePeer.resumeRecovery();
+		if (
+			wasAuthenticated !== authenticated ||
+			previousPrincipalId !== (state.session?.principalId ?? null)
+		) {
+			void connectRuntimeProfileStatus(authenticated);
+		}
+	}
+
 	onMount(() => {
 		if (verificationWindow) return;
 		const closeAppearance = appearance.initialize();
@@ -291,50 +364,7 @@
 				}
 				mcpBannerError = null;
 			}) ?? (() => {});
-		const closeAccessState = controlClient.onAccessState((state) => {
-			const wasAuthenticated = accessState.status === 'authenticated';
-			const previousPrincipalId = accessState.session?.principalId ?? null;
-			const previous = accessState;
-			const authorityChanged = workspaceAccessChanged(
-				previous,
-				state.session,
-				state.cameraSourceIds
-			);
-			if (authorityChanged) workspaceRevision += 1;
-			accessState = state;
-			if (!state.session || authorityChanged) {
-				if (previous.session) void livePeer.close().catch(() => undefined);
-				peekViewState.reset();
-			} else if (
-				state.status === 'authenticated' &&
-				previous.session &&
-				(state.cameraSourceIds?.length ?? 0) > (previous.cameraSourceIds?.length ?? 0)
-			) {
-				void peekViewState.refreshCameraInventory(controlClient);
-			}
-			if (
-				state.status !== 'authenticated' ||
-				!previous.session ||
-				authorityChanged ||
-				state.session?.role !== 'administrator'
-			) {
-				reportSession.cancel();
-				reportOpen = false;
-				reportingStatus = null;
-			}
-			const authenticated = state.status === 'authenticated';
-			if (
-				authenticated &&
-				(!wasAuthenticated || previousPrincipalId !== state.session?.principalId)
-			)
-				livePeer.resumeRecovery();
-			if (
-				wasAuthenticated !== authenticated ||
-				previousPrincipalId !== (state.session?.principalId ?? null)
-			) {
-				void connectRuntimeProfileStatus(authenticated);
-			}
-		});
+		const closeAccessState = controlClient.onAccessState(handleAccessStateChange);
 		void controlClient.checkAccess().catch(() => undefined);
 		const close = () => {
 			reportSession.cancel();
@@ -357,6 +387,48 @@
 			window.removeEventListener('pagehide', close);
 			close();
 		};
+	});
+
+	$effect(() => {
+		if (!localSessionInterrupted) return;
+		const currentAccessState = accessState;
+		void currentAccessState;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const clearPendingTimer = () => {
+			if (timer === null) return;
+			clearTimeout(timer);
+			timer = null;
+		};
+		const attemptReconnect = (resetAttempts: boolean) => {
+			if (cancelled || document.visibilityState === 'hidden') return;
+			clearPendingTimer();
+			reconnectLocalSession(resetAttempts);
+		};
+		const onResumeSignal = () => {
+			attemptReconnect(true);
+		};
+		document.addEventListener('visibilitychange', onResumeSignal);
+		window.addEventListener('online', onResumeSignal);
+		if (
+			document.visibilityState !== 'hidden' &&
+			localReconnectAttempt < localReconnectDelaysMs.length
+		) {
+			const delayMs = localReconnectDelaysMs[localReconnectAttempt++]!;
+			timer = setTimeout(() => attemptReconnect(false), delayMs);
+		}
+		return () => {
+			cancelled = true;
+			clearPendingTimer();
+			document.removeEventListener('visibilitychange', onResumeSignal);
+			window.removeEventListener('online', onResumeSignal);
+		};
+	});
+
+	$effect(() => {
+		if (initialChecking || localSessionInterrupted) {
+			document.title = 'KeepPeek';
+		}
 	});
 
 	let closeProfileActiveWatch: (() => Promise<void>) | undefined;
@@ -1043,6 +1115,30 @@
 			{/each}
 		</div>
 	{/if}
+{:else if initialChecking}
+	<div
+		data-shell-connecting
+		class="min-h-svh bg-ground"
+		role="status"
+		aria-label="Connecting to KeepPeek"
+	></div>
+{:else if localSessionInterrupted}
+	<div class="grid min-h-svh place-items-center bg-ground px-5 py-10 text-foreground">
+		<main class="w-full max-w-sm space-y-4" aria-labelledby="local-reconnect-heading">
+			<p class="text-sm font-semibold">KeepPeek</p>
+			<h1 id="local-reconnect-heading" class="text-xl font-semibold">Reconnecting to KeepPeek</h1>
+			<p class="text-sm text-text-muted" role="status">
+				{accessState.message ?? 'Connecting to your local recorder…'}
+			</p>
+			<button
+				type="button"
+				class="inline-flex min-h-11 items-center rounded-sm border border-hairline-strong bg-surface px-4 text-sm font-medium text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				onclick={() => reconnectLocalSession(true)}
+			>
+				Reconnect
+			</button>
+		</main>
+	</div>
 {:else}
 	{#await import('$lib/components/ExternalSignIn.svelte') then { default: ExternalSignIn }}
 		<ExternalSignIn

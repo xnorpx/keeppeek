@@ -6,6 +6,7 @@
 
 	let { children }: { children: Snippet } = $props();
 	const guestDocument = typeof window !== 'undefined' && window.location.pathname === '/share';
+	const appShellPromise = guestDocument ? null : import('$lib/components/AppShell.svelte');
 	let guestRoute = $derived(page.url.pathname === '/share');
 	let documentMatches = $derived(guestRoute === guestDocument);
 
@@ -28,9 +29,9 @@
 	<p role="status" class="p-6 text-sm text-muted-foreground">Opening the requested page...</p>
 {:else if guestDocument}
 	{@render children()}
-{:else}
-	{#await import('$lib/components/AppShell.svelte')}
-		<p role="status" class="p-6 text-sm text-muted-foreground">Opening KeepPeek...</p>
+{:else if appShellPromise}
+	{#await appShellPromise}
+		<div class="min-h-svh bg-ground" role="status" aria-label="Loading KeepPeek"></div>
 	{:then module}
 		<module.default {children} />
 	{:catch}
