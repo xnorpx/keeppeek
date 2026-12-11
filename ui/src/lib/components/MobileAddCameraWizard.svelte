@@ -302,7 +302,7 @@
 				</div>
 				<div
 					class="grid {actionFixed
-						? 'min-h-11'
+						? 'min-h-[46px]'
 						: 'h-9'} grid-cols-2 gap-2 rounded-sm border border-hairline-strong bg-raised px-2.5"
 				>
 					<label class="flex h-full min-w-0 items-center gap-1.5">
@@ -310,7 +310,9 @@
 							class="size-3 shrink-0 text-text-faint"
 						/>
 						<input
-							class="h-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
+							class="h-full {actionFixed
+								? 'min-h-11'
+								: ''} min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
 							value={draft.username}
 							placeholder={draft.defaultUsernameConfigured ? 'Configured default' : 'Username'}
 							autocomplete="username"
@@ -321,7 +323,9 @@
 						<span class="sr-only">Password</span>
 						<input
 							type="password"
-							class="h-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
+							class="h-full {actionFixed
+								? 'min-h-11'
+								: ''} min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
 							value={draft.password}
 							placeholder={draft.defaultPasswordConfigured ? 'Configured default' : 'Password'}
 							autocomplete="new-password"

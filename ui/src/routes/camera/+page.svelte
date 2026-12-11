@@ -1559,21 +1559,25 @@
 									{itemError ?? statusText}
 								</p>
 							</div>
-							<input
-								type="checkbox"
-								role="switch"
-								aria-label={`${label} detection`}
-								aria-disabled={!item.controllable}
-								title={!item.supported
-									? `${label} detection is not available on this camera`
-									: !item.controllable
-										? `${label} detection is managed on the camera`
-										: undefined}
-								class="size-4 shrink-0 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
-								checked={item.enabled ?? false}
-								disabled={!item.controllable || busy}
-								onchange={(event) => handleDetectionChange(item.detection_type, event)}
-							/>
+							<label
+								class="inline-flex shrink-0 items-center justify-center max-md:-mr-2 max-md:size-11"
+							>
+								<input
+									type="checkbox"
+									role="switch"
+									aria-label={`${label} detection`}
+									aria-disabled={!item.controllable}
+									title={!item.supported
+										? `${label} detection is not available on this camera`
+										: !item.controllable
+											? `${label} detection is managed on the camera`
+											: undefined}
+									class="size-4 shrink-0 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+									checked={item.enabled ?? false}
+									disabled={!item.controllable || busy}
+									onchange={(event) => handleDetectionChange(item.detection_type, event)}
+								/>
+							</label>
 						</div>
 					{/each}
 				</div>

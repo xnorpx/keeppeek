@@ -598,4 +598,34 @@ describe('VerticalTimeline', () => {
 			host.remove();
 		}
 	});
+
+	it('exposes accessible names on timeline zoom buttons in default and paperFrame modes', async () => {
+		const dayStartMs = Date.UTC(2026, 7, 10);
+		const standard = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: null,
+				dayStartMs,
+				onSeek: vi.fn()
+			}
+		});
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline out' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline in' })).toBeVisible();
+		await standard.unmount();
+
+		const paper = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: null,
+				dayStartMs,
+				paperFrame: true,
+				onSeek: vi.fn()
+			}
+		});
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline out' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline in' })).toBeVisible();
+		await paper.unmount();
+	});
 });

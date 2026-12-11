@@ -750,4 +750,20 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		expect(mockState.goto).toHaveBeenCalledWith('/cameras');
 		await mobileView.unmount();
 	});
+
+	it('gives mobile detection switches a 44x44px label tap target', async () => {
+		await page.viewport(390, 844);
+		mockState.accessRole = 'administrator';
+		mockState.details = makeArgusDetails(false);
+		mockState.settings = [makeArgusSettings('rev-1')];
+		const view = await render(CameraPage);
+		const switchLocator = page.getByRole('switch', { name: 'Motion detection' });
+		await expect.element(switchLocator).toBeVisible();
+		const label = (switchLocator.element() as HTMLElement).closest('label');
+		expect(label).not.toBeNull();
+		const rect = label!.getBoundingClientRect();
+		expect(rect.width).toBeGreaterThanOrEqual(44);
+		expect(rect.height).toBeGreaterThanOrEqual(44);
+		await view.unmount();
+	});
 });
