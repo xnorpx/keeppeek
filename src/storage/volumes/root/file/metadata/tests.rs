@@ -77,11 +77,11 @@ fn history_operations_refuse_missing_leaf_and_replaced_root_without_recreating_t
     std::fs::rename(&path, &retained)?;
     // Windows prevents the rename while the directory is pinned. Restore the stale observation.
     #[cfg(windows)]
-    let root = Root {
-        path: path.clone(),
-        directory: cap_std::fs::Dir::open_ambient_dir(&retained, cap_std::ambient_authority())?,
+    let root = Root::from_parts(
+        path.clone(),
+        cap_std::fs::Dir::open_ambient_dir(&retained, cap_std::ambient_authority())?,
         identity,
-    };
+    );
     assert!(root.read_history(HISTORY_TEST_KEY).is_err());
     assert!(root.replace_history(HISTORY_TEST_KEY, b"new").is_err());
     assert!(!path.exists());

@@ -464,6 +464,15 @@ impl Manager {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn set_simulated_available_bytes(&self, bytes: Option<u64>) {
+        for slot in &self.inner.roots {
+            if let Some(root) = slot.get() {
+                root.set_simulated_available_bytes(bytes);
+            }
+        }
+    }
+
     fn recover_roots(&self) -> anyhow::Result<()> {
         // ponytail: Retry at most 32 startup-offline roots in the existing journal scan.
         for (index, volume) in self.inner.configuration.volumes.iter().enumerate() {

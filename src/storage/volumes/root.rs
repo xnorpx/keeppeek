@@ -28,6 +28,8 @@ pub struct Root {
     path: PathBuf,
     directory: Dir,
     identity: Identity,
+    #[cfg(test)]
+    simulated_available_bytes: std::sync::Mutex<Option<u64>>,
 }
 
 /// Filesystem and directory identities obtained from an open handle.
@@ -50,6 +52,39 @@ impl std::fmt::Debug for Identity {
 }
 
 impl Root {
+    pub(super) const fn from_parts(path: PathBuf, directory: Dir, identity: Identity) -> Self {
+        Self {
+            path,
+            directory,
+            identity,
+            #[cfg(test)]
+            simulated_available_bytes: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_simulated_available_bytes(&self, bytes: Option<u64>) {
+        let mut simulated = self
+            .simulated_available_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *simulated = bytes;
+    }
+
+    fn probe_available_bytes(&self) -> anyhow::Result<u64> {
+        #[cfg(test)]
+        {
+            let simulated = *self
+                .simulated_available_bytes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(bytes) = simulated {
+                return Ok(bytes);
+            }
+        }
+        available_bytes(&self.directory)
+    }
+
     pub(crate) fn create_private_child(&self, name: &str) -> anyhow::Result<Self> {
         super::VolumeId::parse(name)?;
         self.revalidate()?;
@@ -106,11 +141,7 @@ impl Root {
             Instant::now() < deadline,
             "volume root inspection timed out"
         );
-        Ok(Self {
-            path: path.to_path_buf(),
-            directory,
-            identity,
-        })
+        Ok(Self::from_parts(path.to_path_buf(), directory, identity))
     }
 
     pub const fn identity(&self) -> &Identity {
@@ -127,7 +158,7 @@ impl Root {
     ) -> anyhow::Result<crate::storage::catalog::locations::Capacity> {
         let observed_at = Instant::now();
         self.revalidate()?;
-        let available_bytes = available_bytes(&self.directory)?;
+        let available_bytes = self.probe_available_bytes()?;
         self.revalidate()?;
         anyhow::ensure!(
             observed_at.elapsed() < Duration::from_secs(2),

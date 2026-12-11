@@ -871,6 +871,11 @@ fn seed_proactive_thumbnail(
     Ok(object)
 }
 
+// Reserve a 64 MiB margin so the 128 MiB warning band sits below PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES (256 MiB).
+const PROACTIVE_TEST_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+// Simulate 192 MiB of free space so tests start at the midpoint between the 128 MiB floor and 256 MiB warning threshold.
+const PROACTIVE_TEST_AVAILABLE_BYTES: u64 = 192 * 1024 * 1024;
+
 fn shared_proactive_fixture() -> anyhow::Result<(PathBuf, RecordingCatalog, Manager)> {
     use crate::storage::volumes::{PlacementRule, PlacementStrategy};
     let base = std::env::temp_dir();
@@ -882,10 +887,8 @@ fn shared_proactive_fixture() -> anyhow::Result<(PathBuf, RecordingCatalog, Mana
     let images_root = path.join("images");
     tests::create_root(&media_root)?;
     tests::create_root(&images_root)?;
-    let available = fs4::available_space(&media_root)?;
-    let headroom = (available / 4).clamp(4096, 64 * 1024 * 1024);
-    let floor = available.saturating_sub(headroom);
-    let warning = floor.saturating_add(headroom.saturating_mul(2));
+    let floor = PROACTIVE_TEST_AVAILABLE_BYTES - PROACTIVE_TEST_HEADROOM_BYTES;
+    let warning = floor + PROACTIVE_TEST_HEADROOM_BYTES * 2;
     let make_volume = |id: &str, root: PathBuf, roles: Vec<VolumeRole>| Volume {
         id: VolumeId::parse(id).unwrap(),
         root,
@@ -929,6 +932,7 @@ fn shared_proactive_fixture() -> anyhow::Result<(PathBuf, RecordingCatalog, Mana
         ],
     };
     let manager = Manager::new(configuration, catalog.handle())?;
+    manager.set_simulated_available_bytes(Some(PROACTIVE_TEST_AVAILABLE_BYTES));
     Ok((path, catalog, manager))
 }
 
@@ -965,6 +969,28 @@ fn proactive_runway_skips_thumbnail_volume_and_image_pressure_above_floor() -> a
             .queue_recording_retention(&VolumeId::parse("images")?, 0)?
             .is_none()
     );
+    assert!(matches!(
+        catalog.handle().volume_location(Request::Lookup(thumb))?,
+        Reply::Location(Some(_))
+    ));
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(&path)?;
+    Ok(())
+}
+
+#[test]
+fn proactive_runway_stops_once_free_space_reaches_warning_threshold() -> anyhow::Result<()> {
+    let (path, catalog, manager) = shared_proactive_fixture()?;
+    let thumb = seed_proactive_thumbnail(&manager, &catalog)?;
+    let (_eligible, _) = recording(&manager, &catalog, 2000, true)?;
+    let floor = PROACTIVE_TEST_AVAILABLE_BYTES - PROACTIVE_TEST_HEADROOM_BYTES;
+    let warning = floor + PROACTIVE_TEST_HEADROOM_BYTES * 2;
+    manager.set_simulated_available_bytes(Some(warning));
+    assert!(manager.collect_priority_retirements().is_empty());
+
+    manager.set_simulated_available_bytes(Some(PROACTIVE_TEST_AVAILABLE_BYTES));
+    assert_eq!(manager.collect_priority_retirements().len(), 1);
     assert!(matches!(
         catalog.handle().volume_location(Request::Lookup(thumb))?,
         Reply::Location(Some(_))

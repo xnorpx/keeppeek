@@ -48,11 +48,11 @@ impl Root {
         let file = create_owned_leaf(&self.directory, key)?;
         let identity = file_identity(&file)?;
         let owned = OwnedFile {
-            root: Self {
-                path: self.path.clone(),
-                directory: self.directory.try_clone()?,
-                identity: self.identity.clone(),
-            },
+            root: Self::from_parts(
+                self.path.clone(),
+                self.directory.try_clone()?,
+                self.identity.clone(),
+            ),
             key: key.to_owned(),
             file,
             identity,
@@ -98,11 +98,11 @@ impl Root {
             "owned file identity changed"
         );
         let owned = OwnedFile {
-            root: Self {
-                path: self.path.clone(),
-                directory: self.directory.try_clone()?,
-                identity: self.identity.clone(),
-            },
+            root: Self::from_parts(
+                self.path.clone(),
+                self.directory.try_clone()?,
+                self.identity.clone(),
+            ),
             key: key.to_owned(),
             file,
             identity: expected_identity.to_owned(),
@@ -201,11 +201,11 @@ impl Root {
             "recovery file length is outside its reservation"
         );
         let owned = OwnedFile {
-            root: Self {
-                path: self.path.clone(),
-                directory: self.directory.try_clone()?,
-                identity: self.identity.clone(),
-            },
+            root: Self::from_parts(
+                self.path.clone(),
+                self.directory.try_clone()?,
+                self.identity.clone(),
+            ),
             key: key.to_owned(),
             file,
             identity: expected_identity.to_owned(),
