@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { useOptionalAppearanceState } from '$lib/appearance-context';
 	import { useCapabilityState } from '$lib/capability-context';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount, tick, untrack } from 'svelte';
@@ -11,6 +12,8 @@
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
 	import PrivacyScheduleEditor from '$lib/components/PrivacyScheduleEditor.svelte';
 	import PrivacyStatus from '$lib/components/PrivacyStatus.svelte';
+	import RemoveCameraDialog from '$lib/components/RemoveCameraDialog.svelte';
+	import { Button } from '$lib/components/ui/button/index.js';
 	import MobileCameraPage, {
 		type MobileCameraMode,
 		type MobileRecentEvent
@@ -58,6 +61,7 @@
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SettingsIcon from '@lucide/svelte/icons/settings-2';
 	import SunIcon from '@lucide/svelte/icons/sun';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import XIcon from '@lucide/svelte/icons/x';
 
 	const REFRESH_INTERVAL_MS = 5_000;
@@ -100,6 +104,9 @@
 	let manufacturerDraft = $state('');
 	let manufacturerError = $state<string | null>(null);
 	let updatingManufacturer = $state(false);
+	let confirmRemoveOpen = $state(false);
+	let removingCamera = $state(false);
+	let removeCameraError = $state<string | null>(null);
 	let catalogUrl = $state<string | null>(null);
 	let catalogMatch = $state.raw<CameraCatalogCamera | null>(null);
 	let catalogInfo = $state.raw<CameraCatalogInfo | null>(null);
@@ -409,6 +416,9 @@
 		editingConfiguration = false;
 		editingPrivacy = false;
 		editingManufacturer = false;
+		confirmRemoveOpen = false;
+		removingCamera = false;
+		removeCameraError = null;
 		void loadCamera(id, controller.signal);
 		const timer = window.setInterval(() => {
 			if (document.visibilityState === 'visible') void refreshHealth(id);
@@ -751,6 +761,51 @@
 		manufacturerError = null;
 	}
 
+	function openRemoveCamera(): void {
+		if (!administrator || !cameraSettings || removingCamera) return;
+		removeCameraError = null;
+		confirmRemoveOpen = true;
+	}
+
+	function cancelRemoveCamera(): void {
+		if (removingCamera) return;
+		confirmRemoveOpen = false;
+		removeCameraError = null;
+	}
+
+	async function confirmRemoveCamera(): Promise<void> {
+		const target = cameraSettings;
+		const activeCameraId = cameraId;
+		if (!administrator || !target || removingCamera) return;
+		removingCamera = true;
+		removeCameraError = null;
+		try {
+			await controlClient.removeCamera(target.ip, target.configuration_revision);
+			if (cameraId !== activeCameraId) return;
+			confirmRemoveOpen = false;
+			await goto(resolve('/cameras'));
+		} catch (cause) {
+			if (cameraId !== activeCameraId) return;
+			if (cause instanceof ConfigurationRequestError) {
+				const current = await controlClient.getCameraSettings().catch(() => []);
+				if (cameraId !== activeCameraId) return;
+				cameraSettings =
+					current.find(
+						(candidate) => candidate.id === activeCameraId || candidate.ip === target.ip
+					) ??
+					(cause.currentRevision
+						? { ...target, configuration_revision: cause.currentRevision }
+						: target);
+				removeCameraError = `${cause.message} Latest configuration loaded — review and confirm removal again.`;
+			} else {
+				removeCameraError =
+					cause instanceof Error ? cause.message : 'Camera could not be removed.';
+			}
+		} finally {
+			if (cameraId === activeCameraId) removingCamera = false;
+		}
+	}
+
 	function applyManufacturer(manufacturer: string | null) {
 		const current = details;
 		if (!current || current.camera.id !== camera?.id) return;
@@ -1064,6 +1119,7 @@
 								</button>
 							{/if}
 						</div>
+						{@render removeCameraCard()}
 					{:else}
 						<div class="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm">
 							<p class="text-destructive" role="alert">
@@ -1783,7 +1839,46 @@
 						Capabilities were not reported by this camera.
 					</p>
 				{/if}
+				{@render removeCameraCard()}
 			</section>
 		{/snippet}
 	{/if}
 </div>
+
+{#snippet removeCameraCard()}
+	{#if administrator && cameraSettings}
+		<div class="mt-4 rounded-sm border border-destructive/30 bg-destructive/5 p-3">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="min-w-0 flex-1">
+					<h3 class="text-sm font-semibold text-foreground">Remove camera</h3>
+					<p class="mt-0.5 text-xs text-text-muted">
+						Stop live ingest and remove this camera from KeepPeek configuration. Existing
+						recordings stay on disk.
+					</p>
+				</div>
+				<Button
+					variant="destructive"
+					size="sm"
+					class="max-md:min-h-11"
+					data-remove-camera-trigger
+					disabled={savingConfiguration || savingPrivacy || savingRecordedAudio || removingCamera}
+					onclick={openRemoveCamera}
+				>
+					<Trash2Icon class="size-3.5" />
+					Remove camera
+				</Button>
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
+{#if confirmRemoveOpen && cameraSettings}
+	<RemoveCameraDialog
+		cameraName={camera?.name ?? cameraSettings.display_name ?? cameraSettings.ip}
+		cameraIp={cameraSettings.ip}
+		removing={removingCamera}
+		error={removeCameraError}
+		oncancel={cancelRemoveCamera}
+		onconfirm={() => void confirmRemoveCamera()}
+	/>
+{/if}
