@@ -56,6 +56,67 @@
 	}: Props = $props();
 
 	let mediaModeOverride = $state<{ key: string; mode: 'clip' | 'snapshot' } | null>(null);
+	let closeButton = $state<HTMLButtonElement | null>(null);
+	let drawerElement = $state<HTMLElement | null>(null);
+
+	function focusableControls(container: HTMLElement): HTMLElement[] {
+		return [
+			...container.querySelectorAll<HTMLElement>(
+				'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+			)
+		].filter((element) => {
+			const bounds = element.getBoundingClientRect();
+			return bounds.width > 0 && bounds.height > 0;
+		});
+	}
+
+	$effect(() => {
+		const container = drawerElement;
+		if (!container || paperFrame || !onclose) return;
+		const previous =
+			document.activeElement instanceof HTMLElement &&
+			!document.activeElement.closest('[data-event-detail]')
+				? document.activeElement
+				: null;
+		queueMicrotask(() => {
+			if (!container.isConnected) return;
+			if (!container.contains(document.activeElement)) {
+				closeButton?.focus({ preventScroll: true });
+			}
+		});
+		const onKeydown = (event: KeyboardEvent) => {
+			if (document.querySelector('dialog[open]') !== null) return;
+			if (event.key === 'Escape' && !event.defaultPrevented) {
+				event.preventDefault();
+				onclose();
+				return;
+			}
+			if (event.key !== 'Tab') return;
+			const controls = focusableControls(container);
+			if (controls.length === 0) return;
+			const first = controls[0]!;
+			const last = controls[controls.length - 1]!;
+			const active = document.activeElement;
+			if (event.shiftKey) {
+				if (!container.contains(active) || active === first) {
+					event.preventDefault();
+					last.focus();
+				}
+			} else if (!container.contains(active) || active === last) {
+				event.preventDefault();
+				first.focus();
+			}
+		};
+		window.addEventListener('keydown', onKeydown);
+		return () => {
+			window.removeEventListener('keydown', onKeydown);
+			queueMicrotask(() => {
+				if (!document.querySelector('[data-event-detail]') && previous?.isConnected) {
+					previous.focus({ preventScroll: true });
+				}
+			});
+		};
+	});
 	let unavailableClipKeys = $state.raw<ReadonlySet<string>>(new Set());
 	let eventMediaKey = $derived(`${record.camera.id}:${record.event.id}`);
 	let clipUnavailable = $derived(unavailableClipKeys.has(eventMediaKey));
@@ -156,6 +217,7 @@
 </script>
 
 <aside
+	bind:this={drawerElement}
 	data-event-detail={recordKey()}
 	class="z-[90] flex flex-col overflow-hidden border border-hairline-strong bg-surface {paperFrame
 		? 'h-[628px] w-[560px] shrink-0 rounded-lg'
@@ -177,6 +239,7 @@
 			REVISION {revisionLabel().toUpperCase()}
 		</span>
 		<button
+			bind:this={closeButton}
 			type="button"
 			class="grid size-11 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-8"
 			aria-label="Close event detail"
