@@ -190,6 +190,7 @@ import {
 	StoredMediaDeliverySchema,
 	StoredMediaQueryDeliverySchema,
 	StoredMediaQueryEndSchema,
+	StoredMediaMode,
 	StoredMediaQueryMessageSchema,
 	StoredMediaQueryPageSchema,
 	StoredMediaRangeSchema,
@@ -508,6 +509,7 @@ export type MockControlPeerOptions = {
 	eventMediaGates?: readonly Promise<void>[];
 	storedOpenGates?: readonly Promise<void>[];
 	storedSeekError?: string;
+	storedCommitPlaybackError?: string;
 	capabilityIds?: readonly string[];
 	exportJobs?: readonly ExportJobFixture[];
 	exportCreateResults?: readonly ExportJobFixture[];
@@ -2445,6 +2447,9 @@ export async function mockControlPeer(
 				return encodedOk(request.requestId, { case: 'storedMediaState', value: state });
 			}
 			if (action.case === 'setPlayback') {
+				if (options.storedCommitPlaybackError && action.value.mode === StoredMediaMode.PLAYBACK) {
+					return encodedError(request.requestId, options.storedCommitPlaybackError);
+				}
 				const current = storedCursors.get(action.value.storedMediaId);
 				if (!current) return encodedError(request.requestId, 'stored media cursor not found');
 				const state = create(StoredMediaStateSchema, {

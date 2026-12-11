@@ -21,6 +21,7 @@ async function mockKeepTimeline(
 		}[];
 		storedEvents?: NonNullable<Parameters<typeof mockControlPeer>[1]>['storedEvents'];
 		storedSeekError?: string;
+		storedCommitPlaybackError?: string;
 		mainEncoding?: string;
 		emitLoadedData?: boolean;
 	} = {}
@@ -87,6 +88,7 @@ async function mockKeepTimeline(
 		cameras,
 		storedOpenGates: options.storedOpenGates,
 		storedSeekError: options.storedSeekError,
+		storedCommitPlaybackError: options.storedCommitPlaybackError,
 		storedRanges: [
 			{
 				sourceId: 'front-door',
@@ -807,4 +809,29 @@ test('sizes quality selector cleanly next to refresh without overlap at desktop 
 	expect(qualityBox).not.toBeNull();
 	expect(refreshBox).not.toBeNull();
 	expect(qualityBox!.x + qualityBox!.width).toBeLessThanOrEqual(refreshBox!.x + 0.5);
+});
+
+test('clears scrubbing and surfaces an error without pageerror when commitPlayback rejects after scrub', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 840 });
+	const pageErrors: Error[] = [];
+	page.on('pageerror', (error) => pageErrors.push(error));
+	await mockKeepTimeline(page, { storedCommitPlaybackError: 'Stored playback cursor expired.' });
+	await page.goto(`/keep?camera=front-door&stream=main&date=${date}`);
+
+	const playhead = page.getByRole('button', { name: /Playback position at/i });
+	await expect(playhead).toBeVisible();
+	const bounds = await playhead.boundingBox();
+	if (!bounds) throw new Error('Timeline playhead has no bounds');
+	const pointerX = bounds.x + bounds.width / 2;
+	const pointerY = bounds.y + bounds.height / 2;
+	await page.mouse.move(pointerX, pointerY);
+	await page.mouse.down();
+	await page.mouse.move(pointerX, pointerY + 100, { steps: 10 });
+	await page.mouse.up();
+
+	await expect(page.getByText('Stored playback cursor expired.')).toBeVisible();
+	await expect(page.locator('[data-cold-seek]')).toHaveCount(0);
+	expect(pageErrors).toEqual([]);
 });
