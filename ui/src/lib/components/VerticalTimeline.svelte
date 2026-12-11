@@ -598,12 +598,12 @@
 	<div
 		class="{mobileFrame && !paperFrame
 			? 'hidden'
-			: 'flex'} shrink-0 [scrollbar-width:none] items-center gap-1.5 overflow-x-auto border-b border-hairline [&::-webkit-scrollbar]:hidden {paperFrame
-			? 'h-[46px] w-[395px] justify-between px-[18px]'
-			: 'h-11 px-3'}"
+			: 'flex'} shrink-0 [scrollbar-width:none] items-center overflow-x-auto border-b border-hairline [&::-webkit-scrollbar]:hidden {paperFrame
+			? 'h-[46px] w-[395px] justify-between gap-1.5 px-[18px]'
+			: 'h-11 gap-1 px-2.5'}"
 		aria-label="Timeline event filters"
 	>
-		<div class="flex gap-1.5">
+		<div class="flex {paperFrame ? 'gap-1.5' : 'gap-1'}">
 			{#each filterPills as filter (filter)}
 				{@const supported = supportedTimelineFilters ? supportedTimelineFilters.has(filter) : true}
 				{@const label = filterLabel(filter)}
@@ -611,8 +611,9 @@
 					type="button"
 					disabled={!supported}
 					title={supported ? undefined : `${label} is not available on this camera`}
-					class="h-6 shrink-0 rounded-full border px-2.5 text-2xs font-medium {activeEventFilter ===
-					filter
+					class="h-6 shrink-0 rounded-full border text-2xs font-medium {paperFrame
+						? 'px-2.5'
+						: 'px-2'} {activeEventFilter === filter
 						? 'border-primary bg-primary text-on-primary'
 						: 'border-hairline-strong text-text-muted hover:text-foreground'} focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-text-muted"
 					aria-pressed={activeEventFilter === filter}

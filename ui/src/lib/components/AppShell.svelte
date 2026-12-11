@@ -954,14 +954,14 @@
 						<span class="hidden text-sm font-semibold md:inline">{currentRoute.label}</span>
 						<a
 							href={resolve('/settings#runtime-profiles')}
-							class="ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-sm border border-border px-2.5 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0 md:min-w-16 md:px-2"
+							class="ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-sm border border-border px-2.5 py-1 text-center text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0 md:min-w-16 md:px-2"
 							aria-label="Active camera profile {shellProfileLabel}; {shellDegradedCameras === null
 								? 'application status pending'
 								: `${shellDegradedCameras} cameras degraded`}"
 						>
-							{shellProfileLabel}
+							<span>{shellProfileLabel}</span>
 							{#if shellDegradedCameras !== null && shellDegradedCameras > 0}
-								<span class="text-live-text"> · degraded</span>
+								<span class="text-live-text">· degraded</span>
 							{/if}
 						</a>
 						<span

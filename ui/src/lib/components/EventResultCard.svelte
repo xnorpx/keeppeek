@@ -108,7 +108,7 @@
 		? 'flex h-full flex-1 flex-col gap-2 rounded-lg p-2'
 		: mobileVariant === 'hero'
 			? 'rounded-md max-md:h-64 max-md:p-0 md:p-2'
-			: 'rounded-md max-md:grid max-md:h-[78px] max-md:grid-cols-[86px_minmax(0,1fr)] max-md:items-center max-md:gap-2.5 max-md:p-2.5 md:p-2'} {selected
+			: 'rounded-md max-md:grid max-md:min-h-[78px] max-md:grid-cols-[86px_minmax(0,1fr)] max-md:items-center max-md:gap-2.5 max-md:p-2.5 md:p-2'} {selected
 		? paperFrame
 			? 'border-2 border-primary'
 			: 'border-primary'

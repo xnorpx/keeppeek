@@ -67,4 +67,26 @@ describe('CameraFleetRow', () => {
 		await expect.element(page.getByText('person', { exact: true })).toBeVisible();
 		await desktopView.unmount();
 	});
+
+	it('fits full UTC lastEvent timestamps in the desktop lane without horizontal truncation', async () => {
+		await page.viewport(1440, 900);
+		const view = await render(CameraFleetRow, {
+			props: {
+				camera,
+				presentation,
+				selected: false,
+				tabindex: 0,
+				lastEvent: { label: 'motion', timestampMs: Date.UTC(2026, 11, 9, 23, 46, 0) },
+				onselect: vi.fn(),
+				onfocus: vi.fn(),
+				onkeydown: vi.fn()
+			}
+		});
+
+		const timestampLocator = page.getByText('2026-12-09 23:46 UTC', { exact: true });
+		await expect.element(timestampLocator).toBeVisible();
+		const timestamp = timestampLocator.element() as HTMLElement;
+		expect(timestamp.scrollWidth).toBeLessThanOrEqual(timestamp.clientWidth);
+		await view.unmount();
+	});
 });

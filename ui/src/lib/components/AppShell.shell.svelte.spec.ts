@@ -18,6 +18,7 @@ const peerHooks = vi.hoisted(() => ({
 		longEnabledWarningActive: boolean;
 		longEnabledWarningSilenced: boolean;
 	}) => {},
+	emitProfile: (_id: string | null, _degraded: number) => {},
 	health: null as ServerHealthResponse | null
 }));
 
@@ -56,7 +57,12 @@ vi.mock('$lib/control-context', () => ({
 		closeOnPageHide: () => {},
 		getHealth: async () => peerHooks.health,
 		getCameras: async () => [],
-		runtimeProfiles: { watchShellProfile: async () => ({ close: async () => {} }) },
+		runtimeProfiles: {
+			watchShellProfile: async (callback: typeof peerHooks.emitProfile) => {
+				peerHooks.emitProfile = callback;
+				return { close: async () => {} };
+			}
+		},
 		externalAuthentication: { error: null }
 	}),
 	useControlClient: vi.fn()
@@ -314,6 +320,29 @@ describe('AppShell route headers, active states, and banner contrast', () => {
 		});
 		await tick();
 		await expect.element(page.getByText('[mcp].allow_camera_debugging is enabled')).toBeVisible();
+		await view.unmount();
+	});
+
+	it('separates the active runtime profile name from the degraded suffix in flex layout', async () => {
+		routeState.url = new URL('http://localhost/settings/logs');
+		const view = await render(AppShell, { props: { children: slotSnippet() } });
+		peerHooks.emitAccess({
+			status: 'authenticated',
+			session: adminSession(),
+			generation: 4,
+			message: null
+		});
+		peerHooks.emitProfile('Base', 2);
+		await tick();
+
+		const badge = view.container.querySelector<HTMLAnchorElement>(
+			'a[href="/settings#runtime-profiles"]'
+		);
+		expect(badge).not.toBeNull();
+		const spans = [...badge!.querySelectorAll<HTMLSpanElement>('span')];
+		expect(spans.map((span) => span.textContent)).toEqual(['Base', '· degraded']);
+		const gapPx = spans[1]!.getBoundingClientRect().left - spans[0]!.getBoundingClientRect().right;
+		expect(gapPx).toBeGreaterThanOrEqual(2);
 		await view.unmount();
 	});
 });

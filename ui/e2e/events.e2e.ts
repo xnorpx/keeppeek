@@ -489,6 +489,11 @@ test('keeps mixed Event cards and detail usable at the authored mobile viewport'
 	await page.goto(`/events?date=${eventDate}`);
 
 	await expect(page.locator('[data-event-card]')).toHaveCount(5);
+	expect(
+		await page
+			.locator('[data-event-card]')
+			.evaluateAll((cards) => cards.every((card) => card.scrollHeight <= card.clientHeight + 1))
+	).toBe(true);
 	await expect(page.getByLabel('Event filters')).toBeVisible();
 	await expect(page.getByLabel('From (UTC)')).toBeHidden();
 	const filterToggle = page.getByRole('button', { name: /Filters/ });

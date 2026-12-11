@@ -1371,7 +1371,7 @@
 					</div>
 					<dl class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-x-5 gap-y-2 text-xs">
 						<dt class="text-muted-foreground">Manufacturer</dt>
-						<dd class="flex min-w-0 justify-end gap-1">
+						<dd class="flex min-w-0 items-center justify-end gap-1">
 							{#if editingManufacturer}
 								<input
 									class="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-right text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
