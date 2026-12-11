@@ -12,7 +12,7 @@ const mockState = vi.hoisted(() => ({
 	details: null as CameraDetailsResponse | null,
 	settings: [] as CameraSettings[],
 	goto: vi.fn(async () => undefined),
-	removeCamera: vi.fn(async () => undefined),
+	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined),
 	track: null as null | {
 		cameraId: string;
 		status: 'queued' | 'connecting' | 'live' | 'unavailable';

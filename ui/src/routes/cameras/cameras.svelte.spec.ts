@@ -11,7 +11,7 @@ const mockState = vi.hoisted(() => ({
 	cameras: [] as CameraListItem[],
 	health: null as ServerHealthResponse | null,
 	settings: [] as CameraSettings[],
-	removeCamera: vi.fn(async () => undefined)
+	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined)
 }));
 
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
