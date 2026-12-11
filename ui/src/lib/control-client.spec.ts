@@ -4942,3 +4942,201 @@ describe('ControlClient', () => {
 		await client.close();
 	});
 });
+
+describe('ControlClient reliable-data rejection safety', () => {
+	async function trackUnhandledRejections(run: () => Promise<void>): Promise<unknown[]> {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on('unhandledRejection', onUnhandled);
+		try {
+			await run();
+		} finally {
+			process.off('unhandledRejection', onUnhandled);
+		}
+		return unhandled;
+	}
+
+	async function connectedClientWithDroppedSend(
+		dropCases: ReadonlySet<string>
+	): Promise<{ client: ControlClient; control: FakeDataChannel }> {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'session-unhandled-safety',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+		await client.getCameras();
+		const control = FakePeerConnection.latest?.channels.find(
+			(channel) => channel.label === 'control-channel'
+		);
+		if (!control) throw new Error('expected control-channel');
+		const sendOriginal = control.send.bind(control);
+		vi.spyOn(control, 'send').mockImplementation((data) => {
+			const bytes =
+				data instanceof ArrayBuffer
+					? new Uint8Array(data)
+					: new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+			const envelope = fromBinary(ControlEnvelopeSchema, bytes);
+			if (
+				envelope.message.case === 'request' &&
+				dropCases.has(envelope.message.value.command.case ?? '')
+			) {
+				return;
+			}
+			sendOriginal(data);
+		});
+		return { client, control };
+	}
+
+	it.each([
+		{
+			name: 'queryStoredTimeline',
+			dropCase: 'storedMediaCommand',
+			invoke: (client: ControlClient, signal?: AbortSignal) =>
+				client.queryStoredTimeline({
+					sourceIds: ['front-door'],
+					startMs: Date.parse('2026-08-20T00:00:00Z'),
+					endMs: Date.parse('2026-08-20T02:00:00Z'),
+					includeEvents: false,
+					includeAttachments: false,
+					signal
+				})
+		},
+		{
+			name: 'fetchEventPreviewKeyframe',
+			dropCase: 'eventSearchCommand',
+			invoke: (client: ControlClient, signal?: AbortSignal) =>
+				client.fetchEventPreviewKeyframe(
+					{
+						sourceId: 'front-door',
+						streamId: 'main',
+						recordingId: 'rec-1',
+						fragmentSequence: 1n,
+						eventTimeMs: 1_000,
+						fragmentStartMs: 1_000,
+						byteLength: 1024
+					},
+					signal
+				)
+		},
+		{
+			name: 'fetchTimelapseSampleWindow',
+			dropCase: 'storedMediaCommand',
+			invoke: (client: ControlClient, signal?: AbortSignal) =>
+				client.fetchTimelapseSampleWindow({
+					sourceId: 'front-door',
+					streamId: 'main',
+					sampleToken: new Uint8Array([1, 2, 3]),
+					signal
+				})
+		},
+		{
+			name: 'downloadExport',
+			dropCase: 'exportCommand',
+			invoke: (client: ControlClient) => client.downloadExport('export-1')
+		}
+	])(
+		'does not leak unhandled rejections when $name loses the channel before request settlement',
+		async ({ dropCase, invoke }) => {
+			const unhandled = await trackUnhandledRejections(async () => {
+				const { client, control } = await connectedClientWithDroppedSend(new Set([dropCase]));
+				const pending = invoke(client);
+				const assertion = expect(pending).rejects.toThrow();
+				await Promise.resolve();
+				await Promise.resolve();
+				control.close();
+				await assertion;
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				await client.close();
+			});
+			expect(unhandled).toEqual([]);
+		}
+	);
+
+	it.each([
+		{
+			name: 'queryStoredTimeline',
+			dropCase: 'storedMediaCommand',
+			invoke: (client: ControlClient) =>
+				client.queryStoredTimeline({
+					sourceIds: ['front-door'],
+					startMs: Date.parse('2026-08-20T00:00:00Z'),
+					endMs: Date.parse('2026-08-20T02:00:00Z'),
+					includeEvents: false,
+					includeAttachments: false
+				})
+		},
+		{
+			name: 'fetchEventPreviewKeyframe',
+			dropCase: 'eventSearchCommand',
+			invoke: (client: ControlClient) =>
+				client.fetchEventPreviewKeyframe({
+					sourceId: 'front-door',
+					streamId: 'main',
+					recordingId: 'rec-1',
+					fragmentSequence: 1n,
+					eventTimeMs: 1_000,
+					fragmentStartMs: 1_000,
+					byteLength: 1024
+				})
+		},
+		{
+			name: 'fetchTimelapseSampleWindow',
+			dropCase: 'storedMediaCommand',
+			invoke: (client: ControlClient) =>
+				client.fetchTimelapseSampleWindow({
+					sourceId: 'front-door',
+					streamId: 'main',
+					sampleToken: new Uint8Array([1, 2, 3])
+				})
+		},
+		{
+			name: 'downloadExport',
+			dropCase: 'exportCommand',
+			invoke: (client: ControlClient) => client.downloadExport('export-timeout')
+		}
+	])(
+		'does not leak unhandled rejections when $name times out before request settlement',
+		async ({ dropCase, invoke }) => {
+			const unhandled = await trackUnhandledRejections(async () => {
+				const { client } = await connectedClientWithDroppedSend(new Set([dropCase]));
+				vi.useFakeTimers();
+				const pending = invoke(client);
+				const assertion = expect(pending).rejects.toThrow();
+				await vi.advanceTimersByTimeAsync(125_000);
+				await assertion;
+				vi.useRealTimers();
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				await client.close();
+			});
+			expect(unhandled).toEqual([]);
+		}
+	);
+
+	it('does not leak unhandled rejections when fetchTimelapseSampleWindow is aborted before channel close', async () => {
+		const unhandled = await trackUnhandledRejections(async () => {
+			const { client, control } = await connectedClientWithDroppedSend(
+				new Set(['storedMediaCommand'])
+			);
+			const ac = new AbortController();
+			const pending = client.fetchTimelapseSampleWindow({
+				sourceId: 'front-door',
+				streamId: 'main',
+				sampleToken: new Uint8Array([1, 2, 3]),
+				signal: ac.signal
+			});
+			const assertion = expect(pending).rejects.toThrow();
+			await Promise.resolve();
+			await Promise.resolve();
+			ac.abort();
+			control.close();
+			await assertion;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			await client.close();
+		});
+		expect(unhandled).toEqual([]);
+	});
+});

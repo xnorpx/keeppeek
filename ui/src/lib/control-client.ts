@@ -1669,6 +1669,8 @@ export class ControlClient {
 				timeout
 			});
 		});
+		// Pre-attach rejection handler because this.request may fail after completed already rejected.
+		void completed.catch(() => undefined);
 		let awaitingDelivery = false;
 		let aborted = false;
 		const abort = () => {
@@ -2099,6 +2101,8 @@ export class ControlClient {
 				timeout
 			});
 		});
+		// Pre-attach rejection handler because this.request may fail after completed already rejected.
+		void completed.catch(() => undefined);
 		const onAbort = () => {
 			const pending = this.#timelapseTransfers.get(transferId);
 			if (pending) {
@@ -2215,6 +2219,8 @@ export class ControlClient {
 				timeout
 			});
 		});
+		// Pre-attach rejection handler because this.request may fail after completed already rejected.
+		void completed.catch(() => undefined);
 		try {
 			const command = create(ExportCommandSchema, {
 				action: {
@@ -3062,6 +3068,8 @@ export class ControlClient {
 				timeout
 			});
 		});
+		// Pre-attach rejection handler because this.request may fail after completed already rejected.
+		void completed.catch(() => undefined);
 		let awaitingDelivery = false;
 		let aborted = false;
 		const abort = () => {
