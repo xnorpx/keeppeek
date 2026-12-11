@@ -4,6 +4,7 @@
 	import type { CameraListItem } from '$lib/types';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 
 	type Props = {
 		camera: CameraListItem;
@@ -16,6 +17,7 @@
 		onselect: (selected: boolean) => void;
 		onfocus: () => void;
 		onkeydown: (event: KeyboardEvent) => void;
+		onremove?: () => void;
 	};
 
 	let {
@@ -28,7 +30,8 @@
 		lastEvent = null,
 		onselect,
 		onfocus,
-		onkeydown
+		onkeydown,
+		onremove
 	}: Props = $props();
 
 	let label = $derived(camera.name ?? camera.id);
@@ -78,7 +81,11 @@
 	data-fleet-row-height="56"
 	class="h-14 border-b border-hairline text-xs"
 >
-	<div class="grid h-full grid-cols-[44px_12px_minmax(0,1fr)_44px] items-center md:hidden">
+	<div
+		class="grid h-full items-center md:hidden {!paperFrame && onremove
+			? 'grid-cols-[44px_12px_minmax(0,1fr)_44px_44px]'
+			: 'grid-cols-[44px_12px_minmax(0,1fr)_44px]'}"
+	>
 		<label class="relative grid size-11 cursor-pointer place-items-center">
 			<input
 				type="checkbox"
@@ -109,6 +116,18 @@
 				</span>
 			</a>
 		</div>
+		{#if !paperFrame && onremove}
+			<button
+				type="button"
+				data-fleet-remove={camera.id}
+				class="grid size-11 place-items-center text-text-faint hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				aria-label={`Remove ${label}`}
+				title={`Remove ${label}`}
+				onclick={onremove}
+			>
+				<Trash2Icon class="size-4" />
+			</button>
+		{/if}
 		<a
 			href={cameraHref}
 			class="grid size-11 place-items-center text-text-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -120,7 +139,7 @@
 	<div
 		class="hidden h-full items-center md:grid {paperFrame
 			? 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_80px]'
-			: 'grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px]'}"
+			: 'grid-cols-[32px_20px_250px_140px_256px_150px_140px_120px_110px_96px]'}"
 	>
 		<div>
 			<input
@@ -200,7 +219,7 @@
 				<p class="text-2xs text-text-faint">Not reported</p>
 			{/if}
 		</div>
-		<div class="flex justify-end pr-2">
+		<div class="flex items-center justify-end gap-1 pr-2">
 			{#if !batterySleeping && presentation.state !== 'healthy' && presentation.state !== 'starting'}
 				<a
 					href={resolve('/system-health/camera/[cameraId]', { cameraId: camera.id })}
@@ -216,6 +235,18 @@
 				>
 					<ChevronRightIcon class="size-3.5" />
 				</a>
+			{/if}
+			{#if !paperFrame && onremove}
+				<button
+					type="button"
+					data-fleet-remove={camera.id}
+					class="grid size-7 shrink-0 place-items-center rounded-sm text-text-faint hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					aria-label={`Remove ${label}`}
+					title={`Remove ${label}`}
+					onclick={onremove}
+				>
+					<Trash2Icon class="size-3.5" />
+				</button>
 			{/if}
 		</div>
 	</div>
