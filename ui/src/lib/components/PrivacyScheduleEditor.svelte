@@ -25,7 +25,8 @@
 		onsave
 	}: Props = $props();
 	let form = $state<PrivacySchedule>(copySchedule(null));
-	let loadedSchedule = $state<PrivacySchedule | null>(null);
+	// Track the last seen prop reference outside $state so plain schedule objects are not wrapped in a proxy.
+	let loadedSchedule: PrivacySchedule | null = null;
 	let validationError = $state<string | null>(null);
 	let overrideEnabled = $state(false);
 	let overrideReason = $state('');
