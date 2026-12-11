@@ -108,7 +108,7 @@
 		? 'flex h-full flex-1 flex-col gap-2 rounded-lg p-2'
 		: mobileVariant === 'hero'
 			? 'rounded-md max-md:h-64 max-md:p-0 md:p-2'
-			: 'rounded-md max-md:grid max-md:min-h-[78px] max-md:grid-cols-[86px_minmax(0,1fr)] max-md:items-center max-md:gap-2.5 max-md:p-2.5 md:p-2'} {selected
+			: 'rounded-md max-md:grid max-md:h-[78px] max-md:grid-cols-[86px_minmax(0,1fr)] max-md:items-center max-md:gap-2.5 max-md:px-2.5 max-md:py-1 md:p-2'} {selected
 		? paperFrame
 			? 'border-2 border-primary'
 			: 'border-primary'
@@ -165,19 +165,41 @@
 		</p>
 	{:else}
 		<div
-			class="space-y-1 {mobileVariant === 'hero'
-				? 'max-md:h-[104px] max-md:px-3 max-md:py-2.5'
-				: 'max-md:min-w-0 max-md:p-0'} md:px-1 md:pt-2 md:pb-1"
+			class="{mobileVariant === 'hero'
+				? 'space-y-1 max-md:h-[104px] max-md:px-3 max-md:py-2.5'
+				: 'max-md:min-w-0 max-md:space-y-0.5 max-md:p-0 md:space-y-1'} md:px-1 md:pt-2 md:pb-1"
 		>
 			<time
 				datetime={new Date(record.event.start_time_ms).toISOString()}
-				class="block font-mono text-2xs text-text-muted tabular-nums"
+				class="block truncate font-mono text-2xs text-text-muted tabular-nums {mobileVariant ===
+				'row'
+					? 'max-md:leading-[13px]'
+					: ''}"
 			>
 				{eventTimeFormatter.format(new Date(record.event.start_time_ms))}
 			</time>
-			<p class="truncate text-sm font-medium">{eventLabel()}</p>
-			<p class="truncate text-xs text-text-muted">{cameraLabel()}</p>
-			<p class="font-mono text-2xs tracking-caps text-text-faint uppercase">{sourceLabel()}</p>
+			<p
+				class="truncate text-sm font-medium {mobileVariant === 'row'
+					? 'max-md:leading-[17px]'
+					: ''}"
+			>
+				{eventLabel()}
+			</p>
+			<p
+				class="truncate text-xs text-text-muted {mobileVariant === 'row'
+					? 'max-md:leading-[15px]'
+					: ''}"
+			>
+				{cameraLabel()}
+			</p>
+			<p
+				class="truncate font-mono text-2xs tracking-caps text-text-faint uppercase {mobileVariant ===
+				'row'
+					? 'max-md:leading-[13px]'
+					: ''}"
+			>
+				{sourceLabel()}
+			</p>
 		</div>
 	{/if}
 </button>
