@@ -1242,3 +1242,47 @@ it('ignores loadeddata/canplay from the previous camera while the next camera op
 		frontDoorCursor.dispose();
 	}
 });
+
+it('exposes accessible labels on Keep date, day navigation, refresh, and initial loading status', async () => {
+	const original = window.location.pathname + window.location.search;
+	const pendingDates = (() => {
+		let resolve!: (dates: string[]) => void;
+		const promise = new Promise<string[]>((res) => {
+			resolve = res;
+		});
+		return { promise, resolve };
+	})();
+	context.control.mockReturnValue({
+		onCapabilities: (listener: (values: string[]) => void) => {
+			listener(['keeppeek.stored-media']);
+			return () => {};
+		},
+		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
+			listener({ status: 'authenticated', session: null });
+			return () => {};
+		},
+		getCameras: async () => [
+			{ id: 'front-door', name: 'Front Door', profiles: [{ stream: 'sub', encoding: 'H264' }] }
+		],
+		getHealth: async () => null,
+		getRecordingDates: async () => pendingDates.promise,
+		getRecordingsInRange: async () => [{ segments: [], events: [] }],
+		queryStoredTimeline: async () => ({ ranges: [], events: [] }),
+		openStoredMedia: vi.fn()
+	});
+	try {
+		await page.viewport(1280, 800);
+		window.history.replaceState(null, '', '/keep?camera=front-door&stream=sub');
+		const view = await render(Keep);
+		await expect.element(page.getByRole('status', { name: 'Loading recordings' })).toBeVisible();
+		pendingDates.resolve(['2026-10-15']);
+		await expect.element(page.getByRole('combobox', { name: 'Recording date' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Previous recorded day' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Next recorded day' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Refresh recordings' })).toBeVisible();
+		await view.unmount();
+	} finally {
+		pendingDates.resolve([]);
+		window.history.replaceState(null, '', original);
+	}
+});

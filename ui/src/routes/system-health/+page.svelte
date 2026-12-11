@@ -994,7 +994,7 @@
 														>{formatAge(stream.report_age_ms)}
 														<p class="text-2xs">
 															Recording {stream.dimensions?.recording_requested === false
-																? 'Not requested'
+																? 'not requested'
 																: evidenceLabel(stream.dimensions?.recording_progressing)}
 														</p></td
 													>

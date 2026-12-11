@@ -381,7 +381,43 @@ describe('SystemHealthPage 64-bit session keys and responsive overview', () => {
 			row.textContent?.includes('Argus Solar')
 		);
 		expect(argusRow?.textContent).toContain('Sleeping');
-
+		const healthWithStream = structuredClone(healthFixture.value!);
+		healthWithStream.cameras[0]!.streams = [
+			{
+				type: 'video_main',
+				codec: 'h264',
+				resolution: '1920x1080',
+				fps: 15,
+				expected_fps: 15,
+				kbps: 1_200,
+				updated_at_ms: 1,
+				report_age_ms: 20,
+				dimensions: {
+					expected: true,
+					transport_connected: true,
+					report_fresh: true,
+					report_freshness_threshold_ms: 5_000,
+					frames_fresh: true,
+					frame_freshness_threshold_ms: 5_000,
+					decodable: true,
+					keyframe_freshness_threshold_ms: 10_000,
+					recent_reconnects: 0,
+					recent_drops: 0,
+					recent_errors: 0,
+					recording_requested: false,
+					recording_progressing: false,
+					recording_progress_age_ms: null,
+					session_duration_ms: 10_000,
+					recorded_duration_ms: 0
+				}
+			}
+		];
 		await view.unmount();
+
+		healthFixture.value = healthWithStream;
+		const streamView = await render(SystemHealthPage);
+		await expect.element(page.getByText('Recording not requested', { exact: true })).toBeVisible();
+
+		await streamView.unmount();
 	});
 });

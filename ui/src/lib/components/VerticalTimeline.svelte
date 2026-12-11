@@ -577,6 +577,7 @@
 					variant="ghost"
 					size="icon-sm"
 					title="Zoom timeline out"
+					aria-label="Zoom timeline out"
 					disabled={zoomIndex === 0}
 					onclick={() => void zoom(-1)}
 				>
@@ -586,6 +587,7 @@
 					variant="ghost"
 					size="icon-sm"
 					title="Zoom timeline in"
+					aria-label="Zoom timeline in"
 					disabled={zoomIndex === ZOOM_LEVELS.length - 1}
 					onclick={() => void zoom(1)}
 				>
@@ -627,14 +629,16 @@
 			<div class="flex items-center gap-2.5">
 				<button
 					type="button"
-					class="grid size-4 place-items-center text-text-muted"
+					class="grid size-4 place-items-center text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 					title="Zoom timeline in"
+					aria-label="Zoom timeline in"
 					onclick={() => void zoom(1)}><ZoomInIcon class="size-3.5" /></button
 				>
 				<button
 					type="button"
-					class="grid size-4 place-items-center text-text-muted"
+					class="grid size-4 place-items-center text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 					title="Zoom timeline out"
+					aria-label="Zoom timeline out"
 					onclick={() => void zoom(-1)}><ZoomOutIcon class="size-3.5" /></button
 				>
 			</div>

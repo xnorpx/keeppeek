@@ -3582,6 +3582,7 @@
 								size="icon"
 								class="size-11 md:size-9"
 								title="Previous recorded day"
+								aria-label="Previous recorded day"
 								disabled={!olderDate}
 								onclick={() => olderDate && changeDate(olderDate)}
 							>
@@ -3590,8 +3591,10 @@
 							<label
 								class="relative flex h-11 min-w-0 flex-1 items-center gap-2 border-x px-2 md:h-[2.125rem]"
 							>
+								<span class="sr-only">Recording date</span>
 								<CalendarDaysIcon class="size-4 text-muted-foreground" />
 								<select
+									aria-label="Recording date"
 									value={selectedDate}
 									disabled={dates.length === 0}
 									class="min-w-0 flex-1 appearance-none bg-background px-1 text-sm whitespace-nowrap text-foreground outline-none md:text-xs"
@@ -3607,6 +3610,7 @@
 								size="icon"
 								class="size-11 md:size-9"
 								title="Next recorded day"
+								aria-label="Next recorded day"
 								disabled={!newerDate}
 								onclick={() => newerDate && changeDate(newerDate)}
 							>
@@ -3639,6 +3643,7 @@
 						size="icon"
 						class="size-11 md:size-9"
 						title="Refresh recordings"
+						aria-label="Refresh recordings"
 						disabled={!cameraId || loading}
 						onclick={() =>
 							void loadRecordings(selectedDate || undefined, undefined, playbackIntent())}
@@ -3665,9 +3670,12 @@
 				{@render playbackMessages()}
 			{/if}
 			{#if loading && segments.length === 0 && selected === null}
-				<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
-					<Skeleton class="aspect-video w-full rounded-md" />
-					<Skeleton class="h-[34rem] w-full rounded-md" />
+				<div role="status" aria-label="Loading recordings">
+					<span class="sr-only">Loading recordings…</span>
+					<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+						<Skeleton class="aspect-video w-full rounded-md" />
+						<Skeleton class="h-[34rem] w-full rounded-md" />
+					</div>
 				</div>
 			{:else if mode === 'stories'}
 				<KeepStories

@@ -2,7 +2,9 @@ import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
-import type { MobileCameraWizardStage } from './MobileAddCameraWizard.svelte';
+import MobileAddCameraWizard, {
+	type MobileCameraWizardStage
+} from './MobileAddCameraWizard.svelte';
 import Board25MobileAddCameraStory from '../../../visual-harness/stories/Board25MobileAddCameraStory.svelte';
 
 async function renderStage(stage: MobileCameraWizardStage) {
@@ -57,5 +59,51 @@ describe('Board 25 mobile Add Camera stories', () => {
 		await expect.element(page.getByRole('button', { name: 'Save camera' })).toBeVisible();
 		expect(frame.textContent).toContain('Saving is the first configuration write.');
 		expect(frame.textContent).not.toContain('Connection and both streams passed.');
+	});
+
+	it('sizes interactive mobile sign-in inputs to at least 44px height', async () => {
+		await page.viewport(390, 844);
+		const view = await render(MobileAddCameraWizard, {
+			props: {
+				stage: 'find-connect',
+				draft: {
+					ip: '192.168.1.71',
+					displayName: 'Side Gate',
+					username: 'admin',
+					password: '',
+					defaultUsernameConfigured: false,
+					defaultPasswordConfigured: false,
+					onvifPort: '8000',
+					httpPort: '80',
+					mainRtspUrl: '',
+					subRtspUrl: '',
+					backend: 'reo-proto',
+					transport: 'tcp',
+					recordGenericMotionEvents: false,
+					recordingMode: 'event-boost',
+					eventRecordingDurationSeconds: '60',
+					eventPreRecordingDurationSeconds: '0',
+					eventRecordingStream: 'main',
+					discoveryEvidence: null
+				},
+				discovered: [],
+				selectedCatalogCamera: null,
+				catalogInfo: null,
+				subnetPrefixes: '192.168.1',
+				manualAddress: '',
+				discovering: false,
+				discoveryElapsedMs: 0,
+				discoveryAttempted: false,
+				error: null,
+				saving: false,
+				streamResolution: 'unresolved',
+				catalogStreamsApplied: false
+			}
+		});
+		const usernameInput = page.getByLabelText('Username').element() as HTMLElement;
+		const passwordInput = page.getByLabelText('Password').element() as HTMLElement;
+		expect(usernameInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+		expect(passwordInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+		await view.unmount();
 	});
 });
