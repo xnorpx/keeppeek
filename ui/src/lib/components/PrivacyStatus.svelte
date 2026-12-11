@@ -31,9 +31,9 @@
 	>
 		<div class="flex items-start gap-3">
 			{#if status.active}
-				<ShieldAlertIcon class="mt-0.5 size-5 shrink-0 text-amber-700" aria-hidden="true" />
+				<ShieldAlertIcon class="mt-0.5 size-5 shrink-0 text-activity" aria-hidden="true" />
 			{:else}
-				<ShieldCheckIcon class="mt-0.5 size-5 shrink-0 text-emerald-700" aria-hidden="true" />
+				<ShieldCheckIcon class="mt-0.5 size-5 shrink-0 text-healthy" aria-hidden="true" />
 			{/if}
 			<div class="min-w-0 flex-1">
 				<div class="flex flex-wrap items-baseline justify-between gap-2">

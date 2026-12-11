@@ -94,6 +94,9 @@ describe('McpAccessPanel', () => {
 
 		await expect.element(page.getByTestId('mcp-panel-long-enabled-warning')).toBeVisible();
 		await expect.element(page.getByTestId('mcp-enabled-duration')).toHaveTextContent('9 days');
+		const warningEl = page.getByTestId('mcp-panel-long-enabled-warning').element();
+		expect(warningEl.querySelector('svg.text-activity')).not.toBeNull();
+		expect(warningEl.querySelector('svg.text-amber-500')).toBeNull();
 
 		await page.getByRole('button', { name: /Silence warning/i }).click();
 		expect(controller.silenceLongEnabledWarning).toHaveBeenCalledWith('rev-1');

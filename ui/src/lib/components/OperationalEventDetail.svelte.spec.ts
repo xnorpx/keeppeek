@@ -6,7 +6,7 @@ import OperationalEventDetail from './OperationalEventDetail.svelte';
 describe('OperationalEventDetail', () => {
 	it('shows durable outage evidence and recovery details', async () => {
 		const onclose = vi.fn();
-		await render(OperationalEventDetail, {
+		const view = await render(OperationalEventDetail, {
 			props: {
 				event: {
 					id: 'operational-1',
@@ -44,6 +44,12 @@ describe('OperationalEventDetail', () => {
 		await expect.element(page.getByText('Interrupted', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('Recording writer', { exact: true })).toBeVisible();
 		await expect.element(page.getByText(/recording_not_progressing/)).toBeVisible();
+
+		const statusBadge = page.getByText('RECOVERED', { exact: true }).element();
+		expect(statusBadge.className).toContain('text-live-text');
+		expect(statusBadge.className).not.toMatch(/\btext-live\b(?!-)/);
+		const alertIcon = view.container.querySelector('svg.text-live-text');
+		expect(alertIcon).not.toBeNull();
 
 		await userEvent.click(page.getByRole('button', { name: 'Close operational event details' }));
 		expect(onclose).toHaveBeenCalledOnce();

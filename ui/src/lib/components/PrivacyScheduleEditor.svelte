@@ -266,7 +266,7 @@
 											class="grid size-8 place-items-center rounded-sm border text-xs font-semibold focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {window.weekdays.includes(
 												day
 											)
-												? 'border-primary bg-primary/10 text-primary'
+												? 'border-primary bg-primary/10 text-primary-soft'
 												: 'border-hairline-strong'}"
 											aria-pressed={window.weekdays.includes(day)}
 											aria-label={`${label} day ${day}`}
