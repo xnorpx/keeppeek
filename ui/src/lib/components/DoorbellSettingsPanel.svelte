@@ -497,7 +497,7 @@
 								<option value={HardwiredChimeType.DIGITAL_NEGATIVE}>Digital (negative wave)</option>
 								<option value={HardwiredChimeType.DIGITAL_POSITIVE}>Digital (positive wave)</option>
 							</select>
-							<span class="block text-[11px] text-amber-500">
+							<span class="block text-[11px] text-activity">
 								Warning: changing hardwired chime type may physically actuate or rattle your
 								doorbell chime.
 							</span>

@@ -183,7 +183,7 @@
 				/>
 				{#if current.eventPresent && current.sourceAvailable}<a
 						href={eventHref(current)}
-						class="inline-flex min-h-11 items-center text-xs font-medium text-primary underline"
+						class="inline-flex min-h-11 items-center text-xs font-medium text-primary-soft underline"
 						onclick={onclose}>Open event detail</a
 					>{/if}
 				{#if rangeSharing && current.bookmark?.active && current.eventPresent && current.sourceAvailable}

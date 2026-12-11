@@ -293,7 +293,7 @@
 					data-testid="mcp-panel-long-enabled-warning"
 				>
 					<div class="flex items-center gap-2 font-medium text-foreground">
-						<ShieldAlertIcon class="size-4 shrink-0 text-amber-500" />
+						<ShieldAlertIcon class="size-4 shrink-0 text-activity" />
 						<span>
 							MCP has been enabled for {enabledDurationLabel ?? `${warningThresholdDays}+ days`}.
 							Disable it if no assistant is actively working on this recorder.

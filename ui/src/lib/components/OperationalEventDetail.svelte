@@ -57,7 +57,7 @@
 		<header class="flex items-start gap-3">
 			<TriangleAlertIcon
 				class="mt-0.5 size-4 shrink-0 {evidence.severity === 'critical'
-					? 'text-live'
+					? 'text-live-text'
 					: 'text-activity'}"
 			/>
 			<div class="min-w-0 flex-1">
@@ -66,7 +66,7 @@
 					<span
 						class="rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-caps {evidence.severity ===
 						'critical'
-							? 'bg-live/15 text-live'
+							? 'bg-live/15 text-live-text'
 							: 'bg-activity/15 text-activity'}"
 					>
 						{evidence.recovered ? 'RECOVERED' : 'ONGOING'}

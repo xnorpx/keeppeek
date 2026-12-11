@@ -97,6 +97,10 @@ describe('DoorbellSettingsPanel', () => {
 		await vi.waitFor(() => expect(ongetchime).toHaveBeenCalledWith('front-door', 'c2'));
 
 		// Save chime without changing hardwiredChimeType omits hardwiredChimeType.
+		const hardwiredWarning = page.getByText(/Warning: changing hardwired chime type/).element();
+		expect(hardwiredWarning.className).toContain('text-activity');
+		expect(hardwiredWarning.className).not.toContain('text-amber-500');
+
 		await page.getByRole('button', { name: 'Save chime settings' }).click();
 		await vi.waitFor(() => expect(onsetchime).toHaveBeenCalledTimes(1));
 		expect(onsetchime.mock.calls[0]?.[1]).not.toHaveProperty('hardwiredChimeType');
