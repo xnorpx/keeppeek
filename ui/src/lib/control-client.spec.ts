@@ -4917,14 +4917,27 @@ describe('ControlClient', () => {
 		api.deleteSession.mockResolvedValue(undefined);
 		const client = new ControlClient();
 
-		const initial = await client.getCameras();
-		expect(initial.map((camera) => camera.id)).toEqual(['front-door', 'garage']);
+		const initialCapabilities = await client.getServerCapabilities();
+		expect(initialCapabilities.cameras.map((camera) => camera.sourceId)).toEqual([
+			'front-door',
+			'garage'
+		]);
+		expect(initialCapabilities.storedMediaSources.map((source) => source.sourceId)).toEqual([
+			'garage'
+		]);
 
-		await expect(client.removeCamera('192.0.2.10', 'camera-revision-7')).resolves.toBeUndefined();
+		await expect(client.removeCamera('192.0.2.10', '')).resolves.toBeUndefined();
 		expect(client.peekCachedCameras().map((camera) => camera.id)).toEqual(['garage']);
 		await expect(client.getCameras()).resolves.toEqual([
 			expect.objectContaining({ id: 'garage', ip: '192.0.2.11' })
 		]);
+		const updatedCapabilities = await client.getServerCapabilities();
+		expect(updatedCapabilities.storedMediaSources.map((source) => source.sourceId)).toEqual([
+			'garage'
+		]);
+		expect(updatedCapabilities.sourceSessions.map((session) => session.sourceId)).not.toContain(
+			'front-door'
+		);
 
 		await client.close();
 	});

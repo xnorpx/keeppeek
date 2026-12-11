@@ -8,8 +8,8 @@
 	import FleetConfigurationManager from '$lib/components/FleetConfigurationManager.svelte';
 	import RemoveCameraDialog from '$lib/components/RemoveCameraDialog.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
+	import { recoverRemoveCameraError } from '$lib/camera-inventory';
 	import { useCapabilityState } from '$lib/capability-context';
-	import { ConfigurationRequestError } from '$lib/configuration-error';
 	import { useControlClient } from '$lib/control-context';
 	import { fixedRowWindow } from '$lib/fixed-row-virtualizer';
 	import { isBatterySleeping } from '$lib/peek-camera';
@@ -58,6 +58,7 @@
 	let removeTarget = $state.raw<RemoveTarget | null>(null);
 	let removingCamera = $state(false);
 	let removeCameraError = $state<string | null>(null);
+	let removeSequence = 0;
 	let fleetReloadController: AbortController | null = null;
 	let healthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((health) => [health.id, health]))
@@ -192,6 +193,11 @@
 			typeof controlClient.onAccessState === 'function'
 				? controlClient.onAccessState((state) => {
 						administrator = state.session?.role === 'administrator';
+						if (!administrator) {
+							removeSequence += 1;
+							removeTarget = null;
+							removeCameraError = null;
+						}
 					})
 				: () => {};
 		void loadFleet(controller.signal);
@@ -340,60 +346,77 @@
 		removeCameraError = null;
 	}
 
+	function pruneRemovedCamera(target: RemoveTarget): void {
+		cameras = cameras.filter((entry) => entry.id !== target.id && entry.ip !== target.ip);
+		if (selectedIds.has(target.id)) {
+			const next = new Set(selectedIds);
+			next.delete(target.id);
+			selectedIds = next;
+		}
+		if (focusedCameraId === target.id) focusedCameraId = null;
+		const nextSettingsById = new Map(settingsById);
+		nextSettingsById.delete(target.id);
+		settingsById = nextSettingsById;
+		const nextSettingsByIp = new Map(settingsByIp);
+		nextSettingsByIp.delete(target.ip);
+		settingsByIp = nextSettingsByIp;
+		if (lastEventsById.has(target.id)) {
+			const nextLastEvents = new Map(lastEventsById);
+			nextLastEvents.delete(target.id);
+			lastEventsById = nextLastEvents;
+		}
+	}
+
 	async function confirmRemoveCamera(): Promise<void> {
 		const target = removeTarget;
 		if (!administrator || !target || removingCamera) return;
+		const sequence = ++removeSequence;
 		removingCamera = true;
 		removeCameraError = null;
 		try {
 			await controlClient.removeCamera(target.ip, target.revision);
-			if (removeTarget?.id !== target.id) return;
-			cameras = cameras.filter((entry) => entry.id !== target.id && entry.ip !== target.ip);
-			if (selectedIds.has(target.id)) {
-				const next = new Set(selectedIds);
-				next.delete(target.id);
-				selectedIds = next;
-			}
-			if (focusedCameraId === target.id) focusedCameraId = null;
-			const nextSettingsById = new Map(settingsById);
-			nextSettingsById.delete(target.id);
-			settingsById = nextSettingsById;
-			const nextSettingsByIp = new Map(settingsByIp);
-			nextSettingsByIp.delete(target.ip);
-			settingsByIp = nextSettingsByIp;
-			if (lastEventsById.has(target.id)) {
-				const nextLastEvents = new Map(lastEventsById);
-				nextLastEvents.delete(target.id);
-				lastEventsById = nextLastEvents;
-			}
+			if (sequence !== removeSequence || removeTarget?.id !== target.id || !administrator) return;
+			pruneRemovedCamera(target);
 			removeTarget = null;
 			fleetReloadController?.abort();
 			fleetReloadController = new AbortController();
 			void loadFleet(fleetReloadController.signal);
 		} catch (cause) {
-			if (removeTarget?.id !== target.id) return;
-			if (cause instanceof ConfigurationRequestError) {
-				const current =
-					typeof controlClient.getCameraSettings === 'function'
-						? await controlClient.getCameraSettings().catch(() => [])
-						: [];
-				if (removeTarget?.id !== target.id) return;
-				if (current.length > 0) {
-					settingsById = new Map(current.map((setting) => [setting.id, setting]));
-					settingsByIp = new Map(current.map((setting) => [setting.ip, setting]));
-				}
-				const refreshed = current.find(
+			if (sequence !== removeSequence || removeTarget?.id !== target.id) return;
+			if (!administrator) {
+				removeTarget = null;
+				removeCameraError = null;
+				return;
+			}
+			const outcome = await recoverRemoveCameraError(
+				cause,
+				typeof controlClient.getCameraSettings === 'function'
+					? () => controlClient.getCameraSettings()
+					: undefined,
+				target.revision
+			);
+			if (sequence !== removeSequence || removeTarget?.id !== target.id) return;
+			if (!administrator) {
+				removeTarget = null;
+				removeCameraError = null;
+				return;
+			}
+			if (outcome.refreshedSettings !== null) {
+				settingsById = new Map(outcome.refreshedSettings.map((setting) => [setting.id, setting]));
+				settingsByIp = new Map(outcome.refreshedSettings.map((setting) => [setting.ip, setting]));
+				const refreshed = outcome.refreshedSettings.find(
 					(candidate) => candidate.id === target.id || candidate.ip === target.ip
 				);
-				const nextRevision =
-					refreshed?.configuration_revision ?? (cause.currentRevision || target.revision);
-				removeTarget = { ...target, revision: nextRevision };
-				removeCameraError = `${cause.message} Latest configuration loaded — review and confirm removal again.`;
-			} else {
-				removeCameraError = cause instanceof Error ? cause.message : 'Camera could not be removed.';
+				removeTarget = {
+					...target,
+					revision: refreshed?.configuration_revision ?? outcome.conflictRevision
+				};
+			} else if (outcome.conflictRevision) {
+				removeTarget = { ...target, revision: outcome.conflictRevision };
 			}
+			removeCameraError = outcome.message;
 		} finally {
-			removingCamera = false;
+			if (sequence === removeSequence) removingCamera = false;
 		}
 	}
 
@@ -534,7 +557,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_256px_150px_140px_120px_110px_96px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_248px_150px_140px_120px_110px_104px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input
@@ -645,7 +668,7 @@
 	/>
 {/if}
 
-{#if removeTarget}
+{#if administrator && removeTarget}
 	<RemoveCameraDialog
 		cameraName={removeTarget.name}
 		cameraIp={removeTarget.ip}

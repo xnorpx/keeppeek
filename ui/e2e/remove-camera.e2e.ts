@@ -97,12 +97,9 @@ function fixtureHealth(camera: CameraListItem): CameraHealth {
 	};
 }
 
-const DIALOG_SCREENSHOT_PATH =
-	'C:/Users/xnorp/.gemini/antigravity/brain/4f5ad301-2081-4c75-848e-d2f8780c6d5c/scratch/remove-camera-dialog.png';
-
 test('confirms removal from /camera with Cancel focus restore, 409/503 recovery, and /cameras navigation', async ({
 	page
-}) => {
+}, testInfo) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const frontDoor = fixtureCamera('front-door', '192.0.2.41', 'Front Door');
 	const courtyard = fixtureCamera('courtyard', '192.0.2.42', 'Courtyard');
@@ -142,8 +139,16 @@ test('confirms removal from /camera with Cancel focus restore, 409/503 recovery,
 	await expect(
 		dialog.getByText('Existing recordings and event history on disk will not be deleted.')
 	).toBeVisible();
-	await dialog.screenshot({ path: DIALOG_SCREENSHOT_PATH });
+	await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+	await dialog.screenshot({ path: testInfo.outputPath('remove-camera-dialog.png') });
 
+	await dialog.getByRole('button', { name: 'Close remove camera confirmation' }).click();
+	await expect(dialog).toHaveCount(0);
+	expect(controls.removedCameras).toEqual([]);
+	await expect(trigger).toBeFocused();
+
+	await trigger.click();
+	await expect(dialog).toBeVisible();
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(dialog).toHaveCount(0);
 	expect(controls.removedCameras).toEqual([]);
@@ -209,6 +214,14 @@ test('removes a camera row immediately on /cameras and supports mobile /camera s
 	]);
 
 	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/cameras');
+	const mobileRowRemove = page.getByRole('button', { name: 'Remove Courtyard', exact: true });
+	await expect(mobileRowRemove).toBeVisible();
+	const mobileRemoveBox = await mobileRowRemove.boundingBox();
+	expect(mobileRemoveBox).not.toBeNull();
+	expect(mobileRemoveBox!.width).toBeGreaterThanOrEqual(44);
+	expect(mobileRemoveBox!.height).toBeGreaterThanOrEqual(44);
+
 	await page.goto('/camera?camera=courtyard');
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	const mobileTrigger = page.locator('[data-remove-camera-trigger]');

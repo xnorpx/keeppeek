@@ -1,4 +1,32 @@
+import { ConfigurationRequestError } from './configuration-error';
 import type { CameraUpdated, ServerCapabilities } from './proto/webrtc_pb';
+import type { CameraSettings } from './types';
+
+export type RemoveCameraErrorOutcome = {
+	message: string;
+	refreshedSettings: CameraSettings[] | null;
+	conflictRevision?: string;
+};
+
+export async function recoverRemoveCameraError(
+	cause: unknown,
+	getCameraSettings: (() => Promise<CameraSettings[]>) | undefined,
+	fallbackRevision?: string
+): Promise<RemoveCameraErrorOutcome> {
+	if (cause instanceof ConfigurationRequestError) {
+		const refreshedSettings =
+			typeof getCameraSettings === 'function' ? await getCameraSettings().catch(() => null) : null;
+		return {
+			message: `${cause.message} Latest configuration loaded — review and confirm removal again.`,
+			refreshedSettings,
+			conflictRevision: cause.currentRevision || fallbackRevision
+		};
+	}
+	return {
+		message: cause instanceof Error ? cause.message : 'Camera could not be removed.',
+		refreshedSettings: null
+	};
+}
 
 export function replaceKnownCamera(
 	capabilities: ServerCapabilities | null,

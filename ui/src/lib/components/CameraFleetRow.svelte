@@ -139,7 +139,7 @@
 	<div
 		class="hidden h-full items-center md:grid {paperFrame
 			? 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_80px]'
-			: 'grid-cols-[32px_20px_250px_140px_256px_150px_140px_120px_110px_96px]'}"
+			: 'grid-cols-[32px_20px_250px_140px_248px_150px_140px_120px_110px_104px]'}"
 	>
 		<div>
 			<input

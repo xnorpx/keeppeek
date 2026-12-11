@@ -18,6 +18,7 @@
 		type MobileCameraMode,
 		type MobileRecentEvent
 	} from '$lib/components/MobileCameraPage.svelte';
+	import { recoverRemoveCameraError } from '$lib/camera-inventory';
 	import { bestCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
 	import { alignCameraDetections, detectionLabel } from '$lib/detections';
 	import {
@@ -107,6 +108,7 @@
 	let confirmRemoveOpen = $state(false);
 	let removingCamera = $state(false);
 	let removeCameraError = $state<string | null>(null);
+	let removeSequence = 0;
 	let catalogUrl = $state<string | null>(null);
 	let catalogMatch = $state.raw<CameraCatalogCamera | null>(null);
 	let catalogInfo = $state.raw<CameraCatalogInfo | null>(null);
@@ -336,6 +338,11 @@
 			typeof controlClient.onAccessState === 'function'
 				? controlClient.onAccessState((state) => {
 						administrator = state.session?.role === 'administrator';
+						if (!administrator) {
+							removeSequence += 1;
+							confirmRemoveOpen = false;
+							removeCameraError = null;
+						}
 					})
 				: () => {};
 		const releasePeer = livePeer.hold();
@@ -419,6 +426,7 @@
 		confirmRemoveOpen = false;
 		removingCamera = false;
 		removeCameraError = null;
+		removeSequence += 1;
 		void loadCamera(id, controller.signal);
 		const timer = window.setInterval(() => {
 			if (document.visibilityState === 'visible') void refreshHealth(id);
@@ -777,31 +785,47 @@
 		const target = cameraSettings;
 		const activeCameraId = cameraId;
 		if (!administrator || !target || removingCamera) return;
+		const sequence = ++removeSequence;
 		removingCamera = true;
 		removeCameraError = null;
 		try {
 			await controlClient.removeCamera(target.ip, target.configuration_revision);
-			if (cameraId !== activeCameraId) return;
+			if (sequence !== removeSequence || cameraId !== activeCameraId || !administrator) return;
 			confirmRemoveOpen = false;
 			await goto(resolve('/cameras'));
 		} catch (cause) {
-			if (cameraId !== activeCameraId) return;
-			if (cause instanceof ConfigurationRequestError) {
-				const current = await controlClient.getCameraSettings().catch(() => []);
-				if (cameraId !== activeCameraId) return;
+			if (sequence !== removeSequence || cameraId !== activeCameraId) return;
+			if (!administrator) {
+				confirmRemoveOpen = false;
+				removeCameraError = null;
+				return;
+			}
+			const outcome = await recoverRemoveCameraError(
+				cause,
+				() => controlClient.getCameraSettings(),
+				target.configuration_revision
+			);
+			if (sequence !== removeSequence || cameraId !== activeCameraId || !administrator) {
+				if (!administrator) {
+					confirmRemoveOpen = false;
+					removeCameraError = null;
+				}
+				return;
+			}
+			if (outcome.refreshedSettings !== null) {
 				cameraSettings =
-					current.find(
+					outcome.refreshedSettings.find(
 						(candidate) => candidate.id === activeCameraId || candidate.ip === target.ip
 					) ??
-					(cause.currentRevision
-						? { ...target, configuration_revision: cause.currentRevision }
+					(outcome.conflictRevision
+						? { ...target, configuration_revision: outcome.conflictRevision }
 						: target);
-				removeCameraError = `${cause.message} Latest configuration loaded — review and confirm removal again.`;
-			} else {
-				removeCameraError = cause instanceof Error ? cause.message : 'Camera could not be removed.';
+			} else if (outcome.conflictRevision) {
+				cameraSettings = { ...target, configuration_revision: outcome.conflictRevision };
 			}
+			removeCameraError = outcome.message;
 		} finally {
-			if (cameraId === activeCameraId) removingCamera = false;
+			if (sequence === removeSequence && cameraId === activeCameraId) removingCamera = false;
 		}
 	}
 
@@ -1871,7 +1895,7 @@
 	{/if}
 {/snippet}
 
-{#if confirmRemoveOpen && cameraSettings}
+{#if administrator && confirmRemoveOpen && cameraSettings}
 	<RemoveCameraDialog
 		cameraName={camera?.name ?? cameraSettings.display_name ?? cameraSettings.ip}
 		cameraIp={cameraSettings.ip}

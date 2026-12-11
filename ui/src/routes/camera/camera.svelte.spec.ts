@@ -13,6 +13,9 @@ const mockState = vi.hoisted(() => ({
 	settings: [] as CameraSettings[],
 	goto: vi.fn(async () => undefined),
 	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined),
+	accessListeners: new Set<
+		(state: { status: string; session: { role: 'administrator' | 'user' } | null }) => void
+	>(),
 	track: null as null | {
 		cameraId: string;
 		status: 'queued' | 'connecting' | 'live' | 'unavailable';
@@ -79,11 +82,14 @@ vi.mock('$lib/control-context', () => ({
 					session: { role: 'administrator' | 'user' } | null;
 				}) => void
 			) => {
+				mockState.accessListeners.add(listener);
 				listener({
 					status: 'authenticated',
 					session: mockState.accessRole ? { role: mockState.accessRole } : null
 				});
-				return () => {};
+				return () => {
+					mockState.accessListeners.delete(listener);
+				};
 			}
 		),
 		getCameraDetails: vi.fn(async () => mockState.details),
@@ -647,6 +653,7 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 
 		const dialog = page.getByRole('dialog');
 		await expect.element(dialog).toBeVisible();
+		expect(document.activeElement).toBe(dialog.getByRole('button', { name: 'Cancel' }).element());
 		await expect.element(page.getByRole('heading', { name: 'Remove Argus Solar?' })).toBeVisible();
 		await expect
 			.element(
@@ -658,6 +665,13 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		await expect.element(dialog).not.toBeInTheDocument();
 		expect(mockState.removeCamera).not.toHaveBeenCalled();
 		expect(document.activeElement).toBe(trigger.element());
+
+		await trigger.click();
+		await expect.element(dialog).toBeVisible();
+		for (const listener of mockState.accessListeners) {
+			listener({ status: 'authenticated', session: { role: 'user' } });
+		}
+		await expect.element(dialog).not.toBeInTheDocument();
 		await adminView.unmount();
 	});
 
@@ -696,6 +710,9 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		await dialog.getByRole('button', { name: 'Remove camera' }).click();
 		await expect.element(dialog.getByRole('button', { name: 'Removing camera…' })).toBeDisabled();
 		await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+		await userEvent.keyboard('{Escape}');
+		await userEvent.keyboard('{Escape}');
+		await expect.element(dialog).toBeVisible();
 		releaseFirstAttempt();
 		await expect
 			.element(dialog.getByRole('alert'))

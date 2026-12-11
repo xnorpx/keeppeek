@@ -2989,8 +2989,10 @@ export class ControlClient {
 	}
 
 	async removeCamera(ip: string, expectedConfigurationRevision?: string): Promise<void> {
-		expectedConfigurationRevision ??= (await this.getCameraConfigurationCollection()).value
-			.configurationRevision;
+		if (!expectedConfigurationRevision) {
+			expectedConfigurationRevision = (await this.getCameraConfigurationCollection()).value
+				.configurationRevision;
+		}
 		const command = create(CameraConfigurationCommandSchema, {
 			action: {
 				case: 'remove',

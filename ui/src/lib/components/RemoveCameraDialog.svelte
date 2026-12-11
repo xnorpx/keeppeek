@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { Portal } from 'bits-ui';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import Trash2Icon from '@lucide/svelte/icons/trash-2';
@@ -16,15 +17,18 @@
 	let { cameraName, cameraIp, removing, error, oncancel, onconfirm }: Props = $props();
 	let dialog = $state<HTMLDialogElement | null>(null);
 	let cancelButton = $state<HTMLButtonElement | HTMLAnchorElement | null>(null);
+	let dialogMounted = false;
 
 	$effect(() => {
 		const element = dialog;
 		if (!element) return;
+		dialogMounted = true;
 		const previousFocus =
 			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		element.showModal();
-		cancelButton?.focus();
+		untrack(() => cancelButton?.focus());
 		return () => {
+			dialogMounted = false;
 			if (element.open) element.close();
 			queueMicrotask(() => {
 				if (previousFocus?.isConnected) previousFocus.focus();
@@ -44,6 +48,17 @@
 			event.preventDefault();
 			if (!removing) oncancel();
 		}}
+		onkeydown={(event) => {
+			if (event.key === 'Escape') {
+				if (removing) event.preventDefault();
+				event.stopPropagation();
+			}
+		}}
+		onclose={() => {
+			if (!dialogMounted) return;
+			if (removing) dialog?.showModal();
+			else oncancel();
+		}}
 	>
 		<header
 			class="flex min-h-14 items-center gap-3 border-b border-hairline px-4 py-4 sm:px-[18px]"
@@ -59,6 +74,7 @@
 			<Button
 				variant="ghost"
 				size="icon-sm"
+				class="max-md:size-11"
 				onclick={oncancel}
 				disabled={removing}
 				aria-label="Close remove camera confirmation"
