@@ -1932,7 +1932,7 @@ describe('LivePeer', () => {
 		await peer.close();
 	});
 
-	it('bounds repeated replacements which open successfully and then immediately close', async () => {
+	it('backs off up to 15s and keeps recovering when replacements flap immediately', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		api.createSession.mockResolvedValue({
 			session_id: 'flapping',
@@ -1944,55 +1944,77 @@ describe('LivePeer', () => {
 		await peer.configure(plans);
 		vi.useFakeTimers();
 		try {
-			for (const delay of [0, 750, 2000]) {
+			for (const [index, delay] of [0, 750, 2000, 5000, 10000, 15000, 15000].entries()) {
 				FakePeerConnection.latest!.channels[0].close();
+				if (index >= 3) expect(peer.error).toMatch(/reconnecting/i);
 				const before = api.createSession.mock.calls.length;
 				for (let pulse = 0; pulse < 4; pulse++) await peer.configure(plans, 'reconcile');
 				expect(api.createSession).toHaveBeenCalledTimes(before);
 				await vi.advanceTimersByTimeAsync(delay);
 				expect(peer.sessionId).toBe('flapping');
+				expect(peer.error).toBeNull();
 			}
 			FakePeerConnection.latest!.channels[0].close();
-			await vi.runAllTimersAsync();
-			expect(api.createSession).toHaveBeenCalledTimes(4);
-			expect(peer.error).toMatch(/reopen/i);
-			for (let pulse = 0; pulse < 5; pulse++) {
-				await peer.configure(plans, 'reconcile');
-				await vi.advanceTimersByTimeAsync(5000);
-			}
-			expect(api.createSession).toHaveBeenCalledTimes(4);
 			peer.resumeRecovery();
-			await vi.runAllTimersAsync();
-			expect(api.createSession).toHaveBeenCalledTimes(5);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(api.createSession).toHaveBeenCalledTimes(9);
+			expect(peer.error).toBeNull();
 		} finally {
 			vi.useRealTimers();
 			await peer.close();
 		}
 	});
 
-	it.each([403, 503])(
-		'rechecks authorization and bounds retries after signaling fails with %i',
-		async (status) => {
-			vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
-			api.createSession
-				.mockResolvedValueOnce({ session_id: 'first', answer: { type: 'answer', sdp: 'v=0' } })
-				.mockRejectedValue(new ApiRequestError(status, 'signaling refused'));
-			api.deleteSession.mockResolvedValue(undefined);
-			const peer = new LivePeer();
-			await peer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
-			vi.useFakeTimers();
-			try {
-				FakePeerConnection.latest!.channels[0].close();
-				await vi.runAllTimersAsync();
-				expect(api.createSession).toHaveBeenCalledTimes(status === 403 ? 2 : 4);
-				expect(peer.sessionId).toBeNull();
-				expect(vi.getTimerCount()).toBe(0);
-			} finally {
-				vi.useRealTimers();
-				await peer.close();
-			}
+	it('stops recovery on 403 access denial and keeps bounded 15s retries on 503 outage', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'first', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockRejectedValue(new ApiRequestError(403, 'signaling refused'));
+		api.deleteSession.mockResolvedValue(undefined);
+		const deniedPeer = new LivePeer();
+		await deniedPeer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
+		vi.useFakeTimers();
+		try {
+			FakePeerConnection.latest!.channels[0].close();
+			await vi.runAllTimersAsync();
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+			expect(deniedPeer.sessionId).toBeNull();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+			await deniedPeer.close();
 		}
-	);
+
+		api.createSession.mockReset();
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'first', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockRejectedValueOnce(new ApiRequestError(503, 'restarting'))
+			.mockResolvedValue({ session_id: 'recovered', answer: { type: 'answer', sdp: 'v=0' } });
+		const outagePeer = new LivePeer();
+		await outagePeer.configure([{ cameraId: 'front-door', quality: 'auto', audio: true }]);
+		vi.useFakeTimers();
+		try {
+			FakePeerConnection.latest!.channels[0].close();
+			await vi.advanceTimersByTimeAsync(0);
+			for (const delay of [750, 2000, 5000, 10000, 15000]) {
+				await vi.advanceTimersByTimeAsync(delay);
+			}
+			expect(outagePeer.error).toMatch(/reconnecting/i);
+			await vi.advanceTimersByTimeAsync(15000);
+			expect(api.createSession).toHaveBeenCalledTimes(8);
+			expect(outagePeer.sessionId).toBe('recovered');
+			expect(outagePeer.error).toBeNull();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+			await outagePeer.close();
+		}
+	});
 
 	it('keeps automatic plan refreshes stopped after initial denial until authorization is confirmed', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
@@ -2800,5 +2822,181 @@ describe('LivePeer', () => {
 
 		await peer.forceStopTalkback();
 		await peer.close();
+	});
+
+	it('pauses recovery while tab is hidden and retries immediately on visible or online wake', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		let visibility: DocumentVisibilityState = 'hidden';
+		const visibilitySpy = vi
+			.spyOn(document, 'visibilityState', 'get')
+			.mockImplementation(() => visibility);
+		const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+		const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 'initial', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockRejectedValueOnce(new ApiRequestError(503, 'offline'))
+			.mockResolvedValue({ session_id: 'woken', answer: { type: 'answer', sdp: 'v=0' } });
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'low' }]);
+		vi.useFakeTimers();
+		try {
+			// Hidden tab defers recovery timer without burning attempts.
+			FakePeerConnection.latest!.channels[0].close();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(api.createSession).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+
+			// Returning visible retries immediately at 0ms (503 schedules next backoff timer).
+			visibility = 'visible';
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+			expect(vi.getTimerCount()).toBe(1);
+
+			// Browser 'online' event cancels the pending backoff timer and retries immediately.
+			window.dispatchEvent(new Event('online'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(api.createSession).toHaveBeenCalledTimes(3);
+			expect(peer.sessionId).toBe('woken');
+		} finally {
+			vi.useRealTimers();
+			await peer.close();
+			expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+			expect(winRemoveSpy).toHaveBeenCalledWith('online', expect.any(Function));
+			visibilitySpy.mockRestore();
+			docRemoveSpy.mockRestore();
+			winRemoveSpy.mockRestore();
+		}
+	});
+
+	it('restarts a single stalled track in place first and recycles the peer on repeated stalls', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 's1', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockResolvedValue({ session_id: 's2', answer: { type: 'answer', sdp: 'v=0' } });
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		await peer.configure([
+			{ cameraId: 'front-door', quality: 'low' },
+			{ cameraId: 'garage', quality: 'low' }
+		]);
+		const firstConn = FakePeerConnection.latest!;
+		const channel = firstConn.channels[0];
+		expect(peer.track('front-door')?.subscribed).toBe(true);
+		expect(peer.track('garage')?.subscribed).toBe(true);
+
+		vi.useFakeTimers();
+		try {
+			// Inactive/unknown camera is a safe no-op.
+			await peer.recoverStalledTrack('sleeping-cam');
+			expect(channel.unsubscribed).toHaveLength(0);
+
+			// Attempt 1 restarts only 'front-door' in place without closing session 's1'.
+			await peer.recoverStalledTrack('front-door');
+			expect(channel.unsubscribed).toEqual([['camera-0', 'audio-0']]);
+			expect(peer.sessionId).toBe('s1');
+			expect(peer.track('front-door')?.subscribed).toBe(true);
+			expect(peer.track('garage')?.subscribed).toBe(true);
+
+			// Cooldown suppresses immediate repeat within 15s.
+			await vi.advanceTimersByTimeAsync(5_000);
+			await peer.recoverStalledTrack('front-door');
+			expect(channel.unsubscribed).toHaveLength(1);
+			expect(peer.sessionId).toBe('s1');
+
+			// Receiving frames resets consecutive stall count so next stall >=15s later stays soft.
+			peer.noteTrackActivity('front-door');
+			await vi.advanceTimersByTimeAsync(11_000);
+			await peer.recoverStalledTrack('front-door');
+			expect(channel.unsubscribed).toHaveLength(2);
+			expect(peer.sessionId).toBe('s1');
+
+			// Consecutive second stall after >=15s without noteTrackActivity escalates to peer recycle.
+			await vi.advanceTimersByTimeAsync(15_000);
+			await peer.recoverStalledTrack('front-door');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(peer.sessionId).toBe('s2');
+			expect(api.createSession).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+			await peer.close();
+		}
+	});
+
+	it('ignores queued recoverStalledTrack once a peer replacement supersedes currentPeer', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		let resolveReplacement!: (value: {
+			session_id: string;
+			answer: { type: 'answer'; sdp: string };
+		}) => void;
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 's1', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveReplacement = resolve;
+					})
+			);
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'low' }]);
+		expect(peer.sessionId).toBe('s1');
+
+		// Enqueue a peer replacement (topology change: add second camera) that suspends while creating s2,
+		// then enqueue recoverStalledTrack from the old peer before s2 finishes opening.
+		const reconfigure = peer.configure([
+			{ cameraId: 'front-door', quality: 'high' },
+			{ cameraId: 'garage', quality: 'low' }
+		]);
+		const staleRecovery = peer.recoverStalledTrack('front-door');
+		await vi.waitFor(() => expect(resolveReplacement).toBeTypeOf('function'));
+		resolveReplacement({ session_id: 's2', answer: { type: 'answer', sdp: 'v=0' } });
+		await reconfigure;
+		await staleRecovery;
+
+		const newChannel = FakePeerConnection.latest!.channels[0];
+		expect(peer.sessionId).toBe('s2');
+		expect(newChannel.unsubscribed).toHaveLength(0);
+		await peer.close();
+	});
+
+	it('detaches wake listeners when reconcile disables all plans while waiting for wake', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		let visibility: DocumentVisibilityState = 'hidden';
+		const visibilitySpy = vi
+			.spyOn(document, 'visibilityState', 'get')
+			.mockImplementation(() => visibility);
+		const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+		const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+		api.createSession.mockResolvedValueOnce({
+			session_id: 's1',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		try {
+			await peer.configure([{ cameraId: 'front-door', quality: 'low' }]);
+			FakePeerConnection.latest!.channels[0].close();
+			expect(peer.sessionId).toBeNull();
+
+			await peer.configure(
+				[{ cameraId: 'front-door', quality: 'low', active: false }],
+				'reconcile'
+			);
+			expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+			expect(winRemoveSpy).toHaveBeenCalledWith('online', expect.any(Function));
+		} finally {
+			visibility = 'visible';
+			await peer.close();
+			visibilitySpy.mockRestore();
+			docRemoveSpy.mockRestore();
+			winRemoveSpy.mockRestore();
+		}
 	});
 });

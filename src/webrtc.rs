@@ -38,7 +38,7 @@ use str0m::{
     channel::{ChannelConfig, ChannelId, Reliability},
     crypto::dtls::DtlsVersion,
     format::Codec,
-    media::{Frequency, MediaKind, MediaTime, Mid},
+    media::{Frequency, KeyframeRequest, MediaKind, MediaTime, Mid},
     net::{Protocol, Receive},
 };
 
@@ -1402,6 +1402,22 @@ impl ApiMediaRuntime {
                 .saturating_sub(message.payload.value.len());
         }
         Ok(())
+    }
+
+    fn handle_keyframe_request(&mut self, request: KeyframeRequest) {
+        if let Some(track) = self
+            .tracks
+            .iter_mut()
+            .find(|track| track.runtime.delivery.mid() == Some(request.mid))
+        {
+            track.runtime.keyframe_gate.wait_for_live_keyframe();
+            tracing::debug!(
+                mid = %request.mid,
+                track_id = %track.runtime.track_id.0,
+                kind = ?request.kind,
+                "browser requested video keyframe; re-gating track on next IDR"
+            );
+        }
     }
 
     fn enqueue_stream_state(&mut self, track_id: &TrackId, stream: StreamKind) {
@@ -2818,6 +2834,29 @@ impl Publisher {
             });
     }
 
+    fn invalidate_source_streams(&self, matches: impl Fn(&Source) -> bool, reset_bitrate: bool) {
+        let mut sources = self
+            .inner
+            .sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (source, state) in sources.iter_mut() {
+            if matches(source) {
+                state.keyframe = None;
+                if reset_bitrate {
+                    state.bitrate = SourceBitrate::new();
+                }
+                state.next_sequence = state.next_sequence.wrapping_add(1);
+                for subscriber in &state.subscribers {
+                    *subscriber
+                        .latest_keyframe
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                }
+            }
+        }
+    }
+
     pub(crate) fn reset_stream_timing(&self, source: Source) {
         let timing = self
             .inner
@@ -2829,9 +2868,10 @@ impl Publisher {
         if let Some(timing) = timing {
             timing.reset_stream(source.stream);
         }
+        self.invalidate_source_streams(|candidate| *candidate == source, false);
     }
 
-    pub(crate) fn reset_camera_timing(&self, camera_ip: IpAddr) {
+    fn reset_live_timing_for_camera(&self, camera_ip: IpAddr) {
         let timing = self
             .inner
             .live_timing
@@ -2844,8 +2884,13 @@ impl Publisher {
         }
     }
 
+    pub(crate) fn reset_camera_timing(&self, camera_ip: IpAddr) {
+        self.reset_live_timing_for_camera(camera_ip);
+        self.invalidate_source_streams(|candidate| candidate.camera_ip == camera_ip, false);
+    }
+
     pub(crate) fn reset_camera(&self, camera_ip: IpAddr) {
-        self.reset_camera_timing(camera_ip);
+        self.reset_live_timing_for_camera(camera_ip);
         let mut generations = self
             .inner
             .camera_generations
@@ -2859,25 +2904,7 @@ impl Publisher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&camera_ip);
-        let mut sources = self
-            .inner
-            .sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (source, state) in sources.iter_mut() {
-            if source.camera_ip == camera_ip {
-                state.keyframe = None;
-                state.bitrate = SourceBitrate::new();
-                state.next_sequence = state.next_sequence.wrapping_add(1);
-                for subscriber in &state.subscribers {
-                    *subscriber
-                        .latest_keyframe
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                }
-            }
-        }
-        drop(sources);
+        self.invalidate_source_streams(|candidate| candidate.camera_ip == camera_ip, true);
         for control in self.inner.sessions.api_controls() {
             let affected = control
                 .media_camera_ips
@@ -5175,6 +5202,9 @@ fn drain_api_outputs(
             }
             Output::Event(Event::ChannelClose(channel_id)) if channel_id == channels.control => {
                 anyhow::bail!("WebRTC control channel closed")
+            }
+            Output::Event(Event::KeyframeRequest(request)) => {
+                media.handle_keyframe_request(request);
             }
             Output::Event(_) => {}
         }
@@ -11130,5 +11160,169 @@ mod tests {
             recorded.is_empty(),
             "unexpected SCTP stream 0 errors during teardown: {recorded:?}"
         );
+    }
+
+    #[test]
+    fn reset_stream_and_camera_timing_invalidate_cached_keyframes_and_bump_sequence() {
+        let webrtc = WebRtc::new();
+        let publisher = webrtc.live();
+        let camera_ip: IpAddr = "192.0.2.10".parse().unwrap();
+        let other_ip: IpAddr = "192.0.2.11".parse().unwrap();
+        let main = Source {
+            camera_ip,
+            stream: StreamKind::Main,
+        };
+        let sub = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+        let other = Source {
+            camera_ip: other_ip,
+            stream: StreamKind::Main,
+        };
+
+        publisher.publish(
+            main,
+            VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            Bytes::from_static(b"idr-main-init"),
+        );
+        let now = Instant::now();
+        publisher.publish(
+            main,
+            VideoCodec::H264,
+            true,
+            now,
+            None,
+            Bytes::from_static(b"idr-main"),
+        );
+        publisher.publish(
+            sub,
+            VideoCodec::H264,
+            true,
+            now,
+            None,
+            Bytes::from_static(b"idr-sub"),
+        );
+        publisher.publish(
+            other,
+            VideoCodec::H264,
+            true,
+            now,
+            None,
+            Bytes::from_static(b"idr-other"),
+        );
+
+        let initial_main_seq = {
+            let sources = publisher.inner.sources.lock().unwrap();
+            assert!(sources.get(&main).unwrap().keyframe.is_some());
+            assert!(sources.get(&sub).unwrap().keyframe.is_some());
+            sources.get(&main).unwrap().next_sequence
+        };
+
+        publisher.reset_stream_timing(main);
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let main_state = sources.get(&main).unwrap();
+            assert!(main_state.keyframe.is_none());
+            assert_eq!(main_state.next_sequence, initial_main_seq.wrapping_add(1));
+            assert!(sources.get(&sub).unwrap().keyframe.is_some());
+            assert!(sources.get(&other).unwrap().keyframe.is_some());
+        }
+
+        let initial_sub_seq = {
+            let sources = publisher.inner.sources.lock().unwrap();
+            sources.get(&sub).unwrap().next_sequence
+        };
+        publisher.reset_camera_timing(camera_ip);
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let sub_state = sources.get(&sub).unwrap();
+            assert!(sub_state.keyframe.is_none());
+            assert_eq!(sub_state.next_sequence, initial_sub_seq.wrapping_add(1));
+            assert!(sources.get(&other).unwrap().keyframe.is_some());
+        }
+    }
+
+    #[test]
+    fn keyframe_request_event_regates_matching_video_track() {
+        let inner = Arc::new(Inner::default());
+        let poller = Arc::new(Poller::new().unwrap());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let camera_ip: IpAddr = "192.0.2.12".parse().unwrap();
+        let session = ApiSessionControl {
+            session_id: SessionId(1),
+            inner,
+            recording_demand: None,
+            poller,
+            shutdown,
+            completion: SessionCompletion::default(),
+            control_handler: Arc::new(RwLock::new(None)),
+            data_tx: bounded(1).0,
+            pending_event_bytes: Arc::new(AtomicUsize::new(0)),
+            pending_event_count: Arc::new(AtomicUsize::new(0)),
+            camera_updates: Default::default(),
+            media_camera_ips: Mutex::new(HashSet::new()),
+            background_operation_in_flight: Arc::new(AtomicBool::new(false)),
+            share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
+        };
+        let video_mid = Mid::from("video_0");
+        let mut media = ApiMediaRuntime {
+            available_video_mids: vec![video_mid],
+            ..Default::default()
+        };
+        let request = crate::api::proto::SubscribeMedia {
+            live_audio_preview_offset_ms: None,
+            subscription_id: "front-door".to_owned(),
+            source_session_id: "camera:front-door".to_owned(),
+            kind: crate::api::proto::MediaKind::Video as i32,
+            requested_delivery_transport: crate::api::proto::DeliveryTransport::Rtp as i32,
+            video_quality: crate::api::proto::VideoQuality::Auto as i32,
+            variant_id: String::new(),
+        };
+        media
+            .subscribe(
+                &session,
+                &request,
+                MediaSubscriptionPlan {
+                    media_kind: crate::api::proto::MediaKind::Video,
+                    source_session_id: request.source_session_id.clone(),
+                    camera_ip,
+                    has_main_stream: true,
+                    has_sub_stream: true,
+                    recording_label: "front-door".to_owned(),
+                    quality: StreamQuality::Auto,
+                    delivery_transport: crate::api::proto::DeliveryTransport::Rtp,
+                    codec: crate::api::proto::CodecDescriptor {
+                        name: "h264".to_owned(),
+                        parameters: HashMap::new(),
+                    },
+                    format: crate::api::proto::MediaDataFormat::default(),
+                    selected_variant_id: "sub".to_owned(),
+                },
+            )
+            .unwrap();
+        media.tracks[0]
+            .runtime
+            .keyframe_gate
+            .mark_written(FrameOrigin::Live);
+        assert!(media.tracks[0].runtime.keyframe_gate.has_live_gop());
+
+        media.handle_keyframe_request(KeyframeRequest {
+            mid: Mid::from("unrelated"),
+            rid: None,
+            kind: str0m::media::KeyframeRequestKind::Pli,
+        });
+        assert!(media.tracks[0].runtime.keyframe_gate.has_live_gop());
+
+        media.handle_keyframe_request(KeyframeRequest {
+            mid: video_mid,
+            rid: None,
+            kind: str0m::media::KeyframeRequestKind::Pli,
+        });
+        assert!(!media.tracks[0].runtime.keyframe_gate.has_live_gop());
     }
 }

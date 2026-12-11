@@ -75,6 +75,9 @@ type PendingRequest = {
 	timeout: ReturnType<typeof setTimeout>;
 };
 
+const RECOVERY_DELAYS_MS = [0, 750, 2_000, 5_000, 10_000, 15_000] as const;
+const TRACK_STALL_RECOVERY_COOLDOWN_MS = 15_000;
+
 class SupersededPreview extends Error {
 	constructor() {
 		super('The live timing preview was superseded.');
@@ -239,6 +242,10 @@ export class LivePeer {
 	#recoveryTimer?: ReturnType<typeof setTimeout>;
 	#recoveryAttempts = 0;
 	#recoveryStopped = false;
+	#recoveryWaitingForWake = false;
+	#recoveryWakeCleanup: (() => void) | null = null;
+	#trackStallRecoveryAt: Record<string, number> = {};
+	#consecutiveTrackStalls: Record<string, number> = {};
 	#healthySince?: { peer: RTCPeerConnection; at: number };
 	#operation: Promise<void> = Promise.resolve();
 	#closeScheduled = false;
@@ -312,10 +319,12 @@ export class LivePeer {
 		untrack(() => this.enforceAudioSuppression());
 		return this.enqueue(async () => {
 			if (this.#desiredPlans !== nextPlans) return;
-			const recovering = this.#recoveryAttempts > 0 || this.#recoveryStopped;
+			const recovering =
+				this.#recoveryAttempts > 0 || this.#recoveryStopped || this.#recoveryWaitingForWake;
 			if (recovering && !this.#sessionToken) {
 				if (intent === 'reconcile') {
-					if (!wasActive && nextPlans.some((plan) => plan.active)) this.scheduleRecovery();
+					if (!nextPlans.some((plan) => plan.active)) this.cancelRecovery();
+					else if (!wasActive) this.scheduleRecovery();
 					return;
 				}
 				this.resetRecoveryBudget();
@@ -577,9 +586,67 @@ export class LivePeer {
 	}
 
 	markPlaying(cameraId: string): void {
+		delete this.#consecutiveTrackStalls[cameraId];
 		const track = this.track(cameraId);
 		if (!track) return;
 		this.replaceTrack(cameraId, { status: 'live' });
+	}
+
+	noteTrackActivity(cameraId: string): void {
+		delete this.#consecutiveTrackStalls[cameraId];
+	}
+
+	async recoverStalledTrack(cameraId: string): Promise<void> {
+		const now = performance.now();
+		const lastAttempt = this.#trackStallRecoveryAt[cameraId] ?? Number.NEGATIVE_INFINITY;
+		if (now - lastAttempt < TRACK_STALL_RECOVERY_COOLDOWN_MS) return;
+		const currentPeer = this.#peer;
+		if (!currentPeer || currentPeer === this.#closingPeer) return;
+		this.#trackStallRecoveryAt[cameraId] = now;
+		return this.enqueue(async () => {
+			const owner = this.#peer;
+			const plan = this.#desiredPlans.find((candidate) => candidate.cameraId === cameraId);
+			const track = this.track(cameraId);
+			if (
+				!owner ||
+				owner !== currentPeer ||
+				owner === this.#closingPeer ||
+				!plan?.active ||
+				!track?.subscribed ||
+				!this.#sourceSessionByCamera[cameraId]
+			)
+				return;
+			const stalls = (this.#consecutiveTrackStalls[cameraId] ?? 0) + 1;
+			this.#consecutiveTrackStalls[cameraId] = stalls;
+			const activeSubscribedIds = this.#desiredPlans
+				.filter((candidate) => candidate.active && this.track(candidate.cameraId)?.subscribed)
+				.map((candidate) => candidate.cameraId);
+			const allSubscribedStalled =
+				activeSubscribedIds.length >= 2 &&
+				activeSubscribedIds.every((id) => (this.#consecutiveTrackStalls[id] ?? 0) >= 1);
+			if (stalls >= 2 || allSubscribedStalled) {
+				this.transportLost(owner);
+				return;
+			}
+			try {
+				await this.unsubscribeTrack(cameraId, track.trackId);
+				const activePlan = this.#desiredPlans.find(
+					(candidate) => candidate.cameraId === cameraId && candidate.active
+				);
+				if (owner !== this.#peer || !activePlan) return;
+				await this.subscribeTrack(
+					activePlan,
+					track.trackId,
+					activePlan.quality,
+					activePlan.variantId ?? null,
+					false,
+					activePlan.liveAudioPreviewOffsetMs,
+					false
+				);
+			} catch {
+				if (owner === this.#peer) this.transportLost(owner);
+			}
+		});
 	}
 
 	markUnavailable(cameraId: string): void {
@@ -618,14 +685,55 @@ export class LivePeer {
 	}
 
 	resumeRecovery(): void {
-		if (!this.#recoveryStopped) return;
+		if (
+			!this.#recoveryStopped &&
+			this.#recoveryTimer === undefined &&
+			!this.#recoveryWaitingForWake
+		)
+			return;
 		this.resetRecoveryBudget();
-		this.scheduleRecovery();
+		this.scheduleRecovery(true);
+	}
+
+	private attachRecoveryWakeListeners(): void {
+		if (this.#recoveryWakeCleanup) return;
+		const onWake = () => {
+			if (this.#recoveryStopped || !this.#desiredPlans.some((plan) => plan.active)) {
+				this.detachRecoveryWakeListeners();
+				return;
+			}
+			if (this.#peer || (typeof document !== 'undefined' && document.visibilityState === 'hidden'))
+				return;
+			if (this.#recoveryTimer !== undefined) {
+				clearTimeout(this.#recoveryTimer);
+				this.#recoveryTimer = undefined;
+			}
+			this.#recoveryWaitingForWake = false;
+			this.scheduleRecovery(true);
+		};
+		const onVisibility = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'visible') onWake();
+		};
+		if (typeof window !== 'undefined') window.addEventListener('online', onWake);
+		if (typeof document !== 'undefined')
+			document.addEventListener('visibilitychange', onVisibility);
+		this.#recoveryWakeCleanup = () => {
+			if (typeof window !== 'undefined') window.removeEventListener('online', onWake);
+			if (typeof document !== 'undefined')
+				document.removeEventListener('visibilitychange', onVisibility);
+		};
+	}
+
+	private detachRecoveryWakeListeners(): void {
+		this.#recoveryWakeCleanup?.();
+		this.#recoveryWakeCleanup = null;
 	}
 
 	private resetRecoveryBudget(): void {
 		if (this.#recoveryTimer !== undefined) clearTimeout(this.#recoveryTimer);
 		this.#recoveryTimer = undefined;
+		this.#recoveryWaitingForWake = false;
+		this.detachRecoveryWakeListeners();
 		this.#recoveryAttempts = 0;
 		this.#recoveryStopped = false;
 	}
@@ -705,7 +813,7 @@ export class LivePeer {
 		this.scheduleRecovery();
 	}
 
-	private scheduleRecovery(): void {
+	private scheduleRecovery(immediate = false): void {
 		if (
 			this.#recoveryStopped ||
 			this.#recoveryTimer !== undefined ||
@@ -713,22 +821,34 @@ export class LivePeer {
 			this.#peer
 		)
 			return;
-		const delays = [0, 750, 2000];
-		if (this.#recoveryAttempts >= delays.length) {
-			this.#recoveryStopped = true;
-			this.error = 'Unable to reconnect live media. Reopen the viewer to try again.';
+		this.attachRecoveryWakeListeners();
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+			this.#recoveryWaitingForWake = true;
 			return;
 		}
-		const delay = delays[this.#recoveryAttempts++];
+		this.#recoveryWaitingForWake = false;
+		const delay = immediate
+			? 0
+			: RECOVERY_DELAYS_MS[Math.min(this.#recoveryAttempts, RECOVERY_DELAYS_MS.length - 1)];
+		this.#recoveryAttempts += 1;
+		if (this.#recoveryAttempts > 3) {
+			this.error = 'Reconnecting to live media…';
+		}
 		this.#recoveryTimer = setTimeout(() => {
 			this.#recoveryTimer = undefined;
 			void this.enqueue(async () => {
-				if (this.#peer || !this.#desiredPlans.some((plan) => plan.active)) return;
+				if (this.#peer || !this.#desiredPlans.some((plan) => plan.active)) {
+					this.detachRecoveryWakeListeners();
+					return;
+				}
 				await this.configureNow(this.#desiredPlans, true);
+				this.error = null;
+				this.detachRecoveryWakeListeners();
 				this.markTransportHealthy();
 			}).catch((error) => {
 				if (this.isAccessDenied(error)) {
 					this.#recoveryStopped = true;
+					this.detachRecoveryWakeListeners();
 					return;
 				}
 				this.scheduleRecovery();
@@ -855,6 +975,8 @@ export class LivePeer {
 				plans.flatMap((plan) => {
 					const track = this.track(plan.cameraId);
 					if (!plan.active && track?.subscribed) {
+						delete this.#consecutiveTrackStalls[plan.cameraId];
+						delete this.#trackStallRecoveryAt[plan.cameraId];
 						return [this.unsubscribeTrack(plan.cameraId, track.trackId)];
 					}
 					if (!plan.active || !plan.audio) {
@@ -946,6 +1068,8 @@ export class LivePeer {
 		this.error = null;
 		this.#cameraByMid = {};
 		this.#audioCameraByMid = {};
+		this.#trackStallRecoveryAt = {};
+		this.#consecutiveTrackStalls = {};
 		this.#sourceSessionByCamera = {};
 		this.#trackEventByMid = {};
 		this.#capabilities = null;
@@ -2013,6 +2137,8 @@ export class LivePeer {
 		this.#topologyKey = '';
 		this.#cameraByMid = {};
 		this.#audioCameraByMid = {};
+		this.#trackStallRecoveryAt = {};
+		this.#consecutiveTrackStalls = {};
 		for (const playback of this.#audioPlaybackByBinding.values()) playback.close();
 		this.#audioPlaybackByBinding.clear();
 		void this.#audioContext?.close();
