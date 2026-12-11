@@ -40,6 +40,7 @@
 	let cameraPickerOpen = $state(false);
 	let laneData = $state.raw<LaneData[]>([]);
 	let loading = $state(false);
+	let loadError = $state<string | null>(null);
 	let requestVersion = 0;
 	let selectedCameras = $derived(
 		cameras.filter((camera) => selectedIds.has(camera.id)).slice(0, maxLanes)
@@ -179,18 +180,29 @@
 		if (providedLanes !== undefined) {
 			laneData = [...providedLanes];
 			loading = false;
+			loadError = null;
 			return;
 		}
 		if (!selectedDate || cameraList.length === 0) {
 			laneData = [];
 			loading = false;
+			loadError = null;
 			return;
 		}
 
 		const controller = new AbortController();
 		loading = true;
+		loadError = null;
 		void loadLanes(cameraList, selectedDate, selectedAnchorMs, controller.signal, version)
-			.catch(() => {})
+			.catch((cause: unknown) => {
+				if (controller.signal.aborted || version !== requestVersion) return;
+				if (cause instanceof DOMException && cause.name === 'AbortError') return;
+				laneData = [];
+				loadError =
+					cause instanceof Error && cause.message.trim()
+						? cause.message
+						: 'Unable to load camera swimlanes.';
+			})
 			.finally(() => {
 				if (!controller.signal.aborted && version === requestVersion) loading = false;
 			});
@@ -289,6 +301,13 @@
 			{#if loading && laneData.length === 0}
 				<div class="grid h-44 place-items-center text-xs text-text-muted">
 					Loading camera lanes…
+				</div>
+			{:else if loadError}
+				<div
+					role="alert"
+					class="grid h-44 place-items-center px-4 text-center text-xs text-destructive"
+				>
+					{loadError}
 				</div>
 			{:else}
 				{#each laneData as lane (lane.camera.id)}
