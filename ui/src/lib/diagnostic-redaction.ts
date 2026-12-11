@@ -44,10 +44,8 @@ export function createDiagnosticRedactor(
 
 	function redactText(value: string): string {
 		const shortExact = shortExactReplacements.get(value);
-		let redacted = shortExact !== undefined ? shortExact : value;
-		if (substringReplacer) {
-			redacted = substringReplacer(redacted);
-		}
+		if (shortExact !== undefined) return scrubBuiltInPatterns(shortExact);
+		const redacted = substringReplacer ? substringReplacer(value) : value;
 		return scrubBuiltInPatterns(redacted);
 	}
 

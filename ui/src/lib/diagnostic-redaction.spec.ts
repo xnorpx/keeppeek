@@ -20,6 +20,12 @@ describe('diagnostic redaction', () => {
 			{ value: 'beta', replacement: '[BETA]' }
 		]);
 		expect(nested.text('alpha-beta')).toBe('[BETA]-token');
+
+		const shortDoesNotCascade = createDiagnosticRedactor([
+			{ value: 'ab', replacement: 'foo-secret' },
+			{ value: 'foo', replacement: '[FOO]' }
+		]);
+		expect(shortDoesNotCascade.text('ab')).toBe('foo-secret');
 	});
 
 	it('redacts built-in URLs, credentials, tokens, network identifiers, and home paths', () => {
