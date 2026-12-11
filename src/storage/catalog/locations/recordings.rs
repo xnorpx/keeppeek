@@ -237,7 +237,7 @@ async fn sum_unowned_with_path_set(
     )?))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     Capacity,
     DiskPressure,
@@ -290,6 +290,7 @@ impl Action {
 pub struct Job {
     pub operation: String,
     pub location: Location,
+    pub reason: Reason,
     pub complete: bool,
     pub acknowledged: bool,
 }
@@ -524,7 +525,7 @@ async fn begin(
 }
 
 async fn load(connection: &turso::Connection, operation: &str) -> anyhow::Result<Option<Job>> {
-    let mut rows = connection.query("SELECT r.recording_id,a.volume_id,a.generation,a.relative_key,a.location_revision,a.bytes,a.file_identity,a.digest,r.complete,r.acknowledged FROM storage_recording_retirements r JOIN storage_volume_allocations a ON a.operation=r.operation WHERE r.operation=?1", [operation]).await?;
+    let mut rows = connection.query("SELECT r.recording_id,a.volume_id,a.generation,a.relative_key,a.location_revision,a.bytes,a.file_identity,a.digest,r.complete,r.acknowledged,r.reason,r.retention_expiry FROM storage_recording_retirements r JOIN storage_volume_allocations a ON a.operation=r.operation WHERE r.operation=?1", [operation]).await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
@@ -532,6 +533,16 @@ async fn load(connection: &turso::Connection, operation: &str) -> anyhow::Result
     if !complete {
         super::super::retention::ensure_cleanup_allowed(connection, &row.get::<String>(0)?).await?;
     }
+    let retention_expiry = row.get::<i64>(11)? != 0;
+    let reason = if retention_expiry {
+        Reason::Expiry
+    } else {
+        match row.get::<String>(10)?.as_str() {
+            "disk_pressure" => Reason::DiskPressure,
+            "archive_limit" => Reason::Capacity,
+            other => anyhow::bail!("unknown recording retirement reason: {other}"),
+        }
+    };
     Ok(Some(Job {
         operation: operation.into(),
         location: Location {
@@ -550,6 +561,7 @@ async fn load(connection: &turso::Connection, operation: &str) -> anyhow::Result
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("invalid recording digest"))?,
         },
+        reason,
         complete,
         acknowledged: row.get::<i64>(9)? != 0,
     }))

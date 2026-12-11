@@ -19,7 +19,8 @@ use crate::{
         recording_policy::{AdmissionDecision, CameraRecordingPolicy},
         safety::{
             FilesystemCapacity, StorageCleanupReason, StorageCleanupTrigger,
-            StorageSafetyHealthRegistry, StorageSafetyPolicy, filesystem_capacity,
+            StorageSafetyEvaluation, StorageSafetyHealthRegistry, StorageSafetyPolicy,
+            filesystem_capacity,
         },
         segment::RecordingFrame,
         short_term::ShortTermBuffer,
@@ -1219,6 +1220,9 @@ impl WriterWorker {
         let long_term =
             LongTermStore::for_recording_roots(&config.long_term_path, &config.medium_term_path);
         let safety = health.storage();
+        if let Some(runtime) = &config.volume_runtime {
+            runtime.attach_safety_health(safety.clone());
+        }
         let relocation_scan =
             relocation::Scan::new(relocation::can_scan(&config, catalog.is_some()));
         Self {
@@ -2140,6 +2144,9 @@ fn try_enforce_storage_limit_with(
 
     safety.observe(trigger, capacity, evaluation);
     if !evaluation.cleanup_required {
+        if let Some(runtime) = &config.volume_runtime {
+            runtime.clear_safety_retention_target();
+        }
         return Ok(());
     }
 
@@ -2157,6 +2164,7 @@ fn try_enforce_storage_limit_with(
         LegacyCleanupTarget {
             trigger,
             reason,
+            evaluation,
             capacity,
             legacy_bytes,
             target_bytes,
@@ -2168,10 +2176,38 @@ fn try_enforce_storage_limit_with(
 struct LegacyCleanupTarget {
     trigger: StorageCleanupTrigger,
     reason: StorageCleanupReason,
+    evaluation: StorageSafetyEvaluation,
     capacity: FilesystemCapacity,
     legacy_bytes: u64,
     target_bytes: u64,
     injected_capacity: bool,
+}
+
+fn notify_named_volume_retention(
+    config: &StorageConfig,
+    policy: StorageSafetyPolicy,
+    target: &LegacyCleanupTarget,
+) {
+    let Some(runtime) = &config.volume_runtime else {
+        return;
+    };
+    let archive_target_bytes = matches!(
+        target.reason,
+        StorageCleanupReason::ArchiveCap | StorageCleanupReason::Combined
+    )
+    .then(|| {
+        policy
+            .archive_max_bytes
+            .saturating_sub(policy.cleanup_hysteresis_bytes)
+    });
+    runtime.request_safety_retention(super::volumes::runtime::SafetyRetentionTarget {
+        reason: target.reason,
+        recovery_free_bytes: target.evaluation.recovery_free_bytes,
+        archive_target_bytes,
+    });
+    if let Some(mover) = &config.volume_mover {
+        let _ = mover.scan();
+    }
 }
 
 fn reclaim_legacy_headroom_with(
@@ -2181,18 +2217,28 @@ fn reclaim_legacy_headroom_with(
     safety: &StorageSafetyHealthRegistry,
     mut target: LegacyCleanupTarget,
 ) -> anyhow::Result<()> {
+    let policy = config.safety_policy();
+    if config.volume_runtime.is_some()
+        && target.legacy_bytes == 0
+        && target.capacity.keeppeek_bytes > target.target_bytes
+    {
+        // Named-volume retention owns eviction; do not record a fake 0-byte legacy cleanup pass.
+        notify_named_volume_retention(config, policy, &target);
+        return Ok(());
+    }
     safety.cleanup_started(target.reason);
     let mut files_removed = 0u64;
     let mut bytes_removed = 0u64;
 
     while target.capacity.keeppeek_bytes > target.target_bytes {
         if config.volume_runtime.is_some() && target.legacy_bytes == 0 {
-            // Named-volume recordings are reclaimed by per-volume retention, not legacy cleanup.
+            notify_named_volume_retention(config, policy, &target);
             safety.cleanup_finished(files_removed, bytes_removed);
             return Ok(());
         }
         let Some(candidate) = catalog.claim_archive_cleanup(long_term, None)? else {
             if config.volume_runtime.is_some() {
+                notify_named_volume_retention(config, policy, &target);
                 safety.cleanup_finished(files_removed, bytes_removed);
                 return Ok(());
             }
@@ -4061,6 +4107,66 @@ mod tests {
         assert_eq!(snapshot.recording_state, StorageRecordingState::Paused);
         assert!(snapshot.last_failure.is_some());
 
+        drop(worker);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn named_volume_headroom_cleanup_wakes_mover_and_records_removed_files() {
+        let (root, catalog, mut worker) = named_volume_safety_worker(
+            "named-mover-headroom",
+            8 * MEBIBYTE_BYTES,
+            600_000,
+            100_000,
+        );
+        let runtime = worker
+            .config
+            .volume_runtime
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .clone();
+        runtime.set_simulated_available_bytes(Some(500_000));
+        let mover = crate::storage::volumes::runtime::worker::Worker::start(runtime).unwrap();
+        worker.config.volume_mover = Some(mover.handle());
+
+        let now = Instant::now();
+        let identity = RecordingStreamIdentity::new("camera", "main", "camera/main");
+        worker.ingest(identity.clone(), key_frame(now));
+        worker.ingest(identity, key_frame(now + Duration::from_millis(40)));
+        worker.finalize_all();
+        let initial_bytes = catalog.handle().stats().unwrap().recording_bytes;
+        assert!(initial_bytes > 0);
+
+        worker.enforce_storage_limit_with_capacity(
+            StorageCleanupTrigger::Periodic,
+            FilesystemCapacity {
+                total_bytes: 1_000_000,
+                available_bytes: 500_000,
+                keeppeek_bytes: 0,
+            },
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if worker.safety.snapshot().last_cleanup_files_removed >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let snapshot = worker.safety.snapshot();
+        assert_eq!(snapshot.last_cleanup_files_removed, 1);
+        assert_eq!(snapshot.last_cleanup_bytes_removed, initial_bytes);
+        assert_eq!(
+            snapshot.last_cleanup_reason,
+            Some(StorageCleanupReason::FilesystemHeadroom)
+        );
+        assert!(snapshot.last_cleanup_ended_at_ms.is_some());
+        assert_eq!(catalog.handle().stats().unwrap().recording_bytes, 0);
+
+        mover.shutdown().unwrap();
         drop(worker);
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);

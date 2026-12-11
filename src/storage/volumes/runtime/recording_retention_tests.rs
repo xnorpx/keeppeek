@@ -871,7 +871,7 @@ fn seed_proactive_thumbnail(
     Ok(object)
 }
 
-// Reserve a 64 MiB margin so the 128 MiB warning band sits below PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES (256 MiB).
+// Reserve a 64 MiB margin inside a 128 MiB warning band.
 const PROACTIVE_TEST_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
 // Simulate 192 MiB of free space so tests start at the midpoint between the 128 MiB floor and 256 MiB warning threshold.
 const PROACTIVE_TEST_AVAILABLE_BYTES: u64 = 192 * 1024 * 1024;
@@ -1037,5 +1037,41 @@ fn oversize_request_does_not_clear_existing_pressure_demand() -> anyhow::Result<
     drop(manager);
     catalog.shutdown();
     let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn proactive_runway_honors_multi_gigabyte_warning_band_above_critical_floor() -> anyhow::Result<()>
+{
+    let (path, catalog, manager) = shared_proactive_fixture()?;
+    let gib = 1024_u64 * 1024 * 1024;
+    let critical = 10 * gib;
+    let warning = 20 * gib;
+    let mut volumes = manager.inner.configuration.clone();
+    volumes.volumes[0].minimum_free_bytes = 2 * gib;
+    volumes.volumes[0].critical_free_bytes = critical;
+    volumes.volumes[0].warning_free_bytes = warning;
+    let gib_manager = Manager::new(volumes, catalog.handle())?;
+    let (eligible, _) = recording(&gib_manager, &catalog, 2000, true)?;
+
+    // 11.2 GB free sits above a 256 MiB runway above critical (10.25 GiB) but below 20 GiB warning.
+    gib_manager.set_simulated_available_bytes(Some(11_200_000_000));
+    let ops = gib_manager.collect_priority_retirements();
+    assert_eq!(ops.len(), 1);
+    assert!(gib_manager.finish_recording_retirement(&ops[0])?);
+    assert_eq!(
+        catalog
+            .handle()
+            .volume_location(Request::Lookup(eligible))?,
+        Reply::Location(None)
+    );
+
+    gib_manager.set_simulated_available_bytes(Some(warning));
+    assert!(gib_manager.collect_priority_retirements().is_empty());
+
+    drop(gib_manager);
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(&path)?;
     Ok(())
 }

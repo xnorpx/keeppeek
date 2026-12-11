@@ -3,35 +3,114 @@
 use super::{Manager, Publication, Reply, Request, VolumeHealth, VolumeState};
 use crate::storage::catalog::locations::recordings::{Action, Job, Reason};
 
-// ponytail: Reserve a 256 MiB runway from warning_free_bytes so full volumes reclaim ahead of floor stalls.
-const PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const PRIORITY_OPERATIONS_MAX: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RetirementStep {
     NotFound,
-    Completed { follow_up: Option<String> },
+    Completed {
+        follow_up: Option<String>,
+        reason: Reason,
+        bytes_removed: u64,
+    },
     Deferred,
 }
 
-fn proactive_pressure_runway_bytes(volume: &super::super::Volume) -> u64 {
-    // Non-recording volumes sharing a filesystem must not trigger recording runway checks above their floor.
-    let serves_recordings = volume.roles.iter().any(|role| {
+fn serves_recordings(volume: &super::super::Volume) -> bool {
+    volume.roles.iter().any(|role| {
         matches!(
             role,
             super::super::VolumeRole::Active | super::super::VolumeRole::Archive
         )
-    });
-    if !serves_recordings {
+    })
+}
+
+fn proactive_pressure_runway_bytes(
+    volume: &super::super::Volume,
+    safety_target: Option<super::SafetyRetentionTarget>,
+) -> u64 {
+    // Non-recording volumes sharing a filesystem must not trigger recording runway checks above their floor.
+    if !serves_recordings(volume) {
         return 0;
     }
-    volume
-        .warning_free_bytes
-        .saturating_sub(volume.minimum_free_bytes.max(volume.critical_free_bytes))
-        .min(PROACTIVE_PRESSURE_RUNWAY_MAX_BYTES)
+    let warning_free_bytes = safety_target.map_or(volume.warning_free_bytes, |target| {
+        volume.warning_free_bytes.max(target.recovery_free_bytes)
+    });
+    warning_free_bytes.saturating_sub(volume.minimum_free_bytes.max(volume.critical_free_bytes))
 }
 
 impl Manager {
+    pub(crate) fn attach_safety_health(
+        &self,
+        safety: crate::storage::safety::StorageSafetyHealthRegistry,
+    ) {
+        let _ = self.inner.safety_health.set(safety);
+    }
+
+    pub(super) fn safety_health(
+        &self,
+    ) -> Option<&crate::storage::safety::StorageSafetyHealthRegistry> {
+        self.inner.safety_health.get()
+    }
+
+    pub(crate) fn request_safety_retention(&self, target: super::SafetyRetentionTarget) {
+        *self
+            .inner
+            .safety_retention_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target);
+        self.inner
+            .rescan_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn clear_safety_retention_target(&self) {
+        *self
+            .inner
+            .safety_retention_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    pub(super) fn safety_retention_target(&self) -> Option<super::SafetyRetentionTarget> {
+        *self
+            .inner
+            .safety_retention_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn exceeds_safety_archive_target(
+        &self,
+        volume: &super::super::Volume,
+        observation_owned_bytes: u64,
+        tracked_bytes: u64,
+        safety_target: Option<super::SafetyRetentionTarget>,
+    ) -> anyhow::Result<bool> {
+        let Some(archive_target) = safety_target.and_then(|target| target.archive_target_bytes)
+        else {
+            return Ok(false);
+        };
+        if !serves_recordings(volume) || observation_owned_bytes == 0 {
+            return Ok(false);
+        }
+        let other_ids: Vec<_> = self
+            .inner
+            .configuration
+            .volumes
+            .iter()
+            .filter(|candidate| candidate.id != volume.id && serves_recordings(candidate))
+            .map(|candidate| candidate.id.clone())
+            .collect();
+        let mut total_owned = observation_owned_bytes;
+        if !other_ids.is_empty() {
+            for candidate in self.inner.observations(&other_ids)? {
+                total_owned = total_owned.saturating_add(candidate.owned_bytes);
+            }
+        }
+        Ok(total_owned.saturating_add(tracked_bytes) > archive_target)
+    }
+
     pub(crate) fn queue_recording_expiry(
         &self,
         id: &super::super::VolumeId,
@@ -199,12 +278,18 @@ impl Manager {
         if required_bytes > max_reclaimable {
             return Ok(None);
         }
+        let safety_target = self.safety_retention_target();
         let (tracked, generation) = self.record_pressure_demand(id, required_bytes);
-        let disk_required = tracked.max(proactive_pressure_runway_bytes(volume));
+        let disk_required = tracked.max(proactive_pressure_runway_bytes(volume, safety_target));
         let reason = if volume
             .capacity_bytes
             .is_some_and(|cap| observation.owned_bytes.saturating_add(tracked) > cap)
-        {
+            || self.exceeds_safety_archive_target(
+                volume,
+                observation.owned_bytes,
+                tracked,
+                safety_target,
+            )? {
             Reason::Capacity
         } else if observation.available_bytes < floor.saturating_add(disk_required) {
             Reason::DiskPressure
@@ -297,7 +382,11 @@ impl Manager {
             return Ok(RetirementStep::NotFound);
         };
         if job.acknowledged {
-            return Ok(RetirementStep::Completed { follow_up: None });
+            return Ok(RetirementStep::Completed {
+                follow_up: None,
+                reason: job.reason,
+                bytes_removed: 0,
+            });
         }
         let _worker = self.inner.catalog.claim_volume_move(operation)?;
         let location = &job.location;
@@ -324,6 +413,7 @@ impl Manager {
             return Ok(RetirementStep::Deferred);
         }
         self.remove_recording(index, &job)?;
+        let bytes_removed = job.location.bytes;
         let follow_up = match self.inspect_volume_retention(
             &self.inner.configuration.volumes[index].id,
             0,
@@ -339,7 +429,11 @@ impl Manager {
                 None
             }
         };
-        Ok(RetirementStep::Completed { follow_up })
+        Ok(RetirementStep::Completed {
+            follow_up,
+            reason: job.reason,
+            bytes_removed,
+        })
     }
 
     #[cfg(test)]
@@ -347,7 +441,7 @@ impl Manager {
         match self.step_recording_retirement(operation)? {
             RetirementStep::NotFound => Ok(false),
             RetirementStep::Deferred => Ok(true),
-            RetirementStep::Completed { follow_up } => {
+            RetirementStep::Completed { follow_up, .. } => {
                 if let Some(next) = follow_up {
                     self.push_priority_operation(next);
                 }
