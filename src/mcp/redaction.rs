@@ -30,6 +30,7 @@ const OPAQUE_ID_KEYS: &[&str] = &[
     "template_id",
     "rule_id",
     "event_id",
+    "capability_id",
 ];
 
 const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
@@ -125,7 +126,12 @@ impl SecretRedactor {
         if text.is_empty() || is_secret_reference(text) {
             return text.to_owned();
         }
-        let mut redacted = text.to_owned();
+        let mut preserved_capabilities = Vec::new();
+        let mut redacted = if text.contains("keeppeek.") && !text.contains('\u{E000}') {
+            self.mask_capability_id_spans(text, &mut preserved_capabilities)
+        } else {
+            text.to_owned()
+        };
         for sensitive in &self.sensitive_values {
             if !sensitive.is_empty() {
                 redacted = redacted.replace(sensitive, REDACTED_PLACEHOLDER);
@@ -141,7 +147,45 @@ impl SecretRedactor {
         if let Some(hub) = &self.log_hub {
             redacted = apply_log_hub_preserving_secret_refs(hub, &redacted);
         }
+        for (placeholder, original) in preserved_capabilities {
+            redacted = redacted.replace(&placeholder, &original);
+        }
         redacted
+    }
+
+    fn mask_capability_id_spans(
+        &self,
+        text: &str,
+        preserved: &mut Vec<(String, String)>,
+    ) -> String {
+        const PREFIX: &str = "keeppeek.";
+        let bytes = text.as_bytes();
+        let mut output = String::with_capacity(text.len());
+        let mut cursor = 0;
+        while let Some(offset) = text[cursor..].find(PREFIX) {
+            let start = cursor + offset;
+            if let Some(end) = parse_capability_id_end(bytes, start) {
+                let candidate = &text[start..end];
+                if !self.is_exact_configured_secret(candidate) {
+                    output.push_str(&text[cursor..start]);
+                    let placeholder = format!("\u{E000}KP_CAP_{}\u{E001}", preserved.len());
+                    preserved.push((placeholder.clone(), candidate.to_owned()));
+                    output.push_str(&placeholder);
+                    cursor = end;
+                    continue;
+                }
+            }
+            let next = start + PREFIX.len();
+            output.push_str(&text[cursor..next]);
+            cursor = next;
+        }
+        output.push_str(&text[cursor..]);
+        output
+    }
+
+    fn is_exact_configured_secret(&self, candidate: &str) -> bool {
+        self.sensitive_values.iter().any(|value| value == candidate)
+            || self.username_values.iter().any(|value| value == candidate)
     }
 
     fn redact_opaque_id_value(&self, value: &mut Value, depth: usize) {
@@ -551,6 +595,48 @@ fn expand_prefix_for_ref(text: &str, cursor: usize, ref_start: usize) -> usize {
     ref_start
 }
 
+fn parse_capability_id_end(bytes: &[u8], start: usize) -> Option<usize> {
+    const CAPABILITY_PREFIX: &[u8] = b"keeppeek.";
+    const MAX_CAPABILITY_BYTES: usize = 64;
+    if start > 0 && is_capability_boundary_part(bytes[start - 1]) {
+        return None;
+    }
+    let mut index = start + CAPABILITY_PREFIX.len();
+    let limit = bytes.len().min(start + MAX_CAPABILITY_BYTES);
+    let mut segment_len = 0usize;
+    while index < limit {
+        let byte = bytes[index];
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+            segment_len += 1;
+            index += 1;
+        } else if byte == b'-' && segment_len > 0 {
+            segment_len = 0;
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    if segment_len == 0 || index + 2 >= limit || &bytes[index..index + 2] != b".v" {
+        return None;
+    }
+    index += 2;
+    let version_start = index;
+    while index < limit && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == version_start {
+        return None;
+    }
+    if index < bytes.len() && is_capability_boundary_part(bytes[index]) {
+        return None;
+    }
+    Some(index)
+}
+
+const fn is_capability_boundary_part(byte: u8) -> bool {
+    is_identifier_part(byte) || byte == b'.'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,5 +941,54 @@ mod tests {
             assert_eq!(payload["short_lower_log_file"], "[REDACTED].log");
             assert_eq!(payload["short_lower_embedded"], "my_[REDACTED]_value");
         }
+    }
+
+    #[test]
+    fn capability_ids_survive_password_redaction_including_unavailable_reasons() {
+        let secrets = Secrets::from_map(BTreeMap::from([
+            ("CAMERA_PASS".to_owned(), "admin".to_owned()),
+            ("OTHER_SECRET".to_owned(), "device".to_owned()),
+        ]));
+        let hub = LogHub::default();
+        hub.set_sensitive_values(["admin".to_owned(), "device".to_owned()]);
+        for redactor in [
+            SecretRedactor::new(&secrets, Vec::new(), None),
+            SecretRedactor::new(&secrets, Vec::new(), Some(hub)),
+        ] {
+            let mut payload = json!({
+                "capability_id": "keeppeek.group-admin.v1",
+                "unavailable_reason": "Server update required · keeppeek.group-admin.v1",
+                "appearance_reason": "Server update required · keeppeek.device-preferences.v1",
+                "embedded_note": "auth-admin password=admin",
+                "device_label": "device_label_value"
+            });
+
+            redactor.redact_value(&mut payload);
+
+            assert_eq!(payload["capability_id"], "keeppeek.group-admin.v1");
+            assert_eq!(
+                payload["unavailable_reason"],
+                "Server update required · keeppeek.group-admin.v1"
+            );
+            assert_eq!(
+                payload["appearance_reason"],
+                "Server update required · keeppeek.device-preferences.v1"
+            );
+            assert_eq!(
+                payload["embedded_note"],
+                "auth-[REDACTED] password=[REDACTED]"
+            );
+            assert_eq!(payload["device_label"], "[REDACTED]_label_value");
+        }
+
+        let exact_cap_secret = Secrets::from_map(BTreeMap::from([(
+            "CAP_SECRET".to_owned(),
+            "keeppeek.group-admin.v1".to_owned(),
+        )]));
+        let exact_redactor = SecretRedactor::new(&exact_cap_secret, Vec::new(), None);
+        assert_eq!(
+            exact_redactor.redact_str("Server update required · keeppeek.group-admin.v1"),
+            "Server update required · [REDACTED]"
+        );
     }
 }
