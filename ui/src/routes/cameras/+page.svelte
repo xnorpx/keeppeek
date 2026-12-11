@@ -196,6 +196,7 @@
 						if (!administrator) {
 							removeSequence += 1;
 							removeTarget = null;
+							removingCamera = false;
 							removeCameraError = null;
 						}
 					})

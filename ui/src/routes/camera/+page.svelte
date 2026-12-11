@@ -341,6 +341,7 @@
 						if (!administrator) {
 							removeSequence += 1;
 							confirmRemoveOpen = false;
+							removingCamera = false;
 							removeCameraError = null;
 						}
 					})
