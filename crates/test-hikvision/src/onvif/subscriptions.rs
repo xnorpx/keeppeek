@@ -90,6 +90,13 @@ pub(super) fn route(
     let response = if operation.is(EVENTS, "SetSynchronizationPoint") {
         soap::reply("<tev:SetSynchronizationPointResponse/>")
     } else if operation.is(WSNT, "Renew") {
+        if shared.config.reject_renewals {
+            return soap::fault(
+                "ter:ActionNotSupported",
+                "Unsupported subscription operation",
+                "",
+            );
+        }
         let Ok(lease) = duration_field(operation, WSNT, "TerminationTime") else {
             return soap::fault(
                 "wsnt:UnacceptableTerminationTime",

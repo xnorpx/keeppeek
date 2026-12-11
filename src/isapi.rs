@@ -334,8 +334,19 @@ impl Worker {
         before: u64,
         backoff: &mut Duration,
     ) -> (bool, bool, &'static str) {
+        let Some(error) = result_err else {
+            if self.counts.notifications > before {
+                *backoff = RECONNECT_MIN;
+            }
+            self.report_with_state("disconnected", "reconnecting");
+            tracing::debug!(
+                camera_ip = %self.camera.ip,
+                retry_seconds = backoff.as_secs(),
+                "ISAPI event stream closed; reconnect scheduled"
+            );
+            return (false, false, "reconnecting");
+        };
         self.counts.failures = self.counts.failures.saturating_add(1);
-        let error = result_err.unwrap_or_else(|| anyhow::anyhow!("ISAPI event connection closed"));
         let isapi_err = error.downcast_ref::<::isapi::Error>();
         let not_activated = isapi_err.is_some_and(::isapi::Error::is_not_activated);
         let auth_failed = !not_activated
@@ -343,7 +354,7 @@ impl Worker {
                 error.is_authentication() || matches!(error.http_status(), Some(401 | 403))
             });
         let unsupported = !not_activated
-            && isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405)));
+            && isapi_err.is_some_and(|error| matches!(error.http_status(), Some(404 | 405 | 501)));
         let permanent = error
             .downcast_ref::<DeliveryError>()
             .is_some_and(|error| matches!(error, DeliveryError::Closed))
@@ -362,6 +373,9 @@ impl Worker {
         } else {
             "reconnecting"
         };
+        if !permanent && self.counts.notifications > before {
+            *backoff = RECONNECT_MIN;
+        }
         self.report_with_state("disconnected", metrics_state);
         if not_activated {
             tracing::warn!(
@@ -380,13 +394,7 @@ impl Worker {
                 "ISAPI event subscription failed"
             );
         }
-        if permanent {
-            return (true, unsupported, metrics_state);
-        }
-        if self.counts.notifications > before {
-            *backoff = RECONNECT_MIN;
-        }
-        (false, false, metrics_state)
+        (permanent, unsupported, metrics_state)
     }
 
     fn observe(&mut self) -> anyhow::Result<()> {

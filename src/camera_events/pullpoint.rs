@@ -314,15 +314,41 @@ const fn request_state(error: ClientError) -> Option<&'static str> {
     }
 }
 
+#[derive(Debug)]
+struct LeaseRenewalFailed;
+
+impl std::fmt::Display for LeaseRenewalFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ONVIF subscription lease renewal failed")
+    }
+}
+
+fn error_is_expired(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<ClientError>()
+            .copied()
+            .is_some_and(ClientError::is_expired)
+    })
+}
+
 fn terminal_state(error: &anyhow::Error) -> Option<&'static str> {
     if error.is::<Unsupported>() {
         Some("unsupported")
     } else {
         error
-            .downcast_ref::<ClientError>()
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<ClientError>())
             .copied()
             .and_then(request_state)
     }
+}
+
+fn should_rotate_subscription(error: &anyhow::Error, made_progress: bool) -> bool {
+    if !made_progress || error.is::<DeliveryTimeout>() || terminal_state(error).is_some() {
+        return false;
+    }
+    error.is::<LeaseRenewalFailed>() || error_is_expired(error)
 }
 
 impl Producer {
@@ -440,7 +466,7 @@ impl Producer {
         if service_uses_tapo_initialized_events(&service) {
             self.slot.set_initialized_as_changed(true);
         }
-        let (subscription, mut clock) =
+        let (subscription, clock) =
             create_subscription(&mut client, service.endpoint(), Instant::now)?;
         tracing::debug!(
             camera_ip = %self.camera.ip,
@@ -458,21 +484,50 @@ impl Producer {
                 }
             }
         });
-        let result = self.observe(&mut client, &subscription, &mut clock);
-        let cleanup = self.unsubscribe(&mut client, &subscription, clock);
-        match (result, cleanup) {
-            (Err(error), Err(cleanup)) => {
-                if let Some(timeout) = error.downcast_ref::<DeliveryTimeout>() {
-                    Err(cleanup.context(DeliveryTimeout {
-                        deadline: timeout.deadline,
-                    }))
-                } else if terminal_state(&error).is_some() {
-                    Err(error.context(cleanup))
-                } else {
-                    Err(cleanup.context(error))
-                }
+        self.run_subscription_session(&mut client, &service, subscription, clock)
+    }
+
+    fn run_subscription_session(
+        &self,
+        client: &mut Client,
+        service: &Service,
+        mut subscription: Subscription,
+        mut clock: LeaseClock,
+    ) -> anyhow::Result<()> {
+        loop {
+            let pulls_before = self.progress().0;
+            let result = self.observe(client, &subscription, &mut clock);
+            let made_progress = self.progress().0 > pulls_before;
+            if !self.shutdown.is_cancelled()
+                && let Err(error) = &result
+                && should_rotate_subscription(error, made_progress)
+            {
+                tracing::debug!(
+                    name: "camera.events.pull.rotate",
+                    camera_ip = %self.camera.ip,
+                    %error,
+                    "rotating ONVIF PullPoint subscription after lease end"
+                );
+                self.unsubscribe_quiet(client, &subscription, clock);
+                (subscription, clock) =
+                    create_subscription(client, service.endpoint(), Instant::now)?;
+                continue;
             }
-            (result, Ok(())) | (Ok(()), result) => result,
+            let cleanup = self.unsubscribe(client, &subscription, clock);
+            return match (result, cleanup) {
+                (Err(error), Err(cleanup)) => {
+                    if let Some(timeout) = error.downcast_ref::<DeliveryTimeout>() {
+                        Err(cleanup.context(DeliveryTimeout {
+                            deadline: timeout.deadline,
+                        }))
+                    } else if terminal_state(&error).is_some() {
+                        Err(error.context(cleanup))
+                    } else {
+                        Err(cleanup.context(error))
+                    }
+                }
+                (result, Ok(())) | (Ok(()), result) => result,
+            };
         }
     }
 
@@ -625,7 +680,7 @@ impl Producer {
             evidence.renewals += u64::from(result.is_ok());
             evidence.renew_failures += u64::from(result.is_err());
         });
-        *clock = result?;
+        *clock = result.map_err(|error| error.context(LeaseRenewalFailed))?;
         self.slot
             .update(|evidence| evidence.lease_ms = clock.remaining_ms());
         Ok(())
@@ -664,6 +719,23 @@ impl Producer {
             clock.renew_at = Instant::now();
         }
         Ok(())
+    }
+
+    fn unsubscribe_quiet(
+        &self,
+        client: &mut Client,
+        subscription: &Subscription,
+        clock: LeaseClock,
+    ) {
+        let Ok(timeout) = clock.budget(PRESSURE_TIMEOUT) else {
+            return;
+        };
+        let Ok(request) = subscription.request(Operation::Unsubscribe) else {
+            return;
+        };
+        let unsubscribed = client.execute(&request, timeout).is_ok();
+        self.slot
+            .update(|evidence| evidence.unsubscribed = unsubscribed);
     }
 
     fn unsubscribe(

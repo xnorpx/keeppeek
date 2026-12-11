@@ -544,3 +544,77 @@ fn lts_oem_route_and_not_activated_worker_stops_without_retries() {
         .count();
     assert_eq!(auth_stream_attempts, 1);
 }
+
+#[test]
+fn clean_stream_close_does_not_count_failure_and_failure_logs_reset_retry_seconds() {
+    use std::collections::VecDeque;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::prelude::*;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let cam = camera();
+    let route = Route::for_camera(&cam).unwrap();
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let mut worker = super::Worker {
+        camera: cam.config.clone(),
+        tracker: super::Tracker::new(cam.config.ip, route.channel, false),
+        route,
+        tx,
+        storage: None,
+        events: None,
+        privacy: None,
+        snapshots: None,
+        shutdown: Shutdown::new(),
+        counts: super::Counts::default(),
+        pending: VecDeque::new(),
+    };
+
+    let logs = LogBuf::default();
+    let writer_buf = logs.clone();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(move || writer_buf.clone()),
+    );
+
+    tracing::subscriber::with_default(subscriber, || {
+        let mut backoff = Duration::from_secs(16);
+        worker.counts.notifications = 3;
+        let (stop, _, state) = worker.record_worker_failure(None, 0, &mut backoff);
+        assert!(!stop);
+        assert_eq!(state, "reconnecting");
+        assert_eq!(worker.counts.failures, 0);
+        assert_eq!(backoff, super::RECONNECT_MIN);
+
+        backoff = Duration::from_secs(16);
+        worker.counts.notifications = 5;
+        let (stop, _, _) =
+            worker.record_worker_failure(Some(anyhow::anyhow!("transient drop")), 3, &mut backoff);
+        assert!(!stop);
+        assert_eq!(worker.counts.failures, 1);
+        assert_eq!(backoff, super::RECONNECT_MIN);
+    });
+
+    let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        !captured.contains("ISAPI event connection closed"),
+        "clean EOF must not synthesize a failure message: {captured}"
+    );
+    assert!(
+        captured.contains("retry_seconds=1"),
+        "warning must log reset retry_seconds=1 instead of stale 16: {captured}"
+    );
+    assert!(!captured.contains("retry_seconds=16"), "{captured}");
+}

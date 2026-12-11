@@ -191,3 +191,83 @@ fn valid_pull_resets_backoff_after_consecutive_failed_subscriptions() {
     assert_eq!(evidence.reconnects, 3);
     assert_eq!(evidence.state, "authentication-failed");
 }
+
+#[test]
+fn renewal_failure_after_pull_rotates_subscription_without_reconnecting() {
+    let fake = FakeOnvif::builder()
+        .lease(Duration::from_millis(600))
+        .reject_renewals()
+        .start()
+        .unwrap();
+    let (producer, received) = producer(&fake);
+    let shutdown = producer.shutdown.clone();
+    let slot = Arc::clone(&producer.slot);
+    let handle = thread::spawn(move || {
+        producer.run();
+        Ok(())
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while fake.subscription_count() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fake.subscription_count(), 2);
+    assert_eq!(fake.renew_count(), 0);
+    assert!(
+        !received
+            .try_iter()
+            .any(|item| matches!(item, crate::camera_events::registry::Input::Disconnected))
+    );
+    let evidence = slot.evidence.lock().unwrap().clone();
+    assert_eq!(evidence.renew_failures, 1);
+    assert_eq!(evidence.reconnects, 0);
+
+    shutdown.cancel();
+    let (finished, result) = finish(handle, &shutdown, Duration::from_secs(3));
+    assert!(finished);
+    result.unwrap();
+}
+
+#[test]
+fn expired_lease_after_pull_rotates_subscription_without_reconnecting() {
+    let fake = FakeOnvif::builder().start().unwrap();
+    fake.next_pull_response(soap(
+        200,
+        "<e:PullMessagesResponse><e:CurrentTime>2000-01-01T00:00:00Z</e:CurrentTime><e:TerminationTime>2000-01-01T00:01:30Z</e:TerminationTime></e:PullMessagesResponse>",
+    ))
+    .unwrap();
+    fake.next_pull_response(Reply::http(
+        500,
+        "application/soap+xml",
+        concat!(
+            "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope' ",
+            "xmlns:r='http://docs.oasis-open.org/wsrf/r-2'><s:Body><s:Fault>",
+            "<s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>r:ResourceUnknown</s:Value>",
+            "</s:Subcode></s:Code><s:Reason><s:Text xml:lang='en'>expired</s:Text></s:Reason>",
+            "</s:Fault></s:Body></s:Envelope>",
+        ),
+    ))
+    .unwrap();
+    let (producer, received) = producer(&fake);
+    let shutdown = producer.shutdown.clone();
+    let slot = Arc::clone(&producer.slot);
+    let handle = thread::spawn(move || {
+        producer.run();
+        Ok(())
+    });
+
+    assert!(fake.wait_for_pulls(3, Duration::from_secs(5)));
+    assert_eq!(fake.subscription_count(), 2);
+    assert!(
+        !received
+            .try_iter()
+            .any(|item| matches!(item, crate::camera_events::registry::Input::Disconnected))
+    );
+    let evidence = slot.evidence.lock().unwrap().clone();
+    assert_eq!(evidence.reconnects, 0);
+
+    shutdown.cancel();
+    let (finished, result) = finish(handle, &shutdown, Duration::from_secs(3));
+    assert!(finished);
+    result.unwrap();
+}
