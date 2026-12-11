@@ -6,12 +6,20 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
             "CREATE INDEX IF NOT EXISTS storage_volume_move_pending_roots
         ON storage_volume_moves(source_operation,destination_operation)
         WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged=0;
+        CREATE INDEX IF NOT EXISTS storage_volume_move_pending_ids
+        ON storage_volume_moves(id)
+        WHERE phase NOT IN ('complete','cancelled');
+        CREATE INDEX IF NOT EXISTS storage_volume_move_unacked_ids
+        ON storage_volume_moves(id)
+        WHERE phase IN ('complete','cancelled') AND receipt_acknowledged=0;
         CREATE INDEX IF NOT EXISTS storage_image_retirement_pending_root
         ON storage_image_retirements(operation) WHERE acknowledged=0;
         CREATE INDEX IF NOT EXISTS storage_recording_retirement_pending_root
         ON storage_recording_retirements(operation) WHERE acknowledged=0;
         CREATE INDEX IF NOT EXISTS storage_recording_recovery_pending_root
-        ON storage_recording_recovery(operation) WHERE acknowledged=0;",
+        ON storage_recording_recovery(operation) WHERE acknowledged=0;
+        CREATE INDEX IF NOT EXISTS storage_recording_recovery_abandon_pending
+        ON storage_recording_recovery(operation) WHERE mode='abandon' AND acknowledged=0;",
         )
         .await?;
     Ok(())

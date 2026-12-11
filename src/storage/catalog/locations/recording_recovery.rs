@@ -166,7 +166,7 @@ pub(super) async fn load(
     connection: &turso::Connection,
     operation: &str,
 ) -> anyhow::Result<Option<Pending>> {
-    let mut rows = connection.query("SELECT a.volume_id,a.generation,a.relative_key,a.bytes,a.materialized_bytes,a.file_identity,
+    let mut rows = super::super::query_cached(connection, "SELECT a.volume_id,a.generation,a.relative_key,a.bytes,a.materialized_bytes,a.file_identity,
         a.object_id,COALESCE(r.path,a.destination_path),COALESCE(r.init_offset,0),COALESCE(r.init_len,0),COALESCE(r.started_at_ms,0),b.root,COALESCE(q.complete,0)
         FROM storage_volume_allocations a LEFT JOIN recording_files r ON r.id=a.object_id
         JOIN storage_volume_bindings b ON b.id=a.volume_id AND b.generation=a.generation
@@ -251,7 +251,7 @@ async fn release_unopened(
 }
 
 async fn fragments(connection: &turso::Connection, id: &str) -> anyhow::Result<Vec<Fragment>> {
-    let mut rows = connection.query("SELECT f.sequence,f.byte_offset,f.byte_len,k.byte_offset,k.byte_len,f.start_ms,f.duration_ms,f.random_access
+    let mut rows = super::super::query_cached(connection, "SELECT f.sequence,f.byte_offset,f.byte_len,k.byte_offset,k.byte_len,f.start_ms,f.duration_ms,f.random_access
         FROM recording_fragments f LEFT JOIN recording_keyframes k ON k.recording_id=f.recording_id AND k.fragment_sequence=f.sequence
         WHERE f.recording_id=?1 ORDER BY f.sequence LIMIT 4097", [id]).await?;
     let mut fragments = Vec::new();
@@ -281,7 +281,7 @@ async fn fragments(connection: &turso::Connection, id: &str) -> anyhow::Result<V
 }
 
 async fn plan(connection: &turso::Connection, operation: &str) -> anyhow::Result<Option<Plan>> {
-    let mut rows = connection.query("SELECT original_bytes,retained_bytes,last_sequence,file_identity,digest,mode FROM storage_recording_recovery WHERE operation=?1 AND (complete=0 OR (mode='abandon' AND acknowledged=0))", [operation]).await?;
+    let mut rows = super::super::query_cached(connection, "SELECT original_bytes,retained_bytes,last_sequence,file_identity,digest,mode FROM storage_recording_recovery WHERE operation=?1 AND (complete=0 OR (mode='abandon' AND acknowledged=0))", [operation]).await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
