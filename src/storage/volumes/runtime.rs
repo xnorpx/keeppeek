@@ -54,6 +54,13 @@ pub struct Manager {
     inner: Arc<Inner>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SafetyRetentionTarget {
+    pub(crate) reason: crate::storage::safety::StorageCleanupReason,
+    pub(crate) recovery_free_bytes: u64,
+    pub(crate) archive_target_bytes: Option<u64>,
+}
+
 #[derive(Default)]
 struct PressureDemandState {
     next_generation: u64,
@@ -67,6 +74,8 @@ struct Inner {
     admission: Mutex<()>,
     rescan_requested: std::sync::atomic::AtomicBool,
     pressure_demand_bytes: Mutex<PressureDemandState>,
+    safety_retention_target: Mutex<Option<SafetyRetentionTarget>>,
+    safety_health: OnceLock<crate::storage::safety::StorageSafetyHealthRegistry>,
     priority_operations: Mutex<std::collections::VecDeque<String>>,
 }
 
@@ -459,13 +468,15 @@ impl Manager {
                 admission: Mutex::new(()),
                 rescan_requested: std::sync::atomic::AtomicBool::new(false),
                 pressure_demand_bytes: Mutex::new(PressureDemandState::default()),
+                safety_retention_target: Mutex::new(None),
+                safety_health: OnceLock::new(),
                 priority_operations: Mutex::new(std::collections::VecDeque::new()),
             }),
         })
     }
 
     #[cfg(test)]
-    pub(super) fn set_simulated_available_bytes(&self, bytes: Option<u64>) {
+    pub(crate) fn set_simulated_available_bytes(&self, bytes: Option<u64>) {
         for slot in &self.inner.roots {
             if let Some(root) = slot.get() {
                 root.set_simulated_available_bytes(bytes);

@@ -115,8 +115,59 @@ impl Drop for Worker {
     }
 }
 
+struct SafetyCleanupTracker {
+    files_removed: u64,
+    bytes_removed: u64,
+    active: bool,
+}
+
+impl SafetyCleanupTracker {
+    const fn new() -> Self {
+        Self {
+            files_removed: 0,
+            bytes_removed: 0,
+            active: false,
+        }
+    }
+
+    fn record(
+        &mut self,
+        manager: &Manager,
+        event: Option<(crate::storage::safety::StorageCleanupReason, u64)>,
+    ) {
+        let Some((reason, bytes)) = event else {
+            return;
+        };
+        let Some(safety) = manager.safety_health() else {
+            return;
+        };
+        if !self.active {
+            safety.cleanup_started(reason);
+            self.active = true;
+            self.files_removed = 0;
+            self.bytes_removed = 0;
+        }
+        self.files_removed = self.files_removed.saturating_add(1);
+        self.bytes_removed = self.bytes_removed.saturating_add(bytes);
+        safety.cleanup_progress(bytes);
+    }
+
+    fn finish(&mut self, manager: &Manager) {
+        if !self.active {
+            return;
+        }
+        if let Some(safety) = manager.safety_health() {
+            safety.cleanup_finished(self.files_removed, self.bytes_removed);
+        }
+        self.active = false;
+        self.files_removed = 0;
+        self.bytes_removed = 0;
+    }
+}
+
 fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
     let mut scan = Scan::new();
+    let mut cleanup = SafetyCleanupTracker::new();
     // This worker runs until shutdown; each turn handles one wakeup and one journal item.
     while !cancelled.load(Ordering::Acquire) {
         let mut worked = false;
@@ -137,14 +188,18 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
                 }
                 let first_failure = !scan.has_logged_failure(&id);
                 let result = run_job(&manager, &id, cancelled, first_failure);
+                cleanup.record(&manager, result.cleanup_event);
                 scan.record_outcome(&id, result.outcome, Instant::now());
                 if let Some(follow_up) = result.follow_up {
                     scan.enqueue_priority(vec![follow_up], Instant::now());
+                } else {
+                    cleanup.finish(&manager);
                 }
                 worked = true;
             }
-            Ok(None) => {}
+            Ok(None) => cleanup.finish(&manager),
             Err(error) => {
+                cleanup.finish(&manager);
                 scan.defer();
                 tracing::warn!(%error, "volume move journal scan failed");
             }
@@ -157,6 +212,7 @@ fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
             }
         }
     }
+    cleanup.finish(&manager);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +228,7 @@ enum JobOutcome {
 struct RunOutcome {
     outcome: JobOutcome,
     follow_up: Option<String>,
+    cleanup_event: Option<(crate::storage::safety::StorageCleanupReason, u64)>,
 }
 
 impl RunOutcome {
@@ -179,6 +236,7 @@ impl RunOutcome {
         Self {
             outcome,
             follow_up: None,
+            cleanup_event: None,
         }
     }
 }
@@ -258,10 +316,31 @@ fn execute(manager: &Manager, id: &str, cancelled: &AtomicBool) -> anyhow::Resul
         return Ok(RunOutcome::simple(JobOutcome::Completed));
     }
     match manager.step_recording_retirement(id)? {
-        super::recording_retention::RetirementStep::Completed { follow_up } => {
+        super::recording_retention::RetirementStep::Completed {
+            follow_up,
+            reason,
+            bytes_removed,
+        } => {
+            let safety_reason = (bytes_removed > 0)
+                .then(|| {
+                    use crate::storage::{
+                        catalog::locations::recordings::Reason, safety::StorageCleanupReason,
+                    };
+                    match reason {
+                        Reason::DiskPressure => Some(StorageCleanupReason::FilesystemHeadroom),
+                        Reason::Capacity => Some(
+                            manager
+                                .safety_retention_target()
+                                .map_or(StorageCleanupReason::ArchiveCap, |target| target.reason),
+                        ),
+                        Reason::Expiry => None,
+                    }
+                })
+                .flatten();
             return Ok(RunOutcome {
                 outcome: JobOutcome::Completed,
                 follow_up,
+                cleanup_event: safety_reason.map(|cleanup| (cleanup, bytes_removed)),
             });
         }
         super::recording_retention::RetirementStep::Deferred => {
