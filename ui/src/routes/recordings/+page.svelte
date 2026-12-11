@@ -233,13 +233,13 @@
 			/>
 		</label>
 		<div
-			class="flex h-11 rounded-sm border border-hairline-strong bg-raised p-0.5 md:h-9"
+			class="flex min-h-11 rounded-sm border border-hairline-strong bg-raised p-0.5 md:h-9 md:min-h-0"
 			aria-label="Coverage interval"
 		>
 			{#each rangeOptions as option (option.value)}
 				<button
 					type="button"
-					class="min-w-11 rounded-xs px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {rangeDays ===
+					class="min-h-11 min-w-11 rounded-xs px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0 {rangeDays ===
 					option.value
 						? 'bg-primary text-primary-foreground'
 						: 'text-text-muted'}"

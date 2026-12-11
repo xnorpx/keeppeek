@@ -335,6 +335,7 @@
 									class="max-md:size-11"
 									onclick={() => void rotateCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
+									aria-label="Rotate credential"
 									title="Rotate credential"><RotateCwIcon class="size-3.5" /></Button
 								>
 								<Button
@@ -343,6 +344,7 @@
 									class="max-md:size-11"
 									onclick={() => void toggleCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
+									aria-label={credential.disabled ? 'Enable credential' : 'Disable credential'}
 									title={credential.disabled ? 'Enable credential' : 'Disable credential'}
 									><ShieldOffIcon class="size-3.5" /></Button
 								>
@@ -352,6 +354,9 @@
 									class="max-md:size-11"
 									onclick={() => void revokeCredential(credential)}
 									disabled={busyId === credential.id || credential.revokedAtMs !== null}
+									aria-label={pendingRevoke === credential.id
+										? 'Confirm revoke'
+										: 'Revoke credential'}
 									title={pendingRevoke === credential.id ? 'Confirm revoke' : 'Revoke credential'}
 									><Trash2Icon class="size-3.5" /></Button
 								>
@@ -397,6 +402,7 @@
 						class="max-md:size-11"
 						onclick={() => void revokeSession(session)}
 						disabled={busyId === session.id}
+						aria-label="Revoke session"
 						title="Revoke session"><Trash2Icon class="size-3.5" /></Button
 					>
 				</div>

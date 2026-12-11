@@ -17,10 +17,12 @@
 
 	function status(section: MobileSettingsSection): string {
 		switch (section.id) {
-			case 'storage':
-				return config.recording_estimate.estimated_retention_days === null
-					? ''
-					: `${Math.round(config.recording_estimate.estimated_retention_days)} days`;
+			case 'storage': {
+				const days = config.recording_estimate.estimated_retention_days;
+				if (days === null) return '';
+				if (days > 0 && days < 1) return `${Math.max(1, Math.round(days * 24))} hours`;
+				return `${Math.round(days)} days`;
+			}
 			case 'server-settings':
 				return `:${config.port}`;
 			default:

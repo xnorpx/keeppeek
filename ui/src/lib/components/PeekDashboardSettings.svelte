@@ -252,13 +252,18 @@
 			<div class="min-w-0 flex-1">
 				<p class="truncate text-sm font-semibold">{activeLayout.name}</p>
 				<p class="mt-0.5 text-xs text-text-muted">
-					{activeLayout.id === 'default' ? 'Automatic camera grid' : audienceLabel}
+					{activeLayout.id === 'default'
+						? 'Automatic camera grid · create a custom dashboard to edit, rename, or manage access'
+						: audienceLabel}
 				</p>
 			</div>
 			<Button
 				variant="outline"
 				size="sm"
 				disabled={busy || activeLayout.id === 'default'}
+				title={activeLayout.id === 'default'
+					? 'Built-in All cameras dashboard is automatic; create a custom dashboard to edit the grid'
+					: undefined}
 				onclick={() => (editing = true)}
 			>
 				Edit grid

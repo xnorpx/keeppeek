@@ -43,7 +43,7 @@
 		{#if suggestionLabel && onloosen}
 			<button
 				type="button"
-				class="h-8 rounded-sm bg-primary px-3.5 text-sm leading-4 font-semibold text-on-primary"
+				class="min-h-11 rounded-sm bg-primary px-3.5 text-sm leading-4 font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
 				onclick={onloosen}
 			>
 				{suggestionLabel}
@@ -51,7 +51,7 @@
 		{/if}
 		<button
 			type="button"
-			class="h-8 rounded-sm border border-hairline-strong bg-surface px-3.5 text-sm leading-4"
+			class="min-h-11 rounded-sm border border-hairline-strong bg-surface px-3.5 text-sm leading-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
 			onclick={onclear}
 		>
 			Clear filters
