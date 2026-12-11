@@ -51,6 +51,9 @@ describe('Board 22 mobile media stories', () => {
 		expect(cards.map((card) => Math.round(card.getBoundingClientRect().height))).toEqual([
 			256, 78, 78, 78
 		]);
+		for (const card of cards) {
+			expect(card.scrollHeight).toBeLessThanOrEqual(card.clientHeight + 1);
+		}
 		await expect.element(page.getByText('NO IMAGE', { exact: true }).first()).toBeVisible();
 	});
 });

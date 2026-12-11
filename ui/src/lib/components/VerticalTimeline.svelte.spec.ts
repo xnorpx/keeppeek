@@ -571,4 +571,31 @@ describe('VerticalTimeline', () => {
 		expect(intrusionButton.disabled).toBe(true);
 		expect(tamperButton.disabled).toBe(true);
 	});
+
+	it('fits all five default filter pills inside the 18rem timeline rail without clipping', async () => {
+		const dayStartMs = Date.UTC(2026, 7, 10);
+		const host = document.createElement('div');
+		host.style.width = '288px';
+		document.body.append(host);
+		try {
+			const view = await render(VerticalTimeline, {
+				target: host,
+				props: {
+					segments: [],
+					selectedUrl: null,
+					playheadMs: null,
+					dayStartMs,
+					onSeek: vi.fn()
+				}
+			});
+			const filterBar = view.container.querySelector<HTMLElement>(
+				'[aria-label="Timeline event filters"]'
+			);
+			expect(filterBar).not.toBeNull();
+			expect(filterBar!.scrollWidth).toBeLessThanOrEqual(filterBar!.clientWidth);
+			await view.unmount();
+		} finally {
+			host.remove();
+		}
+	});
 });

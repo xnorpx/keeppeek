@@ -558,7 +558,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_248px_150px_140px_120px_110px_104px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_246px_136px_242px_144px_130px_114px_158px_92px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input

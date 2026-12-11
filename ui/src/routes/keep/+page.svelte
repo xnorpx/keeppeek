@@ -3511,7 +3511,7 @@
 					>Compare with
 					<select
 						value=""
-						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9 md:w-24 md:text-xs"
+						class="h-11 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-9 md:w-24 md:text-xs xl:w-36"
 						onchange={(event) => {
 							const id = event.currentTarget.value;
 							event.currentTarget.value = '';

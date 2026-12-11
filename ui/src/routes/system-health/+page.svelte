@@ -399,7 +399,7 @@
 </svelte:head>
 
 <div class="mx-auto h-full min-h-0 w-full max-w-[120rem] overflow-y-auto md:overflow-hidden">
-	<div class="hidden h-full min-h-0 flex-col gap-6 overflow-hidden md:flex">
+	<div class="hidden h-full min-h-0 flex-col gap-6 overflow-hidden md:flex md:px-6 md:py-5">
 		<header class="flex shrink-0 flex-wrap items-start gap-3">
 			<div class="min-w-0">
 				<h1 class="text-xl font-semibold">Health</h1>
@@ -793,7 +793,7 @@
 					</section>
 
 					<section class="min-w-0" aria-labelledby="streams-heading">
-						<div class="mb-2 flex flex-wrap items-end justify-between gap-2 px-4">
+						<div class="mb-2 flex flex-wrap items-end justify-between gap-2">
 							<div>
 								<h2 id="streams-heading" class="text-sm font-semibold">Camera streams</h2>
 								<p class="text-[11px] text-muted-foreground">
