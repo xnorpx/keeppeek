@@ -3,6 +3,9 @@
 		notation: 'compact',
 		maximumFractionDigits: 1
 	});
+	const VIDEO_PLAY_NUDGE_STALL_MS = 6_000;
+	const VIDEO_PLAY_NUDGE_COOLDOWN_MS = 5_000;
+	const TRACK_STALL_RECOVERY_MS = 12_000;
 </script>
 
 <script lang="ts">
@@ -182,6 +185,8 @@
 	let presentedFrames = 0;
 	let presentedFrameReady = $state(false);
 	let lastPresentedFrameAt = 0;
+	let streamAttachedAt: number | null = null;
+	let lastPlayNudgeAt = 0;
 	let frameAgeSeconds = $state<number | null>(null);
 	let frameActivityActive = $state(false);
 	let frozenFrameUrl = $state<string | null>(null);
@@ -358,6 +363,8 @@
 		const stream = track?.subscribed === false ? null : (track?.stream ?? null);
 		if (video.srcObject !== stream) {
 			presentedFrameReady = false;
+			streamAttachedAt = stream ? performance.now() : null;
+			lastPlayNudgeAt = 0;
 			if (video.srcObject && !stream) void captureFrozenFrame(video);
 			video.srcObject = stream;
 			video.load();
@@ -444,15 +451,36 @@
 
 	$effect(() => {
 		if (!video) return;
+		const element = video;
 		const monitor = window.setInterval(() => {
-			if (frameActivityActive && performance.now() - lastPresentedFrameAt >= 5_000) {
+			const now = performance.now();
+			if (frameActivityActive && now - lastPresentedFrameAt >= 5_000) {
 				setFrameActivity(false);
 			}
 			if (showFreshness && lastPresentedFrameAt > 0) {
-				frameAgeSeconds = Math.max(
-					0,
-					Math.floor((performance.now() - lastPresentedFrameAt) / 1_000)
-				);
+				frameAgeSeconds = Math.max(0, Math.floor((now - lastPresentedFrameAt) / 1_000));
+			}
+			if (
+				(typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
+				suspensionReason === null &&
+				status === 'live' &&
+				track?.subscribed !== false &&
+				element.srcObject != null
+			) {
+				const baseline = lastPresentedFrameAt > 0 ? lastPresentedFrameAt : streamAttachedAt;
+				const stalledMs = baseline !== null ? now - baseline : 0;
+				if (
+					stalledMs >= VIDEO_PLAY_NUDGE_STALL_MS &&
+					element.paused &&
+					!element.ended &&
+					now - lastPlayNudgeAt >= VIDEO_PLAY_NUDGE_COOLDOWN_MS
+				) {
+					lastPlayNudgeAt = now;
+					void element.play().catch(() => {});
+				}
+				if (stalledMs >= TRACK_STALL_RECOVERY_MS) {
+					void livePeer.recoverStalledTrack?.(cameraId)?.catch(() => undefined);
+				}
 			}
 		}, 500);
 		return () => {
@@ -463,7 +491,12 @@
 
 	$effect(() => {
 		const onVisibility = () => {
-			if (document.visibilityState === 'visible') renderDropsNeedRebaseline = true;
+			if (document.visibilityState === 'visible') {
+				renderDropsNeedRebaseline = true;
+				const now = performance.now();
+				if (lastPresentedFrameAt > 0) lastPresentedFrameAt = now;
+				if (streamAttachedAt !== null) streamAttachedAt = now;
+			}
 		};
 		document.addEventListener('visibilitychange', onVisibility);
 		return () => document.removeEventListener('visibilitychange', onVisibility);
@@ -545,7 +578,11 @@
 	}
 
 	function markFrameActivity(): void {
-		lastPresentedFrameAt = performance.now();
+		const now = performance.now();
+		lastPresentedFrameAt = now;
+		streamAttachedAt = now;
+		lastPlayNudgeAt = 0;
+		livePeer.noteTrackActivity?.(cameraId);
 		if (showFreshness && frameAgeSeconds !== 0) frameAgeSeconds = 0;
 		setFrameActivity(true);
 	}

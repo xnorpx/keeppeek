@@ -40,6 +40,7 @@ use url::Url;
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const TCP_READ_BUFFER_SIZE: usize = 1024 * 1024;
 const UDP_READ_BUFFER_SIZE: usize = 65_536;
@@ -119,6 +120,41 @@ impl VideoContinuity {
             self.awaiting_random_access = false;
         }
         true
+    }
+}
+
+struct VideoProgressWatchdog {
+    media_deadline: Instant,
+    keyframe_deadline: Instant,
+}
+
+impl VideoProgressWatchdog {
+    fn new(now: Instant) -> Self {
+        Self {
+            media_deadline: now + MEDIA_IDLE_TIMEOUT,
+            keyframe_deadline: now + KEYFRAME_IDLE_TIMEOUT,
+        }
+    }
+
+    fn next_deadline(&self) -> Instant {
+        self.media_deadline.min(self.keyframe_deadline)
+    }
+
+    fn note_accepted_frame(&mut self, now: Instant, is_keyframe: bool) {
+        self.media_deadline = now + MEDIA_IDLE_TIMEOUT;
+        if is_keyframe {
+            self.keyframe_deadline = now + KEYFRAME_IDLE_TIMEOUT;
+        }
+    }
+
+    fn expired_reason(&self, now: Instant) -> Option<&'static str> {
+        if now >= self.media_deadline {
+            Some("no accepted video frames")
+        } else if now >= self.keyframe_deadline {
+            Some("no video keyframe")
+        } else {
+            None
+        }
     }
 }
 
@@ -898,7 +934,7 @@ impl RtspLoop {
             .iter()
             .map(|_| source_epoch(session))
             .collect();
-        let mut video_deadline = Instant::now() + MEDIA_IDLE_TIMEOUT;
+        let mut video_watchdog = VideoProgressWatchdog::new(Instant::now());
         let mut reported_unsupported_recording_audio = false;
         let mut talkback = VendorTalkbackState::default();
 
@@ -907,7 +943,8 @@ impl RtspLoop {
                 break Ok(());
             }
             self.drive_talkback(&mut talkback);
-            let item = match driver.next_item(&self.shutdown, Some(video_deadline)) {
+            let item = match driver.next_item(&self.shutdown, Some(video_watchdog.next_deadline()))
+            {
                 Ok(Some(item)) => item,
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
@@ -922,7 +959,6 @@ impl RtspLoop {
             );
             match item {
                 CodecItem::VideoFrame(frame) => {
-                    video_deadline = Instant::now() + MEDIA_IDLE_TIMEOUT;
                     let loss = frame.loss();
                     let epoch = &mut source_epochs[frame.stream_id()];
                     if loss > 0 {
@@ -939,8 +975,15 @@ impl RtspLoop {
                             awaiting_keyframe = video_continuity.awaiting_random_access,
                             "dropping RTSP video frame for continuity",
                         );
+                        if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
+                            break Err(anyhow::anyhow!(
+                                "RTSP video stream made no media progress before its deadline ({reason})"
+                            ));
+                        }
                         continue;
                     }
+                    let received_at = Instant::now();
+                    video_watchdog.note_accepted_frame(received_at, is_keyframe);
                     let packet_timestamp = frame.timestamp();
                     let timestamp = packet_timestamp.elapsed_duration();
                     let data = Bytes::from(frame.into_data());
@@ -952,7 +995,6 @@ impl RtspLoop {
                         _ => None,
                     };
                     if let Some(codec) = frame_codec {
-                        let received_at = Instant::now();
                         let timestamp =
                             timestamp.map(|timestamp| video_timestamps.normalize(timestamp));
                         if tracing::enabled!(tracing::Level::TRACE) {
@@ -1105,6 +1147,11 @@ impl RtspLoop {
                 }
                 CodecItem::Rtcp(_) => {}
                 _ => tracing::debug!("ignoring unsupported RTSP codec item"),
+            }
+            if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
+                break Err(anyhow::anyhow!(
+                    "RTSP video stream made no media progress before its deadline ({reason})"
+                ));
             }
         };
         talkback.close(self.camera_ip);
@@ -3416,5 +3463,55 @@ mod tests {
         assert_eq!(uploads.len(), 2);
         assert!(uploads.iter().all(|upload| !upload.frames.is_empty()));
         assert!(!fake.is_talk_active());
+    }
+
+    #[test]
+    fn video_watchdog_expires_when_frames_are_rejected_after_loss() {
+        let start = Instant::now();
+        let mut watchdog = super::VideoProgressWatchdog::new(start);
+        watchdog.note_accepted_frame(start + Duration::from_secs(1), true);
+        // Simulate continuous rejected frames after packet loss: note_accepted_frame is NOT called.
+        assert_eq!(
+            watchdog.expired_reason(start + Duration::from_secs(30)),
+            None
+        );
+        assert_eq!(
+            watchdog.expired_reason(start + Duration::from_secs(31)),
+            Some("no accepted video frames")
+        );
+    }
+
+    #[test]
+    fn video_watchdog_expires_when_p_frames_continue_without_keyframe() {
+        let start = Instant::now();
+        let mut watchdog = super::VideoProgressWatchdog::new(start);
+        watchdog.note_accepted_frame(start, true);
+        // Keep feeding non-keyframes every second for KEYFRAME_IDLE_TIMEOUT.
+        for sec in 1..30 {
+            let now = start + Duration::from_secs(sec);
+            watchdog.note_accepted_frame(now, false);
+            assert_eq!(watchdog.expired_reason(now), None);
+        }
+        let at_expiry = start + super::KEYFRAME_IDLE_TIMEOUT;
+        watchdog.note_accepted_frame(at_expiry, false);
+        assert_eq!(
+            watchdog.expired_reason(at_expiry),
+            Some("no video keyframe")
+        );
+    }
+
+    #[test]
+    fn video_watchdog_resets_both_deadlines_on_keyframe() {
+        let start = Instant::now();
+        let mut watchdog = super::VideoProgressWatchdog::new(start);
+        let t1 = start + Duration::from_secs(20);
+        watchdog.note_accepted_frame(t1, false);
+        let t2 = start + Duration::from_secs(25);
+        watchdog.note_accepted_frame(t2, true);
+        assert_eq!(
+            watchdog.next_deadline(),
+            t2 + super::MEDIA_IDLE_TIMEOUT.min(super::KEYFRAME_IDLE_TIMEOUT)
+        );
+        assert_eq!(watchdog.expired_reason(t2 + Duration::from_secs(29)), None);
     }
 }

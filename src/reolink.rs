@@ -69,6 +69,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const CONFIGURED_CHANNEL: u8 = 0;
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UDP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const UDP_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const UDP_RECEIVE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
@@ -550,6 +551,45 @@ struct StreamEntry {
     meta: VideoMeta,
     timestamps: SessionTimestampNormalizer,
     media_deadline: Option<Instant>,
+    keyframe_deadline: Option<Instant>,
+}
+
+struct PreSubscribeWatchdog {
+    main_deadline: Option<Instant>,
+    sub_deadline: Option<Instant>,
+}
+
+impl PreSubscribeWatchdog {
+    fn new(enable_main: bool, enable_sub: bool, now: Instant) -> Self {
+        Self {
+            main_deadline: enable_main.then_some(now + MEDIA_IDLE_TIMEOUT),
+            sub_deadline: enable_sub.then_some(now + MEDIA_IDLE_TIMEOUT),
+        }
+    }
+
+    const fn mark_subscribed(&mut self, kind: StreamKind) {
+        match kind {
+            StreamKind::Main => self.main_deadline = None,
+            StreamKind::Sub => self.sub_deadline = None,
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        match (self.main_deadline, self.sub_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn expired_stream(&self, now: Instant) -> Option<StreamKind> {
+        if self.main_deadline.is_some_and(|deadline| now >= deadline) {
+            Some(StreamKind::Main)
+        } else if self.sub_deadline.is_some_and(|deadline| now >= deadline) {
+            Some(StreamKind::Sub)
+        } else {
+            None
+        }
+    }
 }
 
 impl StreamEntry {
@@ -586,6 +626,7 @@ fn reset_stream_bindings(streams: &mut [StreamEntry]) {
         entry.audio_codec = None;
         entry.timestamps.begin_session();
         entry.media_deadline = None;
+        entry.keyframe_deadline = None;
         entry.prev = entry.stats.snapshot();
     }
 }
@@ -604,6 +645,7 @@ fn bind_stream_entry(
             entry.timestamps.begin_session();
             entry.stats.on_connect();
             entry.media_deadline = Some(now + MEDIA_IDLE_TIMEOUT);
+            entry.keyframe_deadline = Some(now + KEYFRAME_IDLE_TIMEOUT);
         }
         return entry;
     }
@@ -620,14 +662,18 @@ fn bind_stream_entry(
         meta: expected_meta,
         timestamps: SessionTimestampNormalizer::new(),
         media_deadline: Some(now + MEDIA_IDLE_TIMEOUT),
+        keyframe_deadline: Some(now + KEYFRAME_IDLE_TIMEOUT),
     });
     streams
         .last_mut()
         .expect("stream entry was pushed immediately before borrowing it")
 }
 
-fn note_video_progress(entry: &mut StreamEntry, now: Instant) {
+fn note_video_progress(entry: &mut StreamEntry, now: Instant, is_keyframe: bool) {
     entry.media_deadline = Some(now + MEDIA_IDLE_TIMEOUT);
+    if is_keyframe || entry.keyframe_deadline.is_none() {
+        entry.keyframe_deadline = Some(now + KEYFRAME_IDLE_TIMEOUT);
+    }
 }
 
 fn merge_video_meta(meta: &mut VideoMeta, width: u32, height: u32, framerate: f64) {
@@ -677,14 +723,20 @@ fn infer_supported_fps(measured_fps: f64, candidates: &[f64]) -> Option<f64> {
 fn next_media_deadline(streams: &[StreamEntry]) -> Option<Instant> {
     streams
         .iter()
-        .filter_map(|entry| entry.media_deadline)
+        .flat_map(|entry| [entry.media_deadline, entry.keyframe_deadline])
+        .flatten()
         .min()
 }
 
 fn expired_media_stream(streams: &[StreamEntry], now: Instant) -> Option<StreamKind> {
     streams
         .iter()
-        .find(|entry| entry.media_deadline.is_some_and(|deadline| now >= deadline))
+        .find(|entry| {
+            entry.media_deadline.is_some_and(|deadline| now >= deadline)
+                || entry
+                    .keyframe_deadline
+                    .is_some_and(|deadline| now >= deadline)
+        })
         .map(|entry| entry.kind)
 }
 
@@ -982,6 +1034,8 @@ impl ReolinkLoop {
             live: self.live.as_ref(),
             camera_id: &camera_id,
         };
+        let mut pre_subscribe =
+            PreSubscribeWatchdog::new(self.enable_main, self.enable_sub, Instant::now());
 
         loop {
             if self.shutdown.is_cancelled() {
@@ -1023,7 +1077,11 @@ impl ReolinkLoop {
             }
 
             let base_deadline = next_media_deadline(streams)
-                .map_or(deadline, |media_deadline| deadline.min(media_deadline));
+                .into_iter()
+                .chain(pre_subscribe.next_deadline())
+                .chain(std::iter::once(deadline))
+                .min()
+                .unwrap_or(deadline);
             let receive_deadline = if self.sleep_when_idle {
                 base_deadline.min(Instant::now() + ACTIVE_DEMAND_POLL_INTERVAL)
             } else {
@@ -1141,6 +1199,7 @@ impl ReolinkLoop {
                                 expected_meta,
                                 Instant::now(),
                             );
+                            pre_subscribe.mark_subscribed(kind);
                             if let Some(info) = pending_metadata.remove(&stream_id) {
                                 update_stream_info(entry, info.width, info.height, info.fps as f64);
                             } else {
@@ -1280,7 +1339,7 @@ impl ReolinkLoop {
                             };
 
                             let received_at = Instant::now();
-                            note_video_progress(entry, received_at);
+                            note_video_progress(entry, received_at, is_keyframe);
                             let timestamp = entry.timestamps.normalize(timestamp);
                             let data_len = data.len();
                             if tracing::enabled!(tracing::Level::TRACE) {
@@ -1628,7 +1687,11 @@ impl ReolinkLoop {
                 speaker.flush(&mut session, &mut out_buf, wire.as_mut(), live, &camera_id)?;
             }
 
-            if let Some(kind) = expired_media_stream(streams, Instant::now()) {
+            let check_at = Instant::now();
+            if let Some(kind) = pre_subscribe.expired_stream(check_at) {
+                anyhow::bail!("baichuan {kind} video stream did not subscribe before its deadline");
+            }
+            if let Some(kind) = expired_media_stream(streams, check_at) {
                 anyhow::bail!(
                     "baichuan {kind} video stream made no media progress before its deadline"
                 );
@@ -2243,13 +2306,66 @@ mod tests {
             Some(StreamKind::Main)
         );
 
-        note_video_progress(&mut streams[0], now + MEDIA_IDLE_TIMEOUT);
+        note_video_progress(&mut streams[0], now + MEDIA_IDLE_TIMEOUT, true);
         assert_eq!(
             expired_media_stream(&streams, now + MEDIA_IDLE_TIMEOUT),
             None
         );
         assert_eq!(
             expired_media_stream(&streams, now + MEDIA_IDLE_TIMEOUT * 2),
+            Some(StreamKind::Main)
+        );
+    }
+
+    #[test]
+    fn pre_subscribe_watchdog_expires_unsubscribed_enabled_streams_only() {
+        let now = Instant::now();
+        let event_only = PreSubscribeWatchdog::new(false, false, now);
+        assert_eq!(event_only.next_deadline(), None);
+        assert_eq!(
+            event_only.expired_stream(now + MEDIA_IDLE_TIMEOUT * 10),
+            None
+        );
+
+        let mut watchdog = PreSubscribeWatchdog::new(true, true, now);
+        assert_eq!(watchdog.next_deadline(), Some(now + MEDIA_IDLE_TIMEOUT));
+        watchdog.mark_subscribed(StreamKind::Main);
+        assert_eq!(
+            watchdog.expired_stream(now + MEDIA_IDLE_TIMEOUT),
+            Some(StreamKind::Sub)
+        );
+        watchdog.mark_subscribed(StreamKind::Sub);
+        assert_eq!(watchdog.next_deadline(), None);
+        assert_eq!(watchdog.expired_stream(now + MEDIA_IDLE_TIMEOUT), None);
+    }
+
+    #[test]
+    fn media_watchdog_expires_when_p_frames_arrive_without_keyframe() {
+        let now = Instant::now();
+        let mut streams = Vec::new();
+        bind_stream_entry(
+            &mut streams,
+            1,
+            StreamKind::Main,
+            VideoMeta {
+                encoding: VideoEncoding::H265,
+                width: 3840,
+                height: 2160,
+                framerate: 25.0,
+            },
+            now,
+        );
+
+        for sec in 1..30 {
+            let t = now + Duration::from_secs(sec);
+            note_video_progress(&mut streams[0], t, false);
+            assert_eq!(expired_media_stream(&streams, t), None);
+        }
+
+        let at_expiry = now + KEYFRAME_IDLE_TIMEOUT;
+        note_video_progress(&mut streams[0], at_expiry, false);
+        assert_eq!(
+            expired_media_stream(&streams, at_expiry),
             Some(StreamKind::Main)
         );
     }
