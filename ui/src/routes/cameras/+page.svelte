@@ -6,7 +6,9 @@
 	import CameraFleetSkeleton from '$lib/components/CameraFleetSkeleton.svelte';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import FleetConfigurationManager from '$lib/components/FleetConfigurationManager.svelte';
+	import RemoveCameraDialog from '$lib/components/RemoveCameraDialog.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
+	import { recoverRemoveCameraError } from '$lib/camera-inventory';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { useControlClient } from '$lib/control-context';
 	import { fixedRowWindow } from '$lib/fixed-row-virtualizer';
@@ -44,7 +46,20 @@
 	let viewportElement = $state<HTMLElement | null>(null);
 	let viewportHeight = $state(560);
 	let scrollTop = $state(0);
+	type RemoveTarget = {
+		id: string;
+		ip: string;
+		name: string;
+		revision?: string;
+	};
+
 	let configurationOpen = $state(false);
+	let administrator = $state(false);
+	let removeTarget = $state.raw<RemoveTarget | null>(null);
+	let removingCamera = $state(false);
+	let removeCameraError = $state<string | null>(null);
+	let removeSequence = 0;
+	let fleetReloadController: AbortController | null = null;
 	let healthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((health) => [health.id, health]))
 	);
@@ -123,6 +138,7 @@
 			const settings = settingsById.get(camera.id) ?? settingsByIp.get(camera.ip);
 			return {
 				camera,
+				settings,
 				batterySleeping: isBatterySleeping(health),
 				presentation: presentFleetCamera(camera, health, settings)
 			};
@@ -173,8 +189,24 @@
 
 	onMount(() => {
 		const controller = new AbortController();
+		const closeAccessState =
+			typeof controlClient.onAccessState === 'function'
+				? controlClient.onAccessState((state) => {
+						administrator = state.session?.role === 'administrator';
+						if (!administrator) {
+							removeSequence += 1;
+							removeTarget = null;
+							removingCamera = false;
+							removeCameraError = null;
+						}
+					})
+				: () => {};
 		void loadFleet(controller.signal);
-		return () => controller.abort();
+		return () => {
+			closeAccessState();
+			controller.abort();
+			fleetReloadController?.abort();
+		};
 	});
 
 	async function loadLastEvents(
@@ -296,6 +328,97 @@
 
 	function clearSelection(): void {
 		selectedIds = new Set();
+	}
+
+	function openRemoveCamera(camera: CameraListItem, settings: CameraSettings | undefined): void {
+		if (!administrator || removingCamera) return;
+		removeCameraError = null;
+		removeTarget = {
+			id: camera.id,
+			ip: settings?.ip ?? camera.ip,
+			name: camera.name ?? settings?.display_name ?? camera.id,
+			revision: settings?.configuration_revision
+		};
+	}
+
+	function cancelRemoveCamera(): void {
+		if (removingCamera) return;
+		removeTarget = null;
+		removeCameraError = null;
+	}
+
+	function pruneRemovedCamera(target: RemoveTarget): void {
+		cameras = cameras.filter((entry) => entry.id !== target.id && entry.ip !== target.ip);
+		if (selectedIds.has(target.id)) {
+			const next = new Set(selectedIds);
+			next.delete(target.id);
+			selectedIds = next;
+		}
+		if (focusedCameraId === target.id) focusedCameraId = null;
+		const nextSettingsById = new Map(settingsById);
+		nextSettingsById.delete(target.id);
+		settingsById = nextSettingsById;
+		const nextSettingsByIp = new Map(settingsByIp);
+		nextSettingsByIp.delete(target.ip);
+		settingsByIp = nextSettingsByIp;
+		if (lastEventsById.has(target.id)) {
+			const nextLastEvents = new Map(lastEventsById);
+			nextLastEvents.delete(target.id);
+			lastEventsById = nextLastEvents;
+		}
+	}
+
+	async function confirmRemoveCamera(): Promise<void> {
+		const target = removeTarget;
+		if (!administrator || !target || removingCamera) return;
+		const sequence = ++removeSequence;
+		removingCamera = true;
+		removeCameraError = null;
+		try {
+			await controlClient.removeCamera(target.ip, target.revision);
+			if (sequence !== removeSequence || removeTarget?.id !== target.id || !administrator) return;
+			pruneRemovedCamera(target);
+			removeTarget = null;
+			fleetReloadController?.abort();
+			fleetReloadController = new AbortController();
+			void loadFleet(fleetReloadController.signal);
+		} catch (cause) {
+			if (sequence !== removeSequence || removeTarget?.id !== target.id) return;
+			if (!administrator) {
+				removeTarget = null;
+				removeCameraError = null;
+				return;
+			}
+			const outcome = await recoverRemoveCameraError(
+				cause,
+				typeof controlClient.getCameraSettings === 'function'
+					? () => controlClient.getCameraSettings()
+					: undefined,
+				target.revision
+			);
+			if (sequence !== removeSequence || removeTarget?.id !== target.id) return;
+			if (!administrator) {
+				removeTarget = null;
+				removeCameraError = null;
+				return;
+			}
+			if (outcome.refreshedSettings !== null) {
+				settingsById = new Map(outcome.refreshedSettings.map((setting) => [setting.id, setting]));
+				settingsByIp = new Map(outcome.refreshedSettings.map((setting) => [setting.ip, setting]));
+				const refreshed = outcome.refreshedSettings.find(
+					(candidate) => candidate.id === target.id || candidate.ip === target.ip
+				);
+				removeTarget = {
+					...target,
+					revision: refreshed?.configuration_revision ?? outcome.conflictRevision
+				};
+			} else if (outcome.conflictRevision) {
+				removeTarget = { ...target, revision: outcome.conflictRevision };
+			}
+			removeCameraError = outcome.message;
+		} finally {
+			if (sequence === removeSequence) removingCamera = false;
+		}
 	}
 
 	async function moveFleetFocus(event: KeyboardEvent, cameraId: string): Promise<void> {
@@ -435,7 +558,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_280px_150px_140px_120px_122px_60px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_250px_140px_248px_150px_140px_120px_110px_104px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input
@@ -488,6 +611,9 @@
 										onselect={(selected) => toggleCamera(row.camera.id, selected)}
 										onfocus={() => (focusedCameraId = row.camera.id)}
 										onkeydown={(event) => void moveFleetFocus(event, row.camera.id)}
+										onremove={administrator && (row.settings?.ip || row.camera.ip)
+											? () => openRemoveCamera(row.camera, row.settings)
+											: undefined}
 									/>
 								{/each}
 							</div>
@@ -540,5 +666,16 @@
 		selectedCameraIds={[...selectedIds]}
 		filteredCameraIds={filteredRows.map((row) => row.camera.id)}
 		onclose={() => (configurationOpen = false)}
+	/>
+{/if}
+
+{#if administrator && removeTarget}
+	<RemoveCameraDialog
+		cameraName={removeTarget.name}
+		cameraIp={removeTarget.ip}
+		removing={removingCamera}
+		error={removeCameraError}
+		oncancel={cancelRemoveCamera}
+		onconfirm={() => void confirmRemoveCamera()}
 	/>
 {/if}

@@ -2,12 +2,20 @@ import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
+import { ConfigurationRequestError } from '$lib/configuration-error';
+import { ConfigurationErrorCode } from '$lib/proto/webrtc_pb';
 import type { CameraDetailsResponse, CameraSettings } from '$lib/types';
 
 const mockState = vi.hoisted(() => ({
 	cameraId: 'argus-solar',
+	accessRole: null as 'administrator' | 'user' | null,
 	details: null as CameraDetailsResponse | null,
 	settings: [] as CameraSettings[],
+	goto: vi.fn(async () => undefined),
+	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined),
+	accessListeners: new Set<
+		(state: { status: string; session: { role: 'administrator' | 'user' } | null }) => void
+	>(),
 	track: null as null | {
 		cameraId: string;
 		status: 'queued' | 'connecting' | 'live' | 'unavailable';
@@ -50,6 +58,7 @@ const mockState = vi.hoisted(() => ({
 	)
 }));
 
+vi.mock('$app/navigation', () => ({ goto: mockState.goto }));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 vi.mock('$app/state', () => ({
 	page: {
@@ -66,12 +75,26 @@ vi.mock('$lib/capability-context', () => ({
 }));
 vi.mock('$lib/control-context', () => ({
 	useControlClient: () => ({
-		onAccessState: vi.fn((listener: (state: { status: string; session: null }) => void) => {
-			listener({ status: 'authenticated', session: null });
-			return () => {};
-		}),
+		onAccessState: vi.fn(
+			(
+				listener: (state: {
+					status: string;
+					session: { role: 'administrator' | 'user' } | null;
+				}) => void
+			) => {
+				mockState.accessListeners.add(listener);
+				listener({
+					status: 'authenticated',
+					session: mockState.accessRole ? { role: mockState.accessRole } : null
+				});
+				return () => {
+					mockState.accessListeners.delete(listener);
+				};
+			}
+		),
 		getCameraDetails: vi.fn(async () => mockState.details),
 		getCameraSettings: vi.fn(async () => mockState.settings),
+		removeCamera: mockState.removeCamera,
 		getConfigurationSnapshot: vi.fn(async () => ({
 			contract_version: 1,
 			configuration_revision: 'rev-1',
@@ -254,6 +277,32 @@ function makeArgusDetails(sleeping: boolean): CameraDetailsResponse {
 			enabled: null,
 			error: null
 		}
+	};
+}
+
+function makeArgusSettings(configurationRevision = 'rev-1'): CameraSettings {
+	return {
+		id: 'argus-solar',
+		ip: '192.0.2.35',
+		configuration_revision: configurationRevision,
+		display_name: 'Argus Solar',
+		manufacturer_override: null,
+		username_configured: true,
+		password_configured: true,
+		onvif_port: null,
+		http_port: null,
+		main_rtsp_url: null,
+		sub_rtsp_url: null,
+		uid_configured: true,
+		backend: 'reo-proto',
+		transport: 'udp',
+		record_generic_motion_events: false,
+		recording_mode: 'event-only',
+		event_recording_duration_secs: 15,
+		recorded_audio: { default_offset_ms: 0 },
+		live_audio: { default_offset_ms: 0 },
+		health: 'stopped',
+		model: 'Argus'
 	};
 }
 
@@ -580,5 +629,125 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		);
 
 		await view.unmount();
+	});
+
+	it('hides removal controls from non-administrators and restores focus on cancel for administrators', async () => {
+		await page.viewport(1440, 900);
+		mockState.cameraId = 'argus-solar';
+		mockState.details = makeArgusDetails(false);
+		mockState.settings = [makeArgusSettings('rev-1')];
+		mockState.removeCamera.mockReset();
+		mockState.goto.mockReset();
+
+		mockState.accessRole = 'user';
+		const viewerView = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Argus Solar' })).toBeVisible();
+		expect(viewerView.container.querySelector('[data-remove-camera-trigger]')).toBeNull();
+		await viewerView.unmount();
+
+		mockState.accessRole = 'administrator';
+		const adminView = await render(CameraPage);
+		const trigger = page.getByRole('button', { name: 'Remove camera' });
+		await expect.element(trigger).toBeVisible();
+		await trigger.click();
+
+		const dialog = page.getByRole('dialog');
+		await expect.element(dialog).toBeVisible();
+		expect(document.activeElement).toBe(dialog.getByRole('button', { name: 'Cancel' }).element());
+		await expect.element(page.getByRole('heading', { name: 'Remove Argus Solar?' })).toBeVisible();
+		await expect
+			.element(
+				dialog.getByText('Existing recordings and event history on disk will not be deleted.')
+			)
+			.toBeVisible();
+
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(dialog).not.toBeInTheDocument();
+		expect(mockState.removeCamera).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(trigger.element());
+
+		await trigger.click();
+		await expect.element(dialog).toBeVisible();
+		for (const listener of mockState.accessListeners) {
+			listener({ status: 'authenticated', session: { role: 'user' } });
+		}
+		await expect.element(dialog).not.toBeInTheDocument();
+		await adminView.unmount();
+	});
+
+	it('handles pending state, 409 revision conflicts, 503 stop errors, and navigates to /cameras when confirmed on desktop and mobile', async () => {
+		await page.viewport(1440, 900);
+		mockState.cameraId = 'argus-solar';
+		mockState.accessRole = 'administrator';
+		mockState.details = makeArgusDetails(false);
+		mockState.settings = [makeArgusSettings('rev-1')];
+		mockState.goto.mockReset();
+		mockState.removeCamera.mockReset();
+		let releaseFirstAttempt!: () => void;
+		mockState.removeCamera
+			.mockImplementationOnce(
+				() =>
+					new Promise<void>((_resolve, reject) => {
+						releaseFirstAttempt = () =>
+							reject(
+								new ConfigurationRequestError('configuration changed before removal', {
+									code: ConfigurationErrorCode.CONFLICT,
+									currentRevision: 'rev-2',
+									issues: []
+								})
+							);
+					})
+			)
+			.mockRejectedValueOnce(
+				new Error('camera stop could not be confirmed; retry removal after its workers retire')
+			)
+			.mockResolvedValueOnce(undefined);
+
+		const desktopView = await render(CameraPage);
+		await page.getByRole('button', { name: 'Remove camera' }).click();
+		const dialog = page.getByRole('dialog');
+		mockState.settings = [makeArgusSettings('rev-2')];
+		await dialog.getByRole('button', { name: 'Remove camera' }).click();
+		await expect.element(dialog.getByRole('button', { name: 'Removing camera…' })).toBeDisabled();
+		await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+		await userEvent.keyboard('{Escape}');
+		await userEvent.keyboard('{Escape}');
+		await expect.element(dialog).toBeVisible();
+		releaseFirstAttempt();
+		await expect
+			.element(dialog.getByRole('alert'))
+			.toHaveTextContent(
+				'configuration changed before removal (current revision rev-2) Latest configuration loaded — review and confirm removal again.'
+			);
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(1, '192.0.2.35', 'rev-1');
+
+		await dialog.getByRole('button', { name: 'Retry removal' }).click();
+		await expect
+			.element(dialog.getByRole('alert'))
+			.toHaveTextContent(
+				'camera stop could not be confirmed; retry removal after its workers retire'
+			);
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(2, '192.0.2.35', 'rev-2');
+		expect(mockState.goto).not.toHaveBeenCalled();
+
+		await dialog.getByRole('button', { name: 'Retry removal' }).click();
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(3, '192.0.2.35', 'rev-2');
+		expect(mockState.goto).toHaveBeenCalledWith('/cameras');
+		await desktopView.unmount();
+
+		await page.viewport(390, 844);
+		mockState.settings = [makeArgusSettings('rev-1')];
+		mockState.goto.mockReset();
+		mockState.removeCamera.mockReset();
+		mockState.removeCamera.mockResolvedValueOnce(undefined);
+		const mobileView = await render(CameraPage);
+		await page.getByRole('button', { name: 'Settings', exact: true }).click();
+		const mobileTrigger = page.getByRole('button', { name: 'Remove camera' });
+		await expect.element(mobileTrigger).toBeVisible();
+		await mobileTrigger.click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove camera' }).click();
+		expect(mockState.removeCamera).toHaveBeenCalledWith('192.0.2.35', 'rev-1');
+		expect(mockState.goto).toHaveBeenCalledWith('/cameras');
+		await mobileView.unmount();
 	});
 });

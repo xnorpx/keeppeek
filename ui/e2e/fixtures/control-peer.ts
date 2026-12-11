@@ -400,6 +400,7 @@ export type ControlRequests = {
 	catalogSearches: Array<{ query: string; limit: number | undefined; ip: string | undefined }>;
 	cameraUpdates: Array<{ ip: string; update: CameraSettingsUpdate }>;
 	removedCameraIps: string[];
+	removedCameras: Array<{ ip: string; expectedConfigurationRevision: string }>;
 	runtimeUpdates: SettingsConfigUpdate[];
 	storageProbePaths: string[];
 	storedOpens: Array<{
@@ -465,6 +466,9 @@ export type MockControlPeerOptions = {
 	cameraUpdateResult?: CameraSettingsUpdateResponse;
 	cameraUpdateError?: string;
 	cameraUpdateConflictRevision?: string;
+	cameraRemoveConflictRevision?: string;
+	cameraRemoveError?: string;
+	cameraRemoveErrors?: readonly string[];
 	cameraSettings?: readonly CameraSettings[];
 	cameraSettingsSequence?: readonly (readonly CameraSettings[])[];
 	cameraConfigurationRevision?: string;
@@ -1029,6 +1033,7 @@ export async function mockControlPeer(
 		streamProbes: [],
 		cameraUpdates: [],
 		removedCameraIps: [],
+		removedCameras: [],
 		runtimeUpdates: [],
 		storageProbePaths: [],
 		storedOpens: [],
@@ -1101,6 +1106,11 @@ export async function mockControlPeer(
 	}));
 	let cloudConflictPending = Boolean(options.cloudNotificationConflictOnSave);
 	let currentCameraSettings = [...(options.cameraSettings ?? [])];
+	let pendingCameraRemoveConflictRevision = options.cameraRemoveConflictRevision;
+	const pendingCameraRemoveErrors = [
+		...(options.cameraRemoveErrors ??
+			(options.cameraRemoveError ? [options.cameraRemoveError] : []))
+	];
 	let activeDiscoveryId = '';
 	let discoveryComplete = false;
 	let discoveryCancelled = false;
@@ -3169,7 +3179,29 @@ export async function mockControlPeer(
 			request.command.case === 'cameraConfigurationCommand' &&
 			request.command.value.action.case === 'remove'
 		) {
-			requests.removedCameraIps.push(request.command.value.action.value.ip);
+			const { ip, expectedConfigurationRevision } = request.command.value.action.value;
+			requests.removedCameraIps.push(ip);
+			requests.removedCameras.push({
+				ip,
+				expectedConfigurationRevision: expectedConfigurationRevision ?? ''
+			});
+			if (pendingCameraRemoveConflictRevision) {
+				cameraConfigurationRevision = pendingCameraRemoveConflictRevision;
+				pendingCameraRemoveConflictRevision = undefined;
+				return encodedConfigurationError(
+					request.requestId,
+					'camera configuration changed before removal; reload current values before retrying',
+					cameraConfigurationRevision
+				);
+			}
+			const nextRemoveError = pendingCameraRemoveErrors.shift();
+			if (nextRemoveError) {
+				return encodedError(request.requestId, nextRemoveError);
+			}
+			currentCameras = currentCameras.filter((camera) => camera.ip !== ip && camera.id !== ip);
+			currentCameraSettings = currentCameraSettings.filter(
+				(camera) => camera.ip !== ip && camera.id !== ip
+			);
 			return encodedOk(request.requestId, {
 				case: 'cameraConfigurationResult',
 				value: create(CameraConfigurationResultSchema, {

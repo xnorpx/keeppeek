@@ -2,12 +2,16 @@ import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
+import { ConfigurationRequestError } from '$lib/configuration-error';
+import { ConfigurationErrorCode } from '$lib/proto/webrtc_pb';
 import type { CameraListItem, CameraSettings, ServerHealthResponse } from '$lib/types';
 
 const mockState = vi.hoisted(() => ({
+	accessRole: null as 'administrator' | 'user' | null,
 	cameras: [] as CameraListItem[],
 	health: null as ServerHealthResponse | null,
-	settings: [] as CameraSettings[]
+	settings: [] as CameraSettings[],
+	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined)
 }));
 
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
@@ -16,9 +20,24 @@ vi.mock('$lib/capability-context', () => ({
 }));
 vi.mock('$lib/control-context', () => ({
 	useControlClient: () => ({
+		onAccessState: vi.fn(
+			(
+				listener: (state: {
+					status: string;
+					session: { role: 'administrator' | 'user' } | null;
+				}) => void
+			) => {
+				listener({
+					status: 'authenticated',
+					session: mockState.accessRole ? { role: mockState.accessRole } : null
+				});
+				return () => {};
+			}
+		),
 		getCameras: vi.fn(async () => mockState.cameras),
 		getHealth: vi.fn(async () => mockState.health),
 		getCameraSettings: vi.fn(async () => mockState.settings),
+		removeCamera: mockState.removeCamera,
 		searchEventMetadata: vi.fn(async () => ({ hits: [] }))
 	})
 }));
@@ -377,5 +396,142 @@ describe('Cameras fleet page battery and codec presentation', () => {
 		expect(argusRow.textContent).toContain('Not reported');
 
 		await view.unmount();
+	});
+
+	it('hides row removal for viewers and confirms row removal with 409/503 recovery for administrators', async () => {
+		await page.viewport(1440, 900);
+		mockState.cameras = [
+			{
+				id: 'front-door',
+				ip: '192.0.2.10',
+				name: 'Front Door',
+				manufacturer: 'Dahua',
+				model: 'IPC-HDW',
+				firmware_version: null,
+				is_reolink: false,
+				backend: 'retina',
+				transport: 'tcp',
+				profiles: []
+			},
+			{
+				id: 'porch',
+				ip: '192.0.2.11',
+				name: 'Porch',
+				manufacturer: 'Reolink',
+				model: 'RLC-811A',
+				firmware_version: null,
+				is_reolink: true,
+				backend: 'reo-proto',
+				transport: 'tcp',
+				profiles: []
+			}
+		];
+		mockState.settings = [
+			{
+				id: 'front-door',
+				ip: '192.0.2.10',
+				configuration_revision: 'rev-1',
+				display_name: 'Front Door',
+				manufacturer_override: null,
+				username_configured: true,
+				password_configured: true,
+				onvif_port: null,
+				http_port: null,
+				main_rtsp_url: null,
+				sub_rtsp_url: null,
+				uid_configured: false,
+				backend: 'retina',
+				transport: 'tcp',
+				record_generic_motion_events: false,
+				recording_mode: 'main',
+				event_recording_duration_secs: 60,
+				health: 'healthy',
+				model: 'IPC-HDW'
+			},
+			{
+				id: 'porch',
+				ip: '192.0.2.11',
+				configuration_revision: 'rev-1',
+				display_name: 'Porch',
+				manufacturer_override: null,
+				username_configured: true,
+				password_configured: true,
+				onvif_port: null,
+				http_port: null,
+				main_rtsp_url: null,
+				sub_rtsp_url: null,
+				uid_configured: false,
+				backend: 'reo-proto',
+				transport: 'tcp',
+				record_generic_motion_events: false,
+				recording_mode: 'sub',
+				event_recording_duration_secs: 60,
+				health: 'healthy',
+				model: 'RLC-811A'
+			}
+		];
+		mockState.health = null;
+		mockState.removeCamera.mockReset();
+
+		mockState.accessRole = 'user';
+		const viewerView = await render(CamerasPage);
+		await expect.element(page.getByText('2 OF 2 SOURCES', { exact: true })).toBeVisible();
+		expect(viewerView.container.querySelector('[data-fleet-remove]')).toBeNull();
+		await viewerView.unmount();
+
+		mockState.accessRole = 'administrator';
+		mockState.removeCamera
+			.mockRejectedValueOnce(
+				new ConfigurationRequestError('configuration changed before removal', {
+					code: ConfigurationErrorCode.CONFLICT,
+					currentRevision: 'rev-2',
+					issues: []
+				})
+			)
+			.mockRejectedValueOnce(
+				new Error('camera stop could not be confirmed; retry removal after its workers retire')
+			)
+			.mockImplementationOnce(async (ip: string) => {
+				mockState.cameras = mockState.cameras.filter((camera) => camera.ip !== ip);
+				mockState.settings = mockState.settings.filter((setting) => setting.ip !== ip);
+			});
+
+		const adminView = await render(CamerasPage);
+		const removePorch = page.getByRole('button', { name: 'Remove Porch' });
+		await expect.element(removePorch).toBeVisible();
+		await removePorch.click();
+		const dialog = page.getByRole('dialog');
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(dialog).not.toBeInTheDocument();
+		expect(mockState.removeCamera).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(removePorch.element());
+
+		await removePorch.click();
+		mockState.settings = mockState.settings.map((setting) => ({
+			...setting,
+			configuration_revision: 'rev-2'
+		}));
+		await dialog.getByRole('button', { name: 'Remove camera' }).click();
+		await expect
+			.element(dialog.getByRole('alert'))
+			.toHaveTextContent(
+				'configuration changed before removal (current revision rev-2) Latest configuration loaded — review and confirm removal again.'
+			);
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(1, '192.0.2.11', 'rev-1');
+
+		await dialog.getByRole('button', { name: 'Retry removal' }).click();
+		await expect
+			.element(dialog.getByRole('alert'))
+			.toHaveTextContent(
+				'camera stop could not be confirmed; retry removal after its workers retire'
+			);
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(2, '192.0.2.11', 'rev-2');
+
+		await dialog.getByRole('button', { name: 'Retry removal' }).click();
+		expect(mockState.removeCamera).toHaveBeenNthCalledWith(3, '192.0.2.11', 'rev-2');
+		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(page.getByText('1 OF 1 SOURCES', { exact: true })).toBeVisible();
+		expect(adminView.container.querySelector('[data-fleet-row="porch"]')).toBeNull();
+		await adminView.unmount();
 	});
 });
