@@ -3980,11 +3980,15 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
              CREATE INDEX IF NOT EXISTS recording_files_source_finalized_end
                  ON recording_files(source_id, finalized, ended_at_ms, started_at_ms, logical_stream_id);
              CREATE INDEX IF NOT EXISTS recording_files_cleanup
-                 ON recording_files(finalized, protected, cleanup_pending, started_at_ms);",
+                 ON recording_files(finalized, protected, cleanup_pending, started_at_ms);
+             CREATE INDEX IF NOT EXISTS recording_files_finalized_identity
+                 ON recording_files(COALESCE(file_identity, 'path:' || path), file_bytes)
+                 WHERE finalized = 1;",
         )
         .await?;
     backfill_max_event_span(connection).await?;
     initialize_fragment_totals(connection).await?;
+    initialize_file_totals(connection).await?;
     backfill_event_presentation(connection, icon_key_added).await?;
     apply_event_search_backfill(connection).await?;
     apply_event_text_token_backfill(connection).await?;
@@ -9598,6 +9602,152 @@ async fn resolve_scrub_keyframe(
     Ok(resolved)
 }
 
+const FILE_CATALOG_STATS_FAST_SQL: &str =
+    "SELECT recording_files, finalized_files, active_files, protected_files, recording_bytes
+ FROM recording_file_totals
+ WHERE singleton = 1";
+
+// ponytail: Maintain recording file stats in O(1) via triggers, delegating shared-identity hardlinks to fallback recomputation.
+const FILE_TOTALS_TRIGGERS_SQL: &str = "
+DROP TRIGGER IF EXISTS recording_file_totals_insert;
+CREATE TRIGGER recording_file_totals_insert
+AFTER INSERT ON recording_files
+BEGIN
+    UPDATE recording_file_totals
+    SET recording_files = CASE
+            WHEN recording_files IS NULL OR recording_files >= 9223372036854775807 THEN NULL
+            ELSE recording_files + 1
+        END,
+        finalized_files = CASE
+            WHEN finalized_files IS NULL THEN NULL
+            WHEN NEW.finalized = 1 THEN CASE WHEN finalized_files >= 9223372036854775807 THEN NULL ELSE finalized_files + 1 END
+            ELSE finalized_files
+        END,
+        active_files = CASE
+            WHEN active_files IS NULL THEN NULL
+            WHEN NEW.finalized = 0 THEN CASE WHEN active_files >= 9223372036854775807 THEN NULL ELSE active_files + 1 END
+            ELSE active_files
+        END,
+        protected_files = CASE
+            WHEN protected_files IS NULL THEN NULL
+            WHEN NEW.protected = 1 THEN CASE WHEN protected_files >= 9223372036854775807 THEN NULL ELSE protected_files + 1 END
+            ELSE protected_files
+        END,
+        recording_bytes = CASE
+            WHEN NEW.finalized != 1 THEN recording_bytes
+            WHEN recording_bytes IS NULL OR typeof(NEW.file_bytes) != 'integer' OR NEW.file_bytes < 0 THEN NULL
+            WHEN EXISTS (
+                SELECT 1 FROM recording_files AS other
+                WHERE other.finalized = 1
+                  AND COALESCE(other.file_identity, 'path:' || other.path) = COALESCE(NEW.file_identity, 'path:' || NEW.path)
+                  AND other.id != NEW.id
+            ) THEN NULL
+            WHEN recording_bytes > 9223372036854775807 - NEW.file_bytes THEN NULL
+            ELSE recording_bytes + NEW.file_bytes
+        END
+    WHERE singleton = 1;
+END;
+DROP TRIGGER IF EXISTS recording_file_totals_update;
+CREATE TRIGGER recording_file_totals_update
+AFTER UPDATE ON recording_files
+BEGIN
+    UPDATE recording_file_totals
+    SET finalized_files = CASE
+            WHEN finalized_files IS NULL
+                OR finalized_files < CASE WHEN OLD.finalized = 1 THEN 1 ELSE 0 END THEN NULL
+            ELSE finalized_files
+                + CASE WHEN NEW.finalized = 1 THEN 1 ELSE 0 END
+                - CASE WHEN OLD.finalized = 1 THEN 1 ELSE 0 END
+        END,
+        active_files = CASE
+            WHEN active_files IS NULL
+                OR active_files < CASE WHEN OLD.finalized = 0 THEN 1 ELSE 0 END THEN NULL
+            ELSE active_files
+                + CASE WHEN NEW.finalized = 0 THEN 1 ELSE 0 END
+                - CASE WHEN OLD.finalized = 0 THEN 1 ELSE 0 END
+        END,
+        protected_files = CASE
+            WHEN protected_files IS NULL
+                OR protected_files < CASE WHEN OLD.protected = 1 THEN 1 ELSE 0 END THEN NULL
+            ELSE protected_files
+                + CASE WHEN NEW.protected = 1 THEN 1 ELSE 0 END
+                - CASE WHEN OLD.protected = 1 THEN 1 ELSE 0 END
+        END,
+        recording_bytes = CASE
+            WHEN OLD.finalized != 1 AND NEW.finalized != 1 THEN recording_bytes
+            WHEN OLD.finalized = 1 AND NEW.finalized = 1
+                AND OLD.file_bytes = NEW.file_bytes
+                AND OLD.file_identity IS NEW.file_identity
+                AND OLD.path = NEW.path THEN recording_bytes
+            WHEN recording_bytes IS NULL THEN NULL
+            WHEN OLD.finalized != 1 AND NEW.finalized = 1
+                AND typeof(NEW.file_bytes) = 'integer' AND NEW.file_bytes >= 0
+                AND NOT EXISTS (
+                    SELECT 1 FROM recording_files AS other
+                    WHERE other.finalized = 1
+                      AND COALESCE(other.file_identity, 'path:' || other.path) = COALESCE(NEW.file_identity, 'path:' || NEW.path)
+                      AND other.id != NEW.id
+                )
+                AND recording_bytes <= 9223372036854775807 - NEW.file_bytes
+                THEN recording_bytes + NEW.file_bytes
+            WHEN OLD.finalized = 1 AND NEW.finalized = 1
+                AND OLD.file_identity IS NEW.file_identity
+                AND OLD.path = NEW.path
+                AND typeof(OLD.file_bytes) = 'integer' AND OLD.file_bytes >= 0
+                AND typeof(NEW.file_bytes) = 'integer' AND NEW.file_bytes >= 0
+                AND recording_bytes >= OLD.file_bytes
+                AND NOT EXISTS (
+                    SELECT 1 FROM recording_files AS other
+                    WHERE other.finalized = 1
+                      AND COALESCE(other.file_identity, 'path:' || other.path) = COALESCE(NEW.file_identity, 'path:' || NEW.path)
+                      AND other.id != NEW.id
+                )
+                AND (recording_bytes - OLD.file_bytes) <= 9223372036854775807 - NEW.file_bytes
+                THEN recording_bytes - OLD.file_bytes + NEW.file_bytes
+            ELSE NULL
+        END
+    WHERE singleton = 1;
+END;
+DROP TRIGGER IF EXISTS recording_file_totals_delete;
+CREATE TRIGGER recording_file_totals_delete
+AFTER DELETE ON recording_files
+BEGIN
+    UPDATE recording_file_totals
+    SET recording_files = CASE
+            WHEN recording_files IS NULL OR recording_files <= 0 THEN NULL
+            ELSE recording_files - 1
+        END,
+        finalized_files = CASE
+            WHEN finalized_files IS NULL THEN NULL
+            WHEN OLD.finalized = 1 THEN CASE WHEN finalized_files <= 0 THEN NULL ELSE finalized_files - 1 END
+            ELSE finalized_files
+        END,
+        active_files = CASE
+            WHEN active_files IS NULL THEN NULL
+            WHEN OLD.finalized = 0 THEN CASE WHEN active_files <= 0 THEN NULL ELSE active_files - 1 END
+            ELSE active_files
+        END,
+        protected_files = CASE
+            WHEN protected_files IS NULL THEN NULL
+            WHEN OLD.protected = 1 THEN CASE WHEN protected_files <= 0 THEN NULL ELSE protected_files - 1 END
+            ELSE protected_files
+        END,
+        recording_bytes = CASE
+            WHEN OLD.finalized != 1 THEN recording_bytes
+            WHEN recording_bytes IS NULL OR typeof(OLD.file_bytes) != 'integer' OR OLD.file_bytes < 0
+                OR recording_bytes < OLD.file_bytes THEN NULL
+            WHEN EXISTS (
+                SELECT 1 FROM recording_files AS other
+                WHERE other.finalized = 1
+                  AND COALESCE(other.file_identity, 'path:' || other.path) = COALESCE(OLD.file_identity, 'path:' || OLD.path)
+                  AND other.id != OLD.id
+            ) THEN NULL
+            ELSE recording_bytes - OLD.file_bytes
+        END
+    WHERE singleton = 1;
+END;
+";
+
 const FILE_CATALOG_STATS_SQL: &str = "SELECT
      files.recording_files,
      files.finalized_files,
@@ -10043,7 +10193,135 @@ async fn query_fragment_catalog_stats(
     resolve_fragment_catalog_stats(connection).await
 }
 
-async fn query_file_catalog_stats(
+async fn seed_file_totals_if_missing(connection: &turso::Connection) -> anyhow::Result<()> {
+    let row = query_optional_row_cached(connection, FILE_CATALOG_STATS_FAST_SQL, ()).await?;
+    let needs_seed = row
+        .and_then(|row| parse_fast_file_stats(&row).ok().flatten())
+        .is_none();
+    if !needs_seed {
+        return Ok(());
+    }
+    let has_files =
+        query_optional_row_cached(connection, "SELECT 1 FROM recording_files LIMIT 1", ())
+            .await?
+            .is_some();
+    if has_files {
+        // ponytail: Defer non-empty file totals recovery until stats are queried so startup stays constant-time.
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO recording_file_totals (
+                     singleton, recording_files, finalized_files, active_files, protected_files, recording_bytes
+                 ) VALUES (1, NULL, NULL, NULL, NULL, NULL)",
+                (),
+            )
+            .await?;
+    } else {
+        store_file_totals(
+            connection,
+            &read_cache::FileCatalogStats {
+                recording_files: 0,
+                finalized_files: 0,
+                active_files: 0,
+                protected_files: 0,
+                recording_bytes: 0,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn initialize_file_totals(connection: &turso::Connection) -> anyhow::Result<()> {
+    let manage_tx = connection.is_autocommit()?;
+    if manage_tx {
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+    }
+    let result = async {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS recording_file_totals (
+                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                     recording_files INTEGER CHECK(recording_files IS NULL OR (typeof(recording_files) = 'integer' AND recording_files >= 0)),
+                     finalized_files INTEGER CHECK(finalized_files IS NULL OR (typeof(finalized_files) = 'integer' AND finalized_files >= 0)),
+                     active_files INTEGER CHECK(active_files IS NULL OR (typeof(active_files) = 'integer' AND active_files >= 0)),
+                     protected_files INTEGER CHECK(protected_files IS NULL OR (typeof(protected_files) = 'integer' AND protected_files >= 0)),
+                     recording_bytes INTEGER CHECK(recording_bytes IS NULL OR (typeof(recording_bytes) = 'integer' AND recording_bytes >= 0))
+                 );",
+            )
+            .await?;
+        seed_file_totals_if_missing(connection).await?;
+        connection.execute_batch(FILE_TOTALS_TRIGGERS_SQL).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if manage_tx {
+        match result {
+            Ok(()) => connection.execute_batch("COMMIT").await?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                return Err(error);
+            }
+        }
+    } else {
+        result?;
+    }
+    Ok(())
+}
+
+fn parse_fast_file_stats(row: &turso::Row) -> anyhow::Result<Option<read_cache::FileCatalogStats>> {
+    let (
+        Some(recording_files),
+        Some(finalized_files),
+        Some(active_files),
+        Some(protected_files),
+        Some(recording_bytes),
+    ) = (
+        row.get::<Option<i64>>(0)?,
+        row.get::<Option<i64>>(1)?,
+        row.get::<Option<i64>>(2)?,
+        row.get::<Option<i64>>(3)?,
+        row.get::<Option<i64>>(4)?,
+    )
+    else {
+        return Ok(None);
+    };
+    Ok(Some(read_cache::FileCatalogStats {
+        recording_files: to_u64(recording_files, "recording file count")?,
+        finalized_files: to_u64(finalized_files, "finalized recording count")?,
+        active_files: to_u64(active_files, "active recording count")?,
+        protected_files: to_u64(protected_files, "protected recording count")?,
+        recording_bytes: to_u64(recording_bytes, "recording bytes")?,
+    }))
+}
+
+async fn store_file_totals(
+    connection: &turso::Connection,
+    stats: &read_cache::FileCatalogStats,
+) -> anyhow::Result<()> {
+    connection
+        .execute(
+            "INSERT INTO recording_file_totals (
+                 singleton, recording_files, finalized_files, active_files, protected_files, recording_bytes
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(singleton) DO UPDATE SET
+                 recording_files = excluded.recording_files,
+                 finalized_files = excluded.finalized_files,
+                 active_files = excluded.active_files,
+                 protected_files = excluded.protected_files,
+                 recording_bytes = excluded.recording_bytes",
+            turso::params![
+                to_i64(stats.recording_files, "recording file count")?,
+                to_i64(stats.finalized_files, "finalized recording count")?,
+                to_i64(stats.active_files, "active recording count")?,
+                to_i64(stats.protected_files, "protected recording count")?,
+                to_i64(stats.recording_bytes, "recording bytes")?,
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn compute_file_catalog_stats(
     connection: &turso::Connection,
 ) -> anyhow::Result<read_cache::FileCatalogStats> {
     let row = query_optional_row_cached(connection, FILE_CATALOG_STATS_SQL, ())
@@ -10056,6 +10334,44 @@ async fn query_file_catalog_stats(
         protected_files: to_u64(row.get(3)?, "protected recording count")?,
         recording_bytes: to_u64(row.get(4)?, "recording bytes")?,
     })
+}
+
+async fn query_file_catalog_stats(
+    connection: &turso::Connection,
+) -> anyhow::Result<read_cache::FileCatalogStats> {
+    if let Ok(Some(row)) =
+        query_optional_row_cached(connection, FILE_CATALOG_STATS_FAST_SQL, ()).await
+        && let Some(stats) = parse_fast_file_stats(&row)?
+    {
+        return Ok(stats);
+    }
+    if connection.is_autocommit()? && connection.execute_batch("BEGIN IMMEDIATE").await.is_ok() {
+        let heal = async {
+            if let Ok(Some(row)) =
+                query_optional_row_cached(connection, FILE_CATALOG_STATS_FAST_SQL, ()).await
+                && let Some(existing) = parse_fast_file_stats(&row)?
+            {
+                return Ok(existing);
+            }
+            let stats = compute_file_catalog_stats(connection).await?;
+            let _ = store_file_totals(connection, &stats).await;
+            anyhow::Ok(stats)
+        }
+        .await;
+        match heal {
+            Ok(resolved) => {
+                if connection.execute_batch("COMMIT").await.is_err() {
+                    let _ = connection.execute_batch("ROLLBACK").await;
+                }
+                return Ok(resolved);
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                return Err(error);
+            }
+        }
+    }
+    compute_file_catalog_stats(connection).await
 }
 
 async fn query_event_catalog_stats(
@@ -12089,41 +12405,16 @@ pub(crate) mod tests {
 
             let pending_move_plans = explain(
                 &conn,
-                "EXPLAIN QUERY PLAN
-                 SELECT id FROM (
-                     SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
-                     UNION ALL
-                     SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation
-                         WHERE q.done = 0 AND a.state = 'published'
-                     UNION ALL
-                     SELECT operation FROM storage_image_retirements WHERE acknowledged=0
-                     UNION ALL
-                     SELECT operation FROM storage_recording_retirements WHERE acknowledged=0
-                     UNION ALL
-                     SELECT operation FROM storage_recording_recovery WHERE mode='abandon' AND acknowledged=0
-                     UNION ALL
-                     SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state='reserved'
-                         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
-                     UNION ALL
-                     SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='thumbnail' AND a.state='reserved'
-                         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
-                         AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation=a.operation)
-                     UNION
-                     SELECT object_id FROM storage_export_cleanup WHERE acknowledged=0
-                     UNION
-                     SELECT i.object_id FROM storage_event_images i JOIN storage_volume_allocations a ON a.object_id=i.object_id AND a.kind='thumbnail'
-                         WHERE i.active=0 AND a.state='published'
-                         AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation=r.operation WHERE retired.object_id=i.object_id AND retired.kind='thumbnail')
-                         AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id=i.object_id AND current.active=1)
-                 ) WHERE id > 'op-00000' ORDER BY id LIMIT 64",
+                &format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    locations::archives::PENDING_MOVES_AFTER_SQL
+                ),
             )
             .await;
             assert!(
                 !pending_move_plans.iter().any(|detail| {
-                    detail.contains("SCAN a")
-                        || detail.contains("SCAN i")
-                        || detail.contains("SCAN storage_volume_allocations")
-                        || detail.contains("SCAN storage_event_images")
+                    (detail.contains("SCAN ") && !detail.contains("SCAN (subquery-"))
+                        || detail.contains("(kind=?)")
                 }),
                 "PendingMoves query plan must use partial indexes on allocations and event images: {pending_move_plans:?}"
             );
@@ -12422,7 +12713,9 @@ mod turso_profile_tests {
             let mut scans = Vec::new();
             while let Some(row) = rows.next().await.unwrap() {
                 let detail: String = row.get(3).unwrap_or_default();
-                if detail.contains("SCAN ") || detail.contains("(kind=?)") {
+                if detail.contains("SCAN ") && !detail.contains("SCAN (subquery-")
+                    || detail.contains("(kind=?)")
+                {
                     scans.push(format!("{label}: {detail}"));
                 }
             }
@@ -12514,7 +12807,7 @@ mod turso_profile_tests {
                 6,
             )
         );
-        let query_cases: [(&str, &str); 17] = [
+        let query_cases: [(&str, &str); 18] = [
             ("reconcile_events", RECONCILE_EVENTS_SQL),
             (
                 "reconcile_keyframes_for_event",
@@ -12531,13 +12824,20 @@ mod turso_profile_tests {
             ("event_metadata_page1", &event_metadata_page1_sql),
             ("event_metadata_cursor", &event_metadata_cursor_sql),
             ("workflow_counts_flat", &workflow_counts_sql),
-            ("pending_moves", locations::archives::PENDING_MOVES_SQL),
+            (
+                "pending_moves_first",
+                locations::archives::PENDING_MOVES_FIRST_SQL,
+            ),
+            (
+                "pending_moves_after",
+                locations::archives::PENDING_MOVES_AFTER_SQL,
+            ),
             ("usage", locations::USAGE_SQL),
             ("unowned_bytes", locations::recordings::READ_UNOWNED_SQL),
             ("fragment_stats_fast", FRAGMENT_STATS_FAST_SQL),
             ("media_fragments_range", MEDIA_FRAGMENTS_RANGE_SQL),
             ("lookup", locations::LOOKUP_SQL),
-            ("file_stats", FILE_CATALOG_STATS_SQL),
+            ("file_stats_fast", FILE_CATALOG_STATS_FAST_SQL),
         ];
         for (label, sql) in query_cases {
             let scans = inspect_explain_query_plan(&conn, label, sql);
@@ -12555,10 +12855,13 @@ mod turso_profile_tests {
                     | "event_metadata_page1"
                     | "event_metadata_cursor"
                     | "workflow_counts_flat"
+                    | "pending_moves_first"
+                    | "pending_moves_after"
                     | "unowned_bytes"
                     | "fragment_stats_fast"
                     | "media_fragments_range"
                     | "lookup"
+                    | "file_stats_fast"
             ) {
                 assert!(
                     scans.is_empty(),
@@ -14043,5 +14346,317 @@ mod turso_profile_tests {
             let fast = query_fragment_catalog_stats(&conn).await.unwrap();
             assert_eq!(fast, stats);
         });
+    }
+
+    fn assert_catalog_stats_match_exact(
+        db_path: &std::path::Path,
+        reported: &CatalogStats,
+        label: &str,
+    ) {
+        let mut lease = authority::Lease::acquire(db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        let exact = pollster::block_on(compute_file_catalog_stats(&conn)).unwrap();
+        assert_eq!(reported.recording_files, exact.recording_files, "{label}");
+        assert_eq!(reported.finalized_files, exact.finalized_files, "{label}");
+        assert_eq!(reported.active_files, exact.active_files, "{label}");
+        assert_eq!(reported.protected_files, exact.protected_files, "{label}");
+        assert_eq!(reported.recording_bytes, exact.recording_bytes, "{label}");
+    }
+
+    fn make_test_file_recording(
+        id: &str,
+        path: &std::path::Path,
+        started: i64,
+        finalized: bool,
+    ) -> CatalogRecording {
+        CatalogRecording {
+            id: id.to_owned(),
+            stream_id: "cam-1/main".to_owned(),
+            source_id: Some("cam-1".to_owned()),
+            logical_stream_id: Some("main".to_owned()),
+            started_at_ms: started,
+            ended_at_ms: finalized.then_some(started + 5_000),
+            path: path.to_string_lossy().into_owned(),
+            init_offset: 0,
+            init_len: 16,
+            finalized,
+        }
+    }
+
+    #[test]
+    fn file_totals_triggers_match_exact_sql_across_lifecycle_and_hardlinks() {
+        let root = tests::test_dir("turso-file-totals-parity");
+        let db_path = root.join("catalog.db");
+        let (file_a, file_b, file_c) = (root.join("a.mp4"), root.join("b.mp4"), root.join("c.mp4"));
+        std::fs::write(&file_a, vec![0; 120]).unwrap();
+        std::fs::hard_link(&file_a, &file_b).unwrap();
+        std::fs::write(&file_c, vec![0; 80]).unwrap();
+
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        let empty = handle.stats().unwrap();
+        handle
+            .upsert_recording(make_test_file_recording("rec-a", &file_a, 1_000, false))
+            .unwrap();
+        let active = handle.stats().unwrap();
+        handle
+            .update_recording_path("rec-a", &file_a, true)
+            .unwrap();
+        let finalized = handle.stats().unwrap();
+        handle
+            .upsert_recording(make_test_file_recording("rec-b", &file_b, 6_000, false))
+            .unwrap();
+        handle
+            .update_recording_path("rec-b", &file_b, true)
+            .unwrap();
+        let hardlinked = handle.stats().unwrap();
+        handle
+            .upsert_recording(make_test_file_recording("rec-c", &file_c, 11_000, false))
+            .unwrap();
+        handle
+            .update_recording_path("rec-c", &file_c, true)
+            .unwrap();
+        handle.set_recording_protected("rec-a", true).unwrap();
+        let unshared = handle.stats().unwrap();
+        drop(handle);
+        catalog.shutdown();
+
+        assert_eq!(
+            (
+                empty.recording_files,
+                empty.finalized_files,
+                empty.active_files,
+                empty.recording_bytes
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            (
+                active.recording_files,
+                active.finalized_files,
+                active.active_files,
+                active.recording_bytes
+            ),
+            (1, 0, 1, 0)
+        );
+        assert_eq!(
+            (
+                finalized.recording_files,
+                finalized.finalized_files,
+                finalized.active_files,
+                finalized.recording_bytes
+            ),
+            (1, 1, 0, 120)
+        );
+        assert_eq!(
+            (
+                hardlinked.recording_files,
+                hardlinked.finalized_files,
+                hardlinked.active_files,
+                hardlinked.recording_bytes
+            ),
+            (2, 2, 0, 120)
+        );
+        assert_catalog_stats_match_exact(&db_path, &unshared, "unshared after hardlink");
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            conn.execute(
+                "UPDATE recording_files SET protected = 1 WHERE id = 'rec-a'",
+                (),
+            )
+            .await
+            .unwrap();
+            conn.execute("DELETE FROM recording_files WHERE id = 'rec-c'", ())
+                .await
+                .unwrap();
+            let after_del = query_file_catalog_stats(&conn).await.unwrap();
+            assert_eq!(after_del, compute_file_catalog_stats(&conn).await.unwrap());
+            conn.execute(
+                "UPDATE recording_file_totals
+                 SET recording_files = NULL, finalized_files = NULL, active_files = NULL,
+                     protected_files = NULL, recording_bytes = NULL
+                 WHERE singleton = 1",
+                (),
+            )
+            .await
+            .unwrap();
+        });
+        drop((conn, lease));
+
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        let handle = reopened.handle();
+        let healed = handle.stats().unwrap();
+        assert_eq!(
+            (
+                healed.recording_files,
+                healed.finalized_files,
+                healed.active_files,
+                healed.protected_files,
+                healed.recording_bytes
+            ),
+            (2, 2, 0, 1, 120)
+        );
+        drop(handle);
+        reopened.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn seed_live_shape_catalog(conn: &turso::Connection) {
+        conn.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+        conn.execute(
+            "INSERT INTO storage_volume_bindings (id, generation, root, filesystem, root_identity, writable, draining, limit_bytes, minimum_free_bytes)
+             VALUES ('vol-1', 1, '/vol-1', 'ntfs', 'fs-1', 1, 0, 1000000000000, 0)",
+            (),
+        ).await.unwrap();
+        let mut ins_rec = conn.prepare(
+            "INSERT INTO recording_files (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms, path, init_offset, init_len, finalized, finalized_at_ms, file_bytes, file_identity)
+             VALUES (?1, 'cam-1/main', 'cam-1', 'main', ?2, ?3, ?4, 0, 1024, ?5, ?3, 1048576, ?6)",
+        ).await.unwrap();
+        let mut ins_alloc = conn.prepare(
+            "INSERT INTO storage_volume_allocations (operation, kind, object_id, volume_id, generation, relative_key, destination_path, bytes, intent_bytes, state, materialized_bytes, file_identity)
+             VALUES (?1, 'recording', ?2, 'vol-1', 1, ?3, ?4, 1048576, 1048576, ?5, 1048576, ?6)",
+        ).await.unwrap();
+        let mut ins_move = conn.prepare(
+            "INSERT INTO storage_volume_moves (id, kind, object_id, source_operation, destination_operation, source_revision, phase, receipt_acknowledged)
+             VALUES (?1, 'recording', ?2, ?3, ?3, 1, ?4, 1)",
+        ).await.unwrap();
+        for i in 0..5_000_i64 {
+            let (rec_id, op_id) = (format!("rec-{i:06}"), format!("op-{i:06}"));
+            let (finalized, state, phase) = if i < 4_000 {
+                (1_i64, "published", "complete")
+            } else {
+                (0_i64, "reserved", "copied")
+            };
+            ins_rec
+                .execute(turso::params![
+                    rec_id.clone(),
+                    i * 60_000,
+                    (i + 1) * 60_000,
+                    format!("/vol-1/{rec_id}.mp4"),
+                    finalized,
+                    format!("id-{i}")
+                ])
+                .await
+                .unwrap();
+            ins_alloc
+                .execute(turso::params![
+                    op_id.clone(),
+                    rec_id.clone(),
+                    format!("{rec_id}.mp4"),
+                    format!("/vol-1/{rec_id}.mp4"),
+                    state,
+                    format!("id-{i}")
+                ])
+                .await
+                .unwrap();
+            if i < 4_000 {
+                ins_move
+                    .execute(turso::params![format!("mv-{i:06}"), rec_id, op_id, phase])
+                    .await
+                    .unwrap();
+            }
+        }
+        drop((ins_rec, ins_alloc, ins_move));
+        let mut ins_ev = conn.prepare("INSERT INTO recording_events (id, camera_id, stream, source, kind, start_time_ms, end_time_ms, thumbnail_filename) VALUES (?1, 'cam-1', 'main', 'camera', 'motion', ?2, ?3, ?4)").await.unwrap();
+        let mut ins_img_alloc = conn.prepare("INSERT INTO storage_volume_allocations (operation, kind, object_id, volume_id, generation, relative_key, destination_path, bytes, intent_bytes, state, materialized_bytes, file_identity) VALUES (?1, 'thumbnail', ?2, 'vol-1', 1, ?3, ?4, 4096, 4096, 'published', 4096, ?5)").await.unwrap();
+        let mut ins_img = conn.prepare("INSERT INTO storage_event_images (event_id, attachment_id, event_revision, object_id, operation, intent, active) VALUES (?1, 'thumbnail', 1, ?2, ?3, ?4, 1)").await.unwrap();
+        for i in 0..1_000_i64 {
+            let (ev_id, obj_id, op_id) = (
+                format!("ev-{i:06}"),
+                format!("img-{i:06}"),
+                format!("imgop-{i:06}"),
+            );
+            ins_ev
+                .execute(turso::params![
+                    ev_id.clone(),
+                    i * 10_000,
+                    i * 10_000 + 5_000,
+                    format!("{ev_id}.jpg")
+                ])
+                .await
+                .unwrap();
+            ins_img_alloc
+                .execute(turso::params![
+                    op_id.clone(),
+                    obj_id.clone(),
+                    format!("{obj_id}.jpg"),
+                    format!("/vol-1/{obj_id}.jpg"),
+                    format!("imgid-{i}")
+                ])
+                .await
+                .unwrap();
+            ins_img
+                .execute(turso::params![ev_id, obj_id, op_id, vec![1_u8; 32]])
+                .await
+                .unwrap();
+        }
+        drop((ins_ev, ins_img_alloc, ins_img));
+        conn.execute_batch("COMMIT").await.unwrap();
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run explicitly"]
+    fn pending_moves_and_file_stats_live_shape_benchmark() {
+        let root = tests::test_dir("qa-perf-live-shape");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            seed_live_shape_catalog(&conn).await;
+            configure_connection(&conn, LOCATION_READER_CACHE_SIZE_KIB)
+                .await
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            for (name, req) in [
+                (
+                    "PendingMoves(None)",
+                    locations::Request::PendingMoves(locations::moves::Page {
+                        after: None,
+                        limit: 64,
+                        include_terminal: false,
+                    }),
+                ),
+                (
+                    "PendingMoves(op-004500)",
+                    locations::Request::PendingMoves(locations::moves::Page {
+                        after: Some("op-004500".into()),
+                        limit: 64,
+                        include_terminal: false,
+                    }),
+                ),
+                (
+                    "RecordingRecovery::Load(op-004500)",
+                    locations::Request::RecordingRecovery(
+                        locations::recording_recovery::Action::Load("op-004500".into()),
+                    ),
+                ),
+            ] {
+                let mut times = Vec::new();
+                for _ in 0..5 {
+                    let t0 = std::time::Instant::now();
+                    let _ = locations::execute_read_only(&conn, req.clone(), deadline).await;
+                    times.push(t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                println!("TIMING {name}: {times:.2?}");
+            }
+
+            let cache = CatalogReadCache::default();
+            for i in 0..5 {
+                cache.invalidate_file_stats();
+                let t0 = std::time::Instant::now();
+                let _ = load_catalog_stats(&conn, &cache).await.unwrap();
+                println!(
+                    "TIMING load_catalog_stats (cold file_stats #{i}): {:.2} ms",
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        });
+        drop(conn);
+        drop(lease);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

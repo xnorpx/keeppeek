@@ -109,44 +109,103 @@ pub(super) async fn reserve(
     Ok(reply)
 }
 
-pub(in crate::storage::catalog) const PENDING_MOVES_SQL: &str = "SELECT id FROM (
-        SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled') OR receipt_acknowledged = 0
-        UNION ALL
-        SELECT q.id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation
-            WHERE q.done = 0 AND a.state = 'published'
-        UNION ALL
-        SELECT operation FROM storage_image_retirements WHERE acknowledged=0
-        UNION ALL
-        SELECT operation FROM storage_recording_retirements WHERE acknowledged=0
-        UNION ALL
-        SELECT operation FROM storage_recording_recovery WHERE mode='abandon' AND acknowledged=0
-        UNION ALL
-        SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='recording' AND a.state='reserved'
-            AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
-        UNION ALL
-        SELECT a.operation FROM storage_volume_allocations a WHERE a.kind='thumbnail' AND a.state='reserved'
-            AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation=a.operation)
-            AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation=a.operation)
-        UNION
-        SELECT object_id FROM storage_export_cleanup WHERE acknowledged=0
-        UNION
-        SELECT i.object_id FROM storage_event_images i JOIN storage_volume_allocations a ON a.object_id=i.object_id AND a.kind='thumbnail'
-            WHERE i.active=0 AND a.state='published'
-            AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation=r.operation WHERE retired.object_id=i.object_id AND retired.kind='thumbnail')
-            AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id=i.object_id AND current.active=1)
-        ) WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2";
+macro_rules! pending_moves_sql {
+    (first) => {
+        pending_moves_sql!(
+            "?1",
+            " AND id >= ''",
+            " AND q.id >= ''",
+            " AND operation >= ''",
+            " AND a.operation >= ''",
+            " AND object_id >= ''",
+            " AND i.object_id >= ''"
+        )
+    };
+    (after) => {
+        pending_moves_sql!(
+            "?2",
+            " AND id > ?1",
+            " AND q.id > ?1",
+            " AND operation > ?1",
+            " AND a.operation > ?1",
+            " AND object_id > ?1",
+            " AND i.object_id > ?1"
+        )
+    };
+    ($limit:literal, $after_id:literal, $after_qid:literal, $after_op:literal, $after_aop:literal, $after_obj:literal, $after_iobj:literal) => {
+        concat!(
+            "SELECT id FROM (",
+            "SELECT id FROM (SELECT id FROM storage_volume_moves WHERE phase NOT IN ('complete','cancelled')",
+            $after_id,
+            " ORDER BY id LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT id FROM storage_volume_moves WHERE phase IN ('complete','cancelled') AND receipt_acknowledged = 0",
+            $after_id,
+            " ORDER BY id LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT q.id AS id FROM storage_volume_archives q JOIN storage_volume_allocations a ON a.operation = q.operation WHERE q.done = 0 AND a.state = 'published'",
+            $after_qid,
+            " ORDER BY q.id LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT operation AS id FROM storage_image_retirements WHERE acknowledged = 0",
+            $after_op,
+            " ORDER BY operation LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT operation AS id FROM storage_recording_retirements WHERE acknowledged = 0",
+            $after_op,
+            " ORDER BY operation LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT operation AS id FROM storage_recording_recovery WHERE mode = 'abandon' AND acknowledged = 0",
+            $after_op,
+            " ORDER BY operation LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT a.operation AS id FROM storage_volume_allocations a WHERE a.kind = 'recording' AND a.state = 'reserved'",
+            $after_aop,
+            " AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation = a.operation) ORDER BY a.operation LIMIT ",
+            $limit,
+            ") UNION ALL ",
+            "SELECT id FROM (SELECT a.operation AS id FROM storage_volume_allocations a WHERE a.kind = 'thumbnail' AND a.state = 'reserved'",
+            $after_aop,
+            " AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.destination_operation = a.operation) AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation = a.operation) ORDER BY a.operation LIMIT ",
+            $limit,
+            ") UNION ",
+            "SELECT id FROM (SELECT DISTINCT object_id AS id FROM storage_export_cleanup WHERE acknowledged = 0",
+            $after_obj,
+            " ORDER BY object_id LIMIT ",
+            $limit,
+            ") UNION ",
+            "SELECT id FROM (SELECT DISTINCT i.object_id AS id FROM storage_event_images i CROSS JOIN storage_volume_allocations a ON a.object_id = i.object_id AND a.kind = 'thumbnail' WHERE i.active = 0",
+            $after_iobj,
+            " AND a.state = 'published' AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r JOIN storage_volume_allocations retired ON retired.operation = r.operation WHERE retired.object_id = i.object_id AND retired.kind = 'thumbnail') AND NOT EXISTS(SELECT 1 FROM storage_event_images current WHERE current.object_id = i.object_id AND current.active = 1) ORDER BY i.object_id LIMIT ",
+            $limit,
+            ")) ORDER BY id LIMIT ",
+            $limit
+        )
+    };
+}
+
+// ponytail: Push per-arm keyset bounds, split OR predicates, and CROSS JOIN retired images so idle scans never materialize full tables.
+pub(in crate::storage::catalog) const PENDING_MOVES_FIRST_SQL: &str = pending_moves_sql!(first);
+pub(in crate::storage::catalog) const PENDING_MOVES_AFTER_SQL: &str = pending_moves_sql!(after);
 
 pub(super) async fn pending(
     connection: &turso::Connection,
     page: &moves::Page,
 ) -> anyhow::Result<Vec<String>> {
     // ponytail: Both kinds of work share one bounded scan and one local worker.
-    let mut rows = super::super::query_cached(
-        connection,
-        PENDING_MOVES_SQL,
-        turso::params![page.after.clone(), i64::from(page.limit)],
-    )
-    .await?;
+    let limit = i64::from(page.limit);
+    let mut rows = match page.after.as_deref() {
+        Some(after) => {
+            super::super::query_cached(connection, PENDING_MOVES_AFTER_SQL, (after, limit)).await?
+        }
+        None => super::super::query_cached(connection, PENDING_MOVES_FIRST_SQL, [limit]).await?,
+    };
     let mut ids = Vec::with_capacity(usize::from(page.limit));
     while let Some(row) = rows.next().await? {
         ids.push(row.get::<String>(0)?);
