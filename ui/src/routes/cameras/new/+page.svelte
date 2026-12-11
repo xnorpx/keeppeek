@@ -633,7 +633,9 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent): void {
-		if (event.key === 'Escape' && saved === null) discard();
+		if (event.key !== 'Escape' || event.defaultPrevented || saved !== null || saving) return;
+		if (event.target instanceof Element && event.target.closest('dialog, [role="dialog"]')) return;
+		discard();
 	}
 
 	function evidenceLabel(camera: DiscoveredCameraSettings): string {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { modalDialog } from '$lib/modal-dialog';
 	import type { AccessCredential } from '$lib/access';
 	import type { ExternalIdentity } from '$lib/proto/webrtc_pb';
 	import type { CameraListItem } from '$lib/types';
@@ -75,14 +76,16 @@
 		}
 	}
 
-	async function openNameDialog(mode: 'new' | 'rename'): Promise<void> {
+	function openNameDialog(mode: 'new' | 'rename'): void {
 		nameMode = mode;
 		layoutName = mode === 'rename' ? activeLayout.name : '';
 		newAudience = { everyone: false, credentialIds: [] };
 		error = null;
-		await tick();
-		nameInput?.focus();
+	}
+
+	function focusNameInput(): HTMLInputElement | null {
 		nameInput?.select();
+		return nameInput;
 	}
 
 	async function applyName(): Promise<void> {
@@ -318,61 +321,65 @@
 {/if}
 
 {#if nameMode}
-	<div class="fixed inset-0 z-[70] grid place-items-center bg-black/55 p-4" role="presentation">
-		<dialog
-			open
-			class="m-0 w-full max-w-sm rounded-md border border-hairline-strong bg-surface p-0 text-foreground shadow-xl"
-			aria-modal="true"
-			aria-labelledby="peek-layout-name-title"
-		>
-			<header class="flex min-h-14 items-center gap-3 border-b border-hairline px-4">
-				<h2 id="peek-layout-name-title" class="flex-1 text-sm font-semibold">
-					{nameMode === 'new' ? 'New dashboard' : 'Rename dashboard'}
-				</h2>
-				<button
-					type="button"
-					class="grid size-8 place-items-center rounded-sm text-text-muted hover:bg-muted"
-					aria-label="Close layout name dialog"
-					onclick={() => (nameMode = null)}><XIcon class="size-4" /></button
-				>
-			</header>
-			<div class="space-y-2 p-4">
-				<label for="peek-layout-name" class="text-xs font-medium">Dashboard name</label>
-				<input
-					bind:this={nameInput}
-					id="peek-layout-name"
-					type="text"
-					maxlength="80"
-					class="h-9 w-full rounded-sm border border-hairline-strong bg-raised px-3 text-sm focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-					bind:value={layoutName}
-					onkeydown={handleNameKeydown}
-				/>
-				{#if nameMode === 'new'}
-					<div class="pt-2">
-						<PeekDashboardAudiencePicker
-							{credentials}
-							{externalIdentities}
-							audience={newAudience}
-							onchange={(audience) => (newAudience = audience)}
-						/>
-					</div>
-				{/if}
-			</div>
-			<footer class="flex justify-end gap-2 border-t border-hairline px-4 py-3">
-				<button
-					type="button"
-					class="h-8 rounded-sm border border-hairline bg-raised px-3 text-xs"
-					onclick={() => (nameMode = null)}>Cancel</button
-				>
-				<button
-					type="button"
-					class="h-8 rounded-sm bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-50"
-					disabled={busy || layoutName.trim().length === 0}
-					onclick={applyName}>{busy ? 'Saving…' : 'Save'}</button
-				>
-			</footer>
-		</dialog>
-	</div>
+	<dialog
+		{@attach modalDialog(focusNameInput)}
+		class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-md border border-hairline-strong bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/55"
+		aria-labelledby="peek-layout-name-title"
+		oncancel={(event) => {
+			event.preventDefault();
+			if (!busy) nameMode = null;
+		}}
+		onclick={(event) => {
+			if (event.target === event.currentTarget && !busy) nameMode = null;
+		}}
+	>
+		<header class="flex min-h-14 items-center gap-3 border-b border-hairline px-4">
+			<h2 id="peek-layout-name-title" class="flex-1 text-sm font-semibold">
+				{nameMode === 'new' ? 'New dashboard' : 'Rename dashboard'}
+			</h2>
+			<button
+				type="button"
+				class="grid size-8 place-items-center rounded-sm text-text-muted hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
+				aria-label="Close layout name dialog"
+				onclick={() => (nameMode = null)}><XIcon class="size-4" /></button
+			>
+		</header>
+		<div class="space-y-2 p-4">
+			<label for="peek-layout-name" class="text-xs font-medium">Dashboard name</label>
+			<input
+				bind:this={nameInput}
+				id="peek-layout-name"
+				type="text"
+				maxlength="80"
+				class="h-9 w-full rounded-sm border border-hairline-strong bg-raised px-3 text-sm focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none max-md:h-11"
+				bind:value={layoutName}
+				onkeydown={handleNameKeydown}
+			/>
+			{#if nameMode === 'new'}
+				<div class="pt-2">
+					<PeekDashboardAudiencePicker
+						{credentials}
+						{externalIdentities}
+						audience={newAudience}
+						onchange={(audience) => (newAudience = audience)}
+					/>
+				</div>
+			{/if}
+		</div>
+		<footer class="flex justify-end gap-2 border-t border-hairline px-4 py-3">
+			<button
+				type="button"
+				class="h-8 rounded-sm border border-hairline bg-raised px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+				onclick={() => (nameMode = null)}>Cancel</button
+			>
+			<button
+				type="button"
+				class="h-8 rounded-sm bg-primary px-3 text-xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11"
+				disabled={busy || layoutName.trim().length === 0}
+				onclick={applyName}>{busy ? 'Saving…' : 'Save'}</button
+			>
+		</footer>
+	</dialog>
 {/if}
 
 {#if accessOpen}

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import EventRecordingFields from '$lib/components/EventRecordingFields.svelte';
+	import { modalDialog } from '$lib/modal-dialog';
 	import type { CameraWizardDraft } from '$lib/camera-wizard';
 	import CameraCatalogEvidence from '$lib/components/CameraCatalogEvidence.svelte';
 	import CameraOnboardingEvidence from '$lib/components/CameraOnboardingEvidence.svelte';
@@ -119,6 +120,7 @@
 	}: Props = $props();
 
 	let catalogPickerOpen = $state(false);
+	let catalogSearchInput = $state<HTMLInputElement | null>(null);
 	let catalogStreamHints = $derived(selectedCatalogCamera?.stream_hints ?? null);
 	let hasCatalogStreamHints = $derived(
 		Boolean(catalogStreamHints?.main_rtsp_url || catalogStreamHints?.sub_rtsp_url)
@@ -608,111 +610,120 @@
 	</footer>
 
 	{#if catalogPickerOpen}
-		<div class="fixed inset-0 z-[70] grid place-items-end bg-foreground/35 p-4 md:hidden">
-			<dialog
-				open
-				class="m-0 flex max-h-[calc(100dvh-32px)] w-full max-w-md flex-col overflow-hidden rounded-md border border-hairline-strong bg-surface text-foreground shadow-xl"
-				aria-labelledby="mobile-catalog-picker-title"
-			>
-				<header class="flex items-center justify-between gap-3 border-b border-hairline px-4 py-3">
-					<h2 id="mobile-catalog-picker-title" class="text-base font-semibold">Camera model</h2>
-					<button
-						type="button"
-						class="grid shrink-0 place-items-center rounded-sm text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {actionFixed
-							? 'size-11'
-							: 'size-8'}"
-						aria-label="Close camera catalog"
-						title="Close"
-						onclick={() => (catalogPickerOpen = false)}
+		<dialog
+			{@attach modalDialog(() => catalogSearchInput)}
+			class="m-auto mt-auto mb-4 flex max-h-[calc(100dvh-32px)] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden rounded-md border border-hairline-strong bg-surface text-foreground shadow-xl backdrop:bg-foreground/35 md:hidden"
+			aria-labelledby="mobile-catalog-picker-title"
+			oncancel={(event) => {
+				event.preventDefault();
+				catalogPickerOpen = false;
+			}}
+			onkeydown={(event) => {
+				if (event.key === 'Escape') event.stopPropagation();
+			}}
+			onclick={(event) => {
+				if (event.target === event.currentTarget) catalogPickerOpen = false;
+			}}
+		>
+			<header class="flex items-center justify-between gap-3 border-b border-hairline px-4 py-3">
+				<h2 id="mobile-catalog-picker-title" class="text-base font-semibold">Camera model</h2>
+				<button
+					type="button"
+					class="grid shrink-0 place-items-center rounded-sm text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {actionFixed
+						? 'size-11'
+						: 'size-8'}"
+					aria-label="Close camera catalog"
+					title="Close"
+					onclick={() => (catalogPickerOpen = false)}
+				>
+					<XIcon class="size-4" />
+				</button>
+			</header>
+			<form class="flex gap-2 border-b border-hairline p-4" onsubmit={searchCatalog}>
+				<label class="sr-only" for="mobile-catalog-query">Camera model</label>
+				<input
+					bind:this={catalogSearchInput}
+					id="mobile-catalog-query"
+					class="{actionFixed
+						? 'h-11'
+						: 'h-9'} min-w-0 flex-1 rounded-sm border border-hairline bg-raised px-3 text-xs outline-none focus:border-ring focus:ring-1 focus:ring-ring"
+					value={catalogQuery}
+					placeholder="Search catalog"
+					autocomplete="off"
+					oninput={(event) => oncatalogquery?.(event.currentTarget.value)}
+				/>
+				<button
+					type="submit"
+					class="{actionFixed
+						? 'h-11'
+						: 'h-9'} shrink-0 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-50"
+					disabled={!catalogQuery.trim() || catalogSearching}
+				>
+					{catalogSearching ? 'Searching' : 'Search'}
+				</button>
+			</form>
+			<div class="min-h-0 overflow-y-auto p-4" aria-live="polite">
+				{#if catalogSearching}
+					<div
+						class="flex min-h-28 flex-col items-center justify-center gap-2 text-center"
+						role="status"
 					>
-						<XIcon class="size-4" />
-					</button>
-				</header>
-				<form class="flex gap-2 border-b border-hairline p-4" onsubmit={searchCatalog}>
-					<label class="sr-only" for="mobile-catalog-query">Camera model</label>
-					<input
-						id="mobile-catalog-query"
-						class="{actionFixed
-							? 'h-11'
-							: 'h-9'} min-w-0 flex-1 rounded-sm border border-hairline bg-raised px-3 text-xs outline-none focus:border-ring focus:ring-1 focus:ring-ring"
-						value={catalogQuery}
-						placeholder="Search catalog"
-						autocomplete="off"
-						oninput={(event) => oncatalogquery?.(event.currentTarget.value)}
-					/>
-					<button
-						type="submit"
-						class="{actionFixed
-							? 'h-11'
-							: 'h-9'} shrink-0 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-50"
-						disabled={!catalogQuery.trim() || catalogSearching}
+						<LoaderCircleIcon class="size-5 animate-spin text-primary-soft" />
+						<p class="text-xs text-text-muted">Searching camera models</p>
+					</div>
+				{:else if catalogSearchAttempted && catalogResults.length === 0}
+					<div
+						class="grid min-h-28 place-items-center rounded-sm border border-dashed border-hairline-strong px-5 text-center"
+						role="status"
 					>
-						{catalogSearching ? 'Searching' : 'Search'}
-					</button>
-				</form>
-				<div class="min-h-0 overflow-y-auto p-4" aria-live="polite">
-					{#if catalogSearching}
-						<div
-							class="flex min-h-28 flex-col items-center justify-center gap-2 text-center"
-							role="status"
-						>
-							<LoaderCircleIcon class="size-5 animate-spin text-primary-soft" />
-							<p class="text-xs text-text-muted">Searching camera models</p>
-						</div>
-					{:else if catalogSearchAttempted && catalogResults.length === 0}
-						<div
-							class="grid min-h-28 place-items-center rounded-sm border border-dashed border-hairline-strong px-5 text-center"
-							role="status"
-						>
-							<div>
-								<p class="text-sm font-medium">No catalog results for {catalogQuery}</p>
-								<p class="mt-1 text-xs leading-5 text-text-muted">
-									Try a brand and model, or continue with the manual address.
-								</p>
-								<a
-									href={catalogInfo?.website_url ?? 'https://www.cctv-database.com/'}
-									target="_blank"
-									rel="noreferrer"
-									class="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary-soft hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-								>
-									Research on CCTV Database <ExternalLinkIcon class="size-3" />
-								</a>
-							</div>
-						</div>
-					{:else if catalogResults.length > 0}
-						<div role="group" aria-label="Camera catalog results">
-							{#each catalogResults as camera (camera.id)}
-								<button
-									type="button"
-									class="flex w-full items-center justify-between gap-3 border-b border-hairline px-1 py-3 text-left last:border-b-0"
-									aria-pressed={selectedCatalogCamera?.id === camera.id}
-									onclick={() => selectCatalogCamera(camera)}
-								>
-									<span class="min-w-0">
-										<span class="block truncate text-sm font-medium"
-											>{camera.brand} {camera.model}</span
-										>
-										<span class="mt-1 block truncate font-mono text-2xs text-text-faint"
-											>{[camera.camera_type, camera.resolution_label]
-												.filter(Boolean)
-												.join(' · ')}</span
-										>
-									</span>
-									{#if selectedCatalogCamera?.id === camera.id}<CheckIcon
-											class="size-4 shrink-0 text-primary-soft"
-										/>{/if}
-								</button>
-							{/each}
-						</div>
-					{:else}
-						<div class="grid min-h-28 place-items-center px-5 text-center">
-							<p class="text-xs leading-5 text-text-muted">
-								Search by brand or model to add a reference to this draft.
+						<div>
+							<p class="text-sm font-medium">No catalog results for {catalogQuery}</p>
+							<p class="mt-1 text-xs leading-5 text-text-muted">
+								Try a brand and model, or continue with the manual address.
 							</p>
+							<a
+								href={catalogInfo?.website_url ?? 'https://www.cctv-database.com/'}
+								target="_blank"
+								rel="noreferrer"
+								class="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary-soft hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							>
+								Research on CCTV Database <ExternalLinkIcon class="size-3" />
+							</a>
 						</div>
-					{/if}
-				</div>
-			</dialog>
-		</div>
+					</div>
+				{:else if catalogResults.length > 0}
+					<div role="group" aria-label="Camera catalog results">
+						{#each catalogResults as camera (camera.id)}
+							<button
+								type="button"
+								class="flex w-full items-center justify-between gap-3 border-b border-hairline px-1 py-3 text-left last:border-b-0"
+								aria-pressed={selectedCatalogCamera?.id === camera.id}
+								onclick={() => selectCatalogCamera(camera)}
+							>
+								<span class="min-w-0">
+									<span class="block truncate text-sm font-medium"
+										>{camera.brand} {camera.model}</span
+									>
+									<span class="mt-1 block truncate font-mono text-2xs text-text-faint"
+										>{[camera.camera_type, camera.resolution_label]
+											.filter(Boolean)
+											.join(' · ')}</span
+									>
+								</span>
+								{#if selectedCatalogCamera?.id === camera.id}<CheckIcon
+										class="size-4 shrink-0 text-primary-soft"
+									/>{/if}
+							</button>
+						{/each}
+					</div>
+				{:else}
+					<div class="grid min-h-28 place-items-center px-5 text-center">
+						<p class="text-xs leading-5 text-text-muted">
+							Search by brand or model to add a reference to this draft.
+						</p>
+					</div>
+				{/if}
+			</div>
+		</dialog>
 	{/if}
 </section>

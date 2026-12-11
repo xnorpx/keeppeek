@@ -149,4 +149,39 @@ describe('EventDetailDrawer', () => {
 		expect(container.querySelector('[data-event-clip-player]')).toBeNull();
 		expect(container.querySelector('[data-event-preview-image]')).not.toBeNull();
 	});
+
+	it('moves focus into the dismissible drawer, traps Tab, closes on Escape, and restores focus', async () => {
+		const trigger = document.createElement('button');
+		trigger.textContent = 'Open event';
+		document.body.appendChild(trigger);
+		trigger.focus();
+
+		const onclose = vi.fn();
+		const { container, unmount } = await render(EventDetailDrawer, {
+			props: {
+				record: sampleRecord(),
+				onclose
+			}
+		});
+
+		try {
+			const closeButton = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close event detail"]'
+			);
+			expect(closeButton).not.toBeNull();
+			await vi.waitFor(() => expect(document.activeElement).toBe(closeButton));
+
+			await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+			expect(container.contains(document.activeElement)).toBe(true);
+			expect(document.activeElement).not.toBe(trigger);
+
+			await userEvent.keyboard('{Escape}');
+			expect(onclose).toHaveBeenCalledTimes(1);
+
+			unmount();
+			await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+		} finally {
+			trigger.remove();
+		}
+	});
 });
