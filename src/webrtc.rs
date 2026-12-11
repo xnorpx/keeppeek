@@ -1411,7 +1411,6 @@ impl ApiMediaRuntime {
             .find(|track| track.runtime.delivery.mid() == Some(request.mid))
         {
             track.runtime.keyframe_gate.wait_for_live_keyframe();
-            track.runtime.delivery.reset_source();
             tracing::debug!(
                 mid = %request.mid,
                 track_id = %track.runtime.track_id.0,

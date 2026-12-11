@@ -957,77 +957,157 @@ impl RtspLoop {
                 audio_track,
                 session,
             );
-            match item {
-                CodecItem::VideoFrame(frame) => {
-                    let loss = frame.loss();
-                    let epoch = &mut source_epochs[frame.stream_id()];
-                    if loss > 0 {
-                        *epoch = source_epoch(session);
-                    }
-                    if loss > 0 {
-                        stats.dropped_frames = stats.dropped_frames.wrapping_add(u64::from(loss));
-                    }
-                    let is_keyframe = frame.is_random_access_point();
-                    if !video_continuity.accepts(loss, is_keyframe) {
-                        tracing::debug!(
-                            loss,
-                            is_keyframe,
-                            awaiting_keyframe = video_continuity.awaiting_random_access,
-                            "dropping RTSP video frame for continuity",
-                        );
-                        if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
-                            break Err(anyhow::anyhow!(
-                                "RTSP video stream made no media progress before its deadline ({reason})"
-                            ));
+            'item: {
+                match item {
+                    CodecItem::VideoFrame(frame) => {
+                        let loss = frame.loss();
+                        let epoch = &mut source_epochs[frame.stream_id()];
+                        if loss > 0 {
+                            *epoch = source_epoch(session);
                         }
-                        continue;
+                        if loss > 0 {
+                            stats.dropped_frames =
+                                stats.dropped_frames.wrapping_add(u64::from(loss));
+                        }
+                        let is_keyframe = frame.is_random_access_point();
+                        if !video_continuity.accepts(loss, is_keyframe) {
+                            tracing::debug!(
+                                loss,
+                                is_keyframe,
+                                awaiting_keyframe = video_continuity.awaiting_random_access,
+                                "dropping RTSP video frame for continuity",
+                            );
+                            break 'item;
+                        }
+                        let received_at = Instant::now();
+                        video_watchdog.note_accepted_frame(received_at, is_keyframe);
+                        let packet_timestamp = frame.timestamp();
+                        let timestamp = packet_timestamp.elapsed_duration();
+                        let data = Bytes::from(frame.into_data());
+                        let data_len = data.len();
+                        stats.on_video_frame(is_keyframe, data_len);
+                        let frame_codec = match video_meta.encoding {
+                            VideoEncoding::H264 => Some(VideoCodec::H264),
+                            VideoEncoding::H265 => Some(VideoCodec::H265),
+                            _ => None,
+                        };
+                        if let Some(codec) = frame_codec {
+                            let timestamp =
+                                timestamp.map(|timestamp| video_timestamps.normalize(timestamp));
+                            if tracing::enabled!(tracing::Level::TRACE) {
+                                tracing::trace!(
+                                    ?codec,
+                                    is_keyframe,
+                                    bytes = data_len,
+                                    rtp_loss = loss,
+                                    pts = ?timestamp,
+                                    "rtsp video frame",
+                                );
+                            }
+                            if let Some(live) = &self.live {
+                                live.publish(
+                                    Source {
+                                        camera_ip: self.camera_ip,
+                                        stream: self.stream,
+                                    },
+                                    codec,
+                                    is_keyframe,
+                                    received_at,
+                                    timestamp,
+                                    data.clone(),
+                                );
+                            }
+                            let frame = MediaFrame::Video(VideoFrame {
+                                codec,
+                                is_keyframe,
+                                width: video_meta.width,
+                                height: video_meta.height,
+                                data,
+                            });
+                            if let Some(storage) = &self.storage {
+                                storage.ingest_stream(
+                                    RecordingStreamIdentity::new(
+                                        self.camera_ip.to_string(),
+                                        self.stream.to_string(),
+                                        &self.storage_label(),
+                                    ),
+                                    RecordingFrame {
+                                        source_rtp: Some(original_rtp_time(
+                                            epoch,
+                                            packet_timestamp,
+                                        )),
+                                        received_at,
+                                        timestamp,
+                                        frame,
+                                    },
+                                );
+                            }
+                        }
                     }
-                    let received_at = Instant::now();
-                    video_watchdog.note_accepted_frame(received_at, is_keyframe);
-                    let packet_timestamp = frame.timestamp();
-                    let timestamp = packet_timestamp.elapsed_duration();
-                    let data = Bytes::from(frame.into_data());
-                    let data_len = data.len();
-                    stats.on_video_frame(is_keyframe, data_len);
-                    let frame_codec = match video_meta.encoding {
-                        VideoEncoding::H264 => Some(VideoCodec::H264),
-                        VideoEncoding::H265 => Some(VideoCodec::H265),
-                        _ => None,
-                    };
-                    if let Some(codec) = frame_codec {
-                        let timestamp =
-                            timestamp.map(|timestamp| video_timestamps.normalize(timestamp));
+                    CodecItem::AudioFrame(frame) => {
+                        let track_id = frame.stream_id();
+                        if audio_track != Some(track_id) {
+                            break 'item;
+                        }
+                        let Some(audio) = driver
+                            .streams()
+                            .get(track_id)
+                            .and_then(ObservedAudio::from_track)
+                        else {
+                            break 'item;
+                        };
+                        let packet_timestamp = frame.packet_timestamp();
+                        let epoch = &mut source_epochs[track_id];
+                        if frame.loss() > 0 {
+                            *epoch = source_epoch(session);
+                        }
+                        let timestamp = frame.timestamp().elapsed_duration();
+                        let duration = frame.duration();
+                        let data = Bytes::copy_from_slice(frame.data());
+                        let data_len = data.len();
+                        stats.on_audio_frame(data_len);
                         if tracing::enabled!(tracing::Level::TRACE) {
                             tracing::trace!(
-                                ?codec,
-                                is_keyframe,
+                                codec = %audio.storage_codec,
                                 bytes = data_len,
-                                rtp_loss = loss,
+                                ?duration,
                                 pts = ?timestamp,
-                                "rtsp video frame",
+                                "rtsp audio frame",
                             );
                         }
+                        let received_at = Instant::now();
                         if let Some(live) = &self.live {
-                            live.publish(
+                            live.publish_audio_with_config(
                                 Source {
                                     camera_ip: self.camera_ip,
                                     stream: self.stream,
                                 },
-                                codec,
-                                is_keyframe,
-                                received_at,
-                                timestamp,
-                                data.clone(),
+                                WebRtcAudioFrame {
+                                    codec: audio.live_codec,
+                                    sample_rate_hz: audio.sample_rate,
+                                    channel_count: audio.channels,
+                                    duration: Some(duration),
+                                    timestamp,
+                                    received_at,
+                                    data: data.clone(),
+                                },
+                                audio.decoder_config,
                             );
                         }
-                        let frame = MediaFrame::Video(VideoFrame {
-                            codec,
-                            is_keyframe,
-                            width: video_meta.width,
-                            height: video_meta.height,
-                            data,
-                        });
                         if let Some(storage) = &self.storage {
+                            let raw_aac_config = audio.recording_aac_config();
+                            if audio.storage_codec == crate::storage::AudioCodec::Aac
+                                && raw_aac_config.is_none()
+                            {
+                                if !reported_unsupported_recording_audio {
+                                    tracing::warn!(stream = %self.stream, sample_rate = audio.sample_rate, channels = audio.channels,
+                                    "RTSP AAC recording unavailable for this decoder configuration");
+                                    reported_unsupported_recording_audio = true;
+                                }
+                                break 'item;
+                            }
+                            let timestamp =
+                                timestamp.map(|timestamp| audio_timestamps.normalize(timestamp));
                             storage.ingest_stream(
                                 RecordingStreamIdentity::new(
                                     self.camera_ip.to_string(),
@@ -1038,115 +1118,36 @@ impl RtspLoop {
                                     source_rtp: Some(original_rtp_time(epoch, packet_timestamp)),
                                     received_at,
                                     timestamp,
-                                    frame,
+                                    frame: MediaFrame::Audio(AudioFrame {
+                                        codec: audio.storage_codec,
+                                        sample_rate: audio.sample_rate,
+                                        raw_aac_config,
+                                        duration,
+                                        data,
+                                    }),
                                 },
                             );
                         }
                     }
-                }
-                CodecItem::AudioFrame(frame) => {
-                    let track_id = frame.stream_id();
-                    if audio_track != Some(track_id) {
-                        continue;
-                    }
-                    let Some(audio) = driver
-                        .streams()
-                        .get(track_id)
-                        .and_then(ObservedAudio::from_track)
-                    else {
-                        continue;
-                    };
-                    let packet_timestamp = frame.packet_timestamp();
-                    let epoch = &mut source_epochs[track_id];
-                    if frame.loss() > 0 {
-                        *epoch = source_epoch(session);
-                    }
-                    let timestamp = frame.timestamp().elapsed_duration();
-                    let duration = frame.duration();
-                    let data = Bytes::copy_from_slice(frame.data());
-                    let data_len = data.len();
-                    stats.on_audio_frame(data_len);
-                    if tracing::enabled!(tracing::Level::TRACE) {
-                        tracing::trace!(
-                            codec = %audio.storage_codec,
-                            bytes = data_len,
-                            ?duration,
-                            pts = ?timestamp,
-                            "rtsp audio frame",
-                        );
-                    }
-                    let received_at = Instant::now();
-                    if let Some(live) = &self.live {
-                        live.publish_audio_with_config(
-                            Source {
-                                camera_ip: self.camera_ip,
-                                stream: self.stream,
-                            },
-                            WebRtcAudioFrame {
-                                codec: audio.live_codec,
-                                sample_rate_hz: audio.sample_rate,
-                                channel_count: audio.channels,
-                                duration: Some(duration),
-                                timestamp,
-                                received_at,
-                                data: data.clone(),
-                            },
-                            audio.decoder_config,
-                        );
-                    }
-                    if let Some(storage) = &self.storage {
-                        let raw_aac_config = audio.recording_aac_config();
-                        if audio.storage_codec == crate::storage::AudioCodec::Aac
-                            && raw_aac_config.is_none()
+                    CodecItem::MessageFrame(frame) => {
+                        if let Some(ParametersRef::Message(parameters)) = driver
+                            .streams()
+                            .get(frame.stream_id())
+                            .and_then(retina::client::Stream::parameters)
                         {
-                            if !reported_unsupported_recording_audio {
-                                tracing::warn!(stream = %self.stream, sample_rate = audio.sample_rate, channels = audio.channels,
-                                    "RTSP AAC recording unavailable for this decoder configuration");
-                                reported_unsupported_recording_audio = true;
-                            }
-                            continue;
+                            self.health.events.metadata(
+                                self.camera_ip,
+                                self.stream,
+                                parameters.compression_type(),
+                                frame.loss(),
+                                frame.data(),
+                                Instant::now(),
+                            );
                         }
-                        let timestamp =
-                            timestamp.map(|timestamp| audio_timestamps.normalize(timestamp));
-                        storage.ingest_stream(
-                            RecordingStreamIdentity::new(
-                                self.camera_ip.to_string(),
-                                self.stream.to_string(),
-                                &self.storage_label(),
-                            ),
-                            RecordingFrame {
-                                source_rtp: Some(original_rtp_time(epoch, packet_timestamp)),
-                                received_at,
-                                timestamp,
-                                frame: MediaFrame::Audio(AudioFrame {
-                                    codec: audio.storage_codec,
-                                    sample_rate: audio.sample_rate,
-                                    raw_aac_config,
-                                    duration,
-                                    data,
-                                }),
-                            },
-                        );
                     }
+                    CodecItem::Rtcp(_) => {}
+                    _ => tracing::debug!("ignoring unsupported RTSP codec item"),
                 }
-                CodecItem::MessageFrame(frame) => {
-                    if let Some(ParametersRef::Message(parameters)) = driver
-                        .streams()
-                        .get(frame.stream_id())
-                        .and_then(retina::client::Stream::parameters)
-                    {
-                        self.health.events.metadata(
-                            self.camera_ip,
-                            self.stream,
-                            parameters.compression_type(),
-                            frame.loss(),
-                            frame.data(),
-                            Instant::now(),
-                        );
-                    }
-                }
-                CodecItem::Rtcp(_) => {}
-                _ => tracing::debug!("ignoring unsupported RTSP codec item"),
             }
             if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
                 break Err(anyhow::anyhow!(

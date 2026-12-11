@@ -185,7 +185,7 @@
 	let presentedFrames = 0;
 	let presentedFrameReady = $state(false);
 	let lastPresentedFrameAt = 0;
-	let streamAttachedAt: number | null = null;
+	let stallBaselineAt: number | null = null;
 	let lastPlayNudgeAt = 0;
 	let frameAgeSeconds = $state<number | null>(null);
 	let frameActivityActive = $state(false);
@@ -363,7 +363,7 @@
 		const stream = track?.subscribed === false ? null : (track?.stream ?? null);
 		if (video.srcObject !== stream) {
 			presentedFrameReady = false;
-			streamAttachedAt = stream ? performance.now() : null;
+			stallBaselineAt = stream && suspensionReason === null ? performance.now() : null;
 			lastPlayNudgeAt = 0;
 			if (video.srcObject && !stream) void captureFrozenFrame(video);
 			video.srcObject = stream;
@@ -450,6 +450,16 @@
 	});
 
 	$effect(() => {
+		if (suspensionReason !== null) {
+			stallBaselineAt = null;
+			lastPlayNudgeAt = 0;
+		} else if (video?.srcObject != null && stallBaselineAt === null) {
+			stallBaselineAt = performance.now();
+			lastPlayNudgeAt = 0;
+		}
+	});
+
+	$effect(() => {
 		if (!video) return;
 		const element = video;
 		const monitor = window.setInterval(() => {
@@ -467,8 +477,7 @@
 				track?.subscribed !== false &&
 				element.srcObject != null
 			) {
-				const baseline = lastPresentedFrameAt > 0 ? lastPresentedFrameAt : streamAttachedAt;
-				const stalledMs = baseline !== null ? now - baseline : 0;
+				const stalledMs = stallBaselineAt !== null ? now - stallBaselineAt : 0;
 				if (
 					stalledMs >= VIDEO_PLAY_NUDGE_STALL_MS &&
 					element.paused &&
@@ -493,9 +502,7 @@
 		const onVisibility = () => {
 			if (document.visibilityState === 'visible') {
 				renderDropsNeedRebaseline = true;
-				const now = performance.now();
-				if (lastPresentedFrameAt > 0) lastPresentedFrameAt = now;
-				if (streamAttachedAt !== null) streamAttachedAt = now;
+				if (stallBaselineAt !== null) stallBaselineAt = performance.now();
 			}
 		};
 		document.addEventListener('visibilitychange', onVisibility);
@@ -580,7 +587,7 @@
 	function markFrameActivity(): void {
 		const now = performance.now();
 		lastPresentedFrameAt = now;
-		streamAttachedAt = now;
+		stallBaselineAt = now;
 		lastPlayNudgeAt = 0;
 		livePeer.noteTrackActivity?.(cameraId);
 		if (showFreshness && frameAgeSeconds !== 0) frameAgeSeconds = 0;

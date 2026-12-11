@@ -944,6 +944,28 @@ impl ReolinkLoop {
             .to_owned()
     }
 
+    fn finish_idle_sleep(
+        &self,
+        session: &mut BcSession,
+        wire: &mut dyn BaichuanTransport,
+        out_buf: &mut Vec<u8>,
+        active_ids: &[u32],
+        speaker: &mut SpeakerSessionGuard<'_>,
+        streams: &mut [StreamEntry],
+    ) -> SessionOutcome {
+        tracing::info!(
+            ip = %self.camera_ip,
+            stats = ?session.stats(),
+            "returning battery camera baichuan session to idle sleep",
+        );
+        self.close_session_cleanly(session, wire, out_buf, active_ids, speaker, true);
+        reset_stream_bindings(streams);
+        let _ = self.tx.send(KeepPeekEvent::BatterySleeping {
+            camera_ip: self.camera_ip,
+        });
+        SessionOutcome::IdleSleep
+    }
+
     fn run_session(
         &self,
         streams: &mut Vec<StreamEntry>,
@@ -1056,24 +1078,14 @@ impl ReolinkLoop {
             }
 
             if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
-                tracing::info!(
-                    ip = %self.camera_ip,
-                    stats = ?session.stats(),
-                    "returning battery camera baichuan session to idle sleep",
-                );
-                self.close_session_cleanly(
+                return Ok(self.finish_idle_sleep(
                     &mut session,
                     wire.as_mut(),
                     &mut out_buf,
                     &active_ids,
                     &mut speaker,
-                    true,
-                );
-                reset_stream_bindings(streams);
-                let _ = self.tx.send(KeepPeekEvent::BatterySleeping {
-                    camera_ip: self.camera_ip,
-                });
-                return Ok(SessionOutcome::IdleSleep);
+                    streams,
+                ));
             }
 
             let base_deadline = next_media_deadline(streams)
@@ -1685,6 +1697,17 @@ impl ReolinkLoop {
                     deadline = deadline.min(next);
                 }
                 speaker.flush(&mut session, &mut out_buf, wire.as_mut(), live, &camera_id)?;
+            }
+
+            if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
+                return Ok(self.finish_idle_sleep(
+                    &mut session,
+                    wire.as_mut(),
+                    &mut out_buf,
+                    &active_ids,
+                    &mut speaker,
+                    streams,
+                ));
             }
 
             let check_at = Instant::now();

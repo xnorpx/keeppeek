@@ -2926,4 +2926,77 @@ describe('LivePeer', () => {
 			await peer.close();
 		}
 	});
+
+	it('ignores queued recoverStalledTrack once a peer replacement supersedes currentPeer', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		let resolveReplacement!: (value: {
+			session_id: string;
+			answer: { type: 'answer'; sdp: string };
+		}) => void;
+		api.createSession
+			.mockResolvedValueOnce({ session_id: 's1', answer: { type: 'answer', sdp: 'v=0' } })
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveReplacement = resolve;
+					})
+			);
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'low' }]);
+		expect(peer.sessionId).toBe('s1');
+
+		// Enqueue a peer replacement (topology change: add second camera) that suspends while creating s2,
+		// then enqueue recoverStalledTrack from the old peer before s2 finishes opening.
+		const reconfigure = peer.configure([
+			{ cameraId: 'front-door', quality: 'high' },
+			{ cameraId: 'garage', quality: 'low' }
+		]);
+		const staleRecovery = peer.recoverStalledTrack('front-door');
+		await vi.waitFor(() => expect(resolveReplacement).toBeTypeOf('function'));
+		resolveReplacement({ session_id: 's2', answer: { type: 'answer', sdp: 'v=0' } });
+		await reconfigure;
+		await staleRecovery;
+
+		const newChannel = FakePeerConnection.latest!.channels[0];
+		expect(peer.sessionId).toBe('s2');
+		expect(newChannel.unsubscribed).toHaveLength(0);
+		await peer.close();
+	});
+
+	it('detaches wake listeners when reconcile disables all plans while waiting for wake', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		let visibility: DocumentVisibilityState = 'hidden';
+		const visibilitySpy = vi
+			.spyOn(document, 'visibilityState', 'get')
+			.mockImplementation(() => visibility);
+		const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+		const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+		api.createSession.mockResolvedValueOnce({
+			session_id: 's1',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		try {
+			await peer.configure([{ cameraId: 'front-door', quality: 'low' }]);
+			FakePeerConnection.latest!.channels[0].close();
+			expect(peer.sessionId).toBeNull();
+
+			await peer.configure(
+				[{ cameraId: 'front-door', quality: 'low', active: false }],
+				'reconcile'
+			);
+			expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+			expect(winRemoveSpy).toHaveBeenCalledWith('online', expect.any(Function));
+		} finally {
+			visibility = 'visible';
+			await peer.close();
+			visibilitySpy.mockRestore();
+			docRemoveSpy.mockRestore();
+			winRemoveSpy.mockRestore();
+		}
+	});
 });

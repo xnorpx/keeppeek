@@ -323,7 +323,8 @@ export class LivePeer {
 				this.#recoveryAttempts > 0 || this.#recoveryStopped || this.#recoveryWaitingForWake;
 			if (recovering && !this.#sessionToken) {
 				if (intent === 'reconcile') {
-					if (!wasActive && nextPlans.some((plan) => plan.active)) this.scheduleRecovery();
+					if (!nextPlans.some((plan) => plan.active)) this.cancelRecovery();
+					else if (!wasActive) this.scheduleRecovery();
 					return;
 				}
 				this.resetRecoveryBudget();
@@ -608,6 +609,7 @@ export class LivePeer {
 			const track = this.track(cameraId);
 			if (
 				!owner ||
+				owner !== currentPeer ||
 				owner === this.#closingPeer ||
 				!plan?.active ||
 				!track?.subscribed ||
@@ -696,12 +698,11 @@ export class LivePeer {
 	private attachRecoveryWakeListeners(): void {
 		if (this.#recoveryWakeCleanup) return;
 		const onWake = () => {
-			if (
-				this.#recoveryStopped ||
-				this.#peer ||
-				!this.#desiredPlans.some((plan) => plan.active) ||
-				(typeof document !== 'undefined' && document.visibilityState === 'hidden')
-			)
+			if (this.#recoveryStopped || !this.#desiredPlans.some((plan) => plan.active)) {
+				this.detachRecoveryWakeListeners();
+				return;
+			}
+			if (this.#peer || (typeof document !== 'undefined' && document.visibilityState === 'hidden'))
 				return;
 			if (this.#recoveryTimer !== undefined) {
 				clearTimeout(this.#recoveryTimer);
@@ -974,6 +975,8 @@ export class LivePeer {
 				plans.flatMap((plan) => {
 					const track = this.track(plan.cameraId);
 					if (!plan.active && track?.subscribed) {
+						delete this.#consecutiveTrackStalls[plan.cameraId];
+						delete this.#trackStallRecoveryAt[plan.cameraId];
 						return [this.unsubscribeTrack(plan.cameraId, track.trackId)];
 					}
 					if (!plan.active || !plan.audio) {

@@ -895,4 +895,75 @@ describe('Live stream stall monitor', () => {
 			state.trackOverride = null;
 		}
 	});
+
+	it('rebaselines stall detection on stream reattach and keeps honest frameAgeSeconds across tab hide/show', async () => {
+		const stream1 = new MediaStream();
+		const stream2 = new MediaStream();
+		const reactiveTrack = $state<{ current: Partial<LivePeerTrack> }>({
+			current: {
+				status: 'live',
+				subscribed: true,
+				stream: stream1,
+				requestedQuality: 'high',
+				activeStream: 'main'
+			}
+		});
+		state.noteTrackActivity.mockReset();
+		state.recoverStalledTrack.mockReset();
+		state.trackOverride = () => reactiveTrack.current;
+		const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+		let visibility: DocumentVisibilityState = 'visible';
+		const visibilitySpy = vi
+			.spyOn(document, 'visibilityState', 'get')
+			.mockImplementation(() => visibility);
+		vi.useFakeTimers();
+		try {
+			const view = await render(LiveVideo, {
+				cameraId: 'front-door',
+				stream: 'main',
+				showFreshness: true
+			});
+			const videoEl = view.container.querySelector('video')!;
+			Object.defineProperty(videoEl, 'videoWidth', { configurable: true, get: () => 1280 });
+			Object.defineProperty(videoEl, 'videoHeight', { configurable: true, get: () => 720 });
+
+			// Frame arrives at t=1s, then stream drops / goes dark for 15s (lastPresentedFrameAt=1s).
+			await vi.advanceTimersByTimeAsync(1_000);
+			videoEl.dispatchEvent(new Event('playing'));
+			reactiveTrack.current = {
+				...reactiveTrack.current,
+				status: 'connecting',
+				subscribed: false,
+				stream: null
+			};
+			await vi.advanceTimersByTimeAsync(15_000);
+
+			// Switching tab hidden->visible must NOT reset frameAgeSeconds back to 0s.
+			visibility = 'hidden';
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(2_000);
+			visibility = 'visible';
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(500);
+			expect(view.container.textContent).toContain('Frame 17s old');
+
+			// Reattaching a new MediaStream gives a fresh 12s grace window (no false stall at 500ms or 5s).
+			state.recoverStalledTrack.mockReset();
+			reactiveTrack.current = {
+				...reactiveTrack.current,
+				status: 'live',
+				subscribed: true,
+				stream: stream2
+			};
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(state.recoverStalledTrack).not.toHaveBeenCalled();
+
+			await view.unmount();
+		} finally {
+			vi.useRealTimers();
+			visibilitySpy.mockRestore();
+			playSpy.mockRestore();
+			state.trackOverride = null;
+		}
+	});
 });
