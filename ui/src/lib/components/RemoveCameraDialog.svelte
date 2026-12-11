@@ -76,7 +76,8 @@
 				<li>
 					The camera and any matching <code class="font-mono text-foreground"
 						>camera_ingest.sources</code
-					> entries will be removed from <code class="font-mono text-foreground">config.toml</code>.
+					>
+					entries will be removed from <code class="font-mono text-foreground">config.toml</code>.
 				</li>
 				<li>Existing recordings and event history on disk will not be deleted.</li>
 			</ul>

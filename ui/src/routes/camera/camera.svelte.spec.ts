@@ -649,7 +649,9 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		await expect.element(dialog).toBeVisible();
 		await expect.element(page.getByRole('heading', { name: 'Remove Argus Solar?' })).toBeVisible();
 		await expect
-			.element(dialog.getByText('Existing recordings and event history on disk will not be deleted.'))
+			.element(
+				dialog.getByText('Existing recordings and event history on disk will not be deleted.')
+			)
 			.toBeVisible();
 
 		await dialog.getByRole('button', { name: 'Cancel' }).click();

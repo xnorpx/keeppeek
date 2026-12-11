@@ -798,8 +798,7 @@
 						: target);
 				removeCameraError = `${cause.message} Latest configuration loaded — review and confirm removal again.`;
 			} else {
-				removeCameraError =
-					cause instanceof Error ? cause.message : 'Camera could not be removed.';
+				removeCameraError = cause instanceof Error ? cause.message : 'Camera could not be removed.';
 			}
 		} finally {
 			if (cameraId === activeCameraId) removingCamera = false;
@@ -1852,8 +1851,8 @@
 				<div class="min-w-0 flex-1">
 					<h3 class="text-sm font-semibold text-foreground">Remove camera</h3>
 					<p class="mt-0.5 text-xs text-text-muted">
-						Stop live ingest and remove this camera from KeepPeek configuration. Existing
-						recordings stay on disk.
+						Stop live ingest and remove this camera from KeepPeek configuration. Existing recordings
+						stay on disk.
 					</p>
 				</div>
 				<Button

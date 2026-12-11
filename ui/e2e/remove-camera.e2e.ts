@@ -118,7 +118,9 @@ test('confirms removal from /camera with Cancel focus restore, 409/503 recovery,
 		cameraSettings: [fixtureSettings(frontDoor, 'rev-1'), fixtureSettings(courtyard, 'rev-1')],
 		cameraConfigurationRevision: 'rev-1',
 		cameraRemoveConflictRevision: 'rev-2',
-		cameraRemoveErrors: ['camera stop could not be confirmed; retry removal after its workers retire']
+		cameraRemoveErrors: [
+			'camera stop could not be confirmed; retry removal after its workers retire'
+		]
 	});
 
 	await page.goto('/camera?camera=front-door');
@@ -131,7 +133,9 @@ test('confirms removal from /camera with Cancel focus restore, 409/503 recovery,
 	await expect(dialog.getByRole('heading', { name: 'Remove Front Door?' })).toBeVisible();
 	await expect(dialog.getByText('192.0.2.41', { exact: true })).toBeVisible();
 	await expect(
-		dialog.getByText('Active streaming, ingest, and recording for this camera will stop immediately.')
+		dialog.getByText(
+			'Active streaming, ingest, and recording for this camera will stop immediately.'
+		)
 	).toBeVisible();
 	await expect(dialog.getByText(/camera_ingest\.sources/)).toBeVisible();
 	await expect(dialog.getByText(/config\.toml/)).toBeVisible();

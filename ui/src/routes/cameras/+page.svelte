@@ -390,8 +390,7 @@
 				removeTarget = { ...target, revision: nextRevision };
 				removeCameraError = `${cause.message} Latest configuration loaded — review and confirm removal again.`;
 			} else {
-				removeCameraError =
-					cause instanceof Error ? cause.message : 'Camera could not be removed.';
+				removeCameraError = cause instanceof Error ? cause.message : 'Camera could not be removed.';
 			}
 		} finally {
 			removingCamera = false;
