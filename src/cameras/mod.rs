@@ -594,6 +594,7 @@ pub struct AudioConfig {
 }
 
 const ONVIF_AUDIO_SAMPLE_RATE_HZ_MAX: u32 = 1_000_000;
+const ONVIF_AUDIO_BITRATE_KBPS_MAX: u32 = 10_000;
 
 fn onvif_audio_rate_hz(raw: i32) -> Option<u32> {
     let rate = u32::try_from(raw).ok().filter(|rate| *rate > 0)?;
@@ -603,6 +604,21 @@ fn onvif_audio_rate_hz(raw: i32) -> Option<u32> {
     } else {
         rate.checked_mul(1_000)
     }
+}
+
+fn onvif_audio_bitrate_kbps(raw: i32) -> Option<u32> {
+    let bitrate = u32::try_from(raw).ok().filter(|bitrate| *bitrate > 0)?;
+    if bitrate >= 1_000 {
+        // Tapo ONVIF firmware reports bps directly (for example 65536) instead of kbps.
+        let kbps = bitrate.saturating_add(500) / 1_000;
+        (kbps <= ONVIF_AUDIO_BITRATE_KBPS_MAX).then_some(kbps)
+    } else {
+        Some(bitrate)
+    }
+}
+
+fn onvif_video_bitrate_kbps(raw: i32) -> Option<u32> {
+    u32::try_from(raw).ok().filter(|bitrate| *bitrate > 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1609,7 +1625,12 @@ fn build_onvif_media_profile(
         let (fps, bitrate) = v
             .rate_control
             .as_ref()
-            .map(|rc| (rc.frame_rate_limit as f64, Some(rc.bitrate_limit as u32)))
+            .map(|rc| {
+                (
+                    rc.frame_rate_limit as f64,
+                    onvif_video_bitrate_kbps(rc.bitrate_limit),
+                )
+            })
             .unwrap_or((0.0, None));
         VideoConfig {
             encoding,
@@ -1632,7 +1653,7 @@ fn build_onvif_media_profile(
         AudioConfig {
             encoding,
             sample_rate: onvif_audio_rate_hz(a.sample_rate),
-            bitrate_kbps: Some(a.bitrate as u32),
+            bitrate_kbps: onvif_audio_bitrate_kbps(a.bitrate),
         }
     });
     let uri_client = build_pinned_soap_client(media_url, creds.clone(), deadline, port)?;
@@ -2301,6 +2322,24 @@ mod tests {
         for invalid in [-1, 0, 1_000_001, i32::MAX] {
             assert_eq!(super::onvif_audio_rate_hz(invalid), None);
         }
+    }
+
+    #[test]
+    fn onvif_audio_and_video_bitrates_normalize_bps_and_reject_invalid_values() {
+        assert_eq!(super::onvif_audio_bitrate_kbps(64), Some(64));
+        assert_eq!(super::onvif_audio_bitrate_kbps(320), Some(320));
+        assert_eq!(super::onvif_audio_bitrate_kbps(999), Some(999));
+        assert_eq!(super::onvif_audio_bitrate_kbps(1_000), Some(1));
+        assert_eq!(super::onvif_audio_bitrate_kbps(16_000), Some(16));
+        assert_eq!(super::onvif_audio_bitrate_kbps(64_000), Some(64));
+        assert_eq!(super::onvif_audio_bitrate_kbps(65_536), Some(66));
+        assert_eq!(super::onvif_audio_bitrate_kbps(10_000_000), Some(10_000));
+        for invalid in [-1, 0, 10_000_500, i32::MAX] {
+            assert_eq!(super::onvif_audio_bitrate_kbps(invalid), None);
+        }
+        assert_eq!(super::onvif_video_bitrate_kbps(8_192), Some(8_192));
+        assert_eq!(super::onvif_video_bitrate_kbps(0), None);
+        assert_eq!(super::onvif_video_bitrate_kbps(-1), None);
     }
 
     use super::*;
@@ -3069,6 +3108,10 @@ mod tests {
             camera.profiles[0].audio.as_ref().unwrap().sample_rate,
             Some(16_000)
         );
+        assert_eq!(
+            camera.profiles[0].audio.as_ref().unwrap().bitrate_kbps,
+            Some(66)
+        );
         assert!(camera.capabilities.ptz);
         let ptz = camera.ptz.as_ref().unwrap();
         assert!(ptz.continuous_move);
@@ -3093,7 +3136,7 @@ mod tests {
             "<tds:GetDeviceInformationResponse><tds:Manufacturer>tp-link</tds:Manufacturer><tds:Model>Tapo C225</tds:Model><tds:FirmwareVersion>1.3.2</tds:FirmwareVersion><tds:SerialNumber>74613310</tds:SerialNumber><tds:HardwareId>2.0</tds:HardwareId></tds:GetDeviceInformationResponse>".to_owned()
         } else if req.contains("GetProfiles") {
             "<trt:GetProfilesResponse><trt:Profiles token=\"profile_1\"><tt:Name>mainStream</tt:Name>\
-             <tt:AudioEncoderConfiguration token=\"audio_1\"><tt:Name>G711</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>G711</tt:Encoding><tt:Bitrate>64</tt:Bitrate><tt:SampleRate>16000</tt:SampleRate><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>0</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></tt:AudioEncoderConfiguration>\
+             <tt:AudioEncoderConfiguration token=\"audio_1\"><tt:Name>G711</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>G711</tt:Encoding><tt:Bitrate>65536</tt:Bitrate><tt:SampleRate>16000</tt:SampleRate><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type></tt:Address><tt:Port>0</tt:Port><tt:TTL>0</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></tt:AudioEncoderConfiguration>\
              <tt:PTZConfiguration token=\"PTZTOKEN\"><tt:Name>PTZ</tt:Name><tt:UseCount>1</tt:UseCount><tt:NodeToken>PTZNODETOKEN</tt:NodeToken><tt:DefaultContinuousPanTiltVelocitySpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</tt:DefaultContinuousPanTiltVelocitySpace></tt:PTZConfiguration>\
              </trt:Profiles></trt:GetProfilesResponse>".to_owned()
         } else if req.contains("GetStreamUri") {
