@@ -2,7 +2,7 @@ use anyhow::{Context, bail};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufWriter, Read, Seek, Write},
+    io::{BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -106,7 +106,11 @@ fn open_export_source<'a>(
     cancelled: &'a impl Fn() -> bool,
 ) -> anyhow::Result<Box<dyn ReadSeek + 'a>> {
     let Some(archive) = &recording.archive else {
-        return Ok(Box::new(File::open(&recording.path)?));
+        // ponytail: Buffer MP4 header/box reads so Mp4Reader doesn't issue unbuffered syscalls per box field.
+        return Ok(Box::new(BufReader::with_capacity(
+            64 * 1024,
+            File::open(&recording.path)?,
+        )));
     };
     let work = Work {
         deadline: Instant::now() + Duration::from_secs(3600),
@@ -512,8 +516,14 @@ fn write_export_recordings<W: Write + Seek>(
         .context("export has no video source recordings")?;
     let first_reader = read_export_mp4(first, cancelled)?;
     let reference_tracks = export_tracks(&first_reader)?;
-    let selected_track_indexes =
-        selected_export_track_indexes(recordings, &reference_tracks, selection, cancelled)?;
+    let selected_track_indexes = selected_export_track_indexes(
+        recordings,
+        first,
+        &first_reader,
+        &reference_tracks,
+        selection,
+        cancelled,
+    )?;
     let tracks = selected_track_indexes
         .iter()
         .map(|index| reference_tracks[*index].clone())
@@ -605,20 +615,29 @@ fn export_mp4_configuration(
     Ok((config, configs))
 }
 
-fn selected_export_track_indexes(
+fn selected_export_track_indexes<'a>(
     recordings: &[ExportRecording],
+    first: &ExportRecording,
+    first_reader: &mp4::Mp4Reader<Box<dyn ReadSeek + 'a>>,
     reference_tracks: &[PlaybackTrack],
     selection: ExportSelection<'_>,
     cancelled: &impl Fn() -> bool,
 ) -> anyhow::Result<Vec<usize>> {
     let mut selected = vec![false; reference_tracks.len()];
     for recording in recordings {
-        let reader = read_export_mp4(recording, cancelled)?;
-        let tracks = export_tracks(&reader)?;
-        validate_track_layout(reference_tracks, &tracks)?;
+        let owned_reader;
+        let owned_tracks;
+        let (reader, tracks) = if std::ptr::eq(recording, first) {
+            (first_reader, reference_tracks)
+        } else {
+            owned_reader = read_export_mp4(recording, cancelled)?;
+            owned_tracks = export_tracks(&owned_reader)?;
+            validate_track_layout(reference_tracks, &owned_tracks)?;
+            (&owned_reader, owned_tracks.as_slice())
+        };
         for (index, track) in tracks.iter().enumerate() {
             if !selected[index]
-                && track_has_selected_sample(&reader, recording, track, selection, cancelled)?
+                && track_has_selected_sample(reader, recording, track, selection, cancelled)?
             {
                 selected[index] = true;
             }
@@ -2085,6 +2104,97 @@ mod tests {
             )
             .unwrap();
         writer.write_end().unwrap();
+    }
+
+    fn seed_export_benchmark_segments(
+        directory: &Path,
+        handle: &crate::storage::RecordingCatalogHandle,
+    ) {
+        let base = Instant::now();
+        let video_payload = bytes::Bytes::from_static(&[
+            0, 0, 0, 8, 0x67, 0x42, 0x00, 0x1f, 0xe5, 0x88, 0x68, 0x40, 0, 0, 0, 4, 0x68, 0xce,
+            0x3c, 0x80, 0, 0, 0, 1, 0x65,
+        ]);
+        let audio_payload = bytes::Bytes::from_static(&[0xff, 0xf1, 0x4c, 0x40, 0, 0, 0, 0xaa]);
+        for seg in 0..4_u64 {
+            let seg_dir = directory.join(format!("seg-{seg}"));
+            std::fs::create_dir_all(&seg_dir).unwrap();
+            let seg_start = base + Duration::from_secs(seg * 200);
+            let mut writer = MediumTermWriter::create_with_catalog(
+                &seg_dir,
+                "front-door/main",
+                seg_start,
+                8 * 1_024,
+                handle.clone(),
+            )
+            .unwrap();
+            for frame_idx in 0..150_u64 {
+                let offset = Duration::from_millis(frame_idx * 1_000);
+                writer
+                    .append_one(RecordingFrame {
+                        source_rtp: None,
+                        received_at: seg_start + offset,
+                        timestamp: Some(offset),
+                        frame: MediaFrame::Video(VideoFrame {
+                            codec: VideoCodec::H264,
+                            is_keyframe: frame_idx % 5 == 0,
+                            width: 640,
+                            height: 360,
+                            data: video_payload.clone(),
+                        }),
+                    })
+                    .unwrap();
+                writer
+                    .append_one(RecordingFrame {
+                        source_rtp: None,
+                        received_at: seg_start + offset + Duration::from_millis(10),
+                        timestamp: Some(offset + Duration::from_millis(10)),
+                        frame: MediaFrame::Audio(AudioFrame {
+                            codec: AudioCodec::Aac,
+                            sample_rate: 48_000,
+                            raw_aac_config: None,
+                            duration: Duration::from_millis(20),
+                            data: audio_payload.clone(),
+                        }),
+                    })
+                    .unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run explicitly"]
+    fn export_recordings_throughput_benchmark() {
+        let directory =
+            std::env::temp_dir().join(format!("keeppeek-qa-perf-export-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        seed_export_benchmark_segments(&directory, &handle);
+        let fragments = handle
+            .media_fragments_in_range("front-door/main", i64::MIN + 1, i64::MAX)
+            .unwrap();
+        let end_ms = fragments
+            .last()
+            .unwrap()
+            .start_ms
+            .saturating_add(i64::try_from(fragments.last().unwrap().duration_ms).unwrap());
+        let destination = directory.join("exported.mp4");
+        let mut samples_ms = Vec::new();
+        for _ in 0..5 {
+            let _ = std::fs::remove_file(&destination);
+            let t0 = Instant::now();
+            export_fragment_ranges(&fragments, end_ms, &destination, || false).unwrap();
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1_000.0);
+        }
+        println!(
+            "TIMING export_fragment_ranges (4 segs, {} fragments): {samples_ms:.2?}",
+            fragments.len()
+        );
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 
