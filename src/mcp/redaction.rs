@@ -30,7 +30,6 @@ const OPAQUE_ID_KEYS: &[&str] = &[
     "template_id",
     "rule_id",
     "event_id",
-    "capability_id",
 ];
 
 const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
@@ -990,5 +989,10 @@ mod tests {
             exact_redactor.redact_str("Server update required · keeppeek.group-admin.v1"),
             "Server update required · [REDACTED]"
         );
+        let mut exact_cap_payload = json!({
+            "capability_id": "keeppeek.group-admin.v1"
+        });
+        exact_redactor.redact_value(&mut exact_cap_payload);
+        assert_eq!(exact_cap_payload["capability_id"], "[REDACTED]");
     }
 }
