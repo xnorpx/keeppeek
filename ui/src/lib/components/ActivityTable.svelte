@@ -69,7 +69,7 @@
 								{#if link.ok}
 									<a
 										href={link.href}
-										class="inline-flex min-h-11 items-center underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+										class="inline-flex min-h-11 min-w-11 items-center justify-center underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-w-0 md:justify-start"
 									>
 										Open
 									</a>

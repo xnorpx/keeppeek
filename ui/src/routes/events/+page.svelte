@@ -1773,7 +1773,7 @@
 						<button
 							type="button"
 							aria-pressed={active}
-							class="h-10 rounded-sm px-2.5 text-xs font-medium transition-colors md:h-8 {active
+							class="min-h-11 min-w-11 rounded-sm px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0 md:min-w-0 {active
 								? 'bg-primary/20 text-foreground ring-1 ring-primary/50'
 								: 'text-text-muted hover:text-foreground'}"
 							onclick={() => selectWindowPreset(preset.id as EventBrowserWindowPreset)}
@@ -1785,7 +1785,7 @@
 				<div class="flex items-center gap-1">
 					<button
 						type="button"
-						class="grid h-11 w-9 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground md:h-9 md:w-8"
+						class="grid size-11 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-9 md:w-8"
 						title="Previous day"
 						aria-label="Previous day"
 						onclick={() => stepDate(-1)}
@@ -1803,7 +1803,7 @@
 					</label>
 					<button
 						type="button"
-						class="grid h-11 w-9 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground disabled:opacity-40 md:h-9 md:w-8"
+						class="grid size-11 place-items-center rounded-sm border border-hairline bg-raised text-xs text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:h-9 md:w-8"
 						title="Next day"
 						aria-label="Next day"
 						disabled={!canStepNextDay}
@@ -2158,7 +2158,7 @@
 									><input
 										type="checkbox"
 										class="size-4 accent-primary"
-										aria-label={`Select event ${record.event.id}`}
+										aria-label={`Select ${record.event.kind.replaceAll(/[-_]/g, ' ').trim() || 'event'} from ${cameraLabel(record.camera)}`}
 										data-workflow-select={eventWorkflowKey(record.event.workflow)}
 										checked={workflow.selected.has(eventWorkflowKey(record.event.workflow))}
 										onchange={(event) => selectWorkflowRecord(record, event.currentTarget.checked)}

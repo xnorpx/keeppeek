@@ -291,7 +291,7 @@
 				</div>
 				<button
 					type="button"
-					class="grid size-8 shrink-0 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground"
+					class="grid size-8 shrink-0 place-items-center rounded-sm text-text-muted hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
 					aria-label="Close keyboard shortcuts"
 					onclick={onclose}
 				>

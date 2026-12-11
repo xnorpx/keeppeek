@@ -238,7 +238,9 @@
 			type="button"
 			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label="Rename dashboard"
-			title="Rename dashboard"
+			title={canModifyActive
+				? 'Rename dashboard'
+				: 'Rename dashboard (unavailable for built-in All cameras dashboard)'}
 			disabled={busy || !canModifyActive}
 			onclick={() => openNameDialog('rename')}
 		>
@@ -248,7 +250,9 @@
 			type="button"
 			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label="Manage access"
-			title="Manage access"
+			title={canModifyActive
+				? 'Manage access'
+				: 'Manage access (unavailable for built-in All cameras dashboard)'}
 			disabled={busy || !canModifyActive}
 			onclick={() => void openAccess()}
 		>
@@ -268,7 +272,11 @@
 			type="button"
 			class="grid size-11 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-text-muted hover:text-live-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 sm:size-8"
 			aria-label={deleteArmed ? 'Confirm delete dashboard' : 'Delete dashboard'}
-			title={deleteArmed ? 'Confirm delete dashboard' : 'Delete dashboard'}
+			title={!canDeleteActive
+				? 'Delete dashboard (unavailable for built-in All cameras dashboard)'
+				: deleteArmed
+					? 'Confirm delete dashboard'
+					: 'Delete dashboard'}
 			disabled={busy || !canDeleteActive}
 			onclick={deleteLayout}
 		>

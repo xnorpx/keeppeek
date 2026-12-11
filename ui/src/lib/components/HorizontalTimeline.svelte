@@ -349,6 +349,7 @@
 				<button
 					type="button"
 					class="inline-flex min-h-11 items-center gap-1 rounded-sm px-2 font-mono text-2xs font-semibold text-live hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-0"
+					aria-label="Jump to LIVE"
 					title="Jump to live"
 					onclick={() => {
 						centerTimestamp(timelineEndMs, 'smooth');
@@ -362,6 +363,7 @@
 			<button
 				type="button"
 				class="grid size-11 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:size-7"
+				aria-label="Zoom timeline out"
 				title="Zoom timeline out"
 				disabled={zoomIndex === 0}
 				onclick={() => void zoom(-1)}><ZoomOutIcon class="size-3.5" /></button
@@ -372,6 +374,7 @@
 			<button
 				type="button"
 				class="grid size-11 place-items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:size-7"
+				aria-label="Zoom timeline in"
 				title="Zoom timeline in"
 				disabled={zoomIndex === ZOOM_LEVELS.length - 1}
 				onclick={() => void zoom(1)}><ZoomInIcon class="size-3.5" /></button

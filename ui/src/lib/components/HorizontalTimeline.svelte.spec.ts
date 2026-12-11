@@ -298,6 +298,8 @@ describe('HorizontalTimeline', () => {
 		scroller.dispatchEvent(new Event('scroll'));
 		await expect.element(scroller).toHaveAttribute('aria-valuetext', '12:00 UTC');
 
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline out' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Zoom timeline in' })).toBeVisible();
 		await userEvent.click(page.getByRole('button', { name: /LIVE/ }));
 		expect(onSeek).toHaveBeenCalledWith(nowMs);
 
