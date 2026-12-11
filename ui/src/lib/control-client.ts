@@ -99,7 +99,7 @@ import {
 	type CloudNotificationStatus,
 	type CloudNotificationTestResult
 } from './control-client-cloud-notifications';
-import { replaceKnownCamera } from './camera-inventory';
+import { removeKnownCamera, replaceKnownCamera } from './camera-inventory';
 import { SystemControlClient, healthProfile, numeric } from './control-client-system';
 import { ConfigurationControlClient } from './control-client-configuration';
 import { ControlClientStateStore } from './control-client-state-store';
@@ -3004,6 +3004,8 @@ export class ControlClient {
 		if (result.case !== 'cameraConfigurationResult' || !result.value.removed) {
 			throw new Error('Server did not confirm camera removal.');
 		}
+		const updated = removeKnownCamera(this.#serverCapabilities, ip);
+		if (updated) this.#serverCapabilities = updated;
 	}
 
 	async updateRuntimeConfiguration(

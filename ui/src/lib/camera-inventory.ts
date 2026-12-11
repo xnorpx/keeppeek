@@ -9,3 +9,24 @@ export function replaceKnownCamera(
 	if (index === -1) return null;
 	return { ...capabilities, cameras: capabilities.cameras.with(index, update.camera) };
 }
+
+export function removeKnownCamera(
+	capabilities: ServerCapabilities | null,
+	ip: string
+): ServerCapabilities | null {
+	if (!capabilities || !ip) return null;
+	const removedIds = new Set(
+		capabilities.cameras
+			.filter((camera) => camera.ip === ip || camera.sourceId === ip)
+			.map((camera) => camera.sourceId)
+	);
+	if (removedIds.size === 0) return capabilities;
+	// Preserve storedMediaSources because removing a camera keeps recorded media on disk.
+	return {
+		...capabilities,
+		cameras: capabilities.cameras.filter((camera) => camera.ip !== ip && camera.sourceId !== ip),
+		sourceSessions: capabilities.sourceSessions.filter(
+			(session) => !removedIds.has(session.sourceId)
+		)
+	};
+}

@@ -4907,4 +4907,25 @@ describe('ControlClient', () => {
 		]);
 		await client.close();
 	});
+
+	it('evicts a removed camera from cached capabilities without dropping remaining cameras', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'remove-camera-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+		const client = new ControlClient();
+
+		const initial = await client.getCameras();
+		expect(initial.map((camera) => camera.id)).toEqual(['front-door', 'garage']);
+
+		await expect(client.removeCamera('192.0.2.10', 'camera-revision-7')).resolves.toBeUndefined();
+		expect(client.peekCachedCameras().map((camera) => camera.id)).toEqual(['garage']);
+		await expect(client.getCameras()).resolves.toEqual([
+			expect.objectContaining({ id: 'garage', ip: '192.0.2.11' })
+		]);
+
+		await client.close();
+	});
 });
