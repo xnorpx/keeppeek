@@ -1571,7 +1571,10 @@
 			scrubHitClientCache = false;
 			try {
 				const synced = await ensureScrubPlayback(target.segment, requestedTimestampMs, version);
-				if (!synced || version !== scrubVersion) return;
+				if (!synced || version !== scrubVersion) {
+					if (version === scrubVersion) scrubbing = false;
+					return;
+				}
 				await synced.seek(requestedTimestampMs);
 				if (version !== scrubVersion) return;
 				lastScrubbedTargetMs = requestedTimestampMs;
@@ -1589,7 +1592,18 @@
 			scrubbing = false;
 			return;
 		}
-		await playback.commitPlayback(scrubPlayIntent, playbackRate);
+		try {
+			await playback.commitPlayback(scrubPlayIntent, playbackRate);
+		} catch (cause) {
+			if (version === scrubVersion) {
+				clearColdSeek();
+				if (playback === storedPlayback) {
+					playerError = storedPlaybackError(cause);
+				}
+				scrubbing = false;
+			}
+			return;
+		}
 		if (version !== scrubVersion || playback !== storedPlayback) return;
 		playbackUrl = playback.url;
 		playbackAnchorMs = playback.anchorTimeMs;
