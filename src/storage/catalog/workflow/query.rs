@@ -148,6 +148,22 @@ pub(in crate::storage::catalog) async fn hydrate(
     Ok(())
 }
 
+const WORKFLOW_BATCH_BUCKETS: [usize; 7] = [1, 4, 8, 18, 32, 64, 128];
+const MEDIA_CANDIDATES_PER_EVENT_MAX: usize = 4;
+const MEDIA_CHECK_WORKERS_MAX: usize = 4;
+
+fn batch_bucket(count: usize) -> usize {
+    assert!(
+        count > 0 && count <= super::MAX_BATCH,
+        "workflow batch size {count} exceeds bounds"
+    );
+    WORKFLOW_BATCH_BUCKETS
+        .iter()
+        .copied()
+        .find(|&bucket| bucket >= count)
+        .expect("workflow batch bucket covers MAX_BATCH")
+}
+
 pub(super) async fn read_states(
     connection: &turso::Connection,
     actor: &str,
@@ -160,30 +176,39 @@ pub(super) async fn read_states(
         keys.len() <= super::MAX_BATCH,
         "workflow state read exceeds its batch bound"
     );
-    let mut params = Vec::with_capacity(1 + keys.len() * 2);
+    // ponytail: Pad to fixed buckets so Turso's per-connection statement cache stays bounded at 7 entries.
+    let bucket = batch_bucket(keys.len());
+    let mut params = Vec::with_capacity(1 + bucket * 2);
     params.push(turso::Value::Text(actor.to_owned()));
-    let targets = keys
-        .iter()
-        .enumerate()
-        .map(|(index, key)| {
-            let target = format!("({index}, ?{}, ?{})", params.len() + 1, params.len() + 2);
+    let mut targets = String::with_capacity(bucket * 16);
+    for index in 0..bucket {
+        if index > 0 {
+            targets.push(',');
+        }
+        let source_param = params.len() + 1;
+        let event_param = params.len() + 2;
+        targets.push_str(&format!("({index}, ?{source_param}, ?{event_param})"));
+        if let Some(key) = keys.get(index) {
             params.push(turso::Value::Text(key.source_id.clone()));
             params.push(turso::Value::Text(key.event_id.clone()));
-            target
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+        } else {
+            params.push(turso::Value::Text(String::new()));
+            params.push(turso::Value::Text(String::new()));
+        }
+    }
     let sql = format!(
         "WITH requested(position, source_id, event_id) AS (VALUES {targets}) {}",
         hydration_select()
     );
-    let mut rows = connection
-        .query(sql, turso::params_from_iter(params))
-        .await?;
+    let mut statement = connection.prepare_cached(&sql).await?;
+    let mut rows = statement.query(turso::params_from_iter(params)).await?;
     let mut states = Vec::with_capacity(keys.len());
     let mut present_event_ids = Vec::new();
     while let Some(row) = rows.next().await? {
         let index = usize::try_from(row.get::<i64>(0)?)?;
+        if index >= keys.len() {
+            continue;
+        }
         assert_eq!(
             index,
             states.len(),
@@ -199,6 +224,7 @@ pub(super) async fn read_states(
         states.push(state);
     }
     drop(rows);
+    drop(statement);
     assert_eq!(
         states.len(),
         keys.len(),
@@ -216,36 +242,122 @@ async fn populate_media_availability(
     if present_event_ids.is_empty() {
         return Ok(());
     }
-    let sql = media_paths_batch_sql(present_event_ids.len());
-    let mut rows = connection
-        .query(
-            sql,
-            turso::params_from_iter(present_event_ids.iter().cloned()),
-        )
-        .await?;
-    let mut available_events = std::collections::HashSet::new();
-    let mut per_event_checked = std::collections::HashMap::<String, usize>::new();
+    let bucket = batch_bucket(present_event_ids.len());
+    let sql = media_paths_batch_sql(bucket);
+    let mut params = Vec::with_capacity(bucket);
+    for index in 0..bucket {
+        let event_id = present_event_ids
+            .get(index)
+            .unwrap_or(&present_event_ids[0]);
+        params.push(turso::Value::Text(event_id.clone()));
+    }
+    let mut statement = connection.prepare_cached(&sql).await?;
+    let mut rows = statement.query(turso::params_from_iter(params)).await?;
+    let mut candidates = std::collections::HashMap::<String, Vec<String>>::new();
     while let Some(row) = rows.next().await? {
         let event_id = row.get::<String>(0)?;
-        if available_events.contains(&event_id) {
+        let paths = candidates.entry(event_id).or_default();
+        if paths.len() >= MEDIA_CANDIDATES_PER_EVENT_MAX {
             continue;
         }
-        let checked = per_event_checked.entry(event_id.clone()).or_insert(0);
-        if *checked >= 4 {
-            continue;
-        }
-        *checked += 1;
         let path = row.get::<String>(1)?;
-        if std::path::Path::new(&path).is_file() {
-            available_events.insert(event_id);
+        if !paths.contains(&path) {
+            paths.push(path);
         }
     }
+    drop(rows);
+    drop(statement);
+    let available_events = resolve_available_events(candidates);
     for state in states {
         if state.event_present && available_events.contains(&state.key.event_id) {
             state.media_available = true;
         }
     }
     Ok(())
+}
+
+fn resolve_available_events(
+    candidates: std::collections::HashMap<String, Vec<String>>,
+) -> std::collections::HashSet<String> {
+    let mut available_events = std::collections::HashSet::new();
+    if candidates.is_empty() {
+        return available_events;
+    }
+    let mut path_exists = std::collections::HashMap::<String, bool>::new();
+    for round in 0..MEDIA_CANDIDATES_PER_EVENT_MAX {
+        let mut to_check = Vec::<String>::new();
+        for (event_id, paths) in &candidates {
+            if available_events.contains(event_id) {
+                continue;
+            }
+            let Some(path) = paths.get(round) else {
+                continue;
+            };
+            if let Some(&exists) = path_exists.get(path) {
+                if exists {
+                    available_events.insert(event_id.clone());
+                }
+            } else if !to_check.iter().any(|queued| queued == path) {
+                to_check.push(path.clone());
+            }
+        }
+        if to_check.is_empty() {
+            continue;
+        }
+        for (path, exists) in check_paths_exist(to_check) {
+            path_exists.insert(path, exists);
+        }
+        for (event_id, paths) in &candidates {
+            if available_events.contains(event_id) {
+                continue;
+            }
+            if let Some(path) = paths.get(round)
+                && path_exists.get(path).copied().unwrap_or(false)
+            {
+                available_events.insert(event_id.clone());
+            }
+        }
+        if available_events.len() == candidates.len() {
+            break;
+        }
+    }
+    available_events
+}
+
+fn check_paths_exist(paths: Vec<String>) -> Vec<(String, bool)> {
+    if paths.len() < MEDIA_CHECK_WORKERS_MAX {
+        return paths
+            .into_iter()
+            .map(|path| {
+                let exists = std::path::Path::new(&path).is_file();
+                (path, exists)
+            })
+            .collect();
+    }
+    let workers = paths.len().min(MEDIA_CHECK_WORKERS_MAX);
+    let chunk_size = paths.len().div_ceil(workers);
+    let mut results = Vec::with_capacity(paths.len());
+    std::thread::scope(|scope| {
+        let handles = paths
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(|| {
+                    chunk
+                        .iter()
+                        .map(|path| (path.clone(), std::path::Path::new(path).is_file()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            results.extend(
+                handle
+                    .join()
+                    .expect("media availability check worker panicked"),
+            );
+        }
+    });
+    results
 }
 
 pub(in crate::storage::catalog) fn media_paths_batch_sql(count: usize) -> String {

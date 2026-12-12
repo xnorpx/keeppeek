@@ -385,10 +385,8 @@ pub(super) async fn execute(
     command: Command,
 ) -> anyhow::Result<Vec<State>> {
     if let Command::Read { actor, keys } = command {
-        let mut states = Vec::with_capacity(keys.len());
-        for key in keys {
-            states.push(read(connection, &actor, key).await?);
-        }
+        let mut states = query::read_states(connection, &actor, &keys).await?;
+        bookmarks::hydrate_audits(connection, &mut states).await?;
         return Ok(states);
     }
     connection.execute_batch("BEGIN IMMEDIATE").await?;
@@ -860,6 +858,139 @@ mod tests {
         assert!(!missing[0].media_available);
         assert!(missing[0].bookmark.as_ref().unwrap().active);
         assert_eq!(handle.stats().unwrap().protected_files, 0);
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn insert_test_recording(
+        handle: &RecordingCatalogHandle,
+        id: &str,
+        stream_id: &str,
+        started_at_ms: i64,
+        path: &std::path::Path,
+    ) {
+        handle
+            .upsert_recording(crate::storage::CatalogRecording {
+                id: id.to_owned(),
+                stream_id: stream_id.to_owned(),
+                source_id: Some("192.0.2.10".to_owned()),
+                logical_stream_id: Some(stream_id.split('/').next_back().unwrap().to_owned()),
+                started_at_ms,
+                ended_at_ms: Some(started_at_ms + 1_000),
+                path: path.to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 4,
+                finalized: true,
+            })
+            .unwrap();
+        handle
+            .insert_fragment_with_keyframe(
+                crate::storage::CatalogFragment {
+                    recording_id: id.to_owned(),
+                    sequence: 1,
+                    start_ms: started_at_ms,
+                    duration_ms: 1_000,
+                    byte_offset: 4,
+                    byte_len: 8,
+                    random_access: true,
+                },
+                crate::storage::CatalogKeyframe {
+                    recording_id: id.to_owned(),
+                    fragment_sequence: 1,
+                    byte_offset: 8,
+                    byte_len: 16,
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn event_workflow_media_availability_batches_distinct_shared_and_fallback_files() {
+        let root = test_dir("turso-workflow-media-batch");
+        let shared_path = root.join("shared.mp4");
+        let missing_main = root.join("missing-main.mp4");
+        let fallback_sub = root.join("fallback-sub.mp4");
+        let distinct_paths = (0..5)
+            .map(|index| root.join(format!("distinct-{index}.mp4")))
+            .collect::<Vec<_>>();
+        std::fs::write(&shared_path, [1]).unwrap();
+        std::fs::write(&fallback_sub, [2]).unwrap();
+        distinct_paths
+            .iter()
+            .for_each(|path| std::fs::write(path, [3]).unwrap());
+        let catalog = crate::storage::RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        insert_test_recording(&handle, "rec-shared", "front/main", 1_000, &shared_path);
+        insert_test_recording(
+            &handle,
+            "rec-missing-main",
+            "front/main",
+            10_000,
+            &missing_main,
+        );
+        insert_test_recording(
+            &handle,
+            "rec-fallback-sub",
+            "front/sub",
+            10_000,
+            &fallback_sub,
+        );
+        for (index, path) in distinct_paths.iter().enumerate() {
+            let start = 20_000 + i64::try_from(index).unwrap() * 10_000;
+            insert_test_recording(
+                &handle,
+                &format!("rec-distinct-{index}"),
+                "front/main",
+                start,
+                path,
+            );
+        }
+
+        let mut keys = Vec::new();
+        for index in 0..8 {
+            let event_id = format!("batch-event-{index}");
+            let timestamp = if index < 2 {
+                1_100 + i64::from(index) * 100
+            } else if index == 2 {
+                10_100
+            } else {
+                20_100 + i64::from(index - 3) * 10_000
+            };
+            handle
+                .insert_event(test_event(&event_id, timestamp))
+                .unwrap();
+            if index == 2 {
+                handle
+                    .link_event_keyframe(crate::storage::CatalogEventKeyframeLink {
+                        event_id: event_id.clone(),
+                        stream_id: "sub".to_owned(),
+                        recording_id: "rec-fallback-sub".to_owned(),
+                        fragment_sequence: 1,
+                    })
+                    .unwrap();
+            }
+            keys.push(EventKey {
+                source_id: "192.0.2.10".to_owned(),
+                event_id,
+            });
+        }
+        let mut query = crate::storage::EventMetadataQuery::new("main", 0, 100_000);
+        query.workflow = Some(Query::new("alice"));
+        let page = handle.search_event_metadata(query).unwrap();
+        assert_eq!(page.hits.len(), 8);
+        assert!(
+            page.hits
+                .iter()
+                .all(|hit| hit.workflow.as_ref().unwrap().media_available)
+        );
+        let batch_read = handle.event_workflow("alice", keys.clone()).unwrap();
+        assert!(batch_read.iter().all(|state| state.media_available));
+
+        std::fs::remove_file(&fallback_sub).unwrap();
+        let after_remove = handle.event_workflow("alice", keys).unwrap();
+        assert!(!after_remove[2].media_available);
+        assert!(after_remove[0].media_available);
         drop(handle);
         catalog.shutdown();
         std::fs::remove_dir_all(root).unwrap();

@@ -4362,18 +4362,15 @@ pub(super) async fn update_max_event_span(
 }
 
 async fn read_search_state(connection: &turso::Connection) -> anyhow::Result<(i64, i64, i64)> {
-    let mut rows = connection
-        .query(
-            "SELECT revision, max_event_span_ms, global_search_mutation_revision
-             FROM recording_event_search_state
-             WHERE id = 1",
-            (),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("event search revision query returned no row"))?;
+    let row = query_optional_row_cached(
+        connection,
+        "SELECT revision, max_event_span_ms, global_search_mutation_revision
+         FROM recording_event_search_state
+         WHERE id = 1",
+        (),
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("event search revision query returned no row"))?;
     let revision = row.get::<i64>(0)?;
     let max_span_ms = row.get::<i64>(1)?.max(0);
     let global_mutation_revision = row.get::<i64>(2)?;
@@ -9141,8 +9138,7 @@ async fn maximum_rowid(connection: &turso::Connection, table: &str) -> anyhow::R
         }
         _ => anyhow::bail!("unsupported event search snapshot table"),
     };
-    let mut rows = connection.query(sql, ()).await?;
-    rows.next()
+    query_optional_row_cached(connection, sql, ())
         .await?
         .ok_or_else(|| anyhow::anyhow!("event search snapshot query returned no row"))?
         .get(0)
@@ -9150,17 +9146,15 @@ async fn maximum_rowid(connection: &turso::Connection, table: &str) -> anyhow::R
 }
 
 async fn maximum_search_revision(connection: &turso::Connection) -> anyhow::Result<i64> {
-    let mut rows = connection
-        .query(
-            "SELECT revision FROM recording_event_search_state WHERE id = 1",
-            (),
-        )
-        .await?;
-    rows.next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("event search revision query returned no row"))?
-        .get(0)
-        .map_err(Into::into)
+    query_optional_row_cached(
+        connection,
+        "SELECT revision FROM recording_event_search_state WHERE id = 1",
+        (),
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("event search revision query returned no row"))?
+    .get(0)
+    .map_err(Into::into)
 }
 
 struct SearchSnapshotScope<'a> {
