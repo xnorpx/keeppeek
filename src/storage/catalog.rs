@@ -663,6 +663,9 @@ enum Command {
         protected: bool,
         reply: SyncSender<anyhow::Result<()>>,
     },
+    CountRetentionHeldRecordings {
+        reply: SyncSender<anyhow::Result<u64>>,
+    },
     ReplaceEventSearchTerms {
         event_id: String,
         terms: Vec<EventSearchTerm>,
@@ -1893,6 +1896,16 @@ impl RecordingCatalogHandle {
             .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
     }
 
+    pub(crate) fn count_retention_held_recordings(&self) -> anyhow::Result<u64> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::CountRetentionHeldRecordings { reply })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
     /// Includes or excludes a finalized recording from automatic storage cleanup.
     pub fn set_recording_protected(
         &self,
@@ -2708,6 +2721,11 @@ fn run_catalog(
                 }
                 let _ = reply.send(result);
             }
+            Command::CountRetentionHeldRecordings { reply } => {
+                let _ = reply.send(pollster::block_on(count_retention_held_recordings(
+                    &connection,
+                )));
+            }
             Command::ReplaceEventSearchTerms {
                 event_id,
                 terms,
@@ -3117,7 +3135,7 @@ fn backfill_legacy_recordings(
                 continue;
             }
         }
-        if !recording.finalized {
+        if !recording.finalized && !recover_unfinalized_legacy_recording(&catalog, &mut recording) {
             continue;
         }
         if let Err(error) = backfill_finalization(&catalog, &recording) {
@@ -3129,6 +3147,39 @@ fn backfill_legacy_recordings(
         }
         backfill_recording_keyframes(&catalog, &recording);
     }
+}
+
+fn recover_unfinalized_legacy_recording(
+    catalog: &RecordingCatalogHandle,
+    recording: &mut LegacyRecording,
+) -> bool {
+    let Some(final_path) = finalized_sibling(&recording.path) else {
+        return false;
+    };
+    let Ok(metadata) = std::fs::metadata(&recording.path) else {
+        return false;
+    };
+    if metadata.len() == 0 {
+        let _ = std::fs::remove_file(&recording.path);
+        if let Err(error) = catalog.delete_recording(&recording.id) {
+            tracing::warn!(recording_id = recording.id, %error, "unable to remove empty unfinalized recording row");
+        }
+        return false;
+    }
+    if !final_path.exists()
+        && let Err(error) = std::fs::rename(&recording.path, &final_path)
+    {
+        tracing::warn!(recording_id = recording.id, %error, "unable to rename unfinalized recording sibling");
+        return false;
+    }
+    if let Err(error) = catalog.update_recording_path(&recording.id, &final_path, true) {
+        tracing::warn!(recording_id = recording.id, %error, "unable to promote unfinalized legacy recording");
+        return false;
+    }
+    recording.path = final_path;
+    recording.finalized = true;
+    recording.needs_finalization_refresh = false;
+    true
 }
 
 fn backfill_recording_keyframes(catalog: &RecordingCatalogHandle, recording: &LegacyRecording) {
@@ -3498,9 +3549,27 @@ async fn select_cleanup_candidate(
     Ok(candidate)
 }
 
+const STALE_UNFINALIZED_CLEANUP_AGE_MS: i64 = 6 * 3_600_000;
+
 async fn find_cleanup_candidate(
     connection: &turso::Connection,
     filter: &CleanupFilter,
+) -> anyhow::Result<Option<CatalogCleanupCandidate>> {
+    let now_ms = retention::now_ms()?;
+    if let Some(candidate) = query_cleanup_candidate(connection, filter, now_ms, false).await? {
+        return Ok(Some(candidate));
+    }
+    if filter.recording_id.is_some() {
+        return Ok(None);
+    }
+    query_cleanup_candidate(connection, filter, now_ms, true).await
+}
+
+async fn query_cleanup_candidate(
+    connection: &turso::Connection,
+    filter: &CleanupFilter,
+    now_ms: i64,
+    stale_unfinalized: bool,
 ) -> anyhow::Result<Option<CatalogCleanupCandidate>> {
     let prefix = |root: &Path| {
         let root = root.to_string_lossy();
@@ -3526,34 +3595,79 @@ async fn find_cleanup_candidate(
         "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/",
         "[0-9][0-9]/[0-9][0-9][0-9][0-9][0-9][0-9][0-9].mp4"
     );
-    let mut rows = connection
+    let (from_clause, state_filter, stale_clause) = if stale_unfinalized {
+        (
+            "FROM recording_files INDEXED BY recording_files_unfinalized_active",
+            "finalized = 0 AND cleanup_pending = 0 AND protected = 0 AND retention_pending = 0",
+            "AND COALESCE(ended_at_ms, (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments f WHERE f.recording_id = recording_files.id), started_at_ms) <= ?6",
+        )
+    } else {
+        (
+            "FROM recording_files",
+            "finalized = 1 AND protected = 0 AND retention_pending = 0",
+            "",
+        )
+    };
+    let id_clause = if filter.recording_id.is_some() {
+        "AND id=?3"
+    } else {
+        "AND ?3 IS NULL"
+    };
+    let sql = format!(
+        "SELECT id, path, file_bytes, cleanup_pending, stream_id
+         {from_clause}
+         WHERE {state_filter}
+           AND NOT EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=recording_files.id)
+           AND (?2 IS NULL OR substr({column},1,length(?2))=?2 COLLATE {collation})
+           AND (?4 IS NULL OR substr({column},1,length(?4))!=?4 COLLATE {collation}
+               OR (substr({column},1,length(?2 || stream_id || '/'))=(?2 || stream_id || '/') COLLATE {collation}
+                   AND substr({column},length(?2 || stream_id || '/')+1) GLOB ?5))
+           AND (?3 IS NULL OR (EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=recording_files.source_id OR p.camera_id='')
+               AND retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)
+               AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=recording_files.id)))
+           AND NOT EXISTS (SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=recording_files.source_id)
+           AND NOT EXISTS (SELECT 1 FROM recording_retention_decisions d
+                           WHERE d.recording_id=recording_files.id AND d.deadline_ms>?1)
+           -- ponytail: Split id vs path checks so Turso seeks object_id and destination_path indexes instead of scanning every active allocation.
+           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
+           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims
+                           WHERE recording_id = recording_files.id AND active = 1)
+           AND NOT EXISTS (SELECT 1 FROM archive_replicas a
+                           WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
+         {id_clause} {stale_clause}
+         ORDER BY cleanup_pending DESC, started_at_ms, id
+         LIMIT 1"
+    );
+    let mut rows = if stale_unfinalized {
+        let cutoff_ms = now_ms.saturating_sub(STALE_UNFINALIZED_CLEANUP_AGE_MS);
+        connection
             .query(
-                format!("SELECT id, path, file_bytes, cleanup_pending, stream_id
-                 FROM recording_files
-                 WHERE finalized = 1 AND protected = 0 AND retention_pending=0
-                   AND NOT EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=recording_files.id)
-                   AND (?2 IS NULL OR substr({column},1,length(?2))=?2 COLLATE {collation})
-                   AND (?4 IS NULL OR substr({column},1,length(?4))!=?4 COLLATE {collation}
-                       OR (substr({column},1,length(?2 || stream_id || '/'))=(?2 || stream_id || '/') COLLATE {collation}
-                           AND substr({column},length(?2 || stream_id || '/')+1) GLOB ?5))
-                   AND (?3 IS NULL OR (EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=recording_files.source_id OR p.camera_id='')
-                       AND retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)
-                       AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=recording_files.id)))
-                   AND NOT EXISTS (SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=recording_files.source_id)
-                   AND NOT EXISTS (SELECT 1 FROM recording_retention_decisions d
-                                   WHERE d.recording_id=recording_files.id AND d.deadline_ms>?1)
-                   -- ponytail: Split id vs path checks so Turso seeks object_id and destination_path indexes instead of scanning every active allocation.
-                   AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
-                   AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
-                   AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims
-                                   WHERE recording_id = recording_files.id AND active = 1)
-                   AND NOT EXISTS (SELECT 1 FROM archive_replicas a
-                                   WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
-                 {} ORDER BY cleanup_pending DESC, started_at_ms, id
-                 LIMIT 1",if filter.recording_id.is_some(){"AND id=?3"} else {"AND ?3 IS NULL"}),
-                turso::params![retention::now_ms()?,root.as_deref(),filter.recording_id.as_deref(),source.as_deref(),legacy_tail],
+                sql,
+                turso::params![
+                    now_ms,
+                    root.as_deref(),
+                    filter.recording_id.as_deref(),
+                    source.as_deref(),
+                    legacy_tail,
+                    cutoff_ms
+                ],
             )
-            .await?;
+            .await?
+    } else {
+        connection
+            .query(
+                sql,
+                turso::params![
+                    now_ms,
+                    root.as_deref(),
+                    filter.recording_id.as_deref(),
+                    source.as_deref(),
+                    legacy_tail
+                ],
+            )
+            .await?
+    };
     let candidate = rows
         .next()
         .await?
@@ -3579,7 +3693,7 @@ async fn pending_cleanup_candidate(
         .query(
             "SELECT id, path, file_bytes, cleanup_retention_expiry, stream_id
              FROM recording_files
-             WHERE finalized = 1 AND protected = 0 AND cleanup_pending = 1
+             WHERE protected = 0 AND cleanup_pending = 1
                AND NOT EXISTS (SELECT 1 FROM archive_replicas a
                                WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
                AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
@@ -3700,6 +3814,28 @@ async fn set_recording_protected(
         )
         .await?;
     Ok(())
+}
+
+const COUNT_RETENTION_HELD_SQL: &str = "SELECT COUNT(*)
+    FROM recording_retention_decisions AS d INDEXED BY recording_retention_deadline
+    CROSS JOIN recording_files AS r ON r.id = d.recording_id
+    WHERE d.deadline_ms > ?1
+      AND r.finalized = 1
+      AND r.protected = 0
+      AND r.cleanup_pending = 0";
+
+async fn count_retention_held_recordings(connection: &turso::Connection) -> anyhow::Result<u64> {
+    let now_ms = retention::now_ms()?;
+    let mut rows = connection
+        .query(COUNT_RETENTION_HELD_SQL, turso::params![now_ms])
+        .await?;
+    let count = rows
+        .next()
+        .await?
+        .map(|row| row.get::<i64>(0))
+        .transpose()?
+        .unwrap_or(0);
+    to_u64(count, "retention held recordings")
 }
 
 async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Result<()> {
@@ -11714,8 +11850,11 @@ pub(crate) mod tests {
         let root = test_dir("turso-cleanup-protection");
         let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
         let handle = catalog.handle();
-        for (id, finalized, started_at_ms) in [("protected", true, 1_000), ("active", false, 2_000)]
-        {
+        let now_ms = retention::now_ms().unwrap();
+        for (id, finalized, started_at_ms) in [
+            ("protected", true, now_ms - 10_000),
+            ("active", false, now_ms),
+        ] {
             let path = root.join(format!("{id}.mp4"));
             std::fs::write(&path, vec![0; 32]).unwrap();
             handle
@@ -12994,7 +13133,7 @@ mod turso_profile_tests {
                 6,
             )
         );
-        let query_cases: [(&str, &str); 21] = [
+        let query_cases: [(&str, &str); 22] = [
             ("reconcile_events", RECONCILE_EVENTS_SQL),
             (
                 "reconcile_keyframes_for_event",
@@ -13034,6 +13173,7 @@ mod turso_profile_tests {
                 LEGACY_INCOMPLETE_METADATA_BACKFILL_SQL,
             ),
             ("legacy_keyframe_backfill", LEGACY_KEYFRAME_BACKFILL_SQL),
+            ("count_retention_held_recordings", COUNT_RETENTION_HELD_SQL),
         ];
         for (label, sql) in query_cases {
             let scans = inspect_explain_query_plan(&conn, label, sql);
@@ -13061,6 +13201,7 @@ mod turso_profile_tests {
                     | "legacy_unfinalized_backfill"
                     | "legacy_incomplete_metadata_backfill"
                     | "legacy_keyframe_backfill"
+                    | "count_retention_held_recordings"
             ) {
                 assert!(
                     scans.is_empty(),
@@ -15058,6 +15199,90 @@ mod turso_profile_tests {
             open_t0.elapsed().as_secs_f64() * 1000.0
         );
         reopened.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_unfinalized_cleanup_reclaims_old_orphans_while_protecting_fresh_and_retained_rows() {
+        use crate::storage::long_term::LongTermStore;
+        use crate::storage::retention::{Policy, Predicate, Rule};
+
+        let root = tests::test_dir("stale-unfinalized-cleanup");
+        let store = LongTermStore::new(root.clone());
+        let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        let now_ms = crate::storage::catalog::retention::now_ms().unwrap();
+        let stale_ms = now_ms - STALE_UNFINALIZED_CLEANUP_AGE_MS - 60_000;
+        let fresh_ms = now_ms - 60_000;
+
+        for (id, started_ms, file_bytes, finalized, protected) in [
+            ("fresh-active", fresh_ms, 100, false, false),
+            ("stale-protected", stale_ms - 3_000, 100, false, true),
+            ("finalized-retained", stale_ms - 2_000, 100, true, false),
+            ("stale-orphan", stale_ms - 1_000, 100, false, false),
+            ("finalized-oldest", stale_ms, 100, true, false),
+        ] {
+            let ext = if finalized { "mp4" } else { "mp4.active" };
+            let path = root.join("front").join("main").join(format!("{id}.{ext}"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, vec![1u8; file_bytes]).unwrap();
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: id.to_owned(),
+                    stream_id: "front/main".to_owned(),
+                    source_id: Some("front".to_owned()),
+                    logical_stream_id: Some("main".to_owned()),
+                    started_at_ms: started_ms,
+                    ended_at_ms: Some(started_ms + 1_000),
+                    path: path.to_string_lossy().into_owned(),
+                    init_offset: 0,
+                    init_len: 0,
+                    finalized: false,
+                })
+                .unwrap();
+            if finalized {
+                handle.update_recording_path(id, &path, true).unwrap();
+            }
+            if protected {
+                handle.set_recording_protected(id, true).unwrap();
+            }
+        }
+        let policy = Policy::new(vec![
+            Rule::new(
+                "continuous",
+                i64::MAX as u64 - (now_ms as u64) - 10_000,
+                Predicate::Continuous,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        handle
+            .commit_retention("finalized-retained", 1, &policy)
+            .unwrap();
+
+        // Finalized candidate takes precedence over stale unfinalized orphan.
+        let first = handle.claim_archive_cleanup(&store, None).unwrap().unwrap();
+        assert_eq!(first.recording_id, "finalized-oldest");
+        handle
+            .complete_cleanup(&first.recording_id, CatalogDeletionReason::ArchiveLimit)
+            .unwrap();
+
+        // Stale unfinalized orphan is reclaimed next, skipping fresh, protected, and retained rows.
+        let second = handle.claim_archive_cleanup(&store, None).unwrap().unwrap();
+        assert_eq!(second.recording_id, "stale-orphan");
+        handle
+            .complete_cleanup(&second.recording_id, CatalogDeletionReason::ArchiveLimit)
+            .unwrap();
+
+        assert!(
+            handle
+                .claim_archive_cleanup(&store, None)
+                .unwrap()
+                .is_none()
+        );
+
+        drop(handle);
+        catalog.shutdown();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

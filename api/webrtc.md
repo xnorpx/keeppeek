@@ -14,7 +14,7 @@ accepts one replacement within 60 seconds of retiring that transport for a camer
 transition. It checks the same authenticated identity, credential revision, effective client
 address, original idle timeout and absolute deadline. The replacement inherits the previous
 activity and expiry times. A successful `201` echoes the previous session ID in the same header.
-An invalid ID yields `400`. A retired session that cannot be resumed yields `401`.
+An invalid ID yields `400`. A retired session that cannot be resumed yields `409`.
 
 The viewer verifies the echoed ID before restoring subscriptions. If recovery cannot be confirmed,
 it closes the unconfirmed transport and requests fresh authorization. In-flight control commands

@@ -1180,7 +1180,11 @@ export class LivePeer {
 		try {
 			session = await this.#sessionTransport.create(peer.localDescription, previous);
 		} catch (error) {
-			if (previous && this.#previousSession === previous && this.isAccessDenied(error)) {
+			if (
+				previous &&
+				this.#previousSession === previous &&
+				(this.isAccessDenied(error) || (error instanceof ApiRequestError && error.status === 409))
+			) {
 				this.#previousSession = undefined;
 				await this.#sessionTransport.delete(previous).catch(() => undefined);
 			}

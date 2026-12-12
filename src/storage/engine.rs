@@ -2248,8 +2248,16 @@ fn reclaim_legacy_headroom_with(
                 safety.cleanup_finished(files_removed, bytes_removed);
                 return Ok(());
             }
+            let held = catalog.count_retention_held_recordings().unwrap_or(0);
+            safety.set_retention_block(held > 0, held);
+            if held > 0 {
+                anyhow::bail!(
+                    "no eligible finalized recording remains to restore headroom ({held} recording(s) held by active retention policy)"
+                );
+            }
             anyhow::bail!("no eligible finalized recording remains to restore headroom");
         };
+        safety.set_retention_block(false, 0);
         let removed =
             remove_cleanup_candidate_with(catalog, long_term, safety, &candidate, target.reason)?;
         let reclaimed = candidate.file_bytes.max(removed);
@@ -4514,6 +4522,109 @@ mod tests {
         assert!(worker.pipelines[STREAM].medium_term.is_some());
         assert_eq!(worker.health.snapshot().streams.len(), 1);
         worker.finalize_all();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_headroom_cleanup_marks_blocked_by_retention_when_policies_hold_all_recordings() {
+        use crate::storage::catalog::{CatalogRecording, RecordingCatalog};
+        use crate::storage::retention::{Policy, Predicate, Rule};
+        use crate::storage::safety::{
+            FilesystemCapacity, StorageCleanupTrigger, StorageSafetyHealthRegistry,
+        };
+
+        let mut config = storage_config("legacy-retention-block");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.minimum_free_bytes = 2_000;
+        config.critical_free_bytes = 2_000;
+        config.warning_free_bytes = 4_000;
+        config.cleanup_hysteresis_bytes = 1_000;
+
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let long_term = LongTermStore::new(root.clone());
+        let safety = StorageSafetyHealthRegistry::default();
+
+        let rec_path = root.join("front").join("main").join("held.mp4");
+        std::fs::create_dir_all(rec_path.parent().unwrap()).unwrap();
+        std::fs::write(&rec_path, vec![1u8; 256]).unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        handle
+            .upsert_recording(CatalogRecording {
+                id: "held-1".to_owned(),
+                stream_id: "front/main".to_owned(),
+                source_id: Some("front".to_owned()),
+                logical_stream_id: Some("main".to_owned()),
+                started_at_ms: now_ms - 5_000,
+                ended_at_ms: Some(now_ms - 1_000),
+                path: rec_path.to_string_lossy().into_owned(),
+                init_offset: 0,
+                init_len: 0,
+                finalized: false,
+            })
+            .unwrap();
+        handle
+            .update_recording_path("held-1", &rec_path, true)
+            .unwrap();
+
+        let policy = Policy::new(vec![
+            Rule::new(
+                "continuous",
+                i64::MAX as u64 - (now_ms as u64) - 1_000,
+                Predicate::Continuous,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        handle.commit_retention("held-1", 1, &policy).unwrap();
+        assert_eq!(handle.count_retention_held_recordings().unwrap(), 1);
+
+        let err = try_enforce_storage_limit_with(
+            &config,
+            Some(&handle),
+            &long_term,
+            &safety,
+            StorageCleanupTrigger::Periodic,
+            Some(FilesystemCapacity {
+                total_bytes: 10_000,
+                available_bytes: 1_000,
+                keeppeek_bytes: 256,
+            }),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("held by active retention policy"),
+            "{err}"
+        );
+        let snap = safety.snapshot();
+        assert!(snap.blocked_by_retention);
+        assert_eq!(snap.retention_held_files, 1);
+
+        // Returning to Normal headroom clears blocked_by_retention.
+        try_enforce_storage_limit_with(
+            &config,
+            Some(&handle),
+            &long_term,
+            &safety,
+            StorageCleanupTrigger::Periodic,
+            Some(FilesystemCapacity {
+                total_bytes: 10_000,
+                available_bytes: 8_000,
+                keeppeek_bytes: 256,
+            }),
+        )
+        .unwrap();
+        let cleared = safety.snapshot();
+        assert!(!cleared.blocked_by_retention);
+        assert_eq!(cleared.retention_held_files, 0);
+
+        drop(handle);
+        catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }
 }
