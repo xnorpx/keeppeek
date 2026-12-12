@@ -34,3 +34,9 @@ class RTCRtpHeaderExtensionParameters:
     id: int
     uri: str
     def __init__(self, *, id: int, uri: str) -> None: ...
+
+class RTCRtpParameters:
+    headerExtensions: list[RTCRtpHeaderExtensionParameters]
+    def __init__(
+        self, *, headerExtensions: list[RTCRtpHeaderExtensionParameters] = ...
+    ) -> None: ...

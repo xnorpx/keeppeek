@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""AOM Dependency Descriptor RTP header extension parsing and H.264/H.265 depacketization."""
+"""AOM Dependency Descriptor RTP header extension support and H.264/H.265 depacketization."""
 
-import struct
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import cast
 
 import aiortc.codecs as aiortc_codecs
 from aiortc.rtcrtpparameters import (
     RTCRtcpFeedback,
     RTCRtpCodecParameters,
     RTCRtpHeaderExtensionParameters,
+    RTCRtpParameters,
 )
-from aiortc.rtp import unpack_header_extensions
+from aiortc.rtp import (
+    HeaderExtensions,
+    HeaderExtensionsMap,
+    pack_header_extensions,
+    unpack_header_extensions,
+)
 
 from detection_pipeline import CodecName, EncodedFrame
 
@@ -23,6 +29,11 @@ H265_PAYLOAD_TYPE = 103
 H265_RTX_PAYLOAD_TYPE = 104
 MAX_RTP_FRAME_BYTES = 8 * 1024 * 1024
 MAX_RTP_FRAME_PACKETS = 1024
+# Extended DD template dependency structure on keyframes (matches dependency_descriptor.rs).
+_DD_KEYFRAME_TEMPLATE_STRUCTURE = bytes([0x80, 0x00, 0x3F, 0x40, 0x00])
+_DD_ATTR = "dependency_descriptor"
+_DD_ID_ATTR = "_dependency_descriptor_id"
+_PATCHED_ATTR = "_keeppeek_dd_patched"
 
 
 @dataclass(frozen=True)
@@ -33,10 +44,87 @@ class DependencyDescriptor:
     frame_number: int
 
 
+def serialize_dd_extension(dd: DependencyDescriptor) -> bytes:
+    """Serialize an AOM Dependency Descriptor extension matching KeepPeek's Rust writer."""
+    template_id = 0 if dd.is_keyframe else 1
+    first_byte = (0x80 if dd.start_of_frame else 0) | (0x40 if dd.end_of_frame else 0) | template_id
+    header = bytes([first_byte]) + (dd.frame_number & 0xFFFF).to_bytes(2, "big")
+    if dd.start_of_frame and dd.is_keyframe:
+        return header + _DD_KEYFRAME_TEMPLATE_STRUCTURE
+    return header
+
+
+def patch_aiortc_dependency_descriptor() -> None:
+    """Monkey-patch aiortc's RTP header extension parser/serializer to support AOM DD.
+
+    Upstream aiortc 1.15.x hardcodes only seven standard RTP header extensions in
+    ``aiortc.rtp.HeaderExtensions`` and ``HeaderExtensionsMap`` (abs-send-time, audio-level,
+    mid, repaired-rtp-stream-id, rtp-stream-id, toffset, transport-cc) and silently drops
+    the AOM Dependency Descriptor ``extmap`` URI. Patching ``HeaderExtensions`` and
+    ``HeaderExtensionsMap.{configure, get, set}`` in-process makes ``RtpPacket.parse`` and
+    ``RTCRtpReceiver._handle_rtp_packet`` expose ``packet.extensions.dependency_descriptor``
+    natively without editing site-packages or tapping raw RTP packets before ``aiortc``
+    parses them. Remove this monkey patch once upstream aiortc supports DD natively.
+    """
+    if getattr(HeaderExtensionsMap, _PATCHED_ATTR, False):
+        return
+
+    if not hasattr(HeaderExtensions, _DD_ATTR):
+        setattr(HeaderExtensions, _DD_ATTR, None)
+
+    original_configure = HeaderExtensionsMap.configure
+    original_get = HeaderExtensionsMap.get
+    original_set = HeaderExtensionsMap.set
+
+    def configure_with_dd(self: HeaderExtensionsMap, parameters: RTCRtpParameters) -> None:
+        original_configure(self, parameters)
+        dd_id = next(
+            (ext.id for ext in parameters.headerExtensions if ext.uri == DD_EXTENSION_URI),
+            getattr(self, _DD_ID_ATTR, None),
+        )
+        if dd_id is not None:
+            setattr(self, _DD_ID_ATTR, dd_id)
+
+    def get_with_dd(
+        self: HeaderExtensionsMap, extension_profile: int, extension_value: bytes
+    ) -> HeaderExtensions:
+        values = original_get(self, extension_profile, extension_value)
+        dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
+        dd: DependencyDescriptor | None = None
+        if dd_id is not None:
+            for x_id, x_value in unpack_header_extensions(extension_profile, extension_value):
+                if x_id == dd_id:
+                    dd = parse_dd_extension(x_value)
+                    break
+        setattr(values, _DD_ATTR, dd)
+        return values
+
+    def set_with_dd(self: HeaderExtensionsMap, values: HeaderExtensions) -> tuple[int, bytes]:
+        extension_profile, extension_value = original_set(self, values)
+        dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
+        dd = getattr(values, _DD_ATTR, None)
+        if dd_id is None or dd is None:
+            return extension_profile, extension_value
+        extensions = (
+            unpack_header_extensions(extension_profile, extension_value) if extension_value else []
+        )
+        raw = (
+            dd if isinstance(dd, bytes) else serialize_dd_extension(cast(DependencyDescriptor, dd))
+        )
+        extensions.append((dd_id, raw))
+        return pack_header_extensions(extensions)
+
+    HeaderExtensionsMap.configure = configure_with_dd  # type: ignore[method-assign]
+    HeaderExtensionsMap.get = get_with_dd  # type: ignore[method-assign]
+    HeaderExtensionsMap.set = set_with_dd  # type: ignore[method-assign]
+    setattr(HeaderExtensionsMap, _PATCHED_ATTR, True)
+
+
 def register_aiortc_video_extensions() -> None:
-    """Register H.265 and AOM Dependency Descriptor extmap in aiortc video capabilities."""
-    # ponytail: aiortc 1.15 lacks H.265 and custom header extension entries; registering them in
-    # codecs.* lets RTCPeerConnection negotiate H.265 + DD extmap without patching site-packages.
+    """Register H.265 and AOM Dependency Descriptor support in aiortc."""
+    # ponytail: aiortc 1.15 lacks H.265 and custom header extension entries; registering H.265
+    # and the DD extmap URI plus monkey-patching aiortc.rtp keeps all patches self-contained.
+    patch_aiortc_dependency_descriptor()
     video_codecs = aiortc_codecs.CODECS["video"]
     used_pts = {codec.payloadType for codec in video_codecs}
     if not any(codec.mimeType.casefold() == "video/h265" for codec in video_codecs):
@@ -84,28 +172,6 @@ def parse_dd_extension(payload: bytes) -> DependencyDescriptor | None:
         is_keyframe=template_id == 0,
         frame_number=int.from_bytes(payload[1:3], "big"),
     )
-
-
-def extract_dd_from_rtp(data: bytes, dd_ext_id: int) -> DependencyDescriptor | None:
-    if len(data) < 12 or (data[0] >> 6) != 2 or not (data[0] & 0x10):
-        return None
-    cc = data[0] & 0x0F
-    pos = 12 + 4 * cc
-    if len(data) < pos + 4:
-        return None
-    ext_profile, ext_words = struct.unpack_from("!HH", data, pos)
-    pos += 4
-    ext_len = ext_words * 4
-    if len(data) < pos + ext_len:
-        return None
-    try:
-        extensions = unpack_header_extensions(ext_profile, data[pos : pos + ext_len])
-    except ValueError:
-        return None
-    for ext_id, ext_value in extensions:
-        if ext_id == dd_ext_id:
-            return parse_dd_extension(ext_value)
-    return None
 
 
 @dataclass

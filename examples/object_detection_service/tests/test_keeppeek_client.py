@@ -6,6 +6,8 @@ import struct
 from datetime import UTC, datetime
 
 import pytest
+from aiortc.rtcrtpparameters import RTCRtpHeaderExtensionParameters, RTCRtpParameters
+from aiortc.rtp import HeaderExtensions, HeaderExtensionsMap, RtpPacket, unwrap_rtx
 from google.protobuf import any_pb2, timestamp_pb2
 
 from generated import webrtc_pb2 as pb
@@ -25,7 +27,7 @@ from rtp_video import (
     DD_EXTENSION_URI,
     DependencyDescriptor,
     RtpVideoAssembler,
-    extract_dd_from_rtp,
+    register_aiortc_video_extensions,
 )
 
 
@@ -78,6 +80,18 @@ def test_client_offer_advertises_h265_and_dependency_descriptor_extmap() -> None
 
 
 def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None:
+    register_aiortc_video_extensions()
+    register_aiortc_video_extensions()
+    ext_map = HeaderExtensionsMap()
+    ext_map.configure(
+        RTCRtpParameters(
+            headerExtensions=[
+                RTCRtpHeaderExtensionParameters(id=1, uri="urn:ietf:params:rtp-hdrext:sdes:mid"),
+                RTCRtpHeaderExtensionParameters(id=DD_EXTENSION_ID, uri=DD_EXTENSION_URI),
+            ]
+        )
+    )
+
     def make_rtp_with_dd(ext_id: int, dd_bytes: bytes, seq: int = 10, ts: int = 9000) -> bytes:
         ext_len_padded = (len(dd_bytes) + 1 + 3) // 4 * 4
         ext_hdr = bytes([(ext_id << 4) | (len(dd_bytes) - 1)]) + dd_bytes
@@ -86,25 +100,62 @@ def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None
         ext_prefix = struct.pack("!HH", 0xBEDE, ext_len_padded // 4)
         return rtp_hdr + ext_prefix + ext_hdr + b"\x65\x88"
 
-    key_dd_pkt = make_rtp_with_dd(
+    key_dd_bytes = make_rtp_with_dd(
         DD_EXTENSION_ID,
         bytes([0x80, 0xFF, 0xFF, 0x80, 0x00, 0x3F, 0x40, 0x00]),
     )
-    key_dd = extract_dd_from_rtp(key_dd_pkt, DD_EXTENSION_ID)
-    assert key_dd == DependencyDescriptor(
+    key_packet = RtpPacket.parse(key_dd_bytes, ext_map)
+    assert getattr(key_packet.extensions, "dependency_descriptor", None) == DependencyDescriptor(
         start_of_frame=True,
         end_of_frame=False,
         is_keyframe=True,
         frame_number=65_535,
     )
-    end_dd_pkt = make_rtp_with_dd(DD_EXTENSION_ID, bytes([0x41, 0x00, 0x00]))
-    end_dd = extract_dd_from_rtp(end_dd_pkt, DD_EXTENSION_ID)
-    assert end_dd == DependencyDescriptor(
+
+    end_dd_bytes = make_rtp_with_dd(DD_EXTENSION_ID, bytes([0x41, 0x00, 0x00]))
+    end_packet = RtpPacket.parse(end_dd_bytes, ext_map)
+    assert getattr(end_packet.extensions, "dependency_descriptor", None) == DependencyDescriptor(
         start_of_frame=False,
         end_of_frame=True,
         is_keyframe=False,
         frame_number=0,
     )
+
+    plain_packet = RtpPacket.parse(struct.pack("!BBHLL", 0x80, 96, 11, 9000, 0x12345678) + b"\x65")
+    assert plain_packet.extensions.dependency_descriptor is None
+
+    # Round-trip serialization and RTX unwrap keep dependency_descriptor with standard extensions.
+    outbound = RtpPacket(
+        payload_type=96, sequence_number=12, timestamp=9000, ssrc=1, payload=b"\x65"
+    )
+    outbound.extensions.mid = "0"
+    outbound.extensions.dependency_descriptor = DependencyDescriptor(
+        start_of_frame=True, end_of_frame=True, is_keyframe=True, frame_number=42
+    )
+    reparsed = RtpPacket.parse(outbound.serialize(ext_map), ext_map)
+    assert reparsed.extensions.mid == "0"
+    assert reparsed.extensions.dependency_descriptor == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=True,
+        is_keyframe=True,
+        frame_number=42,
+    )
+    rtx_wrapper = RtpPacket(
+        payload_type=97,
+        sequence_number=99,
+        timestamp=9000,
+        ssrc=2,
+        payload=struct.pack("!H", 12) + b"\x65",
+    )
+    rtx_wrapper.extensions = reparsed.extensions
+    unwrapped = unwrap_rtx(rtx_wrapper, payload_type=96, ssrc=1)
+    assert unwrapped.extensions.dependency_descriptor == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=True,
+        is_keyframe=True,
+        frame_number=42,
+    )
+    assert isinstance(HeaderExtensions(), HeaderExtensions)
 
     h264 = RtpVideoAssembler()
     t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)

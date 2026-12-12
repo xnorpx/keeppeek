@@ -25,11 +25,8 @@ from google.protobuf.message import DecodeError as ProtobufDecodeError
 from detection_pipeline import CodecName, EncodedFrame, ServiceError
 from generated import webrtc_pb2 as pb
 from rtp_video import (
-    DD_EXTENSION_ID,
-    DD_EXTENSION_URI,
     DependencyDescriptor,
     RtpVideoAssembler,
-    extract_dd_from_rtp,
     register_aiortc_video_extensions,
 )
 
@@ -797,32 +794,11 @@ class KeepPeekClient:
             (candidate for candidate in self._peer.getTransceivers() if candidate.mid == mid),
             self._video_transceiver,
         )
-        dd_ext_id = next(
-            (ext.id for ext in transceiver._headerExtensions if ext.uri == DD_EXTENSION_URI),
-            DD_EXTENSION_ID,
-        )
         receiver = transceiver.receiver
         jb_attr = "_RTCRtpReceiver__jitter_buffer"
         jitter_buffer = getattr(receiver, jb_attr, None)
         if jitter_buffer is not None:
             setattr(receiver, jb_attr, _NoopDecodeJitterBuffer(jitter_buffer))
-
-        dd_cache: dict[tuple[int, int, int], DependencyDescriptor] = {}
-        transport = receiver.transport
-        original_handle_rtp_data = transport._handle_rtp_data
-
-        async def wrapped_handle_rtp_data(data: bytes, arrival_time_ms: int) -> None:
-            dd = extract_dd_from_rtp(data, dd_ext_id)
-            if dd is not None and len(data) >= 12:
-                ssrc = int.from_bytes(data[8:12], "big")
-                seq = int.from_bytes(data[2:4], "big")
-                ts = int.from_bytes(data[4:8], "big")
-                if len(dd_cache) >= 512:
-                    dd_cache.clear()
-                dd_cache[(ssrc, seq, ts)] = dd
-            await original_handle_rtp_data(data, arrival_time_ms)
-
-        cast(Any, transport)._handle_rtp_data = wrapped_handle_rtp_data
 
         original_handle_rtp_packet = receiver._handle_rtp_packet
         codecs_map = cast(
@@ -832,7 +808,6 @@ class KeepPeekClient:
         rtx_ssrc_map = cast(dict[int, int], getattr(receiver, "_RTCRtpReceiver__rtx_ssrc", {}))
 
         async def wrapped_handle_rtp_packet(packet: RtpPacket, arrival_time_ms: int) -> None:
-            dd = dd_cache.pop((packet.ssrc, packet.sequence_number, packet.timestamp), None)
             media_packet = packet
             codec_params = codecs_map.get(packet.payload_type)
             if codec_params is not None and aiortc_codecs.is_rtx(codec_params):
@@ -846,6 +821,11 @@ class KeepPeekClient:
                 ):
                     media_packet = unwrap_rtx(packet, payload_type=apt, ssrc=orig_ssrc)
                     codec_params = codecs_map[apt]
+            # Populated by the aiortc HeaderExtensionsMap DD monkey patch in rtp_video.
+            dd = cast(
+                DependencyDescriptor | None,
+                getattr(media_packet.extensions, "dependency_descriptor", None),
+            )
             resolved_codec = self._rtp_codec
             if codec_params is not None and codec_params.name.casefold() in {"h264", "h265"}:
                 resolved_codec = cast(CodecName, codec_params.name.casefold())
