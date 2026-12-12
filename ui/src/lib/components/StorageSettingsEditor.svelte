@@ -635,6 +635,7 @@
 										type="button"
 										variant="outline"
 										size="sm"
+										class="max-md:min-h-11"
 										disabled={!!config.storage.named_volumes}
 										onclick={() => setRecordingLocation(disk.mount_point)}
 									>
@@ -733,24 +734,29 @@
 						</p>
 						<div class="mt-3 grid gap-4 lg:grid-cols-3 sm:grid-cols-2">
 							{#each [{ field: 'minimumFreeGigabytes', id: 'minimum-free-gigabytes', label: 'Minimum free space (GiB)', minimum: 0, placeholder: undefined }, { field: 'maximumUsedPercent', id: 'maximum-used-percent', label: 'Maximum filesystem used (%)', minimum: 1, placeholder: 'Disabled' }, { field: 'warningFreeGigabytes', id: 'warning-free-gigabytes', label: 'Warning free space (GiB)', minimum: 0, placeholder: undefined }, { field: 'criticalFreeGigabytes', id: 'critical-free-gigabytes', label: 'Critical free space (GiB)', minimum: 0, placeholder: undefined }, { field: 'cleanupHysteresisGigabytes', id: 'cleanup-hysteresis-gigabytes', label: 'Cleanup hysteresis (GiB)', minimum: 0, placeholder: undefined }].filter((item) => preRecordingSupported || !item.field.startsWith('preRecording')) as item (item.field)}
-								<label class="grid gap-1.5 text-sm font-medium" for={item.id}>
-									{item.label}
-									<Input
-										id={item.id}
-										type="number"
-										min={item.minimum}
-										max={item.field === 'maximumUsedPercent' ? 99 : undefined}
-										step="1"
-										placeholder={item.placeholder}
-										bind:value={draft[item.field as FieldName]}
-										aria-invalid={fieldErrors[item.field as FieldName] !== null}
-									/>
+								<div class="grid gap-1.5">
+									<label class="grid gap-1.5 text-sm font-medium" for={item.id}>
+										{item.label}
+										<Input
+											id={item.id}
+											type="number"
+											min={item.minimum}
+											max={item.field === 'maximumUsedPercent' ? 99 : undefined}
+											step="1"
+											placeholder={item.placeholder}
+											bind:value={draft[item.field as FieldName]}
+											aria-invalid={fieldErrors[item.field as FieldName] !== null}
+											aria-describedby={fieldErrors[item.field as FieldName]
+												? `${item.id}-error`
+												: undefined}
+										/>
+									</label>
 									{#if fieldErrors[item.field as FieldName]}
-										<span class="text-xs text-destructive"
+										<span id={`${item.id}-error`} class="text-xs text-destructive"
 											>{fieldErrors[item.field as FieldName]}</span
 										>
 									{/if}
-								</label>
+								</div>
 							{/each}
 						</div>
 						{#if proposedPolicy}
@@ -841,7 +847,7 @@
 
 					<details class="group border-t border-hairline pt-5">
 						<summary
-							class="cursor-pointer text-sm font-semibold text-text marker:text-primary-soft"
+							class="cursor-pointer py-2.5 text-sm font-semibold text-text marker:text-primary-soft"
 						>
 							<span class="flex items-center justify-between gap-3">
 								<span>Advanced storage paths and writer controls</span>
@@ -876,22 +882,27 @@
 								</label>
 							{/each}
 							{#each [{ field: 'eventThumbnailMaxMegabytes', id: 'event-thumbnail-max-megabytes', label: 'Thumbnail storage limit (MiB)', minimum: 0 }, { field: 'shortTermSeconds', id: 'short-term-seconds', label: 'Memory buffer (seconds)', minimum: 0 }, { field: 'mediumTermSeconds', id: 'medium-term-seconds', label: 'Recording file duration (seconds)', minimum: 0 }, { field: 'flushIntervalSeconds', id: 'flush-interval-seconds', label: 'Flush interval (seconds)', minimum: 0 }, { field: 'writeBufferBytes', id: 'write-buffer-bytes', label: 'Write buffer (bytes)', minimum: 1 }, { field: 'preRecordingStreamMaxBytes', id: 'pre-recording-stream-max-bytes', label: 'Per-stream pre-recording limit (bytes)', minimum: 1 }, { field: 'preRecordingGlobalMaxBytes', id: 'pre-recording-global-max-bytes', label: 'Global pre-recording limit (bytes)', minimum: 1 }].filter((item) => preRecordingSupported || !item.field.startsWith('preRecording')) as item (item.field)}
-								<label class="grid gap-1.5 text-sm font-medium" for={item.id}>
-									{item.label}
-									<Input
-										id={item.id}
-										type="number"
-										min={item.minimum}
-										step="1"
-										bind:value={draft[item.field as FieldName]}
-										aria-invalid={fieldErrors[item.field as FieldName] !== null}
-									/>
+								<div class="grid gap-1.5">
+									<label class="grid gap-1.5 text-sm font-medium" for={item.id}>
+										{item.label}
+										<Input
+											id={item.id}
+											type="number"
+											min={item.minimum}
+											step="1"
+											bind:value={draft[item.field as FieldName]}
+											aria-invalid={fieldErrors[item.field as FieldName] !== null}
+											aria-describedby={fieldErrors[item.field as FieldName]
+												? `${item.id}-error`
+												: undefined}
+										/>
+									</label>
 									{#if fieldErrors[item.field as FieldName]}
-										<span class="text-xs text-destructive"
+										<span id={`${item.id}-error`} class="text-xs text-destructive"
 											>{fieldErrors[item.field as FieldName]}</span
 										>
 									{/if}
-								</label>
+								</div>
 							{/each}
 						</div>
 					</details>
@@ -1052,25 +1063,30 @@
 				? `${changes.length} unsaved ${changes.length === 1 ? 'change' : 'changes'}`
 				: 'No changes'}
 		</p>
-		<div class="flex items-center gap-2">
-			<Button type="button" variant="outline" onclick={requestCancel} disabled={saving}
-				>Cancel</Button
+		<div class="flex flex-wrap items-center gap-2">
+			<Button
+				type="button"
+				variant="outline"
+				class="max-md:min-h-11"
+				onclick={requestCancel}
+				disabled={saving}>Cancel</Button
 			>
 			{#if step === 'review'}
 				<Button
 					type="button"
 					variant="outline"
+					class="max-md:min-h-11"
 					onclick={() => (step = 'configure')}
 					disabled={saving}
 				>
 					<ArrowLeftIcon /> Back
 				</Button>
-				<Button type="submit" disabled={saving || hasErrors || !dirty}>
+				<Button type="submit" class="max-md:min-h-11" disabled={saving || hasErrors || !dirty}>
 					{#if saving}<RefreshCwIcon class="animate-spin" />{:else}<SaveIcon />{/if}
 					{saving ? 'Staging changes' : 'Stage storage changes'}
 				</Button>
 			{:else}
-				<Button type="submit" disabled={saving || hasErrors || !dirty}>
+				<Button type="submit" class="max-md:min-h-11" disabled={saving || hasErrors || !dirty}>
 					Continue to review <ArrowRightIcon />
 				</Button>
 			{/if}

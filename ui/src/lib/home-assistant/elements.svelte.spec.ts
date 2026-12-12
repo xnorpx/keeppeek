@@ -147,4 +147,36 @@ describe('KeepPeek Lovelace custom elements', () => {
 		expect(getComputedStyle(surface).backgroundColor).toBe('rgb(35, 37, 40)');
 		expect(surface.scrollWidth).toBeLessThanOrEqual(320);
 	});
+
+	it('announces connection status and provides 44px touch targets in card and editor', async () => {
+		setup();
+		const element = card();
+		await vi.waitFor(() =>
+			expect(element.shadowRoot!.querySelector('.connection-status')).not.toBeNull()
+		);
+		const status = element.shadowRoot!.querySelector<HTMLElement>('.connection-status')!;
+		expect(status.getAttribute('role')).toBe('status');
+		expect(status.getAttribute('aria-live')).toBe('polite');
+
+		const editor = document.createElement('keeppeek-card-editor') as CardElement & {
+			setConfig: (config: unknown) => void;
+		};
+		editor.setConfig(config);
+		editor.style.width = '360px';
+		document.body.append(editor);
+		try {
+			await vi.waitFor(() =>
+				expect(editor.shadowRoot!.querySelectorAll('button').length).toBeGreaterThan(0)
+			);
+			const interactive = editor.shadowRoot!.querySelectorAll<HTMLElement>(
+				'button, input:not([type="radio"]):not([type="checkbox"]), select, .layout-options label, .checkbox'
+			);
+			expect(interactive.length).toBeGreaterThan(0);
+			for (const control of interactive) {
+				expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+			}
+		} finally {
+			editor.remove();
+		}
+	});
 });

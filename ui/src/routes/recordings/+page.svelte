@@ -175,7 +175,7 @@
 		<div class="min-w-2 flex-1"></div>
 		{#if administrator}<a
 				href={resolve('/recordings/maintenance')}
-				class="inline-flex h-11 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted md:h-9"
+				class="inline-flex h-11 items-center gap-2 rounded-sm border border-hairline-strong px-3 text-xs text-text-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-9"
 				>Maintenance</a
 			>{/if}
 		<a
@@ -312,7 +312,7 @@
 			<span class="min-w-0 flex-1">{error}</span>
 			<button
 				type="button"
-				class="h-11 rounded-sm border border-live/40 px-3 text-xs md:h-8"
+				class="h-11 rounded-sm border border-live/40 px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8"
 				onclick={() => (refreshRequest += 1)}>Retry</button
 			>
 		</div>
@@ -361,7 +361,7 @@
 				>
 			</header>
 			{#if loading && !snapshot}
-				<div class="space-y-px bg-hairline" aria-label="Loading recording coverage">
+				<div class="space-y-px bg-hairline" role="status" aria-label="Loading recording coverage">
 					{#each Array.from({ length: 8 }) as _, index (index)}
 						<div class="h-[72px] animate-pulse bg-surface px-4 py-3">
 							<span class="block h-3 w-1/3 rounded-sm bg-raised"></span><span

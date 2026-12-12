@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf';
 import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
+import '../../app.css';
 import {
 	ChimeSettingsResultSchema,
 	DoorbellAutoReplySchema,
@@ -179,6 +180,65 @@ describe('DoorbellSettingsPanel', () => {
 		expect(inputs.length).toBeGreaterThan(0);
 		for (const el of inputs) {
 			expect((el as HTMLInputElement | HTMLSelectElement).disabled).toBe(true);
+		}
+		await view.unmount();
+	});
+
+	it('gives doorbell controls at least 44px mobile touch targets', async () => {
+		await page.viewport(390, 844);
+		const view = await render(DoorbellSettingsPanel, {
+			cameraId: 'front-door',
+			capabilities: FULL_CAPABILITIES,
+			quickReplies: [{ id: '1', label: 'Leave package' }],
+			chimes: [
+				{ id: 'c1', label: 'Hall Chime' },
+				{ id: 'c2', label: 'Kitchen Chime' }
+			],
+			canEdit: true,
+			ongetdoorbell: vi.fn(async () =>
+				create(DoorbellSettingsResultSchema, {
+					sourceId: 'front-door',
+					talkAndReplyVolume: 70,
+					visitorVolume: 80,
+					speakerVolume: 75,
+					buttonSoundEnabled: true,
+					indicatorLedEnabled: true
+				})
+			),
+			onsetdoorbell: vi.fn(),
+			ongetchime: vi.fn(async () =>
+				create(ChimeSettingsResultSchema, {
+					sourceId: 'front-door',
+					chimeId: 'c1',
+					volume: 3,
+					ledEnabled: true,
+					silentSecs: 0,
+					hardwiredChimeType: HardwiredChimeType.NONE
+				})
+			),
+			onsetchime: vi.fn()
+		});
+
+		await page.getByRole('button', { name: 'Load settings' }).click();
+		await vi.waitFor(() => {
+			expect(view.container.textContent).toContain('Save doorbell settings');
+		});
+
+		for (const buttonName of ['Save doorbell settings', 'Save chime settings']) {
+			const button = page.getByRole('button', { name: buttonName }).element();
+			expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+		}
+		for (const label of [
+			'Speaker volume (0–100)',
+			'Local doorbell button sound',
+			'Wireless chime',
+			'Chime volume (0–4)'
+		]) {
+			const control = page.getByLabelText(label).element();
+			const hitTarget = control.closest('label') ?? control;
+			expect(
+				Math.max(control.getBoundingClientRect().height, hitTarget.getBoundingClientRect().height)
+			).toBeGreaterThanOrEqual(44);
 		}
 		await view.unmount();
 	});

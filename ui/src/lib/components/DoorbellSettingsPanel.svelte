@@ -356,12 +356,12 @@
 								max="100"
 								disabled={!canEdit || saving}
 								bind:value={speakerVolume}
-								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono"
+								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono max-md:min-h-11"
 							/>
 						</label>
 					{/if}
 					{#if capabilities.buttonSound}
-						<label class="flex items-center gap-2">
+						<label class="flex items-center gap-2 max-md:min-h-11">
 							<input
 								type="checkbox"
 								disabled={!canEdit || saving}
@@ -371,7 +371,7 @@
 						</label>
 					{/if}
 					{#if capabilities.doorbellLed}
-						<label class="flex items-center gap-2">
+						<label class="flex items-center gap-2 max-md:min-h-11">
 							<input
 								type="checkbox"
 								disabled={!canEdit || saving}
@@ -381,7 +381,7 @@
 						</label>
 					{/if}
 					{#if capabilities.autoReply}
-						<label class="flex items-center gap-2">
+						<label class="flex items-center gap-2 max-md:min-h-11">
 							<input
 								type="checkbox"
 								disabled={!canEdit || saving}
@@ -396,7 +396,7 @@
 									<select
 										disabled={!canEdit || saving}
 										bind:value={autoReplyFileId}
-										class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1"
+										class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 max-md:min-h-11"
 									>
 										{#each quickReplies as reply (reply.id)}
 											<option value={reply.id}>{reply.label}</option>
@@ -407,7 +407,7 @@
 										type="text"
 										disabled={!canEdit || saving}
 										bind:value={autoReplyFileId}
-										class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono"
+										class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono max-md:min-h-11"
 									/>
 								{/if}
 							</label>
@@ -419,7 +419,7 @@
 									max="300"
 									disabled={!canEdit || saving}
 									bind:value={autoReplyTimeoutSecs}
-									class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono"
+									class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono max-md:min-h-11"
 								/>
 							</label>
 						</div>
@@ -427,7 +427,7 @@
 					{#if canEdit}
 						<button
 							type="button"
-							class="rounded-sm border border-hairline-strong px-2.5 py-1 font-medium hover:bg-accent disabled:opacity-50"
+							class="rounded-sm border border-hairline-strong px-2.5 py-1 font-medium hover:bg-accent disabled:opacity-50 max-md:min-h-11"
 							disabled={saving}
 							onclick={() => void saveDoorbellSettings()}
 						>
@@ -447,7 +447,7 @@
 								disabled={loading || saving}
 								bind:value={selectedChimeId}
 								onchange={(event) => void loadSettings(event.currentTarget.value)}
-								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1"
+								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 max-md:min-h-11"
 							>
 								{#each chimes as chime (chime.id)}
 									<option value={chime.id}>{chime.label}</option>
@@ -464,7 +464,7 @@
 								max="4"
 								disabled={!canEdit || saving}
 								bind:value={chimeVolume}
-								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono"
+								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono max-md:min-h-11"
 							/>
 						</label>
 						<label class="block space-y-1">
@@ -475,10 +475,10 @@
 								max="43200"
 								disabled={!canEdit || saving}
 								bind:value={chimeSilentSecs}
-								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono"
+								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 font-mono max-md:min-h-11"
 							/>
 						</label>
-						<label class="flex items-center gap-2">
+						<label class="flex items-center gap-2 max-md:min-h-11">
 							<input type="checkbox" disabled={!canEdit || saving} bind:checked={chimeLedEnabled} />
 							<span>Chime LED</span>
 						</label>
@@ -489,7 +489,7 @@
 							<select
 								disabled={!canEdit || saving}
 								bind:value={hardwiredType}
-								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1"
+								class="w-full rounded-sm border border-hairline-strong bg-background px-2 py-1 max-md:min-h-11"
 							>
 								<option value={HardwiredChimeType.UNSPECIFIED}>Unchanged</option>
 								<option value={HardwiredChimeType.NONE}>None</option>
@@ -506,7 +506,7 @@
 					{#if canEdit}
 						<button
 							type="button"
-							class="rounded-sm border border-hairline-strong px-2.5 py-1 font-medium hover:bg-accent disabled:opacity-50"
+							class="rounded-sm border border-hairline-strong px-2.5 py-1 font-medium hover:bg-accent disabled:opacity-50 max-md:min-h-11"
 							disabled={saving}
 							onclick={() => void saveChimeSettings()}
 						>

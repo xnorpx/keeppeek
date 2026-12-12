@@ -115,7 +115,7 @@ button {
 	align-items: center;
 	justify-content: center;
 	gap: 8px;
-	min-height: 40px;
+	min-height: 44px;
 	padding: 8px 12px;
 	background: var(--secondary-background-color, #edf2f4);
 	border: 1px solid var(--divider-color, #cbd3d7);
@@ -126,7 +126,8 @@ button:hover {
 	border-color: var(--primary-color, #087ca0);
 }
 button:disabled {
-	opacity: 0.5;
+	color: var(--disabled-text-color, #59646a);
+	border-color: var(--divider-color, #d7dcdf);
 	cursor: default;
 }
 button svg {
@@ -179,7 +180,7 @@ input:not([type='radio']):not([type='checkbox']),
 select {
 	width: 100%;
 	min-width: 0;
-	min-height: 40px;
+	min-height: 44px;
 	padding: 8px;
 	background: var(--ha-card-background, var(--card-background-color, #fff));
 	border: 1px solid var(--divider-color, #cbd3d7);
@@ -214,6 +215,7 @@ legend {
 }
 .layout-options {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 24px;
 }
 .layout-options label,
@@ -221,7 +223,7 @@ legend {
 	flex-direction: row;
 	align-items: center;
 	gap: 8px;
-	min-height: 32px;
+	min-height: 44px;
 }
 .source-editor {
 	display: grid;
@@ -229,6 +231,7 @@ legend {
 }
 .editor-heading {
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: space-between;
 	align-items: center;
 	gap: 8px;
@@ -258,5 +261,10 @@ legend {
 @media (prefers-reduced-motion: reduce) {
 	.loading-line {
 		animation: none;
+	}
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0.01ms !important;
 	}
 }

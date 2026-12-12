@@ -348,6 +348,7 @@
 							<Button
 								type="button"
 								size="sm"
+								class="max-md:min-h-11"
 								disabled={busy || mustReload}
 								onclick={() => void handleAcceptRenewal()}
 							>
@@ -357,6 +358,7 @@
 								type="button"
 								variant="outline"
 								size="sm"
+								class="max-md:min-h-11"
 								disabled={busy || mustReload}
 								onclick={() => void handleKeepPriorConsent()}
 							>
@@ -465,7 +467,12 @@
 							{previewLoading ? 'Building preview…' : 'Preview exact JSON payload'}
 						</Button>
 						{#if mustReload}
-							<Button type="button" variant="outline" onclick={() => void loadState()}>
+							<Button
+								type="button"
+								variant="outline"
+								class="max-md:min-h-11"
+								onclick={() => void loadState()}
+							>
 								Reload settings
 							</Button>
 						{/if}

@@ -173,4 +173,54 @@ describe('Board 13 Storage and Retention story', () => {
 			})
 		);
 	});
+
+	it('links storage validation errors with aria-describedby and provides 44px mobile controls', async () => {
+		await page.viewport(390, 844);
+		const config = {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 1,
+			storage: {
+				medium_term_path: '/mnt/keeppeek',
+				long_term_path: '/mnt/keeppeek',
+				recording_catalog_path: '/mnt/keeppeek/recordings.db',
+				event_thumbnail_path: '/mnt/keeppeek/.event-thumbnails',
+				event_thumbnail_max_mb: 1024,
+				short_term_secs: 90,
+				medium_term_secs: 1200,
+				flush_interval_secs: 60,
+				write_buffer_bytes: 8_192,
+				long_term_max_gb: 2500
+			},
+			recording_estimate: {
+				estimated_bitrate_bps: 4_000_000,
+				bytes_per_day: 43_200_000_000,
+				known_streams: 1,
+				unknown_streams: 0,
+				estimated_retention_days: 50
+			}
+		} satisfies SanitizedConfig;
+
+		await render(StorageSettingsEditor, {
+			config,
+			health: {
+				system: { disks: [] },
+				storage: { long_term_max_bytes: 2_684_354_560_000, catalog: { fragment_bytes: 0 } }
+			} as unknown as ServerHealthResponse,
+			oncancel: vi.fn(),
+			onsave: vi.fn()
+		});
+
+		const minFree = page.getByLabelText('Minimum free space (GiB)');
+		await minFree.fill('-1');
+		await expect.element(minFree).toHaveAttribute('aria-invalid', 'true');
+		await expect
+			.element(minFree)
+			.toHaveAttribute('aria-describedby', 'minimum-free-gigabytes-error');
+		const errorText = document.getElementById('minimum-free-gigabytes-error');
+		expect(errorText?.textContent?.trim().length).toBeGreaterThan(0);
+
+		const reviewButton = page.getByRole('button', { name: 'Continue to review' }).element();
+		expect(reviewButton.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+	});
 });

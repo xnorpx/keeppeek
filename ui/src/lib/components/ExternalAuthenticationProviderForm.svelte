@@ -36,7 +36,7 @@
 		>
 		<label class="space-y-1 text-xs"
 			>Method<select
-				class="h-9 w-full rounded-sm border border-input bg-background px-3"
+				class="h-9 w-full rounded-sm border border-input bg-background px-3 max-md:min-h-11"
 				value={provider.method.case}
 				onchange={(event) => method(event.currentTarget.value)}
 				><option value="oidc">OpenID Connect</option><option value="proxy"
@@ -168,7 +168,7 @@
 				>
 				<label class="space-y-1 text-xs"
 					>Granted role<select
-						class="h-9 w-full rounded-sm border border-input bg-background px-3"
+						class="h-9 w-full rounded-sm border border-input bg-background px-3 max-md:min-h-11"
 						value={mapping.role === AccessRole.ADMINISTRATOR ? 'administrator' : 'user'}
 						onchange={(event) => role(mappingIndex, event.currentTarget.value)}
 						><option value="user">User</option><option value="administrator">Administrator</option
@@ -177,7 +177,7 @@
 				>
 			</div>
 			{#if mapping.role === AccessRole.USER && mapping.cameraAccess}
-				<label class="flex items-center gap-2 text-xs"
+				<label class="flex items-center gap-2 text-xs max-md:min-h-11"
 					><input type="checkbox" bind:checked={mapping.cameraAccess.allCameras} />All cameras</label
 				>
 				{#if !mapping.cameraAccess.allCameras}
@@ -206,6 +206,7 @@
 				type="button"
 				variant="outline"
 				size="sm"
+				class="max-md:min-h-11"
 				onclick={() => {
 					provider.mappings = provider.mappings.filter((_, i) => i !== mappingIndex);
 				}}>Remove mapping {mappingIndex + 1}</Button
@@ -216,6 +217,7 @@
 		<Button
 			type="button"
 			variant="outline"
+			class="max-md:min-h-11"
 			disabled={provider.mappings.length >= 128}
 			onclick={() =>
 				provider.mappings.push(
@@ -226,6 +228,8 @@
 					})
 				)}>Add role mapping</Button
 		>
-		<Button type="button" variant="outline" onclick={onremove}>Remove provider {index + 1}</Button>
+		<Button type="button" variant="outline" class="max-md:min-h-11" onclick={onremove}
+			>Remove provider {index + 1}</Button
+		>
 	</div>
 </fieldset>
