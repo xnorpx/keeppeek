@@ -300,6 +300,10 @@ export function supportsServerCapability(
 	return false;
 }
 
-export function unsupportedCapabilityLabel(capability: ServerCapabilityId): string {
-	return `Server update required · ${capability}`;
+export function unsupportedCapabilityLabel(_capability: ServerCapabilityId): string {
+	return 'Unavailable on this server version';
+}
+
+export function unsupportedCapabilityDiagnostic(capability: ServerCapabilityId): string {
+	return `Requires server capability ${capability}`;
 }

@@ -334,7 +334,7 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 
 	await page.goto('/settings#appearance');
 
-	const section = page.getByRole('region', { name: 'The last three settings sections' });
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
 	await expect(section).toBeInViewport();
 	expect(
 		await section.evaluate((element) => element.getBoundingClientRect().width)
@@ -474,7 +474,7 @@ test('Board 13 shows measured storage evidence without presenting projected rete
 	await expect(section).toContainText('Actual oldest footage');
 	await expect(section.locator('time')).toHaveAttribute('datetime', '2026-08-01T00:00:00.000Z');
 	await expect(section).toContainText('23.5 days of indexed footage observed');
-	await expect(section).toContainText('Server update required · keeppeek.offsite-archive.v1');
+	await expect(section).toContainText('Unavailable on this server version');
 	await expect(section.getByText('11 days', { exact: true })).toHaveCount(0);
 	await expect(section.getByText('OLDEST FOOTAGE ON DISK', { exact: true })).toHaveCount(0);
 

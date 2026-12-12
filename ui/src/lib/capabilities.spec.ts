@@ -4,6 +4,7 @@ import {
 	serverCapabilityCatalog,
 	serverCapabilityIds,
 	supportsServerCapability,
+	unsupportedCapabilityDiagnostic,
 	unsupportedCapabilityLabel
 } from './capabilities';
 
@@ -68,12 +69,15 @@ describe('server capability contract', () => {
 		expect(isServerCapabilityId('keeppeek.recorded-audio.v2')).toBe(false);
 	});
 
-	it('uses the single designed unavailable-command phrase', () => {
+	it('uses a plain-English unavailable label while keeping slugs in diagnostics', () => {
 		expect(unsupportedCapabilityLabel('keeppeek.recorded-audio.v1')).toBe(
-			'Server update required · keeppeek.recorded-audio.v1'
+			'Unavailable on this server version'
 		);
 		expect(unsupportedCapabilityLabel('keeppeek.rules.v1')).toBe(
-			'Server update required · keeppeek.rules.v1'
+			'Unavailable on this server version'
+		);
+		expect(unsupportedCapabilityDiagnostic('keeppeek.recorded-audio.v1')).toBe(
+			'Requires server capability keeppeek.recorded-audio.v1'
 		);
 	});
 

@@ -1851,6 +1851,7 @@
 								{:else}
 									<LiveVideo
 										cameraId={focusedCamera.id}
+										cameraName={cameraLabel(focusedCamera)}
 										audioEnabled={!focusedAudioMuted && focusedCameraHasAudio}
 										onaudioautoplayblocked={(blocked) => {
 											focusedAudioAutoplayBlocked = blocked;
@@ -2059,6 +2060,7 @@
 										{:else}
 											<LiveVideo
 												cameraId={camera.id}
+												cameraName={cameraLabel(camera)}
 												stream={previewStream(camera)}
 												audioEnabled={false}
 												showDiagnostics={false}

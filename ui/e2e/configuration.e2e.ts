@@ -354,7 +354,7 @@ test('preserves an open bulk draft through capability loss and recovery', async 
 	await dialog.locator('#policy-backend-value').selectOption('retina');
 
 	await controls.publishCapabilities([]);
-	await expect(dialog).toContainText('Server update required · keeppeek.configuration.v1');
+	await expect(dialog).toContainText('Unavailable on this server version');
 	await expect(dialog.getByRole('button', { name: 'Preview exact changes' })).toBeDisabled();
 	await expect(dialog.locator('#policy-backend-operation')).toHaveValue('set');
 	await expect(dialog.locator('#policy-backend-value')).toHaveValue('retina');

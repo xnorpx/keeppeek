@@ -40,8 +40,9 @@ describe('Board 19 Groups stories', () => {
 			.element(page.getByText('Group directory unavailable', { exact: true }))
 			.toBeVisible();
 		await expect
-			.element(page.getByText(/Server update required · keeppeek\.group-admin\.v1/))
+			.element(page.getByText('Unavailable on this server version').first())
 			.toBeVisible();
+		expect(frame.querySelector('[data-capability="keeppeek.group-admin.v1"]')).not.toBeNull();
 		expect(frame.textContent).not.toContain('Front of house');
 		expect(frame.textContent).not.toContain('Yard & perimeter');
 		expect(frame.textContent).not.toContain('Shop floor intercom');

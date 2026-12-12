@@ -47,11 +47,11 @@
 			<div class="max-w-2xl">
 				<p class="font-mono text-2xs tracking-caps text-primary-soft">NOTIFICATIONS · TARGET</p>
 				<h2 id="notifications-heading" class="mt-1 text-xl font-semibold">
-					A notification you ignore is a bug
+					Notification channels and rules
 				</h2>
 				<p class="mt-1 text-sm leading-6 text-text-muted">
-					Paper defines human-facing channels, factual firing counts, cooldowns, quiet hours, tests,
-					retries, and delivery receipts. None has a runtime endpoint in this server build.
+					Human-facing notification channels, firing counts, cooldowns, quiet hours, test delivery,
+					retries, and delivery receipts are not implemented in this server build.
 				</p>
 			</div>
 			<div class="flex flex-wrap gap-2">

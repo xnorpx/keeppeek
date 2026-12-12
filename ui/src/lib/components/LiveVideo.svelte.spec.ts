@@ -629,6 +629,19 @@ describe('Live frame readiness cover', () => {
 				front.container.querySelector('[aria-label="Stop talkback to front-door"]')
 			).not.toBeNull();
 			expect(garden.container.querySelector('[aria-label="Talk to garden"]')).not.toBeNull();
+			state.cameraAudioAssets['192.0.2.55'] = {
+				twoWayAudio: true,
+				quickReplies: [],
+				chimes: []
+			};
+			const named = await render(LiveVideo, {
+				cameraId: '192.0.2.55',
+				cameraName: 'Patio Camera',
+				stream: 'main',
+				digitalZoom: true
+			});
+			expect(named.container.querySelector('[aria-label="Talk to Patio Camera"]')).not.toBeNull();
+			await named.unmount();
 			expect(front.container.querySelector('p[role="status"]')?.textContent?.trim()).toBe(
 				'Camera speaker busy'
 			);
@@ -642,6 +655,7 @@ describe('Live frame readiness cover', () => {
 		} finally {
 			delete state.cameraAudioAssets['front-door'];
 			delete state.cameraAudioAssets['garden'];
+			delete state.cameraAudioAssets['192.0.2.55'];
 			state.talkbackTargetCameraId = null;
 			state.talkbackError = null;
 		}

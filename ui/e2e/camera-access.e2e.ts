@@ -32,7 +32,7 @@ async function signInUser(page: Page, key: string, cameraIds: readonly string[])
 	await page.getByLabel('Access key').fill(key);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
-	await expect(page.getByRole('button', { name: /^Choose dashboard,/ })).toBeEnabled();
+	await expect(page.getByRole('button', { name: /^Dashboard: / })).toBeEnabled();
 	await expect
 		.poll(() =>
 			page

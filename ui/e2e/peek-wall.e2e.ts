@@ -117,7 +117,7 @@ test('saves appearance on the selected server dashboard and discards previews in
 	await page.reload();
 	await expect(wall).toHaveCSS('gap', '7px');
 	await expect(page.locator('[data-peek-camera]').first()).toHaveCSS('border-radius', '18px');
-	await page.getByRole('button', { name: 'Choose dashboard, All cameras' }).click();
+	await page.getByRole('button', { name: 'Dashboard: All cameras' }).click();
 	await page.getByRole('menuitemradio', { name: 'Phone' }).click();
 	await expect(wall).toHaveCSS('gap', '12px');
 	await expect(page.locator('[data-peek-camera]').first()).toHaveCSS('border-radius', '16px');

@@ -452,6 +452,7 @@
 	{:else if rendersVideo}
 		<LiveVideo
 			cameraId={camera.id}
+			cameraName={label}
 			{stream}
 			audioEnabled={false}
 			{fallbackFrameUrl}

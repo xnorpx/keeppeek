@@ -224,11 +224,20 @@
 				>
 			</div>
 			<div class="flex min-w-0 flex-1 items-center p-5">
-				<div class="w-full rounded-sm border border-activity/45 bg-activity/5 px-3 py-3">
+				<div
+					class="w-full rounded-sm border border-activity/45 bg-activity/5 px-3 py-3"
+					title="Requires server capability keeppeek.mqtt-forwarder.v1"
+				>
 					<div class="flex items-center gap-2 font-mono text-2xs tracking-caps text-activity">
-						Server update required
+						Unavailable on this server version
 					</div>
-					<p class="mt-2 font-mono text-xs text-text-muted">keeppeek.mqtt-forwarder.v1</p>
+					<p class="mt-2 text-xs text-text-muted">
+						MQTT 5 event forwarding is not enabled on this server.
+					</p>
+					<details class="mt-2 text-xs text-text-faint">
+						<summary class="cursor-pointer hover:text-text-muted">Diagnostics</summary>
+						<p class="mt-1 font-mono">keeppeek.mqtt-forwarder.v1</p>
+					</details>
 				</div>
 			</div>
 		</div>

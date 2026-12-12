@@ -173,12 +173,16 @@
 		<section class="rounded-sm border border-border bg-surface p-6 text-sm">
 			<h1 class="text-lg font-semibold">Activity summary</h1>
 			<p class="mt-2 text-xs text-text-muted">
-				This server does not advertise <code>{ACTIVITY_ANALYTICS_CAPABILITY}</code>. Update the
-				recorder to enable bounded event activity summaries.
+				Bounded event activity summaries are unavailable on this server version. Update the recorder
+				to enable this view.
 			</p>
+			<details class="mt-2 text-xs text-text-faint">
+				<summary class="cursor-pointer hover:text-text-muted">Diagnostics</summary>
+				<p class="mt-1 font-mono">{ACTIVITY_ANALYTICS_CAPABILITY}</p>
+			</details>
 			<a
 				href={resolve('/events')}
-				class="mt-4 inline-flex min-h-11 items-center rounded-sm border border-border px-3 text-xs hover:bg-raised"
+				class="mt-4 inline-flex min-h-11 items-center rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 			>
 				Return to Events
 			</a>

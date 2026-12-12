@@ -52,8 +52,9 @@ describe('Board 21 first-run and empty-state story', () => {
 			.element(page.getByText('DETECTED FROM THIS BROWSER', { exact: true }))
 			.toBeVisible();
 		await expect
-			.element(page.getByText(/Server update required · keeppeek\.identity\.v1/))
+			.element(page.getByText('Unavailable on this server version').first())
 			.toBeVisible();
+		expect(frame!.querySelector('[data-capability="keeppeek.identity.v1"]')).not.toBeNull();
 		await expect
 			.element(page.getByRole('button', { name: 'Continue to camera setup' }))
 			.toBeEnabled();

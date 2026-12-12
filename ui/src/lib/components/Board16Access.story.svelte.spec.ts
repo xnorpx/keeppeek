@@ -52,8 +52,9 @@ describe('Board 16 Access and Roles story', () => {
 		expect(frame).not.toBeNull();
 
 		await expect
-			.element(page.getByText(/Server update required · keeppeek\.identity\.v1/).first())
+			.element(page.getByText('Unavailable on this server version').first())
 			.toBeVisible();
+		expect(frame!.querySelector('[data-capability="keeppeek.identity.v1"]')).not.toBeNull();
 		await expect
 			.element(page.getByText('Identity directory unavailable', { exact: true }))
 			.toBeVisible();

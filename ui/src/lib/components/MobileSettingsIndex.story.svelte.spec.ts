@@ -59,6 +59,8 @@ describe('Board 27 mobile administration story', () => {
 		for (const unsupportedFixtureText of ['Marcus', 'Anna', 'Workshop tablet', 'object-detect']) {
 			expect(frame.textContent).not.toContain(unsupportedFixtureText);
 		}
-		expect(frame.textContent).toContain('Server update required · keeppeek.identity.v1');
+		expect(frame.textContent).toContain('Unavailable on this server version');
+		expect(frame.textContent).not.toContain('keeppeek.identity.v1');
+		expect(frame.querySelector('[data-capability="keeppeek.identity.v1"]')).not.toBeNull();
 	});
 });
