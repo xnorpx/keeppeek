@@ -98,6 +98,7 @@ pub struct Builder {
     max_timeout: Duration,
     max_message_limit: u32,
     subscription_address: Option<String>,
+    reject_renewals: bool,
 }
 
 impl Builder {
@@ -144,6 +145,12 @@ impl Builder {
     /// Expands `{origin}`, `{port}` and `{id}`. Foreign and wildcard hosts are permitted for negative tests.
     pub fn subscription_address(mut self, address: impl Into<String>) -> Self {
         self.subscription_address = Some(address.into());
+        self
+    }
+
+    /// Configures Renew requests to fail with `ActionNotSupported`.
+    pub const fn reject_renewals(mut self) -> Self {
+        self.reject_renewals = true;
         self
     }
 
@@ -213,6 +220,7 @@ impl FakeOnvif {
             max_timeout: Duration::from_secs(60),
             max_message_limit: 256,
             subscription_address: None,
+            reject_renewals: false,
         }
     }
 

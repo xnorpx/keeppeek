@@ -367,8 +367,19 @@ impl Worker {
         before: u64,
         backoff: &mut Duration,
     ) -> (bool, bool, &'static str) {
+        let Some(error) = result_err else {
+            if self.counts.notifications > before {
+                *backoff = RECONNECT_MIN;
+            }
+            self.report_with_state("disconnected", "reconnecting");
+            tracing::debug!(
+                camera_ip = %self.camera.ip,
+                retry_seconds = backoff.as_secs(),
+                "Dahua event stream closed; reconnect scheduled"
+            );
+            return (false, false, "reconnecting");
+        };
         self.counts.failures = self.counts.failures.saturating_add(1);
-        let error = result_err.unwrap_or_else(|| anyhow::anyhow!("Dahua event connection closed"));
         let dahua_err = error.downcast_ref::<::dahua::Error>();
         let auth_failed = dahua_err.is_some_and(|err| {
             err.is_authentication() || matches!(err.http_status(), Some(401 | 403))
@@ -393,6 +404,9 @@ impl Worker {
         } else {
             "reconnecting"
         };
+        if !permanent && self.counts.notifications > before {
+            *backoff = RECONNECT_MIN;
+        }
         self.report_with_state("disconnected", metrics_state);
         tracing::warn!(
             camera_ip = %self.camera.ip,
@@ -403,13 +417,7 @@ impl Worker {
             retry_seconds = backoff.as_secs(),
             "Dahua event subscription failed"
         );
-        if permanent {
-            return (true, unsupported, metrics_state);
-        }
-        if self.counts.notifications > before {
-            *backoff = RECONNECT_MIN;
-        }
-        (false, false, metrics_state)
+        (permanent, unsupported, metrics_state)
     }
 
     fn observe(&mut self) -> anyhow::Result<()> {
