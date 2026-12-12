@@ -2736,69 +2736,117 @@ impl Publisher {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let permit = if let Some(registry) = registry {
-            let Some(permit) = registry.media_permit(source.camera_ip.to_string().into()) else {
+        if let Some(registry) = registry.as_ref() {
+            let (active, _epoch) = registry
+                .decision_for_ip(source.camera_ip, chrono::Utc::now())
+                .unwrap_or((true, u64::MAX));
+            if active {
                 return;
-            };
-            Some(permit)
-        } else {
-            None
-        };
-        let guarded = GuardedMedia {
-            timing: None,
-            value: frame,
-            permit,
-        };
-        guarded.deliver(|frame| {
-            let mut capabilities = self
-                .inner
-                .audio_capabilities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let codec = audio_codec_name(frame.codec);
-            let capability_changed = capabilities.get(&source).is_none_or(|capability| {
-                capability.codec != codec
-                    || capability.sample_rate_hz != frame.sample_rate_hz
-                    || capability.channel_count != frame.channel_count
-                    || capability.decoder_config != decoder_config
-            });
-            if capability_changed {
-                capabilities.insert(
-                    source,
-                    LiveAudioSourceCapability {
-                        stream: source.stream,
-                        codec,
-                        sample_rate_hz: frame.sample_rate_hz,
-                        channel_count: frame.channel_count,
-                        decoder_config: decoder_config.to_vec(),
-                    },
-                );
             }
-            drop(capabilities);
-            if capability_changed {
-                self.inner
-                    .refresh_camera_capabilities(&source.camera_ip.to_string());
-            }
+        }
+        self.update_audio_capabilities(source, &frame, decoder_config);
+        let has_subscribers = {
             let mut subscribers = self
                 .inner
                 .audio_subscribers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            subscribers.retain(|subscriber| {
-                if subscriber.source != source {
-                    return true;
-                }
-                match subscriber.sender.try_send(guarded.clone()) {
-                    Ok(()) => {
-                        if let Some(poller) = &subscriber.poller {
-                            let _ = poller.notify();
-                        }
-                        true
+            if registry.is_none() {
+                Self::send_audio_to_subscribers(
+                    &mut subscribers,
+                    source,
+                    &GuardedMedia {
+                        timing: None,
+                        value: frame,
+                        permit: None,
+                    },
+                );
+                return;
+            }
+            subscribers
+                .iter()
+                .any(|subscriber| subscriber.source == source)
+        };
+        // ponytail: Skip camera_ip.to_string() + media_permit when no listener subscribes to source.
+        if !has_subscribers {
+            return;
+        }
+        let Some(permit) =
+            registry.and_then(|reg| reg.media_permit(source.camera_ip.to_string().into()))
+        else {
+            return;
+        };
+        let guarded = GuardedMedia {
+            timing: None,
+            value: frame,
+            permit: Some(permit),
+        };
+        guarded.deliver(|_| {
+            let mut subscribers = self
+                .inner
+                .audio_subscribers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::send_audio_to_subscribers(&mut subscribers, source, &guarded);
+        });
+    }
+
+    fn update_audio_capabilities(
+        &self,
+        source: Source,
+        frame: &WebRtcAudioFrame,
+        decoder_config: &[u8],
+    ) {
+        let mut capabilities = self
+            .inner
+            .audio_capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let codec = audio_codec_name(frame.codec);
+        let capability_changed = capabilities.get(&source).is_none_or(|capability| {
+            capability.codec != codec
+                || capability.sample_rate_hz != frame.sample_rate_hz
+                || capability.channel_count != frame.channel_count
+                || capability.decoder_config != decoder_config
+        });
+        if capability_changed {
+            capabilities.insert(
+                source,
+                LiveAudioSourceCapability {
+                    stream: source.stream,
+                    codec,
+                    sample_rate_hz: frame.sample_rate_hz,
+                    channel_count: frame.channel_count,
+                    decoder_config: decoder_config.to_vec(),
+                },
+            );
+        }
+        drop(capabilities);
+        if capability_changed {
+            self.inner
+                .refresh_camera_capabilities(&source.camera_ip.to_string());
+        }
+    }
+
+    fn send_audio_to_subscribers(
+        subscribers: &mut Vec<AudioSubscriber>,
+        source: Source,
+        guarded: &GuardedMedia<WebRtcAudioFrame>,
+    ) {
+        subscribers.retain(|subscriber| {
+            if subscriber.source != source {
+                return true;
+            }
+            match subscriber.sender.try_send(guarded.clone()) {
+                Ok(()) => {
+                    if let Some(poller) = &subscriber.poller {
+                        let _ = poller.notify();
                     }
-                    Err(TrySendError::Full(_)) => true,
-                    Err(TrySendError::Disconnected(_)) => false,
+                    true
                 }
-            });
+                Err(TrySendError::Full(_)) => true,
+                Err(TrySendError::Disconnected(_)) => false,
+            }
         });
     }
 
@@ -2942,7 +2990,7 @@ impl Publisher {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let permit = if let Some(privacy) = privacy {
+        if let Some(privacy) = privacy.as_ref() {
             let (active, epoch) = privacy
                 .decision_for_ip(source.camera_ip, chrono::Utc::now())
                 .unwrap_or((true, u64::MAX));
@@ -2959,6 +3007,37 @@ impl Publisher {
                 }
                 return;
             }
+        }
+        let frame_bytes = avcc.len();
+        self.inner.published_frames.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .published_bytes
+            .fetch_add(frame_bytes as u64, Ordering::Relaxed);
+        {
+            let mut sources = self
+                .inner
+                .sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = sources.entry(source).or_default();
+            state.bitrate.observe(received_at, frame_bytes);
+            // ponytail: Short-circuit Arc<MediaFrameData> and media_permit allocations on idle non-keyframes.
+            if state.subscribers.is_empty() && !is_keyframe {
+                return;
+            }
+            if privacy.is_none() && !(is_keyframe && source.stream == StreamKind::Sub) {
+                let frame = MediaFrame {
+                    codec,
+                    is_keyframe,
+                    received_at,
+                    timestamp,
+                    data: Arc::new(MediaFrameData::new(avcc)),
+                };
+                self.deliver_video_frame(source, state, frame);
+                return;
+            }
+        }
+        let permit = if let Some(privacy) = privacy {
             let Some(permit) = privacy.media_permit(source.camera_ip.to_string().into()) else {
                 return;
             };
@@ -2966,11 +3045,6 @@ impl Publisher {
         } else {
             None
         };
-        self.inner.published_frames.fetch_add(1, Ordering::Relaxed);
-        let frame_bytes = avcc.len();
-        self.inner
-            .published_bytes
-            .fetch_add(frame_bytes as u64, Ordering::Relaxed);
         let frame = MediaFrame {
             codec,
             is_keyframe,
@@ -2982,17 +3056,16 @@ impl Publisher {
             }),
         };
         if is_keyframe && source.stream == StreamKind::Sub {
-            let mut previews = self
-                .inner
+            self.inner
                 .camera_preview_keyframes
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            previews.insert(
-                source.camera_ip,
-                CameraPreviewKeyframe {
-                    frame: frame.clone(),
-                },
-            );
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    source.camera_ip,
+                    CameraPreviewKeyframe {
+                        frame: frame.clone(),
+                    },
+                );
         }
         let mut sources = self
             .inner
@@ -3000,11 +3073,11 @@ impl Publisher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = sources.entry(source).or_default();
-        state.bitrate.observe(received_at, frame_bytes);
-        if state.subscribers.is_empty() && !is_keyframe {
-            return;
-        }
-        if is_keyframe {
+        self.deliver_video_frame(source, state, frame);
+    }
+
+    fn deliver_video_frame(&self, source: Source, state: &mut SourceState, frame: MediaFrame) {
+        if frame.is_keyframe {
             state.keyframe = Some(frame.clone());
         }
         let sequence = state.next_sequence;
@@ -11324,5 +11397,216 @@ mod tests {
             kind: str0m::media::KeyframeRequestKind::Pli,
         });
         assert!(!media.tracks[0].runtime.keyframe_gate.has_live_gop());
+    }
+
+    #[test]
+    #[ignore = "micro-benchmark for Lead 2C zero-subscriber publish hot path"]
+    fn publish_zero_subscriber_benchmark() {
+        const ITERATIONS: usize = 50_000;
+        let publisher = Publisher::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.42".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "front-door".into());
+        publisher.set_privacy_registry(registry);
+        let source = Source {
+            camera_ip,
+            stream: StreamKind::Main,
+        };
+        let payload = Bytes::from_static(&[0, 0, 0, 4, 0x41, 0x9a, 0x01, 0x02]);
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            payload.clone(),
+        );
+        let started = Instant::now();
+        for _ in 0..ITERATIONS {
+            publisher.publish(
+                source,
+                VideoCodec::H264,
+                false,
+                Instant::now(),
+                None,
+                payload.clone(),
+            );
+        }
+        let video_elapsed = started.elapsed();
+
+        let audio = WebRtcAudioFrame {
+            codec: audio::AudioCodec::G711Alaw,
+            sample_rate_hz: 8_000,
+            channel_count: 1,
+            duration: Some(Duration::from_millis(20)),
+            timestamp: Some(Duration::from_millis(20)),
+            received_at: Instant::now(),
+            data: Bytes::from_static(&[0xd5; 160]),
+        };
+        publisher.publish_audio(source, audio.clone());
+        let started = Instant::now();
+        for _ in 0..ITERATIONS {
+            publisher.publish_audio(source, audio.clone());
+        }
+        let audio_elapsed = started.elapsed();
+        eprintln!(
+            "publish_zero_subscriber_benchmark iterations={ITERATIONS} video_ms={:.3} video_ns_per_frame={:.1} audio_ms={:.3} audio_ns_per_frame={:.1}",
+            video_elapsed.as_secs_f64() * 1_000.0,
+            video_elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64,
+            audio_elapsed.as_secs_f64() * 1_000.0,
+            audio_elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64,
+        );
+    }
+
+    #[test]
+    fn publish_short_circuits_idle_non_keyframes_while_enforcing_privacy_gates() {
+        let publisher = Publisher::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.55".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "garage".into());
+        publisher.set_privacy_registry(registry.clone());
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+
+        publisher.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            Instant::now(),
+            None,
+            Bytes::from_static(&[0, 0, 0, 2, 0x41, 0x01]),
+        );
+        assert_eq!(publisher.inner.published_frames.load(Ordering::Relaxed), 1);
+        assert!(
+            publisher
+                .inner
+                .sources
+                .lock()
+                .unwrap()
+                .get(&sub_source)
+                .unwrap()
+                .keyframe
+                .is_none()
+        );
+        assert!(
+            !publisher
+                .inner
+                .camera_preview_keyframes
+                .lock()
+                .unwrap()
+                .contains_key(&camera_ip)
+        );
+
+        publisher.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            Bytes::from_static(&[0, 0, 0, 2, 0x65, 0x88]),
+        );
+        let preview = publisher
+            .inner
+            .camera_preview_keyframes
+            .lock()
+            .unwrap()
+            .get(&camera_ip)
+            .cloned()
+            .unwrap();
+        assert!(preview.frame.data.permit.is_some());
+
+        registry
+            .replace_profile_overrides([("garage".into(), true)].into())
+            .unwrap();
+        publisher.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            Instant::now(),
+            None,
+            Bytes::from_static(&[0, 0, 0, 2, 0x41, 0x02]),
+        );
+        assert_eq!(publisher.inner.published_frames.load(Ordering::Relaxed), 2);
+        assert!(
+            publisher
+                .inner
+                .sources
+                .lock()
+                .unwrap()
+                .get(&sub_source)
+                .unwrap()
+                .keyframe
+                .is_none(),
+            "privacy transition must invalidate cached keyframe even when idle"
+        );
+        assert!(
+            !publisher
+                .inner
+                .camera_preview_keyframes
+                .lock()
+                .unwrap()
+                .contains_key(&camera_ip)
+        );
+    }
+
+    #[test]
+    fn publish_audio_skips_inactive_subscriber_permit_but_respects_active_privacy() {
+        let publisher = Publisher::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.56".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "porch".into());
+        publisher.set_privacy_registry(registry.clone());
+        let source = Source {
+            camera_ip,
+            stream: StreamKind::Main,
+        };
+        let frame = WebRtcAudioFrame {
+            codec: audio::AudioCodec::G711Alaw,
+            sample_rate_hz: 8_000,
+            channel_count: 1,
+            duration: Some(Duration::from_millis(20)),
+            timestamp: Some(Duration::from_millis(20)),
+            received_at: Instant::now(),
+            data: Bytes::from_static(&[0xd5; 160]),
+        };
+
+        registry
+            .replace_profile_overrides([("porch".into(), true)].into())
+            .unwrap();
+        publisher.publish_audio(source, frame.clone());
+        assert!(
+            !publisher
+                .inner
+                .audio_capabilities
+                .lock()
+                .unwrap()
+                .contains_key(&source),
+            "active privacy must block audio capability updates"
+        );
+
+        registry
+            .replace_profile_overrides(Default::default())
+            .unwrap();
+        publisher.publish_audio(source, frame.clone());
+        assert!(
+            publisher
+                .inner
+                .audio_capabilities
+                .lock()
+                .unwrap()
+                .contains_key(&source)
+        );
+
+        let rx = publisher.subscribe_audio(
+            SessionId::from_u64(99),
+            TrackId::parse("audio-porch".into()).unwrap(),
+            source,
+            None,
+        );
+        publisher.publish_audio(source, frame);
+        let received = rx.try_recv().unwrap();
+        assert!(received.permit.is_some());
     }
 }

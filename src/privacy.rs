@@ -547,18 +547,22 @@ impl PrivacyRegistry {
 
     /// Returns the effective active state and transition epoch for a camera.
     pub fn decision(&self, camera_id: &str, instant: DateTime<Utc>) -> anyhow::Result<(bool, u64)> {
-        let configured_id = self.configured_id(camera_id);
+        let aliases = self
+            .aliases
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let configured_id = resolve_alias(&aliases, camera_id).0;
         let state = self
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = state.active(&configured_id, instant);
-        if !active && !state.gates.contains_key(&configured_id) {
+        let active = state.active(configured_id, instant);
+        if !active && !state.gates.contains_key(configured_id) {
             return Ok((false, 0));
         }
         let gate = state
             .gates
-            .get(&configured_id)
+            .get(configured_id)
             .ok_or_else(|| anyhow::anyhow!("privacy gate is missing for configured camera"))?;
         let epoch = gate.set_active(active);
         Ok((active, epoch))
@@ -641,7 +645,14 @@ impl PrivacyRegistry {
         camera_ip: std::net::IpAddr,
         instant: DateTime<Utc>,
     ) -> anyhow::Result<(bool, u64)> {
-        self.decision(&camera_ip.to_string(), instant)
+        // ponytail: Format IP into a stack buffer to avoid per-frame String heap allocations.
+        let mut buf = [0_u8; 64];
+        let mut cursor = std::io::Cursor::new(&mut buf[..]);
+        std::io::Write::write_fmt(&mut cursor, format_args!("{camera_ip}"))
+            .expect("IP address fits in 64-byte stack buffer");
+        let len = cursor.position() as usize;
+        let ip_str = std::str::from_utf8(&buf[..len]).expect("formatted IP address is valid UTF-8");
+        self.decision(ip_str, instant)
     }
 }
 

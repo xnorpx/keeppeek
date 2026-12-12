@@ -327,11 +327,15 @@ export class TimelineRepository {
 	}
 
 	#mergePage(cache: TimelineCache, page: StoredTimelineResult): void {
-		cache.ranges = mergeTimelineRanges([...cache.ranges, ...page.ranges]);
-		cache.events = mergeTimelineEvents(cache.events, page.events);
-		for (const event of page.events) {
-			if (event.thumbnail_url) this.#rememberThumbnail(cache, event);
+		if (page.ranges.length > 0) {
+			cache.ranges = mergeTimelineRanges([...cache.ranges, ...page.ranges]);
 		}
+		cache.events = mergeTimelineEvents(cache.events, page.events);
+		const evictedByCache = new Map<TimelineCache, Set<string>>();
+		for (const event of page.events) {
+			if (event.thumbnail_url) this.#rememberThumbnail(cache, event, evictedByCache);
+		}
+		this.#flushEvictedThumbnails(evictedByCache);
 		cache.lastUsed = Date.now();
 		if (cache === this.#caches.get(this.#activeContextKey)) {
 			this.ranges = cache.ranges;
@@ -510,7 +514,11 @@ export class TimelineRepository {
 		}
 	}
 
-	#rememberThumbnail(cache: TimelineCache, event: RecordingEvent): void {
+	#rememberThumbnail(
+		cache: TimelineCache,
+		event: RecordingEvent,
+		evictedByCache?: Map<TimelineCache, Set<string>>
+	): void {
 		const url = event.thumbnail_url;
 		if (!url) return;
 		const identity = `${cache.key}:${event.source_id ?? event.source}:${event.id}:${event.revision ?? 0}`;
@@ -519,7 +527,7 @@ export class TimelineRepository {
 			this.#touchThumbnail(url);
 			return;
 		}
-		if (previousUrl) this.#releaseThumbnail(previousUrl, false);
+		if (previousUrl) this.#releaseThumbnailEntry(previousUrl, false);
 		const descriptorBytes = canonicalEventAttachment(
 			event.attachments ?? [],
 			event.canonical_attachment_id
@@ -532,10 +540,21 @@ export class TimelineRepository {
 		if (diskIdentity && event.thumbnail_blob) {
 			void this.#diskCache.put(diskIdentity, event.thumbnail_blob).catch(() => undefined);
 		}
+		const pendingEvictions = evictedByCache ?? new Map<TimelineCache, Set<string>>();
 		while (this.#decodedThumbnailBytes > MAX_DECODED_THUMBNAIL_BYTES) {
 			const oldestUrl = this.#thumbnailUrls.keys().next().value as string | undefined;
 			if (!oldestUrl) break;
-			this.#releaseThumbnail(oldestUrl, true);
+			const evicted = this.#releaseThumbnailEntry(oldestUrl, true);
+			if (!evicted) continue;
+			let urls = pendingEvictions.get(evicted.cache);
+			if (!urls) {
+				urls = new Set<string>();
+				pendingEvictions.set(evicted.cache, urls);
+			}
+			urls.add(oldestUrl);
+		}
+		if (!evictedByCache && pendingEvictions.size > 0) {
+			this.#flushEvictedThumbnails(pendingEvictions);
 		}
 	}
 
@@ -546,25 +565,41 @@ export class TimelineRepository {
 		this.#thumbnailUrls.set(url, thumbnail);
 	}
 
-	#releaseThumbnail(url: string, clearEvent: boolean): void {
+	#releaseThumbnailEntry(url: string, clearRequest: boolean): CachedThumbnail | undefined {
 		const thumbnail = this.#thumbnailUrls.get(url);
-		if (!thumbnail) return;
+		if (!thumbnail) return undefined;
 		this.#thumbnailUrls.delete(url);
 		this.#thumbnailByIdentity.delete(thumbnail.identity);
 		this.#decodedThumbnailBytes = Math.max(0, this.#decodedThumbnailBytes - thumbnail.bytes);
 		this.#client.releaseObjectUrl?.(url);
-		if (!clearEvent) return;
-		thumbnail.cache.events = thumbnail.cache.events.map((event) =>
-			event.thumbnail_url === url ? { ...event, thumbnail_url: null } : event
-		);
-		this.#thumbnailRequested.delete(thumbnail.identity);
-		if (thumbnail.cache === this.#caches.get(this.#activeContextKey)) {
-			this.events = thumbnail.cache.events;
+		if (clearRequest) this.#thumbnailRequested.delete(thumbnail.identity);
+		return thumbnail;
+	}
+
+	#flushEvictedThumbnails(evictedByCache: Map<TimelineCache, Set<string>>): void {
+		// ponytail: Batch evicted thumbnail URLs into one pass per cache instead of O(N) map per eviction.
+		for (const [cache, urls] of evictedByCache) {
+			let changed = false;
+			for (const event of cache.events) {
+				if (event.thumbnail_url && urls.has(event.thumbnail_url)) {
+					changed = true;
+					break;
+				}
+			}
+			if (!changed) continue;
+			cache.events = cache.events.map((event) =>
+				event.thumbnail_url && urls.has(event.thumbnail_url)
+					? { ...event, thumbnail_url: null }
+					: event
+			);
+			if (cache === this.#caches.get(this.#activeContextKey)) {
+				this.events = cache.events;
+			}
 		}
 	}
 
 	#releaseAllThumbnails(): void {
-		for (const url of this.#thumbnailUrls.keys()) this.#releaseThumbnail(url, false);
+		for (const url of this.#thumbnailUrls.keys()) this.#releaseThumbnailEntry(url, false);
 	}
 
 	#isCurrent(contextKey: string, generation: number, controller: AbortController): boolean {
@@ -714,28 +749,54 @@ function mergeTimelineRanges(ranges: readonly StoredTimelineRange[]): StoredTime
 	return merged;
 }
 
+function mergeTimelineEvent(previous: RecordingEvent, event: RecordingEvent): RecordingEvent {
+	return {
+		...previous,
+		...event,
+		thumbnail_url: event.thumbnail_url ?? previous.thumbnail_url,
+		thumbnail_blob: event.thumbnail_blob ?? previous.thumbnail_blob,
+		attachments: event.attachments?.length ? event.attachments : previous.attachments
+	};
+}
+
 function mergeTimelineEvents(
 	current: readonly RecordingEvent[],
 	incoming: readonly RecordingEvent[]
 ): RecordingEvent[] {
-	const byKey = new Map<string, RecordingEvent>();
-	for (const event of [...current, ...incoming]) {
-		const key = `${event.source_id ?? event.source}:${event.id}`;
-		const previous = byKey.get(key);
-		byKey.set(
-			key,
-			previous
-				? {
-						...previous,
-						...event,
-						thumbnail_url: event.thumbnail_url ?? previous.thumbnail_url,
-						thumbnail_blob: event.thumbnail_blob ?? previous.thumbnail_blob,
-						attachments: event.attachments?.length ? event.attachments : previous.attachments
-					}
-				: event
-		);
+	if (incoming.length === 0) {
+		return current.length > MAX_EVENTS
+			? current.slice(0, MAX_EVENTS)
+			: (current as RecordingEvent[]);
 	}
-	return [...byKey.values()]
+	const incomingByKey = new Map<string, RecordingEvent>();
+	for (const event of incoming) {
+		const key = `${event.source_id ?? event.source}:${event.id}`;
+		const previous = incomingByKey.get(key);
+		incomingByKey.set(key, previous ? mergeTimelineEvent(previous, event) : event);
+	}
+	// ponytail: Update existing events in place without re-sorting when no new timestamps arrive.
+	if (current.length > 0) {
+		const next = current.slice();
+		let needsResort = false;
+		for (let index = 0; index < next.length; index += 1) {
+			const previous = next[index];
+			const key = `${previous.source_id ?? previous.source}:${previous.id}`;
+			const update = incomingByKey.get(key);
+			if (!update) continue;
+			incomingByKey.delete(key);
+			const merged = mergeTimelineEvent(previous, update);
+			if (merged.start_time_ms !== previous.start_time_ms) needsResort = true;
+			next[index] = merged;
+		}
+		if (incomingByKey.size === 0 && !needsResort) {
+			return next.length > MAX_EVENTS ? next.slice(0, MAX_EVENTS) : next;
+		}
+		for (const added of incomingByKey.values()) next.push(added);
+		return next
+			.toSorted((left, right) => right.start_time_ms - left.start_time_ms)
+			.slice(0, MAX_EVENTS);
+	}
+	return [...incomingByKey.values()]
 		.toSorted((left, right) => right.start_time_ms - left.start_time_ms)
 		.slice(0, MAX_EVENTS);
 }
