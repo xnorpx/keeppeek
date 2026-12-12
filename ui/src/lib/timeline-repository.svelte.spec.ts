@@ -39,22 +39,24 @@ describe('TimelineRepository', () => {
 	it('publishes pages immediately and queries only missing aligned windows', async () => {
 		const calls: StoredTimelineQueryOptions[] = [];
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push(options);
-				const page: StoredTimelineResult = {
-					ranges: [
-						{
-							sourceId: 'front-door',
-							streamId: 'main',
-							startMs: options.startMs,
-							endMs: options.endMs
-						}
-					],
-					events: []
-				};
-				options.onPage?.(page);
-				return page;
-			})
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push(options);
+					const page: StoredTimelineResult = {
+						ranges: [
+							{
+								sourceId: 'front-door',
+								streamId: 'main',
+								startMs: options.startMs,
+								endMs: options.endMs
+							}
+						],
+						events: []
+					};
+					options.onPage?.(page);
+					return page;
+				}
+			)
 		};
 		const repository = new TimelineRepository(client);
 
@@ -85,15 +87,17 @@ describe('TimelineRepository', () => {
 		const timelineCalls: StoredTimelineQueryOptions[] = [];
 		const eventCalls: EventMetadataSearchOptions[] = [];
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				timelineCalls.push(options);
-				const result: StoredTimelineResult = {
-					ranges: [{ sourceId: 'front-door', streamId: 'main', startMs: 100, endMs: 200 }],
-					events: []
-				};
-				options.onPage?.(result);
-				return result;
-			}),
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					timelineCalls.push(options);
+					const result: StoredTimelineResult = {
+						ranges: [{ sourceId: 'front-door', streamId: 'main', startMs: 100, endMs: 200 }],
+						events: []
+					};
+					options.onPage?.(result);
+					return result;
+				}
+			),
 			searchEventMetadata: vi.fn(async (options: EventMetadataSearchOptions) => {
 				eventCalls.push(options);
 				return {
@@ -167,10 +171,12 @@ describe('TimelineRepository', () => {
 	it('uses prefetch hysteresis instead of querying each crossed bucket', async () => {
 		const calls: Array<[number, number]> = [];
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push([options.startMs, options.endMs]);
-				return { ranges: [], events: [] };
-			})
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push([options.startMs, options.endMs]);
+					return { ranges: [], events: [] };
+				}
+			)
 		};
 		const repository = new TimelineRepository(client);
 		const window = {
@@ -195,10 +201,12 @@ describe('TimelineRepository', () => {
 	it('clamps aligned prefetch to the selected recording day', async () => {
 		const calls: Array<[number, number]> = [];
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push([options.startMs, options.endMs]);
-				return emptyResult;
-			})
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push([options.startMs, options.endMs]);
+					return emptyResult;
+				}
+			)
 		};
 		const repository = new TimelineRepository(client);
 
@@ -275,18 +283,20 @@ describe('TimelineRepository', () => {
 			]
 		};
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push(options);
-				if (options.includeAttachments) {
-					return {
-						ranges: [],
-						events: [{ ...event, revision: 1, thumbnail_url: 'blob:person-1' }]
-					};
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push(options);
+					if (options.includeAttachments) {
+						return {
+							ranges: [],
+							events: [{ ...event, revision: 1, thumbnail_url: 'blob:person-1' }]
+						};
+					}
+					const result = { ranges: [], events: [event] };
+					options.onPage?.(result);
+					return result;
 				}
-				const result = { ranges: [], events: [event] };
-				options.onPage?.(result);
-				return result;
-			})
+			)
 		};
 		const repository = new TimelineRepository(client, {
 			get: async () => null,
@@ -347,15 +357,17 @@ describe('TimelineRepository', () => {
 			]
 		};
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				if (options.includeAttachments) {
-					return {
-						ranges: [],
-						events: [{ ...event, revision: 1, thumbnail_url: 'blob:person-1' }]
-					};
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					if (options.includeAttachments) {
+						return {
+							ranges: [],
+							events: [{ ...event, revision: 1, thumbnail_url: 'blob:person-1' }]
+						};
+					}
+					return { ranges: [], events: [event] };
 				}
-				return { ranges: [], events: [event] };
-			})
+			)
 		};
 		const repository = new TimelineRepository(client, {
 			get: async () => null,
@@ -386,20 +398,22 @@ describe('TimelineRepository', () => {
 	it('retains rendered data but reloads coverage after reconnect revalidation', async () => {
 		let calls = 0;
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls += 1;
-				return {
-					ranges: [
-						{
-							sourceId: 'front-door',
-							streamId: 'main',
-							startMs: options.startMs,
-							endMs: options.endMs
-						}
-					],
-					events: []
-				};
-			})
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls += 1;
+					return {
+						ranges: [
+							{
+								sourceId: 'front-door',
+								streamId: 'main',
+								startMs: options.startMs,
+								endMs: options.endMs
+							}
+						],
+						events: []
+					};
+				}
+			)
 		};
 		const repository = new TimelineRepository(client);
 		const request = {
@@ -448,16 +462,18 @@ describe('TimelineRepository', () => {
 		};
 		const diskGet = vi.fn(async () => null);
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push(options);
-				if (options.includeAttachments) {
-					return {
-						ranges: [],
-						events: [{ ...event, revision: 1, thumbnail_url: 'blob:instant-snap-1' }]
-					};
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push(options);
+					if (options.includeAttachments) {
+						return {
+							ranges: [],
+							events: [{ ...event, revision: 1, thumbnail_url: 'blob:instant-snap-1' }]
+						};
+					}
+					return { ranges: [], events: [event] };
 				}
-				return { ranges: [], events: [event] };
-			})
+			)
 		};
 		const repository = new TimelineRepository(client, {
 			get: diskGet,
@@ -497,38 +513,40 @@ describe('TimelineRepository', () => {
 	it('skips thumbnail fetches when image_availability is unavailable', async () => {
 		const calls: StoredTimelineQueryOptions[] = [];
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push(options);
-				return {
-					ranges: [],
-					events: [
-						{
-							id: 'unavail-1',
-							source_id: 'front-door',
-							source: 'camera' as const,
-							kind: 'person',
-							start_time_ms: 150,
-							end_time_ms: 150,
-							confidence: 0.9,
-							bbox: null,
-							zone: null,
-							thumbnail_url: null,
-							canonical_attachment_id: 'thumb-1',
-							image_availability: 'unavailable' as const,
-							attachments: [
-								{
-									id: 'thumb-1',
-									type: 'thumbnail',
-									content_type: 'image/jpeg',
-									byte_length: 100,
-									ordinal: 0,
-									timestamp_ms: 150
-								}
-							]
-						}
-					]
-				};
-			})
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push(options);
+					return {
+						ranges: [],
+						events: [
+							{
+								id: 'unavail-1',
+								source_id: 'front-door',
+								source: 'camera' as const,
+								kind: 'person',
+								start_time_ms: 150,
+								end_time_ms: 150,
+								confidence: 0.9,
+								bbox: null,
+								zone: null,
+								thumbnail_url: null,
+								canonical_attachment_id: 'thumb-1',
+								image_availability: 'unavailable' as const,
+								attachments: [
+									{
+										id: 'thumb-1',
+										type: 'thumbnail',
+										content_type: 'image/jpeg',
+										byte_length: 100,
+										ordinal: 0,
+										timestamp_ms: 150
+									}
+								]
+							}
+						]
+					};
+				}
+			)
 		};
 		const repository = new TimelineRepository(client, {
 			get: async () => null,
@@ -563,33 +581,35 @@ describe('TimelineRepository', () => {
 			timestamp_ms: 150
 		};
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				calls.push(options);
-				if (options.includeAttachments) {
-					return {
-						ranges: [],
-						events: [
-							{
-								id: 'hit-1',
-								source_id: 'front-door',
-								revision: 2,
-								source: 'camera' as const,
-								kind: 'person',
-								start_time_ms: 150,
-								end_time_ms: 150,
-								confidence: null,
-								bbox: null,
-								zone: null,
-								thumbnail_url: 'blob:hit-1',
-								canonical_attachment_id: 'ingest-0',
-								image_availability: 'available' as const,
-								attachments: [canonicalAttachment]
-							}
-						]
-					};
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					calls.push(options);
+					if (options.includeAttachments) {
+						return {
+							ranges: [],
+							events: [
+								{
+									id: 'hit-1',
+									source_id: 'front-door',
+									revision: 2,
+									source: 'camera' as const,
+									kind: 'person',
+									start_time_ms: 150,
+									end_time_ms: 150,
+									confidence: null,
+									bbox: null,
+									zone: null,
+									thumbnail_url: 'blob:hit-1',
+									canonical_attachment_id: 'ingest-0',
+									image_availability: 'available' as const,
+									attachments: [canonicalAttachment]
+								}
+							]
+						};
+					}
+					return { ranges: [], events: [] };
 				}
-				return { ranges: [], events: [] };
-			}),
+			),
 			searchEventMetadata: vi.fn(async (_options: EventMetadataSearchOptions) => ({
 				hits: [
 					{
@@ -676,23 +696,26 @@ describe('TimelineRepository', () => {
 			]
 		}));
 		const client = {
-			queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-				if (options.includeAttachments) {
-					attachmentCalls.push(options);
-					const matched = events.filter(
-						(event) => event.start_time_ms >= options.startMs && event.start_time_ms < options.endMs
-					);
-					return {
-						ranges: [],
-						events: matched.map((event) => ({
-							...event,
-							revision: 1,
-							thumbnail_url: `blob:${event.id}`
-						}))
-					};
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					if (options.includeAttachments) {
+						attachmentCalls.push(options);
+						const matched = events.filter(
+							(event) =>
+								event.start_time_ms >= options.startMs && event.start_time_ms < options.endMs
+						);
+						return {
+							ranges: [],
+							events: matched.map((event) => ({
+								...event,
+								revision: 1,
+								thumbnail_url: `blob:${event.id}`
+							}))
+						};
+					}
+					return { ranges: [], events };
 				}
-				return { ranges: [], events };
-			})
+			)
 		};
 		const repository = new TimelineRepository(client, {
 			get: async () => null,
@@ -776,21 +799,23 @@ describe('TimelineRepository', () => {
 				}
 			];
 			const client = {
-				queryStoredTimeline: vi.fn(async (options: StoredTimelineQueryOptions) => {
-					if (options.includeAttachments) {
-						attachmentCalls.push(options);
-						const matched = events.filter((event) => options.eventTypes?.includes(event.kind));
-						return {
-							ranges: [],
-							events: matched.map((event) => ({
-								...event,
-								revision: 1,
-								thumbnail_url: `blob:${event.id}`
-							}))
-						};
+				queryStoredTimeline: vi.fn(
+					async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+						if (options.includeAttachments) {
+							attachmentCalls.push(options);
+							const matched = events.filter((event) => options.eventTypes?.includes(event.kind));
+							return {
+								ranges: [],
+								events: matched.map((event) => ({
+									...event,
+									revision: 1,
+									thumbnail_url: `blob:${event.id}`
+								}))
+							};
+						}
+						return { ranges: [], events };
 					}
-					return { ranges: [], events };
-				})
+				)
 			};
 			const repository = new TimelineRepository(client, {
 				get: async () => null,
@@ -821,4 +846,187 @@ describe('TimelineRepository', () => {
 			}
 		}
 	);
+
+	it('evicts decoded thumbnails across large timelines without repeated event scans', async () => {
+		const events = Array.from({ length: 4_000 }, (_, index) => ({
+			id: `ev-${index}`,
+			source_id: 'front-door',
+			source: 'camera' as const,
+			kind: 'person',
+			start_time_ms: 100_000 - index,
+			end_time_ms: 100_000 - index,
+			confidence: 0.9,
+			bbox: null,
+			zone: null,
+			thumbnail_url: index < 30 ? `blob:ev-${index}` : null,
+			canonical_attachment_id: `thumb-${index}`,
+			image_availability: 'available' as const,
+			attachments: [
+				{
+					id: `thumb-${index}`,
+					type: 'thumbnail',
+					content_type: 'image/jpeg',
+					byte_length: 2 * 1_048_576,
+					ordinal: 0,
+					timestamp_ms: 100_000 - index
+				}
+			]
+		}));
+		const releaseObjectUrl = vi.fn();
+		const client = {
+			releaseObjectUrl,
+			queryStoredTimeline: vi.fn(async () => ({ ranges: [], events }))
+		};
+		const repository = new TimelineRepository(client, {
+			get: async () => null,
+			put: async () => undefined
+		});
+
+		try {
+			const started = performance.now();
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 90_000,
+				endMs: 101_000,
+				bucketMs: 100,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			const elapsedMs = performance.now() - started;
+			const activeUrls = repository.events.filter((event) => event.thumbnail_url !== null);
+			expect(activeUrls).toHaveLength(12);
+			expect(releaseObjectUrl).toHaveBeenCalledTimes(18);
+			expect(elapsedMs).toBeLessThan(1_000);
+		} finally {
+			repository.dispose();
+		}
+	});
+
+	it('updates existing event thumbnails in place while keeping chronological merge order', async () => {
+		let callCount = 0;
+		const client = {
+			queryStoredTimeline: vi.fn(
+				async (options: StoredTimelineQueryOptions): Promise<StoredTimelineResult> => {
+					callCount += 1;
+					if (options.includeAttachments) {
+						return {
+							ranges: [],
+							events: [
+								{
+									id: 'ev-2',
+									source_id: 'front-door',
+									source: 'camera' as const,
+									kind: 'person',
+									start_time_ms: 200,
+									end_time_ms: 210,
+									confidence: 0.9,
+									bbox: null,
+									zone: null,
+									thumbnail_url: 'blob:ev-2',
+									canonical_attachment_id: 'thumb-2',
+									image_availability: 'available' as const,
+									attachments: []
+								}
+							]
+						};
+					}
+					return {
+						ranges: [{ sourceId: 'front-door', streamId: 'main', startMs: 100, endMs: 400 }],
+						events:
+							callCount === 1
+								? [
+										{
+											id: 'ev-3',
+											source_id: 'front-door',
+											source: 'camera' as const,
+											kind: 'person',
+											start_time_ms: 300,
+											end_time_ms: 310,
+											confidence: 0.9,
+											bbox: null,
+											zone: null,
+											thumbnail_url: null,
+											canonical_attachment_id: null,
+											attachments: []
+										},
+										{
+											id: 'ev-2',
+											source_id: 'front-door',
+											source: 'camera' as const,
+											kind: 'person',
+											start_time_ms: 200,
+											end_time_ms: 210,
+											confidence: 0.9,
+											bbox: null,
+											zone: null,
+											thumbnail_url: null,
+											canonical_attachment_id: 'thumb-2',
+											image_availability: 'available' as const,
+											attachments: [
+												{
+													id: 'thumb-2',
+													type: 'thumbnail' as const,
+													content_type: 'image/jpeg',
+													byte_length: 128,
+													ordinal: 0,
+													timestamp_ms: 200
+												}
+											]
+										}
+									]
+								: [
+										{
+											id: 'ev-4',
+											source_id: 'front-door',
+											source: 'camera' as const,
+											kind: 'vehicle',
+											start_time_ms: 350,
+											end_time_ms: 360,
+											confidence: 0.8,
+											bbox: null,
+											zone: null,
+											thumbnail_url: null,
+											canonical_attachment_id: null,
+											attachments: []
+										}
+									]
+					};
+				}
+			)
+		};
+		const repository = new TimelineRepository(client, {
+			get: async () => null,
+			put: async () => undefined
+		});
+
+		try {
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 100,
+				endMs: 350,
+				bucketMs: 50,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			await vi.waitFor(() =>
+				expect(repository.events.find((event) => event.id === 'ev-2')?.thumbnail_url).toBe(
+					'blob:ev-2'
+				)
+			);
+			await repository.loadWindow({
+				sourceIds: ['front-door'],
+				startMs: 350,
+				endMs: 450,
+				bucketMs: 50,
+				prefetchMs: 0,
+				viewportExtentPx: 600
+			});
+			expect(repository.events.map((event) => event.id)).toEqual(['ev-4', 'ev-3', 'ev-2']);
+			expect(repository.events.find((event) => event.id === 'ev-2')?.thumbnail_url).toBe(
+				'blob:ev-2'
+			);
+		} finally {
+			repository.dispose();
+		}
+	});
 });
