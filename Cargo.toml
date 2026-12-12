@@ -97,7 +97,6 @@ license = "AGPL-3.0-only"
 authors = ["xnorpx <xnorpx@outlook.com>"]
 description = "Local-first network video recorder and WebRTC media gateway for IP cameras"
 repository = "https://github.com/xnorpx/keeppeek"
-homepage = "https://xnorpx.github.io/keeppeek/"
 documentation = "https://xnorpx.github.io/keeppeek/"
 readme = "README.md"
 keywords = ["nvr", "ip-camera", "rtsp", "webrtc", "video-surveillance"]
@@ -350,6 +349,8 @@ use_self = "deny"
 
 [profile.dev]
 # https://doc.rust-lang.org/cargo/reference/profiles.html#dev
+# Optimization level 1 keeps macOS debug __eh_frame sections within ld's 16 MiB compact unwind limit.
+opt-level = 1
 # Line-tables-only reduces debug info size and speeds up linking.
 debug = "line-tables-only"
 # Split debuginfo to reduce link times on Windows.

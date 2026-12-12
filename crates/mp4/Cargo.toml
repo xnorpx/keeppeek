@@ -6,7 +6,6 @@ edition = "2024"
 description = "MP4 reader and writer library in Rust."
 documentation = "https://docs.rs/mp4"
 readme = "README.md"
-homepage = "https://github.com/alfg/mp4-rust"
 repository = "https://github.com/alfg/mp4-rust"
 keywords = ["mp4", "iso-mp4", "isobmff", "video", "multimedia"]
 license = "MIT"

@@ -145,7 +145,7 @@ pub use onvif::CompressionType;
 
 /// Configuration options controlling how depacketized frames are formatted.
 ///
-/// Supplied via [`SetupOptions::frame_format`](crate::client::SetupOptions::frame_format).
+/// Supplied via [`Depacketizer::set_frame_format`].
 ///
 /// This controls codec-specific framing (e.g. H.26x NAL unit framing, AAC
 /// framing) and parameter set insertion. Each codec picks out the knobs
@@ -206,7 +206,7 @@ pub enum ParameterSetInsertion {
     Never,
 }
 
-/// An item yielded from [`crate::client::Demuxed`]'s [`futures::stream::Stream`] impl.
+/// An item yielded from [`crate::client::core::Event::CodecItem`].
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CodecItem {
@@ -647,7 +647,7 @@ impl AudioFrame {
     }
 
     /// Returns the frame data in a format that depends on the [`FrameFormat`] set via
-    /// [`crate::client::SetupOptions::frame_format`].
+    /// [`Depacketizer::set_frame_format`].
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
@@ -823,7 +823,7 @@ impl VideoFrame {
     /// Returns the data in a codec-specific format.
     ///
     /// The framing depends on the [`FrameFormat`] set via
-    /// [`crate::client::SetupOptions::frame_format`]:
+    /// [`Depacketizer::set_frame_format`]:
     ///
     /// * [`h26x::Framing::FourByteLength`] (default): each NAL is encoded as a
     ///   `u32` length in big-endian format followed by the NAL contents.

@@ -31,7 +31,7 @@ enum Command {
     Events(events::Cli),
     /// Replay a sanitized camera-repro fixture over loopback RTSP, HTTP, and Baichuan.
     Replay(replay::Cli),
-    /// Read-only Baichuan probe for Reolink battery info, stream catalog, and <HaCfg> webhook support.
+    /// Read-only Baichuan probe for Reolink battery info, stream catalog, and `<HaCfg>` webhook support.
     ProbeReolink(reolink_probe::Cli),
     /// Inspect or configure Reolink PIR, AI person detection, and SMTP push eventing over Baichuan.
     ConfigureReolinkPush(reolink_probe::PushCli),

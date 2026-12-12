@@ -130,7 +130,7 @@ impl<R: Read> Multipart<R> {
 
     /// Get a builder type for saving the files in this request to the filesystem.
     ///
-    /// See [`SaveBuilder`](save/struct.SaveBuilder.html) for more information.
+    /// See [`SaveBuilder`] for more information.
     pub fn save(&mut self) -> SaveBuilder<&mut Self> {
         SaveBuilder::new(self)
     }

@@ -6,7 +6,6 @@ license = "AGPL-3.0-only"
 authors = ["xnorpx <xnorpx@outlook.com>"]
 description = "Multi-executable A/B supervisor and update channels for KeepPeek and KeepPeek Vision"
 repository = "https://github.com/xnorpx/keeppeek"
-homepage = "https://xnorpx.github.io/keeppeek/"
 documentation = "https://xnorpx.github.io/keeppeek/"
 
 [[bin]]

@@ -14,14 +14,14 @@ impl<R> Decoder<R>
 where
     R: Read,
 {
-    pub fn new(source: R) -> Decoder<R> {
-        Decoder {
+    pub const fn new(source: R) -> Self {
+        Self {
             source,
             remaining_chunks_size: None,
         }
     }
 
-    pub fn remaining_chunks_size(&self) -> Option<usize> {
+    pub const fn remaining_chunks_size(&self) -> Option<usize> {
         self.remaining_chunks_size
     }
 
@@ -29,11 +29,11 @@ where
         self.source
     }
 
-    pub fn get_ref(&self) -> &R {
+    pub const fn get_ref(&self) -> &R {
         &self.source
     }
 
-    pub fn get_mut(&mut self) -> &mut R {
+    pub const fn get_mut(&mut self) -> &mut R {
         &mut self.source
     }
 

@@ -18,21 +18,21 @@ impl<W> Encoder<W>
 where
     W: Write,
 {
-    pub fn new(output: W) -> Encoder<W> {
+    pub fn new(output: W) -> Self {
         Self::with_flush_after_write(output)
     }
 
-    pub fn get_ref(&self) -> &W {
+    pub const fn get_ref(&self) -> &W {
         &self.output
     }
 
-    pub fn get_mut(&mut self) -> &mut W {
+    pub const fn get_mut(&mut self) -> &mut W {
         &mut self.output
     }
 
-    pub fn with_chunks_size(output: W, chunks: usize) -> Encoder<W> {
+    pub fn with_chunks_size(output: W, chunks: usize) -> Self {
         let chunks_size = chunks.min(MAX_CHUNK_SIZE);
-        let mut encoder = Encoder {
+        let mut encoder = Self {
             output,
             chunks_size,
             buffer: vec![0; MAX_HEADER_SIZE],
@@ -42,8 +42,8 @@ where
         encoder
     }
 
-    pub fn with_flush_after_write(output: W) -> Encoder<W> {
-        let mut encoder = Encoder {
+    pub fn with_flush_after_write(output: W) -> Self {
+        let mut encoder = Self {
             output,
             chunks_size: 8192,
             buffer: vec![0; MAX_HEADER_SIZE],
@@ -57,11 +57,11 @@ where
         self.buffer.truncate(MAX_HEADER_SIZE);
     }
 
-    fn is_buffer_empty(&self) -> bool {
+    const fn is_buffer_empty(&self) -> bool {
         self.buffer.len() == MAX_HEADER_SIZE
     }
 
-    fn buffer_len(&self) -> usize {
+    const fn buffer_len(&self) -> usize {
         self.buffer.len() - MAX_HEADER_SIZE
     }
 

@@ -5,15 +5,11 @@ authors = ["Chris Bruce <chris@lumeo.com>"]
 edition = "2024"
 license = "MIT"
 
-[package.metadata.cargo-machete]
-ignored = ["xml-rs"]
-
 [lints]
 workspace = true
 
 [dependencies]
 transport = { path = "../transport" }
-xml-rs = "1.0.0"
 xsd-types = { path = "../xsd-types" }
 
 # xsd

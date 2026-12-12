@@ -130,7 +130,7 @@ fn emit_redacted_report(
 
 #[derive(Debug, Args)]
 pub struct PushCli {
-    /// Configuration file containing the camera, secrets, and [camera_ingest] settings.
+    /// Configuration file containing the camera, secrets, and `[camera_ingest]` settings.
     #[arg(
         short,
         long,
