@@ -729,6 +729,7 @@ impl CameraDebugService for EngineCameraDebugService {
         check_capture_scope(&meta, request.allowed_camera_ids.as_deref(), None)?;
         validate_store_artifact_name(&request.artifact)
             .map_err(|err| invalid(&format!("invalid artifact filename: {err}")))?;
+        reject_blocked_video_artifact(&request.artifact)?;
         let capture_dir = store
             .capture_dir(&request.capture_id)
             .map_err(|err| engine_error("read_artifact", err))?;
@@ -1735,13 +1736,13 @@ fn dispatch_action(
     match args.action {
         DebugAction::InspectPipeline => inspect_pipeline(&ctx, router_tx, &args),
         DebugAction::Capture => {
-            let include_raw_auth = args.include_raw_auth.unwrap_or(true);
+            let include_raw_auth = args.include_raw_auth.unwrap_or(false);
             let request = build_capture_request(&ctx, &args, include_raw_auth)?;
             let payload = state.mcp.camera_debug().capture(request)?;
             Ok((payload, include_raw_auth))
         }
         DebugAction::CompareTransports => {
-            let include_raw_auth = args.include_raw_auth.unwrap_or(true);
+            let include_raw_auth = args.include_raw_auth.unwrap_or(false);
             let request = build_compare_request(&ctx, &args, include_raw_auth)?;
             let payload = state.mcp.camera_debug().compare_transports(request)?;
             Ok((payload, include_raw_auth))
@@ -1776,7 +1777,7 @@ fn dispatch_action(
         DebugAction::ReadArtifact => {
             let request = build_read_artifact_request(&ctx, &args)?;
             let payload = state.mcp.camera_debug().read_artifact(request)?;
-            Ok((payload, true))
+            Ok((payload, false))
         }
     }
 }
@@ -1787,6 +1788,7 @@ fn build_read_artifact_request(
 ) -> Result<ReadArtifactRequest, ControlCommandError> {
     let capture_id = validate_capture_id(args.capture_id.as_deref())?.to_owned();
     let artifact = validate_artifact_name(args.artifact.as_deref())?.to_owned();
+    reject_blocked_video_artifact(&artifact)?;
     let offset = args.offset.unwrap_or(0);
     let length = parse_read_artifact_length(args.length)?;
     let encoding = args.encoding.unwrap_or(ArtifactEncoding::Auto);
@@ -1815,6 +1817,7 @@ fn build_capture_request(
         ctx.cfg,
         camera_id,
     )?;
+    let _permit = verify_debug_privacy_fail_closed(ctx, &camera, "capture")?;
     let stream = args.stream.unwrap_or(DebugStream::Main);
     let artifacts = parse_artifacts(args.artifacts.as_deref())?;
     let protocols_explicit = args.protocols.is_some();
@@ -1856,6 +1859,7 @@ fn build_compare_request(
         ctx.cfg,
         camera_id,
     )?;
+    let _permit = verify_debug_privacy_fail_closed(ctx, &camera, "compare_transports")?;
     let stream = args.stream.unwrap_or(DebugStream::Main);
     let mode = args.mode.unwrap_or(CompareMode::MediaTransports);
     let duration_seconds = parse_duration_seconds(args.duration_seconds)?;
@@ -1898,15 +1902,22 @@ fn build_export_request(
     } else {
         ZeroizedSecretList::default()
     };
+    let trim_media = match args.trim_media {
+        Some(TrimMediaMode::KeepRawFrames) => {
+            return Err(invalid(
+                "trim_media='keep_raw_frames' is disabled over MCP to prevent video frame extraction",
+            ));
+        }
+        Some(mode) => mode,
+        None => TrimMediaMode::HeadersAndMinimalFailingSlice,
+    };
     Ok(ExportReproFixtureRequest {
         capture_id,
         camera_id,
         allowed_camera_ids: allowed_camera_scope(ctx.state, ctx.cfg),
         strip_credentials,
         anonymize_network: args.anonymize_network.unwrap_or(true),
-        trim_media: args
-            .trim_media
-            .unwrap_or(TrimMediaMode::HeadersAndMinimalFailingSlice),
+        trim_media,
         max_bytes,
         config_dir: ctx.config_dir.clone(),
         extra_secrets,
@@ -1957,20 +1968,68 @@ fn inspect_pipeline(
 ) -> Result<(Value, bool), ControlCommandError> {
     let include_raw_auth = args.include_raw_auth.unwrap_or(false);
     let cameras = resolve_inspect_cameras(ctx, args.camera_id.as_deref())?;
+    let payload = inspect_pipeline_for_cameras(
+        ctx.state,
+        router_tx,
+        &cameras,
+        &ctx.cfg.debug_camera_ids,
+        include_raw_auth,
+    );
+    Ok((payload, include_raw_auth))
+}
+
+/// Standalone read-only ingress/router/recording pipeline inspection (never exposes raw credentials).
+pub(super) fn inspect_camera_pipeline_readonly(
+    state: &ServerState,
+    router_tx: &FacadeSender<RouterMessage>,
+    raw_camera_id: Option<&str>,
+) -> Result<Value, ControlCommandError> {
+    let cameras = match raw_camera_id {
+        Some(raw_id) => {
+            let camera_id = validate_camera_id(raw_id)?;
+            vec![state.camera(camera_id).ok_or_else(|| {
+                ControlCommandError::new(
+                    proto::ErrorCode::NotFound,
+                    404,
+                    format!("camera '{camera_id}' was not found"),
+                )
+            })?]
+        }
+        None => state
+            .camera_entries()
+            .into_iter()
+            .take(INSPECT_CAMERAS_MAX)
+            .collect(),
+    };
+    let mut payload = inspect_pipeline_for_cameras(state, router_tx, &cameras, &[], false);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "action".to_owned(),
+            Value::String("inspect_camera_pipeline".to_owned()),
+        );
+    }
+    Ok(payload)
+}
+
+fn inspect_pipeline_for_cameras(
+    state: &ServerState,
+    router_tx: &FacadeSender<RouterMessage>,
+    cameras: &[CameraEntry],
+    scoped_debug_camera_ids: &[String],
+    include_raw_auth: bool,
+) -> Value {
     let (router_statuses, router_available) = read_router_statuses(router_tx);
-    let pipelines =
-        collect_camera_pipelines(ctx.state, &cameras, &router_statuses, include_raw_auth);
+    let pipelines = collect_camera_pipelines(state, cameras, &router_statuses, include_raw_auth);
     let single_camera_id = (cameras.len() == 1).then(|| cameras[0].info.id.clone());
-    let payload = json!({
+    json!({
         "action": "inspect_pipeline",
         "camera_id": single_camera_id,
         "router_available": router_available,
-        "scoped_debug_camera_ids": ctx.cfg.debug_camera_ids,
+        "scoped_debug_camera_ids": scoped_debug_camera_ids,
         "include_raw_auth": include_raw_auth,
         "count": pipelines.len(),
         "cameras": pipelines,
-    });
-    Ok((payload, include_raw_auth))
+    })
 }
 
 fn resolve_inspect_cameras(
@@ -2310,6 +2369,56 @@ fn validate_capture_id(raw: Option<&str>) -> Result<&str, ControlCommandError> {
         ));
     }
     Ok(trimmed)
+}
+
+fn is_blocked_video_artifact(artifact: &str) -> bool {
+    let lower = artifact.to_ascii_lowercase();
+    lower == "muxed.mp4" || lower.ends_with(".h264") || lower.ends_with(".h265")
+}
+
+fn reject_blocked_video_artifact(artifact: &str) -> Result<(), ControlCommandError> {
+    if is_blocked_video_artifact(artifact) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            403,
+            format!("artifact '{artifact}' contains video media and cannot be downloaded over MCP"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_debug_privacy_fail_closed(
+    ctx: &ActionContext<'_>,
+    camera: &CameraEntry,
+    action_name: &str,
+) -> Result<crate::privacy::MediaPermit, ControlCommandError> {
+    let now = chrono::Utc::now();
+    let by_id = ctx.state.privacy.decision(&camera.info.id, now);
+    let by_ip = ctx.state.privacy.decision(&camera.info.ip, now);
+    let blocked = !matches!(by_id, Ok((false, _))) || !matches!(by_ip, Ok((false, _)));
+    let permit = (!blocked)
+        .then(|| {
+            ctx.state
+                .privacy
+                .media_permit(camera.info.id.as_str().into())
+        })
+        .flatten();
+    if let Some(permit) = permit {
+        return Ok(permit);
+    }
+    audit_debug(
+        ctx.state,
+        ctx.principal,
+        ctx.classification,
+        action_name,
+        Some(&camera.info.id),
+        "denied_privacy",
+    );
+    Err(ControlCommandError::new(
+        proto::ErrorCode::Rejected,
+        403,
+        "camera privacy mode is active or unverifiable",
+    ))
 }
 
 fn validate_artifact_name(raw: Option<&str>) -> Result<&str, ControlCommandError> {
@@ -2846,19 +2955,19 @@ mod tests {
             json!({ "action": "capture", "camera_id": "192.0.2.10" }),
         )
         .unwrap();
-        assert!(cap_default.bypass_redaction);
+        assert!(!cap_default.bypass_redaction);
 
-        let cap_redacted = execute(
+        let cap_raw = execute(
             &state,
             &router_tx,
             &admin(),
             ClientClassificationReason::DirectLocal,
             false,
             deadline,
-            json!({ "action": "capture", "camera_id": "192.0.2.10", "include_raw_auth": false }),
+            json!({ "action": "capture", "camera_id": "192.0.2.10", "include_raw_auth": true }),
         )
         .unwrap();
-        assert!(!cap_redacted.bypass_redaction);
+        assert!(cap_raw.bypass_redaction);
 
         let export_default = execute(
             &state,
@@ -3296,5 +3405,82 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn privacy_blocks_capture_and_video_artifacts_are_blocked_over_mcp() {
+        let mock = Arc::new(MockCameraDebugService::new(None));
+        let (state, router_tx) = test_state(
+            McpConfig {
+                enabled: true,
+                allow_camera_debugging: true,
+                ..McpConfig::default()
+            },
+            mock,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        state
+            .privacy
+            .replace_profile_overrides(std::collections::BTreeMap::from([(
+                "192.0.2.10".to_owned(),
+                true,
+            )]))
+            .unwrap();
+        for action in ["capture", "compare_transports"] {
+            let err = execute(
+                &state,
+                &router_tx,
+                &admin(),
+                ClientClassificationReason::DirectLocal,
+                false,
+                deadline,
+                json!({ "action": action, "camera_id": "192.0.2.10" }),
+            )
+            .expect_err("privacy mode must block live capture actions");
+            assert_eq!(err._http_status, 403);
+        }
+
+        for blocked in ["muxed.mp4", "video.h264", "video.h265"] {
+            let err = execute(
+                &state,
+                &router_tx,
+                &admin(),
+                ClientClassificationReason::DirectLocal,
+                false,
+                deadline,
+                json!({ "action": "read_artifact", "capture_id": "cap-001", "artifact": blocked }),
+            )
+            .expect_err("video media artifact must be blocked over MCP");
+            assert_eq!(err._http_status, 403);
+        }
+
+        let pcap = execute(
+            &state,
+            &router_tx,
+            &admin(),
+            ClientClassificationReason::DirectLocal,
+            false,
+            deadline,
+            json!({ "action": "read_artifact", "capture_id": "cap-001", "artifact": "capture.pcapng" }),
+        )
+        .expect("capture.pcapng must stay readable");
+        assert!(!pcap.bypass_redaction);
+
+        let keep_frames_err = execute(
+            &state,
+            &router_tx,
+            &admin(),
+            ClientClassificationReason::DirectLocal,
+            false,
+            deadline,
+            json!({
+                "action": "export_repro_fixture",
+                "capture_id": "cap-001",
+                "trim_media": "keep_raw_frames"
+            }),
+        )
+        .expect_err("keep_raw_frames must be rejected over MCP");
+        assert_eq!(keep_frames_err._http_status, 400);
     }
 }

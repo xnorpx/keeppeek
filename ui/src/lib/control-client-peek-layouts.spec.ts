@@ -1,75 +1,68 @@
-import { create, type JsonObject } from '@bufbuild/protobuf';
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import { PeekLayoutControlClient } from './control-client-peek-layouts';
 import { duplicatePeekLayout } from './peek-layout';
-import { defaultPeekWallPreferences, wallDisplayToWire } from './peek-wall-preferences';
-import { StateEntrySchema, StateStoreResultSchema, type Ok, type Request } from './proto/webrtc_pb';
+import { defaultPeekWallPreferences } from './peek-wall-preferences';
+import {
+	PeekLayoutAudienceSchema,
+	PeekLayoutRegistrySchema,
+	PeekLayoutResultSchema,
+	PeekLayoutSchema,
+	PeekLayoutScope,
+	PeekLayoutTileSchema,
+	PeekWallDisplaySchema,
+	PeekWallMediaFit,
+	PeekWallStreamingMode,
+	PeekWallTileShape,
+	type Ok,
+	type Request
+} from './proto/webrtc_pb';
 
-const wireRegistry: JsonObject = {
-	schema_version: 1,
-	active_layout_id: 'default',
-	layouts: [
-		{
-			id: 'default',
-			name: 'All cameras',
-			scope: 'shared',
-			owner_id: 'server',
-			activity_focus: true,
-			tiles: [
-				{
-					camera_id: 'front-door',
-					column: 1,
-					row: 1,
-					column_span: 12,
-					row_span: 12,
-					pinned: true
-				}
-			]
-		},
-		{
-			id: 'front-entry',
-			name: 'Front entry',
-			scope: 'shared',
-			owner_id: 'server',
-			audience: {
-				everyone: false,
-				credential_ids: ['11111111-1111-4111-8111-111111111111']
-			},
-			activity_focus: false,
-			tiles: []
-		}
-	]
-};
+function makeProtoRegistry() {
+	return create(PeekLayoutRegistrySchema, {
+		schemaVersion: 1,
+		activeLayoutId: 'default',
+		layouts: [
+			create(PeekLayoutSchema, {
+				id: 'default',
+				name: 'All cameras',
+				scope: PeekLayoutScope.SHARED,
+				ownerId: 'server',
+				activityFocus: true,
+				tiles: [
+					create(PeekLayoutTileSchema, {
+						cameraId: 'front-door',
+						column: 1,
+						row: 1,
+						columnSpan: 12,
+						rowSpan: 12,
+						pinned: true
+					})
+				]
+			}),
+			create(PeekLayoutSchema, {
+				id: 'front-entry',
+				name: 'Front entry',
+				scope: PeekLayoutScope.SHARED,
+				ownerId: 'server',
+				audience: create(PeekLayoutAudienceSchema, {
+					everyone: false,
+					credentialIds: ['11111111-1111-4111-8111-111111111111']
+				}),
+				activityFocus: false,
+				tiles: []
+			})
+		]
+	});
+}
 
-const savedWireRegistry: JsonObject = {
-	...wireRegistry,
-	layouts: [
-		{
-			...(wireRegistry.layouts as JsonObject[])[0],
-			audience: { everyone: true, credential_ids: [] }
-		},
-		(wireRegistry.layouts as JsonObject[])[1]
-	]
-};
-
-function stateResult(
-	revision: bigint,
-	registry: JsonObject = wireRegistry
-): NonNullable<Ok['result']> {
+function layoutResult(revision: bigint, registry = makeProtoRegistry()): NonNullable<Ok['result']> {
 	return {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
-			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.peek-layouts',
-					key: 'registry',
-					schema: 'keeppeek.peek-layout-registry.v1',
-					value: registry,
-					revision,
-					ownerId: 'alice'
-				})
-			}
+		case: 'peekLayoutResult',
+		value: create(PeekLayoutResultSchema, {
+			revision,
+			registry,
+			ownerId: 'alice'
 		})
 	};
 }
@@ -77,12 +70,21 @@ function stateResult(
 describe('Peek layout control client', () => {
 	it('loads, duplicates, and saves display settings with their dashboard identity', async () => {
 		const preferences = { ...defaultPeekWallPreferences(), gapPx: 2, cornerRadiusPx: 0 };
-		const wire = structuredClone(wireRegistry);
-		(wire.layouts as JsonObject[])[0].display = wallDisplayToWire(preferences);
+		const proto = makeProtoRegistry();
+		proto.layouts[0].display = create(PeekWallDisplaySchema, {
+			version: 1,
+			tileShape: PeekWallTileShape.WIDESCREEN,
+			mediaFit: PeekWallMediaFit.CONTAIN,
+			streamingMode: PeekWallStreamingMode.SMART,
+			streamLimit: preferences.streamLimit,
+			keepAwake: preferences.keepAwake,
+			gapPx: preferences.gapPx,
+			cornerRadiusPx: preferences.cornerRadiusPx
+		});
 		const sent: Request['command'][] = [];
 		const client = new PeekLayoutControlClient(async (command) => {
 			sent.push(command);
-			return stateResult(7n, wire);
+			return layoutResult(7n, proto);
 		});
 		const registry = await client.get();
 		expect(registry.layouts[0].display).toEqual(preferences);
@@ -94,16 +96,16 @@ describe('Peek layout control client', () => {
 		expect(duplicate.layouts.at(-1)?.display).toEqual(preferences);
 		await client.save(duplicate);
 		const command = sent.at(-1);
-		if (command?.case !== 'stateStoreCommand' || command.value.action.case !== 'put') {
+		if (command?.case !== 'peekLayoutCommand' || command.value.action.case !== 'save') {
 			throw new Error('Expected a dashboard save');
 		}
-		const layouts = command.value.action.value.value?.layouts as JsonObject[];
-		expect(layouts[0].display).toEqual(wallDisplayToWire(preferences));
-		expect(layouts.at(-1)?.display).toEqual(wallDisplayToWire(preferences));
+		const layouts = command.value.action.value.registry?.layouts ?? [];
+		expect(layouts[0].display).toMatchObject({ gapPx: 2, cornerRadiusPx: 0 });
+		expect(layouts.at(-1)?.display).toMatchObject({ gapPx: 2, cornerRadiusPx: 0 });
 	});
 
-	it('gets and saves a revisioned principal registry through StateStore', async () => {
-		const responses = [stateResult(7n), stateResult(8n)];
+	it('gets and saves a revisioned principal registry through PeekLayoutCommand', async () => {
+		const responses = [layoutResult(7n), layoutResult(8n)];
 		const sent: Request['command'][] = [];
 		const client = new PeekLayoutControlClient(async (command) => {
 			sent.push(command);
@@ -151,18 +153,15 @@ describe('Peek layout control client', () => {
 		const saved = await client.save({ ...registry, activeLayoutId: 'default' });
 		expect(saved.revision).toBe('8');
 
-		expect(sent.map((command) => command.case)).toEqual(['stateStoreCommand', 'stateStoreCommand']);
+		expect(sent.map((command) => command.case)).toEqual(['peekLayoutCommand', 'peekLayoutCommand']);
 		const saveCommand = sent[1];
-		expect(saveCommand.case).toBe('stateStoreCommand');
-		if (saveCommand.case !== 'stateStoreCommand' || saveCommand.value.action.case !== 'put') {
-			throw new Error('expected Peek layout StateStore put command');
+		if (saveCommand.case !== 'peekLayoutCommand' || saveCommand.value.action.case !== 'save') {
+			throw new Error('expected PeekLayout save command');
 		}
-		expect(saveCommand.value.action.value).toMatchObject({
-			namespace: 'keeppeek.peek-layouts',
-			key: 'registry',
-			schema: 'keeppeek.peek-layout-registry.v1',
-			expectedRevision: 7n,
-			value: savedWireRegistry
+		expect(saveCommand.value.action.value.expectedRevision).toBe(7n);
+		expect(saveCommand.value.action.value.registry?.layouts[0].audience).toMatchObject({
+			everyone: true,
+			credentialIds: []
 		});
 	});
 });

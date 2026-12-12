@@ -64,55 +64,46 @@ async function startUser(page: Page, accessKey: string): Promise<void> {
 	}, accessKey);
 }
 
-async function measureQuery(page: Page, name: QueryName, key: string) {
-	return page.evaluate(
-		async ({ name, key }) => {
-			const controller = (window as BenchmarkWindow).accessBenchmark;
-			if (!controller) throw new Error('The benchmark page reloaded during measurement.');
-			const endMs = Date.now();
-			const run = async (): Promise<unknown> => {
-				switch (name) {
-					case 'grid_registry':
-						return controller.getPeekLayoutRegistry();
-					case 'notification_inbox':
-						return controller.getNotificationInbox();
-					case 'notification_history':
-						return controller.getNotificationHistory();
-					case 'wildcard_timeline_events':
-						return controller.queryStoredTimeline({
-							sourceIds: [],
-							startMs: endMs - 60_000,
-							endMs,
-							includeEvents: true,
-							includeAttachments: false
-						});
-					case 'recording_coverage': {
-						const response = await fetch('/recording-coverage', {
-							headers: { Authorization: `Bearer ${key}` },
-							signal: AbortSignal.timeout(5_000)
-						});
-						if (!response.ok) throw new Error(`Coverage returned ${response.status}`);
-						return response.json();
-					}
-				}
-			};
-			const durations: number[] = [];
-			const sizes: number[] = [];
-			for (let sample = 0; sample < 110; sample++) {
-				const started = performance.now();
-				const value = await run();
-				const elapsed = performance.now() - started;
-				if (sample < 10) continue;
-				durations.push(elapsed);
-				const json = JSON.stringify(value, (_key, item) =>
-					typeof item === 'bigint' ? item.toString() : item
-				);
-				sizes.push(new TextEncoder().encode(json).byteLength);
+async function measureQuery(page: Page, name: QueryName) {
+	return page.evaluate(async (queryName) => {
+		const controller = (window as BenchmarkWindow).accessBenchmark;
+		if (!controller) throw new Error('The benchmark page reloaded during measurement.');
+		const endMs = Date.now();
+		const run = async (): Promise<unknown> => {
+			switch (queryName) {
+				case 'grid_registry':
+					return controller.getPeekLayoutRegistry();
+				case 'notification_inbox':
+					return controller.getNotificationInbox();
+				case 'notification_history':
+					return controller.getNotificationHistory();
+				case 'wildcard_timeline_events':
+					return controller.queryStoredTimeline({
+						sourceIds: [],
+						startMs: endMs - 60_000,
+						endMs,
+						includeEvents: true,
+						includeAttachments: false
+					});
+				case 'recording_coverage':
+					return controller.getRecordingCoverage({});
 			}
-			return { name, durations, sizes };
-		},
-		{ name, key }
-	);
+		};
+		const durations: number[] = [];
+		const sizes: number[] = [];
+		for (let sample = 0; sample < 110; sample++) {
+			const started = performance.now();
+			const value = await run();
+			const elapsed = performance.now() - started;
+			if (sample < 10) continue;
+			durations.push(elapsed);
+			const json = JSON.stringify(value, (_key, item) =>
+				typeof item === 'bigint' ? item.toString() : item
+			);
+			sizes.push(new TextEncoder().encode(json).byteLength);
+		}
+		return { durations, sizes };
+	}, name);
 }
 
 async function measureUser(page: Page, accessKey: string) {
@@ -127,7 +118,7 @@ async function measureUser(page: Page, accessKey: string) {
 	const results = [];
 	try {
 		for (const name of queries) {
-			const { durations, sizes } = await measureQuery(page, name, accessKey);
+			const { durations, sizes } = await measureQuery(page, name);
 			durations.sort((left, right) => left - right);
 			sizes.sort((left, right) => left - right);
 			results.push({

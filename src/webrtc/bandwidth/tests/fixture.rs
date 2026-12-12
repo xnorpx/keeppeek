@@ -491,6 +491,45 @@ impl SharedFixture {
         )
     }
 
+    pub(super) fn subscribe_fixed_audio_data(
+        &mut self,
+        index: usize,
+        stream: StreamKind,
+    ) -> Result<api::SubscriptionResult, ControlHandlerError> {
+        let request = api::SubscribeMedia {
+            live_audio_preview_offset_ms: None,
+            subscription_id: format!("audio-data-{index}"),
+            source_session_id: format!("camera:camera-{index}"),
+            kind: api::MediaKind::Audio as i32,
+            requested_delivery_transport: api::DeliveryTransport::ReliableData as i32,
+            variant_id: stream.to_string(),
+            ..Default::default()
+        };
+        self.media.subscribe(
+            &self.session,
+            &request,
+            MediaSubscriptionPlan {
+                media_kind: api::MediaKind::Audio,
+                source_session_id: request.source_session_id.clone(),
+                camera_ip: camera_ip(index),
+                has_main_stream: true,
+                has_sub_stream: true,
+                recording_label: format!("camera-{index}"),
+                quality: match stream {
+                    StreamKind::Main => StreamQuality::High,
+                    StreamKind::Sub => StreamQuality::Low,
+                },
+                delivery_transport: api::DeliveryTransport::ReliableData,
+                codec: api::CodecDescriptor {
+                    name: "aac".to_owned(),
+                    parameters: HashMap::new(),
+                },
+                format: api::MediaDataFormat::default(),
+                selected_variant_id: stream.to_string(),
+            },
+        )
+    }
+
     pub(super) fn close(&mut self) {
         let mids: Vec<_> = self
             .media

@@ -96,25 +96,26 @@ compatibility guarantees begin with the 1.0 release.
 - [Visual configuration management](../docs/configuration-management.md) defines typed effective
   values, explicit inheritance, versioned templates, revision-bound bulk plans, atomic writes,
   per-camera activation evidence, and secret-safe import and export.
-- [Backup and restore](backup.md) defines the Administrator-only ProtoJSON control plane, bounded
-  ZIP transfers, dry-run planning, staged activation, health verification, and rollback.
+- Configuration backup & restore uses the Administrator-only ZIP endpoints `GET /config/export` and
+  `POST /config/apply` (returning `Status` on error), paired with MCP restoration-status inspection.
 - [Home Assistant card](../docs/home-assistant.md) shows a direct browser-to-KeepPeek Lovelace card with
   one named credential, direct live media/events/timeline review, and no Home Assistant proxy.
 
 ## HTTP API
 
-The initial API has five operations:
+The HTTP API stays intentionally minimal (`api/openapi.yaml` plus the two binary ZIP routes):
 
 1. `POST /create` sends a gzip-compressed SDP offer and returns a gzip-compressed SDP answer
    with a session ID.
 2. `POST /delete` closes the session identified by the session ID in its JSON body.
-3. `GET /logs` reads server logs through Server-Sent Events.
-4. `GET /logs/snapshot` returns the complete bounded retained log buffer as JSON.
-5. `GET /metrics` exposes Prometheus text metrics.
+3. `GET /metrics` exposes Prometheus text metrics (Administrator credentials).
+4. `GET /config/export` and `POST /config/apply` export or apply encrypted configuration ZIP archives
+   (`api::Status` JSON on error; legacy `/api/backups/*` routes are retired).
+5. `POST /mcp`, `OPTIONS /mcp`, and `/mcp/secret-entry` serve the embedded MCP HTTP endpoint when
+   enabled.
 
-The versioned backup API is rooted at `/api/backups`. It uses the messages in `backup.proto` as
-ProtoJSON and streams ZIP artifacts separately. See [Backup HTTP API](backup.md) for its endpoint,
-authorization, limit, and error contract.
+Live log streams, log snapshots, recording coverage, bug reporting grants/audits, and UI state/settings
+control live on the WebRTC `control-channel` (`webrtc.proto`) and MCP rather than HTTP.
 
 ## Access control
 
@@ -278,14 +279,10 @@ and are flushed atomically to `access.toml` within one second and again during g
 
 ## Log stream
 
-`GET /logs` returns `text/event-stream`. Each `log` event has a JSON log entry in its
-`data` field and uses that entry's sequence number as its SSE `id`. The stream requires the
-same Authorization header as the session endpoints.
-
-`GET /logs/snapshot` returns one `application/json` `LogSnapshot` containing every entry still
-retained by the bounded in-memory log hub, plus sequence, truncation, eviction, byte, and entry
-limits. The response uses `Cache-Control: no-store`, requires the same authorization as the live
-stream, and is intended for the scrubbed diagnostics-package workflow rather than polling.
+Server logs are delivered over the WebRTC control channel via `LoggingCommand` (`GetSnapshot`,
+`Subscribe`, and `Unsubscribe` streaming `LogEntry` notifications) and via the MCP `search_logs`
+tool (`keeppeek mcp logs`). Legacy HTTP `GET /logs` and `GET /logs/snapshot` routes have been
+removed.
 
 ## Local archive
 
@@ -296,13 +293,14 @@ playback uses the existing stored-media commands and reports `StoredMediaState.a
 
 ## Metrics
 
-`GET /metrics` returns Prometheus text exposition metrics. Prometheus sends the same
-`Authorization: Bearer <GUID>` header used by the other endpoints. Any configured GUID may
-scrape metrics.
+`GET /metrics` returns Prometheus text exposition metrics for local or remote Administrator
+credentials. Browser UI callers can also read the Prometheus exposition snapshot over WebRTC via
+`HealthCommand.GetMetrics` (`webrtc.proto`), and MCP operators can read structured metrics via
+`get_metrics_snapshot`.
 
-Camera and server health numbers belong here, not on `ServerCapabilities`: process CPU and
-RSS, host memory and load, recording-disk bytes, per-camera online/degraded gauges, ingress
-fps and bitrate, reconnects, drops, and WebRTC session counts. `ServerCapabilities.cameras`
+Camera and server health numbers belong here and on `HealthCommand`, not on `ServerCapabilities`:
+process CPU and RSS, host memory and load, recording-disk bytes, per-camera online/degraded gauges,
+ingress fps and bitrate, reconnects, drops, and WebRTC session counts. `ServerCapabilities.cameras`
 carries identity and `ptz.supported`; it is not a metrics feed.
 
 ## Embedded MCP endpoint

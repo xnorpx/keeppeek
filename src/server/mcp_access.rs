@@ -85,7 +85,7 @@ fn now_unix_secs() -> u64 {
     (unix_time_ms() / 1_000).max(1)
 }
 
-const fn proto_state(
+fn proto_state(
     configuration_revision: String,
     config: &McpConfig,
     principal: &ApiPrincipal,
@@ -103,6 +103,8 @@ const fn proto_state(
         allow_camera_device_writes: config.allow_camera_device_writes,
         allow_snapshots: config.allow_snapshots,
         human_control_allowed: human_control_allowed(principal),
+        allow_camera_debugging: config.allow_camera_debugging,
+        debug_camera_ids: config.debug_camera_ids.clone(),
     }
 }
 
@@ -199,6 +201,7 @@ fn set_enabled(
         }
     };
     state.mcp.apply_live_config(updated.mcp.clone());
+    state.bump_capabilities_revision();
     tracing::info!(
         enabled = updated.mcp.enabled,
         principal_id = %principal.id(),
@@ -259,6 +262,7 @@ fn silence_warning(
     )
     .map_err(map_update_error)?;
     state.mcp.apply_live_config(updated.mcp.clone());
+    state.bump_capabilities_revision();
     tracing::info!(
         principal_id = %principal.id(),
         "silenced MCP long-enabled warning until MCP is disabled"

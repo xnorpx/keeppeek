@@ -6,15 +6,14 @@
 //! serialization-layer secret redaction.
 
 use super::{
-    AuthenticatedApiRequest, CameraSettingsUpdate, ControlCommandError,
-    MAX_NOTIFICATION_RULE_JSON_BYTES, ServerState, api_status, authenticate_api_bearer,
-    authenticated_api_request, camera_access, camera_configuration_revision, camera_control,
-    configuration, current_config, delete_camera_settings, get_logging_settings, logging,
-    mcp_camera_debug, mcp_catalog_probe, mcp_device_settings, mcp_diagnostics, mcp_schemas,
-    mcp_secret_handoff, mcp_snapshot, notification_command_error, proto_notification_rule_record,
-    record_access_audit, restore_notification_destinations, runtime_configuration,
-    save_camera_settings, server_health, server_health_status, service_error, state_store,
-    unix_time_ms, validate_client_id,
+    AuthenticatedApiRequest, CameraSettingsUpdate, ControlCommandError, ServerState, api_status,
+    authenticate_api_bearer, authenticated_api_request, camera_access,
+    camera_configuration_revision, camera_control, configuration, current_config,
+    delete_camera_settings, get_logging_settings, mcp_camera_debug, mcp_catalog_probe,
+    mcp_device_settings, mcp_diagnostics, mcp_schemas, mcp_secret_handoff, mcp_snapshot,
+    privacy_status, record_access_audit, render_prometheus_metrics, runtime_configuration,
+    save_camera_settings, server_health, server_health_status, start_runtime_camera, state_store,
+    unix_time_ms,
 };
 use crate::{
     access::AccessRole,
@@ -22,17 +21,17 @@ use crate::{
     cameras::{CameraBackend, CameraRecordingMode, CameraTransport, EventRecordingStream},
     config::{self, Secrets, mcp::McpConfig},
     health::{CameraHealthState, HealthTotals, ServerHealthResponse},
-    logging::LogLevel,
+    logging::{LogLevel, TRACE_FILTER_MAX_BYTES},
     mcp::{
         protocol::{
-            ERROR_BUSY, ERROR_FORBIDDEN, ERROR_INTERNAL, ERROR_INVALID_PARAMS,
-            ERROR_METHOD_NOT_FOUND, ERROR_RESPONSE_TOO_LARGE, ERROR_TIMEOUT, InitializeResult,
-            JsonRpcError, JsonRpcRequest, JsonRpcResponse, MAX_REQUEST_BODY_BYTES,
-            READ_ONLY_HEADER, ToolCallParams, ToolCallResult, ToolContent, parse_bounded_request,
+            ERROR_BUSY, ERROR_CONFLICT, ERROR_FORBIDDEN, ERROR_INTERNAL, ERROR_INVALID_PARAMS,
+            ERROR_METHOD_NOT_FOUND, ERROR_NOT_FOUND, ERROR_RESPONSE_TOO_LARGE, ERROR_TIMEOUT,
+            ERROR_UNAVAILABLE, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+            MAX_REQUEST_BODY_BYTES, READ_ONLY_HEADER, ToolCallParams, ToolCallResult, ToolContent,
+            parse_bounded_request,
         },
         redaction::SecretRedactor,
     },
-    notifications::{Handle as NotificationHandle, model::Rule as NotificationRule},
     runtime::{FacadeSender, RouterMessage},
     webrtc::SessionId,
 };
@@ -354,7 +353,12 @@ impl ToolError {
         let code = match error._http_status {
             400 | 422 => ERROR_INVALID_PARAMS,
             401 | 403 => ERROR_FORBIDDEN,
+            404 => ERROR_NOT_FOUND,
+            409 | 410 => ERROR_CONFLICT,
+            413 => ERROR_RESPONSE_TOO_LARGE,
             429 => ERROR_BUSY,
+            501 => ERROR_METHOD_NOT_FOUND,
+            502 | 503 => ERROR_UNAVAILABLE,
             504 => ERROR_TIMEOUT,
             _ => ERROR_INTERNAL,
         };
@@ -381,7 +385,7 @@ pub(super) fn handle_http(
     state: &ServerState,
 ) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     let allowed_origin = match validate_host_and_origin(request, state) {
         Ok(origin) => origin,
@@ -396,7 +400,7 @@ pub(super) fn handle_http(
 /// Handles `OPTIONS /mcp` preflight checks when MCP is enabled.
 pub(super) fn handle_options(request: &Request, state: &ServerState) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     let allowed_origin = match validate_host_and_origin(request, state) {
         Ok(origin) => origin,
@@ -415,7 +419,7 @@ pub(super) fn handle_options(request: &Request, state: &ServerState) -> Response
 /// Returns `404` when MCP is disabled or `405` for unsupported HTTP methods on `/mcp`.
 pub(super) fn handle_unsupported_method(state: &ServerState) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     api_status(405, "MCP endpoint supports POST and OPTIONS only")
         .with_additional_header("Allow", "POST, OPTIONS")
@@ -521,7 +525,7 @@ fn response_byte_limit(config: &McpConfig, request: &JsonRpcRequest) -> usize {
     let tool_name = params
         .and_then(|value| value.get("name"))
         .and_then(Value::as_str);
-    if tool_name == Some("get_camera_snapshot") {
+    if tool_name == Some("get_camera_snapshot") || tool_name == Some("get_event_snapshot") {
         // Snapshots use max_snapshot_bytes plus base64 expansion and JSON metadata envelope.
         let base64_bytes = config.max_snapshot_bytes.div_ceil(3).saturating_mul(4);
         return config
@@ -794,6 +798,8 @@ fn dispatch_json_rpc(
             false,
         )),
         "tools/call" => handle_tools_call(ctx, request.params),
+        "resources/list" => Ok((handle_resources_list(ctx), false)),
+        "resources/read" => handle_resources_read(ctx, request.params).map(|v| (v, false)),
         method => Err(ToolError {
             code: ERROR_METHOD_NOT_FOUND,
             message: format!("unsupported MCP method: {method}"),
@@ -887,6 +893,9 @@ fn dispatch_tool(
             .map(|r| (r, false))
         }
         "get_camera_snapshot" => tool_get_camera_snapshot(ctx, args).map(|r| (r, false)),
+        "list_operational_events" => tool_list_operational_events(ctx, args).map(|r| (r, false)),
+        "get_event_snapshot" => tool_get_event_snapshot(ctx, args).map(|r| (r, false)),
+        "get_privacy_status" => tool_get_privacy_status(ctx, args).map(|r| (r, false)),
         "search_logs" => tool_search_logs(ctx, args).map(|r| (r, false)),
         "get_logging_settings" => tool_get_logging_settings(ctx).map(|r| (r, false)),
         "get_configuration" => tool_get_configuration(ctx, args).map(|r| (r, false)),
@@ -929,6 +938,10 @@ fn dispatch_tool(
             &args,
         )
         .map(|r| (r, false)),
+        "get_metrics_snapshot" => tool_get_metrics_snapshot(ctx, args).map(|r| (r, false)),
+        "inspect_camera_pipeline" => tool_inspect_camera_pipeline(ctx, args).map(|r| (r, false)),
+        "get_access_audit" => tool_get_access_audit(ctx, args).map(|r| (r, false)),
+        "get_restore_status" => tool_get_restore_status(ctx, args).map(|r| (r, false)),
         _ => dispatch_onboarding_or_write_tool(ctx, name, args),
     }
 }
@@ -961,11 +974,8 @@ fn dispatch_onboarding_or_write_tool(
         "update_runtime_configuration" => {
             tool_update_runtime_configuration(ctx, args).map(|r| (r, false))
         }
-        "manage_configuration_template" => {
-            tool_manage_configuration_template(ctx, args).map(|r| (r, false))
-        }
         "manage_camera" => tool_manage_camera(ctx, args).map(|r| (r, false)),
-        "manage_notification_rule" => tool_manage_notification_rule(ctx, args).map(|r| (r, false)),
+        "restart_camera_ingress" => tool_restart_camera_ingress(ctx, args).map(|r| (r, false)),
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
         "disable_mcp_access" => tool_disable_mcp_access(ctx, args).map(|r| (r, false)),
@@ -1007,15 +1017,11 @@ fn dispatch_diagnostic(
 ) -> Result<ToolCallResult, ToolError> {
     match handler(ctx.state, ctx.router_tx, &ctx.identity.principal, args) {
         Ok(value) => {
-            if ctx.is_admin() {
-                ctx.audit(audit_action, None, "success");
-            }
+            ctx.audit(audit_action, None, "success");
             Ok(ToolCallResult::json(value))
         }
         Err(error) => {
-            if ctx.is_admin() {
-                ctx.audit(audit_action, None, "failed");
-            }
+            ctx.audit(audit_action, None, "failed");
             Err(ToolError::from_control(error))
         }
     }
@@ -1065,10 +1071,16 @@ fn tool_get_secret_entry_status(
     ctx: &McpContext<'_>,
     args: Value,
 ) -> Result<ToolCallResult, ToolError> {
-    let payload =
-        mcp_secret_handoff::get_secret_entry_status(ctx.state, &ctx.identity.principal, &args)
-            .map_err(ToolError::from_control)?;
-    Ok(ToolCallResult::json(payload))
+    match mcp_secret_handoff::get_secret_entry_status(ctx.state, &ctx.identity.principal, &args) {
+        Ok(payload) => {
+            ctx.audit("mcp_get_secret_entry_status", None, "success");
+            Ok(ToolCallResult::json(payload))
+        }
+        Err(error) => {
+            ctx.audit("mcp_get_secret_entry_status", None, "failed");
+            Err(ToolError::from_control(error))
+        }
+    }
 }
 
 fn tool_get_camera_device_settings(
@@ -1116,6 +1128,11 @@ fn tool_update_camera_device_settings(
             ToolError::invalid_params("update_camera_device_settings requires camera_id")
         })?
         .to_owned();
+    let is_apply_ptz_goto_preset = args.get("dry_run") == Some(&Value::Bool(false))
+        && args.pointer("/settings/ptz/goto_preset").is_some();
+    if is_apply_ptz_goto_preset {
+        ctx.require_write()?;
+    }
     let policy = mcp_device_settings::McpDeviceWritePolicy {
         allow_camera_device_writes: ctx.state.mcp.config().allow_camera_device_writes,
     };
@@ -1301,6 +1318,14 @@ fn ptz_move_response(
             "control_camera_ptz duration_ms must be between {MCP_PTZ_DURATION_MIN_MS} and {MCP_PTZ_DURATION_MAX_MS}"
         )));
     }
+    let duration_ms = args.duration_ms.unwrap_or(MCP_PTZ_DURATION_DEFAULT_MS);
+    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_millis(duration_ms) {
+        return Err(ToolError::timeout(format!(
+            "remaining MCP request budget ({} ms) is shorter than control_camera_ptz duration_ms ({duration_ms} ms)",
+            remaining.as_millis()
+        )));
+    }
     let transport = ctx
         .state
         .camera(camera_id)
@@ -1317,13 +1342,25 @@ fn ptz_move_response(
         },
     )
     .map_err(ToolError::from_control)?;
-    let duration_ms = args.duration_ms.unwrap_or(MCP_PTZ_DURATION_DEFAULT_MS);
-    let sleep_budget = Duration::from_millis(duration_ms)
-        .min(ctx.deadline.saturating_duration_since(Instant::now()));
-    if !sleep_budget.is_zero() {
-        std::thread::sleep(sleep_budget);
+    let timer_state = ctx.state.clone();
+    let stop_camera_id = camera_id.to_owned();
+    let shutdown = ctx.state.shutdown_token().cloned();
+    if let Err(error) = std::thread::Builder::new()
+        .name("mcp-ptz-stop".to_owned())
+        .spawn(move || {
+            if let Some(token) = shutdown {
+                let _ = token.wait_timeout(Duration::from_millis(duration_ms));
+            } else {
+                std::thread::sleep(Duration::from_millis(duration_ms));
+            }
+            let _ = camera_control::mcp_force_stop(&timer_state, &stop_camera_id);
+        })
+    {
+        let _ = camera_control::mcp_force_stop(ctx.state, camera_id);
+        return Err(ToolError::internal(format!(
+            "failed to schedule PTZ stop timer: {error}"
+        )));
     }
-    camera_control::mcp_force_stop(ctx.state, camera_id).map_err(ToolError::from_control)?;
     Ok(json!({
         "camera_id": camera_id,
         "action": "move",
@@ -1332,7 +1369,8 @@ fn ptz_move_response(
         "tilt": tilt,
         "zoom": zoom,
         "duration_ms": duration_ms,
-        "stopped": true,
+        "stop_scheduled_ms": duration_ms,
+        "stopped": false,
     }))
 }
 
@@ -1419,8 +1457,12 @@ fn tool_get_camera_snapshot(
         now: Instant::now(),
         deadline: ctx.deadline,
     };
-    let mut payload = mcp_snapshot::capture_camera_snapshot(ctx.state, &request)
+    let payload = mcp_snapshot::capture_camera_snapshot(ctx.state, &request)
         .map_err(ToolError::from_control)?;
+    Ok(snapshot_payload_to_tool_result(payload))
+}
+
+fn snapshot_payload_to_tool_result(mut payload: Value) -> ToolCallResult {
     let data = payload
         .as_object_mut()
         .and_then(|map| map.remove("data_base64"))
@@ -1432,38 +1474,464 @@ fn tool_get_camera_snapshot(
         .unwrap_or("image/jpeg")
         .to_owned();
     let summary_text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
-    Ok(ToolCallResult {
+    ToolCallResult {
         content: vec![
             ToolContent::Image { data, mime_type },
             ToolContent::Text { text: summary_text },
         ],
         structured_content: Some(payload),
         is_error: false,
-    })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetEventSnapshotArgs {
+    camera_id: String,
+    event_id: Option<String>,
+}
+
+fn tool_get_event_snapshot(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
+    let args: GetEventSnapshotArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid get_event_snapshot params: {error}"))
+    })?;
+    let cfg = ctx.state.mcp.config();
+    let policy = mcp_snapshot::McpSnapshotPolicy {
+        allow_snapshots: cfg.allow_snapshots,
+        max_bytes: cfg.max_snapshot_bytes,
+        max_dimension: cfg.max_snapshot_dimension,
+        min_interval_secs: cfg.snapshot_min_interval_seconds,
+    };
+    let request = mcp_snapshot::SnapshotRequest {
+        principal: &ctx.identity.principal,
+        classification: ctx.identity.classification.reason,
+        camera_id: &args.camera_id,
+        source_preference: Some("latest_event"),
+        policy: &policy,
+        limiter: ctx.state.mcp.snapshot_limiter(),
+        now: Instant::now(),
+        deadline: ctx.deadline,
+    };
+    let payload =
+        mcp_snapshot::capture_event_snapshot(ctx.state, &request, args.event_id.as_deref())
+            .map_err(ToolError::from_control)?;
+    Ok(snapshot_payload_to_tool_result(payload))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListOperationalEventsArgs {
+    camera_id: Option<String>,
+    limit: Option<usize>,
+}
+
+fn tool_list_operational_events(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    let args: ListOperationalEventsArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid list_operational_events params: {error}"))
+    })?;
+    let limit = match args.limit {
+        Some(limit) if (1..=MAX_LOG_SEARCH_LIMIT).contains(&limit) => limit,
+        Some(_) => {
+            return Err(ToolError::invalid_params(format!(
+                "limit must be between 1 and {MAX_LOG_SEARCH_LIMIT}"
+            )));
+        }
+        None => DEFAULT_LOG_SEARCH_LIMIT,
+    };
+    let mut health = server_health(ctx.router_tx, ctx.state);
+    if !ctx.is_admin() {
+        let policy = camera_access::for_principal(ctx.state, &ctx.identity.principal)
+            .map_err(ToolError::from_control)?;
+        if let Some(camera_id) = args
+            .camera_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            camera_access::require_camera(&policy, camera_id).map_err(ToolError::from_control)?;
+        }
+        filter_health_for_user(&mut health, &policy);
+    }
+    let camera_filter = args
+        .camera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let events: Vec<_> = health
+        .operational_events
+        .into_iter()
+        .filter(|event| camera_filter.is_none_or(|id| event.key.camera_id == id))
+        .take(limit)
+        .collect();
+    ctx.audit("mcp_list_operational_events", camera_filter, "success");
+    Ok(ToolCallResult::json(json!({
+        "count": events.len(),
+        "events": events,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetPrivacyStatusArgs {
+    camera_id: Option<String>,
+}
+
+fn tool_get_privacy_status(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
+    let args: GetPrivacyStatusArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid get_privacy_status params: {error}"))
+    })?;
+    let camera_filter = args
+        .camera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let policy = camera_access::for_principal(ctx.state, &ctx.identity.principal)
+        .map_err(ToolError::from_control)?;
+    if let Some(camera_id) = camera_filter {
+        camera_access::require_camera(&policy, camera_id).map_err(ToolError::from_control)?;
+    }
+    let now = chrono::Utc::now();
+    let cameras: Vec<Value> = ctx
+        .state
+        .camera_entries()
+        .into_iter()
+        .filter(|entry| {
+            policy.allows(&entry.info.id)
+                && camera_filter.is_none_or(|id| entry.info.id == id || entry.info.ip == id)
+        })
+        .map(|entry| {
+            let (active, epoch, error) = match ctx.state.privacy.decision(&entry.info.id, now) {
+                Ok((active, epoch)) => (active, epoch, None),
+                Err(error) => (true, u64::MAX, Some(error.to_string())),
+            };
+            let source = ctx
+                .state
+                .privacy_sources
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&entry.info.id)
+                .copied();
+            let status = privacy_status(
+                ctx.state.privacy.schedule(&entry.info.id).as_ref(),
+                active,
+                epoch,
+                source,
+                error,
+            );
+            json!({
+                "camera_id": entry.info.id,
+                "name": entry.info.name,
+                "configured": status.configured,
+                "active": status.active,
+                "enabled": status.enabled,
+                "timezone": status.timezone,
+                "next_transition_at_ms": status.next_transition_at_ms,
+                "override_expires_at_ms": status.override_expires_at_ms,
+                "override_actor": status.override_actor,
+                "error": status.error,
+            })
+        })
+        .collect();
+    if let Some(camera_id) = camera_filter
+        && cameras.is_empty()
+    {
+        return Err(ToolError {
+            code: ERROR_NOT_FOUND,
+            message: format!("camera '{camera_id}' was not found"),
+            data: None,
+        });
+    }
+    ctx.audit("mcp_get_privacy_status", camera_filter, "success");
+    Ok(ToolCallResult::json(json!({
+        "count": cameras.len(),
+        "cameras": cameras,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetMetricsSnapshotArgs {
+    prefix: Option<String>,
+}
+
+fn tool_get_metrics_snapshot(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    ctx.require_admin()?;
+    let args: GetMetricsSnapshotArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid get_metrics_snapshot params: {error}"))
+    })?;
+    let prefix = args
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut text =
+        render_prometheus_metrics(ctx.router_tx, ctx.state).map_err(ToolError::from_control)?;
+    if let Some(prefix) = prefix {
+        text = text
+            .lines()
+            .filter(|line| {
+                line.starts_with(prefix)
+                    || line.starts_with(&format!("# HELP {prefix}"))
+                    || line.starts_with(&format!("# TYPE {prefix}"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    ctx.audit("mcp_get_metrics_snapshot", None, "success");
+    Ok(ToolCallResult::json(json!({
+        "generated_at_ms": unix_time_ms(),
+        "format": "prometheus_text",
+        "prometheus_text": text,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectCameraPipelineArgs {
+    camera_id: Option<String>,
+}
+
+fn tool_inspect_camera_pipeline(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    ctx.require_admin()?;
+    let args: InspectCameraPipelineArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid inspect_camera_pipeline params: {error}"))
+    })?;
+    let payload = mcp_camera_debug::inspect_camera_pipeline_readonly(
+        ctx.state,
+        ctx.router_tx,
+        args.camera_id.as_deref(),
+    )
+    .map_err(ToolError::from_control)?;
+    ctx.audit(
+        "mcp_inspect_camera_pipeline",
+        args.camera_id.as_deref(),
+        "success",
+    );
+    Ok(ToolCallResult::json(payload))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetAccessAuditArgs {
+    limit: Option<usize>,
+}
+
+fn tool_get_access_audit(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
+    ctx.require_admin()?;
+    let args: GetAccessAuditArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid get_access_audit params: {error}"))
+    })?;
+    let limit = match args.limit {
+        Some(limit) if (1..=MAX_LOG_SEARCH_LIMIT).contains(&limit) => limit,
+        Some(_) => {
+            return Err(ToolError::invalid_params(format!(
+                "limit must be between 1 and {MAX_LOG_SEARCH_LIMIT}"
+            )));
+        }
+        None => DEFAULT_LOG_SEARCH_LIMIT,
+    };
+    let events = ctx.state.access_manager.list_audit(limit);
+    let credentials = ctx.state.access_manager.list_credentials();
+    let active_sessions = ctx
+        .state
+        .api_session_owners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len();
+    ctx.audit("mcp_get_access_audit", None, "success");
+    Ok(ToolCallResult::json(json!({
+        "count": events.len(),
+        "events": events,
+        "summary": {
+            "credentials_count": credentials.len(),
+            "active_sessions_count": active_sessions,
+        },
+    })))
+}
+
+fn tool_get_restore_status(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
+    ctx.require_admin()?;
+    if !matches!(args, Value::Object(ref map) if map.is_empty()) {
+        return Err(ToolError::invalid_params(
+            "get_restore_status takes no arguments",
+        ));
+    }
+    let active = match ctx.state.camera_config_path.as_deref() {
+        Some(config_path) => {
+            crate::backup::active_restore(config_path, unix_time_ms()).map_err(|error| {
+                ToolError::internal(format!("failed to read restore journal: {error}"))
+            })?
+        }
+        None => None,
+    };
+    ctx.audit("mcp_get_restore_status", None, "success");
+    Ok(ToolCallResult::json(json!({
+        "available": ctx.state.backup_manager.is_some() && ctx.state.camera_config_path.is_some(),
+        "active_restore": active,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartCameraIngressArgs {
+    camera_id: String,
+}
+
+fn tool_restart_camera_ingress(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    ctx.require_write()?;
+    let args: RestartCameraIngressArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::invalid_params(format!("invalid restart_camera_ingress params: {error}"))
+    })?;
+    let camera_id = args.camera_id.trim();
+    if camera_id.is_empty() || camera_id.len() > 256 {
+        return Err(ToolError::invalid_params(
+            "restart_camera_ingress camera_id must be 1 to 256 characters",
+        ));
+    }
+    let camera = ctx.state.camera(camera_id).ok_or_else(|| ToolError {
+        code: ERROR_NOT_FOUND,
+        message: format!("camera '{camera_id}' was not found"),
+        data: None,
+    })?;
+    let runtime = ctx.state.camera_runtime.as_ref().ok_or_else(|| ToolError {
+        code: ERROR_UNAVAILABLE,
+        message: "camera runtime control is unavailable".to_owned(),
+        data: None,
+    })?;
+    let restart_result = if let Some(runtime_camera) = camera.runtime_camera.clone() {
+        runtime.restart_camera(runtime_camera)
+    } else {
+        start_runtime_camera(ctx.state, &camera.configuration, true, false)
+            .map(|_| ())
+            .ok_or_else(|| anyhow::anyhow!("camera could not be prepared for restart"))
+    };
+    if let Err(error) = restart_result {
+        ctx.audit(
+            "mcp_restart_camera_ingress",
+            Some(&camera.info.id),
+            "failed",
+        );
+        return Err(ToolError::internal(format!(
+            "failed to restart camera ingress: {error}"
+        )));
+    }
+    ctx.audit(
+        "mcp_restart_camera_ingress",
+        Some(&camera.info.id),
+        "success",
+    );
+    Ok(ToolCallResult::json(json!({
+        "camera_id": camera.info.id,
+        "restarted": true,
+    })))
+}
+
+fn handle_resources_list(ctx: &McpContext<'_>) -> Value {
+    let mut resources = vec![json!({
+        "uri": "keeppeek://health",
+        "name": "KeepPeek Server Health",
+        "description": "Current server and camera health snapshot (filtered to permitted cameras for User role).",
+        "mimeType": "application/json",
+    })];
+    if ctx.is_admin() {
+        resources.push(json!({
+            "uri": "keeppeek://config/summary",
+            "name": "KeepPeek Configuration Summary",
+            "description": "Effective configuration snapshot with secret references preserved.",
+            "mimeType": "application/json",
+        }));
+        resources.push(json!({
+            "uri": "keeppeek://logs/recent",
+            "name": "KeepPeek Recent Logs",
+            "description": "Most recent 50 redacted log entries.",
+            "mimeType": "application/json",
+        }));
+    }
+    json!({ "resources": resources })
+}
+
+fn handle_resources_read(ctx: &McpContext<'_>, params: Option<Value>) -> Result<Value, ToolError> {
+    let Some(uri) = params
+        .as_ref()
+        .and_then(|value| value.get("uri"))
+        .and_then(Value::as_str)
+    else {
+        return Err(ToolError::invalid_params("resources/read requires uri"));
+    };
+    let result = match uri {
+        "keeppeek://health" => tool_get_server_health(ctx)?,
+        "keeppeek://config/summary" => tool_get_configuration(ctx, json!({}))?,
+        "keeppeek://logs/recent" => tool_search_logs(ctx, json!({ "limit": 50 }))?,
+        _ => {
+            return Err(ToolError {
+                code: ERROR_NOT_FOUND,
+                message: format!("unknown MCP resource URI: {uri}"),
+                data: None,
+            });
+        }
+    };
+    let text = serde_json::to_string_pretty(&result.structured_content.unwrap_or(Value::Null))
+        .unwrap_or_else(|_| "{}".to_owned());
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": text,
+        }]
+    }))
 }
 
 fn tool_get_server_health(ctx: &McpContext<'_>) -> Result<ToolCallResult, ToolError> {
     let mut health = server_health(ctx.router_tx, ctx.state);
     if !ctx.is_admin() {
-        let policy = camera_access::for_principal(ctx.state, &ctx.identity.principal)
-            .map_err(ToolError::from_control)?;
+        let policy = match camera_access::for_principal(ctx.state, &ctx.identity.principal) {
+            Ok(policy) => policy,
+            Err(error) => {
+                ctx.audit("mcp_get_server_health", None, "failed");
+                return Err(ToolError::from_control(error));
+            }
+        };
         filter_health_for_user(&mut health, &policy);
     }
-    let payload = serde_json::to_value(&health)
-        .map_err(|error| ToolError::internal(format!("failed to encode server health: {error}")))?;
+    let mut payload = serde_json::to_value(&health).map_err(|error| {
+        ctx.audit("mcp_get_server_health", None, "failed");
+        ToolError::internal(format!("failed to encode server health: {error}"))
+    })?;
+    if !ctx.is_admin()
+        && let Some(object) = payload.as_object_mut()
+    {
+        object.remove("system");
+        object.remove("storage");
+        object.remove("webrtc");
+    }
+    ctx.audit("mcp_get_server_health", None, "success");
     Ok(ToolCallResult::json(payload))
 }
 
 fn filter_health_for_user(health: &mut ServerHealthResponse, policy: &crate::access::CameraAccess) {
-    health.issues.retain(|issue| issue.scope != "mcp");
-    if policy.all_cameras {
-        health.status = server_health_status(&health.issues).to_owned();
-        return;
+    if !policy.all_cameras {
+        health.cameras.retain(|camera| policy.allows(&camera.id));
     }
-    health.cameras.retain(|camera| policy.allows(&camera.id));
+    let allowed_camera_ids: HashSet<&str> = health
+        .cameras
+        .iter()
+        .map(|camera| camera.id.as_str())
+        .collect();
     health
         .operational_events
-        .retain(|event| policy.allows(&event.key.camera_id));
+        .retain(|event| allowed_camera_ids.contains(event.key.camera_id.as_str()));
     let allowed_event_ids: HashSet<&str> = health
         .operational_events
         .iter()
@@ -1471,32 +1939,55 @@ fn filter_health_for_user(health: &mut ServerHealthResponse, policy: &crate::acc
         .collect();
     health.issues.retain(|issue| {
         issue
-            .operational_event_id
+            .camera_id
             .as_deref()
-            .is_some_and(|id| allowed_event_ids.contains(id))
+            .is_some_and(|id| allowed_camera_ids.contains(id))
+            || issue
+                .operational_event_id
+                .as_deref()
+                .is_some_and(|id| allowed_event_ids.contains(id))
     });
     let mut totals = HealthTotals {
         configured_cameras: health.cameras.len(),
         ..HealthTotals::default()
     };
     for camera in &health.cameras {
-        if camera.dimensions.transport_connected == Some(true) {
-            totals.connected_cameras += 1;
-        }
-        if camera.dimensions.frames_fresh == Some(true) {
-            totals.fresh_cameras += 1;
-        }
-        if camera.dimensions.decodable == Some(true) {
-            totals.decodable_cameras += 1;
-        }
-        if camera.dimensions.recording_requested {
-            totals.recording_requested_cameras += 1;
-        }
-        if camera.dimensions.recording_progressing == Some(true) {
-            totals.recording_cameras += 1;
-        }
-        if camera.state == CameraHealthState::Unknown {
-            totals.unknown_cameras += 1;
+        let dimensions = &camera.dimensions;
+        totals.configured_video_streams += dimensions.configured_video_streams;
+        totals.connected_video_streams += dimensions.connected_video_streams.unwrap_or(0);
+        totals.fresh_video_streams += dimensions.fresh_video_streams;
+        totals.decodable_video_streams += dimensions.decodable_video_streams;
+        totals.recording_requested_video_streams += dimensions.recording_video_streams;
+        totals.recording_video_streams += dimensions.recording_streams_progressing;
+        totals.connected_cameras += usize::from(dimensions.transport_connected == Some(true));
+        totals.fresh_cameras += usize::from(dimensions.frames_fresh == Some(true));
+        totals.decodable_cameras += usize::from(dimensions.decodable == Some(true));
+        totals.recording_requested_cameras += usize::from(dimensions.recording_requested);
+        totals.recording_cameras += usize::from(dimensions.recording_progressing == Some(true));
+        totals.unknown_cameras += usize::from(camera.state == CameraHealthState::Unknown);
+        for stream in &camera.streams {
+            if !stream.ingress.report.kind.starts_with("video_") {
+                continue;
+            }
+            totals.ingress_fps += stream.ingress.report.fps;
+            totals.ingress_bitrate_bps = totals
+                .ingress_bitrate_bps
+                .saturating_add((stream.ingress.report.kbps * 1_000.0).max(0.0) as u64);
+            totals.frames = totals
+                .frames
+                .saturating_add(stream.ingress.report.frames.unwrap_or(0));
+            totals.keyframes = totals
+                .keyframes
+                .saturating_add(stream.ingress.report.keyframes.unwrap_or(0));
+            totals.drops = totals
+                .drops
+                .saturating_add(stream.ingress.report.drops.unwrap_or(0));
+            totals.errors = totals
+                .errors
+                .saturating_add(stream.ingress.report.errors.unwrap_or(0));
+            totals.reconnects = totals
+                .reconnects
+                .saturating_add(stream.ingress.report.reconnects.unwrap_or(0));
         }
     }
     health.totals = totals;
@@ -1520,6 +2011,15 @@ fn tool_search_logs(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult,
     let args: SearchLogsArgs = serde_json::from_value(args).map_err(|error| {
         ToolError::invalid_params(format!("invalid search_logs params: {error}"))
     })?;
+    let limit = match args.limit {
+        Some(limit) if (1..=MAX_LOG_SEARCH_LIMIT).contains(&limit) => limit,
+        Some(_) => {
+            return Err(ToolError::invalid_params(format!(
+                "limit must be between 1 and {MAX_LOG_SEARCH_LIMIT}"
+            )));
+        }
+        None => DEFAULT_LOG_SEARCH_LIMIT,
+    };
     let Some(logging_service) = &ctx.state.logging else {
         ctx.audit("mcp_search_logs", None, "unavailable");
         return Err(ToolError::internal("logging service is unavailable"));
@@ -1550,10 +2050,6 @@ fn tool_search_logs(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult,
         })
         .collect::<Vec<_>>();
     let matched_count = matched.len();
-    let limit = args
-        .limit
-        .unwrap_or(DEFAULT_LOG_SEARCH_LIMIT)
-        .clamp(1, MAX_LOG_SEARCH_LIMIT);
     let truncated = snapshot.truncated || matched_count > limit;
     if matched.len() > limit {
         if args.since_sequence.is_some() {
@@ -1605,6 +2101,13 @@ fn tool_get_configuration(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallR
     let args: GetConfigurationArgs = serde_json::from_value(args).map_err(|error| {
         ToolError::invalid_params(format!("invalid get_configuration params: {error}"))
     })?;
+    if let Some(page_size) = args.page_size
+        && !(1..=64).contains(&page_size)
+    {
+        return Err(ToolError::invalid_params(
+            "get_configuration page_size must be between 1 and 64",
+        ));
+    }
     let command = proto::ConfigurationCommand {
         action: Some(proto::configuration_command::Action::Get(
             proto::GetConfigurationSnapshot {
@@ -1958,156 +2461,6 @@ fn merge_runtime_storage(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManageTemplateArgs {
-    action: String,
-    expected_configuration_revision: String,
-    template_id: Option<String>,
-    name: Option<String>,
-    expected_template_version: Option<u64>,
-    template: Option<TemplateInput>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateInput {
-    #[serde(default)]
-    template_id: String,
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    values: TemplateValuesInput,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateValuesInput {
-    username_secret_reference: Option<String>,
-    password_secret_reference: Option<String>,
-    onvif_port: Option<u32>,
-    http_port: Option<u32>,
-    backend: Option<String>,
-    transport: Option<String>,
-    record_generic_motion_events: Option<bool>,
-    recording_mode: Option<String>,
-    event_recording_duration_secs: Option<u32>,
-    event_pre_recording_duration_secs: Option<u32>,
-    event_recording_stream: Option<String>,
-}
-
-fn tool_manage_configuration_template(
-    ctx: &McpContext<'_>,
-    args: Value,
-) -> Result<ToolCallResult, ToolError> {
-    ctx.require_write()?;
-    let args: ManageTemplateArgs = serde_json::from_value(args).map_err(|error| {
-        ToolError::invalid_params(format!(
-            "invalid manage_configuration_template params: {error}"
-        ))
-    })?;
-    let target = args.template_id.clone();
-    let command = build_template_command(args)?;
-    let result = configuration::dispatch_as(
-        ctx.state,
-        SessionId::from_u64(0),
-        &ctx.identity.principal,
-        command,
-    );
-    match result {
-        Ok(proto::ok::Result::ConfigurationResult(proto::ConfigurationResult {
-            result: Some(proto::configuration_result::Result::Template(template)),
-        })) => {
-            ctx.audit(
-                "mcp_manage_configuration_template",
-                Some(&template.template_id),
-                "success",
-            );
-            Ok(ToolCallResult::json(template_to_json(&template)))
-        }
-        Ok(proto::ok::Result::ConfigurationResult(proto::ConfigurationResult {
-            result: Some(proto::configuration_result::Result::Snapshot(snapshot)),
-        })) => {
-            ctx.audit(
-                "mcp_manage_configuration_template",
-                target.as_deref(),
-                "success",
-            );
-            Ok(ToolCallResult::json(snapshot_to_json(&snapshot)))
-        }
-        Ok(_) => Err(ToolError::internal("unexpected template response")),
-        Err(error) => {
-            ctx.audit(
-                "mcp_manage_configuration_template",
-                target.as_deref(),
-                "failed",
-            );
-            Err(ToolError::from_control(error))
-        }
-    }
-}
-
-fn build_template_command(
-    args: ManageTemplateArgs,
-) -> Result<proto::ConfigurationCommand, ToolError> {
-    let action = match args.action.as_str() {
-        "save" => {
-            let input = args
-                .template
-                .ok_or_else(|| ToolError::invalid_params("save action requires template object"))?;
-            let values = build_template_values(input.values)?;
-            proto::configuration_command::Action::SaveTemplate(proto::SaveConfigurationTemplate {
-                expected_configuration_revision: args.expected_configuration_revision,
-                template: Some(proto::ConfigurationTemplate {
-                    template_id: input.template_id,
-                    version: 0,
-                    name: input.name,
-                    description: input.description,
-                    values: Some(values),
-                    created_at_ms: 0,
-                    updated_at_ms: 0,
-                }),
-                expected_template_version: args.expected_template_version,
-            })
-        }
-        "duplicate" => {
-            let template_id = args.template_id.ok_or_else(|| {
-                ToolError::invalid_params("duplicate action requires template_id")
-            })?;
-            let name = args
-                .name
-                .ok_or_else(|| ToolError::invalid_params("duplicate action requires name"))?;
-            proto::configuration_command::Action::DuplicateTemplate(
-                proto::DuplicateConfigurationTemplate {
-                    expected_configuration_revision: args.expected_configuration_revision,
-                    template_id,
-                    name,
-                },
-            )
-        }
-        "delete" => {
-            let template_id = args
-                .template_id
-                .ok_or_else(|| ToolError::invalid_params("delete action requires template_id"))?;
-            proto::configuration_command::Action::DeleteTemplate(
-                proto::DeleteConfigurationTemplate {
-                    expected_configuration_revision: args.expected_configuration_revision,
-                    template_id,
-                },
-            )
-        }
-        other => {
-            return Err(ToolError::invalid_params(format!(
-                "unsupported template action: {other}"
-            )));
-        }
-    };
-    Ok(proto::ConfigurationCommand {
-        action: Some(action),
-    })
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SetRuntimeProfileArgs {
     expected_revision: u64,
     #[serde(default)]
@@ -2222,15 +2575,15 @@ fn tool_set_logging_filter(ctx: &McpContext<'_>, args: Value) -> Result<ToolCall
     let args: SetLoggingFilterArgs = serde_json::from_value(args).map_err(|error| {
         ToolError::invalid_params(format!("invalid set_logging_filter params: {error}"))
     })?;
-    let command = proto::LoggingCommand {
-        action: Some(proto::logging_command::Action::SetFilter(
-            proto::SetLoggingFilter {
-                filter: args.filter,
-            },
-        )),
-    };
-    match logging::dispatch(ctx.state, command) {
-        Ok(proto::ok::Result::LoggingSettingsResult(settings)) => {
+    let trimmed_filter = args.filter.trim();
+    if trimmed_filter.is_empty() || trimmed_filter.len() > TRACE_FILTER_MAX_BYTES {
+        return Err(ToolError::invalid_params(format!(
+            "filter must be between 1 and {TRACE_FILTER_MAX_BYTES} bytes"
+        )));
+    }
+    match super::set_logging_filter(ctx.state, &args.filter) {
+        Ok(settings) => {
+            let settings = super::proto_logging_settings(settings);
             ctx.audit("mcp_set_logging_filter", None, "success");
             Ok(ToolCallResult::json(json!({
                 "active_filter": settings.active_filter,
@@ -2239,7 +2592,6 @@ fn tool_set_logging_filter(ctx: &McpContext<'_>, args: Value) -> Result<ToolCall
                 "version": settings.version,
             })))
         }
-        Ok(_) => Err(ToolError::internal("unexpected logging filter response")),
         Err(error) => {
             ctx.audit("mcp_set_logging_filter", None, "failed");
             Err(ToolError::from_control(error))
@@ -2491,7 +2843,10 @@ const RTSP_SENSITIVE_QUERY_KEYS: &[&str] = &[
     "pass",
     "password",
     "passwd",
+    "pw",
     "pwd",
+    "loginuse",
+    "loginpas",
     "token",
     "auth",
     "secret",
@@ -2501,6 +2856,64 @@ const RTSP_SENSITIVE_QUERY_KEYS: &[&str] = &[
 ];
 
 fn validate_rtsp_url_secret_policy(url: &str, field: &str) -> Result<(), ToolError> {
+    if let Ok(parsed) = Url::parse(url) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let decoded_raw_authority = url
+                .find("://")
+                .map(|p| &url[p + 3..])
+                .and_then(|rest| rest.split(['/', '?', '#']).next())
+                .and_then(|auth| auth.rsplit_once('@').map(|(u, _)| u));
+            let uses_ref = decoded_raw_authority.is_some_and(|userinfo| {
+                config::is_secret_reference(userinfo)
+                    || userinfo.split_once(':').is_some_and(|(user, pass)| {
+                        !user.is_empty() && config::is_secret_reference(pass)
+                    })
+            });
+            if !uses_ref {
+                return Err(ToolError::invalid_params(format!(
+                    "{field} must not contain plaintext credentials; use {{secret:KEY|url}}"
+                )));
+            }
+        }
+        if mcp_catalog_probe::has_credential_query_param(&parsed) {
+            let uses_query_refs = url.split_once('?').is_some_and(|(_, rest)| {
+                let query = rest.split('#').next().unwrap_or(rest);
+                query.split('&').all(|pair| {
+                    let Some((k, v)) = pair.split_once('=') else {
+                        return true;
+                    };
+                    let key = k.trim().to_ascii_lowercase();
+                    if matches!(
+                        key.as_str(),
+                        "user"
+                            | "username"
+                            | "pass"
+                            | "password"
+                            | "passwd"
+                            | "pw"
+                            | "pwd"
+                            | "loginuse"
+                            | "loginpas"
+                            | "token"
+                            | "secret"
+                            | "auth"
+                            | "access_key"
+                            | "apikey"
+                            | "api_key"
+                    ) {
+                        config::is_secret_reference(v.trim())
+                    } else {
+                        true
+                    }
+                })
+            });
+            if !uses_query_refs {
+                return Err(ToolError::invalid_params(format!(
+                    "{field} must not contain plaintext credentials; use {{secret:KEY|url}}"
+                )));
+            }
+        }
+    }
     if let Some(scheme_pos) = url.find("://") {
         let authority_start = scheme_pos + 3;
         let authority_end = url[authority_start..]
@@ -2629,278 +3042,6 @@ fn parse_camera_event_stream(raw: &str) -> Result<EventRecordingStream, ToolErro
             "unsupported event_recording_stream: {raw}"
         ))),
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ManageNotificationRuleArgs {
-    action: String,
-    rule_id: Option<String>,
-    expected_active_revision: Option<u64>,
-    expected_draft_revision: Option<u64>,
-    definition: Option<Value>,
-}
-
-fn tool_manage_notification_rule(
-    ctx: &McpContext<'_>,
-    args: Value,
-) -> Result<ToolCallResult, ToolError> {
-    let args: ManageNotificationRuleArgs = serde_json::from_value(args).map_err(|error| {
-        ToolError::invalid_params(format!("invalid manage_notification_rule params: {error}"))
-    })?;
-    if args.action == "list" {
-        ctx.require_admin()?;
-    } else {
-        ctx.require_write()?;
-    }
-    let notifications = ctx
-        .state
-        .notifications
-        .as_ref()
-        .ok_or_else(|| ToolError::internal("notification runtime is unavailable"))?;
-    let principal_id = if ctx.identity.principal.is_local() {
-        "local-administrator".to_owned()
-    } else {
-        ctx.identity.principal.id()
-    };
-    let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
-    match args.action.as_str() {
-        "list" => list_notification_rules_via_mcp(ctx, notifications, &principal_id),
-        "save_draft" => {
-            save_notification_draft_via_mcp(ctx, notifications, &principal_id, args, now_ms)
-        }
-        "activate" => {
-            activate_notification_rule_via_mcp(ctx, notifications, &principal_id, args, now_ms)
-        }
-        "delete" => {
-            delete_notification_rule_via_mcp(ctx, notifications, &principal_id, args, now_ms)
-        }
-        other => Err(ToolError::invalid_params(format!(
-            "unsupported manage_notification_rule action: {other}"
-        ))),
-    }
-}
-
-fn list_notification_rules_via_mcp(
-    ctx: &McpContext<'_>,
-    notifications: &NotificationHandle,
-    principal_id: &str,
-) -> Result<ToolCallResult, ToolError> {
-    let records = notifications.rules(principal_id).map_err(|error| {
-        ToolError::from_control(notification_command_error("list rules", error, false))
-    })?;
-    let rules = records
-        .into_iter()
-        .map(notification_rule_record_to_json)
-        .collect::<Result<Vec<_>, _>>()?;
-    ctx.audit("mcp_manage_notification_rule", None, "success");
-    Ok(ToolCallResult::json(json!({
-        "rules": rules,
-        "count": rules.len(),
-    })))
-}
-
-fn save_notification_draft_via_mcp(
-    ctx: &McpContext<'_>,
-    notifications: &NotificationHandle,
-    principal_id: &str,
-    args: ManageNotificationRuleArgs,
-    now_ms: i64,
-) -> Result<ToolCallResult, ToolError> {
-    let mut definition = args
-        .definition
-        .ok_or_else(|| ToolError::invalid_params("save_draft action requires definition object"))?;
-    let serialized_len = serde_json::to_vec(&definition)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX);
-    if serialized_len > MAX_NOTIFICATION_RULE_JSON_BYTES {
-        return Err(ToolError::invalid_params(
-            "notification rule definition exceeds maximum size",
-        ));
-    }
-    let rule_id = definition
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid_params("notification rule definition has no rule ID"))?
-        .to_owned();
-    validate_and_resolve_notification_actions(ctx.state, &mut definition)?;
-    let existing = notifications
-        .rules(principal_id)
-        .map_err(|error| {
-            ToolError::from_control(notification_command_error("load rule draft", error, false))
-        })?
-        .into_iter()
-        .find(|record| record.id == rule_id);
-    restore_notification_destinations(&mut definition, existing.as_ref())
-        .map_err(ToolError::from_control)?;
-    if let Some(object) = definition.as_object_mut() {
-        object.insert(
-            "owner_id".to_owned(),
-            Value::String(principal_id.to_owned()),
-        );
-    }
-    let mut rule: NotificationRule = serde_json::from_value(definition).map_err(|error| {
-        ToolError::invalid_params(format!("notification rule definition is invalid: {error}"))
-    })?;
-    rule.owner_id = principal_id.to_owned();
-    let record = notifications
-        .save_draft(rule, args.expected_draft_revision.unwrap_or(0), now_ms)
-        .map_err(|error| {
-            ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "failed");
-            ToolError::from_control(notification_command_error("save draft", error, true))
-        })?;
-    ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "success");
-    Ok(ToolCallResult::json(notification_rule_record_to_json(
-        record,
-    )?))
-}
-
-fn validate_and_resolve_notification_actions(
-    state: &ServerState,
-    definition: &mut Value,
-) -> Result<(), ToolError> {
-    let Some(actions) = definition.get_mut("actions").and_then(Value::as_array_mut) else {
-        return Err(ToolError::invalid_params(
-            "notification rule definition requires an actions array",
-        ));
-    };
-    for action in actions.iter_mut() {
-        let Some(object) = action.as_object_mut() else {
-            return Err(ToolError::invalid_params(
-                "notification rule action must be a JSON object",
-            ));
-        };
-        let channel = object.get("channel").and_then(Value::as_str);
-        if !matches!(channel, Some("push" | "webhook" | "forwarder")) {
-            continue;
-        }
-        let preserve = object
-            .get("destination_configured")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let destination = object
-            .get("destination")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_owned();
-        if preserve {
-            if !destination.is_empty() && !config::is_secret_reference(&destination) {
-                return Err(ToolError::invalid_params(
-                    "notification destinations must use {secret:KEY} references or omit destination when destination_configured is true",
-                ));
-            }
-            continue;
-        }
-        if !config::is_secret_reference(&destination) {
-            return Err(ToolError::invalid_params(
-                "notification destinations for push, webhook, and forwarder channels must use {secret:KEY} references or preserve destination_ref; raw credentials are rejected",
-            ));
-        }
-        let Some(config_path) = state.camera_config_path.as_deref() else {
-            return Err(ToolError::invalid_params(
-                "secrets.toml is unavailable to resolve notification destination secret reference",
-            ));
-        };
-        let resolved =
-            config::resolve_secret_references(config_path, &destination).map_err(|error| {
-                ToolError::invalid_params(format!(
-                    "invalid notification destination secret reference: {error}"
-                ))
-            })?;
-        if let Ok(secrets) = config::load_secrets(config_path) {
-            state.mcp.refresh_secrets(config_path, secrets);
-        }
-        object.insert("destination".to_owned(), Value::String(resolved));
-    }
-    Ok(())
-}
-
-fn activate_notification_rule_via_mcp(
-    ctx: &McpContext<'_>,
-    notifications: &NotificationHandle,
-    principal_id: &str,
-    args: ManageNotificationRuleArgs,
-    now_ms: i64,
-) -> Result<ToolCallResult, ToolError> {
-    let rule_id = args
-        .rule_id
-        .ok_or_else(|| ToolError::invalid_params("activate action requires rule_id"))?;
-    validate_client_id(&rule_id, "notification rule ID").map_err(ToolError::from_control)?;
-    let record = notifications
-        .activate(
-            rule_id.clone(),
-            principal_id,
-            args.expected_active_revision.unwrap_or(0),
-            args.expected_draft_revision.unwrap_or(0),
-            now_ms,
-        )
-        .map_err(|error| {
-            ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "failed");
-            ToolError::from_control(notification_command_error("activate rule", error, true))
-        })?;
-    ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "success");
-    Ok(ToolCallResult::json(notification_rule_record_to_json(
-        record,
-    )?))
-}
-
-fn delete_notification_rule_via_mcp(
-    ctx: &McpContext<'_>,
-    notifications: &NotificationHandle,
-    principal_id: &str,
-    args: ManageNotificationRuleArgs,
-    now_ms: i64,
-) -> Result<ToolCallResult, ToolError> {
-    let rule_id = args
-        .rule_id
-        .ok_or_else(|| ToolError::invalid_params("delete action requires rule_id"))?;
-    validate_client_id(&rule_id, "notification rule ID").map_err(ToolError::from_control)?;
-    notifications
-        .delete(
-            rule_id.clone(),
-            principal_id,
-            args.expected_active_revision.unwrap_or(0),
-            args.expected_draft_revision.unwrap_or(0),
-            now_ms,
-        )
-        .map_err(|error| {
-            ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "failed");
-            ToolError::from_control(notification_command_error("delete rule", error, false))
-        })?;
-    ctx.audit("mcp_manage_notification_rule", Some(&rule_id), "success");
-    Ok(ToolCallResult::json(json!({
-        "action": "delete",
-        "rule_id": rule_id,
-    })))
-}
-
-fn notification_rule_record_to_json(
-    record: crate::notifications::RuleRecord,
-) -> Result<Value, ToolError> {
-    let proto_record = proto_notification_rule_record(record).map_err(|error| {
-        ToolError::internal(format!("failed to redact notification rule: {error}"))
-    })?;
-    let draft_definition: Value = serde_json::from_str(&proto_record.draft_definition_json)
-        .map_err(|error| ToolError::internal(format!("invalid redacted draft JSON: {error}")))?;
-    let active_definition = proto_record
-        .active_definition_json
-        .as_deref()
-        .map(serde_json::from_str::<Value>)
-        .transpose()
-        .map_err(|error| ToolError::internal(format!("invalid redacted active JSON: {error}")))?;
-    Ok(json!({
-        "rule_id": proto_record.rule_id,
-        "owner_id": proto_record.owner_id,
-        "active_revision": proto_record.active_revision,
-        "draft_revision": proto_record.draft_revision,
-        "active_definition": active_definition,
-        "draft_definition": draft_definition,
-        "created_at_ms": proto_record.created_at_ms,
-        "updated_at_ms": proto_record.updated_at_ms,
-        "last_match_at_ms": proto_record.last_match_at_ms,
-        "last_delivery_at_ms": proto_record.last_delivery_at_ms,
-    }))
 }
 
 fn build_target_selector(
@@ -3084,36 +3225,6 @@ fn build_default_patch(
         event_recording_stream: input
             .event_recording_stream
             .map(to_event_stream_update)
-            .transpose()?,
-    })
-}
-
-fn build_template_values(
-    input: TemplateValuesInput,
-) -> Result<proto::CameraTemplateValues, ToolError> {
-    Ok(proto::CameraTemplateValues {
-        username_secret_reference: input.username_secret_reference,
-        password_secret_reference: input.password_secret_reference,
-        onvif_port: input.onvif_port,
-        http_port: input.http_port,
-        backend: input.backend.as_deref().map(parse_backend).transpose()?,
-        transport: input
-            .transport
-            .as_deref()
-            .map(parse_transport)
-            .transpose()?,
-        record_generic_motion_events: input.record_generic_motion_events,
-        recording_mode: input
-            .recording_mode
-            .as_deref()
-            .map(parse_recording_mode)
-            .transpose()?,
-        event_recording_duration_secs: input.event_recording_duration_secs,
-        event_pre_recording_duration_secs: input.event_pre_recording_duration_secs,
-        event_recording_stream: input
-            .event_recording_stream
-            .as_deref()
-            .map(parse_event_stream)
             .transpose()?,
     })
 }
@@ -3998,6 +4109,9 @@ display_name = "Front Door"
                 "search_events",
                 "get_recording_coverage",
                 "get_camera_snapshot",
+                "list_operational_events",
+                "get_event_snapshot",
+                "get_privacy_status",
             ]
         );
 
@@ -4247,38 +4361,6 @@ display_name = "Front Door"
             apply_json["result"]["structuredContent"]["configuration_committed"],
             true
         );
-        let next_revision = apply_json["result"]["structuredContent"]["configuration_revision"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-
-        let save_tpl = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 14,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_configuration_template",
-                        "arguments": {
-                            "action": "save",
-                            "expected_configuration_revision": next_revision,
-                            "template": {
-                                "name": "Outdoor Default",
-                                "description": "TCP retina preset",
-                                "values": { "transport": "tcp", "recording_mode": "sub" }
-                            }
-                        }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
-        );
-        let save_json = read_response_json(save_tpl);
-        assert!(save_json["result"]["structuredContent"]["template_id"].is_string());
 
         let missing_rev_host = super::super::handle_request(
             &mcp_post_request(
@@ -4306,12 +4388,6 @@ display_name = "Front Door"
         assert!(audits.iter().any(
             |event| event.action == "mcp_apply_configuration_plan" && event.result == "success"
         ));
-        assert!(
-            audits
-                .iter()
-                .any(|event| event.action == "mcp_manage_configuration_template"
-                    && event.result == "success")
-        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4563,7 +4639,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 36);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4573,6 +4649,9 @@ display_name = "Front Door"
             "search_events",
             "get_recording_coverage",
             "get_camera_snapshot",
+            "list_operational_events",
+            "get_event_snapshot",
+            "get_privacy_status",
             "search_logs",
             "get_logging_settings",
             "get_configuration",
@@ -4583,6 +4662,10 @@ display_name = "Front Door"
             "discover_cameras",
             "get_runtime_configuration",
             "list_runtime_profiles",
+            "get_metrics_snapshot",
+            "inspect_camera_pipeline",
+            "get_access_audit",
+            "get_restore_status",
             "search_camera_catalog",
             "probe_camera_streams",
             "request_secret_entry",
@@ -4593,9 +4676,8 @@ display_name = "Front Door"
             "camera_debugging",
             "apply_configuration_plan",
             "update_runtime_configuration",
-            "manage_configuration_template",
             "manage_camera",
-            "manage_notification_rule",
+            "restart_camera_ingress",
             "set_runtime_profile",
             "set_logging_filter",
             "disable_mcp_access",
@@ -4820,225 +4902,130 @@ display_name = "Front Door"
     }
 
     #[test]
-    fn manage_notification_rule_enforces_secret_policy_and_lifecycle() {
-        let webhook_secret = "https://hooks.example.com/secret-token-776655";
+    fn mcp_new_tools_resources_and_removed_tools_behave_as_audited() {
+        let sentinel = "SECRET-RESOURCE-TOKEN-9911";
         let (dir, state, router_tx) = temp_config_fixture(
             McpConfig {
                 enabled: true,
-                allow_writes: true,
+                allow_writes: false,
+                allow_snapshots: true,
+                allow_camera_debugging: false,
                 ..McpConfig::default()
             },
-            "NOTIF-CAM-SECRET-1122",
+            sentinel,
         );
-        std::fs::write(
-            dir.join("secrets.toml"),
-            format!(
-                "CAMERA_PASSWORD = \"NOTIF-CAM-SECRET-1122\"\nKEEPPEEK_ACCESS_KEY = \"550e8400-e29b-41d4-a716-446655440000\"\nWEBHOOK_URL = \"{webhook_secret}\"\n"
+        let init_resp = read_response_json(super::super::handle_request(
+            &mcp_post_request(
+                &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+                Vec::new(),
+                "127.0.0.1:50000",
             ),
-        )
-        .unwrap();
-        let notif_runtime = crate::notifications::Runtime::open(&dir.join("config.toml")).unwrap();
-        let state = state.with_notifications(notif_runtime.handle());
+            &router_tx,
+            &state,
+        ));
+        assert!(init_resp["result"]["capabilities"]["resources"].is_object());
 
-        let base_rule = |id: &str, channel: &str, destination: &str| {
-            json!({
-                "id": id,
-                "name": "Front Door Alert",
-                "enabled": true,
-                "revision": 0,
-                "triggers": ["event_created"],
-                "schedule": { "timezone": "UTC", "active_windows": [], "quiet_hours": null },
-                "enrichment": {
-                    "deadline_ms": 5000,
-                    "maximum_revisions": 2,
-                    "maximum_attempts": 1,
-                    "maximum_attachment_bytes": 1048576,
-                    "wake_after_deadline": false
-                },
-                "actions": [{
-                    "enabled": true,
-                    "channel": channel,
-                    "destination": destination,
-                    "template": { "title": "Alert", "body": "Event {{event.kind}}" },
-                    "attachment": "never",
-                    "allow_second_delivery": false
-                }],
-                "failure": {
-                    "maximum_attempts": 3,
-                    "maximum_retry_interval_ms": 5000,
-                    "expiry_ms": 60000
-                }
-            })
-        };
-
-        // Raw webhook and push destinations must be rejected.
-        for (channel, dest) in [
-            ("webhook", "https://hooks.example.com/raw-secret"),
-            ("push", "{\"app_token\":\"raw\",\"user_key\":\"raw\"}"),
-        ] {
-            let rejected = super::super::handle_request(
-                &mcp_post_request(
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "manage_notification_rule",
-                            "arguments": {
-                                "action": "save_draft",
-                                "definition": base_rule("raw-rejected", channel, dest)
-                            }
-                        }
-                    }),
-                    Vec::new(),
-                    "127.0.0.1:50000",
-                ),
-                &router_tx,
-                &state,
-            );
-            assert_eq!(
-                read_response_json(rejected)["error"]["code"],
-                ERROR_INVALID_PARAMS
-            );
+        // Removed UI authoring tools must fail with ERROR_METHOD_NOT_FOUND.
+        for removed in ["manage_configuration_template", "manage_notification_rule"] {
+            let err = call_mcp_tool(&state, &router_tx, 2, removed, json!({}));
+            assert_eq!(err["error"]["code"], ERROR_METHOD_NOT_FOUND);
         }
 
-        // {secret:WEBHOOK_URL} resolves server-side and returns redacted destination_ref.
-        let saved = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_notification_rule",
-                        "arguments": {
-                            "action": "save_draft",
-                            "definition": base_rule("front-webhook", "webhook", "{secret:WEBHOOK_URL}")
-                        }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
-        );
-        let saved_json = read_response_json(saved);
-        assert!(
-            !serde_json::to_string(&saved_json)
-                .unwrap()
-                .contains(webhook_secret)
-        );
-        let draft_rev = saved_json["result"]["structuredContent"]["draft_revision"]
-            .as_u64()
-            .unwrap();
+        // Standalone inspect_camera_pipeline works even with allow_camera_debugging = false.
+        let pipeline = call_mcp_tool(&state, &router_tx, 3, "inspect_camera_pipeline", json!({}));
         assert_eq!(
-            saved_json["result"]["structuredContent"]["draft_definition"]["actions"][0]["destination_configured"],
-            true
-        );
-
-        // Omitting expected_draft_revision (defaults to 0) on an existing rule must conflict.
-        let cas_conflict = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 21,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_notification_rule",
-                        "arguments": {
-                            "action": "save_draft",
-                            "definition": base_rule("front-webhook", "webhook", "{secret:WEBHOOK_URL}")
-                        }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
-        );
-        assert!(read_response_json(cas_conflict)["error"].is_object());
-
-        let activated = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_notification_rule",
-                        "arguments": {
-                            "action": "activate",
-                            "rule_id": "front-webhook",
-                            "expected_draft_revision": draft_rev
-                        }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
-        );
-        let active_rev =
-            read_response_json(activated)["result"]["structuredContent"]["active_revision"]
-                .as_u64()
-                .unwrap();
-
-        let listed = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_notification_rule",
-                        "arguments": { "action": "list" }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
-        );
-        let listed_json = read_response_json(listed);
-        assert_eq!(listed_json["result"]["structuredContent"]["count"], 1);
-        assert!(
-            !serde_json::to_string(&listed_json)
-                .unwrap()
-                .contains(webhook_secret)
-        );
-
-        let deleted = super::super::handle_request(
-            &mcp_post_request(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 5,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "manage_notification_rule",
-                        "arguments": {
-                            "action": "delete",
-                            "rule_id": "front-webhook",
-                            "expected_active_revision": active_rev,
-                            "expected_draft_revision": draft_rev
-                        }
-                    }
-                }),
-                Vec::new(),
-                "127.0.0.1:50000",
-            ),
-            &router_tx,
-            &state,
+            pipeline["result"]["structuredContent"]["action"],
+            "inspect_camera_pipeline"
         );
         assert_eq!(
-            read_response_json(deleted)["result"]["structuredContent"]["action"],
-            "delete"
+            pipeline["result"]["structuredContent"]["include_raw_auth"],
+            false
         );
 
-        drop(notif_runtime);
+        let metrics = call_mcp_tool(&state, &router_tx, 4, "get_metrics_snapshot", json!({}));
+        assert_eq!(
+            metrics["result"]["structuredContent"]["format"],
+            "prometheus_text"
+        );
+        let audit = call_mcp_tool(
+            &state,
+            &router_tx,
+            5,
+            "get_access_audit",
+            json!({ "limit": 5 }),
+        );
+        assert!(audit["result"]["structuredContent"]["events"].is_array());
+        let ops = call_mcp_tool(&state, &router_tx, 6, "list_operational_events", json!({}));
+        assert!(ops["result"]["structuredContent"]["events"].is_array());
+        let restore = call_mcp_tool(&state, &router_tx, 7, "get_restore_status", json!({}));
+        assert!(restore["result"]["structuredContent"]["active_restore"].is_null());
+        let privacy = call_mcp_tool(&state, &router_tx, 8, "get_privacy_status", json!({}));
+        assert!(privacy["result"]["structuredContent"]["cameras"].is_array());
+
+        // restart_camera_ingress enforces allow_writes.
+        let restart_denied = call_mcp_tool(
+            &state,
+            &router_tx,
+            9,
+            "restart_camera_ingress",
+            json!({ "camera_id": "192.0.2.10" }),
+        );
+        assert_eq!(restart_denied["error"]["code"], ERROR_FORBIDDEN);
+
+        // Overly long tracing filter > 512 bytes is rejected.
+        let bad_limit = call_mcp_tool(
+            &state,
+            &router_tx,
+            10,
+            "search_logs",
+            json!({ "limit": 999 }),
+        );
+        assert_eq!(bad_limit["error"]["code"], ERROR_INVALID_PARAMS);
+
+        // resources/list & resources/read work and never leak secrets.
+        let res_list = read_response_json(super::super::handle_request(
+            &mcp_post_request(
+                &json!({"jsonrpc":"2.0","id":11,"method":"resources/list"}),
+                Vec::new(),
+                "127.0.0.1:50000",
+            ),
+            &router_tx,
+            &state,
+        ));
+        let uris: Vec<&str> = res_list["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            uris,
+            vec![
+                "keeppeek://health",
+                "keeppeek://config/summary",
+                "keeppeek://logs/recent"
+            ]
+        );
+        let cfg_res = super::super::handle_request(
+            &mcp_post_request(
+                &json!({"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":"keeppeek://config/summary"}}),
+                Vec::new(),
+                "127.0.0.1:50000",
+            ),
+            &router_tx,
+            &state,
+        );
+        let cfg_res_json = read_response_json(cfg_res);
+        assert_eq!(
+            cfg_res_json["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            !serde_json::to_string(&cfg_res_json)
+                .unwrap()
+                .contains(sentinel)
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6325,26 +6312,26 @@ display_name = "Front Door"
         let cfg_resp = call_mcp_tool(&state, &router_tx, 1, "get_configuration", json!({}));
         assert!(!serde_json::to_string(&cfg_resp).unwrap().contains(sentinel));
 
-        // Default capture (include_raw_auth: true) passes raw debug credentials when allowed.
+        // capture with explicit include_raw_auth: true passes raw debug credentials when allowed.
         let raw_cap_json = call_mcp_tool(
             &state,
             &router_tx,
             2,
             "camera_debugging",
-            json!({"action":"capture","camera_id":"192.0.2.10"}),
+            json!({"action":"capture","camera_id":"192.0.2.10","include_raw_auth":true}),
         );
         assert_eq!(
             raw_cap_json["result"]["structuredContent"]["password"],
             sentinel
         );
 
-        // capture with include_raw_auth: false enforces SecretRedactor.
+        // Default capture (include_raw_auth defaults to false) enforces SecretRedactor.
         let redacted_cap_json = call_mcp_tool(
             &state,
             &router_tx,
             3,
             "camera_debugging",
-            json!({"action":"capture","camera_id":"192.0.2.10","include_raw_auth":false}),
+            json!({"action":"capture","camera_id":"192.0.2.10"}),
         );
         assert!(
             !serde_json::to_string(&redacted_cap_json)
@@ -6560,9 +6547,11 @@ display_name = "Front Door"
                 full_trace_bytes.reserve(usize::try_from(total_bytes).unwrap());
             }
             let chunk_bytes = decode_artifact_chunk(trace_sc);
-            assert_eq!(
-                u64::try_from(chunk_bytes.len()).unwrap(),
-                next_offset.saturating_sub(offset)
+            let raw_chunk_bytes = next_offset.saturating_sub(offset);
+            assert!(
+                u64::try_from(chunk_bytes.len()).unwrap() <= raw_chunk_bytes,
+                "redacted trace chunk ({}) exceeded raw byte span ({raw_chunk_bytes})",
+                chunk_bytes.len()
             );
             full_trace_bytes.extend_from_slice(&chunk_bytes);
             if eof {
@@ -6577,9 +6566,11 @@ display_name = "Front Door"
             saw_eof,
             "traces.jsonl did not reach EOF within chunk budget"
         );
-        assert_eq!(
-            u64::try_from(full_trace_bytes.len()).unwrap(),
-            expected_total.expect("at least one chunk read")
+        let expected_total = expected_total.expect("at least one chunk read");
+        assert!(
+            u64::try_from(full_trace_bytes.len()).unwrap() <= expected_total,
+            "redacted trace output ({}) exceeded raw file size ({expected_total})",
+            full_trace_bytes.len()
         );
         let full_trace =
             String::from_utf8(full_trace_bytes).expect("traces.jsonl must be valid utf8");
@@ -7167,15 +7158,37 @@ display_name = "Front Door"
         assert_eq!(entries[0]["fields"]["camera_id"], "cam-1");
         assert_eq!(entries[0]["fields"]["stream"], "main");
 
-        let sse_req = Request::fake_http("GET", "/logs?tail=10", Vec::new(), Vec::new());
-        let sse_resp = super::super::handle_request(&sse_req, &router_tx, &state);
-        assert_eq!(sse_resp.status_code, 200);
+        let handler = super::super::ServerControlHandler::new(state, router_tx);
+        let snap_resp = crate::webrtc::ControlRequestHandler::handle(
+            &handler,
+            crate::api::proto::Request {
+                request_id: 1,
+                command: Some(crate::api::proto::request::Command::LoggingCommand(
+                    crate::api::proto::LoggingCommand {
+                        action: Some(crate::api::proto::logging_command::Action::GetSnapshot(
+                            crate::api::proto::GetLogSnapshot {},
+                        )),
+                    },
+                )),
+            },
+        )
+        .response;
+        let Some(crate::api::proto::response::Result::Ok(ok)) = snap_resp.result else {
+            panic!("LoggingCommand::GetSnapshot must succeed");
+        };
+        let Some(crate::api::proto::ok::Result::LogSnapshotResult(snapshot)) = ok.result else {
+            panic!("expected LogSnapshotResult");
+        };
+        let fields = snapshot.entries[0].fields.as_ref().unwrap();
+        assert_eq!(
+            fields.fields["camera_id"].kind,
+            Some(prost_types::value::Kind::StringValue("cam-1".to_owned()))
+        );
+        assert_eq!(
+            fields.fields["stream"].kind,
+            Some(prost_types::value::Kind::StringValue("main".to_owned()))
+        );
         logging_ref.close_streams();
-        let (mut reader, _) = sse_resp.data.into_reader_and_size();
-        let mut sse_body = String::new();
-        reader.read_to_string(&mut sse_body).unwrap();
-        assert!(sse_body.contains("\"camera_id\":\"cam-1\""));
-        assert!(sse_body.contains("\"stream\":\"main\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7261,11 +7274,40 @@ display_name = "Front Door"
         );
         assert!(ok_chunk["error"].is_null());
         assert_eq!(ok_chunk["result"]["structuredContent"]["length"], 65_536);
-        assert!(
-            ok_chunk["result"]["structuredContent"]["data"]
-                .as_str()
-                .unwrap()
-                .contains(sentinel)
+        let chunk_data = ok_chunk["result"]["structuredContent"]["data"]
+            .as_str()
+            .unwrap();
+        assert!(!chunk_data.contains(sentinel));
+        assert!(chunk_data.contains("[REDACTED"));
+
+        seed_test_capture_artifact(
+            &store,
+            "cap-allowed",
+            "192.0.2.10",
+            "capture.pcapng",
+            &[0x0a, 0x0d, 0x0d, 0x0a, 0x01, 0x02],
+        );
+        let pcap_chunk = call_mcp_tool(
+            &state,
+            &router_tx,
+            11,
+            "camera_debugging",
+            json!({
+                "action": "read_artifact",
+                "capture_id": "cap-allowed",
+                "artifact": "capture.pcapng",
+                "offset": 0,
+                "length": 64
+            }),
+        );
+        assert!(pcap_chunk["error"].is_null());
+        assert_eq!(
+            pcap_chunk["result"]["structuredContent"]["encoding"],
+            "base64"
+        );
+        assert_eq!(
+            pcap_chunk["result"]["structuredContent"]["data"],
+            "Cg0NCgEC"
         );
 
         let blocked = call_mcp_tool(
@@ -7775,18 +7817,18 @@ display_name = "Front Door"
             json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5, "tilt": 0.25 }),
             Vec::new(),
         ));
-        assert_eq!(mv["result"]["structuredContent"]["stopped"], true);
+        assert_eq!(mv["result"]["structuredContent"]["stopped"], false);
         assert_eq!(
-            mv["result"]["structuredContent"]["duration_ms"],
+            mv["result"]["structuredContent"]["stop_scheduled_ms"],
             MCP_PTZ_DURATION_DEFAULT_MS
         );
-        assert!(state.ptz_owners.lock().unwrap().is_empty());
 
         let stop = read_response_json(call(
             json!({ "camera_id": "127.0.0.1", "action": "stop" }),
             Vec::new(),
         ));
         assert_eq!(stop["result"]["structuredContent"]["stopped"], true);
+        assert!(state.ptz_owners.lock().unwrap().is_empty());
 
         let goto = read_response_json(call(
             json!({ "camera_id": "127.0.0.1", "action": "goto_preset", "preset_id": 2 }),
@@ -7829,7 +7871,6 @@ display_name = "Front Door"
         let cmds = fake.ptz_commands();
         assert_eq!(cmds[0].action, "start");
         assert_eq!(cmds[1].action, "stop");
-        assert_eq!(cmds[2].action, "stop");
-        assert_eq!(cmds[3].code, "GotoPreset");
+        assert_eq!(cmds[2].code, "GotoPreset");
     }
 }

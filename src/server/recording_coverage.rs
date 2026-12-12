@@ -1,9 +1,10 @@
 use super::{
-    CameraEntry, ServerState, normalized_video_stream_id, recording_freshness_threshold_ms,
-    recording_mode_includes_stream, recording_stream_id, server_health, service_error,
-    unix_time_ms,
+    CameraEntry, ControlCommandError, ServerState, normalized_video_stream_id,
+    recording_freshness_threshold_ms, recording_mode_includes_stream, recording_stream_id,
+    server_health, unix_time_ms,
 };
 use crate::{
+    api::proto::{self, ok as control_ok, recording_coverage_command},
     health::{CameraHealth, ServerHealthResponse, StreamHealth},
     operational_events::{OperationalEvent, OperationalEventKind},
     runtime::{FacadeSender, RouterMessage},
@@ -16,7 +17,6 @@ use crate::{
     },
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rouille::{Request, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -191,6 +191,23 @@ pub enum RecordingGapCause {
     Unknown,
 }
 
+impl RecordingGapCause {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SourceSilence => "source_silence",
+            Self::TransportOutage => "transport_outage",
+            Self::StaleFrames => "stale_frames",
+            Self::DecodeFailure => "decode_failure",
+            Self::WriterFailure => "writer_failure",
+            Self::DiskPressure => "disk_pressure",
+            Self::RetentionDeletion => "retention_deletion",
+            Self::Migration => "migration",
+            Self::CatalogMismatch => "catalog_mismatch",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct RecordingGap {
     pub start_ms: i64,
@@ -295,32 +312,109 @@ struct GapBuildContext<'a> {
     deletions: &'a [CatalogDeletionRange],
 }
 
-pub(super) fn get(
-    request: &Request,
+pub(super) struct CoverageQueryParams {
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub minimum_gap_ms: Option<u64>,
+    pub minimum_camera_gap_ms: Option<u64>,
+    pub page_size: Option<usize>,
+    pub page_token: Option<String>,
+    pub search: Option<String>,
+    pub state: Option<String>,
+    pub stream: Option<String>,
+    pub group: Option<String>,
+    pub camera_id: Option<String>,
+    pub max_segments: Option<usize>,
+    pub include_buckets: Option<bool>,
+}
+
+pub(super) fn dispatch(
     router_tx: &FacadeSender<RouterMessage>,
     state: &ServerState,
     principal: &super::ApiPrincipal,
-) -> Response {
-    let access = match super::camera_access::for_principal(state, principal) {
-        Ok(access) => access,
-        Err(_) => return service_error(403, "camera access is not permitted"),
+    command: proto::RecordingCoverageCommand,
+) -> Result<control_ok::Result, ControlCommandError> {
+    let Some(action) = command.action else {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "recording coverage command has no action",
+        ));
     };
-    let generated_at_ms = unix_time_ms();
-    let (query, cursor) = match parse_query(request, generated_at_ms) {
-        Ok(parsed) => parsed,
-        Err((status, message)) => return service_error(status, &message),
-    };
-    match build_response(router_tx, state, query, cursor, generated_at_ms, &access) {
-        Ok(response) => Response::json(&response).with_no_cache(),
-        Err((status, message)) => service_error(status, &message),
+    match action {
+        recording_coverage_command::Action::Get(get) => {
+            let page_size = get
+                .page_size
+                .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+            let max_segments = get
+                .max_segments
+                .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+            let response = query_for_principal(
+                router_tx,
+                state,
+                principal,
+                CoverageQueryParams {
+                    start_ms: get.start_ms,
+                    end_ms: get.end_ms,
+                    minimum_gap_ms: get.minimum_gap_ms,
+                    minimum_camera_gap_ms: get.minimum_camera_gap_ms,
+                    page_size,
+                    page_token: get.page_token,
+                    search: get.search,
+                    state: get.state,
+                    stream: get.stream,
+                    group: get.group,
+                    camera_id: get.camera_id,
+                    max_segments,
+                    include_buckets: get.include_buckets,
+                },
+            )?;
+            Ok(control_ok::Result::RecordingCoverageResult(
+                proto_coverage_result(response),
+            ))
+        }
     }
 }
 
-fn parse_query(
-    request: &Request,
+pub(super) fn query_for_principal(
+    router_tx: &FacadeSender<RouterMessage>,
+    state: &ServerState,
+    principal: &super::ApiPrincipal,
+    params: CoverageQueryParams,
+) -> Result<RecordingCoverageResponse, ControlCommandError> {
+    let access = super::camera_access::for_principal(state, principal).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            403,
+            "camera access is not permitted",
+        )
+    })?;
+    if let Some(camera_id) = params.camera_id.as_deref() {
+        super::camera_access::require_camera(&access, camera_id)?;
+    }
+    let generated_at_ms = unix_time_ms();
+    let (query, cursor) = parse_params(params, generated_at_ms)
+        .map_err(|(status, message)| coverage_control_error(status, message))?;
+    build_response(router_tx, state, query, cursor, generated_at_ms, &access)
+        .map_err(|(status, message)| coverage_control_error(status, message))
+}
+
+fn coverage_control_error(status: u16, message: String) -> ControlCommandError {
+    let code = match status {
+        400 => proto::ErrorCode::InvalidRequest,
+        403 | 409 => proto::ErrorCode::Rejected,
+        404 => proto::ErrorCode::NotFound,
+        503 => proto::ErrorCode::Unavailable,
+        _ => proto::ErrorCode::Internal,
+    };
+    ControlCommandError::new(code, status, message)
+}
+
+fn parse_params(
+    params: CoverageQueryParams,
     generated_at_ms: u64,
 ) -> Result<(CoverageQuery, Option<PageToken>), (u16, String)> {
-    if let Some(encoded) = request.get_param("page_token") {
+    if let Some(encoded) = params.page_token.filter(|value| !value.is_empty()) {
         if encoded.len() > MAX_PAGE_TOKEN_BYTES {
             return Err((400, "recording coverage page token is too large".to_owned()));
         }
@@ -336,42 +430,45 @@ fn parse_query(
         return Ok((token.query.clone(), Some(token)));
     }
 
-    let end_ms = query_u64(request, "end_ms")?.unwrap_or(generated_at_ms);
-    let start_ms =
-        query_u64(request, "start_ms")?.unwrap_or_else(|| end_ms.saturating_sub(DEFAULT_WINDOW_MS));
+    let max_end_ms = i64::try_from(generated_at_ms.saturating_add(60_000)).unwrap_or(i64::MAX);
+    let default_end_ms = i64::try_from(generated_at_ms).unwrap_or(i64::MAX);
+    let end_ms = params.end_ms.unwrap_or(default_end_ms);
+    let start_ms = params.start_ms.unwrap_or_else(|| {
+        end_ms.saturating_sub(i64::try_from(DEFAULT_WINDOW_MS).unwrap_or(i64::MAX))
+    });
     if start_ms >= end_ms {
         return Err((400, "recording coverage start must precede end".to_owned()));
     }
-    if end_ms.saturating_sub(start_ms) > MAX_WINDOW_MS {
+    let window_span_ms = u64::try_from(end_ms.saturating_sub(start_ms))
+        .map_err(|_| (400, "recording coverage window is invalid".to_owned()))?;
+    if window_span_ms > MAX_WINDOW_MS {
         return Err((
             400,
             format!("recording coverage window cannot exceed {MAX_WINDOW_MS} milliseconds"),
         ));
     }
-    if end_ms > generated_at_ms.saturating_add(60_000) {
+    if end_ms > max_end_ms {
         return Err((
             400,
             "recording coverage end cannot be more than one minute in the future".to_owned(),
         ));
     }
-    let page_size = query_u64(request, "page_size")?
-        .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
-        .unwrap_or(DEFAULT_PAGE_SIZE);
+    let page_size = params.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
     if !(1..=MAX_PAGE_SIZE).contains(&page_size) {
         return Err((
             400,
             format!("recording coverage page size must be between 1 and {MAX_PAGE_SIZE}"),
         ));
     }
-    let minimum_gap_ms = query_u64(request, "minimum_gap_ms")?
+    let minimum_gap_ms = params
+        .minimum_gap_ms
         .unwrap_or(DEFAULT_MINIMUM_GAP_MS)
-        .min(end_ms - start_ms);
-    let minimum_camera_gap_ms = query_u64(request, "minimum_camera_gap_ms")?
+        .min(window_span_ms);
+    let minimum_camera_gap_ms = params
+        .minimum_camera_gap_ms
         .unwrap_or(0)
-        .min(end_ms - start_ms);
-    let camera_id = request
-        .get_param("camera_id")
-        .filter(|value| !value.is_empty());
+        .min(window_span_ms);
+    let camera_id = params.camera_id.filter(|value| !value.is_empty());
     if camera_id
         .as_deref()
         .is_some_and(|value| value.chars().count() > MAX_SEARCH_CHARS)
@@ -381,8 +478,7 @@ fn parse_query(
             format!("recording coverage camera_id cannot exceed {MAX_SEARCH_CHARS} characters"),
         ));
     }
-    let max_segments = query_u64(request, "max_segments")?
-        .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    let max_segments = params.max_segments;
     if max_segments.is_some_and(|value| !(1..=MAX_SEGMENTS_PER_STREAM).contains(&value)) {
         return Err((
             400,
@@ -391,24 +487,15 @@ fn parse_query(
             ),
         ));
     }
-    let include_buckets = match request.get_param("include_buckets").as_deref() {
-        None | Some("true" | "1") => true,
-        Some("false" | "0") => false,
-        Some(_) => {
-            return Err((
-                400,
-                "recording coverage include_buckets filter is invalid".to_owned(),
-            ));
-        }
-    };
-    let search = request.get_param("search").unwrap_or_default();
+    let include_buckets = params.include_buckets.unwrap_or(true);
+    let search = params.search.unwrap_or_default();
     if search.chars().count() > MAX_SEARCH_CHARS {
         return Err((
             400,
             format!("recording coverage search cannot exceed {MAX_SEARCH_CHARS} characters"),
         ));
     }
-    let state = request.get_param("state").filter(|value| !value.is_empty());
+    let state = params.state.filter(|value| !value.is_empty());
     if state.as_deref().is_some_and(|value| {
         !matches!(
             value,
@@ -417,9 +504,7 @@ fn parse_query(
     }) {
         return Err((400, "recording coverage state filter is invalid".to_owned()));
     }
-    let stream = request
-        .get_param("stream")
-        .filter(|value| !value.is_empty());
+    let stream = params.stream.filter(|value| !value.is_empty());
     if stream
         .as_deref()
         .is_some_and(|value| !matches!(value, "main" | "sub"))
@@ -429,7 +514,7 @@ fn parse_query(
             "recording coverage stream filter is invalid".to_owned(),
         ));
     }
-    let group = request.get_param("group").filter(|value| !value.is_empty());
+    let group = params.group.filter(|value| !value.is_empty());
     if group
         .as_deref()
         .is_some_and(|value| value.chars().count() > MAX_SEARCH_CHARS)
@@ -439,10 +524,6 @@ fn parse_query(
             "recording coverage group filter is too long".to_owned(),
         ));
     }
-    let start_ms = i64::try_from(start_ms)
-        .map_err(|_| (400, "recording coverage start is too large".to_owned()))?;
-    let end_ms = i64::try_from(end_ms)
-        .map_err(|_| (400, "recording coverage end is too large".to_owned()))?;
     Ok((
         CoverageQuery {
             start_ms,
@@ -511,17 +592,6 @@ fn validate_query(query: &CoverageQuery, generated_at_ms: u64) -> Result<(), (u1
         ));
     }
     Ok(())
-}
-
-fn query_u64(request: &Request, name: &str) -> Result<Option<u64>, (u16, String)> {
-    request.get_param(name).map_or(Ok(None), |value| {
-        value.parse::<u64>().map(Some).map_err(|_| {
-            (
-                400,
-                format!("recording coverage {name} must be an unsigned integer"),
-            )
-        })
-    })
 }
 
 fn build_response(
@@ -1657,6 +1727,133 @@ fn health_href(camera_id: &str) -> String {
     format!("/system-health/camera/{encoded}")
 }
 
+fn proto_coverage_result(response: RecordingCoverageResponse) -> proto::RecordingCoverageResult {
+    proto::RecordingCoverageResult {
+        generated_at_ms: response.generated_at_ms,
+        catalog_available: response.catalog_available,
+        catalog_revision: response.catalog_revision,
+        catalog_updated_at_ms: response.catalog_updated_at_ms,
+        window: Some(proto::CoverageWindow {
+            start_ms: response.window.start_ms,
+            end_ms: response.window.end_ms,
+            minimum_gap_ms: response.window.minimum_gap_ms,
+        }),
+        totals: Some(proto::RecordingCoverageTotals {
+            cameras: response.totals.cameras as u64,
+            healthy: response.totals.healthy as u64,
+            degraded: response.totals.degraded as u64,
+            paused_by_policy: response.totals.paused_by_policy as u64,
+            not_configured: response.totals.not_configured as u64,
+            unknown: response.totals.unknown as u64,
+            recording_bytes: response.totals.recording_bytes,
+            estimated_bytes_per_day: response.totals.estimated_bytes_per_day,
+        }),
+        storage: Some(proto::RecordingCoverageStorage {
+            pressure: response.storage.pressure,
+            recording_state: response.storage.recording_state,
+            available_bytes: response.storage.available_bytes,
+            effective_limit_bytes: response.storage.effective_limit_bytes,
+            recording_bytes: response.storage.recording_bytes,
+            estimated_bytes_per_day: response.storage.estimated_bytes_per_day,
+            projected_retention_days: response.storage.projected_retention_days,
+            projection_assumption: response.storage.projection_assumption,
+        }),
+        groups: response.groups,
+        cameras: response
+            .cameras
+            .into_iter()
+            .map(|camera| proto::CameraRecordingCoverage {
+                camera_id: camera.camera_id,
+                camera_name: camera.camera_name,
+                groups: camera.groups,
+                state: camera.state.as_str().to_owned(),
+                recording_requested: camera.recording_requested,
+                policy: camera.policy,
+                streams: camera
+                    .streams
+                    .into_iter()
+                    .map(|stream| proto::StreamRecordingCoverage {
+                        stream_id: stream.stream_id,
+                        recording_stream_id: stream.recording_stream_id,
+                        recording_requested: stream.recording_requested,
+                        writer_state: stream.writer_state.as_str().to_owned(),
+                        last_frame_at_ms: stream.last_frame_at_ms,
+                        last_write_at_ms: stream.last_write_at_ms,
+                        last_finalize_at_ms: stream.last_finalize_at_ms,
+                        last_catalog_commit_at_ms: stream.last_catalog_commit_at_ms,
+                        oldest_retained_at_ms: stream.oldest_retained_at_ms,
+                        newest_retained_at_ms: stream.newest_retained_at_ms,
+                        effective_retention_ms: stream.effective_retention_ms,
+                        recording_bytes: stream.recording_bytes,
+                        estimated_bytes_per_day: stream.estimated_bytes_per_day,
+                        selected_coverage_ms: stream.selected_coverage_ms,
+                        coverage_percent: stream.coverage_percent,
+                        gap_count: stream.gap_count,
+                        largest_gap_ms: stream.largest_gap_ms,
+                        playable_fragments: stream.playable_fragments,
+                        ranges: stream
+                            .ranges
+                            .into_iter()
+                            .map(|range| proto::CoverageRange {
+                                start_ms: range.start_ms,
+                                end_ms: range.end_ms,
+                            })
+                            .collect(),
+                        range_count: stream.range_count,
+                        bucket_ms: stream.bucket_ms,
+                        buckets: stream
+                            .buckets
+                            .into_iter()
+                            .map(|bucket| proto::CoverageBucket {
+                                start_ms: bucket.start_ms,
+                                end_ms: bucket.end_ms,
+                                coverage_ms: bucket.coverage_ms,
+                            })
+                            .collect(),
+                        detail_truncated: stream.detail_truncated,
+                        gaps: stream
+                            .gaps
+                            .into_iter()
+                            .map(|gap| proto::RecordingCoverageGap {
+                                start_ms: gap.start_ms,
+                                end_ms: gap.end_ms,
+                                observed_end_ms: gap.observed_end_ms,
+                                duration_ms: gap.duration_ms,
+                                cause: gap.cause.as_str().to_owned(),
+                                explanation: gap.explanation,
+                                evidence_source: gap.evidence_source,
+                                operational_event_id: gap.operational_event_id,
+                                before_href: gap.before_href,
+                                after_href: gap.after_href,
+                                health_href: gap.health_href,
+                                logs_href: gap.logs_href,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                health_href: camera.health_href,
+            })
+            .collect(),
+        findings: response
+            .findings
+            .into_iter()
+            .map(|finding| proto::RecordingCoverageFinding {
+                severity: finding.severity,
+                camera_id: finding.camera_id,
+                camera_name: finding.camera_name,
+                stream_id: finding.stream_id,
+                kind: finding.kind,
+                message: finding.message,
+                started_at_ms: finding.started_at_ms,
+                health_href: finding.health_href,
+                playback_href: finding.playback_href,
+                logs_href: finding.logs_href,
+            })
+            .collect(),
+        next_page_token: response.next_page_token,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1933,14 +2130,23 @@ mod tests {
             },
         })
         .unwrap();
-        let request = Request::fake_http(
-            "GET",
-            format!("/recording-coverage?page_token={token}"),
-            Vec::new(),
-            Vec::new(),
-        );
+        let params = CoverageQueryParams {
+            start_ms: None,
+            end_ms: None,
+            minimum_gap_ms: None,
+            minimum_camera_gap_ms: None,
+            page_size: None,
+            page_token: Some(token),
+            search: None,
+            state: None,
+            stream: None,
+            group: None,
+            camera_id: None,
+            max_segments: None,
+            include_buckets: None,
+        };
 
-        assert!(matches!(parse_query(&request, 1_000), Err((400, _))));
+        assert!(matches!(parse_params(params, 1_000), Err((400, _))));
     }
 
     #[test]
@@ -2018,14 +2224,23 @@ mod tests {
         assert!(!entry_matches_pre_filters(side, &query, &[]));
 
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
-        let request = Request::fake_http(
-            "GET",
-            "/recording-coverage?camera_id=192.0.2.10&max_segments=1&include_buckets=false",
-            Vec::new(),
-            Vec::new(),
-        );
+        let params = CoverageQueryParams {
+            start_ms: None,
+            end_ms: None,
+            minimum_gap_ms: None,
+            minimum_camera_gap_ms: None,
+            page_size: None,
+            page_token: None,
+            search: None,
+            state: None,
+            stream: None,
+            group: None,
+            camera_id: Some("192.0.2.10".to_owned()),
+            max_segments: Some(1),
+            include_buckets: Some(false),
+        };
         let generated_at_ms = unix_time_ms();
-        let (parsed, cursor) = parse_query(&request, generated_at_ms).unwrap();
+        let (parsed, cursor) = parse_params(params, generated_at_ms).unwrap();
         let response = build_response(
             &router_tx,
             &state,

@@ -144,8 +144,29 @@ display_name = "Front Door"
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
     let tools = frames[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 30);
+    assert_eq!(tools.len(), 36);
     assert!(tools.iter().any(|tool| tool["name"] == "camera_debugging"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "get_metrics_snapshot")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "inspect_camera_pipeline")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "restart_camera_ingress")
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["name"] == "manage_configuration_template"
+                || tool["name"] == "manage_notification_rule")
+    );
     assert!(
         tools
             .iter()

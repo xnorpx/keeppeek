@@ -42,7 +42,7 @@ describe('integration evidence', () => {
 	it('names only implemented operational evidence as available', () => {
 		expect(integrationsEvidence().availableOperationalEvidence).toEqual([
 			'HealthCommand',
-			'/logs',
+			'LoggingCommand',
 			'/metrics'
 		]);
 	});

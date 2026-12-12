@@ -9,7 +9,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from google.protobuf import timestamp_pb2
 
 from detection_pipeline import (
     MAX_JPEG_EVIDENCE_BYTES,
@@ -18,9 +17,10 @@ from detection_pipeline import (
     DecodeError,
     Detection,
     DetectionPipeline,
-    FrameAssembler,
+    EncodedFrame,
     UltralyticsDetector,
     avcc_to_annex_b,
+    decode_access_unit,
     encode_jpeg_evidence,
     fake_detection,
     normalize_bounding_box,
@@ -84,123 +84,24 @@ def test_bounded_latest_queue_evicts_oldest_by_count_and_bytes() -> None:
     asyncio.run(scenario())
 
 
-def test_frame_assembler_reassembles_ordered_fragments() -> None:
-    assembler = FrameAssembler(max_frame_bytes=32)
-    timestamp = timestamp_pb2.Timestamp(seconds=1_700_000_000, nanos=123_000_000)
-    first = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=7,
-        timestamp=timestamp,
-        fragment_index=0,
-        fragment_count=2,
-        key_frame=True,
-        payload=b"abc",
-        configuration_revision=1,
-    )
-    second = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=7,
-        timestamp=timestamp,
-        fragment_index=1,
-        fragment_count=2,
-        key_frame=True,
-        payload=b"def",
-        configuration_revision=1,
-    )
-
-    assert assembler.push(first, "h264", 3) is None
-    assembled = assembler.push(second, "h264", 3)
-
-    assert assembled is not None
-    assert assembled.payload == b"abcdef"
-    assert assembled.key_frame
-    assert assembled.generation == 3
-    assert assembled.timestamp == datetime.fromtimestamp(1_700_000_000.123, tz=UTC)
-
-
-def test_frame_assembler_discards_duplicate_and_oversized_work() -> None:
-    assembler = FrameAssembler(max_frame_bytes=3)
-    timestamp = timestamp_pb2.Timestamp(seconds=1)
-    fragment = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=1,
-        timestamp=timestamp,
-        fragment_index=0,
-        fragment_count=2,
-        key_frame=True,
-        payload=b"ab",
-        configuration_revision=1,
-    )
-
-    assert assembler.push(fragment, "h264", 1) is None
-    assert assembler.push(fragment, "h264", 1) is None
-    assert assembler.discarded == 1
-    oversized = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=2,
-        timestamp=timestamp,
-        fragment_index=0,
-        fragment_count=1,
-        key_frame=True,
-        payload=b"four",
-        configuration_revision=1,
-    )
-    assert assembler.push(oversized, "h264", 1) is None
-    assert assembler.discarded == 2
-
-
-def test_frame_assembler_never_mixes_reconnect_generations() -> None:
-    assembler = FrameAssembler(max_frame_bytes=32)
-    timestamp = timestamp_pb2.Timestamp(seconds=1)
-    first = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=1,
-        timestamp=timestamp,
-        fragment_index=0,
-        fragment_count=2,
-        key_frame=True,
-        payload=b"old",
-        configuration_revision=1,
-    )
-    second = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=1,
-        timestamp=timestamp,
-        fragment_index=1,
-        fragment_count=2,
-        key_frame=True,
-        payload=b"new",
-        configuration_revision=1,
-    )
-
-    assert assembler.push(first, "h264", 1) is None
-    assert assembler.push(second, "h264", 2) is None
-    assert assembler.discarded == 1
-
-
-def test_frame_assembler_discards_invalid_timestamp() -> None:
-    assembler = FrameAssembler(max_frame_bytes=32)
-    frame = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=1,
-        timestamp=timestamp_pb2.Timestamp(seconds=2**63 - 1),
-        fragment_index=0,
-        fragment_count=1,
-        key_frame=True,
-        payload=b"frame",
-        configuration_revision=1,
-    )
-
-    assert assembler.push(frame, "h264", 1) is None
-    assert assembler.discarded == 1
-
-
 def test_avcc_to_annex_b_validates_nal_lengths() -> None:
     assert avcc_to_annex_b(b"\x00\x00\x00\x02ab\x00\x00\x00\x01c") == (
         b"\x00\x00\x00\x01ab\x00\x00\x00\x01c"
     )
     with pytest.raises(DecodeError, match="NAL length"):
         avcc_to_annex_b(b"\x00\x00\x00\x04ab")
+
+
+def test_decode_access_unit_requires_annex_b() -> None:
+    frame = EncodedFrame(
+        codec="h264",
+        timestamp=datetime(2026, 8, 29, tzinfo=UTC),
+        payload=b"\x00\x00\x00\x02ab",
+        key_frame=True,
+        generation=1,
+    )
+    with pytest.raises(DecodeError, match="Annex-B"):
+        asyncio.run(decode_access_unit(verify_ffmpeg(), frame))
 
 
 @pytest.mark.parametrize("codec", ["h264", "h265"])
@@ -365,23 +266,20 @@ def test_session_deactivation_clears_all_bounded_work() -> None:
         0.5,
     )
     pipeline.activate(1, "camera-1", "session-1", "sub")
-    timestamp = timestamp_pb2.Timestamp(seconds=1)
-    frame = pb.VideoDataFrame(
-        stream_binding_id="media:detector",
-        frame_id=1,
-        timestamp=timestamp,
-        fragment_index=0,
-        fragment_count=1,
-        key_frame=True,
+    frame = EncodedFrame(
+        codec="h264",
+        timestamp=datetime(2026, 8, 29, tzinfo=UTC),
         payload=b"\x00\x00\x00\x01x",
-        configuration_revision=1,
+        key_frame=True,
+        generation=1,
+        frame_number=1,
     )
-    pipeline.submit_fragment(frame, "h264", 1)
+    pipeline.submit_frame(frame)
     assert pipeline.encoded_queue.count == 1
 
     pipeline.deactivate()
     pipeline.activate(2, "camera-1", "session-2", "sub")
-    pipeline.submit_fragment(frame, "h264", 1)
+    pipeline.submit_frame(frame)
 
     assert pipeline.encoded_queue.count == 0
     assert pipeline.inference_queue.count == 0

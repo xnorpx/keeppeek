@@ -214,6 +214,137 @@ pub(super) fn capture_camera_snapshot(
     ))
 }
 
+/// Captures one privacy-gated event still JPEG thumbnail (never video) for an authorized camera.
+pub(super) fn capture_event_snapshot(
+    state: &ServerState,
+    request: &SnapshotRequest<'_>,
+    event_id: Option<&str>,
+) -> Result<Value, ControlCommandError> {
+    let camera_id = validate_camera_id(request.camera_id)?;
+    validate_policy(request.policy)?;
+    if !request.policy.allow_snapshots {
+        audit_snapshot(state, request, camera_id, "denied_disabled");
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            403,
+            "MCP snapshots are disabled in [mcp].allow_snapshots",
+        ));
+    }
+    authorize_camera_view(state, request, camera_id)?;
+    let Some(camera) = state.camera(camera_id) else {
+        audit_snapshot(state, request, camera_id, "not_found");
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::NotFound,
+            404,
+            "camera was not found",
+        ));
+    };
+    if let Err(error) = request.limiter.check_and_record(
+        &camera.info.id,
+        request.policy.min_interval_secs,
+        request.now,
+    ) {
+        audit_snapshot(state, request, &camera.info.id, "denied_rate_limit");
+        return Err(error);
+    }
+    let permit = verify_privacy_fail_closed(state, request, &camera)?;
+    let captured = match event_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(event_id) => capture_specific_event_frame(state, &camera.info.id, event_id)?,
+        None => capture_latest_event_frame(state, &camera.info.id)?,
+    };
+    if permit.deliver(|| ()).is_none() {
+        audit_snapshot(state, request, &camera.info.id, "denied_privacy");
+        return Err(privacy_denied_error());
+    }
+    let processed =
+        process_snapshot_jpeg(&captured.jpeg_bytes, request.policy).inspect_err(|error| {
+            let outcome = if error._http_status == 413 {
+                "rejected_oversize"
+            } else {
+                "failed_decode"
+            };
+            audit_snapshot(state, request, &camera.info.id, outcome);
+        })?;
+    Ok(finalize_snapshot_response(
+        state,
+        request,
+        &camera.info.id,
+        captured.source,
+        processed,
+    ))
+}
+
+fn capture_specific_event_frame(
+    state: &ServerState,
+    camera_id: &str,
+    event_id: &str,
+) -> Result<CapturedFrame, ControlCommandError> {
+    if event_id.len() > 128 || event_id.chars().any(char::is_control) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "event_id must be 1 to 128 printable characters",
+        ));
+    }
+    let event_store = state.events.as_ref().ok_or_else(|| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "stored event thumbnails are unavailable",
+        )
+    })?;
+    let path = event_store
+        .thumbnail_path(camera_id, event_id)
+        .map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                503,
+                "event thumbnail lookup failed",
+            )
+        })?
+        .ok_or_else(|| {
+            ControlCommandError::new(
+                proto::ErrorCode::NotFound,
+                404,
+                "event JPEG snapshot was not found for this camera",
+            )
+        })?;
+    let metadata = std::fs::metadata(&path).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::NotFound,
+            404,
+            "event JPEG snapshot file is unavailable",
+        )
+    })?;
+    if metadata.len() == 0
+        || metadata.len() > u64::try_from(RAW_SNAPSHOT_BYTES_MAX).unwrap_or(u64::MAX)
+    {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            413,
+            "event JPEG snapshot exceeds raw decode budget",
+        ));
+    }
+    let bytes = std::fs::read(&path).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "failed to read event JPEG snapshot",
+        )
+    })?;
+    if !is_jpeg_framed(&bytes) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            422,
+            "stored event snapshot is not a valid JPEG image",
+        ));
+    }
+    Ok(CapturedFrame {
+        jpeg_bytes: bytes,
+        source: "event_snapshot",
+    })
+}
+
 fn validate_camera_id(camera_id: &str) -> Result<&str, ControlCommandError> {
     let trimmed = camera_id.trim();
     if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {

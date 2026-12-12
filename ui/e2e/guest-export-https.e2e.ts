@@ -360,13 +360,7 @@ test('a recipient can play the shared export while ordinary recorder surfaces st
 		const session = await ordinary.request.get(fixture.origin + '/auth/session', { headers });
 		expect(session.status()).toBe(200);
 		expect((await session.json()).identity === null).toBe(true);
-		const adjacent = new URLSearchParams({ start_ms: String(start - 1000), end_ms: String(start) });
-		for (const path of [
-			'/logs/snapshot',
-			'/metrics',
-			'/config/export',
-			`/recording-coverage?${adjacent}`
-		]) {
+		for (const path of ['/metrics', '/config/export']) {
 			await test.step(new URL(path, fixture.origin).pathname, async () => {
 				await expectSignInRequired(await ordinary.request.get(fixture.origin + path, { headers }));
 			});

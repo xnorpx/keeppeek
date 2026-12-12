@@ -1,7 +1,6 @@
-import { create, toJsonString } from '@bufbuild/protobuf';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BackupHttpClient } from './backup-http-client';
-import { RestoreRecordSchema, RestoreState } from './proto/backup_pb';
+import type { RestoreRecord } from './types';
 
 describe('BackupHttpClient', () => {
 	afterEach(() => vi.restoreAllMocks());
@@ -22,6 +21,7 @@ describe('BackupHttpClient', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		expect(fetchMock).toHaveBeenCalledWith('/config/export', {
 			headers: { Authorization: 'Bearer access-key', Accept: 'application/zip' },
+			credentials: 'same-origin',
 			cache: 'no-store',
 			redirect: 'error'
 		});
@@ -30,13 +30,13 @@ describe('BackupHttpClient', () => {
 	});
 
 	it('posts the ZIP directly to config/apply and parses the staged response', async () => {
-		const record = create(RestoreRecordSchema, {
+		const record: RestoreRecord = {
 			restoreId: 'restore-1',
-			state: RestoreState.AWAITING_RESTART
-		});
+			state: 'RESTORE_STATE_AWAITING_RESTART'
+		};
 		const fetchMock = vi
 			.spyOn(globalThis, 'fetch')
-			.mockResolvedValue(new Response(toJsonString(RestoreRecordSchema, record), { status: 202 }));
+			.mockResolvedValue(new Response(JSON.stringify(record), { status: 202 }));
 		const client = new BackupHttpClient(() => null);
 		const file = new File([new Uint8Array([1, 2, 3])], 'backup.zip');
 
@@ -47,10 +47,11 @@ describe('BackupHttpClient', () => {
 			method: 'POST',
 			body: file,
 			headers: { 'Content-Type': 'application/zip', Accept: 'application/json' },
+			credentials: 'same-origin',
 			cache: 'no-store',
 			redirect: 'error'
 		});
-		expect(applied.state).toBe(RestoreState.AWAITING_RESTART);
+		expect(applied.state).toBe('RESTORE_STATE_AWAITING_RESTART');
 	});
 
 	it('rejects an HTML response instead of downloading it as a ZIP', async () => {

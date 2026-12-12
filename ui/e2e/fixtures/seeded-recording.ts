@@ -1,10 +1,11 @@
-import { expect, type Page } from '@playwright/test';
-import type { RecordingCoverageResponse } from '../../src/lib/types';
+import type { Page } from '@playwright/test';
+import { fetchLiveRecordingCoverage } from './live-recording-coverage';
 
 export async function openSeekableRecording(page: Page) {
-	const response = await page.request.get('/recording-coverage?search=e2e-h264&stream=sub');
-	await expect(response).toBeOK();
-	const coverage: RecordingCoverageResponse = await response.json();
+	const coverage = await fetchLiveRecordingCoverage(page, null, {
+		search: 'e2e-h264',
+		stream: 'sub'
+	});
 	const camera = coverage.cameras.find((entry) => entry.camera_name === 'e2e-h264');
 	const stream = camera?.streams.find((entry) => entry.stream_id === 'sub');
 	// The live edge can end after a single frame. Use the seeded substream for playback.

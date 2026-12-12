@@ -31,7 +31,7 @@ describe('configuration request errors', () => {
 			message: 'configuration changed after this editor was opened',
 			details: [
 				create(AnySchema, {
-					typeUrl: 'type.keeppeek.dev/configuration-error.v1',
+					typeUrl: 'type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError',
 					value: toBinary(ConfigurationErrorSchema, detail)
 				})
 			]
@@ -61,7 +61,7 @@ describe('configuration request errors', () => {
 			message: 'conflict',
 			details: [
 				create(AnySchema, {
-					typeUrl: 'type.keeppeek.dev/configuration-error.v1',
+					typeUrl: 'type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError',
 					value: Uint8Array.from([255])
 				})
 			]

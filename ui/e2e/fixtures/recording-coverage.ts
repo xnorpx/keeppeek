@@ -1,4 +1,18 @@
-import type { Page } from '@playwright/test';
+import { create } from '@bufbuild/protobuf';
+import {
+	CameraRecordingCoverageSchema,
+	CoverageBucketSchema,
+	CoverageRangeSchema,
+	CoverageWindowSchema,
+	RecordingCoverageFindingSchema,
+	RecordingCoverageGapSchema,
+	RecordingCoverageResultSchema,
+	RecordingCoverageStorageSchema,
+	RecordingCoverageTotalsSchema,
+	StreamRecordingCoverageSchema,
+	type GetRecordingCoverage,
+	type RecordingCoverageResult
+} from '../../src/lib/proto/webrtc_pb';
 import { isRecordingCoverageResponse } from '../../src/lib/api';
 import type {
 	CameraRecordingCoverage,
@@ -18,7 +32,9 @@ type QueryState = {
 	group: string;
 };
 
-export async function mockRecordingCoverage(page: Page, cameraCount = 3): Promise<void> {
+export function createRecordingCoverageMock(
+	cameraCount = 3
+): (query: GetRecordingCoverage) => RecordingCoverageResult {
 	const now = Date.now();
 	let query: QueryState = {
 		startMs: now - 86_400_000,
@@ -33,20 +49,23 @@ export async function mockRecordingCoverage(page: Page, cameraCount = 3): Promis
 	};
 	const cameras = Array.from({ length: cameraCount }, (_, index) => coverageCamera(index, query));
 
-	await page.route(/\/recording-coverage(?:\?.*)?$/, async (route) => {
-		const url = new URL(route.request().url());
-		const pageToken = url.searchParams.get('page_token');
+	return (protoQuery: GetRecordingCoverage): RecordingCoverageResult => {
+		const pageToken = protoQuery.pageToken;
 		if (!pageToken) {
 			query = {
-				startMs: Number(url.searchParams.get('start_ms') ?? query.startMs),
-				endMs: Number(url.searchParams.get('end_ms') ?? query.endMs),
-				minimumGapMs: Number(url.searchParams.get('minimum_gap_ms') ?? query.minimumGapMs),
-				minimumCameraGapMs: Number(url.searchParams.get('minimum_camera_gap_ms') ?? 0),
-				pageSize: Number(url.searchParams.get('page_size') ?? 25),
-				search: (url.searchParams.get('search') ?? '').toLowerCase(),
-				state: (url.searchParams.get('state') ?? '') as QueryState['state'],
-				stream: (url.searchParams.get('stream') ?? '') as QueryState['stream'],
-				group: url.searchParams.get('group') ?? ''
+				startMs: protoQuery.startMs === undefined ? query.startMs : Number(protoQuery.startMs),
+				endMs: protoQuery.endMs === undefined ? query.endMs : Number(protoQuery.endMs),
+				minimumGapMs:
+					protoQuery.minimumGapMs === undefined
+						? query.minimumGapMs
+						: Number(protoQuery.minimumGapMs),
+				minimumCameraGapMs:
+					protoQuery.minimumCameraGapMs === undefined ? 0 : Number(protoQuery.minimumCameraGapMs),
+				pageSize: protoQuery.pageSize ?? 25,
+				search: (protoQuery.search ?? '').toLowerCase(),
+				state: (protoQuery.state ?? '') as QueryState['state'],
+				stream: (protoQuery.stream ?? '') as QueryState['stream'],
+				group: protoQuery.group ?? ''
 			};
 		}
 		const offset = pageToken ? Number(pageToken) : 0;
@@ -71,11 +90,146 @@ export async function mockRecordingCoverage(page: Page, cameraCount = 3): Promis
 		if (!isRecordingCoverageResponse(response)) {
 			throw new Error('Recording coverage fixture violates the runtime response contract');
 		}
-		await route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(response)
-		});
+		return recordingCoverageToProto(response);
+	};
+}
+
+function recordingCoverageToProto(response: RecordingCoverageResponse): RecordingCoverageResult {
+	return create(RecordingCoverageResultSchema, {
+		generatedAtMs: BigInt(response.generated_at_ms),
+		catalogAvailable: response.catalog_available,
+		catalogRevision: BigInt(response.catalog_revision),
+		...(response.catalog_updated_at_ms !== null
+			? { catalogUpdatedAtMs: BigInt(response.catalog_updated_at_ms) }
+			: {}),
+		window: create(CoverageWindowSchema, {
+			startMs: BigInt(response.window.start_ms),
+			endMs: BigInt(response.window.end_ms),
+			minimumGapMs: BigInt(response.window.minimum_gap_ms)
+		}),
+		totals: create(RecordingCoverageTotalsSchema, {
+			cameras: BigInt(response.totals.cameras),
+			healthy: BigInt(response.totals.healthy),
+			degraded: BigInt(response.totals.degraded),
+			pausedByPolicy: BigInt(response.totals.paused_by_policy),
+			notConfigured: BigInt(response.totals.not_configured),
+			unknown: BigInt(response.totals.unknown),
+			recordingBytes: BigInt(response.totals.recording_bytes),
+			estimatedBytesPerDay: BigInt(response.totals.estimated_bytes_per_day)
+		}),
+		storage: create(RecordingCoverageStorageSchema, {
+			pressure: response.storage.pressure,
+			recordingState: response.storage.recording_state,
+			...(response.storage.available_bytes !== null
+				? { availableBytes: BigInt(response.storage.available_bytes) }
+				: {}),
+			...(response.storage.effective_limit_bytes !== null
+				? { effectiveLimitBytes: BigInt(response.storage.effective_limit_bytes) }
+				: {}),
+			recordingBytes: BigInt(response.storage.recording_bytes),
+			estimatedBytesPerDay: BigInt(response.storage.estimated_bytes_per_day),
+			...(response.storage.projected_retention_days !== null
+				? { projectedRetentionDays: response.storage.projected_retention_days }
+				: {}),
+			projectionAssumption: response.storage.projection_assumption
+		}),
+		groups: response.groups,
+		cameras: response.cameras.map((camera) =>
+			create(CameraRecordingCoverageSchema, {
+				cameraId: camera.camera_id,
+				cameraName: camera.camera_name,
+				groups: camera.groups,
+				state: camera.state,
+				recordingRequested: camera.recording_requested,
+				policy: camera.policy,
+				healthHref: camera.health_href,
+				streams: camera.streams.map((stream) =>
+					create(StreamRecordingCoverageSchema, {
+						streamId: stream.stream_id,
+						recordingStreamId: stream.recording_stream_id,
+						recordingRequested: stream.recording_requested,
+						writerState: stream.writer_state,
+						...(stream.last_frame_at_ms !== null
+							? { lastFrameAtMs: BigInt(stream.last_frame_at_ms) }
+							: {}),
+						...(stream.last_write_at_ms !== null
+							? { lastWriteAtMs: BigInt(stream.last_write_at_ms) }
+							: {}),
+						...(stream.last_finalize_at_ms !== null
+							? { lastFinalizeAtMs: BigInt(stream.last_finalize_at_ms) }
+							: {}),
+						...(stream.last_catalog_commit_at_ms !== null
+							? { lastCatalogCommitAtMs: BigInt(stream.last_catalog_commit_at_ms) }
+							: {}),
+						...(stream.oldest_retained_at_ms !== null
+							? { oldestRetainedAtMs: BigInt(stream.oldest_retained_at_ms) }
+							: {}),
+						...(stream.newest_retained_at_ms !== null
+							? { newestRetainedAtMs: BigInt(stream.newest_retained_at_ms) }
+							: {}),
+						...(stream.effective_retention_ms !== null
+							? { effectiveRetentionMs: BigInt(stream.effective_retention_ms) }
+							: {}),
+						recordingBytes: BigInt(stream.recording_bytes),
+						estimatedBytesPerDay: BigInt(stream.estimated_bytes_per_day),
+						selectedCoverageMs: BigInt(stream.selected_coverage_ms),
+						coveragePercent: stream.coverage_percent,
+						gapCount: BigInt(stream.gap_count),
+						largestGapMs: BigInt(stream.largest_gap_ms),
+						playableFragments: BigInt(stream.playable_fragments),
+						ranges: stream.ranges.map((range) =>
+							create(CoverageRangeSchema, {
+								startMs: BigInt(range.start_ms),
+								endMs: BigInt(range.end_ms)
+							})
+						),
+						rangeCount: BigInt(stream.range_count),
+						bucketMs: BigInt(stream.bucket_ms),
+						buckets: stream.buckets.map((bucket) =>
+							create(CoverageBucketSchema, {
+								startMs: BigInt(bucket.start_ms),
+								endMs: BigInt(bucket.end_ms),
+								coverageMs: BigInt(bucket.coverage_ms)
+							})
+						),
+						detailTruncated: stream.detail_truncated,
+						gaps: stream.gaps.map((gap) =>
+							create(RecordingCoverageGapSchema, {
+								startMs: BigInt(gap.start_ms),
+								...(gap.end_ms !== null ? { endMs: BigInt(gap.end_ms) } : {}),
+								observedEndMs: BigInt(gap.observed_end_ms),
+								durationMs: BigInt(gap.duration_ms),
+								cause: gap.cause,
+								explanation: gap.explanation,
+								evidenceSource: gap.evidence_source,
+								...(gap.operational_event_id !== null
+									? { operationalEventId: gap.operational_event_id }
+									: {}),
+								...(gap.before_href !== null ? { beforeHref: gap.before_href } : {}),
+								...(gap.after_href !== null ? { afterHref: gap.after_href } : {}),
+								healthHref: gap.health_href,
+								logsHref: gap.logs_href
+							})
+						)
+					})
+				)
+			})
+		),
+		findings: response.findings.map((finding) =>
+			create(RecordingCoverageFindingSchema, {
+				severity: finding.severity,
+				cameraId: finding.camera_id,
+				cameraName: finding.camera_name,
+				...(finding.stream_id !== null ? { streamId: finding.stream_id } : {}),
+				kind: finding.kind,
+				message: finding.message,
+				...(finding.started_at_ms !== null ? { startedAtMs: BigInt(finding.started_at_ms) } : {}),
+				healthHref: finding.health_href,
+				...(finding.playback_href !== null ? { playbackHref: finding.playback_href } : {}),
+				logsHref: finding.logs_href
+			})
+		),
+		...(response.next_page_token !== null ? { nextPageToken: response.next_page_token } : {})
 	});
 }
 

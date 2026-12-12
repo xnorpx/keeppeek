@@ -375,16 +375,18 @@ fn trusted_proxy_rate_limit_isolates_distinct_clients_while_blocking_spoofing() 
 
 #[test]
 fn guest_cookie_is_rejected_by_ordinary_protected_http_routes() {
-    let state = ServerState::empty();
+    let mut state = ServerState::empty();
+    state.allowed_origins = std::sync::Arc::new(std::collections::HashSet::from([
+        "https://keeppeek.example".to_owned(),
+    ]));
     let (_router, router_tx) = crate::runtime::Router::new().unwrap();
     let cookie = format!("{COOKIE}={}", "A".repeat(43));
     for (index, (method, path)) in [
-        ("GET", "/logs"),
-        ("GET", "/logs/snapshot"),
         ("GET", "/metrics"),
         ("GET", "/config/export"),
-        ("GET", "/recording-coverage?start_ms=0&end_ms=1000"),
+        ("POST", "/config/apply"),
         ("POST", "/create"),
+        ("POST", "/delete"),
     ]
     .into_iter()
     .enumerate()

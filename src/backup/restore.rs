@@ -1,6 +1,5 @@
-use super::{BackupManifest, BackupPathKind, BackupSection};
+use super::{BackupManifest, BackupPathKind, BackupSection, validate_supported_path_kind, wire};
 use crate::{
-    api::backup_proto,
     config,
     storage::{
         catalog::{authority::Lease, rewrite_recording_paths_connection},
@@ -28,7 +27,7 @@ const RESTORE_JOURNAL_FILE: &str = "restore-journal.json";
 pub struct RestorePlanOptions<'a> {
     pub bundle_path: &'a Path,
     pub target_config_path: &'a Path,
-    pub request: &'a backup_proto::CreateRestorePlanRequest,
+    pub request: &'a wire::CreateRestorePlanRequest,
     pub now_unix_ms: u64,
 }
 
@@ -36,7 +35,7 @@ pub struct RestorePlanOptions<'a> {
 pub struct StageRestoreOptions<'a> {
     pub bundle_path: &'a Path,
     pub target_config_path: &'a Path,
-    pub plan: &'a backup_proto::RestorePlan,
+    pub plan: &'a wire::RestorePlan,
     pub now_unix_ms: u64,
 }
 
@@ -81,7 +80,7 @@ struct RestoreJournal {
     rollback_expires_at_unix_ms: u64,
     state: RestoreJournalState,
     #[serde(default)]
-    health_checks: Vec<backup_proto::RestoreHealthCheck>,
+    health_checks: Vec<wire::RestoreHealthCheck>,
     targets: Vec<RestoreJournalTarget>,
 }
 
@@ -124,7 +123,7 @@ fn hash_revision_file(hasher: &mut Sha256, path: &Path) -> anyhow::Result<()> {
 ///
 /// Returns an error for malformed requests or unreadable bundles. Compatibility and environment
 /// failures are returned as structured plan issues so an Administrator can inspect them.
-pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<backup_proto::RestorePlan> {
+pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<wire::RestorePlan> {
     validate_request(options.request, options.now_unix_ms)?;
     let archive_sha256 = hash_file(
         options.bundle_path,
@@ -149,8 +148,8 @@ pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<backup_pr
         .path_mappings
         .iter()
         .map(|mapping| {
-            let kind = BackupPathKind::from_proto(mapping.kind)?;
-            Ok(backup_proto::RestorePathMapping {
+            let kind = validate_supported_path_kind(mapping.kind)?;
+            Ok(wire::RestorePathMapping {
                 kind: mapping.kind,
                 source_path: mapping.source_path.clone(),
                 target_path: mappings.get(&kind).map_or_else(
@@ -198,18 +197,15 @@ pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<backup_pr
     let restart_impact = restart_impact(&selected);
     let can_activate = !issues
         .iter()
-        .any(|entry| entry.severity == backup_proto::RestoreIssueSeverity::Blocking as i32);
-    Ok(backup_proto::RestorePlan {
+        .any(|entry| entry.severity == wire::RestoreIssueSeverity::Blocking);
+    Ok(wire::RestorePlan {
         plan_id: uuid::Uuid::new_v4().to_string(),
         backup_id: options.request.backup_id.clone(),
         archive_sha256,
         created_at_unix_ms: options.now_unix_ms,
         expires_at_unix_ms: options.now_unix_ms.saturating_add(RESTORE_PLAN_TTL_MS),
         target_revision: current_revision,
-        selected_sections: selected
-            .iter()
-            .map(|section| section.to_proto() as i32)
-            .collect(),
+        selected_sections: selected.iter().map(|section| section.to_wire()).collect(),
         path_mappings,
         migrations,
         issues,
@@ -226,9 +222,7 @@ pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<backup_pr
 ///
 /// Returns an error without changing live state when the plan is blocked, stale, expired, changed,
 /// already superseded by another restore, or cannot be fully staged.
-pub fn stage_restore(
-    options: StageRestoreOptions<'_>,
-) -> anyhow::Result<backup_proto::RestoreRecord> {
+pub fn stage_restore(options: StageRestoreOptions<'_>) -> anyhow::Result<wire::RestoreRecord> {
     stage_restore_inner(options, None)
 }
 
@@ -239,14 +233,14 @@ pub fn stage_restore(
 pub fn stage_restore_with_configuration(
     options: StageRestoreOptions<'_>,
     admitted: &toml::Table,
-) -> anyhow::Result<backup_proto::RestoreRecord> {
+) -> anyhow::Result<wire::RestoreRecord> {
     stage_restore_inner(options, Some(admitted))
 }
 
 fn stage_restore_inner(
     options: StageRestoreOptions<'_>,
     admitted: Option<&toml::Table>,
-) -> anyhow::Result<backup_proto::RestoreRecord> {
+) -> anyhow::Result<wire::RestoreRecord> {
     validate_stage_request(&options)?;
     let journal_path = restore_journal_path(options.target_config_path);
     if journal_path.exists() {
@@ -261,7 +255,7 @@ fn stage_restore_inner(
         .plan
         .selected_sections
         .iter()
-        .map(|section| BackupSection::from_proto(*section))
+        .map(|section| BackupSection::from_wire(*section))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let restore_id = uuid::Uuid::new_v4().to_string();
     let (targets, preparations) = prepare_targets(
@@ -303,7 +297,7 @@ fn stage_restore_inner(
     persist_journal(&journal_path, &journal)?;
     Ok(restore_record(
         &journal,
-        backup_proto::RestoreState::AwaitingRestart,
+        wire::RestoreState::AwaitingRestart,
     ))
 }
 
@@ -335,7 +329,7 @@ pub(super) fn prepare_configuration_apply(config_path: &Path) -> anyhow::Result<
 pub fn recover_pending_restore(
     config_path: &Path,
     now_unix_ms: u64,
-) -> anyhow::Result<Option<backup_proto::RestoreRecord>> {
+) -> anyhow::Result<Option<wire::RestoreRecord>> {
     let path = restore_journal_path(config_path);
     if !path.exists() {
         return Ok(None);
@@ -351,7 +345,7 @@ pub fn recover_pending_restore(
             apply_journal(&path, &mut journal)?;
             Ok(Some(restore_record_at(
                 &journal,
-                backup_proto::RestoreState::Verifying,
+                wire::RestoreState::Verifying,
                 now_unix_ms,
             )))
         }
@@ -360,7 +354,7 @@ pub fn recover_pending_restore(
             rollback_journal(&path, &mut journal)?;
             Ok(Some(restore_record_at(
                 &journal,
-                backup_proto::RestoreState::RolledBack,
+                wire::RestoreState::RolledBack,
                 now_unix_ms,
             )))
         }
@@ -369,7 +363,7 @@ pub fn recover_pending_restore(
             rollback_journal(&path, &mut journal)?;
             Ok(Some(restore_record_at(
                 &journal,
-                backup_proto::RestoreState::RolledBack,
+                wire::RestoreState::RolledBack,
                 now_unix_ms,
             )))
         }
@@ -397,7 +391,7 @@ pub fn recover_pending_restore(
 pub fn mark_restore_healthy(
     config_path: &Path,
     now_unix_ms: u64,
-) -> anyhow::Result<Option<backup_proto::RestoreRecord>> {
+) -> anyhow::Result<Option<wire::RestoreRecord>> {
     let path = restore_journal_path(config_path);
     if !path.exists() {
         return Ok(None);
@@ -416,12 +410,12 @@ pub fn mark_restore_healthy(
     journal.target_revision = target_revision(config_path)?;
     journal.state = RestoreJournalState::Complete;
     journal.health_checks = vec![
-        backup_proto::RestoreHealthCheck {
+        wire::RestoreHealthCheck {
             name: "target_files".to_owned(),
             passed: true,
             detail: "Every activated target is a regular file.".to_owned(),
         },
-        backup_proto::RestoreHealthCheck {
+        wire::RestoreHealthCheck {
             name: "configuration_load".to_owned(),
             passed: true,
             detail: "The restored configuration loaded with target secrets.".to_owned(),
@@ -430,7 +424,7 @@ pub fn mark_restore_healthy(
     persist_journal(&path, &journal)?;
     Ok(Some(restore_record_at(
         &journal,
-        backup_proto::RestoreState::Complete,
+        wire::RestoreState::Complete,
         now_unix_ms,
     )))
 }
@@ -444,7 +438,7 @@ pub fn request_restore_rollback(
     config_path: &Path,
     restore_id: &str,
     now_unix_ms: u64,
-) -> anyhow::Result<backup_proto::RestoreRecord> {
+) -> anyhow::Result<wire::RestoreRecord> {
     let path = restore_journal_path(config_path);
     let mut journal = load_journal(&path)?;
     if journal.restore_id != restore_id {
@@ -460,7 +454,7 @@ pub fn request_restore_rollback(
     persist_journal(&path, &journal)?;
     Ok(restore_record_at(
         &journal,
-        backup_proto::RestoreState::AwaitingRestart,
+        wire::RestoreState::AwaitingRestart,
         now_unix_ms,
     ))
 }
@@ -470,7 +464,7 @@ pub fn current_restore(
     config_path: &Path,
     restore_id: &str,
     now_unix_ms: u64,
-) -> anyhow::Result<backup_proto::RestoreRecord> {
+) -> anyhow::Result<wire::RestoreRecord> {
     let journal = load_journal(&restore_journal_path(config_path))?;
     if journal.restore_id != restore_id {
         anyhow::bail!("restore was not found");
@@ -486,7 +480,7 @@ pub fn current_restore(
 pub fn active_restore(
     config_path: &Path,
     now_unix_ms: u64,
-) -> anyhow::Result<Option<backup_proto::RestoreRecord>> {
+) -> anyhow::Result<Option<wire::RestoreRecord>> {
     let path = restore_journal_path(config_path);
     if !path.exists() {
         return Ok(None);
@@ -499,17 +493,17 @@ pub fn active_restore(
     )))
 }
 
-const fn restore_state(state: RestoreJournalState) -> backup_proto::RestoreState {
+const fn restore_state(state: RestoreJournalState) -> wire::RestoreState {
     match state {
-        RestoreJournalState::Preparing => backup_proto::RestoreState::Staging,
+        RestoreJournalState::Preparing => wire::RestoreState::Staging,
         RestoreJournalState::Ready | RestoreJournalState::RollbackRequested => {
-            backup_proto::RestoreState::AwaitingRestart
+            wire::RestoreState::AwaitingRestart
         }
         RestoreJournalState::Applying | RestoreJournalState::AwaitingHealth => {
-            backup_proto::RestoreState::Verifying
+            wire::RestoreState::Verifying
         }
-        RestoreJournalState::Complete => backup_proto::RestoreState::Complete,
-        RestoreJournalState::RolledBack => backup_proto::RestoreState::RolledBack,
+        RestoreJournalState::Complete => wire::RestoreState::Complete,
+        RestoreJournalState::RolledBack => wire::RestoreState::RolledBack,
     }
 }
 
@@ -540,7 +534,7 @@ fn validate_stage_request(options: &StageRestoreOptions<'_>) -> anyhow::Result<(
 fn prepare_targets(
     bundle_path: &Path,
     target_config_path: &Path,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
     manifest: &BackupManifest,
     selected: &[BackupSection],
     restore_id: &str,
@@ -569,7 +563,7 @@ fn prepare_targets(
 fn prepare_native_targets(
     bundle_path: &Path,
     target_config_path: &Path,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
     manifest: &BackupManifest,
     restore_id: &str,
     admitted: Option<&toml::Table>,
@@ -612,7 +606,7 @@ fn prepare_native_targets(
 fn prepare_legacy_targets(
     bundle_path: &Path,
     target_config_path: &Path,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
     manifest: &BackupManifest,
     selected: &[BackupSection],
     restore_id: &str,
@@ -793,14 +787,11 @@ const fn is_configuration_section(section: BackupSection) -> bool {
     )
 }
 
-fn mapping_target(
-    plan: &backup_proto::RestorePlan,
-    kind: BackupPathKind,
-) -> anyhow::Result<PathBuf> {
+fn mapping_target(plan: &wire::RestorePlan, kind: BackupPathKind) -> anyhow::Result<PathBuf> {
     let declared = plan
         .path_mappings
         .iter()
-        .find(|mapping| mapping.kind == kind.to_proto() as i32)
+        .find(|mapping| mapping.kind == kind)
         .map(|mapping| PathBuf::from(&mapping.target_path))
         .ok_or_else(|| anyhow::anyhow!("restore plan is missing a required path mapping"))?;
     let resolved = canonical_target_path(&declared)?;
@@ -815,7 +806,7 @@ fn restored_configuration<R: Read + Seek>(
     manifest: &BackupManifest,
     selected: &[BackupSection],
     target_config_path: &Path,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
 ) -> anyhow::Result<Vec<u8>> {
     let mut target = config::load_configuration_table(target_config_path)?;
     if selected.contains(&BackupSection::RuntimeConfig) {
@@ -870,7 +861,7 @@ fn apply_target_storage_paths(
     root: &mut toml::Table,
     mut target_paths: HashMap<String, toml::Value>,
     manifest: &BackupManifest,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
 ) -> anyhow::Result<()> {
     for (kind, field) in [
         (BackupPathKind::LongTermMedia, "long_term_path"),
@@ -1065,7 +1056,7 @@ fn canonical_target_path(path: &Path) -> anyhow::Result<PathBuf> {
 
 fn write_preparations(
     bundle_path: &Path,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
     manifest: &BackupManifest,
     journal_path: &Path,
     journal: &mut RestoreJournal,
@@ -1117,7 +1108,7 @@ fn prepare_catalog_paths(path: &Path, routes: &[(PathBuf, PathBuf)]) -> anyhow::
 
 fn recording_path_routes(
     manifest: &BackupManifest,
-    plan: &backup_proto::RestorePlan,
+    plan: &wire::RestorePlan,
 ) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
     let Some(source) = manifest
         .source_paths()
@@ -1586,30 +1577,27 @@ fn cleanup_rollback_targets(journal: &RestoreJournal) {
     }
 }
 
-fn restore_record(
-    journal: &RestoreJournal,
-    state: backup_proto::RestoreState,
-) -> backup_proto::RestoreRecord {
+fn restore_record(journal: &RestoreJournal, state: wire::RestoreState) -> wire::RestoreRecord {
     restore_record_at(journal, state, journal.created_at_unix_ms)
 }
 
 fn restore_record_at(
     journal: &RestoreJournal,
-    state: backup_proto::RestoreState,
+    state: wire::RestoreState,
     updated_at_unix_ms: u64,
-) -> backup_proto::RestoreRecord {
-    backup_proto::RestoreRecord {
+) -> wire::RestoreRecord {
+    wire::RestoreRecord {
         restore_id: journal.restore_id.clone(),
         plan_id: journal.plan_id.clone(),
         backup_id: journal.backup_id.clone(),
-        state: state as i32,
+        state,
         created_at_unix_ms: journal.created_at_unix_ms,
         updated_at_unix_ms,
         rollback_expires_at_unix_ms: Some(journal.rollback_expires_at_unix_ms),
         target_revision: journal.target_revision.clone(),
         restart_required: true,
         health_checks: journal.health_checks.clone(),
-        progress: Some(backup_proto::BackupProgress {
+        progress: Some(wire::BackupProgress {
             completed_per_mille: 1_000,
             completed_bytes: 0,
             total_bytes: None,
@@ -1620,7 +1608,7 @@ fn restore_record_at(
 }
 
 fn validate_request(
-    request: &backup_proto::CreateRestorePlanRequest,
+    request: &wire::CreateRestorePlanRequest,
     now_unix_ms: u64,
 ) -> anyhow::Result<()> {
     for (name, value) in [
@@ -1643,7 +1631,7 @@ fn validate_request(
 
 fn selected_sections(
     manifest: &BackupManifest,
-    requested: &[i32],
+    requested: &[wire::BackupSection],
 ) -> anyhow::Result<Vec<BackupSection>> {
     let available = manifest
         .sections()
@@ -1655,7 +1643,7 @@ fn selected_sections(
     } else {
         requested
             .iter()
-            .map(|section| BackupSection::from_proto(*section))
+            .map(|section| BackupSection::from_wire(*section))
             .collect::<anyhow::Result<Vec<_>>>()?
     };
     selected.sort_unstable();
@@ -1676,7 +1664,7 @@ fn selected_sections(
 fn validate_selected_dependencies(
     manifest: &BackupManifest,
     selected: &[BackupSection],
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) {
     for section in manifest
         .sections()
@@ -1702,12 +1690,12 @@ fn validate_selected_dependencies(
 
 fn validate_mappings(
     manifest: &BackupManifest,
-    request: &backup_proto::CreateRestorePlanRequest,
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    request: &wire::CreateRestorePlanRequest,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) -> anyhow::Result<HashMap<BackupPathKind, PathBuf>> {
     let mut mappings = HashMap::with_capacity(request.path_mappings.len());
     for mapping in &request.path_mappings {
-        let kind = BackupPathKind::from_proto(mapping.kind)?;
+        let kind = validate_supported_path_kind(mapping.kind)?;
         if mappings.contains_key(&kind) {
             anyhow::bail!("restore path mapping kinds must be unique");
         }
@@ -1768,7 +1756,7 @@ fn validate_mappings(
 fn validate_required_secrets(
     config_path: &Path,
     references: &[String],
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) {
     for reference in references {
         if config::resolve_secret_references(config_path, reference).is_err() {
@@ -1787,8 +1775,8 @@ fn validate_merged_configuration(
     target_config_path: &Path,
     manifest: &BackupManifest,
     selected: &[BackupSection],
-    path_mappings: &[backup_proto::RestorePathMapping],
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    path_mappings: &[wire::RestorePathMapping],
+    issues: &mut Vec<wire::RestoreIssue>,
 ) -> anyhow::Result<()> {
     if !selected
         .iter()
@@ -1797,7 +1785,7 @@ fn validate_merged_configuration(
         return Ok(());
     }
     let mut archive = ZipArchive::new(std::fs::File::open(bundle_path)?)?;
-    let plan = backup_proto::RestorePlan {
+    let plan = wire::RestorePlan {
         path_mappings: path_mappings.to_vec(),
         ..Default::default()
     };
@@ -1823,7 +1811,7 @@ fn validate_camera_references(
     target_config_path: &Path,
     manifest: &BackupManifest,
     selected: &[BackupSection],
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) -> anyhow::Result<()> {
     if !selected.contains(&BackupSection::CameraDatabase)
         && !selected.contains(&BackupSection::Layouts)
@@ -1867,7 +1855,7 @@ fn validate_camera_references(
                 .collect::<Vec<_>>()
                 .join(", ");
             issues.push(restore_issue(
-                backup_proto::RestoreIssueSeverity::Warning,
+                wire::RestoreIssueSeverity::Warning,
                 "layout_cameras_missing",
                 &format!(
                     "The layout registry retains {} missing camera IDs: {visible}. They remain visible placeholders.",
@@ -1919,8 +1907,8 @@ fn capacity_checks(
     manifest: &BackupManifest,
     selected: &[BackupSection],
     mappings: &HashMap<BackupPathKind, PathBuf>,
-    issues: &mut Vec<backup_proto::RestoreIssue>,
-) -> anyhow::Result<Vec<backup_proto::RestoreCapacityCheck>> {
+    issues: &mut Vec<wire::RestoreIssue>,
+) -> anyhow::Result<Vec<wire::RestoreCapacityCheck>> {
     let native_secrets_bytes = if manifest.format_version() == super::FORMAT_VERSION {
         let mut archive = ZipArchive::new(std::fs::File::open(bundle_path)?)?;
         archive.by_name(super::create::SECRETS_MEMBER_PATH)?.size()
@@ -1952,8 +1940,8 @@ fn capacity_checks(
                 "pathMappings.targetPath",
             ));
         }
-        checks.push(backup_proto::RestoreCapacityCheck {
-            kind: kind.to_proto() as i32,
+        checks.push(wire::RestoreCapacityCheck {
+            kind: *kind,
             target_path: target.to_string_lossy().into_owned(),
             required_bytes,
             available_bytes,
@@ -1970,7 +1958,7 @@ fn validate_event_thumbnails(
     manifest: &BackupManifest,
     selected: &[BackupSection],
     mappings: &HashMap<BackupPathKind, PathBuf>,
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) -> anyhow::Result<()> {
     if !selected.contains(&BackupSection::EventThumbnails) {
         return Ok(());
@@ -1989,7 +1977,7 @@ fn validate_event_thumbnails(
 fn validate_event_thumbnail_target(
     inventory: &super::create::EventThumbnailInventory,
     target: &Path,
-    issues: &mut Vec<backup_proto::RestoreIssue>,
+    issues: &mut Vec<wire::RestoreIssue>,
 ) -> anyhow::Result<()> {
     const MAXIMUM_VERIFY_BYTES: u64 = 1024 * 1024 * 1024;
     let mut verified = 0_usize;
@@ -2025,7 +2013,7 @@ fn validate_event_thumbnail_target(
         .saturating_sub(verified + missing + changed);
     if missing > 0 || changed > 0 || unverified > 0 {
         issues.push(restore_issue(
-            backup_proto::RestoreIssueSeverity::Warning,
+            wire::RestoreIssueSeverity::Warning,
             "event_thumbnails_unavailable",
             &format!(
                 "The mapped thumbnail archive has {missing} missing, {changed} changed, and {unverified} unverified files; {verified} files match. Event metadata remains restorable."
@@ -2035,7 +2023,7 @@ fn validate_event_thumbnail_target(
         ));
     } else {
         issues.push(restore_issue(
-            backup_proto::RestoreIssueSeverity::Information,
+            wire::RestoreIssueSeverity::Information,
             "event_thumbnails_verified",
             &format!("All {verified} mapped event thumbnails match the backup inventory."),
             Some(BackupSection::EventThumbnails),
@@ -2103,10 +2091,7 @@ fn nearest_existing(mut path: &Path) -> anyhow::Result<&Path> {
     }
 }
 
-fn migrations(
-    manifest: &BackupManifest,
-    selected: &[BackupSection],
-) -> Vec<backup_proto::BackupMigration> {
+fn migrations(manifest: &BackupManifest, selected: &[BackupSection]) -> Vec<wire::BackupMigration> {
     if manifest.format_version() != super::LEGACY_FORMAT_VERSION {
         return Vec::new();
     }
@@ -2114,8 +2099,8 @@ fn migrations(
         .sections()
         .iter()
         .filter(|section| selected.contains(&section.kind()))
-        .map(|section| backup_proto::BackupMigration {
-            section: section.kind().to_proto() as i32,
+        .map(|section| wire::BackupMigration {
+            section: section.kind().to_wire(),
             source_schema_version: section.schema_version(),
             target_schema_version: 1,
             description: "Migrate legacy bundle metadata to format 2.".to_owned(),
@@ -2123,13 +2108,13 @@ fn migrations(
         .collect()
 }
 
-fn restart_impact(selected: &[BackupSection]) -> backup_proto::RestoreRestartImpact {
+fn restart_impact(selected: &[BackupSection]) -> wire::RestoreRestartImpact {
     let mut components = selected
         .iter()
         .map(|section| section.as_str().to_owned())
         .collect::<Vec<_>>();
     components.sort_unstable();
-    backup_proto::RestoreRestartImpact {
+    wire::RestoreRestartImpact {
         server_restart_required: !components.is_empty(),
         components,
         consequence: "Selected state activates during a controlled recorder restart.".to_owned(),
@@ -2141,9 +2126,9 @@ fn issue(
     message: &str,
     section: Option<BackupSection>,
     field: &str,
-) -> backup_proto::RestoreIssue {
+) -> wire::RestoreIssue {
     restore_issue(
-        backup_proto::RestoreIssueSeverity::Blocking,
+        wire::RestoreIssueSeverity::Blocking,
         code,
         message,
         section,
@@ -2152,17 +2137,17 @@ fn issue(
 }
 
 fn restore_issue(
-    severity: backup_proto::RestoreIssueSeverity,
+    severity: wire::RestoreIssueSeverity,
     code: &str,
     message: &str,
     section: Option<BackupSection>,
     field: &str,
-) -> backup_proto::RestoreIssue {
-    backup_proto::RestoreIssue {
-        severity: severity as i32,
+) -> wire::RestoreIssue {
+    wire::RestoreIssue {
+        severity,
         code: code.to_owned(),
         message: message.to_owned(),
-        section: section.map(|section| section.to_proto() as i32),
+        section: section.map(|section| section.to_wire()),
         field: field.to_owned(),
     }
 }
@@ -2349,7 +2334,7 @@ mod tests {
         directory: &Path,
         source_config: &Path,
         target_config: &Path,
-    ) -> backup_proto::RestoreRecord {
+    ) -> wire::RestoreRecord {
         let (bundle, manifest) = backup::create_bundle(
             Cursor::new(Vec::new()),
             backup::CreateBundleOptions {
@@ -2386,10 +2371,7 @@ mod tests {
         let verifying = recover_pending_restore(target_config, 1_788_000_003_000)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            verifying.state,
-            backup_proto::RestoreState::Verifying as i32
-        );
+        assert_eq!(verifying.state, wire::RestoreState::Verifying);
         mark_restore_healthy(target_config, 1_788_000_004_000)
             .unwrap()
             .unwrap()
@@ -2425,7 +2407,7 @@ mod tests {
         std::fs::write(&target_config, "[storage]\nlong_term_max_gb = 20\n").unwrap();
         std::fs::write(target.join("secrets.toml"), "OLD_SECRET = \"old\"\n").unwrap();
         let complete = activate_configuration_zip(&directory, &source_config, &target_config);
-        assert_eq!(complete.state, backup_proto::RestoreState::Complete as i32);
+        assert_eq!(complete.state, wire::RestoreState::Complete);
         let restored = config::load_config(&target_config).unwrap();
         assert_eq!(restored.port, 8123);
         assert_eq!(restored.storage.long_term_max_gb, 42);
@@ -2659,12 +2641,12 @@ mod tests {
         std::fs::write(&bundle_path, bundle.into_inner()).unwrap();
         let source_directory = manifest.source_paths[0].path.clone();
         let expected_revision = target_revision(&target_config).unwrap();
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "request-1".to_owned(),
             backup_id: "backup-1".to_owned(),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: source_directory,
                 target_path: target.to_string_lossy().into_owned(),
             }],
@@ -2724,12 +2706,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&bundle_path, bundle.into_inner()).unwrap();
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "request-2".to_owned(),
             backup_id: "backup-2".to_owned(),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: manifest.source_paths[0].path.clone(),
                 target_path: directory.to_string_lossy().into_owned(),
             }],
@@ -2772,12 +2754,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&bundle_path, bundle.into_inner()).unwrap();
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "invalid-configuration".to_owned(),
             backup_id: "backup-invalid-configuration".to_owned(),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: manifest.source_paths[0].path.clone(),
                 target_path: directory.to_string_lossy().into_owned(),
             }],
@@ -2882,17 +2864,17 @@ mod tests {
     }
 
     fn restore_request(
-        manifest: &backup_proto::BackupManifest,
+        manifest: &wire::BackupManifest,
         target: &Path,
         target_config: &Path,
         client_request_id: &str,
-    ) -> backup_proto::CreateRestorePlanRequest {
-        backup_proto::CreateRestorePlanRequest {
+    ) -> wire::CreateRestorePlanRequest {
+        wire::CreateRestorePlanRequest {
             client_request_id: client_request_id.to_owned(),
             backup_id: format!("backup-{client_request_id}"),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: manifest.source_paths[0].path.clone(),
                 target_path: target.to_string_lossy().into_owned(),
             }],
@@ -2920,10 +2902,7 @@ mod tests {
 
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "event_thumbnails_unavailable");
-        assert_eq!(
-            issues[0].severity,
-            backup_proto::RestoreIssueSeverity::Warning as i32
-        );
+        assert_eq!(issues[0].severity, wire::RestoreIssueSeverity::Warning);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -3007,15 +2986,12 @@ mod tests {
         assert_eq!(std::fs::read(&target_config).unwrap(), original);
         assert_eq!(std::fs::read(&secrets_path).unwrap(), original_secrets);
         assert_eq!(std::fs::read(&catalog_path).unwrap(), original_catalog);
-        assert_eq!(
-            staged.state,
-            backup_proto::RestoreState::AwaitingRestart as i32
-        );
+        assert_eq!(staged.state, wire::RestoreState::AwaitingRestart);
 
         let applied = recover_pending_restore(&target_config, plan.created_at_unix_ms + 2)
             .unwrap()
             .unwrap();
-        assert_eq!(applied.state, backup_proto::RestoreState::Verifying as i32);
+        assert_eq!(applied.state, wire::RestoreState::Verifying);
         assert!(
             std::fs::read_to_string(&target_config)
                 .unwrap()
@@ -3030,7 +3006,7 @@ mod tests {
         let healthy = mark_restore_healthy(&target_config, plan.created_at_unix_ms + 3)
             .unwrap()
             .unwrap();
-        assert_eq!(healthy.state, backup_proto::RestoreState::Complete as i32);
+        assert_eq!(healthy.state, wire::RestoreState::Complete);
         assert_eq!(healthy.health_checks.len(), 2);
         assert_eq!(
             active_restore(&target_config, plan.created_at_unix_ms + 3)
@@ -3046,17 +3022,11 @@ mod tests {
             plan.created_at_unix_ms + 4,
         )
         .unwrap();
-        assert_eq!(
-            rollback.state,
-            backup_proto::RestoreState::AwaitingRestart as i32
-        );
+        assert_eq!(rollback.state, wire::RestoreState::AwaitingRestart);
         let rolled_back = recover_pending_restore(&target_config, plan.created_at_unix_ms + 5)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            rolled_back.state,
-            backup_proto::RestoreState::RolledBack as i32
-        );
+        assert_eq!(rolled_back.state, wire::RestoreState::RolledBack);
         assert_eq!(std::fs::read(&target_config).unwrap(), original);
         assert_eq!(std::fs::read(&secrets_path).unwrap(), original_secrets);
         assert_eq!(std::fs::read(&catalog_path).unwrap(), original_catalog);
@@ -3140,10 +3110,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(
-            recovered.state,
-            backup_proto::RestoreState::RolledBack as i32
-        );
+        assert_eq!(recovered.state, wire::RestoreState::RolledBack);
         assert_eq!(std::fs::read(&target_config).unwrap(), original_config);
         assert_eq!(std::fs::read(&target_secrets).unwrap(), original_secrets);
         std::fs::remove_dir_all(directory).unwrap();
@@ -3232,10 +3199,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(
-            rolled_back.state,
-            backup_proto::RestoreState::RolledBack as i32
-        );
+        assert_eq!(rolled_back.state, wire::RestoreState::RolledBack);
         assert_eq!(std::fs::read(&target_config).unwrap(), original);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -3288,10 +3252,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(
-            recovered.state,
-            backup_proto::RestoreState::RolledBack as i32
-        );
+        assert_eq!(recovered.state, wire::RestoreState::RolledBack);
         assert_eq!(read_test_database(&target), "latest-before-restart");
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -3356,7 +3317,7 @@ mod tests {
         let bundle_path = directory.join("full-backup.zip");
         std::fs::write(&bundle_path, &source.bundle).unwrap();
         let mappings = restore_mappings(&source.manifest, &target);
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "full-plan".to_owned(),
             backup_id: "full-backup".to_owned(),
             sections: Vec::new(),
@@ -3433,14 +3394,7 @@ mod tests {
         for sample in 0..samples {
             let started = std::time::Instant::now();
             manager
-                .create(
-                    &backup_proto::CreateBackupRequest {
-                        client_request_id: format!("benchmark-{sample}"),
-                        sections: Vec::new(),
-                        expected_archive_bytes: 0,
-                    },
-                    1_788_000_000_000 + u64::try_from(sample).unwrap(),
-                )
+                .export_configuration(1_788_000_000_000 + u64::try_from(sample).unwrap())
                 .unwrap();
             create_us.push(started.elapsed().as_micros());
         }
@@ -3453,7 +3407,7 @@ mod tests {
         for sample in 0..samples {
             let sample_root = directory.join(format!("restore-{sample}"));
             let target = create_full_target(&sample_root);
-            let request = backup_proto::CreateRestorePlanRequest {
+            let request = wire::CreateRestorePlanRequest {
                 client_request_id: format!("plan-{sample}"),
                 backup_id: "benchmark-backup".to_owned(),
                 sections: Vec::new(),
@@ -3517,12 +3471,12 @@ mod tests {
         std::fs::write(&target_config, "[storage]\nlong_term_max_gb = 20\n").unwrap();
         let bundle_path = directory.join("legacy.zip");
         std::fs::write(&bundle_path, legacy_runtime_bundle()).unwrap();
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "legacy-plan".to_owned(),
             backup_id: "legacy-backup".to_owned(),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: "legacy://config-directory".to_owned(),
                 target_path: target.to_string_lossy().into_owned(),
             }],
@@ -3573,12 +3527,12 @@ mod tests {
         {
             let bundle_path = directory.join(format!("portable-{index}.zip"));
             std::fs::write(&bundle_path, portable_runtime_bundle(source_path)).unwrap();
-            let request = backup_proto::CreateRestorePlanRequest {
+            let request = wire::CreateRestorePlanRequest {
                 client_request_id: format!("portable-plan-{index}"),
                 backup_id: format!("portable-backup-{index}"),
                 sections: Vec::new(),
-                path_mappings: vec![backup_proto::RestorePathMapping {
-                    kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+                path_mappings: vec![wire::RestorePathMapping {
+                    kind: wire::BackupPathKind::ConfigDirectory,
                     source_path: source_path.to_owned(),
                     target_path: target.to_string_lossy().into_owned(),
                 }],
@@ -3637,18 +3591,18 @@ mod tests {
         use std::io::Write as _;
         let contents = b"[storage]\nlong_term_max_gb = 10\n";
         let digest = super::super::encode_lower_hex(Sha256::digest(contents));
-        let manifest = backup_proto::BackupManifest {
+        let manifest = wire::BackupManifest {
             format_version: super::super::SECTIONED_FORMAT_VERSION,
             created_at_unix_ms: 1_788_000_000_000,
             keeppeek_version: "0.1.0".to_owned(),
-            source: Some(backup_proto::BackupSource {
+            source: Some(wire::BackupSource {
                 operating_system: "portable-fixture".to_owned(),
                 architecture: "x86_64".to_owned(),
             }),
             feature_capabilities: vec!["keeppeek.backup.v1".to_owned()],
-            secret_policy: backup_proto::BackupSecretPolicy::ReferencesOnly as i32,
-            sections: vec![backup_proto::BackupSectionDescriptor {
-                section: backup_proto::BackupSection::RuntimeConfig as i32,
+            secret_policy: wire::BackupSecretPolicy::ReferencesOnly,
+            sections: vec![wire::BackupSectionDescriptor {
+                section: wire::BackupSection::RuntimeConfig,
                 path: "config/runtime.toml".to_owned(),
                 schema_version: 1,
                 bytes: u64::try_from(contents.len()).unwrap(),
@@ -3658,8 +3612,8 @@ mod tests {
             }],
             omitted_data: vec!["recording_media".to_owned()],
             required_secret_references: Vec::new(),
-            source_paths: vec![backup_proto::BackupPath {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            source_paths: vec![wire::BackupPath {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 path: source_path.to_owned(),
             }],
             snapshot_revision: "portable-snapshot".to_owned(),
@@ -3680,7 +3634,7 @@ mod tests {
 
     struct FullSource {
         bundle: Vec<u8>,
-        manifest: backup_proto::BackupManifest,
+        manifest: wire::BackupManifest,
         credential_id: uuid::Uuid,
         notification_destination: String,
     }
@@ -3902,24 +3856,24 @@ password = "{{secret:MQTT_PASSWORD}}"
     }
 
     fn restore_mappings(
-        manifest: &backup_proto::BackupManifest,
+        manifest: &wire::BackupManifest,
         target: &FullTarget,
-    ) -> Vec<backup_proto::RestorePathMapping> {
+    ) -> Vec<wire::RestorePathMapping> {
         manifest
             .source_paths
             .iter()
-            .map(|source| backup_proto::RestorePathMapping {
+            .map(|source| wire::RestorePathMapping {
                 kind: source.kind,
                 source_path: source.path.clone(),
-                target_path: match backup_proto::BackupPathKind::try_from(source.kind).unwrap() {
-                    backup_proto::BackupPathKind::ConfigDirectory => &target.root,
-                    backup_proto::BackupPathKind::RecordingCatalog => &target.catalog,
-                    backup_proto::BackupPathKind::LongTermMedia => &target.media,
-                    backup_proto::BackupPathKind::EventThumbnails => &target.thumbnails,
-                    backup_proto::BackupPathKind::NotificationDatabase => {
+                target_path: match source.kind {
+                    wire::BackupPathKind::ConfigDirectory => &target.root,
+                    wire::BackupPathKind::RecordingCatalog => &target.catalog,
+                    wire::BackupPathKind::LongTermMedia => &target.media,
+                    wire::BackupPathKind::EventThumbnails => &target.thumbnails,
+                    wire::BackupPathKind::NotificationDatabase => {
                         unreachable!("notification database mappings are unsupported")
                     }
-                    backup_proto::BackupPathKind::Unspecified => unreachable!(),
+                    wire::BackupPathKind::Unspecified => unreachable!(),
                 }
                 .to_string_lossy()
                 .into_owned(),
@@ -3979,7 +3933,7 @@ password = "{{secret:MQTT_PASSWORD}}"
         std::path::PathBuf,
         std::path::PathBuf,
         std::path::PathBuf,
-        backup_proto::RestorePlan,
+        wire::RestorePlan,
     ) {
         activatable_fixture_with_configs(
             name,
@@ -3996,7 +3950,7 @@ password = "{{secret:MQTT_PASSWORD}}"
         std::path::PathBuf,
         std::path::PathBuf,
         std::path::PathBuf,
-        backup_proto::RestorePlan,
+        wire::RestorePlan,
     ) {
         let directory = test_directory(name);
         let source = directory.join("source");
@@ -4029,12 +3983,12 @@ password = "{{secret:MQTT_PASSWORD}}"
         )
         .unwrap();
         std::fs::write(&bundle_path, bundle.into_inner()).unwrap();
-        let request = backup_proto::CreateRestorePlanRequest {
+        let request = wire::CreateRestorePlanRequest {
             client_request_id: "request-fixture".to_owned(),
             backup_id: "backup-fixture".to_owned(),
             sections: Vec::new(),
-            path_mappings: vec![backup_proto::RestorePathMapping {
-                kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+            path_mappings: vec![wire::RestorePathMapping {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 source_path: manifest.source_paths[0].path.clone(),
                 target_path: target.to_string_lossy().into_owned(),
             }],
@@ -4048,10 +4002,7 @@ password = "{{secret:MQTT_PASSWORD}}"
         })
         .unwrap();
         assert!(plan.can_activate);
-        assert_eq!(
-            plan.selected_sections,
-            [backup_proto::BackupSection::RuntimeConfig as i32]
-        );
+        assert_eq!(plan.selected_sections, [wire::BackupSection::RuntimeConfig]);
         (directory, bundle_path, target_config, plan)
     }
 

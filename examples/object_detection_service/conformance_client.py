@@ -19,11 +19,9 @@ from typing import TypedDict
 from google.protobuf import struct_pb2, timestamp_pb2
 
 from detection_pipeline import (
-    CodecName,
     DecodedFrame,
     Detection,
     EncodedFrame,
-    FrameAssembler,
     JpegEvidence,
     decode_access_unit,
     encode_jpeg_evidence,
@@ -74,13 +72,11 @@ class ConformanceConfig:
 class KeyFrameCapture:
     def __init__(self, generation: int) -> None:
         self._generation = generation
-        self._assembler = FrameAssembler()
         self._future: asyncio.Future[EncodedFrame] = asyncio.get_running_loop().create_future()
 
-    def receive(self, frame: pb.VideoDataFrame, codec: CodecName, generation: int) -> None:
-        assembled = self._assembler.push(frame, codec, generation)
-        if assembled is not None and assembled.key_frame and not self._future.done():
-            self._future.set_result(assembled)
+    def receive(self, frame: EncodedFrame) -> None:
+        if frame.generation == self._generation and frame.key_frame and not self._future.done():
+            self._future.set_result(frame)
 
     async def wait(self) -> EncodedFrame:
         return await asyncio.wait_for(self._future, MAXIMUM_CONFORMANCE_SECONDS)

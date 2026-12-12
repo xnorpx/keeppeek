@@ -18,7 +18,7 @@ import {
 	installArchiveVideoProbe,
 	measureArchivePlayback
 } from './fixtures/archive-playback';
-import type { RecordingCoverageResponse } from '../src/lib/types';
+import { fetchLiveRecordingCoverage } from './fixtures/live-recording-coverage';
 
 const archiveViewports = [
 	{ name: 'desktop', width: 1280, height: 900 },
@@ -34,8 +34,7 @@ async function routeIsolatedBackend(context: BrowserContext, origin: string, bac
 				url.pathname.startsWith('/api/') ||
 				url.pathname.startsWith('/auth/') ||
 				url.pathname.startsWith('/config/') ||
-				url.pathname === '/metrics' ||
-				url.pathname === '/logs'),
+				url.pathname === '/metrics'),
 		(route) => {
 			const url = new URL(route.request().url());
 			return route.continue({ url: backend + url.pathname + url.search });
@@ -182,12 +181,12 @@ async function reportBackendProcess(
 }
 
 async function recordingProgress(page: Page, backend: string) {
-	const response = await page.request.get(
-		`${backend}/recording-coverage?search=${encodeURIComponent(cardSourceIds[1])}`,
-		{ headers: { Authorization: `Bearer ${cardAdminKey}` } }
+	const coverage = await fetchLiveRecordingCoverage(
+		page,
+		backend,
+		{ search: cardSourceIds[1] },
+		cardAdminKey
 	);
-	expect(response.ok()).toBe(true);
-	const coverage = (await response.json()) as RecordingCoverageResponse;
 	const stream = coverage.cameras
 		.find((camera) => camera.camera_id === cardSourceIds[1])
 		?.streams.find((stream) => stream.recording_requested);

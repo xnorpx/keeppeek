@@ -13,8 +13,11 @@ import {
 	readCardProbe,
 	readRecordedCursorBudget
 } from './fixtures/home-assistant-browser';
+import {
+	fetchLiveRecordingCoverage,
+	tryFetchLiveRecordingCoverage
+} from './fixtures/live-recording-coverage';
 import { recordedAudioBackendRoute } from './fixtures/recorded-audio-playback';
-import type { RecordingCoverageResponse } from '../src/lib/types';
 
 test.use({ timezoneId: 'America/New_York' });
 
@@ -73,11 +76,7 @@ async function measurePresentedDrift(page: Page, count = 2) {
 }
 
 async function overlappingMoment(page: Page, backend: string, crossMinute = false) {
-	const response = await page.request.get(backend + '/recording-coverage?stream=sub', {
-		headers: { Authorization: 'Bearer ' + cardAdminKey }
-	});
-	expect(response.ok()).toBeTruthy();
-	const coverage: RecordingCoverageResponse = await response.json();
+	const coverage = await fetchLiveRecordingCoverage(page, backend, { stream: 'sub' }, cardAdminKey);
 	const ranges = cardSourceIds.map(
 		(id) =>
 			coverage.cameras
@@ -445,11 +444,12 @@ test('exports one focused source and retains the shared cameras, playhead and au
 	const redirect = recordedAudioBackendRoute(origin, server.url);
 	try {
 		await context.route('**/*', redirect);
-		const response = await page.request.get(server.url + '/recording-coverage?stream=sub', {
-			headers: { Authorization: 'Bearer ' + cardAdminKey }
-		});
-		expect(response.ok()).toBeTruthy();
-		const coverage: RecordingCoverageResponse = await response.json();
+		const coverage = await fetchLiveRecordingCoverage(
+			page,
+			server.url,
+			{ stream: 'sub' },
+			cardAdminKey
+		);
 		const end = coverage.cameras
 			.find((row) => row.camera_id === cardSourceIds[1])
 			?.streams.find((stream) => stream.stream_id === 'sub')
@@ -903,11 +903,13 @@ test('mixed AVC and HEVC recordings keep the compatible camera playing and repor
 		await expect
 			.poll(
 				async () => {
-					const response = await page.request.get(server.url + '/recording-coverage?stream=sub', {
-						headers: { Authorization: 'Bearer ' + cardAdminKey }
-					});
-					if (!response.ok()) return false;
-					const coverage: RecordingCoverageResponse = await response.json();
+					const coverage = await tryFetchLiveRecordingCoverage(
+						page,
+						server.url,
+						{ stream: 'sub' },
+						cardAdminKey
+					);
+					if (!coverage) return false;
 					const ranges = cardSourceIds.map(
 						(id) =>
 							coverage.cameras

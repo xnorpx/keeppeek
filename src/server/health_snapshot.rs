@@ -25,6 +25,16 @@ pub(super) fn dispatch(
         Some(health_command::Action::Get(_)) => Ok(control_ok::Result::HealthResult(
             proto_health_snapshot(state, server_health(router_tx, state)),
         )),
+        Some(health_command::Action::GetMetrics(_)) => {
+            let generated_at_ms = super::unix_time_ms();
+            let prometheus_text = super::render_prometheus_metrics(router_tx, state)?;
+            Ok(control_ok::Result::MetricsSnapshotResult(
+                proto::MetricsSnapshotResult {
+                    prometheus_text,
+                    generated_at_ms,
+                },
+            ))
+        }
         None => Err(ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,

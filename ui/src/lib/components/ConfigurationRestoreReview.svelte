@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { create } from '@bufbuild/protobuf';
 	import type { ControlClient } from '$lib/control-client';
-	import type { RestoreRecord } from '$lib/proto/backup_pb';
+	import type { RestoreRecord } from '$lib/types';
 	import {
 		ConfigurationPlanSchema,
 		type ConfigurationRestoreVerification

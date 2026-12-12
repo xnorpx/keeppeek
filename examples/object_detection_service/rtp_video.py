@@ -1,0 +1,380 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""AOM Dependency Descriptor RTP header extension parsing and H.264/H.265 depacketization."""
+
+import struct
+from dataclasses import dataclass, field
+from datetime import datetime
+
+import aiortc.codecs as aiortc_codecs
+from aiortc.rtcrtpparameters import (
+    RTCRtcpFeedback,
+    RTCRtpCodecParameters,
+    RTCRtpHeaderExtensionParameters,
+)
+from aiortc.rtp import unpack_header_extensions
+
+from detection_pipeline import CodecName, EncodedFrame
+
+DD_EXTENSION_URI = (
+    "https://aomediacodec.github.io/av1-rtp-spec/" "#dependency-descriptor-rtp-header-extension"
+)
+DD_EXTENSION_ID = 12
+H265_PAYLOAD_TYPE = 103
+H265_RTX_PAYLOAD_TYPE = 104
+MAX_RTP_FRAME_BYTES = 8 * 1024 * 1024
+MAX_RTP_FRAME_PACKETS = 1024
+
+
+@dataclass(frozen=True)
+class DependencyDescriptor:
+    start_of_frame: bool
+    end_of_frame: bool
+    is_keyframe: bool
+    frame_number: int
+
+
+def register_aiortc_video_extensions() -> None:
+    """Register H.265 and AOM Dependency Descriptor extmap in aiortc video capabilities."""
+    # ponytail: aiortc 1.15 lacks H.265 and custom header extension entries; registering them in
+    # codecs.* lets RTCPeerConnection negotiate H.265 + DD extmap without patching site-packages.
+    video_codecs = aiortc_codecs.CODECS["video"]
+    used_pts = {codec.payloadType for codec in video_codecs}
+    if not any(codec.mimeType.casefold() == "video/h265" for codec in video_codecs):
+        pt = H265_PAYLOAD_TYPE
+        while pt in used_pts or (pt + 1) in used_pts:
+            pt += 2
+        video_codecs.extend(
+            [
+                RTCRtpCodecParameters(
+                    mimeType="video/H265",
+                    clockRate=90000,
+                    payloadType=pt,
+                    rtcpFeedback=[
+                        RTCRtcpFeedback(type="nack"),
+                        RTCRtcpFeedback(type="nack", parameter="pli"),
+                        RTCRtcpFeedback(type="goog-remb"),
+                    ],
+                    parameters={},
+                ),
+                RTCRtpCodecParameters(
+                    mimeType="video/rtx",
+                    clockRate=90000,
+                    payloadType=pt + 1,
+                    parameters={"apt": pt},
+                ),
+            ]
+        )
+
+    video_exts = aiortc_codecs.HEADER_EXTENSIONS["video"]
+    if not any(ext.uri == DD_EXTENSION_URI for ext in video_exts):
+        used_ids = {ext.id for ext in video_exts}
+        ext_id = DD_EXTENSION_ID
+        if ext_id in used_ids:
+            ext_id = next(candidate for candidate in range(1, 15) if candidate not in used_ids)
+        video_exts.append(RTCRtpHeaderExtensionParameters(id=ext_id, uri=DD_EXTENSION_URI))
+
+
+def parse_dd_extension(payload: bytes) -> DependencyDescriptor | None:
+    if len(payload) < 3:
+        return None
+    template_id = payload[0] & 0x3F
+    return DependencyDescriptor(
+        start_of_frame=(payload[0] & 0x80) != 0,
+        end_of_frame=(payload[0] & 0x40) != 0,
+        is_keyframe=template_id == 0,
+        frame_number=int.from_bytes(payload[1:3], "big"),
+    )
+
+
+def extract_dd_from_rtp(data: bytes, dd_ext_id: int) -> DependencyDescriptor | None:
+    if len(data) < 12 or (data[0] >> 6) != 2 or not (data[0] & 0x10):
+        return None
+    cc = data[0] & 0x0F
+    pos = 12 + 4 * cc
+    if len(data) < pos + 4:
+        return None
+    ext_profile, ext_words = struct.unpack_from("!HH", data, pos)
+    pos += 4
+    ext_len = ext_words * 4
+    if len(data) < pos + ext_len:
+        return None
+    try:
+        extensions = unpack_header_extensions(ext_profile, data[pos : pos + ext_len])
+    except ValueError:
+        return None
+    for ext_id, ext_value in extensions:
+        if ext_id == dd_ext_id:
+            return parse_dd_extension(ext_value)
+    return None
+
+
+@dataclass
+class _CurrentFrame:
+    codec: CodecName
+    generation: int
+    timestamp_90khz: int
+    received_at: datetime
+    frame_number: int | None
+    is_keyframe: bool
+    nals: list[bytes] = field(default_factory=list)
+    byte_size: int = 0
+    packet_count: int = 0
+
+
+class RtpVideoAssembler:
+    """Reassembles RFC 6184 H.264 and RFC 7798 H.265 RTP packets into Annex-B frames."""
+
+    def __init__(
+        self,
+        max_frame_bytes: int = MAX_RTP_FRAME_BYTES,
+        max_packets: int = MAX_RTP_FRAME_PACKETS,
+    ) -> None:
+        self._max_frame_bytes = max_frame_bytes
+        self._max_packets = max_packets
+        self._current: _CurrentFrame | None = None
+        self._fu_buffer: bytearray | None = None
+        self._last_seq: int | None = None
+        self._h264_sps: bytes | None = None
+        self._h264_pps: bytes | None = None
+        self._h265_vps: bytes | None = None
+        self._h265_sps: bytes | None = None
+        self._h265_pps: bytes | None = None
+        self.discarded = 0
+
+    def reset(self) -> None:
+        self._current = None
+        self._fu_buffer = None
+        self._last_seq = None
+        self._h264_sps = None
+        self._h264_pps = None
+        self._h265_vps = None
+        self._h265_sps = None
+        self._h265_pps = None
+
+    def push(
+        self,
+        *,
+        payload: bytes,
+        sequence_number: int,
+        timestamp_90khz: int,
+        marker: bool,
+        dd: DependencyDescriptor | None,
+        codec: CodecName,
+        received_at: datetime,
+        generation: int,
+    ) -> EncodedFrame | None:
+        if not payload:
+            return None
+
+        if self._last_seq is not None and sequence_number != ((self._last_seq + 1) & 0xFFFF):
+            self._discard_current()
+        self._last_seq = sequence_number
+
+        if self._current is not None and (
+            self._current.generation != generation
+            or self._current.codec != codec
+            or (
+                dd is not None
+                and (dd.start_of_frame or dd.frame_number != self._current.frame_number)
+            )
+            or (dd is None and self._current.timestamp_90khz != timestamp_90khz)
+        ):
+            self._discard_current()
+
+        if self._current is None:
+            if dd is not None and not dd.start_of_frame:
+                self.discarded += 1
+                return None
+            self._current = _CurrentFrame(
+                codec=codec,
+                generation=generation,
+                timestamp_90khz=timestamp_90khz,
+                received_at=received_at,
+                frame_number=dd.frame_number if dd is not None else None,
+                is_keyframe=dd.is_keyframe if dd is not None else False,
+            )
+        elif dd is not None:
+            self._current.is_keyframe = self._current.is_keyframe or dd.is_keyframe
+
+        current = self._current
+        current.packet_count += 1
+        if current.packet_count > self._max_packets:
+            self._discard_current()
+            return None
+
+        nals = self._depacketize(codec, payload)
+        if nals is None:
+            self._discard_current()
+            return None
+        for nal in nals:
+            self._record_nal(current, nal)
+            if current.byte_size > self._max_frame_bytes:
+                self._discard_current()
+                return None
+
+        is_end = dd.end_of_frame if dd is not None else marker
+        if not is_end:
+            return None
+
+        if not current.nals:
+            self._discard_current()
+            return None
+
+        annexb = self._build_annexb(current)
+        assembled = EncodedFrame(
+            codec=current.codec,
+            timestamp=current.received_at,
+            payload=annexb,
+            key_frame=current.is_keyframe,
+            generation=current.generation,
+            frame_number=current.frame_number,
+        )
+        self._current = None
+        self._fu_buffer = None
+        return assembled
+
+    def _discard_current(self) -> None:
+        if self._current is not None or self._fu_buffer is not None:
+            self.discarded += 1
+        self._current = None
+        self._fu_buffer = None
+
+    def _depacketize(self, codec: CodecName, payload: bytes) -> list[bytes] | None:
+        if codec == "h264":
+            return self._depacketize_h264(payload)
+        return self._depacketize_h265(payload)
+
+    def _depacketize_h264(self, payload: bytes) -> list[bytes] | None:
+        nal_type = payload[0] & 0x1F
+        if 1 <= nal_type <= 23:
+            self._fu_buffer = None
+            return [payload]
+        if nal_type == 24:
+            self._fu_buffer = None
+            return _unpack_aggregated_nals(payload, 1)
+        if nal_type == 28:
+            if len(payload) < 2:
+                return None
+            fu_header = payload[1]
+            start = (fu_header & 0x80) != 0
+            end = (fu_header & 0x40) != 0
+            orig_header = (payload[0] & 0xE0) | (fu_header & 0x1F)
+            if start:
+                buf = bytearray([orig_header])
+                buf.extend(payload[2:])
+                if len(buf) > self._max_frame_bytes:
+                    return None
+                self._fu_buffer = buf
+                return []
+            if self._fu_buffer is None:
+                return None
+            if len(self._fu_buffer) + len(payload) - 2 > self._max_frame_bytes:
+                return None
+            self._fu_buffer.extend(payload[2:])
+            if end:
+                completed = bytes(self._fu_buffer)
+                self._fu_buffer = None
+                return [completed]
+            return []
+        return None
+
+    def _depacketize_h265(self, payload: bytes) -> list[bytes] | None:
+        if len(payload) < 2:
+            return None
+        nal_type = (payload[0] >> 1) & 0x3F
+        if nal_type == 48:
+            self._fu_buffer = None
+            return _unpack_aggregated_nals(payload, 2)
+        if nal_type == 49:
+            if len(payload) < 3:
+                return None
+            fu_header = payload[2]
+            start = (fu_header & 0x80) != 0
+            end = (fu_header & 0x40) != 0
+            orig_type = fu_header & 0x3F
+            hdr0 = (payload[0] & 0x81) | (orig_type << 1)
+            hdr1 = payload[1]
+            if start:
+                buf = bytearray([hdr0, hdr1])
+                buf.extend(payload[3:])
+                if len(buf) > self._max_frame_bytes:
+                    return None
+                self._fu_buffer = buf
+                return []
+            if self._fu_buffer is None:
+                return None
+            if len(self._fu_buffer) + len(payload) - 3 > self._max_frame_bytes:
+                return None
+            self._fu_buffer.extend(payload[3:])
+            if end:
+                completed = bytes(self._fu_buffer)
+                self._fu_buffer = None
+                return [completed]
+            return []
+        self._fu_buffer = None
+        return [payload]
+
+    def _record_nal(self, current: _CurrentFrame, nal: bytes) -> None:
+        if not nal:
+            return
+        if current.codec == "h264":
+            nal_type = nal[0] & 0x1F
+            if nal_type == 7:
+                self._h264_sps = nal
+            elif nal_type == 8:
+                self._h264_pps = nal
+            elif nal_type == 5:
+                current.is_keyframe = True
+        elif len(nal) >= 2:
+            nal_type = (nal[0] >> 1) & 0x3F
+            if nal_type == 32:
+                self._h265_vps = nal
+            elif nal_type == 33:
+                self._h265_sps = nal
+            elif nal_type == 34:
+                self._h265_pps = nal
+            elif nal_type in {19, 20, 21}:
+                current.is_keyframe = True
+        current.nals.append(nal)
+        current.byte_size += 4 + len(nal)
+
+    def _build_annexb(self, current: _CurrentFrame) -> bytes:
+        prefix: list[bytes] = []
+        if current.is_keyframe:
+            if current.codec == "h264":
+                has_sps = any((nal[0] & 0x1F) == 7 for nal in current.nals if nal)
+                has_pps = any((nal[0] & 0x1F) == 8 for nal in current.nals if nal)
+                if not has_sps and self._h264_sps is not None:
+                    prefix.append(self._h264_sps)
+                if not has_pps and self._h264_pps is not None:
+                    prefix.append(self._h264_pps)
+            else:
+                has_vps = any(((nal[0] >> 1) & 0x3F) == 32 for nal in current.nals if len(nal) >= 2)
+                has_sps = any(((nal[0] >> 1) & 0x3F) == 33 for nal in current.nals if len(nal) >= 2)
+                has_pps = any(((nal[0] >> 1) & 0x3F) == 34 for nal in current.nals if len(nal) >= 2)
+                if not has_vps and self._h265_vps is not None:
+                    prefix.append(self._h265_vps)
+                if not has_sps and self._h265_sps is not None:
+                    prefix.append(self._h265_sps)
+                if not has_pps and self._h265_pps is not None:
+                    prefix.append(self._h265_pps)
+        output = bytearray()
+        for nal in [*prefix, *current.nals]:
+            output.extend(b"\x00\x00\x00\x01")
+            output.extend(nal)
+        return bytes(output)
+
+
+def _unpack_aggregated_nals(payload: bytes, offset: int) -> list[bytes] | None:
+    nals: list[bytes] = []
+    pos = offset
+    while pos < len(payload):
+        if len(payload) - pos < 2:
+            return None
+        nal_len = int.from_bytes(payload[pos : pos + 2], "big")
+        pos += 2
+        if nal_len < 1 or pos + nal_len > len(payload):
+            return None
+        nals.append(payload[pos : pos + nal_len])
+        pos += nal_len
+    return nals

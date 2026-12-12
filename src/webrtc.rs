@@ -40,11 +40,13 @@ use str0m::{
     format::Codec,
     media::{Frequency, KeyframeRequest, MediaKind, MediaTime, Mid},
     net::{Protocol, Receive},
+    rtp::{Extension, ExtensionValues, RtpWrite, SeqNo},
 };
 
 mod background;
 mod bandwidth;
 mod camera_updates;
+pub(crate) mod dependency_descriptor;
 mod live_timing;
 mod session_registry;
 mod subscriptions;
@@ -3325,6 +3327,34 @@ impl WebRtc {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn stage_test_api_session(
+        &self,
+        session_id: SessionId,
+        capacity: usize,
+    ) -> TestApiSessionNotifications {
+        let (data_tx, data_rx) = crossbeam_channel::bounded(capacity.max(1));
+        let control = Arc::new(ApiSessionControl {
+            session_id,
+            inner: self.live.inner.clone(),
+            recording_demand: None,
+            poller: Arc::new(Poller::new().unwrap()),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            completion: SessionCompletion::default(),
+            control_handler: Arc::new(RwLock::new(None)),
+            data_tx,
+            pending_event_bytes: Arc::new(AtomicUsize::new(0)),
+            pending_event_count: Arc::new(AtomicUsize::new(0)),
+            camera_updates: Default::default(),
+            media_camera_ips: Mutex::new(HashSet::new()),
+            background_operation_in_flight: Arc::new(AtomicBool::new(false)),
+            share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
+        });
+        self.live.inner.sessions.insert_api(session_id, control);
+        TestApiSessionNotifications(data_rx)
+    }
+
     pub(crate) fn try_enqueue_api_event(
         &self,
         session_id: SessionId,
@@ -4074,6 +4104,13 @@ fn rtc_config() -> RtcConfig {
         .enable_pcmu(true, false)
         .enable_h264(true)
         .enable_h265(true)
+        .set_extension(
+            dependency_descriptor::DD_EXTENSION_ID,
+            Extension::with_serializer(
+                dependency_descriptor::DD_EXTENSION_URI,
+                dependency_descriptor::DependencyDescriptorSerializer,
+            ),
+        )
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE))
 }
 
@@ -4836,16 +4873,9 @@ fn write_track_frame(
             write_frame(rtc, Some(*mid), frame, media_clock, timing, permits)?,
             Vec::new(),
         )),
-        TrackDelivery::ReliableData(binding) => {
-            let messages = match &frame.data.permit {
-                Some(permit) => permit
-                    .deliver(|| encode_media_data_frame(binding, frame))
-                    .transpose()?
-                    .unwrap_or_default(),
-                None => encode_media_data_frame(binding, frame)?,
-            };
-            Ok((!messages.is_empty(), messages))
-        }
+        TrackDelivery::ReliableData(_) => Err(anyhow::anyhow!(
+            "live video does not support reliable data delivery"
+        )),
     }
 }
 
@@ -4944,99 +4974,6 @@ fn encode_audio_data_frame(
             },
         })
         .collect())
-}
-
-fn encode_media_data_frame(
-    binding: &mut DataMediaBinding,
-    frame: &MediaFrame,
-) -> anyhow::Result<Vec<OutboundDataMessage>> {
-    update_media_data_configuration(binding, frame)?;
-    let codec_matches = binding.codec.name.eq_ignore_ascii_case(match frame.codec {
-        VideoCodec::H264 => "h264",
-        VideoCodec::H265 => "h265",
-    });
-    if !codec_matches || frame.data.avcc.is_empty() {
-        return Ok(Vec::new());
-    }
-    let chunk_count = u32::try_from(frame.data.avcc.len().div_ceil(API_MEDIA_FRAME_CHUNK_BYTES))
-        .map_err(|_| anyhow::anyhow!("media frame has too many data-channel fragments"))?;
-    let frame_id = binding.next_frame_id;
-    binding.next_frame_id = binding.next_frame_id.saturating_add(1);
-    let timestamp = media_data_timestamp(binding, frame.received_at, frame.timestamp);
-    let messages = frame
-        .data
-        .avcc
-        .chunks(API_MEDIA_FRAME_CHUNK_BYTES)
-        .enumerate()
-        .map(|(fragment_index, payload)| OutboundDataMessage {
-            permit: None,
-            target: DataChannelTarget::Reliable,
-            group: binding.stream_binding_id.clone(),
-            message: crate::api::proto::Message {
-                message: Some(crate::api::proto::message::Message::Video(
-                    crate::api::proto::VideoMessage {
-                        message: Some(crate::api::proto::video_message::Message::Frame(
-                            crate::api::proto::VideoDataFrame {
-                                stream_binding_id: binding.stream_binding_id.clone(),
-                                frame_id,
-                                timestamp: Some(timestamp),
-                                fragment_index: u32::try_from(fragment_index).unwrap_or(u32::MAX),
-                                fragment_count: chunk_count,
-                                key_frame: frame.is_keyframe,
-                                payload: payload.to_vec(),
-                                decode_time: None,
-                                configuration_revision: binding.configuration_revision,
-                            },
-                        )),
-                    },
-                )),
-            },
-        })
-        .collect();
-    Ok(messages)
-}
-
-fn update_media_data_configuration(
-    binding: &mut DataMediaBinding,
-    frame: &MediaFrame,
-) -> anyhow::Result<()> {
-    if !frame.is_keyframe {
-        return Ok(());
-    }
-    let Some((width, height, decoder_config)) = live_video_decoder_config(frame) else {
-        return Ok(());
-    };
-    let codec_name = match frame.codec {
-        VideoCodec::H264 => "h264",
-        VideoCodec::H265 => "h265",
-    };
-    let format = crate::api::proto::MediaDataFormat {
-        format: Some(crate::api::proto::media_data_format::Format::Video(
-            crate::api::proto::VideoDataFormat {
-                width,
-                height,
-                decoder_config,
-            },
-        )),
-    };
-    if binding.codec.name.eq_ignore_ascii_case(codec_name) && binding.format == format {
-        return Ok(());
-    }
-    binding.configuration_revision = binding
-        .configuration_revision
-        .checked_add(1)
-        .ok_or_else(|| anyhow::anyhow!("media data configuration revision overflowed"))?;
-    binding.codec.name = codec_name.to_owned();
-    binding.codec.parameters.clear();
-    binding.format = format;
-    binding.source_clock = None;
-    binding.pending_configuration = Some(crate::api::proto::MediaDataConfiguration {
-        stream_binding_id: binding.stream_binding_id.clone(),
-        codec: Some(binding.codec.clone()),
-        format: Some(binding.format.clone()),
-        configuration_revision: binding.configuration_revision,
-    });
-    Ok(())
 }
 
 fn media_data_timestamp(
@@ -6309,6 +6246,8 @@ struct MediaClock {
     source_base_media_time: u64,
     last_media_time: Option<u64>,
     h264_profile_level_id: Option<u32>,
+    next_seq_no: u64,
+    next_frame_number: u16,
 }
 
 impl MediaClock {
@@ -6434,19 +6373,53 @@ fn write_permitted_frame(
     };
 
     let payload = frame.data.annexb_arc();
+    let packets = dependency_descriptor::packetize_annexb(
+        frame.codec,
+        &payload,
+        dependency_descriptor::MAX_RTP_VIDEO_PAYLOAD_BYTES,
+    );
+    if packets.is_empty() {
+        return Ok(false);
+    }
     if timing.is_some_and(|permit| !permit.current(Instant::now())) {
         return Ok(false);
     }
+    let mut direct = rtc.direct_api();
+    let Some(stream_tx) = direct.stream_tx_by_mid(mid, None) else {
+        return Ok(false);
+    };
     let first_write = media_clock.last_media_time.is_none();
-    let media_time = media_clock.media_time(frame);
-    rtc.writer(mid)
-        .expect("video media disappeared after payload selection")
-        .write(
-            payload_type,
-            frame.received_at,
-            MediaTime::from_90khz(media_time),
-            payload,
-        )?;
+    let media_time = media_clock.media_time(frame) as u32;
+    let frame_number = media_clock.next_frame_number;
+    media_clock.next_frame_number = media_clock.next_frame_number.wrapping_add(1);
+    let packet_count = packets.len();
+    for (idx, rtp_payload) in packets.into_iter().enumerate() {
+        let start_of_frame = idx == 0;
+        let end_of_frame = idx + 1 == packet_count;
+        let seq_no = SeqNo::from(media_clock.next_seq_no);
+        media_clock.next_seq_no = media_clock.next_seq_no.wrapping_add(1);
+        let mut ext_vals = ExtensionValues::default();
+        ext_vals
+            .user_values
+            .set(dependency_descriptor::DependencyDescriptor {
+                start_of_frame,
+                end_of_frame,
+                is_keyframe: frame.is_keyframe,
+                frame_number,
+            });
+        stream_tx.write_rtp(
+            RtpWrite::new(
+                payload_type,
+                seq_no,
+                media_time,
+                frame.received_at,
+                rtp_payload,
+            )
+            .marker(end_of_frame)
+            .ext_vals(ext_vals)
+            .nackable(true),
+        );
+    }
     if first_write {
         tracing::debug!(codec = ?frame.codec, ?payload_type, "wrote first WebRTC video frame");
     }
@@ -6494,6 +6467,27 @@ impl WebRtc {
 
     pub(crate) fn remove_api_session(&self, session_id: SessionId) {
         self.live.inner.sessions.remove_api(session_id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestApiSessionNotifications(Receiver<ApiSessionCommand>);
+
+#[cfg(test)]
+impl TestApiSessionNotifications {
+    pub(crate) fn recv_notification_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Option<crate::api::proto::Notification> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.0.recv_timeout(remaining) {
+                Ok(ApiSessionCommand::Notification(notification)) => return Some(*notification),
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
     }
 }
 
@@ -9541,12 +9535,9 @@ mod tests {
         for (kind, transport) in [
             (MediaKind::Video, DeliveryTransport::Rtp),
             (MediaKind::Audio, DeliveryTransport::ReliableData),
-            (MediaKind::Video, DeliveryTransport::ReliableData),
             (MediaKind::Audio, DeliveryTransport::Rtp),
         ] {
-            let id = if kind == MediaKind::Video && transport == DeliveryTransport::ReliableData {
-                "data-front"
-            } else if kind == MediaKind::Audio {
+            let id = if kind == MediaKind::Audio {
                 "audio-front"
             } else {
                 "video-front"
@@ -9699,27 +9690,8 @@ mod tests {
     }
 
     #[test]
-    fn reliable_data_media_subscription_binds_and_fragments_encoded_frames() {
-        let inner = Arc::new(Inner::default());
-        let poller = Arc::new(Poller::new().unwrap());
-        let camera_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let session = ApiSessionControl {
-            session_id: SessionId(1),
-            inner,
-            recording_demand: None,
-            poller,
-            shutdown: Arc::new(AtomicBool::new(false)),
-            completion: SessionCompletion::default(),
-            control_handler: Arc::new(RwLock::new(None)),
-            data_tx: bounded(1).0,
-            pending_event_bytes: Arc::new(AtomicUsize::new(0)),
-            pending_event_count: Arc::new(AtomicUsize::new(0)),
-            camera_updates: Default::default(),
-            media_camera_ips: Mutex::new(HashSet::new()),
-            background_operation_in_flight: Arc::new(AtomicBool::new(false)),
-            share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
-            telemetry: ApiSessionTelemetry::default(),
-        };
+    fn live_video_rejects_reliable_data_and_emits_dd_header_extension_over_rtp() {
+        let session = test_background_control();
         let mut media = ApiMediaRuntime::default();
         let request = crate::api::proto::SubscribeMedia {
             live_audio_preview_offset_ms: None,
@@ -9730,24 +9702,14 @@ mod tests {
             video_quality: crate::api::proto::VideoQuality::Low as i32,
             variant_id: String::new(),
         };
-        let format = crate::api::proto::MediaDataFormat {
-            format: Some(crate::api::proto::media_data_format::Format::Video(
-                crate::api::proto::VideoDataFormat {
-                    width: 640,
-                    height: 360,
-                    decoder_config: Vec::new(),
-                },
-            )),
-        };
-
-        let result = media
+        let error = media
             .subscribe(
                 &session,
                 &request,
                 MediaSubscriptionPlan {
                     media_kind: crate::api::proto::MediaKind::Video,
                     source_session_id: request.source_session_id.clone(),
-                    camera_ip,
+                    camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                     has_main_stream: true,
                     has_sub_stream: true,
                     recording_label: "front-door".to_owned(),
@@ -9757,148 +9719,217 @@ mod tests {
                         name: "h264".to_owned(),
                         parameters: HashMap::new(),
                     },
-                    format: format.clone(),
+                    format: crate::api::proto::MediaDataFormat::default(),
                     selected_variant_id: "sub".to_owned(),
                 },
             )
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.message, "live video requires RTP delivery");
 
-        let Some(crate::api::proto::subscription_result::Delivery::MediaData(delivery)) =
-            result.delivery
-        else {
-            panic!("reliable media subscription must return a data binding");
-        };
-        assert!(!delivery.stream_binding_id.is_empty());
-        assert_eq!(
-            delivery.channel,
-            crate::api::proto::DataChannelKind::ReliableData as i32
-        );
-        assert_eq!(delivery.format, Some(format));
-        assert!(media.available_video_mids.is_empty());
-        assert_eq!(
-            media.tracks[0].runtime.subscription.active_source.stream,
-            StreamKind::Sub
-        );
+        let now = Instant::now();
+        let browser_addr: SocketAddr = (Ipv4Addr::LOCALHOST, 50_011).into();
+        let server_addr: SocketAddr = (Ipv4Addr::LOCALHOST, 50_012).into();
+        let mut browser = rtc_config().set_rtp_mode(true).build(now);
+        browser.add_local_candidate(Candidate::host(browser_addr, "udp").unwrap());
+        let mut server = rtc_config().set_ice_lite(true).build(now);
+        server.add_local_candidate(Candidate::host(server_addr, "udp").unwrap());
 
-        let TrackDelivery::ReliableData(binding) = &mut media.tracks[0].runtime.delivery else {
-            panic!("reliable media track must retain its data binding");
-        };
-        assert_eq!(delivery.stream_binding_id, binding.stream_binding_id);
-        let received_at = Instant::now() - Duration::from_millis(25);
-        let mut frame = live_frame_at(true, received_at, API_MEDIA_FRAME_CHUNK_BYTES + 7);
-        frame.timestamp = Some(Duration::from_secs(10));
-        let messages = encode_media_data_frame(binding, &frame).unwrap();
-        assert_eq!(messages.len(), 2);
-        let mut payload = Vec::new();
-        let mut first_timestamp = None;
-        for (index, message) in messages.into_iter().enumerate() {
-            assert_eq!(message.target, DataChannelTarget::Reliable);
-            let Some(crate::api::proto::message::Message::Video(video)) = message.message.message
-            else {
-                panic!("media data must use the video envelope");
-            };
-            let Some(crate::api::proto::video_message::Message::Frame(fragment)) = video.message
-            else {
-                panic!("video data must contain a frame fragment");
-            };
-            assert_eq!(fragment.stream_binding_id, delivery.stream_binding_id);
-            assert_eq!(fragment.frame_id, 1);
-            assert_eq!(fragment.fragment_index, u32::try_from(index).unwrap());
-            assert_eq!(fragment.fragment_count, 2);
-            assert!(fragment.key_frame);
-            assert_eq!(fragment.configuration_revision, 1);
-            assert!(fragment.timestamp.is_some());
-            first_timestamp = first_timestamp.or(fragment.timestamp);
-            payload.extend(fragment.payload);
+        let mut changes = browser.sdp_api();
+        let video_mid = changes.add_media(
+            MediaKind::Video,
+            str0m::media::Direction::RecvOnly,
+            None,
+            None,
+            None,
+        );
+        let (offer, pending) = changes.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut current = now;
+        let mut connected = false;
+        for _ in 0..256 {
+            let mut b_ready = false;
+            let mut s_ready = false;
+            for _ in 0..64 {
+                match browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::Connected) => b_ready = true,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => server
+                        .handle_input(Input::Receive(
+                            current,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source: browser_addr,
+                                destination: server_addr,
+                                contents: (&tx.contents[..]).try_into().unwrap(),
+                            },
+                        ))
+                        .unwrap(),
+                }
+            }
+            for _ in 0..64 {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::Connected) => s_ready = true,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => browser
+                        .handle_input(Input::Receive(
+                            current,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source: server_addr,
+                                destination: browser_addr,
+                                contents: (&tx.contents[..]).try_into().unwrap(),
+                            },
+                        ))
+                        .unwrap(),
+                }
+            }
+            connected |= b_ready || s_ready;
+            if connected && server.is_connected() && browser.is_connected() {
+                break;
+            }
+            current += Duration::from_millis(20);
+            browser.handle_input(Input::Timeout(current)).unwrap();
+            server.handle_input(Input::Timeout(current)).unwrap();
         }
-        assert_eq!(payload, frame.data.avcc);
-        assert_eq!(binding.next_frame_id, 2);
-        let mut next_frame = live_frame_at(false, received_at, 4);
-        next_frame.timestamp = Some(Duration::from_millis(10_250));
-        let next = encode_media_data_frame(binding, &next_frame).unwrap();
-        let Some(crate::api::proto::message::Message::Video(video)) = &next[0].message.message
-        else {
-            panic!("media data must use the video envelope");
+        assert!(server.is_connected() && browser.is_connected());
+
+        let mut clock = MediaClock::default();
+        let mut permits = TransportPermits::default();
+        let f0 = h264_sps_idr_frame(0x640033, current, Duration::ZERO);
+        let f1 = MediaFrame {
+            codec: VideoCodec::H264,
+            is_keyframe: false,
+            received_at: current + Duration::from_millis(33),
+            timestamp: Some(Duration::from_millis(33)),
+            data: test_media_frame_data(MediaFrameData::new(Bytes::from_static(&[
+                0, 0, 0, 5, 0x41, 0x9A, 0x01, 0x02, 0x03,
+            ]))),
         };
-        let Some(crate::api::proto::video_message::Message::Frame(next)) = &video.message else {
-            panic!("video data must contain a frame fragment");
-        };
-        let first_timestamp = first_timestamp.unwrap();
-        let timestamp_millis = |timestamp: &prost_types::Timestamp| {
-            timestamp.seconds.saturating_mul(1_000) + i64::from(timestamp.nanos / 1_000_000)
-        };
-        assert_eq!(
-            timestamp_millis(next.timestamp.as_ref().unwrap()) - timestamp_millis(&first_timestamp),
-            250
-        );
-        assert_eq!(binding.next_frame_id, 3);
-        let h265_frame = MediaFrame {
+        let f2 = MediaFrame {
             codec: VideoCodec::H265,
             is_keyframe: true,
-            received_at: Instant::now(),
-            timestamp: Some(Duration::from_secs(11)),
+            received_at: current + Duration::from_millis(66),
+            timestamp: Some(Duration::from_millis(66)),
             data: test_media_frame_data(MediaFrameData::new(fixture_video_keyframe(
                 "cc-4k-640x360-h265.mp4",
                 mp4::MediaType::H265,
             ))),
         };
-        let reconfigured = encode_media_data_frame(binding, &h265_frame).unwrap();
-        assert!(!reconfigured.is_empty());
-        let Some(crate::api::proto::message::Message::Video(video)) =
-            &reconfigured[0].message.message
-        else {
-            panic!("media data must use the video envelope");
-        };
-        let Some(crate::api::proto::video_message::Message::Frame(frame)) = &video.message else {
-            panic!("video data must contain a frame fragment");
-        };
-        assert_eq!(frame.configuration_revision, 2);
-        assert_eq!(binding.codec.name, "h265");
-        let configuration = binding.pending_configuration.take().unwrap();
-        assert_eq!(configuration.configuration_revision, 2);
-        assert_eq!(configuration.codec.as_ref().unwrap().name, "h265");
-        let Some(crate::api::proto::media_data_format::Format::Video(format)) =
-            configuration.format.unwrap().format
-        else {
-            panic!("media reconfiguration must contain a video format");
-        };
-        assert_eq!((format.width, format.height), (640, 360));
-        assert!(!format.decoder_config.is_empty());
-
-        media.unsubscribe(&session, &[request.subscription_id]);
-        assert!(session.media_camera_ips.lock().unwrap().is_empty());
-        let main_request = crate::api::proto::SubscribeMedia {
-            live_audio_preview_offset_ms: None,
-            subscription_id: "detector-main".to_owned(),
-            video_quality: crate::api::proto::VideoQuality::High as i32,
-            ..request
-        };
-        media
-            .subscribe(
-                &session,
-                &main_request,
-                MediaSubscriptionPlan {
-                    media_kind: crate::api::proto::MediaKind::Video,
-                    source_session_id: main_request.source_session_id.clone(),
-                    camera_ip,
-                    has_main_stream: true,
-                    has_sub_stream: true,
-                    recording_label: "front-door".to_owned(),
-                    quality: StreamQuality::High,
-                    delivery_transport: crate::api::proto::DeliveryTransport::ReliableData,
-                    codec: crate::api::proto::CodecDescriptor {
-                        name: "h265".to_owned(),
-                        parameters: HashMap::new(),
-                    },
-                    format: crate::api::proto::MediaDataFormat::default(),
-                    selected_variant_id: "main".to_owned(),
-                },
+        assert!(
+            write_frame(
+                &mut server,
+                Some(video_mid),
+                &f0,
+                &mut clock,
+                None,
+                &mut permits
             )
-            .unwrap();
-        assert_eq!(
-            media.tracks[0].runtime.subscription.active_source.stream,
-            StreamKind::Main
+            .unwrap()
         );
+        assert!(
+            write_frame(
+                &mut server,
+                Some(video_mid),
+                &f1,
+                &mut clock,
+                None,
+                &mut permits
+            )
+            .unwrap()
+        );
+        assert!(
+            write_frame(
+                &mut server,
+                Some(video_mid),
+                &f2,
+                &mut clock,
+                None,
+                &mut permits
+            )
+            .unwrap()
+        );
+        assert_eq!(clock.next_frame_number, 3);
+
+        let mut received_dds = Vec::new();
+        for _ in 0..64 {
+            let mut tx_packets = Vec::new();
+            for _ in 0..64 {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => tx_packets.push(tx),
+                }
+            }
+            for tx in tx_packets {
+                browser
+                    .handle_input(Input::Receive(
+                        current,
+                        Receive {
+                            proto: Protocol::Udp,
+                            source: server_addr,
+                            destination: browser_addr,
+                            contents: (&tx.contents[..]).try_into().unwrap(),
+                        },
+                    ))
+                    .unwrap();
+            }
+            for _ in 0..64 {
+                match browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::RtpPacket(packet)) => {
+                        if let Some(dd) = packet
+                            .header
+                            .ext_vals
+                            .user_values
+                            .get::<dependency_descriptor::DependencyDescriptor>()
+                        {
+                            received_dds.push((*dd, packet.header.marker));
+                        }
+                    }
+                    Output::Event(_) | Output::Transmit(_) => {}
+                }
+            }
+            if received_dds
+                .iter()
+                .any(|(dd, _)| dd.frame_number == 2 && dd.end_of_frame)
+            {
+                break;
+            }
+            current += Duration::from_millis(20);
+            server.handle_input(Input::Timeout(current)).unwrap();
+            browser.handle_input(Input::Timeout(current)).unwrap();
+        }
+        let frame_numbers: Vec<u16> = received_dds.iter().map(|(dd, _)| dd.frame_number).collect();
+        assert!(
+            frame_numbers.contains(&0),
+            "missing DD frame 0: {received_dds:?}"
+        );
+        assert!(
+            frame_numbers.contains(&1),
+            "missing DD frame 1: {received_dds:?}"
+        );
+        assert!(
+            frame_numbers.contains(&2),
+            "missing DD frame 2: {received_dds:?}"
+        );
+        assert!(received_dds.iter().any(|(dd, marker)| dd.frame_number == 0
+            && dd.is_keyframe
+            && dd.end_of_frame
+            && *marker));
+        assert!(received_dds.iter().any(|(dd, marker)| dd.frame_number == 1
+            && !dd.is_keyframe
+            && dd.start_of_frame
+            && dd.end_of_frame
+            && *marker));
+        assert!(received_dds.iter().any(|(dd, marker)| dd.frame_number == 2
+            && dd.is_keyframe
+            && dd.end_of_frame
+            && *marker));
     }
 
     #[test]

@@ -282,6 +282,12 @@ impl ApiMediaRuntime {
                 })
             }
             proto::DeliveryTransport::ReliableData => {
+                if !audio {
+                    return Err(ControlHandlerError::new(
+                        ErrorCode::InvalidRequest,
+                        "live video requires RTP delivery",
+                    ));
+                }
                 Ok(TrackDelivery::ReliableData(Box::new(DataMediaBinding {
                     stream_binding_id: binding_id(subscription_id),
                     codec: std::mem::take(&mut plan.codec),

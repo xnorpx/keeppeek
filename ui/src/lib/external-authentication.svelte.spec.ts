@@ -13,9 +13,9 @@ import {
 	ApiRequestError,
 	applyCookieConfigurationArchive,
 	createSession,
-	deleteSession,
-	fetchMetricsSnapshot
+	deleteSession
 } from './api';
+import { BackupHttpClient } from './backup-http-client';
 
 const browserSession: BrowserSession = {
 	local: false,
@@ -163,11 +163,15 @@ describe('browser authentication boundaries', () => {
 		expect(request.mock.calls[1][1]?.keepalive).toBe(true);
 	});
 	it('uses cookies for reads and preserves explicitly selected legacy bearer authentication', async () => {
-		const request = vi
-			.spyOn(globalThis, 'fetch')
-			.mockImplementation(async () => new Response('metrics'));
-		await fetchMetricsSnapshot({ csrfToken: 'csrf' });
-		await fetchMetricsSnapshot('legacy-key');
+		const request = vi.spyOn(globalThis, 'fetch').mockImplementation(
+			async () =>
+				new Response(new Blob(['zip']), {
+					status: 200,
+					headers: { 'Content-Type': 'application/zip' }
+				})
+		);
+		await new BackupHttpClient(() => ({ csrfToken: 'csrf' })).export();
+		await new BackupHttpClient(() => 'legacy-key').export();
 		expect(new Headers(request.mock.calls[0][1]?.headers).has('Authorization')).toBe(false);
 		expect(request.mock.calls[0][1]?.credentials).toBe('same-origin');
 		expect(new Headers(request.mock.calls[1][1]?.headers).get('Authorization')).toBe(

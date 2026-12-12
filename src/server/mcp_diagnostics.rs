@@ -24,7 +24,6 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    io::Read as _,
     net::Ipv4Addr,
     sync::{
         Arc,
@@ -47,7 +46,6 @@ const COVERAGE_SEGMENTS_PER_STREAM_DEFAULT: usize = 64;
 const COVERAGE_SEGMENTS_PER_STREAM_MAX: usize = 256;
 const COVERAGE_WINDOW_DEFAULT_MS: u64 = 86_400_000;
 const COVERAGE_WINDOW_MAX_MS: u64 = 31 * 86_400_000;
-const COVERAGE_RESPONSE_BYTES_MAX: u64 = 4 * 1_024 * 1_024;
 const DISCOVERY_TIMEOUT_SECONDS_DEFAULT: u64 = 5;
 const DISCOVERY_TIMEOUT_SECONDS_MAX: u64 = 10;
 const DISCOVERY_RESULT_LIMIT_DEFAULT: usize = 50;
@@ -79,12 +77,13 @@ pub(super) fn search_events(
     let access = camera_access::for_principal(state, principal)?;
     let source_ids = resolve_event_search_sources(state, &access, map)?;
     let (start_ms, end_ms) = parse_event_window(map)?;
-    let limit = clamp_usize(
+    let limit = bounded_usize(
         optional_u64(map, "limit")?,
+        "limit",
         EVENT_SEARCH_LIMIT_DEFAULT,
         1,
         EVENT_SEARCH_LIMIT_MAX,
-    );
+    )?;
     let mut query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
     if query.source_ids.is_empty() && !access.all_cameras {
         return Ok(empty_event_search_response(start_ms, end_ms, limit));
@@ -172,26 +171,83 @@ pub(super) fn get_recording_coverage(
     args: &Value,
 ) -> Result<Value, ControlCommandError> {
     let map = args_object(args)?;
-    let access = camera_access::for_principal(state, principal)?;
     let requested_camera = optional_nonempty_str(map, "camera_id")?;
-    if let Some(camera_id) = requested_camera {
-        camera_access::require_camera(&access, camera_id)?;
-    }
-    let max_segments = clamp_usize(
+    let max_segments = bounded_usize(
         optional_u64(map, "max_segments")?,
+        "max_segments",
         COVERAGE_SEGMENTS_PER_STREAM_DEFAULT,
         1,
         COVERAGE_SEGMENTS_PER_STREAM_MAX,
-    );
-    let query_string = build_coverage_query_string(map, requested_camera, max_segments)?;
-    let request = rouille::Request::fake_http(
-        "GET",
-        format!("/api/recording-coverage?{query_string}"),
-        Vec::new(),
-        Vec::new(),
-    );
-    let response = recording_coverage::get(&request, router_tx, state, principal);
-    let mut payload = read_rouille_json(response)?;
+    )?;
+    let now_ms = unix_time_ms();
+    let end_ms = optional_u64(map, "end_ms")?.unwrap_or(now_ms);
+    let start_ms = optional_u64(map, "start_ms")?
+        .unwrap_or_else(|| end_ms.saturating_sub(COVERAGE_WINDOW_DEFAULT_MS));
+    if start_ms >= end_ms {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "recording coverage start_ms must precede end_ms",
+        ));
+    }
+    if end_ms.saturating_sub(start_ms) > COVERAGE_WINDOW_MAX_MS {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "recording coverage window cannot exceed 31 days",
+        ));
+    }
+    let limit_param = optional_u64(map, "limit")?;
+    let page_size_param = optional_u64(map, "page_size")?;
+    if limit_param.is_some() && page_size_param.is_some() {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "specify either limit or page_size, not both",
+        ));
+    }
+    let page_size = bounded_usize(
+        limit_param.or(page_size_param),
+        "page_size",
+        COVERAGE_PAGE_SIZE_DEFAULT,
+        1,
+        COVERAGE_PAGE_SIZE_MAX,
+    )?;
+    let params = recording_coverage::CoverageQueryParams {
+        start_ms: Some(i64::try_from(start_ms).map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "recording coverage start_ms is too large",
+            )
+        })?),
+        end_ms: Some(i64::try_from(end_ms).map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "recording coverage end_ms is too large",
+            )
+        })?),
+        minimum_gap_ms: optional_u64(map, "minimum_gap_ms")?,
+        minimum_camera_gap_ms: None,
+        page_size: Some(page_size),
+        page_token: None,
+        search: optional_nonempty_str(map, "search")?.map(str::to_owned),
+        state: optional_nonempty_str(map, "state")?.map(str::to_owned),
+        stream: optional_nonempty_str(map, "stream")?.map(str::to_owned),
+        group: optional_nonempty_str(map, "group")?.map(str::to_owned),
+        camera_id: requested_camera.map(str::to_owned),
+        max_segments: Some(max_segments),
+        include_buckets: Some(false),
+    };
+    let response = recording_coverage::query_for_principal(router_tx, state, principal, params)?;
+    let mut payload = serde_json::to_value(response).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "failed to encode recording coverage response",
+        )
+    })?;
     if let Some(camera_id) = requested_camera {
         filter_coverage_to_camera(&mut payload, camera_id);
     }
@@ -252,18 +308,20 @@ pub(super) fn discover_cameras(
     let list_networks_only = optional_bool(map, "list_networks_only")?.unwrap_or(false);
     let networks = parse_discovery_networks(map)?;
     let subnets = parse_discovery_subnets(map)?;
-    let timeout_secs = clamp_u64(
+    let timeout_secs = bounded_u64(
         optional_u64(map, "timeout_seconds")?,
+        "timeout_seconds",
         DISCOVERY_TIMEOUT_SECONDS_DEFAULT,
         1,
         DISCOVERY_TIMEOUT_SECONDS_MAX,
-    );
-    let limit = clamp_usize(
+    )?;
+    let limit = bounded_usize(
         optional_u64(map, "limit")?,
+        "limit",
         DISCOVERY_RESULT_LIMIT_DEFAULT,
         1,
         DISCOVERY_RESULT_LIMIT_MAX,
-    );
+    )?;
     if list_networks_only {
         return Ok(discovery_networks_json(state));
     }
@@ -465,22 +523,53 @@ fn optional_string_list(
     Ok(values)
 }
 
-fn clamp_usize(value: Option<u64>, default: usize, min: usize, max: usize) -> usize {
-    assert!(
-        min <= default && default <= max,
-        "clamp bounds must be ordered"
-    );
-    value.map_or(default, |raw| {
-        usize::try_from(raw).unwrap_or(usize::MAX).clamp(min, max)
-    })
+fn bounded_usize(
+    value: Option<u64>,
+    field: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, ControlCommandError> {
+    assert!(min <= default && default <= max, "bounds must be ordered");
+    let Some(raw) = value else {
+        return Ok(default);
+    };
+    let Ok(parsed) = usize::try_from(raw) else {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            format!("{field} must be between {min} and {max}"),
+        ));
+    };
+    if parsed < min || parsed > max {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            format!("{field} must be between {min} and {max}"),
+        ));
+    }
+    Ok(parsed)
 }
 
-fn clamp_u64(value: Option<u64>, default: u64, min: u64, max: u64) -> u64 {
-    assert!(
-        min <= default && default <= max,
-        "clamp bounds must be ordered"
-    );
-    value.map_or(default, |raw| raw.clamp(min, max))
+fn bounded_u64(
+    value: Option<u64>,
+    field: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, ControlCommandError> {
+    assert!(min <= default && default <= max, "bounds must be ordered");
+    let Some(raw) = value else {
+        return Ok(default);
+    };
+    if raw < min || raw > max {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            format!("{field} must be between {min} and {max}"),
+        ));
+    }
+    Ok(raw)
 }
 
 fn resolve_event_search_sources(
@@ -555,8 +644,16 @@ fn parse_event_window(map: &Map<String, Value>) -> Result<(i64, i64), ControlCom
 }
 
 fn parse_optional_text(map: &Map<String, Value>) -> Result<Option<String>, ControlCommandError> {
-    let text = optional_nonempty_str(map, "text")?.or(optional_nonempty_str(map, "query")?);
-    if let Some(value) = text {
+    let text = optional_nonempty_str(map, "text")?;
+    let query = optional_nonempty_str(map, "query")?;
+    if text.is_some() && query.is_some() {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "specify either query or text, not both",
+        ));
+    }
+    if let Some(value) = query.or(text) {
         if value.len() > EVENT_SEARCH_QUERY_BYTES_MAX {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
@@ -612,111 +709,6 @@ fn event_hit_json(hit: EventSearchHit) -> Value {
         "has_image_attachment": hit.has_image_attachment,
         "image_available": hit.image_available,
         "score": hit.score,
-    })
-}
-
-fn build_coverage_query_string(
-    map: &Map<String, Value>,
-    requested_camera: Option<&str>,
-    max_segments: usize,
-) -> Result<String, ControlCommandError> {
-    let now_ms = unix_time_ms();
-    let end_ms = optional_u64(map, "end_ms")?.unwrap_or(now_ms);
-    let start_ms = optional_u64(map, "start_ms")?
-        .unwrap_or_else(|| end_ms.saturating_sub(COVERAGE_WINDOW_DEFAULT_MS));
-    if start_ms >= end_ms {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "recording coverage start_ms must precede end_ms",
-        ));
-    }
-    if end_ms.saturating_sub(start_ms) > COVERAGE_WINDOW_MAX_MS {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "recording coverage window cannot exceed 31 days",
-        ));
-    }
-    let page_size = clamp_usize(
-        optional_u64(map, "limit")?.or(optional_u64(map, "page_size")?),
-        COVERAGE_PAGE_SIZE_DEFAULT,
-        1,
-        COVERAGE_PAGE_SIZE_MAX,
-    );
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer.append_pair("start_ms", &start_ms.to_string());
-    serializer.append_pair("end_ms", &end_ms.to_string());
-    serializer.append_pair("page_size", &page_size.to_string());
-    serializer.append_pair("max_segments", &max_segments.to_string());
-    serializer.append_pair("include_buckets", "false");
-    if let Some(minimum_gap_ms) = optional_u64(map, "minimum_gap_ms")? {
-        serializer.append_pair("minimum_gap_ms", &minimum_gap_ms.to_string());
-    }
-    if let Some(camera_id) = requested_camera {
-        serializer.append_pair("camera_id", camera_id);
-    }
-    if let Some(stream) = optional_nonempty_str(map, "stream")? {
-        serializer.append_pair("stream", stream);
-    }
-    if let Some(state_filter) = optional_nonempty_str(map, "state")? {
-        serializer.append_pair("state", state_filter);
-    }
-    if let Some(group) = optional_nonempty_str(map, "group")? {
-        serializer.append_pair("group", group);
-    }
-    if let Some(search) = optional_nonempty_str(map, "search")? {
-        serializer.append_pair("search", search);
-    }
-    Ok(serializer.finish())
-}
-
-fn read_rouille_json(response: rouille::Response) -> Result<Value, ControlCommandError> {
-    let status = response.status_code;
-    let (reader, _) = response.data.into_reader_and_size();
-    let mut body = Vec::new();
-    reader
-        .take(COVERAGE_RESPONSE_BYTES_MAX + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| {
-            ControlCommandError::new(
-                proto::ErrorCode::Internal,
-                500,
-                "failed to read recording coverage response",
-            )
-        })?;
-    if u64::try_from(body.len()).unwrap_or(u64::MAX) > COVERAGE_RESPONSE_BYTES_MAX {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::Rejected,
-            413,
-            "recording coverage response exceeds size bound",
-        ));
-    }
-    if status >= 400 {
-        let message = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| format!("recording coverage failed with status {status}"));
-        let code = match status {
-            400 => proto::ErrorCode::InvalidRequest,
-            403 | 409 => proto::ErrorCode::Rejected,
-            404 => proto::ErrorCode::NotFound,
-            503 => proto::ErrorCode::Unavailable,
-            _ => proto::ErrorCode::Internal,
-        };
-        return Err(ControlCommandError::new(code, status, message));
-    }
-    serde_json::from_slice(&body).map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Internal,
-            500,
-            "recording coverage returned invalid JSON",
-        )
     })
 }
 
@@ -1454,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_diagnostics_search_events_enforces_camera_scope_and_clamps_limit() {
+    fn mcp_diagnostics_search_events_enforces_camera_scope_and_rejects_out_of_range_limit() {
         let (dir, state, router_tx, catalog) = test_state_with_cameras();
         let cameras = state.camera_entries();
         let front_id = cameras
@@ -1485,15 +1477,19 @@ mod tests {
         .unwrap_err();
         assert_eq!(denied._http_status, 403);
 
-        let scoped = search_events(&state, &router_tx, &viewer, &json!({ "limit": 999 })).unwrap();
+        let oversized =
+            search_events(&state, &router_tx, &viewer, &json!({ "limit": 999 })).unwrap_err();
+        assert_eq!(oversized._http_status, 400);
+
+        let zero_limit =
+            search_events(&state, &router_tx, &viewer, &json!({ "limit": 0 })).unwrap_err();
+        assert_eq!(zero_limit._http_status, 400);
+
+        let scoped = search_events(&state, &router_tx, &viewer, &json!({ "limit": 100 })).unwrap();
         assert_eq!(scoped["limit"], 100);
         let events = scoped["events"].as_array().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["camera_id"], front_id);
-
-        let zero_clamped =
-            search_events(&state, &router_tx, &viewer, &json!({ "limit": 0 })).unwrap();
-        assert_eq!(zero_clamped["limit"], 1);
 
         let defaulted = search_events(&state, &router_tx, &viewer, &json!({})).unwrap();
         assert_eq!(defaulted["limit"], EVENT_SEARCH_LIMIT_DEFAULT);

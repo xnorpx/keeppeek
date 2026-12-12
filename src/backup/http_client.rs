@@ -1,4 +1,5 @@
-use crate::api::backup_proto;
+use super::wire;
+use crate::api::Status;
 use serde::de::DeserializeOwned;
 use std::{fmt, fs::File, io::Read, path::Path, time::Duration};
 use ureq::{Agent, Body, http::Response};
@@ -17,10 +18,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub enum BackupClientError {
     Transport,
     Protocol(&'static str),
-    Api {
-        status: u16,
-        error: backup_proto::BackupError,
-    },
+    Api { status: u16, error: Status },
 }
 
 impl BackupClientError {
@@ -91,7 +89,7 @@ impl BackupHttpClient {
         })
     }
 
-    pub fn apply(&self, path: &Path) -> Result<backup_proto::RestoreRecord, BackupClientError> {
+    pub fn apply(&self, path: &Path) -> Result<wire::RestoreRecord, BackupClientError> {
         let file = File::open(path)
             .map_err(|_| BackupClientError::Protocol("configuration archive is unavailable"))?;
         let content_length = file
@@ -118,8 +116,8 @@ impl BackupHttpClient {
         let response = request
             .send(file)
             .map_err(|_| BackupClientError::Transport)?;
-        let record: backup_proto::RestoreRecord = decode_json_response(response)?;
-        if record.state != backup_proto::RestoreState::AwaitingRestart as i32 {
+        let record: wire::RestoreRecord = decode_json_response(response)?;
+        if record.state != wire::RestoreState::AwaitingRestart {
             return Err(BackupClientError::Protocol(
                 "configuration apply did not return a staged restore",
             ));
@@ -212,11 +210,10 @@ fn decode_api_error(mut response: Response<Body>) -> BackupClientError {
         .read_to_string()
         .ok()
         .and_then(|body| serde_json::from_str(&body).ok())
-        .unwrap_or_else(|| backup_proto::BackupError {
-            code: backup_proto::BackupErrorCode::Internal as i32,
+        .unwrap_or_else(|| Status {
+            code: i32::from(status),
             message: "backup request was rejected".to_owned(),
-            field: String::new(),
-            retryable: status >= 500,
+            details: Vec::new(),
         });
     BackupClientError::Api { status, error }
 }

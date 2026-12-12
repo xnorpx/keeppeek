@@ -1,8 +1,8 @@
 //! Single-flight still-snapshot cache and active-dashboard refresher for battery cameras.
 
 use super::{
-    ApiPrincipal, CameraEntry, ControlCommandError, ServerState, camera_access, mcp_snapshot,
-    unix_time_ms,
+    ApiPrincipal, CameraEntry, ControlCommandError, DATA_MESSAGE_CHUNK_BYTES, DataChannelTarget,
+    OutboundDataMessage, ServerState, camera_access, mcp_snapshot, unix_time_ms,
 };
 use crate::{
     api::proto::{self, ok as control_ok},
@@ -21,6 +21,7 @@ const MAX_IN_FLIGHT_CAMERAS: usize = 128;
 const MAX_BACKGROUND_REFRESH_WORKERS: usize = 4;
 const MAX_JOIN_ATTEMPTS: usize = 4;
 pub(super) const MAX_CONTROL_SNAPSHOT_BYTES: usize = 48 * 1_024;
+const MAX_CHUNKED_SNAPSHOT_BYTES: usize = 512 * 1_024;
 const DEFAULT_DASHBOARD_MAX_DIMENSION: u32 = 640;
 const MIN_DASHBOARD_MAX_DIMENSION: u32 = 160;
 const MAX_DASHBOARD_MAX_DIMENSION: u32 = 1_280;
@@ -39,6 +40,8 @@ const _: () = {
     assert!(MAX_IN_FLIGHT_CAMERAS > 0);
     assert!(MAX_BACKGROUND_REFRESH_WORKERS > 0);
     assert!(MAX_CONTROL_SNAPSHOT_BYTES <= crate::webrtc::MAX_CONTROL_MESSAGE_BYTES - 1_024);
+    assert!(MAX_CONTROL_SNAPSHOT_BYTES < MAX_CHUNKED_SNAPSHOT_BYTES);
+    assert!(DATA_MESSAGE_CHUNK_BYTES <= crate::webrtc::MAX_CONTROL_MESSAGE_BYTES);
     assert!(MIN_DASHBOARD_MAX_DIMENSION <= DEFAULT_DASHBOARD_MAX_DIMENSION);
     assert!(DEFAULT_DASHBOARD_MAX_DIMENSION <= MAX_DASHBOARD_MAX_DIMENSION);
     assert!(BACKGROUND_REFRESH_INTERVAL.as_secs() < BATTERY_RPC_CACHE_FRESH_WINDOW.as_secs());
@@ -174,9 +177,11 @@ impl CameraSnapshotCache {
     }
 
     pub(super) fn seed_from_jpeg(&self, camera_id: &str, raw_jpeg: &[u8]) {
-        let Ok((processed, effective_max_dimension)) =
-            encode_for_control(raw_jpeg, DEFAULT_DASHBOARD_MAX_DIMENSION)
-        else {
+        let Ok((processed, effective_max_dimension)) = encode_for_control(
+            raw_jpeg,
+            DEFAULT_DASHBOARD_MAX_DIMENSION,
+            MAX_CONTROL_SNAPSHOT_BYTES,
+        ) else {
             return;
         };
         let captured_at_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
@@ -201,6 +206,25 @@ impl CameraSnapshotCache {
         max_age: Duration,
         allow_smaller_dimension: bool,
     ) -> Option<CachedSnapshot> {
+        self.get_fresh_within_budget(
+            camera_id,
+            max_dimension,
+            MAX_CONTROL_SNAPSHOT_BYTES,
+            now,
+            max_age,
+            allow_smaller_dimension,
+        )
+    }
+
+    fn get_fresh_within_budget(
+        &self,
+        camera_id: &str,
+        max_dimension: u32,
+        max_bytes: usize,
+        now: Instant,
+        max_age: Duration,
+        allow_smaller_dimension: bool,
+    ) -> Option<CachedSnapshot> {
         let entry = {
             let entries = self
                 .entries
@@ -212,27 +236,28 @@ impl CameraSnapshotCache {
             }
             entry.clone()
         };
-        if entry.max_dimension == max_dimension
+        let dimension_matches = entry.max_dimension == max_dimension
             || (allow_smaller_dimension && max_dimension > entry.max_dimension)
             || (max_dimension < entry.max_dimension
                 && entry.width <= max_dimension
-                && entry.height <= max_dimension)
-        {
+                && entry.height <= max_dimension);
+        if dimension_matches && entry.payload.len() <= max_bytes {
             return Some(entry);
         }
-        if max_dimension < entry.max_dimension {
-            let (processed, effective_dim) =
-                encode_for_control(&entry.payload, max_dimension).ok()?;
-            return Some(CachedSnapshot {
-                payload: processed.jpeg_bytes,
-                width: processed.width,
-                height: processed.height,
-                max_dimension: effective_dim,
-                captured_at: entry.captured_at,
-                captured_at_ms: entry.captured_at_ms,
-            });
+        if !dimension_matches && max_dimension > entry.max_dimension {
+            return None;
         }
-        None
+        let target_dimension = max_dimension.min(entry.max_dimension);
+        let (processed, effective_dim) =
+            encode_for_control(&entry.payload, target_dimension, max_bytes).ok()?;
+        Some(CachedSnapshot {
+            payload: processed.jpeg_bytes,
+            width: processed.width,
+            height: processed.height,
+            max_dimension: effective_dim,
+            captured_at: entry.captured_at,
+            captured_at_ms: entry.captured_at_ms,
+        })
     }
 
     fn has_cached_entry(&self, camera_id: &str) -> bool {
@@ -363,9 +388,15 @@ pub(super) fn handle_get_camera_snapshot(
     state: &ServerState,
     principal: &ApiPrincipal,
     request: proto::GetCameraSnapshot,
-) -> Result<control_ok::Result, ControlCommandError> {
+) -> Result<(control_ok::Result, Vec<OutboundDataMessage>), ControlCommandError> {
     let camera_id = validate_source_id(&request.source_id)?;
     let max_dimension = normalize_max_dimension(request.max_dimension);
+    let allow_chunking = request.allow_data_channel_chunking.unwrap_or(false);
+    let max_bytes = if allow_chunking {
+        MAX_CHUNKED_SNAPSHOT_BYTES
+    } else {
+        MAX_CONTROL_SNAPSHOT_BYTES
+    };
     let access = camera_access::for_principal(state, principal)?;
     camera_access::require_camera(&access, camera_id)?;
     let camera = state.camera(camera_id).ok_or_else(|| {
@@ -376,8 +407,11 @@ pub(super) fn handle_get_camera_snapshot(
         .camera_snapshots
         .record_client_request(&camera.info.id, now);
     let deadline = now + CAPTURE_TIMEOUT;
-    let result = get_or_capture(state, &camera, max_dimension, now, deadline)?;
-    Ok(control_ok::Result::CameraSnapshotResult(result))
+    let (snapshot, cached, permit) =
+        get_or_capture(state, &camera, max_dimension, max_bytes, now, deadline)?;
+    let (result, messages) =
+        encode_snapshot_delivery(&camera.info.id, snapshot, cached, permit, allow_chunking)?;
+    Ok((control_ok::Result::CameraSnapshotResult(result), messages))
 }
 
 pub(super) fn spawn_battery_snapshot_refresher(
@@ -427,9 +461,10 @@ fn get_or_capture(
     state: &ServerState,
     camera: &CameraEntry,
     max_dimension: u32,
+    max_bytes: usize,
     now: Instant,
     deadline: Instant,
-) -> Result<proto::CameraSnapshotResult, ControlCommandError> {
+) -> Result<(CachedSnapshot, bool, MediaPermit), ControlCommandError> {
     let battery = is_battery_camera(camera);
     let fresh_window = rpc_cache_fresh_window(camera);
     let strategy = if battery {
@@ -438,38 +473,45 @@ fn get_or_capture(
         CaptureStrategy::LiveThenEvent
     };
     let mut permit = verify_privacy_or_evict(state, camera)?;
-    if let Some(cached) =
-        state
-            .camera_snapshots
-            .get_fresh(&camera.info.id, max_dimension, now, fresh_window, battery)
-    {
-        return Ok(proto_snapshot(&camera.info.id, &cached, true));
+    if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
+        &camera.info.id,
+        max_dimension,
+        max_bytes,
+        now,
+        fresh_window,
+        battery,
+    ) {
+        return Ok((cached, true, permit));
     }
     for _ in 0..MAX_JOIN_ATTEMPTS {
         match state.camera_snapshots.acquire_or_join(&camera.info.id) {
             AcquireOutcome::Leader(mut guard) => {
-                if let Some(cached) = state.camera_snapshots.get_fresh(
+                if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
                     &camera.info.id,
                     max_dimension,
+                    max_bytes,
                     Instant::now(),
                     fresh_window,
                     battery,
                 ) {
                     guard.finish(Ok(()));
-                    return Ok(proto_snapshot(&camera.info.id, &cached, true));
+                    return Ok((cached, true, permit));
                 }
                 let result = capture_and_store(
                     state,
                     camera,
                     &permit,
-                    max_dimension,
+                    SnapshotBudget {
+                        max_dimension,
+                        max_bytes,
+                    },
                     deadline,
                     strategy,
                     state.shutdown_token(),
                 );
                 guard.finish(result.as_ref().map(|_| ()));
                 let captured = result?;
-                return Ok(proto_snapshot(&camera.info.id, &captured, false));
+                return Ok((captured, false, permit));
             }
             AcquireOutcome::Follower(signal) => {
                 match wait_for_signal(&signal, deadline) {
@@ -484,14 +526,15 @@ fn get_or_capture(
                     Some(Ok(())) => {}
                 }
                 permit = verify_privacy_or_evict(state, camera)?;
-                if let Some(cached) = state.camera_snapshots.get_fresh(
+                if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
                     &camera.info.id,
                     max_dimension,
+                    max_bytes,
                     Instant::now(),
                     fresh_window,
                     battery,
                 ) {
-                    return Ok(proto_snapshot(&camera.info.id, &cached, true));
+                    return Ok((cached, true, permit));
                 }
                 mcp_snapshot::remaining_budget(deadline)?;
             }
@@ -544,11 +587,17 @@ fn capture_frame_with_strategy(
     }
 }
 
+#[derive(Clone, Copy)]
+struct SnapshotBudget {
+    max_dimension: u32,
+    max_bytes: usize,
+}
+
 fn capture_and_store(
     state: &ServerState,
     camera: &CameraEntry,
     permit: &MediaPermit,
-    max_dimension: u32,
+    budget: SnapshotBudget,
     deadline: Instant,
     strategy: CaptureStrategy,
     shutdown: Option<&Shutdown>,
@@ -559,7 +608,7 @@ fn capture_and_store(
         return Err(privacy_active_error());
     }
     let (processed, effective_max_dimension) =
-        encode_for_control(&frame.jpeg_bytes, max_dimension)?;
+        encode_for_control(&frame.jpeg_bytes, budget.max_dimension, budget.max_bytes)?;
     let now = Instant::now();
     let captured_at_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
     let snapshot = CachedSnapshot {
@@ -579,10 +628,11 @@ fn capture_and_store(
 fn encode_for_control(
     raw_jpeg: &[u8],
     max_dimension: u32,
+    max_bytes: usize,
 ) -> Result<(mcp_snapshot::ProcessedSnapshot, u32), ControlCommandError> {
     let policy = mcp_snapshot::McpSnapshotPolicy {
         allow_snapshots: true,
-        max_bytes: MAX_CONTROL_SNAPSHOT_BYTES,
+        max_bytes,
         max_dimension,
         min_interval_secs: 0,
     };
@@ -600,6 +650,88 @@ fn encode_for_control(
         }
         Err(error) => Err(error),
     }
+}
+
+fn encode_snapshot_delivery(
+    source_id: &str,
+    snapshot: CachedSnapshot,
+    cached: bool,
+    permit: MediaPermit,
+    allow_chunking: bool,
+) -> Result<(proto::CameraSnapshotResult, Vec<OutboundDataMessage>), ControlCommandError> {
+    if !allow_chunking || snapshot.payload.len() <= MAX_CONTROL_SNAPSHOT_BYTES {
+        return Ok((
+            proto::CameraSnapshotResult {
+                source_id: source_id.to_owned(),
+                content_type: "image/jpeg".to_owned(),
+                payload: snapshot.payload,
+                width: snapshot.width,
+                height: snapshot.height,
+                captured_at_ms: snapshot.captured_at_ms,
+                cached,
+                transfer_id: None,
+                chunk_count: None,
+                total_bytes: None,
+            },
+            Vec::new(),
+        ));
+    }
+
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let total_bytes = u64::try_from(snapshot.payload.len()).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "snapshot payload size overflow",
+        )
+    })?;
+    let chunk_count = u32::try_from(snapshot.payload.len().div_ceil(DATA_MESSAGE_CHUNK_BYTES))
+        .map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::Internal,
+                500,
+                "snapshot chunk count overflow",
+            )
+        })?;
+    let messages = snapshot
+        .payload
+        .chunks(DATA_MESSAGE_CHUNK_BYTES)
+        .enumerate()
+        .map(|(index, chunk)| OutboundDataMessage {
+            permit: Some(permit.clone()),
+            target: DataChannelTarget::Reliable,
+            group: format!("snapshot:{transfer_id}"),
+            message: proto::Message {
+                message: Some(proto::message::Message::CameraSnapshot(
+                    proto::CameraSnapshotMessage {
+                        message: Some(proto::camera_snapshot_message::Message::Chunk(
+                            proto::CameraSnapshotChunk {
+                                transfer_id: transfer_id.clone(),
+                                chunk_index: index as u32,
+                                chunk_count,
+                                payload: chunk.to_vec(),
+                            },
+                        )),
+                    },
+                )),
+            },
+        })
+        .collect();
+    Ok((
+        proto::CameraSnapshotResult {
+            source_id: source_id.to_owned(),
+            content_type: "image/jpeg".to_owned(),
+            payload: Vec::new(),
+            width: snapshot.width,
+            height: snapshot.height,
+            captured_at_ms: snapshot.captured_at_ms,
+            cached,
+            transfer_id: Some(transfer_id),
+            chunk_count: Some(chunk_count),
+            total_bytes: Some(total_bytes),
+        },
+        messages,
+    ))
 }
 
 fn verify_privacy_or_evict(
@@ -665,22 +797,6 @@ fn wait_for_signal(
             .unwrap_or(Ok(()))
             .map_err(SnapshotErrorSummary::into_error),
     )
-}
-
-fn proto_snapshot(
-    source_id: &str,
-    snapshot: &CachedSnapshot,
-    cached: bool,
-) -> proto::CameraSnapshotResult {
-    proto::CameraSnapshotResult {
-        source_id: source_id.to_owned(),
-        content_type: "image/jpeg".to_owned(),
-        payload: snapshot.payload.clone(),
-        width: snapshot.width,
-        height: snapshot.height,
-        captured_at_ms: snapshot.captured_at_ms,
-        cached,
-    }
 }
 
 fn run_battery_refresher(state: &ServerState, shutdown: &Shutdown) {
@@ -858,7 +974,10 @@ fn refresh_one_battery_camera(state: &ServerState, camera: &CameraEntry, shutdow
         state,
         camera,
         &permit,
-        DEFAULT_DASHBOARD_MAX_DIMENSION,
+        SnapshotBudget {
+            max_dimension: DEFAULT_DASHBOARD_MAX_DIMENSION,
+            max_bytes: MAX_CONTROL_SNAPSHOT_BYTES,
+        },
         deadline,
         strategy,
         Some(shutdown),
@@ -915,8 +1034,12 @@ mod tests {
     #[test]
     fn encode_for_control_caps_dimensions_and_byte_budget() {
         let raw = sample_jpeg(1920, 1080);
-        let (processed, effective_dim) =
-            encode_for_control(&raw, DEFAULT_DASHBOARD_MAX_DIMENSION).expect("encode succeeds");
+        let (processed, effective_dim) = encode_for_control(
+            &raw,
+            DEFAULT_DASHBOARD_MAX_DIMENSION,
+            MAX_CONTROL_SNAPSHOT_BYTES,
+        )
+        .expect("encode succeeds");
         assert_eq!(effective_dim, DEFAULT_DASHBOARD_MAX_DIMENSION);
         assert!(processed.width <= DEFAULT_DASHBOARD_MAX_DIMENSION);
         assert!(processed.height <= DEFAULT_DASHBOARD_MAX_DIMENSION);
@@ -994,6 +1117,7 @@ mod tests {
             proto::GetCameraSnapshot {
                 source_id: "198.51.100.99".to_owned(),
                 max_dimension: None,
+                allow_data_channel_chunking: None,
             },
         );
         assert!(unknown.is_err());
@@ -1014,6 +1138,7 @@ mod tests {
             proto::GetCameraSnapshot {
                 source_id: camera.info.id.clone(),
                 max_dimension: None,
+                allow_data_channel_chunking: None,
             },
         );
         assert_eq!(denied_access.unwrap_err()._http_status, 403);
@@ -1050,11 +1175,117 @@ mod tests {
             proto::GetCameraSnapshot {
                 source_id: camera.info.id,
                 max_dimension: Some(640),
+                allow_data_channel_chunking: None,
             },
         )
         .unwrap_err();
         assert_eq!(denied_privacy._http_status, 403);
         assert!(super::super::is_privacy_denial(&denied_privacy.message));
+    }
+
+    #[test]
+    fn get_camera_snapshot_chunks_large_payload_when_enabled_and_keeps_small_inline() {
+        let state = super::super::tests::media_test_state();
+        let principal = ApiPrincipal::local(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let camera = state.camera_entries().remove(0);
+        let mut raw = sample_jpeg(1280, 720);
+        if raw.len() <= MAX_CONTROL_SNAPSHOT_BYTES {
+            // Pad JPEG comment/tail cleanly or verify encode_snapshot_delivery directly too;
+            // keep a valid JPEG above MAX_CONTROL_SNAPSHOT_BYTES for cache re-encode tests.
+            let padding = MAX_CONTROL_SNAPSHOT_BYTES + 8_192 - raw.len();
+            raw.extend(std::iter::repeat_n(0_u8, padding));
+        }
+        state.camera_snapshots.store(
+            &camera.info.id,
+            CachedSnapshot {
+                payload: raw.clone(),
+                width: 1280,
+                height: 720,
+                max_dimension: 1280,
+                captured_at: Instant::now(),
+                captured_at_ms: 1_700_000_000_000,
+            },
+        );
+
+        let (chunked_ok, chunk_messages) = handle_get_camera_snapshot(
+            &state,
+            &principal,
+            proto::GetCameraSnapshot {
+                source_id: camera.info.id.clone(),
+                max_dimension: Some(1280),
+                allow_data_channel_chunking: Some(true),
+            },
+        )
+        .expect("chunked snapshot should succeed");
+        let control_ok::Result::CameraSnapshotResult(chunked_result) = chunked_ok else {
+            panic!("expected CameraSnapshotResult");
+        };
+        assert!(chunked_result.payload.is_empty());
+        let transfer_id = chunked_result
+            .transfer_id
+            .expect("transfer_id must be set for chunked delivery");
+        let chunk_count = chunked_result
+            .chunk_count
+            .expect("chunk_count must be set for chunked delivery");
+        assert_eq!(
+            chunked_result.total_bytes,
+            Some(u64::try_from(raw.len()).unwrap())
+        );
+        assert_eq!(chunk_messages.len(), usize::try_from(chunk_count).unwrap());
+        let mut reassembled = Vec::new();
+        for (expected_idx, msg) in chunk_messages.into_iter().enumerate() {
+            assert_eq!(msg.target, DataChannelTarget::Reliable);
+            assert!(msg.permit.is_some());
+            assert_eq!(msg.group, format!("snapshot:{transfer_id}"));
+            let Some(proto::message::Message::CameraSnapshot(proto::CameraSnapshotMessage {
+                message: Some(proto::camera_snapshot_message::Message::Chunk(chunk)),
+            })) = msg.message.message
+            else {
+                panic!("expected CameraSnapshotChunk");
+            };
+            assert_eq!(chunk.transfer_id, transfer_id);
+            assert_eq!(chunk.chunk_index, u32::try_from(expected_idx).unwrap());
+            assert_eq!(chunk.chunk_count, chunk_count);
+            reassembled.extend_from_slice(&chunk.payload);
+        }
+        assert_eq!(reassembled, raw);
+
+        // Non-chunked caller must still get a valid inline JPEG <= MAX_CONTROL_SNAPSHOT_BYTES.
+        let (processed_small, _) =
+            encode_for_control(&sample_jpeg(640, 360), 640, MAX_CONTROL_SNAPSHOT_BYTES)
+                .expect("small sample JPEG should fit control budget");
+        let small = processed_small.jpeg_bytes;
+        let small_len = small.len();
+        assert!(small_len <= MAX_CONTROL_SNAPSHOT_BYTES);
+        state.camera_snapshots.store(
+            &camera.info.id,
+            CachedSnapshot {
+                payload: small.clone(),
+                width: 640,
+                height: 360,
+                max_dimension: 640,
+                captured_at: Instant::now(),
+                captured_at_ms: 1_700_000_000_001,
+            },
+        );
+        let (inline_ok, inline_messages) = handle_get_camera_snapshot(
+            &state,
+            &principal,
+            proto::GetCameraSnapshot {
+                source_id: camera.info.id,
+                max_dimension: Some(640),
+                allow_data_channel_chunking: Some(true),
+            },
+        )
+        .expect("small snapshot should use inline fast path");
+        assert!(inline_messages.is_empty());
+        let control_ok::Result::CameraSnapshotResult(inline_result) = inline_ok else {
+            panic!("expected inline CameraSnapshotResult");
+        };
+        assert_eq!(inline_result.payload, small);
+        assert!(inline_result.transfer_id.is_none());
+        assert!(inline_result.chunk_count.is_none());
+        assert!(inline_result.total_bytes.is_none());
     }
 
     #[test]
@@ -1138,7 +1369,8 @@ mod tests {
     fn get_fresh_downscales_larger_cached_resolution_and_scopes_wired_vs_battery_ttl() {
         let cache = CameraSnapshotCache::default();
         let raw = sample_jpeg(1280, 720);
-        let (processed, effective_dim) = encode_for_control(&raw, 1280).unwrap();
+        let (processed, effective_dim) =
+            encode_for_control(&raw, 1280, MAX_CONTROL_SNAPSHOT_BYTES).unwrap();
         let now = Instant::now();
         cache.store(
             "192.0.2.142",

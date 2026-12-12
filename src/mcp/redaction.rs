@@ -241,8 +241,15 @@ impl SecretRedactor {
             Value::Object(entries) => {
                 let is_top_level_image_content = path == RedactionPath::ResultContentItem
                     && entries.get("type").and_then(Value::as_str) == Some("image");
+                let is_pcapng_binary_chunk = entries.get("action").and_then(Value::as_str)
+                    == Some("read_artifact")
+                    && entries.get("encoding").and_then(Value::as_str) == Some("base64")
+                    && entries
+                        .get("artifact")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("capture.pcapng"));
                 for (key, entry_value) in entries {
-                    if is_top_level_image_content && key == "data" {
+                    if (is_top_level_image_content || is_pcapng_binary_chunk) && key == "data" {
                         continue;
                     }
                     if is_opaque_id_key(key) {

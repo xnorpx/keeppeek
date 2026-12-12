@@ -1,11 +1,17 @@
 use super::*;
 use crate::{
     access::{AccessKey, AccessManager, AccessRole},
+    api::proto::{request as control_request, response as control_response},
     logging::{LogHub, LogLevel},
     runtime::Router,
-    server::handle_request,
+    server::{
+        ServerControlHandler, handle_request,
+        tests::{bind_credential_test_session, test_control_handler},
+    },
+    webrtc::{ControlRequestHandler, SessionId},
 };
-use serde_json::{Value, json};
+use rouille::Request;
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Barrier, Mutex},
@@ -51,41 +57,77 @@ impl GrantTransport for StubTransport {
     }
 }
 
-fn response_text(response: Response) -> String {
-    let mut text = String::new();
-    let (mut reader, _) = response.data.into_reader_and_size();
-    reader.read_to_string(&mut text).unwrap();
-    text
+fn valid_grant_request(title: &str) -> proto::CreateReportingGrant {
+    proto::CreateReportingGrant {
+        idempotency_key: "report-key-001".to_owned(),
+        manifest: Some(proto::ReportingManifest {
+            version: 1,
+            title: title.to_owned(),
+            description: "canary-issue-desc playback stalled".to_owned(),
+            reproduction: "Open clip and press play.".to_owned(),
+            expected: "Video advances.".to_owned(),
+            actual: "Video freezes.".to_owned(),
+            evidence_warnings: vec!["server-log-filter-active".to_owned()],
+            artifacts: Some(proto::ReportingArtifacts {
+                diagnostics: Some(proto::ReportingArtifactDescriptor {
+                    mime_type: "application/gzip".to_owned(),
+                    bytes: 4096,
+                }),
+                screen: Some(proto::ReportingArtifactDescriptor {
+                    mime_type: "video/webm".to_owned(),
+                    bytes: 65536,
+                }),
+            }),
+        }),
+    }
 }
 
-fn response_json(response: Response) -> Value {
-    serde_json::from_str(&response_text(response)).unwrap()
+fn reporting_request(action: reporting_command::Action) -> proto::Request {
+    proto::Request {
+        request_id: 1,
+        command: Some(control_request::Command::ReportingCommand(
+            proto::ReportingCommand {
+                action: Some(action),
+            },
+        )),
+    }
 }
 
-fn has_no_store(response: &Response) -> bool {
-    response.headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("Cache-Control") && value.eq_ignore_ascii_case("no-store")
-    })
-}
-
-fn valid_grant_body(title: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "idempotencyKey": "report-key-001",
-        "manifest": {
-            "version": 1,
-            "title": title,
-            "description": "canary-issue-desc playback stalled",
-            "reproduction": "Open clip and press play.",
-            "expected": "Video advances.",
-            "actual": "Video freezes.",
-            "evidenceWarnings": ["server-log-filter-active"],
-            "artifacts": {
-                "diagnostics": { "type": "application/gzip", "bytes": 4096 },
-                "screen": { "type": "video/webm", "bytes": 65536 }
-            }
+fn send_local_reporting(
+    handler: &ServerControlHandler,
+    action: reporting_command::Action,
+) -> Result<reporting_result::Result, proto::Error> {
+    match handler.handle(reporting_request(action)).response.result {
+        Some(control_response::Result::Ok(ok)) => {
+            let Some(control_ok::Result::ReportingResult(res)) = ok.result else {
+                panic!("unexpected WebRTC ok result");
+            };
+            Ok(res.result.expect("reporting result missing oneof"))
         }
-    }))
-    .unwrap()
+        Some(control_response::Result::Error(error)) => Err(error),
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+fn send_session_reporting(
+    handler: &ServerControlHandler,
+    session_id: SessionId,
+    action: reporting_command::Action,
+) -> Result<reporting_result::Result, proto::Error> {
+    match handler
+        .handle_for_session(session_id, reporting_request(action))
+        .response
+        .result
+    {
+        Some(control_response::Result::Ok(ok)) => {
+            let Some(control_ok::Result::ReportingResult(res)) = ok.result else {
+                panic!("unexpected WebRTC ok result");
+            };
+            Ok(res.result.expect("reporting result missing oneof"))
+        }
+        Some(control_response::Result::Error(error)) => Err(error),
+        other => panic!("unexpected response: {other:?}"),
+    }
 }
 
 fn configured_state(
@@ -113,57 +155,29 @@ fn configured_state(
     (state, dir)
 }
 
-fn local_request(method: &str, path: &str, body: Vec<u8>) -> Request {
-    let mut headers = vec![("Host".to_owned(), "127.0.0.1:8081".to_owned())];
-    if !body.is_empty() {
-        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-    }
-    Request::fake_http(method, path, headers, body)
-}
-
-fn remote_request(
-    secure: bool,
-    method: &str,
-    path: &str,
-    bearer: Option<&str>,
-    body: Vec<u8>,
-) -> Request {
-    let mut headers = vec![("Host".to_owned(), "keeppeek.example".to_owned())];
-    if let Some(token) = bearer {
-        headers.push(("Authorization".to_owned(), format!("Bearer {token}")));
-    }
-    if !body.is_empty() {
-        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-    }
-    let addr = "203.0.113.10:44321".parse().unwrap();
-    if secure {
-        Request::fake_https_from(addr, method, path, headers, body)
-    } else {
-        Request::fake_http_from(addr, method, path, headers, body)
-    }
-}
-
 #[test]
 fn unconfigured_reporting_keeps_local_default_and_rejects_grant_requests() {
     let (_router, router_tx) = Router::new().unwrap();
     let state = ServerState::empty();
+    let handler = ServerControlHandler::new(state.clone(), router_tx.clone());
 
-    let status = handle_request(
-        &local_request("GET", "/reporting/status", vec![]),
-        &router_tx,
-        &state,
-    );
-    assert_eq!(status.status_code, 200);
-    assert!(has_no_store(&status));
-    assert_eq!(response_json(status), json!({ "configured": false }));
+    let reporting_result::Result::Status(status) = send_local_reporting(
+        &handler,
+        reporting_command::Action::GetStatus(proto::GetReportingStatus {}),
+    )
+    .unwrap() else {
+        panic!("expected reporting status");
+    };
+    assert!(!status.configured);
+    assert_eq!(status.origin, None);
+    assert_eq!(status.retention_days, None);
 
-    let grant = handle_request(
-        &local_request("POST", "/reporting/grants", valid_grant_body("Local only")),
-        &router_tx,
-        &state,
-    );
-    assert_eq!(grant.status_code, 503);
-    assert!(has_no_store(&grant));
+    let grant_err = send_local_reporting(
+        &handler,
+        reporting_command::Action::CreateGrant(valid_grant_request("Local only")),
+    )
+    .unwrap_err();
+    assert_eq!(grant_err.code, proto::ErrorCode::Unavailable as i32);
 
     let audit = state.access_manager.list_audit(10);
     assert!(
@@ -171,11 +185,29 @@ fn unconfigured_reporting_keeps_local_default_and_rejects_grant_requests() {
             .iter()
             .any(|event| event.action == "bug_report_submit" && event.result == "unconfigured")
     );
+
+    // Retired HTTP routes must not expose reporting endpoints anymore.
+    for (method, path) in [
+        ("GET", "/reporting/status"),
+        ("POST", "/reporting/grants"),
+        ("POST", "/reporting/audit"),
+    ] {
+        let http = handle_request(
+            &Request::fake_http(
+                method,
+                path,
+                vec![("Host".into(), "127.0.0.1:8081".into())],
+                Vec::new(),
+            ),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(http.status_code, 404, "{method} {path} should be retired");
+    }
 }
 
 #[test]
-fn enforces_administrator_authorization_and_secure_remote_classification() {
-    let (_router, router_tx) = Router::new().unwrap();
+fn enforces_administrator_authorization_on_reporting_commands() {
     let transport = StubTransport::new(|_, _, _| {
         Ok(UpstreamResponse {
             status: 200,
@@ -191,47 +223,31 @@ fn enforces_administrator_authorization_and_secure_remote_classification() {
         .create_credential("viewer", None, AccessRole::User, None, 1_000)
         .unwrap();
     state = state.with_access_manager(manager);
-    state.require_secure_remote = true;
+    let viewer_session = SessionId::from_u64(501);
+    let admin_session = SessionId::from_u64(502);
+    bind_credential_test_session(&state, viewer_session, user.access_key);
+    bind_credential_test_session(&state, admin_session, admin.access_key);
+    let handler = test_control_handler(state);
 
-    let admin_key = admin.access_key.canonical();
-    let user_key = user.access_key.canonical();
-    let audit_body = br#"{"event":"start","mode":"logs_only"}"#.to_vec();
-
-    for (method, path, body) in [
-        ("GET", "/reporting/status", vec![]),
-        ("POST", "/reporting/grants", valid_grant_body("Auth test")),
-        ("POST", "/reporting/audit", audit_body),
+    for action in [
+        reporting_command::Action::GetStatus(proto::GetReportingStatus {}),
+        reporting_command::Action::CreateGrant(valid_grant_request("Auth test")),
+        reporting_command::Action::RecordAudit(proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Start as i32,
+            mode: proto::ReportingAuditMode::LogsOnly as i32,
+            report_id: None,
+        }),
     ] {
-        let plain = remote_request(false, method, path, Some(&admin_key), body.clone());
-        assert_eq!(handle_request(&plain, &router_tx, &state).status_code, 426);
+        let anon_err =
+            send_session_reporting(&handler, SessionId::from_u64(599), action.clone()).unwrap_err();
+        assert_eq!(anon_err.code, proto::ErrorCode::Rejected as i32);
 
-        let anon = remote_request(true, method, path, None, body.clone());
-        assert_eq!(handle_request(&anon, &router_tx, &state).status_code, 401);
+        let viewer_err =
+            send_session_reporting(&handler, viewer_session, action.clone()).unwrap_err();
+        assert_eq!(viewer_err.code, proto::ErrorCode::Rejected as i32);
 
-        let viewer = remote_request(true, method, path, Some(&user_key), body.clone());
-        assert_eq!(handle_request(&viewer, &router_tx, &state).status_code, 403);
-
-        let allowed = remote_request(true, method, path, Some(&admin_key), body);
-        let response = handle_request(&allowed, &router_tx, &state);
-        assert!(matches!(response.status_code, 200 | 204));
+        assert!(send_session_reporting(&handler, admin_session, action).is_ok());
     }
-
-    let bad_origin = Request::fake_https_from(
-        "203.0.113.10:44321".parse().unwrap(),
-        "POST",
-        "/reporting/grants",
-        vec![
-            ("Host".into(), "keeppeek.example".into()),
-            ("Origin".into(), "https://evil.example".into()),
-            ("Authorization".into(), format!("Bearer {admin_key}")),
-            ("Content-Type".into(), "application/json".into()),
-        ],
-        valid_grant_body("Bad origin"),
-    );
-    assert_eq!(
-        handle_request(&bad_origin, &router_tx, &state).status_code,
-        403
-    );
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -264,7 +280,6 @@ fn assert_audit_and_logs_free_of_canaries(state: &ServerState, hub: &LogHub) {
 
 #[test]
 fn resolves_server_secret_redacts_grant_and_keeps_audit_free_of_canaries() {
-    let (_router, router_tx) = Router::new().unwrap();
     let transport = StubTransport::new(|origin, bearer, body| {
         assert_eq!(origin, "https://reports.example");
         assert_eq!(bearer, Some("canary-service-secret-value"));
@@ -282,131 +297,92 @@ fn resolves_server_secret_redacts_grant_and_keeps_audit_free_of_canaries() {
     let (logging, _dispatch) = crate::logging::LoggingService::for_test(filter_file, "info");
     let hub = logging.dashboard_redactor();
     state.logging = Some(logging);
+    let handler = test_control_handler(state.clone());
 
-    let status_res = handle_request(
-        &local_request("GET", "/reporting/status", vec![]),
-        &router_tx,
-        &state,
-    );
-    assert_eq!(status_res.status_code, 200);
-    let status_text = response_text(status_res);
-    assert!(!status_text.contains("canary-service-secret-value"));
-    assert!(!status_text.contains("REPORT_KEY"));
-    assert_eq!(
-        serde_json::from_str::<Value>(&status_text).unwrap(),
-        json!({
-            "configured": true,
-            "origin": "https://reports.example",
-            "retention_days": 14
-        })
-    );
+    let reporting_result::Result::Status(status) = send_local_reporting(
+        &handler,
+        reporting_command::Action::GetStatus(proto::GetReportingStatus {}),
+    )
+    .unwrap() else {
+        panic!("expected reporting status");
+    };
+    assert!(status.configured);
+    assert_eq!(status.origin.as_deref(), Some("https://reports.example"));
+    assert_eq!(status.retention_days, Some(14));
 
-    let grant_res = handle_request(
-        &local_request(
-            "POST",
-            "/reporting/grants",
-            valid_grant_body("canary-issue-title"),
-        ),
-        &router_tx,
-        &state,
-    );
-    assert_eq!(grant_res.status_code, 200);
-    assert!(has_no_store(&grant_res));
-    let grant_json = response_json(grant_res);
-    assert_eq!(grant_json["id"], "report-opaque-1");
-    assert_eq!(grant_json["grant"], "canary-upload-grant-token");
+    let reporting_result::Result::Grant(grant) = send_local_reporting(
+        &handler,
+        reporting_command::Action::CreateGrant(valid_grant_request("canary-issue-title")),
+    )
+    .unwrap() else {
+        panic!("expected reporting grant");
+    };
+    assert_eq!(grant.id, "report-opaque-1");
+    assert_eq!(grant.grant, "canary-upload-grant-token");
     assert_eq!(transport.calls.lock().unwrap().len(), 1);
     assert_audit_and_logs_free_of_canaries(&state, &hub);
 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn invalid_manifest_cases() -> Vec<Value> {
+fn invalid_manifest_cases() -> Vec<proto::CreateReportingGrant> {
+    let bad_key = proto::CreateReportingGrant {
+        idempotency_key: "../bad".to_owned(),
+        ..valid_grant_request("t")
+    };
+    let mut blank_title = valid_grant_request("   ");
+    blank_title.idempotency_key = "k1".to_owned();
+    let mut unknown_warning = valid_grant_request("t");
+    unknown_warning.idempotency_key = "k1".to_owned();
+    unknown_warning.manifest.as_mut().unwrap().evidence_warnings =
+        vec!["unknown-warning".to_owned()];
+    let mut oversized_diag = valid_grant_request("t");
+    oversized_diag.idempotency_key = "k1".to_owned();
+    oversized_diag
+        .manifest
+        .as_mut()
+        .unwrap()
+        .artifacts
+        .as_mut()
+        .unwrap()
+        .diagnostics
+        .as_mut()
+        .unwrap()
+        .bytes = MAX_DIAGNOSTICS_BYTES + 1;
+    let mut bad_screen_mime = valid_grant_request("t");
+    bad_screen_mime.idempotency_key = "k1".to_owned();
+    bad_screen_mime
+        .manifest
+        .as_mut()
+        .unwrap()
+        .artifacts
+        .as_mut()
+        .unwrap()
+        .screen
+        .as_mut()
+        .unwrap()
+        .mime_type = "video/avi".to_owned();
     vec![
-        json!({ "idempotencyKey": "../bad", "manifest": {} }),
-        json!({
-            "idempotencyKey": "k1",
-            "manifest": {
-                "version": 1, "title": "   ", "description": "d", "reproduction": "r",
-                "expected": "e", "actual": "a", "evidenceWarnings": [],
-                "artifacts": { "diagnostics": { "type": "application/gzip", "bytes": 10 } }
-            }
-        }),
-        json!({
-            "idempotencyKey": "k1",
-            "manifest": {
-                "version": 1, "title": "t", "description": "d", "reproduction": "r",
-                "expected": "e", "actual": "a", "evidenceWarnings": ["unknown-warning"],
-                "artifacts": { "diagnostics": { "type": "application/gzip", "bytes": 10 } }
-            }
-        }),
-        json!({
-            "idempotencyKey": "k1",
-            "manifest": {
-                "version": 1, "title": "t", "description": "d", "reproduction": "r",
-                "expected": "e", "actual": "a", "evidenceWarnings": [],
-                "artifacts": {
-                    "diagnostics": { "type": "application/gzip", "bytes": MAX_DIAGNOSTICS_BYTES + 1 }
-                }
-            }
-        }),
-        json!({
-            "idempotencyKey": "k1",
-            "manifest": {
-                "version": 1, "title": "t", "description": "d", "reproduction": "r",
-                "expected": "e", "actual": "a", "evidenceWarnings": [],
-                "artifacts": {
-                    "diagnostics": { "type": "application/gzip", "bytes": 10 },
-                    "screen": { "type": "video/avi", "bytes": 10 }
-                }
-            }
-        }),
+        bad_key,
+        blank_title,
+        unknown_warning,
+        oversized_diag,
+        bad_screen_mime,
     ]
 }
 
 #[test]
 fn validates_manifest_bounds_and_request_limits() {
-    let (_router, router_tx) = Router::new().unwrap();
     let transport = StubTransport::new(|_, _, _| {
         panic!("invalid manifests must be rejected before contacting the service")
     });
     let (state, dir) = configured_state(transport, None);
+    let handler = test_control_handler(state);
 
-    let wrong_type = Request::fake_http(
-        "POST",
-        "/reporting/grants",
-        vec![
-            ("Host".into(), "127.0.0.1:8081".into()),
-            ("Content-Type".into(), "text/plain".into()),
-        ],
-        valid_grant_body("Wrong mime"),
-    );
-    assert_eq!(
-        handle_request(&wrong_type, &router_tx, &state).status_code,
-        415
-    );
-
-    let oversized_body = local_request(
-        "POST",
-        "/reporting/grants",
-        vec![b' '; MAX_GRANT_REQUEST_BYTES + 1],
-    );
-    assert_eq!(
-        handle_request(&oversized_body, &router_tx, &state).status_code,
-        413
-    );
-
-    for invalid_json in invalid_manifest_cases() {
-        let res = handle_request(
-            &local_request(
-                "POST",
-                "/reporting/grants",
-                serde_json::to_vec(&invalid_json).unwrap(),
-            ),
-            &router_tx,
-            &state,
-        );
-        assert_eq!(res.status_code, 400);
+    for invalid in invalid_manifest_cases() {
+        let err = send_local_reporting(&handler, reporting_command::Action::CreateGrant(invalid))
+            .unwrap_err();
+        assert_eq!(err.code, proto::ErrorCode::InvalidRequest as i32);
     }
 
     std::fs::remove_dir_all(dir).unwrap();
@@ -414,7 +390,6 @@ fn validates_manifest_bounds_and_request_limits() {
 
 #[test]
 fn maps_upstream_failures_without_echoing_bodies() {
-    let (_router, router_tx) = Router::new().unwrap();
     let next = Arc::new(Mutex::new(Ok(UpstreamResponse {
         status: 500,
         body: b"upstream-private-detail-canary".to_vec(),
@@ -430,94 +405,110 @@ fn maps_upstream_failures_without_echoing_bodies() {
         Err(TransportError::InvalidResponse) => Err(TransportError::InvalidResponse),
     });
     let (state, dir) = configured_state(transport, None);
+    let handler = test_control_handler(state);
 
-    for (upstream, expected_status) in [
-        (Ok((409, b"conflict-canary".as_slice())), 409),
-        (Ok((400, b"bad-manifest-canary".as_slice())), 400),
-        (Ok((401, b"bad-auth-canary".as_slice())), 502),
-        (Ok((500, b"internal-canary".as_slice())), 502),
+    for (upstream, expected_code) in [
+        (
+            Ok((409, b"conflict-canary".as_slice())),
+            proto::ErrorCode::Rejected,
+        ),
+        (
+            Ok((400, b"bad-manifest-canary".as_slice())),
+            proto::ErrorCode::InvalidRequest,
+        ),
+        (
+            Ok((401, b"bad-auth-canary".as_slice())),
+            proto::ErrorCode::Unavailable,
+        ),
+        (
+            Ok((500, b"internal-canary".as_slice())),
+            proto::ErrorCode::Unavailable,
+        ),
         (
             Ok((
                 200,
                 b"{\"id\":\"../bad\",\"grant\":\"ok\",\"expires\":1}".as_slice(),
             )),
-            502,
+            proto::ErrorCode::Unavailable,
         ),
-        (Err(TransportError::Timeout), 504),
-        (Err(TransportError::InvalidResponse), 502),
+        (Err(TransportError::Timeout), proto::ErrorCode::Timeout),
+        (
+            Err(TransportError::InvalidResponse),
+            proto::ErrorCode::Unavailable,
+        ),
     ] {
         *next.lock().unwrap() = upstream.map(|(status, body)| UpstreamResponse {
             status,
             body: body.to_vec(),
         });
-        let res = handle_request(
-            &local_request(
-                "POST",
-                "/reporting/grants",
-                valid_grant_body("Failure mapping"),
-            ),
-            &router_tx,
-            &state,
-        );
-        assert_eq!(res.status_code, expected_status);
-        assert!(!response_text(res).contains("canary"));
+        let err = send_local_reporting(
+            &handler,
+            reporting_command::Action::CreateGrant(valid_grant_request("Failure mapping")),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, expected_code as i32);
+        assert!(!err.message.contains("canary"));
     }
 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn records_closed_audit_events_and_rejects_arbitrary_fields() {
-    let (_router, router_tx) = Router::new().unwrap();
+fn records_closed_audit_events_and_rejects_invalid_inputs() {
     let state = ServerState::empty();
+    let handler = test_control_handler(state.clone());
 
-    for payload in [
-        json!({ "event": "start", "mode": "logs_only" }),
-        json!({ "event": "start", "mode": "screen" }),
-        json!({ "event": "cancel" }),
-        json!({ "event": "local_download" }),
-        json!({ "event": "complete", "report_id": "report-abc_123" }),
-        json!({ "event": "failed", "report_id": "report-abc_123" }),
+    for audit in [
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Start as i32,
+            mode: proto::ReportingAuditMode::LogsOnly as i32,
+            report_id: None,
+        },
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Start as i32,
+            mode: proto::ReportingAuditMode::Screen as i32,
+            report_id: None,
+        },
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Cancel as i32,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: None,
+        },
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::LocalDownload as i32,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: None,
+        },
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Complete as i32,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: Some("report-abc_123".to_owned()),
+        },
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Failed as i32,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: Some("report-abc_123".to_owned()),
+        },
     ] {
-        let res = handle_request(
-            &local_request(
-                "POST",
-                "/reporting/audit",
-                serde_json::to_vec(&payload).unwrap(),
-            ),
-            &router_tx,
-            &state,
-        );
-        assert_eq!(res.status_code, 204);
-        assert!(has_no_store(&res));
+        send_local_reporting(&handler, reporting_command::Action::RecordAudit(audit)).unwrap();
     }
 
     for invalid in [
-        json!({ "event": "start", "issue_text": "private" }),
-        json!({ "event": "complete", "report_id": "../escape" }),
-        json!({ "event": "unknown" }),
+        proto::RecordReportingAudit {
+            event: proto::ReportingAuditEventKind::Complete as i32,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: Some("../escape".to_owned()),
+        },
+        proto::RecordReportingAudit {
+            event: 99,
+            mode: proto::ReportingAuditMode::Unspecified as i32,
+            report_id: None,
+        },
     ] {
-        let res = handle_request(
-            &local_request(
-                "POST",
-                "/reporting/audit",
-                serde_json::to_vec(&invalid).unwrap(),
-            ),
-            &router_tx,
-            &state,
-        );
-        assert_eq!(res.status_code, 400);
+        let err = send_local_reporting(&handler, reporting_command::Action::RecordAudit(invalid))
+            .unwrap_err();
+        assert_eq!(err.code, proto::ErrorCode::InvalidRequest as i32);
     }
-
-    let oversized = local_request(
-        "POST",
-        "/reporting/audit",
-        vec![b' '; MAX_AUDIT_REQUEST_BYTES + 1],
-    );
-    assert_eq!(
-        handle_request(&oversized, &router_tx, &state).status_code,
-        413
-    );
 
     let actions = state
         .access_manager
@@ -538,7 +529,6 @@ fn records_closed_audit_events_and_rejects_arbitrary_fields() {
 
 #[test]
 fn bounds_concurrent_in_flight_grant_requests() {
-    let (_router, router_tx) = Router::new().unwrap();
     let barrier = Arc::new(Barrier::new(MAX_IN_FLIGHT_GRANTS + 1));
     let release = Arc::new(Barrier::new(MAX_IN_FLIGHT_GRANTS + 1));
     let enter = Arc::clone(&barrier);
@@ -556,26 +546,26 @@ fn bounds_concurrent_in_flight_grant_requests() {
     let mut workers = Vec::new();
     for _ in 0..MAX_IN_FLIGHT_GRANTS {
         let worker_state = Arc::clone(&state);
-        let worker_tx = router_tx.clone();
         workers.push(std::thread::spawn(move || {
-            handle_request(
-                &local_request("POST", "/reporting/grants", valid_grant_body("Concurrent")),
-                &worker_tx,
-                &worker_state,
+            let handler = test_control_handler((*worker_state).clone());
+            send_local_reporting(
+                &handler,
+                reporting_command::Action::CreateGrant(valid_grant_request("Concurrent")),
             )
-            .status_code
+            .is_ok()
         }));
     }
     barrier.wait();
-    let rejected = handle_request(
-        &local_request("POST", "/reporting/grants", valid_grant_body("Overflow")),
-        &router_tx,
-        &state,
-    );
-    assert_eq!(rejected.status_code, 429);
+    let handler = test_control_handler((*state).clone());
+    let rejected = send_local_reporting(
+        &handler,
+        reporting_command::Action::CreateGrant(valid_grant_request("Overflow")),
+    )
+    .unwrap_err();
+    assert_eq!(rejected.code, proto::ErrorCode::Rejected as i32);
     release.wait();
     for worker in workers {
-        assert_eq!(worker.join().unwrap(), 200);
+        assert!(worker.join().unwrap());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

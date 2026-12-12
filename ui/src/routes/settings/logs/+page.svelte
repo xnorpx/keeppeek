@@ -90,7 +90,8 @@
 				ongap: recordGap,
 				onreplaytruncated: () => recordGap(1)
 			},
-			(url, signal) => controlClient.openLogStream(url, signal)
+			(options, onEvent, onInterrupted) =>
+				controlClient.subscribeLogs(options, onEvent, onInterrupted)
 		);
 		stream.start(after, tail);
 	}

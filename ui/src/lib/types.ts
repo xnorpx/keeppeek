@@ -1348,94 +1348,24 @@ export interface Status {
 	message: string;
 }
 
-export interface CreateRequest {
-	offer: SdpOffer;
-}
-export interface CreateResponse {
-	session_id: string;
-	answer: SdpAnswer;
-}
-export interface DeleteRequest {
-	session_id: string;
-}
-export interface SdpOffer {
-	type: string;
-	sdp: string;
-}
-export interface SdpAnswer {
-	type: string;
-	sdp: string;
-}
-export interface Status {
-	code: number;
-	message: string;
-}
+export type RestoreState =
+	| 'RESTORE_STATE_UNSPECIFIED'
+	| 'RESTORE_STATE_STAGING'
+	| 'RESTORE_STATE_AWAITING_RESTART'
+	| 'RESTORE_STATE_VERIFYING'
+	| 'RESTORE_STATE_COMPLETE'
+	| 'RESTORE_STATE_ROLLING_BACK'
+	| 'RESTORE_STATE_ROLLED_BACK'
+	| 'RESTORE_STATE_FAILED';
 
-export interface CreateRequest {
-	offer: SdpOffer;
-}
-export interface CreateResponse {
-	session_id: string;
-	answer: SdpAnswer;
-}
-export interface DeleteRequest {
-	session_id: string;
-}
-export interface SdpOffer {
-	type: string;
-	sdp: string;
-}
-export interface SdpAnswer {
-	type: string;
-	sdp: string;
-}
-export interface Status {
-	code: number;
-	message: string;
-}
-
-export interface CreateRequest {
-	offer: SdpOffer;
-}
-export interface CreateResponse {
-	session_id: string;
-	answer: SdpAnswer;
-}
-export interface DeleteRequest {
-	session_id: string;
-}
-export interface SdpOffer {
-	type: string;
-	sdp: string;
-}
-export interface SdpAnswer {
-	type: string;
-	sdp: string;
-}
-export interface Status {
-	code: number;
-	message: string;
-}
-
-export interface CreateRequest {
-	offer: SdpOffer;
-}
-export interface CreateResponse {
-	session_id: string;
-	answer: SdpAnswer;
-}
-export interface DeleteRequest {
-	session_id: string;
-}
-export interface SdpOffer {
-	type: string;
-	sdp: string;
-}
-export interface SdpAnswer {
-	type: string;
-	sdp: string;
-}
-export interface Status {
-	code: number;
-	message: string;
+export interface RestoreRecord {
+	restoreId?: string;
+	planId?: string;
+	backupId?: string;
+	state: RestoreState;
+	createdAtUnixMs?: string | number;
+	updatedAtUnixMs?: string | number;
+	rollbackExpiresAtUnixMs?: string | number;
+	targetRevision?: string;
+	restartRequired?: boolean;
 }

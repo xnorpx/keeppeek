@@ -146,9 +146,7 @@ camera onboarding, hardware tuning, and configuration management. See
 
 Most desktop AI assistants launch MCP servers over `stdio`. KeepPeek provides a built-in `stdio`
 JSON-RPC bridge plus remote log-streaming and capture-download utilities over `POST /mcp`
-(with `[mcp].enabled = true`), `GET /logs`, and `GET /logs/snapshot` (`GET /logs` and
-`GET /logs/snapshot` do not require `[mcp].enabled = true` unless `logs --filter` calls
-`POST /mcp`):
+(with `[mcp].enabled = true`):
 
 ```sh
 keeppeek mcp [--server <URL>] [--config <PATH>] [--credential-file <PATH>] [--read-only]
@@ -157,7 +155,7 @@ keeppeek mcp [--server <URL>] [--credential-file <PATH>] pull-capture <CAPTURE_I
 ```
 
 - `--server`, `--config`, `--credential-file`, and `--read-only` are top-level `keeppeek mcp` options and must appear **before** `logs`, `pull-capture`, or `skill`.
-- `keeppeek mcp logs` fetches `GET /logs/snapshot` (default, up to `--limit`, default `100`) or streams live `GET /logs` SSE events (`--follow`, tail `1..=1000`), filtering by `--level` (`trace | debug | info | warn | error`), `--target`, `--camera`, and `--query`, and printing compact JSONL `LogEntry` lines to `stdout`. Passing `--filter <DIRECTIVE>` temporarily applies an `EnvFilter` via `get_logging_settings` + `set_logging_filter` (requires Administrator + `[mcp].allow_writes = true`, without `--read-only`) and restores the server's unboosted `base_filter` (falling back to `active_filter`) automatically on exit or `Ctrl-C` so concurrent `TraceFilterGuard` boosts are not persisted on disk.
+- `keeppeek mcp logs` queries MCP `search_logs` (default up to `--limit`, default `100`, or polls incrementally with `--follow` using the server log `sequence` cursor and `generation` epoch, `tail` `1..=1000`), filtering by `--level` (`trace | debug | info | warn | error`), `--target`, `--camera`, and `--query`, and printing compact JSONL `LogEntry` lines to `stdout`. Passing `--filter <DIRECTIVE>` temporarily applies an `EnvFilter` via `get_logging_settings` + `set_logging_filter` (requires Administrator + `[mcp].allow_writes = true`, without `--read-only`) and restores the server's unboosted `base_filter` (falling back to `active_filter`) automatically on exit or `Ctrl-C` so concurrent `TraceFilterGuard` boosts are not persisted on disk.
 - `keeppeek mcp pull-capture` downloads every artifact (or specific `--artifact <NAME>` files) from `camera_debugging` (`list_captures` + chunked `read_artifact`), writes files atomically inside `--output <DIR>`, verifies SHA-256 digests, and prints `<artifact>\t<bytes>\t<sha256>`.
 - `--server <URL>` targets a specific KeepPeek server origin (for example `http://127.0.0.1:8081`
   or `https://keeppeek.example.net`).
@@ -334,36 +332,44 @@ http://127.0.0.1:<port>/mcp/secret-entry?token=<256-bit-single-use-token>
 - Form responses enforce `Cache-Control: no-store`, `Referrer-Policy: same-origin`,
   `X-Frame-Options: DENY`, and a strict Content Security Policy.
 
-## Available MCP tools (30 total)
+## Available MCP tools (36 total) and resources
 
-### Read-only, dry-run, onboarding, and secret-handoff tools (18)
+KeepPeek also exposes three read-only MCP resources via `resources/list` and `resources/read` (`keeppeek://health`, `keeppeek://config/summary` for Administrators, and `keeppeek://logs/recent` for Administrators), all passed through `SecretRedactor`.
+
+### Read-only, dry-run, onboarding, and secret-handoff tools (24)
 
 These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 `plan_configuration_change` always runs as a dry-run preview and remains available even when
 `allow_writes = false`.
 
-| Tool                         | Minimum role  | Purpose                                                                                                            |
-| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                       |
-| `search_events`              | User          | Search stored events across permitted cameras (bounded `limit`, default 25, max 100).                              |
-| `get_recording_coverage`     | User          | Inspect recorded intervals and coverage gaps for permitted cameras over a bounded time window.                     |
-| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                     |
-| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                 |
-| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                      |
-| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                  |
-| `plan_configuration_change`  | Administrator | Validate a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                |
-| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                |
-| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                     |
-| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                          |
-| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP. |
-| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5); returns refs only.   |
-| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.         |
-| `get_secret_entry_status`    | Administrator | Check whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).     |
-| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                |
-| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                               |
-| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                  |
+| Tool                         | Minimum role  | Purpose                                                                                                               |
+| ---------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                          |
+| `search_events`              | User          | Search stored events across permitted cameras (bounded `limit`, default 25, max 100).                                 |
+| `get_recording_coverage`     | User          | Inspect recorded intervals and coverage gaps for permitted cameras over a bounded time window.                        |
+| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                        |
+| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                    |
+| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                         |
+| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                     |
+| `plan_configuration_change`  | Administrator | Validate a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                   |
+| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                   |
+| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                        |
+| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                             |
+| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.    |
+| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5); returns refs only.      |
+| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.            |
+| `get_secret_entry_status`    | Administrator | Check whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).        |
+| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                   |
+| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                                  |
+| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                     |
+| `get_metrics_snapshot`       | Administrator | Read parsed server, camera, and storage Prometheus metrics as structured JSON (`generated_at_ms`).                    |
+| `inspect_camera_pipeline`    | Administrator | Read live camera ingest backend, stream, health, and profile summary without enabling `[mcp].allow_camera_debugging`. |
+| `get_access_audit`           | Administrator | Inspect redacted access, credential, and MCP audit log entries.                                                       |
+| `list_operational_events`    | Administrator | List bounded system and camera operational events without raw credentials.                                            |
+| `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                 |
+| `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                            |
 
-### Opt-in KeepPeek configuration and device control write tools (8)
+### Opt-in KeepPeek configuration and device control write tools (7)
 
 Configuration and live camera control write tools require all three conditions:
 
@@ -371,16 +377,15 @@ Configuration and live camera control write tools require all three conditions:
 2. An **Administrator** credential (or trusted-local Administrator access).
 3. No `--read-only` flag and no `X-KeepPeek-MCP-Read-Only: true` header.
 
-| Tool                            | Minimum role  | Purpose                                                                                                                                          |
-| ------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `apply_configuration_plan`      | Administrator | Apply a previously reviewed `plan_configuration_change` plan with revision verification.                                                         |
-| `manage_camera`                 | Administrator | Add, update, or remove a camera by IP address using `{secret:KEY}` or `{secret:KEY\|url}` references only.                                       |
-| `update_runtime_configuration`  | Administrator | Update runtime storage, retention, or listener settings (always requires `expected_configuration_revision`).                                     |
-| `manage_configuration_template` | Administrator | Save, duplicate, or delete reusable camera templates using `{secret:KEY}` references.                                                            |
-| `manage_notification_rule`      | Administrator | List (read-only), save draft, activate, or delete notification rules (`push`/`webhook`/`forwarder` require `{secret:KEY}` or `destination_ref`). |
-| `set_runtime_profile`           | Administrator | Activate or update runtime profile selection.                                                                                                    |
-| `set_logging_filter`            | Administrator | Update the live diagnostic log filter atomically.                                                                                                |
-| `control_camera_ptz`            | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive PTZ movement (`move`, `stop`, `goto_preset`) when writable.                 |
+| Tool                           | Minimum role  | Purpose                                                                                                                                     |
+| ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apply_configuration_plan`     | Administrator | Apply a previously reviewed `plan_configuration_change` plan with revision verification.                                                    |
+| `manage_camera`                | Administrator | Add, update, or remove a camera by IP address using `{secret:KEY}` or `{secret:KEY\|url}` references only.                                  |
+| `update_runtime_configuration` | Administrator | Update runtime storage, retention, or listener settings (always requires `expected_configuration_revision`).                                |
+| `set_runtime_profile`          | Administrator | Activate or update runtime profile selection.                                                                                               |
+| `set_logging_filter`           | Administrator | Update the live diagnostic log filter atomically (bounded to 512 bytes).                                                                    |
+| `control_camera_ptz`           | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive movement (`move`, `stop`, `goto_preset`) with non-blocking stop timer. |
+| `restart_camera_ingress`       | Administrator | Request an immediate restart of one camera's live ingest worker.                                                                            |
 
 ### Opt-in on-camera hardware write tool (1)
 
@@ -396,11 +401,12 @@ application (`dry_run: false`) requires all three conditions:
 | ------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `update_camera_device_settings` | Administrator | Dry-run preview (`dry_run: true`) or apply (`dry_run: false`) on-camera hardware settings with read-back verification. |
 
-### Opt-in snapshot tool (1)
+### Opt-in snapshot tools (2)
 
-| Tool                  | Minimum role | Purpose                                                                                                      |
-| --------------------- | ------------ | ------------------------------------------------------------------------------------------------------------ |
-| `get_camera_snapshot` | User         | Capture one privacy-gated, downscaled JPEG frame for a permitted camera when `[mcp].allow_snapshots = true`. |
+| Tool                  | Minimum role | Purpose                                                                                                                 |
+| --------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `get_camera_snapshot` | User         | Capture one privacy-gated, downscaled JPEG frame for a permitted camera when `[mcp].allow_snapshots = true`.            |
+| `get_event_snapshot`  | User         | Return one privacy-gated, single-frame JPEG still associated with an authorized event (`[mcp].allow_snapshots = true`). |
 
 ### Opt-in camera debugging tool (1)
 
@@ -455,6 +461,8 @@ unsupported sections honestly per protocol:
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reolink         | `encoder` (read), `imaging` (brightness, contrast, saturation, sharpness, day/night, HDR), `lighting` (IR mode, white LED), `motion` (MD & AI sensitivity), `osd` (channel name, max 32 chars), `time` (clock/NTP), `ptz` (presets, guard). |
 | Hikvision ISAPI | `encoder` (stream resolution, bitrate, framerate), `motion` (motion + smart rules: `line`, `field`, `region_entrance`, `region_exit`), `time` (`manual`/`ntp`), `ptz` (`store_preset` 1–300).                                               |
+| Dahua           | `encoder`, `imaging`, `lighting`, `motion`, `osd`, `time`, `ptz` (normalized capability probe and settings apply via camera CGI/ONVIF).                                                                                                     |
+| TP-Link Tapo    | Normalized capability probe and writable settings support across supported Tapo sections (`imaging`, `lighting`, `motion`, `osd`, `time`, `ptz`).                                                                                           |
 | ONVIF           | `encoder` (video encoder settings validated against camera `GetVideoEncoderConfigurationOptions`), `osd` (plain-text OSD up to 64 chars).                                                                                                   |
 | RTSP-only       | None (`supported_sections: []`, all 7 sections listed in `unsupported_sections`; live writes return `501`).                                                                                                                                 |
 
@@ -491,12 +499,12 @@ storage blindly:
    environment), and reference them as `{secret:KEY}` or `{secret:KEY|url}`. Never paste raw
    passwords into an LLM prompt.
 3. Run `discover_cameras` and `search_camera_catalog` for new devices, verify streams with
-   `probe_camera_streams`, then call `plan_configuration_change` (or preview a `manage_camera` /
-   `manage_notification_rule` payload).
+   `probe_camera_streams`, then call `plan_configuration_change` (or check a `manage_camera`
+   configuration update).
 4. Review the returned redacted diff, validation errors, revision, and live-apply versus restart
    summary.
 5. Approve the plan explicitly, then allow the assistant to call `apply_configuration_plan` (or the
-   approved `manage_camera` / `manage_notification_rule` write action).
+   approved `manage_camera` write action).
 6. If tuning on-camera settings, inspect with `get_camera_device_settings`, preview with
    `update_camera_device_settings` (`dry_run: true`), approve explicitly, and apply with
    `dry_run: false` (requires `[mcp].allow_camera_device_writes = true`).
@@ -533,9 +541,9 @@ credential.
 Every MCP response, configuration snapshot, dry-run diff, probe diagnostic, log search result, and error passes through serialization-layer secret redaction before leaving KeepPeek:
 
 - Raw values loaded from `secrets.toml` (including URL percent-encoded variants) are scrubbed.
-- Fields with credential-like names (`password`, `secret`, `token`, `access_key`, `verifier`, `cookie`, `authorization`, `api_key`, `private_key`) are redacted unless they are already `{secret:KEY}` or `{secret:KEY|url}` references.
-- Embedded URL credentials (`scheme://user:pass@host`) are scrubbed while `{secret:KEY}` and `{secret:KEY|url}` tokens remain visible for safe editing.
-- **Explicit `camera_debugging` boundary:** When `[mcp].allow_camera_debugging = true`, `SecretRedactor` is bypassed by default on `capture` and `compare_transports` (both default `include_raw_auth: true` — pass `include_raw_auth: false` to redact), bypassed on authorized `read_artifact` responses (so `traces.jsonl`, `capture.pcapng`, and `protocol_transcript.json` download intact with SHA-256 parity), bypassed on `inspect_pipeline` only when `include_raw_auth: true` is passed (defaults to `false`), and bypassed on `export_repro_fixture` only when `strip_credentials: false` is passed (defaults to `true`). `SecretRedactor` remains strictly enforced on all other 29 MCP tools, error messages, disallowed cameras, and whenever `export_repro_fixture` runs with `strip_credentials: true`.
+- Fields matching any of the 15 credential-like key fragments (`password`, `passwd`, `secret`, `token`, `access_key`, `verifier`, `cookie`, `authorization`, `api_key`, `apikey`, `private_key`, `credential`, `passphrase`, `signing_key`, `grant`) are redacted unless they are already `{secret:KEY}` or `{secret:KEY|url}` references.
+- Embedded URL credentials (`scheme://user:pass@host`) and sensitive query parameters (`pw`, `loginuse`, `loginpas`, etc.) are scrubbed while `{secret:KEY}` and `{secret:KEY|url}` tokens remain visible for safe editing.
+- **Explicit `camera_debugging` boundary:** When `[mcp].allow_camera_debugging = true`, `include_raw_auth` defaults to `false` across `capture`, `compare_transports`, and `inspect_pipeline` (`SecretRedactor` remains enabled unless explicitly opted in), `read_artifact` always passes through redaction (`bypass_redaction = false`) and blocks video artifacts (`muxed.mp4`, `*.h264`, `*.h265`) over MCP, and `export_repro_fixture` keeps `strip_credentials: true` by default while rejecting `keep_raw_frames`. `SecretRedactor` remains strictly enforced on all other MCP tools, resources, error messages, and disallowed cameras.
 
 ### DNS rebinding and cross-origin protection
 
@@ -582,17 +590,17 @@ playback.
 
 ## Troubleshooting
 
-| Symptom                                          | Check                                                                                                                                                       |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp` or `/mcp/secret-entry` returns `404` | Confirm MCP is enabled by a human Administrator in **Settings > Integrations** (or `[mcp].enabled = true` in `config.toml` + restart).                      |
-| `POST /mcp` returns `403`                        | Check whether `Origin` is missing from `[direct_card].allowed_origins`, `Host` is non-local for local trust, or role is User.                               |
-| `/mcp/secret-entry` returns `403` or `410`       | Open the link directly from loopback without a reverse proxy, and verify the single-use token has not expired or been consumed.                             |
-| `POST /mcp` returns `426`                        | Remote plain HTTP is blocked by `[access].require_secure_remote = true`. Use HTTPS via a trusted proxy or a private VPN.                                    |
-| Configuration write tool is denied               | Confirm `[mcp].allow_writes = true`, an Administrator credential, and that `--read-only` is not set.                                                        |
-| On-camera hardware write is denied (`403`)       | Confirm `[mcp].allow_camera_device_writes = true`, `--read-only` is not set, and no excluded security field was requested.                                  |
-| `probe_camera_streams` rejects input             | Replace any raw password or inline RTSP credentials with `{secret:KEY}` refs and keep `credential_candidates` to at most 5.                                 |
-| `get_camera_snapshot` is denied                  | Confirm `[mcp].allow_snapshots = true`, camera view permission, inactive privacy mode, and the per-camera interval limit.                                   |
-| `camera_debugging` is denied                     | Confirm `[mcp].allow_camera_debugging = true`, an Administrator credential, `debug_camera_ids` scope, and no `--read-only` flag for capture/delete actions. |
-| Request returns `429` or `503` or times out      | Too many simultaneous MCP calls (`max_concurrent_requests`), camera rate-limit/lockout, or slow probe exceeding timeout.                                    |
-| `apply_configuration_plan` fails conflict        | Configuration changed after the plan was created. Call `get_configuration` and generate a fresh plan.                                                       |
-| `keeppeek mcp` fails to connect remotely         | Confirm `KEEPPEEK_ACCESS_KEY` or `--credential-file` is set and readable, and verify `--server` points to the HTTPS origin.                                 |
+| Symptom                                                                  | Check                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp` or `/mcp/secret-entry` returns `404`                         | Confirm MCP is enabled by a human Administrator in **Settings > Integrations** (or `[mcp].enabled = true` in `config.toml` + restart).                                                                               |
+| `POST /mcp` returns HTTP `403` (Origin/Host) or JSON-RPC `-32001` (RBAC) | Check whether `Origin` is missing from `[direct_card].allowed_origins`, `Host` is non-local for local trust, or the JSON-RPC call returned `-32001` on HTTP `200` because a User token called an Administrator tool. |
+| `/mcp/secret-entry` returns `403` or `410`                               | Open the link directly from loopback without a reverse proxy, and verify the single-use token has not expired or been consumed.                                                                                      |
+| `POST /mcp` returns `426`                                                | Remote plain HTTP is blocked by `[access].require_secure_remote = true`. Use HTTPS via a trusted proxy or a private VPN.                                                                                             |
+| Configuration write tool is denied                                       | Confirm `[mcp].allow_writes = true`, an Administrator credential, and that `--read-only` is not set.                                                                                                                 |
+| On-camera hardware write is denied (`403`)                               | Confirm `[mcp].allow_camera_device_writes = true`, `--read-only` is not set, and no excluded security field was requested.                                                                                           |
+| `probe_camera_streams` rejects input                                     | Replace any raw password or inline RTSP credentials with `{secret:KEY}` refs and keep `credential_candidates` to at most 5.                                                                                          |
+| `get_camera_snapshot` is denied                                          | Confirm `[mcp].allow_snapshots = true`, camera view permission, inactive privacy mode, and the per-camera interval limit.                                                                                            |
+| `camera_debugging` is denied                                             | Confirm `[mcp].allow_camera_debugging = true`, an Administrator credential, `debug_camera_ids` scope, and no `--read-only` flag for capture/delete actions.                                                          |
+| Request returns `429` or `503` or times out                              | Too many simultaneous MCP calls (`max_concurrent_requests`), camera rate-limit/lockout, or slow probe exceeding timeout.                                                                                             |
+| `apply_configuration_plan` fails conflict                                | Configuration changed after the plan was created. Call `get_configuration` and generate a fresh plan.                                                                                                                |
+| `keeppeek mcp` fails to connect remotely                                 | Confirm `KEEPPEEK_ACCESS_KEY` or `--credential-file` is set and readable, and verify `--server` points to the HTTPS origin.                                                                                          |

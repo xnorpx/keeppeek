@@ -10,8 +10,7 @@ export function isolatedBackendRoute(origin: string, backend: string) {
 				url.pathname.startsWith('/api/') ||
 				url.pathname.startsWith('/auth/') ||
 				url.pathname.startsWith('/config/') ||
-				url.pathname === '/metrics' ||
-				url.pathname === '/logs')
+				url.pathname === '/metrics')
 		) {
 			try {
 				const response = await route.fetch({ url: `${backend}${url.pathname}${url.search}` });

@@ -1,4 +1,4 @@
-//! Complete MCP JSON Schema definitions for all 30 KeepPeek MCP tools.
+//! Complete MCP JSON Schema definitions for KeepPeek MCP tools.
 //!
 //! Every tool declares explicit parameter properties, types, bounds, enums, and
 //! secret-reference constraints so LLM clients can construct valid requests
@@ -71,6 +71,45 @@ fn user_tool_definitions() -> Vec<ToolDefinition> {
                         "type": "string",
                         "enum": ["auto", "live", "isapi", "dahua", "onvif", "reolink", "latest_event"]
                     }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "list_operational_events",
+            "List recent operational camera outage and recovery events filtered to permitted cameras.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_event_snapshot",
+            "Retrieve one privacy-gated, downscaled still JPEG thumbnail for a recorded event on a permitted camera when [mcp].allow_snapshots is true. Never returns video.",
+            json!({
+                "type": "object",
+                "required": ["camera_id"],
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "event_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_privacy_status",
+            "Read privacy mode status, schedule, and active override state for permitted cameras.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 }
                 },
                 "additionalProperties": false
             }),
@@ -218,6 +257,48 @@ fn admin_diagnostics_tool_definitions() -> Vec<ToolDefinition> {
         tool_def(
             "list_runtime_profiles",
             "List saved runtime camera profiles and active profile selection.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_metrics_snapshot",
+            "Read a bounded snapshot of Prometheus runtime metrics text and generation timestamp.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prefix": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "inspect_camera_pipeline",
+            "Read redacted ingress, router, and recording pipeline status across cameras without requiring [mcp].allow_camera_debugging.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_access_audit",
+            "Read recent redacted authentication and access-control audit events plus credential/session summary counts.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_restore_status",
+            "Inspect live configuration restore staging/verification journal state from .backups/restore-journal.json.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ToolAnnotations::read_only(),
         ),
@@ -652,21 +733,101 @@ fn update_camera_device_settings_schema() -> Value {
             },
             "settings": {
                 "type": "object",
-                "description": "Bounded hardware setting sections (encoder, imaging, lighting, motion, osd, time, ptz). Factory reset, reboot, firmware, credentials, and network changes are prohibited.",
+                "description": "Bounded hardware setting sections (encoder, imaging, lighting, motion, osd, time, ptz). Factory reset, reboot, firmware, credentials, and network changes are prohibited. Applying non-dry-run ptz.goto_preset also requires [mcp].allow_writes = true.",
                 "properties": {
                     "encoder": {
                         "type": "object",
-                        "description": "Encoder stream settings (keyframe_interval: \"lowest\", keyframe_interval_secs, gov_length; Reolink adds stream; ISAPI adds stream_id, width, height, bitrate_kbps, frame_rate_hundredths; ONVIF adds token, width, height, quality, bitrate_limit, frame_rate_limit)."
+                        "description": "Encoder stream settings (keyframe_interval: \"lowest\", keyframe_interval_secs, gov_length; Reolink adds stream; ISAPI adds stream_id, width, height, bitrate_kbps, frame_rate_hundredths; ONVIF adds token, width, height, quality, bitrate_limit, frame_rate_limit).",
+                        "properties": {
+                            "stream": { "type": "string", "enum": ["main", "sub", "ext"] },
+                            "stream_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                            "token": { "type": "string", "minLength": 1, "maxLength": 128 },
+                            "keyframe_interval": { "type": "string", "enum": ["lowest"] },
+                            "keyframe_interval_secs": { "type": "integer", "minimum": 1, "maximum": 300 },
+                            "gov_length": { "type": "integer", "minimum": 1, "maximum": 600 },
+                            "width": { "type": "integer", "minimum": 64, "maximum": 7680 },
+                            "height": { "type": "integer", "minimum": 64, "maximum": 4320 },
+                            "bitrate_kbps": { "type": "integer", "minimum": 32, "maximum": 100000 },
+                            "bitrate_limit": { "type": "integer", "minimum": 32, "maximum": 100000 },
+                            "frame_rate_hundredths": { "type": "integer", "minimum": 100, "maximum": 12000 },
+                            "frame_rate_limit": { "type": "integer", "minimum": 1, "maximum": 120 },
+                            "quality": { "type": "number", "minimum": 0, "maximum": 100 }
+                        },
+                        "additionalProperties": true
                     },
-                    "imaging": { "type": "object" },
-                    "lighting": { "type": "object" },
+                    "imaging": {
+                        "type": "object",
+                        "properties": {
+                            "brightness": { "type": "integer", "minimum": 0, "maximum": 255 },
+                            "contrast": { "type": "integer", "minimum": 0, "maximum": 255 },
+                            "saturation": { "type": "integer", "minimum": 0, "maximum": 255 },
+                            "sharpness": { "type": "integer", "minimum": 0, "maximum": 255 },
+                            "day_night": { "type": "string", "minLength": 1, "maxLength": 32 }
+                        },
+                        "additionalProperties": true
+                    },
+                    "lighting": {
+                        "type": "object",
+                        "properties": {
+                            "ir_mode": { "type": "string", "minLength": 1, "maxLength": 32 },
+                            "spotlight": { "type": "boolean" },
+                            "night_vision": { "type": "string", "minLength": 1, "maxLength": 32 }
+                        },
+                        "additionalProperties": true
+                    },
                     "motion": {
                         "type": "object",
-                        "description": "Motion and smart detection settings (enabled, sensitivity, canonical detections map across motion/person/vehicle/animal/package/line_crossing/intrusion/tamper; ISAPI Motion 2.0 adds target_types, full_grid, notify_surveillance_center, rules; Tapo adds alarm and ai_detection)."
+                        "description": "Motion and smart detection settings (enabled, sensitivity, canonical detections map across motion/person/vehicle/animal/package/line_crossing/intrusion/tamper; ISAPI Motion 2.0 adds target_types, full_grid, notify_surveillance_center, rules; Tapo adds alarm and ai_detection).",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "sensitivity": { "type": "integer", "minimum": 0, "maximum": 100 },
+                            "full_grid": { "type": "boolean" },
+                            "notify_surveillance_center": { "type": "boolean" }
+                        },
+                        "additionalProperties": true
                     },
-                    "osd": { "type": "object" },
-                    "time": { "type": "object" },
-                    "ptz": { "type": "object" }
+                    "osd": {
+                        "type": "object",
+                        "properties": {
+                            "show_name": { "type": "boolean" },
+                            "show_time": { "type": "boolean" },
+                            "name": { "type": "string", "maxLength": 128 }
+                        },
+                        "additionalProperties": true
+                    },
+                    "time": {
+                        "type": "object",
+                        "properties": {
+                            "timezone": { "type": "string", "minLength": 1, "maxLength": 128 },
+                            "ntp_enabled": { "type": "boolean" }
+                        },
+                        "additionalProperties": true
+                    },
+                    "ptz": {
+                        "type": "object",
+                        "properties": {
+                            "goto_preset": {
+                                "oneOf": [
+                                    { "type": "string", "minLength": 1, "maxLength": 64 },
+                                    { "type": "integer", "minimum": 1, "maximum": 65535 },
+                                    {
+                                        "type": "object",
+                                        "required": ["id"],
+                                        "properties": {
+                                            "id": {
+                                                "oneOf": [
+                                                    { "type": "string", "minLength": 1, "maxLength": 64 },
+                                                    { "type": "integer", "minimum": 1, "maximum": 65535 }
+                                                ]
+                                            }
+                                        },
+                                        "additionalProperties": false
+                                    }
+                                ]
+                            }
+                        },
+                        "additionalProperties": false
+                    }
                 },
                 "additionalProperties": false
             }
@@ -697,12 +858,6 @@ fn admin_config_write_tool_definitions() -> Vec<ToolDefinition> {
             update_runtime_configuration_schema(),
             ToolAnnotations::write(true, false),
         ),
-        tool_def(
-            "manage_configuration_template",
-            "Save, duplicate, or delete a camera configuration template using {secret:KEY} references only.",
-            manage_template_schema(),
-            ToolAnnotations::write(true, false),
-        ),
     ]
 }
 
@@ -715,10 +870,10 @@ fn admin_management_write_tool_definitions() -> Vec<ToolDefinition> {
             ToolAnnotations::write(true, false),
         ),
         tool_def(
-            "manage_notification_rule",
-            "List, save a draft, activate, or delete a notification rule. Secret destinations must use {secret:KEY} references or preserve destination_ref.",
-            manage_notification_rule_schema(),
-            ToolAnnotations::write(true, false),
+            "restart_camera_ingress",
+            "Restart one camera ingress worker pipeline to recover a stalled connection without editing config.toml.",
+            single_string_arg_schema("camera_id", 256),
+            ToolAnnotations::write(false, false),
         ),
         tool_def(
             "set_runtime_profile",
@@ -743,7 +898,7 @@ fn admin_management_write_tool_definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "required": ["filter"],
                 "properties": {
-                    "filter": { "type": "string", "minLength": 1 }
+                    "filter": { "type": "string", "minLength": 1, "maxLength": 512 }
                 },
                 "additionalProperties": false
             }),
@@ -936,51 +1091,6 @@ fn update_runtime_configuration_schema() -> Value {
     })
 }
 
-fn manage_template_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["action", "expected_configuration_revision"],
-        "properties": {
-            "action": { "type": "string", "enum": ["save", "duplicate", "delete"] },
-            "expected_configuration_revision": { "type": "string", "minLength": 1 },
-            "template_id": { "type": "string" },
-            "name": { "type": "string" },
-            "expected_template_version": { "type": "integer", "minimum": 0 },
-            "template": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "template_id": { "type": "string" },
-                    "name": { "type": "string", "minLength": 1 },
-                    "description": { "type": "string" },
-                    "values": {
-                        "type": "object",
-                        "properties": {
-                            "username_secret_reference": secret_ref_string_schema(),
-                            "password_secret_reference": secret_ref_string_schema(),
-                            "onvif_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                            "http_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                            "backend": { "type": "string", "enum": ["auto", "retina", "reo_proto"] },
-                            "transport": { "type": "string", "enum": ["tcp", "udp"] },
-                            "record_generic_motion_events": { "type": "boolean" },
-                            "recording_mode": {
-                                "type": "string",
-                                "enum": ["sub", "main", "both", "event_boost", "off", "event_only"]
-                            },
-                            "event_recording_duration_secs": { "type": "integer", "minimum": 1 },
-                            "event_pre_recording_duration_secs": { "type": "integer", "minimum": 0 },
-                            "event_recording_stream": { "type": "string", "enum": ["sub", "main"] }
-                        },
-                        "additionalProperties": false
-                    }
-                },
-                "additionalProperties": false
-            }
-        },
-        "additionalProperties": false
-    })
-}
-
 fn manage_camera_schema() -> Value {
     json!({
         "type": "object",
@@ -1021,104 +1131,5 @@ fn manage_camera_schema() -> Value {
             "event_recording_stream": { "type": "string", "enum": ["sub", "main"] }
         },
         "additionalProperties": false
-    })
-}
-
-fn manage_notification_rule_schema() -> Value {
-    let definition = notification_rule_definition_schema();
-    json!({
-        "type": "object",
-        "required": ["action"],
-        "properties": {
-            "action": { "type": "string", "enum": ["list", "save_draft", "activate", "delete"] },
-            "rule_id": { "type": "string", "minLength": 1, "maxLength": 128 },
-            "expected_active_revision": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Optimistic concurrency revision of the active rule (0 matches only an unactivated rule; never skips conflict checks)."
-            },
-            "expected_draft_revision": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Optimistic concurrency revision of the draft rule (0 matches only a brand-new rule; never skips conflict checks)."
-            },
-            "definition": definition
-        },
-        "additionalProperties": false
-    })
-}
-
-fn notification_rule_definition_schema() -> Value {
-    let action_item = notification_action_schema();
-    json!({
-        "type": "object",
-        "description": "Notification rule JSON object for save_draft. Action destinations for push/webhook/forwarder must use {secret:KEY} references or set destination_configured=true with destination_ref; raw credentials are rejected.",
-        "required": ["id", "name", "enabled", "revision", "triggers", "schedule", "enrichment", "actions", "failure"],
-        "properties": {
-            "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-            "name": { "type": "string", "minLength": 1, "maxLength": 128 },
-            "enabled": { "type": "boolean" },
-            "revision": { "type": "integer", "minimum": 0 },
-            "owner_id": { "type": "string" },
-            "triggers": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                    "type": "string",
-                    "enum": ["event_created", "event_updated", "event_ended", "outage_started", "recovery", "storage_health", "recording_health", "test"]
-                }
-            },
-            "filter": { "type": "object" },
-            "schedule": {
-                "type": "object",
-                "required": ["timezone"],
-                "properties": {
-                    "timezone": { "type": "string" },
-                    "active_windows": { "type": "array", "items": { "type": "object" } },
-                    "quiet_hours": { "type": ["object", "null"] }
-                }
-            },
-            "cooldowns": { "type": "array", "items": { "type": "object" } },
-            "rate_limits": { "type": "array", "items": { "type": "object" } },
-            "critical_bypass": { "type": ["object", "null"] },
-            "enrichment": {
-                "type": "object",
-                "required": ["deadline_ms", "maximum_revisions", "maximum_attempts", "maximum_attachment_bytes", "wake_after_deadline"]
-            },
-            "actions": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 8,
-                "items": action_item
-            },
-            "failure": {
-                "type": "object",
-                "required": ["maximum_attempts", "maximum_retry_interval_ms", "expiry_ms"]
-            }
-        }
-    })
-}
-
-fn notification_action_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["channel", "destination", "template", "attachment", "allow_second_delivery"],
-        "properties": {
-            "enabled": { "type": "boolean" },
-            "channel": { "type": "string", "enum": ["browser", "push", "webhook", "forwarder", "keeppeek_service"] },
-            "destination": { "type": "string" },
-            "destination_configured": { "type": "boolean" },
-            "destination_ref": { "type": "string" },
-            "template": {
-                "type": "object",
-                "required": ["title", "body"],
-                "properties": {
-                    "title": { "type": "string" },
-                    "body": { "type": "string" }
-                }
-            },
-            "attachment": { "type": "string", "enum": ["never", "when_available", "required"] },
-            "allow_second_delivery": { "type": "boolean" }
-        }
     })
 }

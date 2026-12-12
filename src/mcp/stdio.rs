@@ -7,7 +7,7 @@
 use crate::{
     camera_debug::store::{validate_artifact_name, validate_capture_id},
     config,
-    logging::{LogEntry, LogLevel, LogSnapshot, TRACE_FILTER_MAX_BYTES},
+    logging::{LogEntry, LogLevel, TRACE_FILTER_MAX_BYTES},
     mcp::{
         protocol::{
             ERROR_INTERNAL, ERROR_INVALID_REQUEST, ERROR_PARSE, JsonRpcError, JsonRpcResponse,
@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
     fs::File,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -36,13 +36,9 @@ use ureq::Agent;
 use url::{Host, Url};
 
 const STDIO_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-const SSE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const SSE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+const LOG_FOLLOW_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_STDIO_RESPONSE_BYTES: u64 = 2 * 1_024 * 1_024;
-const MAX_LOG_SNAPSHOT_BYTES: u64 = 16 * 1_024 * 1_024;
-const MAX_SSE_LINE_BYTES: usize = 256 * 1_024;
-const MAX_SSE_DATA_BYTES: usize = 512 * 1_024;
-const MAX_SSE_LOG_TAIL: usize = 1_000;
+const MAX_SEARCH_LOG_LIMIT: usize = 200;
 const READ_ARTIFACT_CHUNK_BYTES: usize = 65_536;
 const MAX_PULL_ARTIFACT_BYTES: u64 = 256 * 1_024 * 1_024;
 const MAX_PULL_CHUNKS: usize = 32_768;
@@ -139,7 +135,7 @@ pub enum McpCommand {
         /// Temporarily set this EnvFilter directive via MCP and restore it on exit.
         #[arg(long)]
         filter: Option<String>,
-        /// Stream live log events over `GET /logs` SSE instead of fetching a single snapshot.
+        /// Follow live log events by polling MCP `search_logs` with a sequence cursor.
         #[arg(long)]
         follow: bool,
         /// Maximum number of snapshot or initial tail entries.
@@ -152,7 +148,6 @@ pub enum McpCommand {
 #[derive(Clone)]
 pub struct McpHttpClient {
     agent: Agent,
-    origin: Url,
     endpoint: Url,
     authorization: Option<String>,
     read_only: bool,
@@ -194,7 +189,6 @@ impl McpHttpClient {
         if key.is_some() && parsed.scheme() == "http" && !loopback {
             anyhow::bail!("an access key requires HTTPS unless the MCP server is loopback");
         }
-        let origin = parsed.clone();
         let base_path = parsed.path().trim_end_matches('/').to_owned();
         parsed.set_path(&format!("{base_path}/mcp"));
         let agent = Agent::config_builder()
@@ -205,7 +199,6 @@ impl McpHttpClient {
             .into();
         Ok(Self {
             agent,
-            origin,
             endpoint: parsed,
             authorization: key.map(|token| format!("Bearer {token}")),
             read_only,
@@ -264,78 +257,6 @@ impl McpHttpClient {
             return Ok(parsed);
         }
         Ok(result)
-    }
-
-    fn origin_url(&self, suffix: &str) -> Url {
-        let mut url = self.origin.clone();
-        let base_path = url.path().trim_end_matches('/').to_owned();
-        url.set_path(&format!("{base_path}{suffix}"));
-        url
-    }
-
-    /// Fetches `GET /logs/snapshot` using this client's origin and Bearer credentials.
-    ///
-    /// # Errors
-    /// Returns an error if the HTTP request fails, returns non-2xx, or returns invalid JSON.
-    pub fn get_logs_snapshot(&self) -> anyhow::Result<LogSnapshot> {
-        let url = self.origin_url("/logs/snapshot");
-        let mut request = self
-            .agent
-            .get(url.as_str())
-            .header("Accept", "application/json");
-        if let Some(authorization) = &self.authorization {
-            request = request.header("Authorization", authorization);
-        }
-        let mut response = request
-            .call()
-            .map_err(|error| anyhow::anyhow!("GET /logs/snapshot failed: {error}"))?;
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_LOG_SNAPSHOT_BYTES)
-            .read_to_string()
-            .map_err(|error| anyhow::anyhow!("failed reading /logs/snapshot: {error}"))?;
-        if !(200..300).contains(&status) {
-            anyhow::bail!("GET /logs/snapshot returned HTTP {status}: {}", body.trim());
-        }
-        Ok(serde_json::from_str(&body)?)
-    }
-
-    /// Opens an SSE stream from `GET /logs?tail=<tail>` using this client's origin and credentials.
-    ///
-    /// # Errors
-    /// Returns an error if connecting fails or the server responds with a non-2xx status.
-    pub fn open_log_stream(&self, tail: usize) -> anyhow::Result<Box<dyn BufRead + Send>> {
-        let mut url = self.origin_url("/logs");
-        url.set_query(Some(&format!("tail={tail}")));
-        let stream_agent: Agent = Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(SSE_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(SSE_RESPONSE_TIMEOUT))
-            .build()
-            .into();
-        let mut request = stream_agent
-            .get(url.as_str())
-            .header("Accept", "text/event-stream");
-        if let Some(authorization) = &self.authorization {
-            request = request.header("Authorization", authorization);
-        }
-        let mut response = request
-            .call()
-            .map_err(|error| anyhow::anyhow!("GET /logs failed: {error}"))?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(8_192)
-                .read_to_string()
-                .unwrap_or_default();
-            anyhow::bail!("GET /logs returned HTTP {status}: {}", body.trim());
-        }
-        Ok(Box::new(BufReader::new(response.into_body().into_reader())))
     }
 
     /// Sends one raw JSON-RPC payload to `POST /mcp` and returns any JSON response body.
@@ -709,6 +630,10 @@ fn resolve_pull_artifacts(
             anyhow::anyhow!("capture '{capture_id}' contains non-string filename")
         })?;
         validate_artifact_name(name)?;
+        let lower = name.to_ascii_lowercase();
+        if lower == "muxed.mp4" || lower.ends_with(".h264") || lower.ends_with(".h265") {
+            continue;
+        }
         if !out.iter().any(|existing| existing == name) {
             out.push(name.to_owned());
         }
@@ -940,38 +865,32 @@ struct LogsCommandOptions {
     limit: usize,
 }
 
-struct LogFilterMatcher {
-    min_rank: Option<u8>,
-    target_needle: Option<String>,
-    camera_needle: Option<String>,
-    query_needle: Option<String>,
-}
-
-impl LogFilterMatcher {
-    fn from_options(options: &LogsCommandOptions) -> Self {
-        Self {
-            min_rank: options.level.map(LogLevel::rank),
-            target_needle: options.target.as_deref().map(str::to_ascii_lowercase),
-            camera_needle: options.camera.as_deref().map(str::to_ascii_lowercase),
-            query_needle: options.query.as_deref().map(str::to_ascii_lowercase),
-        }
+fn build_search_logs_args(
+    options: &LogsCommandOptions,
+    since_sequence: Option<u64>,
+    limit: usize,
+) -> Value {
+    let mut args = serde_json::Map::new();
+    if let Some(level) = options.level {
+        args.insert("level".to_owned(), json!(level.as_str()));
     }
-
-    fn matches(&self, entry: &LogEntry) -> bool {
-        self.min_rank.is_none_or(|rank| entry.level.rank() >= rank)
-            && self
-                .target_needle
-                .as_deref()
-                .is_none_or(|needle| entry.target.to_ascii_lowercase().contains(needle))
-            && self
-                .camera_needle
-                .as_deref()
-                .is_none_or(|needle| entry.matches_query(needle))
-            && self
-                .query_needle
-                .as_deref()
-                .is_none_or(|needle| entry.matches_query(needle))
+    if let Some(target) = &options.target {
+        args.insert("target".to_owned(), json!(target));
     }
+    if let Some(camera) = &options.camera {
+        args.insert("camera".to_owned(), json!(camera));
+    }
+    if let Some(query) = &options.query {
+        args.insert("query".to_owned(), json!(query));
+    }
+    if let Some(seq) = since_sequence {
+        args.insert("since_sequence".to_owned(), json!(seq));
+    }
+    args.insert(
+        "limit".to_owned(),
+        json!(limit.clamp(1, MAX_SEARCH_LOG_LIMIT)),
+    );
+    Value::Object(args)
 }
 
 struct RemoteFilterGuard {
@@ -1044,111 +963,75 @@ fn execute_logs_command<W: Write>(
             std::process::exit(130);
         });
     }
-    let matcher = LogFilterMatcher::from_options(options);
     if !options.follow {
-        let snapshot = client.get_logs_snapshot()?;
-        let limit = options.limit.max(1);
-        let mut matched: Vec<LogEntry> = snapshot
-            .entries
-            .into_iter()
-            .filter(|entry| matcher.matches(entry))
-            .collect();
-        if matched.len() > limit {
-            matched.drain(..matched.len() - limit);
-        }
-        for entry in &matched {
+        let result = client.call_tool(
+            "search_logs",
+            build_search_logs_args(options, None, options.limit),
+        )?;
+        let entries = parse_search_log_entries(&result)?;
+        for entry in &entries {
             write_log_entry_line(writer, entry)?;
         }
         writer.flush()?;
         return Ok(());
     }
-    let tail = options.limit.clamp(1, MAX_SSE_LOG_TAIL);
-    let mut reader = client.open_log_stream(tail)?;
-    stream_sse_logs(&mut reader, &matcher, writer, stop_flag)
-}
-
-fn stream_sse_logs<R: BufRead, W: Write>(
-    reader: &mut R,
-    matcher: &LogFilterMatcher,
-    writer: &mut W,
-    stop_flag: &AtomicBool,
-) -> anyhow::Result<()> {
-    let mut line_buf = Vec::new();
-    let mut event_name = String::new();
-    let mut data_buf = String::new();
-    let mut discard_event = false;
+    let mut since_sequence: Option<u64> = None;
+    let mut generation: Option<String> = None;
+    let mut first_poll = true;
     while !stop_flag.load(Ordering::Acquire) {
-        line_buf.clear();
-        let Some(within_limit) = read_bounded_line(reader, &mut line_buf, MAX_SSE_LINE_BYTES)?
-        else {
-            break;
+        let limit = if first_poll {
+            first_poll = false;
+            options.limit
+        } else {
+            MAX_SEARCH_LOG_LIMIT
         };
-        if !within_limit {
-            event_name.clear();
-            data_buf.clear();
-            discard_event = true;
-            continue;
+        let result = client.call_tool(
+            "search_logs",
+            build_search_logs_args(options, since_sequence, limit),
+        )?;
+        let current_generation = result
+            .get("generation")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let (Some(prev), Some(curr)) = (&generation, &current_generation)
+            && prev != curr
+        {
+            eprintln!("keeppeek mcp logs: server log generation changed ({prev} -> {curr})");
+            since_sequence = None;
         }
-        let line = String::from_utf8_lossy(&line_buf);
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            if !discard_event {
-                dispatch_sse_event(&event_name, &data_buf, matcher, writer)?;
-            }
-            event_name.clear();
-            data_buf.clear();
-            discard_event = false;
-            continue;
+        if current_generation.is_some() {
+            generation = current_generation;
         }
-        if discard_event || trimmed.starts_with(':') {
-            continue;
+        if let (Some(prev_seq), Some(oldest)) = (
+            since_sequence,
+            result.get("oldest_sequence").and_then(Value::as_u64),
+        ) && oldest > prev_seq.saturating_add(1)
+        {
+            eprintln!("keeppeek mcp logs: log replay gap detected ({prev_seq} -> {oldest})");
         }
-        if let Some(value) = trimmed.strip_prefix("event:") {
-            event_name = value.trim().to_owned();
-        } else if let Some(value) = trimmed.strip_prefix("data:") {
-            let chunk = value.trim_start();
-            let separator_bytes = usize::from(!data_buf.is_empty());
-            let next_len = data_buf
-                .len()
-                .saturating_add(separator_bytes)
-                .saturating_add(chunk.len());
-            if next_len <= MAX_SSE_DATA_BYTES {
-                if !data_buf.is_empty() {
-                    data_buf.push('\n');
-                }
-                data_buf.push_str(chunk);
-            } else {
-                event_name.clear();
-                data_buf.clear();
-                discard_event = true;
-            }
+        let entries = parse_search_log_entries(&result)?;
+        for entry in &entries {
+            write_log_entry_line(writer, entry)?;
+            since_sequence = Some(since_sequence.map_or(entry.sequence, |s| s.max(entry.sequence)));
         }
+        if let Some(newest) = result.get("newest_sequence").and_then(Value::as_u64) {
+            since_sequence = Some(since_sequence.map_or(newest, |s| s.max(newest)));
+        }
+        writer.flush()?;
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(LOG_FOLLOW_POLL_INTERVAL);
     }
     Ok(())
 }
 
-fn dispatch_sse_event<W: Write>(
-    event_name: &str,
-    data: &str,
-    matcher: &LogFilterMatcher,
-    writer: &mut W,
-) -> anyhow::Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    if event_name.is_empty() || event_name == "log" {
-        if let Ok(entry) = serde_json::from_str::<LogEntry>(data)
-            && matcher.matches(&entry)
-        {
-            write_log_entry_line(writer, &entry)?;
-            writer.flush()?;
-        }
-        return Ok(());
-    }
-    if matches!(event_name, "gap" | "replay-truncated") {
-        eprintln!("keeppeek mcp logs: event={event_name} data={data}");
-    }
-    Ok(())
+fn parse_search_log_entries(result: &Value) -> anyhow::Result<Vec<LogEntry>> {
+    let entries_value = result
+        .get("entries")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("search_logs response missing 'entries'"))?;
+    Ok(serde_json::from_value(entries_value)?)
 }
 
 fn write_log_entry_line<W: Write>(writer: &mut W, entry: &LogEntry) -> anyhow::Result<()> {
@@ -1228,7 +1111,7 @@ mod tests {
     use super::*;
     use crate::mcp::protocol::{InitializeResult, PROTOCOL_VERSION};
     use serde_json::json;
-    use std::io::Cursor;
+    use std::io::{BufReader, Cursor};
 
     #[test]
     fn client_enforces_credentials_and_tls_on_remote_servers() {
@@ -1711,7 +1594,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
-    fn sample_log_fixture() -> (LogEntry, LogSnapshot, String) {
+    fn sample_log_entries() -> (LogEntry, LogEntry) {
         let entry_match = LogEntry {
             sequence: 10,
             timestamp_ms: 1_000,
@@ -1725,47 +1608,29 @@ mod tests {
             file: None,
             line: None,
         };
-        let entry_other = LogEntry {
+        let entry_next = LogEntry {
             sequence: 11,
             timestamp_ms: 1_001,
-            level: LogLevel::Trace,
-            target: "keeppeek::server".to_owned(),
-            message: "noise".to_owned(),
+            level: LogLevel::Info,
+            target: "keeppeek::rtsp".to_owned(),
+            message: "play ok".to_owned(),
             fields: std::collections::BTreeMap::from([(
                 "camera_id".to_owned(),
-                Value::String("cam-2".to_owned()),
+                Value::String("cam-1".to_owned()),
             )]),
             file: None,
             line: None,
         };
-        let snapshot = LogSnapshot {
-            entries: vec![entry_match.clone(), entry_other],
-            oldest_sequence: Some(10),
-            newest_sequence: Some(11),
-            truncated: false,
-            stats: crate::logging::LogBufferStats {
-                entry_count: 2,
-                byte_count: 100,
-                evicted_entries: 0,
-                max_entries: 100,
-                max_bytes: 1024,
-                active_streams: 0,
-                max_streams: 8,
-            },
-            generation: Some("gen-1".to_owned()),
-        };
-        let sse_body = format!(
-            ": connected\n\n: keep-alive\n\nid: 10\nevent: log\ndata: {}\n\n",
-            serde_json::to_string(&entry_match).unwrap()
-        );
-        (entry_match, snapshot, sse_body)
+        (entry_match, entry_next)
     }
 
     fn spawn_mock_logs_server(
         max_requests: usize,
         applied_filters: Arc<Mutex<Vec<String>>>,
+        search_calls: Arc<Mutex<Vec<Value>>>,
+        stop_after_poll: Option<Arc<AtomicBool>>,
     ) -> (String, std::thread::JoinHandle<()>) {
-        let (_, snapshot, sse_body) = sample_log_fixture();
+        let (entry_match, entry_next) = sample_log_entries();
         spawn_mock_http_server(max_requests, move |method, path, _headers, body| {
             if method == "POST" && path == "/mcp" {
                 let rpc: Value = serde_json::from_str(&body).unwrap();
@@ -1782,21 +1647,35 @@ mod tests {
                         applied_filters.lock().unwrap().push(f.clone());
                         json!({ "active_filter": f })
                     }
+                    "search_logs" => {
+                        let args = rpc["params"]["arguments"].clone();
+                        let mut calls = search_calls.lock().unwrap();
+                        let call_idx = calls.len();
+                        calls.push(args);
+                        if call_idx == 0 {
+                            json!({
+                                "entries": [entry_match],
+                                "oldest_sequence": 10,
+                                "newest_sequence": 10,
+                                "truncated": false,
+                                "generation": "gen-1"
+                            })
+                        } else {
+                            if let Some(stop) = &stop_after_poll {
+                                stop.store(true, Ordering::Release);
+                            }
+                            json!({
+                                "entries": [entry_next],
+                                "oldest_sequence": 10,
+                                "newest_sequence": 11,
+                                "truncated": false,
+                                "generation": "gen-1"
+                            })
+                        }
+                    }
                     other => panic!("unexpected tool {other}"),
                 };
                 mock_mcp_json_reply(rpc["id"].clone(), sc)
-            } else if method == "GET" && path == "/logs/snapshot" {
-                (
-                    200,
-                    "application/json".to_owned(),
-                    serde_json::to_string(&snapshot).unwrap(),
-                )
-            } else if method == "GET" && path.starts_with("/logs?") {
-                (
-                    200,
-                    "text/event-stream; charset=utf-8".to_owned(),
-                    sse_body.clone(),
-                )
             } else {
                 (404, "text/plain".to_owned(), "not found".to_owned())
             }
@@ -1806,7 +1685,9 @@ mod tests {
     #[test]
     fn logs_command_fetches_snapshot_and_restores_base_filter() {
         let applied_filters = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (origin, server) = spawn_mock_logs_server(4, applied_filters.clone());
+        let search_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (origin, server) =
+            spawn_mock_logs_server(4, applied_filters.clone(), search_calls.clone(), None);
         let client = McpHttpClient::new(&origin, None, false).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let mut snap_out = Vec::new();
@@ -1829,6 +1710,10 @@ mod tests {
         let snap_text = String::from_utf8(snap_out).unwrap();
         assert_eq!(snap_text.lines().count(), 1);
         assert!(snap_text.contains("\"camera_id\":\"cam-1\""));
+        let calls = search_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["level"], "debug");
+        assert_eq!(calls[0]["camera"], "cam-1");
         assert_eq!(
             *applied_filters.lock().unwrap(),
             vec!["retina=trace", "info,keeppeek=debug"]
@@ -1837,12 +1722,18 @@ mod tests {
     }
 
     #[test]
-    fn logs_command_streams_sse_and_restores_base_filter() {
+    fn logs_command_follows_via_search_logs_cursor_and_restores_base_filter() {
         let applied_filters = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (origin, server) = spawn_mock_logs_server(4, applied_filters.clone());
-        let client = McpHttpClient::new(&origin, None, false).unwrap();
+        let search_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let mut sse_out = Vec::new();
+        let (origin, server) = spawn_mock_logs_server(
+            5,
+            applied_filters.clone(),
+            search_calls.clone(),
+            Some(stop.clone()),
+        );
+        let client = McpHttpClient::new(&origin, None, false).unwrap();
+        let mut follow_out = Vec::new();
         execute_logs_command(
             &client,
             &LogsCommandOptions {
@@ -1856,12 +1747,17 @@ mod tests {
             },
             &stop,
             false,
-            &mut sse_out,
+            &mut follow_out,
         )
         .unwrap();
-        let sse_text = String::from_utf8(sse_out).unwrap();
-        assert_eq!(sse_text.lines().count(), 1);
-        assert!(sse_text.contains("\"describe ok\""));
+        let follow_text = String::from_utf8(follow_out).unwrap();
+        assert_eq!(follow_text.lines().count(), 2);
+        assert!(follow_text.contains("\"describe ok\""));
+        assert!(follow_text.contains("\"play ok\""));
+        let calls = search_calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].get("since_sequence").is_none());
+        assert_eq!(calls[1]["since_sequence"], 10);
         assert_eq!(
             *applied_filters.lock().unwrap(),
             vec!["keeppeek::rtsp=trace", "info,keeppeek=debug"]
@@ -2039,25 +1935,25 @@ mod tests {
     }
 
     #[test]
-    fn stream_sse_logs_accounts_for_newline_and_discards_overflow_cleanly() {
-        let (_, _, ok_sse) = sample_log_fixture();
-        let matcher = LogFilterMatcher::from_options(&LogsCommandOptions {
-            level: None,
-            target: None,
-            camera: None,
-            query: None,
-            filter: None,
-            follow: true,
-            limit: 10,
-        });
-        let stop = AtomicBool::new(false);
-        let half = "x".repeat(MAX_SSE_DATA_BYTES / 2);
-        let payload = format!("event: log\ndata: {half}\ndata: {half}\ndata: tail\n\n{ok_sse}");
-        let mut cursor = io::Cursor::new(payload.into_bytes());
-        let mut out = Vec::new();
-        stream_sse_logs(&mut cursor, &matcher, &mut out, &stop).unwrap();
-        let rendered = String::from_utf8(out).unwrap();
-        assert_eq!(rendered.lines().count(), 1);
-        assert!(rendered.contains("\"describe ok\""));
+    fn build_search_logs_args_maps_filters_and_clamps_limit() {
+        let args = build_search_logs_args(
+            &LogsCommandOptions {
+                level: Some(LogLevel::Warn),
+                target: Some("rtsp".to_owned()),
+                camera: Some("cam-1".to_owned()),
+                query: Some("timeout".to_owned()),
+                filter: None,
+                follow: true,
+                limit: 500,
+            },
+            Some(42),
+            500,
+        );
+        assert_eq!(args["level"], "warn");
+        assert_eq!(args["target"], "rtsp");
+        assert_eq!(args["camera"], "cam-1");
+        assert_eq!(args["query"], "timeout");
+        assert_eq!(args["since_sequence"], 42);
+        assert_eq!(args["limit"], MAX_SEARCH_LOG_LIMIT);
     }
 }

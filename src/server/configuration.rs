@@ -522,6 +522,9 @@ fn apply_configuration_plan_as(
     let result = activate_committed_plan(state, &stored, &candidate.path);
     drop(configuration_update);
     super::expire_api_sessions(state);
+    if result.is_ok() {
+        state.bump_capabilities_revision();
+    }
     result
 }
 
@@ -2608,7 +2611,7 @@ fn configuration_error(
     issues: Vec<proto::ConfigurationIssue>,
 ) -> ControlCommandError {
     ControlCommandError::new(error_code, 409, message).with_detail(prost_types::Any {
-        type_url: "type.keeppeek.dev/configuration-error.v1".to_owned(),
+        type_url: "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError".to_owned(),
         value: proto::ConfigurationError {
             code: code as i32,
             current_configuration_revision: current_revision.to_owned(),

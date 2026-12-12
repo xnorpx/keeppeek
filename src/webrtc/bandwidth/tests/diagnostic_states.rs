@@ -163,10 +163,10 @@ fn live_quality_distinguishes_unknown_zero_and_explicit_or_fixed_intent() {
     fixture.advance(200, false);
     phase(&fixture, Reason::Manual, "sub", "main");
     assert_eq!(snapshot(&fixture, 0).allocated_bitrate_bps, None);
-    fixture.subscribe_fixed_data(0, StreamKind::Main).unwrap();
-    let fixed = snapshot(&fixture, 1);
-    assert_eq!(fixed.selection_reason, Reason::FixedDelivery as i32);
-    assert_eq!(fixed.allocated_bitrate_bps, None);
+    let error = fixture
+        .subscribe_fixed_data(0, StreamKind::Main)
+        .unwrap_err();
+    assert_eq!(error.code, crate::api::proto::ErrorCode::InvalidRequest);
     fixture.close();
     let mut only_sub = SharedFixture::with_variants(&[(StreamQuality::Auto, false, true)]);
     only_sub.prime();

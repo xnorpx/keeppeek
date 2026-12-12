@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Literal
 
 from detection_pipeline import (
-    CodecName,
     Detect,
     DetectionPipeline,
+    EncodedFrame,
     ServiceError,
     UltralyticsDetector,
     fake_detection,
@@ -169,10 +169,10 @@ async def run_service(config: ServiceConfig) -> None:
     active_client: KeepPeekClient | None = None
     generation = 1
 
-    def handle_frame(frame: pb.VideoDataFrame, codec: CodecName, frame_generation: int) -> None:
+    def handle_frame(frame: EncodedFrame) -> None:
         current = pipeline
         if current is not None:
-            current.submit_fragment(frame, codec, frame_generation)
+            current.submit_frame(frame)
 
     async def publish(event: pb.Event, event_generation: int) -> None:
         client = active_client

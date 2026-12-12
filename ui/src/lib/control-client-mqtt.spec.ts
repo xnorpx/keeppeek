@@ -1,7 +1,15 @@
-import { create, type JsonObject } from '@bufbuild/protobuf';
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 import { MqttControlClient } from './control-client-mqtt';
-import { StateEntrySchema, StateStoreResultSchema, type Ok, type Request } from './proto/webrtc_pb';
+import {
+	MqttConfigurationViewSchema,
+	MqttIntegrationResultSchema,
+	MqttRuntimeStatusSchema,
+	MqttSettingsSnapshotSchema,
+	MqttTestResultSchema,
+	type Ok,
+	type Request
+} from './proto/webrtc_pb';
 import type { MqttIntegration, MqttSettingsUpdate, MqttTestResult } from './integrations';
 
 const integration: MqttIntegration = {
@@ -39,24 +47,77 @@ const integration: MqttIntegration = {
 	configuration_revision: '7'
 };
 
-function stateResult(
-	key: string,
-	schema: string,
-	value: JsonObject,
-	revision = 7n
-): NonNullable<Ok['result']> {
+function settingsResult(state: MqttIntegration, revision = 7n): NonNullable<Ok['result']> {
 	return {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
+		case: 'mqttIntegrationResult',
+		value: create(MqttIntegrationResultSchema, {
 			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.integrations.mqtt',
-					key,
-					schema,
-					value,
+				case: 'settings',
+				value: create(MqttSettingsSnapshotSchema, {
 					revision,
-					ownerId: 'server'
+					configuration: create(MqttConfigurationViewSchema, {
+						enabled: state.configuration.enabled,
+						brokerUrl: state.configuration.broker_url,
+						clientId: state.configuration.client_id,
+						instanceId: state.configuration.instance_id,
+						forwarderId: state.configuration.forwarder_id,
+						topicPrefix: state.configuration.topic_prefix,
+						...(state.configuration.username === null
+							? {}
+							: { username: state.configuration.username }),
+						passwordConfigured: state.configuration.password_configured,
+						...(state.configuration.tls_ca_path === null
+							? {}
+							: { tlsCaPath: state.configuration.tls_ca_path }),
+						qos: state.configuration.qos,
+						retainEvents: state.configuration.retain_events,
+						retainHealth: state.configuration.retain_health,
+						outboxMaxMb: BigInt(state.configuration.outbox_max_mb),
+						retryMinMs: BigInt(state.configuration.retry_min_ms),
+						retryMaxMs: BigInt(state.configuration.retry_max_ms)
+					}),
+					status: create(MqttRuntimeStatusSchema, {
+						state: state.status.state,
+						enabled: state.status.enabled,
+						detail: state.status.detail,
+						...(state.status.connected_at_ms === null
+							? {}
+							: { connectedAtMs: BigInt(state.status.connected_at_ms) }),
+						...(state.status.last_received_at_ms === null
+							? {}
+							: { lastReceivedAtMs: BigInt(state.status.last_received_at_ms) }),
+						...(state.status.last_delivered_at_ms === null
+							? {}
+							: { lastDeliveredAtMs: BigInt(state.status.last_delivered_at_ms) }),
+						pendingItems: BigInt(state.status.pending_items),
+						pendingBytes: BigInt(state.status.pending_bytes),
+						...(state.status.oldest_unacknowledged_timestamp_ms === null
+							? {}
+							: {
+									oldestUnacknowledgedTimestampMs: BigInt(
+										state.status.oldest_unacknowledged_timestamp_ms
+									)
+								}),
+						retryCount: BigInt(state.status.retry_count),
+						duplicateCount: BigInt(state.status.duplicate_count),
+						outboxLimitBytes: BigInt(state.status.outbox_limit_bytes)
+					})
+				})
+			}
+		})
+	};
+}
+
+function protoTestResult(result: MqttTestResult): NonNullable<Ok['result']> {
+	return {
+		case: 'mqttIntegrationResult',
+		value: create(MqttIntegrationResultSchema, {
+			result: {
+				case: 'testResult',
+				value: create(MqttTestResultSchema, {
+					ok: result.ok,
+					...(result.kind === null ? {} : { kind: result.kind }),
+					detail: result.detail
 				})
 			}
 		})
@@ -64,13 +125,12 @@ function stateResult(
 }
 
 describe('MQTT control client', () => {
-	it('gets, updates, and tests MQTT through StateStore without reflecting a password', async () => {
-		const { configuration_revision: _revision, ...state } = integration;
+	it('gets, updates, and tests MQTT without reflecting a password', async () => {
 		const testResult: MqttTestResult = { ok: true, kind: null, detail: 'Connected.' };
 		const responses: NonNullable<Ok['result']>[] = [
-			stateResult('configuration', 'keeppeek.mqtt-configuration.v1', state, 7n),
-			stateResult('configuration', 'keeppeek.mqtt-configuration.v1', state, 8n),
-			stateResult('test', 'keeppeek.mqtt-test-result.v1', testResult, 8n)
+			settingsResult(integration, 7n),
+			settingsResult(integration, 8n),
+			protoTestResult(testResult)
 		];
 		const sent: Request['command'][] = [];
 		const client = new MqttControlClient(async (command) => {
@@ -89,22 +149,19 @@ describe('MQTT control client', () => {
 		await expect(client.test(update)).resolves.toEqual(testResult);
 
 		expect(sent.map((command) => command.case)).toEqual([
-			'stateStoreCommand',
-			'stateStoreCommand',
-			'stateStoreCommand'
+			'mqttIntegrationCommand',
+			'mqttIntegrationCommand',
+			'mqttIntegrationCommand'
 		]);
 		const updateCommand = sent[1];
-		expect(updateCommand.case).toBe('stateStoreCommand');
-		if (updateCommand.case !== 'stateStoreCommand' || updateCommand.value.action.case !== 'put') {
-			throw new Error('expected MQTT StateStore put command');
+		if (
+			updateCommand.case !== 'mqttIntegrationCommand' ||
+			updateCommand.value.action.case !== 'update'
+		) {
+			throw new Error('expected MQTT update command');
 		}
-		expect(updateCommand.value.action.value).toMatchObject({
-			namespace: 'keeppeek.integrations.mqtt',
-			key: 'configuration',
-			schema: 'keeppeek.mqtt-configuration.v1',
-			expectedRevision: 7n
-		});
-		expect(updateCommand.value.action.value.value?.password).toBe('write-only-secret');
+		expect(updateCommand.value.action.value.expectedRevision).toBe(7n);
+		expect(updateCommand.value.action.value.settings?.password).toBe('write-only-secret');
 		expect(JSON.stringify(saved)).not.toContain('write-only-secret');
 	});
 });

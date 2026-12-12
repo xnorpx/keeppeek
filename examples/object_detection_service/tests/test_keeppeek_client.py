@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import struct
 from datetime import UTC, datetime
 
 import pytest
@@ -14,24 +15,18 @@ from keeppeek_client import (
     KeepPeekClient,
     LiveEventAssembler,
     LiveEventDelivery,
-    MediaConfigurationTracker,
     ProtocolError,
     RequestRejectedError,
     decode_session_body,
     read_stream_limited,
 )
-
-
-def media_delivery(codec: str = "h264", revision: int = 1) -> pb.MediaDataDelivery:
-    return pb.MediaDataDelivery(
-        stream_binding_id="media:detector",
-        channel=pb.DATA_CHANNEL_KIND_RELIABLE_DATA,
-        codec=pb.CodecDescriptor(name=codec),
-        format=pb.MediaDataFormat(
-            video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"config")
-        ),
-        configuration_revision=revision,
-    )
+from rtp_video import (
+    DD_EXTENSION_ID,
+    DD_EXTENSION_URI,
+    DependencyDescriptor,
+    RtpVideoAssembler,
+    extract_dd_from_rtp,
+)
 
 
 def test_session_response_reader_enforces_byte_limit() -> None:
@@ -69,62 +64,107 @@ def test_loopback_client_needs_no_secret_but_remote_clients_require_one() -> Non
         KeepPeekClient("https://keeppeek.example", "", "camera-1", "sub", 1, lambda *_: None)
 
 
-def test_media_configuration_tracker_applies_ordered_codec_updates() -> None:
-    tracker = MediaConfigurationTracker()
-    initial = tracker.initialize(media_delivery())
-    assert initial.codec == "h264"
-    assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=1)
-        )
-        == "h264"
+def test_client_offer_advertises_h265_and_dependency_descriptor_extmap() -> None:
+    async def scenario() -> None:
+        client = KeepPeekClient("http://127.0.0.1:8081", "", "camera-1", "sub", 1, lambda *_: None)
+        try:
+            offer = await client._peer.createOffer()
+            assert "H265/90000" in offer.sdp
+            assert DD_EXTENSION_URI in offer.sdp
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None:
+    def make_rtp_with_dd(ext_id: int, dd_bytes: bytes, seq: int = 10, ts: int = 9000) -> bytes:
+        ext_len_padded = (len(dd_bytes) + 1 + 3) // 4 * 4
+        ext_hdr = bytes([(ext_id << 4) | (len(dd_bytes) - 1)]) + dd_bytes
+        ext_hdr = ext_hdr.ljust(ext_len_padded, b"\x00")
+        rtp_hdr = struct.pack("!BBHLL", 0x90, 96, seq, ts, 0x12345678)
+        ext_prefix = struct.pack("!HH", 0xBEDE, ext_len_padded // 4)
+        return rtp_hdr + ext_prefix + ext_hdr + b"\x65\x88"
+
+    key_dd_pkt = make_rtp_with_dd(
+        DD_EXTENSION_ID,
+        bytes([0x80, 0xFF, 0xFF, 0x80, 0x00, 0x3F, 0x40, 0x00]),
+    )
+    key_dd = extract_dd_from_rtp(key_dd_pkt, DD_EXTENSION_ID)
+    assert key_dd == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=False,
+        is_keyframe=True,
+        frame_number=65_535,
+    )
+    end_dd_pkt = make_rtp_with_dd(DD_EXTENSION_ID, bytes([0x41, 0x00, 0x00]))
+    end_dd = extract_dd_from_rtp(end_dd_pkt, DD_EXTENSION_ID)
+    assert end_dd == DependencyDescriptor(
+        start_of_frame=False,
+        end_of_frame=True,
+        is_keyframe=False,
+        frame_number=0,
     )
 
-    updated = tracker.apply(
-        pb.MediaDataConfiguration(
-            stream_binding_id="media:detector",
-            codec=pb.CodecDescriptor(name="h265"),
-            format=pb.MediaDataFormat(
-                video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"hvcC")
-            ),
-            configuration_revision=2,
-        )
-    )
-
-    assert updated.codec == "h265"
+    h264 = RtpVideoAssembler()
+    t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
     assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=2)
-        )
-        == "h265"
-    )
-    assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=1)
+        h264.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=1,
+            timestamp_90khz=0,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 0),
+            codec="h264",
+            received_at=t0,
+            generation=2,
         )
         is None
     )
+    f0 = h264.push(
+        payload=b"\x65\x88\x80",
+        sequence_number=2,
+        timestamp_90khz=0,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 0),
+        codec="h264",
+        received_at=t0,
+        generation=2,
+    )
+    assert f0 is not None
+    assert f0.key_frame is True
+    assert f0.frame_number == 0
+    assert f0.generation == 2
+    assert f0.payload == b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x65\x88\x80"
 
-
-def test_media_configuration_tracker_rejects_incomplete_and_stale_updates() -> None:
-    tracker = MediaConfigurationTracker()
-    invalid = media_delivery()
-    invalid.format.video.decoder_config = b""
-    with pytest.raises(ProtocolError, match="non-decodable"):
-        tracker.initialize(invalid)
-
-    tracker.initialize(media_delivery())
-    with pytest.raises(ProtocolError, match="did not increase"):
-        tracker.apply(
-            pb.MediaDataConfiguration(
-                stream_binding_id="media:detector",
-                codec=pb.CodecDescriptor(name="h264"),
-                format=pb.MediaDataFormat(
-                    video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"config")
-                ),
-                configuration_revision=1,
-            )
+    h265 = RtpVideoAssembler()
+    assert (
+        h265.push(
+            payload=bytes([(49 << 1), 0x01, 0x80 | 19, 0xAA]),
+            sequence_number=10,
+            timestamp_90khz=3000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 7),
+            codec="h265",
+            received_at=t0,
+            generation=1,
         )
+        is None
+    )
+    f1 = h265.push(
+        payload=bytes([(49 << 1), 0x01, 0x40 | 19, 0xBB]),
+        sequence_number=11,
+        timestamp_90khz=3000,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 7),
+        codec="h265",
+        received_at=t0,
+        generation=1,
+    )
+    assert f1 is not None
+    assert f1.key_frame is True
+    assert f1.frame_number == 7
+    assert f1.payload == bytes([0, 0, 0, 1, 19 << 1, 0x01, 0xAA, 0xBB])
 
 
 def test_atomic_event_publisher_chunks_once_and_retries_the_durable_commit() -> None:

@@ -23,7 +23,19 @@ import {
 	TimelapseSampleDeliverySchema,
 	TimelapseSampleEndSchema,
 	TimelapseSampleSchema,
+	CoverageWindowSchema,
+	RecordingCoverageResultSchema,
+	RecordingCoverageStorageSchema,
+	RecordingCoverageTotalsSchema,
+	ReportingAuditResultSchema,
+	ReportingGrantResultSchema,
+	ReportingResultSchema,
+	ReportingStatusResultSchema,
+	type GetRecordingCoverage,
 	type PlanTimelapse,
+	type RecordingCoverageResult,
+	type ReportingCommand,
+	type ReportingResult,
 	type UsageReportingCommand,
 	type UsageReportingResult,
 	type McpAccessCommand,
@@ -140,8 +152,13 @@ import {
 	HealthTotalsSnapshotSchema,
 	LiveAudioTimingSchema,
 	LogBufferStatsSchema,
+	LogEntrySchema,
+	LogSnapshotResultSchema,
+	LogStreamEventSchema,
 	LoadHealthSnapshotSchema,
 	LoggingSettingsResultSchema,
+	MetricsSnapshotResultSchema,
+	SubscribeLogsResultSchema,
 	MediaKind,
 	MotionDetectionResultSchema,
 	MessageSchema,
@@ -187,6 +204,22 @@ import {
 	SourceSessionSchema,
 	MediaStreamCapabilitySchema,
 	MediaVariantCapabilitySchema,
+	MqttConfigurationViewSchema,
+	MqttIntegrationResultSchema,
+	MqttRuntimeStatusSchema,
+	MqttSettingsSnapshotSchema,
+	MqttTestResultSchema,
+	NotificationRuleConflictErrorSchema,
+	PeekLayoutAudienceSchema,
+	PeekLayoutRegistrySchema,
+	PeekLayoutResultSchema,
+	PeekLayoutSchema,
+	PeekLayoutScope as ProtoPeekLayoutScope,
+	PeekLayoutTileSchema,
+	PeekWallDisplaySchema,
+	PeekWallMediaFit,
+	PeekWallStreamingMode,
+	PeekWallTileShape,
 	StoredMediaDeliverySchema,
 	StoredMediaQueryDeliverySchema,
 	StoredMediaQueryEndSchema,
@@ -221,6 +254,7 @@ import {
 	type Ok,
 	type ExportJob,
 	type ConfigurationResult as ProtoConfigurationResult,
+	type PeekLayoutRegistry as ProtoPeekLayoutRegistry,
 	type StoredMediaState,
 	type SubscribeMedia,
 	type SubscriptionResult
@@ -537,6 +571,37 @@ export type MockControlPeerOptions = {
 		command: UsageReportingCommand
 	) => UsageReportingResult | Promise<UsageReportingResult>;
 	onMcpAccessCommand?: (command: McpAccessCommand) => McpAccessResult | Promise<McpAccessResult>;
+	metricsSnapshot?: string | (() => string | Promise<string>);
+	metricsSnapshotError?: string | (() => string | null | undefined);
+	logSnapshot?: () => {
+		entries: Array<{
+			sequence: bigint;
+			timestampMs: bigint;
+			level: string;
+			target: string;
+			message: string;
+			fields?: JsonObject;
+		}>;
+		oldestSequence?: bigint;
+		newestSequence?: bigint;
+		truncated?: boolean;
+		generation?: string;
+		activeStreams?: bigint;
+	};
+	logStreamEvents?: readonly {
+		sequence: bigint;
+		timestampMs: bigint;
+		level: string;
+		target: string;
+		message: string;
+		fields?: JsonObject;
+	}[];
+	recordingCoverage?: (
+		query: GetRecordingCoverage
+	) => RecordingCoverageResult | Promise<RecordingCoverageResult>;
+	onReportingCommand?: (
+		command: ReportingCommand
+	) => ReportingResult | { error: string } | Promise<ReportingResult | { error: string }>;
 	timelapsePlan?: (request: PlanTimelapse) => {
 		samples: Array<{
 			index: number;
@@ -611,7 +676,7 @@ function encodedConfigurationError(
 						message,
 						details: [
 							create(AnySchema, {
-								typeUrl: 'type.keeppeek.dev/configuration-error.v1',
+								typeUrl: 'type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError',
 								value: toBinary(ConfigurationErrorSchema, detail)
 							})
 						]
@@ -633,29 +698,176 @@ function encodedConfigurationResult(
 	});
 }
 
-function encodedMqttState(
-	requestId: bigint,
-	integration: MqttIntegration,
-	key: string,
-	schema: string
-): number[] {
-	const { configuration_revision: revision, ...value } = integration;
+function encodedMqttState(requestId: bigint, integration: MqttIntegration): number[] {
 	return encodedOk(requestId, {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
+		case: 'mqttIntegrationResult',
+		value: create(MqttIntegrationResultSchema, {
 			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.integrations.mqtt',
-					key,
-					schema,
-					value,
-					revision: BigInt(revision),
-					ownerId: 'server'
+				case: 'settings',
+				value: create(MqttSettingsSnapshotSchema, {
+					revision: BigInt(integration.configuration_revision),
+					configuration: create(MqttConfigurationViewSchema, {
+						enabled: integration.configuration.enabled,
+						brokerUrl: integration.configuration.broker_url,
+						clientId: integration.configuration.client_id,
+						instanceId: integration.configuration.instance_id,
+						forwarderId: integration.configuration.forwarder_id,
+						topicPrefix: integration.configuration.topic_prefix,
+						...(integration.configuration.username === null
+							? {}
+							: { username: integration.configuration.username }),
+						passwordConfigured: integration.configuration.password_configured,
+						...(integration.configuration.tls_ca_path === null
+							? {}
+							: { tlsCaPath: integration.configuration.tls_ca_path }),
+						qos: integration.configuration.qos,
+						retainEvents: integration.configuration.retain_events,
+						retainHealth: integration.configuration.retain_health,
+						outboxMaxMb: BigInt(integration.configuration.outbox_max_mb),
+						retryMinMs: BigInt(integration.configuration.retry_min_ms),
+						retryMaxMs: BigInt(integration.configuration.retry_max_ms)
+					}),
+					status: create(MqttRuntimeStatusSchema, {
+						state: integration.status.state,
+						enabled: integration.status.enabled,
+						detail: integration.status.detail,
+						...(integration.status.connected_at_ms === null
+							? {}
+							: { connectedAtMs: BigInt(integration.status.connected_at_ms) }),
+						...(integration.status.last_received_at_ms === null
+							? {}
+							: { lastReceivedAtMs: BigInt(integration.status.last_received_at_ms) }),
+						...(integration.status.last_delivered_at_ms === null
+							? {}
+							: { lastDeliveredAtMs: BigInt(integration.status.last_delivered_at_ms) }),
+						pendingItems: BigInt(integration.status.pending_items),
+						pendingBytes: BigInt(integration.status.pending_bytes),
+						...(integration.status.oldest_unacknowledged_timestamp_ms === null
+							? {}
+							: {
+									oldestUnacknowledgedTimestampMs: BigInt(
+										integration.status.oldest_unacknowledged_timestamp_ms
+									)
+								}),
+						retryCount: BigInt(integration.status.retry_count),
+						duplicateCount: BigInt(integration.status.duplicate_count),
+						outboxLimitBytes: BigInt(integration.status.outbox_limit_bytes)
+					})
 				})
 			}
 		})
 	});
+}
+
+function peekLayoutRegistryToProto(value: JsonObject): ProtoPeekLayoutRegistry {
+	const layouts = Array.isArray(value.layouts) ? (value.layouts as JsonObject[]) : [];
+	return create(PeekLayoutRegistrySchema, {
+		schemaVersion: Number(value.schema_version ?? 1),
+		activeLayoutId: String(value.active_layout_id ?? 'default'),
+		layouts: layouts.map((layout) => {
+			const audience = (layout.audience as JsonObject | undefined) ?? {
+				everyone: layout.scope === 'shared',
+				credential_ids: []
+			};
+			const display = layout.display as JsonObject | undefined;
+			const tiles = Array.isArray(layout.tiles) ? (layout.tiles as JsonObject[]) : [];
+			return create(PeekLayoutSchema, {
+				id: String(layout.id ?? ''),
+				name: String(layout.name ?? ''),
+				scope:
+					layout.scope === 'shared' ? ProtoPeekLayoutScope.SHARED : ProtoPeekLayoutScope.PRIVATE,
+				ownerId: String(layout.owner_id ?? 'server'),
+				audience: create(PeekLayoutAudienceSchema, {
+					everyone: Boolean(audience.everyone),
+					credentialIds: Array.isArray(audience.credential_ids)
+						? audience.credential_ids.map(String)
+						: []
+				}),
+				activityFocus: Boolean(layout.activity_focus),
+				...(display
+					? {
+							display: create(PeekWallDisplaySchema, {
+								version: Number(display.version ?? 1),
+								tileShape:
+									display.tile_shape === '4:3'
+										? PeekWallTileShape.STANDARD
+										: display.tile_shape === 'native'
+											? PeekWallTileShape.NATIVE
+											: PeekWallTileShape.WIDESCREEN,
+								mediaFit:
+									display.media_fit === 'cover' ? PeekWallMediaFit.COVER : PeekWallMediaFit.CONTAIN,
+								streamingMode:
+									display.streaming_mode === 'continuous'
+										? PeekWallStreamingMode.CONTINUOUS
+										: PeekWallStreamingMode.SMART,
+								streamLimit: Number(display.stream_limit ?? 12),
+								keepAwake: Boolean(display.keep_awake),
+								gapPx: Number(display.gap_px ?? 10),
+								cornerRadiusPx: Number(display.corner_radius_px ?? 10)
+							})
+						}
+					: {}),
+				tiles: tiles.map((tile) =>
+					create(PeekLayoutTileSchema, {
+						cameraId: String(tile.camera_id ?? ''),
+						column: Number(tile.column ?? 1),
+						row: Number(tile.row ?? 1),
+						columnSpan: Number(tile.column_span ?? 1),
+						rowSpan: Number(tile.row_span ?? 1),
+						pinned: Boolean(tile.pinned)
+					})
+				)
+			});
+		})
+	});
+}
+
+function peekLayoutRegistryFromProto(registry: ProtoPeekLayoutRegistry): JsonObject {
+	return {
+		schema_version: registry.schemaVersion,
+		active_layout_id: registry.activeLayoutId,
+		layouts: registry.layouts.map((layout) => ({
+			id: layout.id,
+			name: layout.name,
+			scope: layout.scope === ProtoPeekLayoutScope.SHARED ? 'shared' : 'private',
+			owner_id: layout.ownerId,
+			audience: {
+				everyone: layout.audience?.everyone ?? false,
+				credential_ids: [...(layout.audience?.credentialIds ?? [])]
+			},
+			activity_focus: layout.activityFocus,
+			...(layout.display
+				? {
+						display: {
+							version: layout.display.version,
+							tile_shape:
+								layout.display.tileShape === PeekWallTileShape.STANDARD
+									? '4:3'
+									: layout.display.tileShape === PeekWallTileShape.NATIVE
+										? 'native'
+										: '16:9',
+							media_fit: layout.display.mediaFit === PeekWallMediaFit.COVER ? 'cover' : 'contain',
+							streaming_mode:
+								layout.display.streamingMode === PeekWallStreamingMode.CONTINUOUS
+									? 'continuous'
+									: 'smart',
+							stream_limit: layout.display.streamLimit,
+							keep_awake: layout.display.keepAwake,
+							gap_px: layout.display.gapPx,
+							corner_radius_px: layout.display.cornerRadiusPx
+						}
+					}
+				: {}),
+			tiles: layout.tiles.map((tile) => ({
+				camera_id: tile.cameraId,
+				column: tile.column,
+				row: tile.row,
+				column_span: tile.columnSpan,
+				row_span: tile.rowSpan,
+				pinned: tile.pinned
+			}))
+		}))
+	};
 }
 
 function encodedPeekLayoutState(
@@ -665,19 +877,11 @@ function encodedPeekLayoutState(
 	ownerId: string
 ): number[] {
 	return encodedOk(requestId, {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
-			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.peek-layouts',
-					key: 'registry',
-					schema: 'keeppeek.peek-layout-registry.v1',
-					value,
-					revision,
-					ownerId
-				})
-			}
+		case: 'peekLayoutResult',
+		value: create(PeekLayoutResultSchema, {
+			revision,
+			registry: peekLayoutRegistryToProto(value),
+			ownerId
 		})
 	});
 }
@@ -830,21 +1034,18 @@ function encodedPeekLayoutConflict(requestId: bigint, currentRevision: bigint): 
 
 function encodedMqttTest(
 	requestId: bigint,
-	integration: MqttIntegration | undefined,
+	_integration: MqttIntegration | undefined,
 	result: MqttTestResult
 ): number[] {
 	return encodedOk(requestId, {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
+		case: 'mqttIntegrationResult',
+		value: create(MqttIntegrationResultSchema, {
 			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.integrations.mqtt',
-					key: 'test',
-					schema: 'keeppeek.mqtt-test-result.v1',
-					value: result,
-					revision: BigInt(integration?.configuration_revision ?? '1'),
-					ownerId: 'server'
+				case: 'testResult',
+				value: create(MqttTestResultSchema, {
+					ok: result.ok,
+					...(result.kind === null ? {} : { kind: result.kind }),
+					detail: result.detail
 				})
 			}
 		})
@@ -868,11 +1069,12 @@ function encodedNotificationConflict(
 						message: 'notification rule revision conflict',
 						details: [
 							create(AnySchema, {
-								typeUrl: 'type.keeppeek.dev/notification-rule-conflict.v1',
-								value: new TextEncoder().encode(
-									JSON.stringify({
-										active_revision: Number(activeRevision),
-										draft_revision: Number(draftRevision)
+								typeUrl: 'type.googleapis.com/keeppeek.webrtc.v1.NotificationRuleConflictError',
+								value: toBinary(
+									NotificationRuleConflictErrorSchema,
+									create(NotificationRuleConflictErrorSchema, {
+										activeRevision,
+										draftRevision
 									})
 								)
 							})
@@ -1117,6 +1319,7 @@ export async function mockControlPeer(
 	let discoveryComplete = false;
 	let discoveryCancelled = false;
 	const pendingDataMessages: number[][] = [];
+	const pendingControlNotifications: number[][] = [];
 	const storedCursors = new Map<string, StoredMediaState>();
 	const storedTimelineGates = [...(options.storedTimelineGates ?? [])];
 	const eventSearchGates = [...(options.eventSearchGates ?? [])];
@@ -1226,6 +1429,9 @@ export async function mockControlPeer(
 		})
 	];
 	await page.exposeFunction('takeKeepPeekData', () => pendingDataMessages.splice(0));
+	await page.exposeFunction('takeKeepPeekNotifications', () =>
+		pendingControlNotifications.splice(0)
+	);
 	await page.exposeFunction('getKeepPeekCapabilities', () =>
 		encodedCapabilities(
 			currentCameras,
@@ -1454,7 +1660,11 @@ export async function mockControlPeer(
 					runtimeProfileRevisions[action.value.keyPrefix] ?? 0n
 				);
 			}
-			if (action.case === 'get' && action.value.namespace === 'keeppeek.peek-layouts') {
+			return encodedError(request.requestId, 'unsupported state store request');
+		}
+		if (request.command.case === 'peekLayoutCommand') {
+			const action = request.command.value.action;
+			if (action.case === 'get') {
 				requests.peekLayoutReads += 1;
 				await peekLayoutGetGates.shift();
 				if (!peekLayoutRegistry) {
@@ -1467,7 +1677,7 @@ export async function mockControlPeer(
 					accessSessions[0]!.principalId
 				);
 			}
-			if (action.case === 'put' && action.value.namespace === 'keeppeek.peek-layouts') {
+			if (action.case === 'save') {
 				await options.peekLayoutSaveGate;
 				if (options.peekLayoutSaveError) {
 					return encodedError(request.requestId, options.peekLayoutSaveError);
@@ -1478,10 +1688,10 @@ export async function mockControlPeer(
 				if (action.value.expectedRevision !== peekLayoutRevision) {
 					return encodedPeekLayoutConflict(request.requestId, peekLayoutRevision);
 				}
-				if (!action.value.value) {
+				if (!action.value.registry) {
 					return encodedError(request.requestId, 'Peek layout registry value is required');
 				}
-				peekLayoutRegistry = structuredClone(action.value.value);
+				peekLayoutRegistry = peekLayoutRegistryFromProto(action.value.registry);
 				requests.peekLayoutUpdates.push(structuredClone(peekLayoutRegistry));
 				peekLayoutRevision += 1n;
 				return encodedPeekLayoutState(
@@ -1491,24 +1701,41 @@ export async function mockControlPeer(
 					accessSessions[0]!.principalId
 				);
 			}
-			if (action.case === 'get' && action.value.namespace === 'keeppeek.integrations.mqtt') {
+			return encodedError(request.requestId, 'unsupported peek layout request');
+		}
+		if (request.command.case === 'mqttIntegrationCommand') {
+			const action = request.command.value.action;
+			if (action.case === 'get') {
 				mqttIntegration = mqttIntegrationSequence.shift() ?? mqttIntegration;
 				if (!mqttIntegration)
 					return encodedError(request.requestId, 'MQTT state is not configured');
-				return encodedMqttState(
-					request.requestId,
-					mqttIntegration,
-					'configuration',
-					'keeppeek.mqtt-configuration.v1'
-				);
+				return encodedMqttState(request.requestId, mqttIntegration);
 			}
-			if (action.case === 'put' && action.value.namespace === 'keeppeek.integrations.mqtt') {
-				const value = action.value.value as unknown as MqttSettingsUpdate;
+			if (action.case === 'update' || action.case === 'test') {
+				const input = action.value.settings;
+				if (!input) return encodedError(request.requestId, 'MQTT settings payload is required');
 				const update: MqttSettingsUpdate = {
-					...value,
-					expected_configuration_revision: action.value.expectedRevision?.toString()
+					enabled: input.enabled,
+					broker_url: input.brokerUrl,
+					client_id: input.clientId,
+					instance_id: input.instanceId,
+					forwarder_id: input.forwarderId,
+					topic_prefix: input.topicPrefix,
+					username: input.username ?? null,
+					...(input.password === undefined ? {} : { password: input.password }),
+					clear_password: input.clearPassword,
+					tls_ca_path: input.tlsCaPath ?? null,
+					qos: input.qos,
+					retain_events: input.retainEvents,
+					retain_health: input.retainHealth,
+					outbox_max_mb: Number(input.outboxMaxMb),
+					retry_min_ms: Number(input.retryMinMs),
+					retry_max_ms: Number(input.retryMaxMs),
+					...(action.case === 'update' && action.value.expectedRevision !== undefined
+						? { expected_configuration_revision: action.value.expectedRevision.toString() }
+						: {})
 				};
-				if (action.value.key === 'configuration') {
+				if (action.case === 'update') {
 					requests.mqttUpdates.push(update);
 					if (options.mqttUpdateError)
 						return encodedError(request.requestId, options.mqttUpdateError);
@@ -1525,24 +1752,17 @@ export async function mockControlPeer(
 					mqttIntegration = options.mqttUpdateResult ?? mqttIntegration;
 					if (!mqttIntegration)
 						return encodedError(request.requestId, 'MQTT update is not configured');
-					return encodedMqttState(
-						request.requestId,
-						mqttIntegration,
-						'configuration',
-						'keeppeek.mqtt-configuration.v1'
-					);
+					return encodedMqttState(request.requestId, mqttIntegration);
 				}
-				if (action.value.key === 'test') {
-					requests.mqttTests.push(update);
-					const result = options.mqttTestResult ?? {
-						ok: true,
-						kind: null,
-						detail: 'Connected and published a test status to the MQTT 5 broker.'
-					};
-					return encodedMqttTest(request.requestId, mqttIntegration, result);
-				}
+				requests.mqttTests.push(update);
+				const result = options.mqttTestResult ?? {
+					ok: true,
+					kind: null,
+					detail: 'Connected and published a test status to the MQTT 5 broker.'
+				};
+				return encodedMqttTest(request.requestId, mqttIntegration, result);
 			}
-			return encodedError(request.requestId, 'unsupported state store request');
+			return encodedError(request.requestId, 'unsupported MQTT request');
 		}
 		if (request.command.case === 'notificationRuleCommand') {
 			const action = request.command.value.action;
@@ -2683,8 +2903,164 @@ export async function mockControlPeer(
 				value: protoHealthSnapshot(health)
 			});
 		}
+		if (
+			request.command.case === 'healthCommand' &&
+			request.command.value.action.case === 'getMetrics'
+		) {
+			const err =
+				typeof options.metricsSnapshotError === 'function'
+					? options.metricsSnapshotError()
+					: options.metricsSnapshotError;
+			if (err) return encodedError(request.requestId, err);
+			const prometheusText =
+				typeof options.metricsSnapshot === 'function'
+					? await options.metricsSnapshot()
+					: (options.metricsSnapshot ?? 'keeppeek_server_info 1\n');
+			return encodedOk(request.requestId, {
+				case: 'metricsSnapshotResult',
+				value: create(MetricsSnapshotResultSchema, {
+					prometheusText,
+					generatedAtMs: BigInt(Date.now())
+				})
+			});
+		}
+		if (request.command.case === 'recordingCoverageCommand') {
+			if (request.command.value.action.case !== 'get') {
+				return encodedError(request.requestId, 'recordingCoverageCommand action is required');
+			}
+			const coverage = options.recordingCoverage
+				? await options.recordingCoverage(request.command.value.action.value)
+				: create(RecordingCoverageResultSchema, {
+						generatedAtMs: BigInt(Date.now()),
+						catalogAvailable: true,
+						catalogRevision: 1n,
+						window: create(CoverageWindowSchema, {
+							startMs: BigInt(Date.now() - 86_400_000),
+							endMs: BigInt(Date.now()),
+							minimumGapMs: 60_000n
+						}),
+						totals: create(RecordingCoverageTotalsSchema, { cameras: 0n }),
+						storage: create(RecordingCoverageStorageSchema, {
+							pressure: 'normal',
+							recordingState: 'active',
+							projectionAssumption: 'default'
+						}),
+						groups: [],
+						cameras: [],
+						findings: []
+					});
+			return encodedOk(request.requestId, {
+				case: 'recordingCoverageResult',
+				value: coverage
+			});
+		}
+		if (request.command.case === 'reportingCommand') {
+			if (options.onReportingCommand) {
+				const result = await options.onReportingCommand(request.command.value);
+				if ('error' in result) return encodedError(request.requestId, result.error);
+				return encodedOk(request.requestId, {
+					case: 'reportingResult',
+					value: result
+				});
+			}
+			const actionCase = request.command.value.action.case;
+			const fallbackResult =
+				actionCase === 'getStatus'
+					? create(ReportingResultSchema, {
+							result: {
+								case: 'status',
+								value: create(ReportingStatusResultSchema, { configured: false })
+							}
+						})
+					: actionCase === 'recordAudit'
+						? create(ReportingResultSchema, {
+								result: { case: 'audit', value: create(ReportingAuditResultSchema) }
+							})
+						: create(ReportingResultSchema, {
+								result: {
+									case: 'grant',
+									value: create(ReportingGrantResultSchema, {
+										id: 'mock-report-1',
+										grant: 'mock-grant-1',
+										expires: BigInt(Math.floor(Date.now() / 1000) + 300)
+									})
+								}
+							});
+			return encodedOk(request.requestId, {
+				case: 'reportingResult',
+				value: fallbackResult
+			});
+		}
 		if (request.command.case === 'loggingCommand') {
 			const action = request.command.value.action;
+			if (action.case === 'getSnapshot') {
+				const snap = options.logSnapshot?.() ?? { entries: [], truncated: false };
+				return encodedOk(request.requestId, {
+					case: 'logSnapshotResult',
+					value: create(LogSnapshotResultSchema, {
+						entries: snap.entries.map((entry) =>
+							create(LogEntrySchema, {
+								sequence: entry.sequence,
+								timestampMs: entry.timestampMs,
+								level: entry.level,
+								target: entry.target,
+								message: entry.message,
+								...(entry.fields ? { fields: entry.fields } : {})
+							})
+						),
+						...(snap.oldestSequence !== undefined ? { oldestSequence: snap.oldestSequence } : {}),
+						...(snap.newestSequence !== undefined ? { newestSequence: snap.newestSequence } : {}),
+						truncated: snap.truncated ?? false,
+						...(snap.generation !== undefined ? { generation: snap.generation } : {}),
+						stats: create(LogBufferStatsSchema, {
+							entryCount: BigInt(snap.entries.length),
+							byteCount: 256n,
+							maxEntries: 10_000n,
+							maxBytes: 8_388_608n,
+							activeStreams: snap.activeStreams ?? 1n,
+							maxStreams: 8n
+						})
+					})
+				});
+			}
+			if (action.case === 'subscribeLogs') {
+				for (const entry of options.logStreamEvents ?? []) {
+					const note = create(ControlEnvelopeSchema, {
+						message: {
+							case: 'notification',
+							value: create(NotificationSchema, {
+								event: {
+									case: 'logStreamEvent',
+									value: create(LogStreamEventSchema, {
+										event: {
+											case: 'entry',
+											value: create(LogEntrySchema, {
+												sequence: entry.sequence,
+												timestampMs: entry.timestampMs,
+												level: entry.level,
+												target: entry.target,
+												message: entry.message,
+												...(entry.fields ? { fields: entry.fields } : {})
+											})
+										}
+									})
+								}
+							})
+						}
+					});
+					pendingControlNotifications.push(Array.from(toBinary(ControlEnvelopeSchema, note)));
+				}
+				return encodedOk(request.requestId, {
+					case: 'subscribeLogsResult',
+					value: create(SubscribeLogsResultSchema, { replayTruncated: false })
+				});
+			}
+			if (action.case === 'unsubscribeLogs') {
+				return encodedOk(request.requestId, {
+					case: 'subscribeLogsResult',
+					value: create(SubscribeLogsResultSchema, { replayTruncated: false })
+				});
+			}
 			if (action.case === 'setFilter') {
 				requests.loggingFilters.push(action.value.filter);
 				if (action.value.filter.includes('verbose')) {
@@ -3357,6 +3733,7 @@ export async function mockControlPeer(
 		type ControlWindow = Window & {
 			handleKeepPeekControl(payload: number[]): Promise<number[]>;
 			takeKeepPeekData(): Promise<number[][]>;
+			takeKeepPeekNotifications(): Promise<number[][]>;
 			getKeepPeekCapabilities(): Promise<number[]>;
 			closeKeepPeekControl(): void;
 			pushKeepPeekCapabilities(payload: number[]): void;
@@ -3393,6 +3770,12 @@ export async function mockControlPeer(
 						const messages = await (window as unknown as ControlWindow).takeKeepPeekData();
 						for (const message of messages) {
 							this.deliver('reliable-data', Uint8Array.from(message).buffer);
+						}
+						const notifications = await (
+							window as unknown as ControlWindow
+						).takeKeepPeekNotifications();
+						for (const notification of notifications) {
+							this.receive(Uint8Array.from(notification).buffer);
 						}
 					});
 			}

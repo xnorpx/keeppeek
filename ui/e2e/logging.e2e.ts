@@ -6,74 +6,47 @@ import { mixedCameras } from './fixtures/peek';
 
 async function installLoggingMocks(
 	page: Page,
-	accessRole: 'administrator' | 'user' = 'administrator'
+	accessRole: 'administrator' | 'user' = 'administrator',
+	metricsErrorState: { message: string | null } = { message: null }
 ) {
-	await page.route('**/logs/snapshot', async (route) => {
-		await route.fulfill({
-			contentType: 'application/json',
-			body: JSON.stringify({
-				entries: [
-					{
-						sequence: 1,
-						timestamp_ms: Date.UTC(2026, 7, 12, 12, 0, 0),
-						level: 'error',
-						target: 'keeppeek::server',
-						message: 'camera rtsp://operator:camera-secret@192.168.2.44/live token=private-token',
-						fields: { path: '/Users/private-user/recordings' }
-					}
-				],
-				oldest_sequence: 1,
-				newest_sequence: 1,
-				truncated: false,
-				stats: {
-					entry_count: 1,
-					byte_count: 256,
-					evicted_entries: 0,
-					max_entries: 10_000,
-					max_bytes: 8_388_608,
-					active_streams: 1,
-					max_streams: 8
-				}
-			})
-		});
-	});
-	await page.route('**/metrics', async (route) => {
-		await route.fulfill({
-			contentType: 'text/plain',
-			body: 'keeppeek_server_info{host="keeppeek-private.local"} 1\n'
-		});
-	});
-	await page.route(
-		(url) => url.pathname === '/logs',
-		async (route) => {
-			const entries = [
-				{
-					sequence: 1,
-					timestamp_ms: Date.UTC(2026, 7, 12, 12, 0, 0),
-					level: 'info',
-					target: 'keeppeek::server',
-					message: 'server snapshot ready',
-					fields: {}
-				},
-				{
-					sequence: 2,
-					timestamp_ms: Date.UTC(2026, 7, 12, 12, 0, 1),
-					level: 'warn',
-					target: 'str0m',
-					message: 'live packet queue warning',
-					fields: { depth: 512 }
-				}
-			];
-			await route.fulfill({
-				contentType: 'text/event-stream',
-				body: entries
-					.map((entry) => `id: ${entry.sequence}\nevent: log\ndata: ${JSON.stringify(entry)}\n\n`)
-					.join('')
-			});
-		}
-	);
 	return mockControlPeer(page, {
 		accessRole,
+		metricsSnapshot: 'keeppeek_server_info{host="keeppeek-private.local"} 1\n',
+		metricsSnapshotError: () => metricsErrorState.message,
+		logSnapshot: () => ({
+			entries: [
+				{
+					sequence: 1n,
+					timestampMs: BigInt(Date.UTC(2026, 7, 12, 12, 0, 0)),
+					level: 'error',
+					target: 'keeppeek::server',
+					message: 'camera rtsp://operator:camera-secret@192.168.2.44/live token=private-token',
+					fields: { path: '/Users/private-user/recordings' }
+				}
+			],
+			oldestSequence: 1n,
+			newestSequence: 1n,
+			truncated: false,
+			activeStreams: 1n
+		}),
+		logStreamEvents: [
+			{
+				sequence: 1n,
+				timestampMs: BigInt(Date.UTC(2026, 7, 12, 12, 0, 0)),
+				level: 'info',
+				target: 'keeppeek::server',
+				message: 'server snapshot ready',
+				fields: {}
+			},
+			{
+				sequence: 2n,
+				timestampMs: BigInt(Date.UTC(2026, 7, 12, 12, 0, 1)),
+				level: 'warn',
+				target: 'str0m',
+				message: 'live packet queue warning',
+				fields: { depth: 512 }
+			}
+		],
 		runtimeConfiguration: {
 			host: '0.0.0.0',
 			port: 3000,
@@ -286,14 +259,8 @@ test('ordinary viewers cannot start a bug report from administrator routes', asy
 test('keeps the report and available diagnostics when metrics collection fails', async ({
 	page
 }) => {
-	await installLoggingMocks(page);
-	await page.route('**/metrics', (route) =>
-		route.fulfill({
-			status: 503,
-			contentType: 'text/plain',
-			body: 'upstream error private-response-canary'
-		})
-	);
+	const metricsErrorState = { message: 'upstream error private-response-canary' };
+	await installLoggingMocks(page, 'administrator', metricsErrorState);
 	await page.goto('/settings');
 	await page.getByRole('button', { name: 'Report a bug' }).click();
 	const dialog = page.getByRole('dialog');

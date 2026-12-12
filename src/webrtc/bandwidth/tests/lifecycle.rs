@@ -115,7 +115,13 @@ fn shared_feedback_rtp_audio_reserves_capacity_but_reliable_data_audio_does_not(
 #[test]
 fn shared_feedback_fixed_data_variant_change_fails_without_false_success_or_mutation() {
     let mut fixture = SharedFixture::new(&[StreamQuality::Auto]);
-    let first = fixture.subscribe_fixed_data(0, StreamKind::Main).unwrap();
+    let video_error = fixture
+        .subscribe_fixed_data(0, StreamKind::Main)
+        .expect_err("live video must reject ReliableData delivery");
+    assert_eq!(video_error.code, ErrorCode::InvalidRequest);
+    let first = fixture
+        .subscribe_fixed_audio_data(0, StreamKind::Main)
+        .unwrap();
     let before = fixture
         .media
         .control_notifications
@@ -124,11 +130,10 @@ fn shared_feedback_fixed_data_variant_change_fails_without_false_success_or_muta
         .collect::<Vec<_>>();
     let before_bytes = fixture.media.control_notification_bytes;
     let error = fixture
-        .subscribe_fixed_data(0, StreamKind::Sub)
-        .expect_err("a fixed data subscription falsely accepted a different variant");
-    assert_eq!(error.code, ErrorCode::Unavailable);
-    assert_eq!(fixture.active_stream(1), StreamKind::Main);
-    assert_eq!(fixture.media.tracks.len(), 2);
+        .subscribe_fixed_audio_data(0, StreamKind::Sub)
+        .expect_err("a fixed audio data subscription falsely accepted a different variant");
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(fixture.media.audio_tracks.len(), 1);
     assert_eq!(
         fixture
             .media
@@ -139,7 +144,9 @@ fn shared_feedback_fixed_data_variant_change_fails_without_false_success_or_muta
         before
     );
     assert_eq!(fixture.media.control_notification_bytes, before_bytes);
-    let repeated = fixture.subscribe_fixed_data(0, StreamKind::Main).unwrap();
+    let repeated = fixture
+        .subscribe_fixed_audio_data(0, StreamKind::Main)
+        .unwrap();
     assert_eq!(repeated.delivery, first.delivery);
     assert_eq!(repeated.selected_variant_id, "main");
     fixture.close();

@@ -1791,9 +1791,6 @@ export class LivePeer {
 			if (event.case === 'subscriptionStreamState') {
 				this.receiveStreamState(event.value);
 			}
-			if (event.case === 'sourceSessionRemoved') {
-				this.removeSourceDiagnostics(event.value.sourceSessionId);
-			}
 			return;
 		}
 		if (envelope.message.case !== 'response') return;
@@ -1948,15 +1945,6 @@ export class LivePeer {
 					}, 250 * pending.attempts);
 				}
 			});
-	}
-
-	private removeSourceDiagnostics(sourceSessionId: string): void {
-		for (const [cameraId, source] of Object.entries(this.#sourceSessionByCamera)) {
-			if (source !== sourceSessionId) continue;
-			delete this.#sourceSessionByCamera[cameraId];
-			this.releaseCameraAudio(cameraId);
-			this.replaceTrack(cameraId, { liveQuality: undefined, pendingStream: null });
-		}
 	}
 
 	private receiveCameraUpdate(update: CameraUpdated): void {

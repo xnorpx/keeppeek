@@ -1,20 +1,31 @@
-import { create, type JsonObject } from '@bufbuild/protobuf';
+import { create } from '@bufbuild/protobuf';
 import {
-	GetStateSchema,
-	PutStateSchema,
-	StateStoreCommandSchema,
+	GetMqttSettingsSchema,
+	MqttIntegrationCommandSchema,
+	MqttSettingsInputSchema,
+	TestMqttSettingsSchema,
+	UpdateMqttSettingsSchema,
+	type MqttIntegrationResult,
+	type MqttSettingsSnapshot,
+	type MqttTestResult as ProtoMqttTestResult,
 	type Ok,
-	type Request,
-	type StateEntry
+	type Request
 } from './proto/webrtc_pb';
-import type { MqttIntegration, MqttSettingsUpdate, MqttTestResult } from './integrations';
+import type {
+	MqttConnectionState,
+	MqttIntegration,
+	MqttSettingsUpdate,
+	MqttTestResult
+} from './integrations';
 
-const namespace = 'keeppeek.integrations.mqtt';
-const configurationKey = 'configuration';
-const configurationSchema = 'keeppeek.mqtt-configuration.v1';
-const testKey = 'test';
-const testSchema = 'keeppeek.mqtt-test.v1';
-const testResultSchema = 'keeppeek.mqtt-test-result.v1';
+const validConnectionStates = new Set<string>([
+	'disabled',
+	'connecting',
+	'connected',
+	'degraded',
+	'outbox_full'
+]);
+const validTestKinds = new Set<string>(['authentication', 'tls', 'network', 'protocol', 'timeout']);
 
 type SendRequest = (command: Request['command']) => Promise<Ok['result']>;
 
@@ -22,134 +33,138 @@ export class MqttControlClient {
 	constructor(private readonly sendRequest: SendRequest) {}
 
 	async get(): Promise<MqttIntegration> {
-		const command = create(StateStoreCommandSchema, {
-			action: {
-				case: 'get',
-				value: create(GetStateSchema, { namespace, key: configurationKey })
-			}
+		const command = create(MqttIntegrationCommandSchema, {
+			action: { case: 'get', value: create(GetMqttSettingsSchema, {}) }
 		});
-		return mqttIntegration(await this.entry(command), configurationSchema);
+		const result = await this.dispatch(command);
+		if (result.result.case !== 'settings') {
+			throw new Error('Server returned an unexpected MQTT settings response.');
+		}
+		return mqttIntegration(result.result.value);
 	}
 
 	async update(update: MqttSettingsUpdate): Promise<MqttIntegration> {
-		const command = create(StateStoreCommandSchema, {
+		const command = create(MqttIntegrationCommandSchema, {
 			action: {
-				case: 'put',
-				value: create(PutStateSchema, {
-					namespace,
-					key: configurationKey,
-					schema: configurationSchema,
-					value: stateValue(update),
+				case: 'update',
+				value: create(UpdateMqttSettingsSchema, {
 					expectedRevision: update.expected_configuration_revision
 						? BigInt(update.expected_configuration_revision)
-						: undefined
+						: undefined,
+					settings: settingsInput(update)
 				})
 			}
 		});
-		return mqttIntegration(await this.entry(command), configurationSchema);
+		const result = await this.dispatch(command);
+		if (result.result.case !== 'settings') {
+			throw new Error('Server returned an unexpected MQTT update response.');
+		}
+		return mqttIntegration(result.result.value);
 	}
 
 	async test(update: MqttSettingsUpdate): Promise<MqttTestResult> {
-		const command = create(StateStoreCommandSchema, {
+		const command = create(MqttIntegrationCommandSchema, {
 			action: {
-				case: 'put',
-				value: create(PutStateSchema, {
-					namespace,
-					key: testKey,
-					schema: testSchema,
-					value: stateValue(update)
+				case: 'test',
+				value: create(TestMqttSettingsSchema, {
+					settings: settingsInput(update)
 				})
 			}
 		});
-		const entry = await this.entry(command);
-		if (entry.schema !== testResultSchema || !isMqttTestResult(entry.value)) {
+		const result = await this.dispatch(command);
+		if (result.result.case !== 'testResult') {
 			throw new Error('Server returned an invalid MQTT test result.');
 		}
-		return entry.value;
+		return mqttTestResult(result.result.value);
 	}
 
-	private async entry(
-		command: ReturnType<typeof create<typeof StateStoreCommandSchema>>
-	): Promise<StateEntry> {
-		const result = await this.sendRequest({ case: 'stateStoreCommand', value: command });
-		if (result.case !== 'stateStoreResult' || result.value.result.case !== 'entry') {
-			throw new Error('Server returned an unexpected MQTT state response.');
+	private async dispatch(
+		command: ReturnType<typeof create<typeof MqttIntegrationCommandSchema>>
+	): Promise<MqttIntegrationResult> {
+		const result = await this.sendRequest({ case: 'mqttIntegrationCommand', value: command });
+		if (result.case !== 'mqttIntegrationResult') {
+			throw new Error('Server returned an unexpected MQTT response.');
 		}
-		const entry = result.value.result.value;
-		if (entry.namespace !== namespace) {
-			throw new Error('Server returned an unexpected MQTT state namespace.');
-		}
-		return entry;
+		return result.value;
 	}
 }
 
-function stateValue(update: MqttSettingsUpdate): JsonObject {
-	const { expected_configuration_revision: _revision, ...value } = update;
-	return JSON.parse(JSON.stringify(value)) as JsonObject;
+function settingsInput(update: MqttSettingsUpdate) {
+	return create(MqttSettingsInputSchema, {
+		enabled: update.enabled,
+		brokerUrl: update.broker_url,
+		clientId: update.client_id,
+		instanceId: update.instance_id,
+		forwarderId: update.forwarder_id,
+		topicPrefix: update.topic_prefix,
+		...(update.username === null ? {} : { username: update.username }),
+		...(update.password === undefined ? {} : { password: update.password }),
+		clearPassword: update.clear_password ?? false,
+		...(update.tls_ca_path === null ? {} : { tlsCaPath: update.tls_ca_path }),
+		qos: update.qos,
+		retainEvents: update.retain_events,
+		retainHealth: update.retain_health,
+		outboxMaxMb: BigInt(update.outbox_max_mb),
+		retryMinMs: BigInt(update.retry_min_ms),
+		retryMaxMs: BigInt(update.retry_max_ms)
+	});
 }
 
-function mqttIntegration(entry: StateEntry, schema: string): MqttIntegration {
-	if (entry.key !== configurationKey || entry.schema !== schema || !isMqttState(entry.value)) {
+function mqttIntegration(snapshot: MqttSettingsSnapshot): MqttIntegration {
+	const config = snapshot.configuration;
+	const status = snapshot.status;
+	if (!config || !status || !validConnectionStates.has(status.state)) {
 		throw new Error('Server returned invalid MQTT settings.');
 	}
 	return {
-		...entry.value,
-		configuration_revision: entry.revision.toString()
+		configuration: {
+			enabled: config.enabled,
+			broker_url: config.brokerUrl,
+			client_id: config.clientId,
+			instance_id: config.instanceId,
+			forwarder_id: config.forwarderId,
+			topic_prefix: config.topicPrefix,
+			username: config.username ?? null,
+			password_configured: config.passwordConfigured,
+			tls_ca_path: config.tlsCaPath ?? null,
+			qos: config.qos,
+			retain_events: config.retainEvents,
+			retain_health: config.retainHealth,
+			outbox_max_mb: Number(config.outboxMaxMb),
+			retry_min_ms: Number(config.retryMinMs),
+			retry_max_ms: Number(config.retryMaxMs)
+		},
+		status: {
+			enabled: status.enabled,
+			state: status.state as MqttConnectionState,
+			detail: status.detail,
+			connected_at_ms: status.connectedAtMs === undefined ? null : Number(status.connectedAtMs),
+			last_received_at_ms:
+				status.lastReceivedAtMs === undefined ? null : Number(status.lastReceivedAtMs),
+			last_delivered_at_ms:
+				status.lastDeliveredAtMs === undefined ? null : Number(status.lastDeliveredAtMs),
+			pending_items: Number(status.pendingItems),
+			pending_bytes: Number(status.pendingBytes),
+			oldest_unacknowledged_timestamp_ms:
+				status.oldestUnacknowledgedTimestampMs === undefined
+					? null
+					: Number(status.oldestUnacknowledgedTimestampMs),
+			retry_count: Number(status.retryCount),
+			duplicate_count: Number(status.duplicateCount),
+			outbox_limit_bytes: Number(status.outboxLimitBytes)
+		},
+		configuration_revision: snapshot.revision.toString()
 	};
 }
 
-function isMqttState(value: unknown): value is Omit<MqttIntegration, 'configuration_revision'> {
-	if (!value || typeof value !== 'object') return false;
-	const integration = value as Partial<MqttIntegration>;
-	return isMqttConfiguration(integration.configuration) && isMqttStatus(integration.status);
-}
-
-function isMqttConfiguration(value: unknown): value is MqttIntegration['configuration'] {
-	if (!value || typeof value !== 'object') return false;
-	const config = value as Partial<MqttIntegration['configuration']>;
-	return (
-		typeof config.enabled === 'boolean' &&
-		typeof config.broker_url === 'string' &&
-		typeof config.client_id === 'string' &&
-		typeof config.instance_id === 'string' &&
-		typeof config.forwarder_id === 'string' &&
-		typeof config.topic_prefix === 'string' &&
-		(config.username === null || typeof config.username === 'string') &&
-		typeof config.password_configured === 'boolean' &&
-		(config.tls_ca_path === null || typeof config.tls_ca_path === 'string') &&
-		typeof config.qos === 'number' &&
-		typeof config.retain_events === 'boolean' &&
-		typeof config.retain_health === 'boolean' &&
-		typeof config.outbox_max_mb === 'number' &&
-		typeof config.retry_min_ms === 'number' &&
-		typeof config.retry_max_ms === 'number'
-	);
-}
-
-function isMqttStatus(value: unknown): value is MqttIntegration['status'] {
-	if (!value || typeof value !== 'object') return false;
-	const status = value as Partial<MqttIntegration['status']>;
-	return (
-		['disabled', 'connecting', 'connected', 'degraded', 'outbox_full'].includes(
-			status.state ?? ''
-		) &&
-		typeof status.enabled === 'boolean' &&
-		typeof status.detail === 'string' &&
-		typeof status.pending_items === 'number' &&
-		typeof status.pending_bytes === 'number' &&
-		typeof status.retry_count === 'number' &&
-		typeof status.duplicate_count === 'number' &&
-		typeof status.outbox_limit_bytes === 'number'
-	);
-}
-
-function isMqttTestResult(value: unknown): value is MqttTestResult {
-	if (!value || typeof value !== 'object') return false;
-	const result = value as Partial<MqttTestResult>;
-	return (
-		typeof result.ok === 'boolean' &&
-		typeof result.detail === 'string' &&
-		(result.kind === null ||
-			['authentication', 'tls', 'network', 'protocol', 'timeout'].includes(result.kind ?? ''))
-	);
+function mqttTestResult(result: ProtoMqttTestResult): MqttTestResult {
+	const kind = result.kind ?? null;
+	if (kind !== null && !validTestKinds.has(kind)) {
+		throw new Error('Server returned an invalid MQTT test result.');
+	}
+	return {
+		ok: result.ok,
+		kind: kind as MqttTestResult['kind'],
+		detail: result.detail
+	};
 }

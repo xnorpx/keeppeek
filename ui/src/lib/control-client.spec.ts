@@ -23,6 +23,8 @@ import {
 	CameraUpdatedSchema,
 	CameraConfigurationResultSchema,
 	CameraSettingsSchema,
+	CameraSnapshotChunkSchema,
+	CameraSnapshotMessageSchema,
 	CameraSnapshotResultSchema,
 	ChimeSettingsResultSchema,
 	DoorbellAutoReplySchema,
@@ -70,10 +72,13 @@ import {
 	HealthTotalsSnapshotSchema,
 	LiveAudioTimingSchema,
 	LogBufferStatsSchema,
+	LogEntrySchema,
+	LogSnapshotResultSchema,
 	LoadHealthSnapshotSchema,
 	LoggingSettingsResultSchema,
 	MediaDataConfigurationSchema,
 	MemoryHealthSnapshotSchema,
+	MetricsSnapshotResultSchema,
 	MotionDetectionResultSchema,
 	MediaDataFormatSchema,
 	MediaStreamCapabilitySchema,
@@ -88,16 +93,23 @@ import {
 	NotificationInboxSchema,
 	NotificationItemSchema,
 	NotificationMutationResultSchema,
+	NotificationRuleConflictErrorSchema,
 	NotificationRuleListSchema,
 	NotificationRuleRecordSchema,
 	NotificationRuleResultSchema,
 	NotificationTestResultSchema,
 	OkSchema,
+	CoverageWindowSchema,
 	PtzPresetSchema,
 	PtzResultSchema,
+	RecordingCoverageResultSchema,
+	RecordingCoverageStorageSchema,
+	RecordingCoverageTotalsSchema,
 	RecordingCapacityEstimateSchema,
 	RecordingDemandHealthSnapshotSchema,
 	RecordedAudioTimingSchema,
+	ReportingStatusResultSchema,
+	ReportingResultSchema,
 	ProcessHealthSnapshotSchema,
 	ResponseSchema,
 	RuntimeConfigurationResultSchema,
@@ -110,6 +122,7 @@ import {
 	StorageSafetyHealthSnapshotSchema,
 	StreamHealthSnapshotSchema,
 	StreamHealthDimensionsSnapshotSchema,
+	SubscribeLogsResultSchema,
 	SystemHealthSnapshotSchema,
 	StoredMediaSourceCapabilitySchema,
 	StoredMediaStreamCapabilitySchema,
@@ -149,11 +162,7 @@ const api = vi.hoisted(() => {
 	return {
 		ApiRequestError: MockApiRequestError,
 		createSession: vi.fn(),
-		deleteSession: vi.fn(),
-		fetchLogSnapshot: vi.fn(),
-		fetchLogStream: vi.fn(),
-		fetchMetricsSnapshot: vi.fn(),
-		fetchRecordingCoverage: vi.fn()
+		deleteSession: vi.fn()
 	};
 });
 
@@ -209,6 +218,7 @@ class FakeDataChannel {
 	notificationConflict = false;
 	notificationActions: string[] = [];
 	ptzActions: string[] = [];
+	snapshotChunkingFlags: boolean[] = [];
 	storedTimelineQueries: QueryStoredMediaTimeline[] = [];
 	cancelledTimelineQueryIds: string[] = [];
 	eventSearchQueries: QueryEvents[] = [];
@@ -411,9 +421,13 @@ class FakeDataChannel {
 								message: 'notification rule revision conflict',
 								details: [
 									create(AnySchema, {
-										typeUrl: 'type.keeppeek.dev/notification-rule-conflict.v1',
-										value: new TextEncoder().encode(
-											JSON.stringify({ active_revision: 3, draft_revision: 4 })
+										typeUrl: 'type.googleapis.com/keeppeek.webrtc.v1.NotificationRuleConflictError',
+										value: toBinary(
+											NotificationRuleConflictErrorSchema,
+											create(NotificationRuleConflictErrorSchema, {
+												activeRevision: 3n,
+												draftRevision: 4n
+											})
 										)
 									})
 								]
@@ -966,18 +980,23 @@ class FakeDataChannel {
 													})
 												}
 											: action.case === 'getSnapshot'
-												? {
-														case: 'cameraSnapshotResult' as const,
-														value: create(CameraSnapshotResultSchema, {
-															sourceId: action.value.sourceId,
-															contentType: 'image/jpeg',
-															payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
-															width: 640,
-															height: 360,
-															capturedAtMs: 1_796_400_000_000n,
-															cached: true
-														})
-													}
+												? (() => {
+														this.snapshotChunkingFlags.push(
+															Boolean(action.value.allowDataChannelChunking)
+														);
+														return {
+															case: 'cameraSnapshotResult' as const,
+															value: create(CameraSnapshotResultSchema, {
+																sourceId: action.value.sourceId,
+																contentType: 'image/jpeg',
+																payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+																width: 640,
+																height: 360,
+																capturedAtMs: 1_796_400_000_000n,
+																cached: true
+															})
+														};
+													})()
 												: action.case === 'getDoorbellSettings' ||
 													  action.case === 'setDoorbellSettings'
 													? {
@@ -1014,6 +1033,43 @@ class FakeDataChannel {
 						})()
 					: command.case === 'loggingCommand'
 						? (() => {
+								if (command.value.action.case === 'getSnapshot') {
+									return {
+										case: 'logSnapshotResult' as const,
+										value: create(LogSnapshotResultSchema, {
+											entries: [
+												create(LogEntrySchema, {
+													sequence: 1n,
+													timestampMs: 2n,
+													level: 'info',
+													target: 'keeppeek::test',
+													message: 'ready'
+												})
+											],
+											oldestSequence: 1n,
+											newestSequence: 1n,
+											truncated: false,
+											stats: create(LogBufferStatsSchema, {
+												entryCount: 1n,
+												byteCount: 32n,
+												maxEntries: 10_000n,
+												maxBytes: 1_000_000n,
+												maxStreams: 8n
+											})
+										})
+									};
+								}
+								if (
+									command.value.action.case === 'subscribeLogs' ||
+									command.value.action.case === 'unsubscribeLogs'
+								) {
+									return {
+										case: 'subscribeLogsResult' as const,
+										value: create(SubscribeLogsResultSchema, {
+											replayTruncated: false
+										})
+									};
+								}
 								if (command.value.action.case === 'setFilter') {
 									this.activeFilter = command.value.action.value.filter;
 								}
@@ -1033,431 +1089,491 @@ class FakeDataChannel {
 									})
 								};
 							})()
-						: command.case === 'healthCommand' && command.value.action.case === 'get'
+						: command.case === 'healthCommand' && command.value.action.case === 'getMetrics'
 							? {
-									case: 'healthResult' as const,
-									value: create(ServerHealthSnapshotSchema, {
-										status: 'degraded',
-										healthContractVersion: 1,
-										generatedAtMs: 1_777_000_000_000n,
-										uptimeSeconds: 3_600n,
-										version: '0.1.0',
-										totals: create(HealthTotalsSnapshotSchema, {
-											configuredCameras: 1n,
-											connectedCameras: 1n,
-											freshCameras: 1n,
-											decodableCameras: 1n,
-											recordingCameras: 0n,
-											recordingRequestedCameras: 0n,
-											connectedVideoStreams: 1n,
-											freshVideoStreams: 1n,
-											decodableVideoStreams: 1n,
-											recordingRequestedVideoStreams: 0n,
-											ingressFps: 24.5,
-											ingressBitrateBps: 1_500_000n
-										}),
-										system: create(SystemHealthSnapshotSchema, {
-											hostName: 'keeppeek.local',
-											architecture: 'arm64',
-											logicalCores: 8n,
-											systemCpuPercent: 12.5,
-											process: create(ProcessHealthSnapshotSchema, {
-												pid: 42,
-												residentMemoryBytes: 536_870_912n
-											}),
-											memory: create(MemoryHealthSnapshotSchema, {
-												totalBytes: 16_000_000_000n,
-												usedBytes: 8_000_000_000n,
-												availableBytes: 8_000_000_000n
-											}),
-											load: create(LoadHealthSnapshotSchema, { oneMinute: 1.5 }),
-											disks: [
-												create(DiskHealthSnapshotSchema, {
-													name: 'recordings',
-													mountPoint: '/recordings',
-													totalBytes: 2_000_000_000n,
-													availableBytes: 500_000_000n,
-													usedBytes: 1_500_000_000n,
-													storesRecordings: true
-												})
-											]
-										}),
-										storage: create(StorageHealthSnapshotSchema, {
-											mediumTermPath: '/recordings',
-											longTermPath: '/recordings',
-											pathsAreSame: true,
-											minimumFreeBytes: 100_000_000n,
-											maximumUsedPercent: 85,
-											warningFreeBytes: 150_000_000n,
-											criticalFreeBytes: 100_000_000n,
-											cleanupHysteresisBytes: 50_000_000n,
-											catalog: create(CatalogHealthSnapshotSchema, {
-												events: 12n,
-												recordingBytes: 1_400_000_000n,
-												protectedFiles: 2n,
-												oldestRecordingAtMs: 1_776_000_000_000n,
-												newestRecordingAtMs: 1_777_000_000_000n
-											}),
-											demand: create(RecordingDemandHealthSnapshotSchema, {
-												activeStreams: 1n,
-												totalViewers: 2n
-											}),
-											safety: create(StorageSafetyHealthSnapshotSchema, {
-												pressure: 'warning',
-												recordingState: 'degraded',
-												totalBytes: 2_000_000_000n,
-												availableBytes: 140_000_000n,
-												keeppeekBytes: 1_400_000_000n,
-												effectiveLimitBytes: 1_390_000_000n,
-												cleanupTargetBytes: 1_340_000_000n,
-												warningFreeBytes: 150_000_000n,
-												criticalFreeBytes: 100_000_000n,
-												recoveryFreeBytes: 200_000_000n,
-												lastCleanupFilesRemoved: 3n,
-												lastCleanupBytesRemoved: 60_000_000n,
-												lastCleanupReason: 'filesystem_headroom'
-											})
-										}),
-										webrtc: create(WebRtcHealthSnapshotSchema, {
-											activeSessions: 1n,
-											multiTrackSessions: 1n,
-											multiTracks: 2n,
-											sources: [
-												create(WebRtcSourceHealthSnapshotSchema, {
-													cameraIp: '192.0.2.10',
-													stream: 'main',
-													subscribers: 2n,
-													bitrateBps: 4_000_000n,
-													hasKeyframe: true,
-													keyframeAgeMs: 250n,
-													liveAudio: create(LiveAudioTimingSchema, {
-														configuredOffsetMs: -80,
-														appliedOffsetMs: -80,
-														preview: false,
-														heldAudioBytes: 0,
-														heldVideoBytes: 65_536,
-														heldVideoFrames: 4,
-														capacityDrops: 1n,
-														expiredDrops: 2n
-													})
-												})
-											]
-										}),
-										cameras: [
-											create(CameraHealthSnapshotSchema, {
-												id: 'front-door',
-												ip: '192.0.2.10',
-												name: 'Front Door',
-												backend: 'Reolink',
-												transport: 'TCP',
-												state: 'degraded',
-												reason: 'ingress_drops',
-												reasonCodes: ['ingress_drops'],
-												detail: 'Recent ingress frames were dropped',
-												dimensions: create(CameraHealthDimensionsSnapshotSchema, {
-													configured: true,
-													expected: true,
-													configuredVideoStreams: 1n,
-													connectedVideoStreams: 1n,
-													reportingVideoStreams: 1n,
-													freshVideoStreams: 1n,
-													decodableVideoStreams: 1n,
-													configuredVideoStreamIds: ['main'],
-													connectedVideoStreamIds: ['main'],
-													connectedVideoStreamIdsKnown: true,
-													reportingVideoStreamIds: ['main'],
-													freshVideoStreamIds: ['main'],
-													decodableVideoStreamIds: ['main'],
-													transportConnected: true,
-													framesFresh: true,
-													decodable: true,
-													recentDrops: 3n,
-													recordingRequested: false
-												}),
-												configuredProfiles: [
-													create(HealthProfileSummarySchema, {
-														name: 'Main',
-														stream: 'main',
-														encoding: 'h264'
-													})
-												],
-												streams: [
-													create(StreamHealthSnapshotSchema, {
-														type: 'video_main',
-														fps: 24.5,
-														drops: 3n,
-														updatedAtMs: 1_777_000_000_000n,
-														reportAgeMs: 200n,
-														frameAgeMs: 100n,
-														keyframeAgeMs: 1_000n,
-														recentDrops: 3n,
-														state: 'degraded',
-														reason: 'ingress_drops',
-														reasonCodes: ['ingress_drops'],
-														detail: 'Recent ingress frames were dropped',
-														dimensions: create(StreamHealthDimensionsSnapshotSchema, {
-															expected: true,
-															transportConnected: true,
-															reportFresh: true,
-															reportFreshnessThresholdMs: 30_000n,
-															framesFresh: true,
-															frameFreshnessThresholdMs: 20_000n,
-															decodable: true,
-															keyframeFreshnessThresholdMs: 30_000n,
-															recentDrops: 3n
-														})
-													})
-												]
-											}),
-											create(CameraHealthSnapshotSchema, {
-												id: 'future-camera',
-												ip: '192.0.2.11',
-												name: 'Future Camera',
-												state: 'future_state',
-												reason: 'future_reason',
-												dimensions: create(CameraHealthDimensionsSnapshotSchema, {
-													configured: true,
-													expected: true
-												})
-											}),
-											create(CameraHealthSnapshotSchema, {
-												id: 'healthy-camera',
-												ip: '192.0.2.12',
-												name: 'Healthy Camera',
-												state: 'healthy',
-												reason: 'healthy',
-												dimensions: create(CameraHealthDimensionsSnapshotSchema, {
-													configured: true,
-													expected: true
-												})
-											})
-										],
-										issues: [
-											create(HealthIssueSnapshotSchema, {
-												severity: 'warning',
-												scope: 'Front Door',
-												message: 'Measured stream FPS is low'
-											})
-										]
+									case: 'metricsSnapshotResult' as const,
+									value: create(MetricsSnapshotResultSchema, {
+										prometheusText: 'keeppeek_server_info 1\n',
+										generatedAtMs: 1_777_000_000_000n
 									})
 								}
-							: command.case === 'serverCommand' && command.value.action.case === 'restart'
-								? { case: 'restartResult' as const, value: { restarting: true } }
-								: command.case === 'serverCommand' && command.value.action.case === 'getAccessKey'
+							: command.case === 'recordingCoverageCommand'
+								? {
+										case: 'recordingCoverageResult' as const,
+										value: create(RecordingCoverageResultSchema, {
+											generatedAtMs: 2_000n,
+											catalogAvailable: true,
+											catalogRevision: 1n,
+											window: create(CoverageWindowSchema, {
+												startMs: 1_000n,
+												endMs: 2_000n,
+												minimumGapMs: 5_000n
+											}),
+											totals: create(RecordingCoverageTotalsSchema, {
+												cameras: 0n
+											}),
+											storage: create(RecordingCoverageStorageSchema, {
+												pressure: 'normal',
+												recordingState: 'active',
+												projectionAssumption: 'ok'
+											}),
+											groups: [],
+											cameras: [],
+											findings: []
+										})
+									}
+								: command.case === 'reportingCommand'
 									? {
-											case: 'accessKeyResult' as const,
-											value: {
-												accessKey: '550e8400-e29b-41d4-a716-446655440000',
-												rotated: false
-											}
-										}
-									: command.case === 'serverCommand' &&
-										  command.value.action.case === 'rotateAccessKey'
-										? {
-												case: 'accessKeyResult' as const,
-												value: {
-													accessKey: '3d813cbb-47fb-4a95-953d-1339b8ff7f54',
-													rotated: true
-												}
-											}
-										: command.case === 'cameraConfigurationCommand' &&
-											  command.value.action.case === 'get'
-											? {
-													case: 'cameraConfigurationResult' as const,
-													value: create(CameraConfigurationResultSchema, {
-														cameras: [
-															create(CameraSettingsSchema, {
-																id: '192.0.2.50',
-																ip: '192.0.2.50',
-																displayName: 'Gate',
-																usernameConfigured: true,
-																passwordConfigured: true,
-																backend: ProtoCameraBackend.REO_PROTO,
-																transport: ProtoCameraTransport.TCP,
-																health: 'healthy',
-																model: 'RLC-811A'
-															})
-														],
-														configurationRevision: 'camera-revision-7'
+											case: 'reportingResult' as const,
+											value: create(ReportingResultSchema, {
+												result: {
+													case: 'status',
+													value: create(ReportingStatusResultSchema, {
+														configured: false
 													})
 												}
-											: command.case === 'cameraConfigurationCommand' &&
-												  command.value.action.case === 'getCatalog'
-												? {
-														case: 'cameraCatalogInfo' as const,
-														value: create(CameraCatalogInfoSchema, {
-															version: '2.1.0',
-															tag: 'v2.1.0',
-															generatedAt: '2026-08-22T06:13:00Z',
-															cameraCount: 3433,
-															websiteUrl: 'https://www.cctv-database.com/'
-														})
-													}
-												: command.case === 'cameraConfigurationCommand' &&
-													  command.value.action.case === 'searchCatalog'
-													? {
-															case: 'cameraCatalogSearchResult' as const,
-															value: create(CameraCatalogSearchResultSchema, {
-																cameras: [catalogCamera()]
+											})
+										}
+									: command.case === 'healthCommand' && command.value.action.case === 'get'
+										? {
+												case: 'healthResult' as const,
+												value: create(ServerHealthSnapshotSchema, {
+													status: 'degraded',
+													healthContractVersion: 1,
+													generatedAtMs: 1_777_000_000_000n,
+													uptimeSeconds: 3_600n,
+													version: '0.1.0',
+													totals: create(HealthTotalsSnapshotSchema, {
+														configuredCameras: 1n,
+														connectedCameras: 1n,
+														freshCameras: 1n,
+														decodableCameras: 1n,
+														recordingCameras: 0n,
+														recordingRequestedCameras: 0n,
+														connectedVideoStreams: 1n,
+														freshVideoStreams: 1n,
+														decodableVideoStreams: 1n,
+														recordingRequestedVideoStreams: 0n,
+														ingressFps: 24.5,
+														ingressBitrateBps: 1_500_000n
+													}),
+													system: create(SystemHealthSnapshotSchema, {
+														hostName: 'keeppeek.local',
+														architecture: 'arm64',
+														logicalCores: 8n,
+														systemCpuPercent: 12.5,
+														process: create(ProcessHealthSnapshotSchema, {
+															pid: 42,
+															residentMemoryBytes: 536_870_912n
+														}),
+														memory: create(MemoryHealthSnapshotSchema, {
+															totalBytes: 16_000_000_000n,
+															usedBytes: 8_000_000_000n,
+															availableBytes: 8_000_000_000n
+														}),
+														load: create(LoadHealthSnapshotSchema, { oneMinute: 1.5 }),
+														disks: [
+															create(DiskHealthSnapshotSchema, {
+																name: 'recordings',
+																mountPoint: '/recordings',
+																totalBytes: 2_000_000_000n,
+																availableBytes: 500_000_000n,
+																usedBytes: 1_500_000_000n,
+																storesRecordings: true
 															})
+														]
+													}),
+													storage: create(StorageHealthSnapshotSchema, {
+														mediumTermPath: '/recordings',
+														longTermPath: '/recordings',
+														pathsAreSame: true,
+														minimumFreeBytes: 100_000_000n,
+														maximumUsedPercent: 85,
+														warningFreeBytes: 150_000_000n,
+														criticalFreeBytes: 100_000_000n,
+														cleanupHysteresisBytes: 50_000_000n,
+														catalog: create(CatalogHealthSnapshotSchema, {
+															events: 12n,
+															recordingBytes: 1_400_000_000n,
+															protectedFiles: 2n,
+															oldestRecordingAtMs: 1_776_000_000_000n,
+															newestRecordingAtMs: 1_777_000_000_000n
+														}),
+														demand: create(RecordingDemandHealthSnapshotSchema, {
+															activeStreams: 1n,
+															totalViewers: 2n
+														}),
+														safety: create(StorageSafetyHealthSnapshotSchema, {
+															pressure: 'warning',
+															recordingState: 'degraded',
+															totalBytes: 2_000_000_000n,
+															availableBytes: 140_000_000n,
+															keeppeekBytes: 1_400_000_000n,
+															effectiveLimitBytes: 1_390_000_000n,
+															cleanupTargetBytes: 1_340_000_000n,
+															warningFreeBytes: 150_000_000n,
+															criticalFreeBytes: 100_000_000n,
+															recoveryFreeBytes: 200_000_000n,
+															lastCleanupFilesRemoved: 3n,
+															lastCleanupBytesRemoved: 60_000_000n,
+															lastCleanupReason: 'filesystem_headroom'
+														})
+													}),
+													webrtc: create(WebRtcHealthSnapshotSchema, {
+														activeSessions: 1n,
+														multiTrackSessions: 1n,
+														multiTracks: 2n,
+														sources: [
+															create(WebRtcSourceHealthSnapshotSchema, {
+																cameraIp: '192.0.2.10',
+																stream: 'main',
+																subscribers: 2n,
+																bitrateBps: 4_000_000n,
+																hasKeyframe: true,
+																keyframeAgeMs: 250n,
+																liveAudio: create(LiveAudioTimingSchema, {
+																	configuredOffsetMs: -80,
+																	appliedOffsetMs: -80,
+																	preview: false,
+																	heldAudioBytes: 0,
+																	heldVideoBytes: 65_536,
+																	heldVideoFrames: 4,
+																	capacityDrops: 1n,
+																	expiredDrops: 2n
+																})
+															})
+														]
+													}),
+													cameras: [
+														create(CameraHealthSnapshotSchema, {
+															id: 'front-door',
+															ip: '192.0.2.10',
+															name: 'Front Door',
+															backend: 'Reolink',
+															transport: 'TCP',
+															state: 'degraded',
+															reason: 'ingress_drops',
+															reasonCodes: ['ingress_drops'],
+															detail: 'Recent ingress frames were dropped',
+															dimensions: create(CameraHealthDimensionsSnapshotSchema, {
+																configured: true,
+																expected: true,
+																configuredVideoStreams: 1n,
+																connectedVideoStreams: 1n,
+																reportingVideoStreams: 1n,
+																freshVideoStreams: 1n,
+																decodableVideoStreams: 1n,
+																configuredVideoStreamIds: ['main'],
+																connectedVideoStreamIds: ['main'],
+																connectedVideoStreamIdsKnown: true,
+																reportingVideoStreamIds: ['main'],
+																freshVideoStreamIds: ['main'],
+																decodableVideoStreamIds: ['main'],
+																transportConnected: true,
+																framesFresh: true,
+																decodable: true,
+																recentDrops: 3n,
+																recordingRequested: false
+															}),
+															configuredProfiles: [
+																create(HealthProfileSummarySchema, {
+																	name: 'Main',
+																	stream: 'main',
+																	encoding: 'h264'
+																})
+															],
+															streams: [
+																create(StreamHealthSnapshotSchema, {
+																	type: 'video_main',
+																	fps: 24.5,
+																	drops: 3n,
+																	updatedAtMs: 1_777_000_000_000n,
+																	reportAgeMs: 200n,
+																	frameAgeMs: 100n,
+																	keyframeAgeMs: 1_000n,
+																	recentDrops: 3n,
+																	state: 'degraded',
+																	reason: 'ingress_drops',
+																	reasonCodes: ['ingress_drops'],
+																	detail: 'Recent ingress frames were dropped',
+																	dimensions: create(StreamHealthDimensionsSnapshotSchema, {
+																		expected: true,
+																		transportConnected: true,
+																		reportFresh: true,
+																		reportFreshnessThresholdMs: 30_000n,
+																		framesFresh: true,
+																		frameFreshnessThresholdMs: 20_000n,
+																		decodable: true,
+																		keyframeFreshnessThresholdMs: 30_000n,
+																		recentDrops: 3n
+																	})
+																})
+															]
+														}),
+														create(CameraHealthSnapshotSchema, {
+															id: 'future-camera',
+															ip: '192.0.2.11',
+															name: 'Future Camera',
+															state: 'future_state',
+															reason: 'future_reason',
+															dimensions: create(CameraHealthDimensionsSnapshotSchema, {
+																configured: true,
+																expected: true
+															})
+														}),
+														create(CameraHealthSnapshotSchema, {
+															id: 'healthy-camera',
+															ip: '192.0.2.12',
+															name: 'Healthy Camera',
+															state: 'healthy',
+															reason: 'healthy',
+															dimensions: create(CameraHealthDimensionsSnapshotSchema, {
+																configured: true,
+																expected: true
+															})
+														})
+													],
+													issues: [
+														create(HealthIssueSnapshotSchema, {
+															severity: 'warning',
+															scope: 'Front Door',
+															message: 'Measured stream FPS is low'
+														})
+													]
+												})
+											}
+										: command.case === 'serverCommand' && command.value.action.case === 'restart'
+											? { case: 'restartResult' as const, value: { restarting: true } }
+											: command.case === 'serverCommand' &&
+												  command.value.action.case === 'getAccessKey'
+												? {
+														case: 'accessKeyResult' as const,
+														value: {
+															accessKey: '550e8400-e29b-41d4-a716-446655440000',
+															rotated: false
+														}
+													}
+												: command.case === 'serverCommand' &&
+													  command.value.action.case === 'rotateAccessKey'
+													? {
+															case: 'accessKeyResult' as const,
+															value: {
+																accessKey: '3d813cbb-47fb-4a95-953d-1339b8ff7f54',
+																rotated: true
+															}
 														}
 													: command.case === 'cameraConfigurationCommand' &&
-														  command.value.action.case === 'discover'
+														  command.value.action.case === 'get'
 														? {
-																case: 'cameraDiscoveryResult' as const,
-																value: create(CameraDiscoveryResultSchema, {
+																case: 'cameraConfigurationResult' as const,
+																value: create(CameraConfigurationResultSchema, {
 																	cameras: [
-																		create(DiscoveredCameraSchema, {
+																		create(CameraSettingsSchema, {
+																			id: '192.0.2.50',
 																			ip: '192.0.2.50',
-																			brand: 'reolink',
-																			name: 'Gate',
-																			onvifPort: 8000,
-																			sources: ['onvif'],
-																			configured: false,
-																			catalog: catalogCamera()
+																			displayName: 'Gate',
+																			usernameConfigured: true,
+																			passwordConfigured: true,
+																			backend: ProtoCameraBackend.REO_PROTO,
+																			transport: ProtoCameraTransport.TCP,
+																			health: 'healthy',
+																			model: 'RLC-811A'
 																		})
-																	]
+																	],
+																	configurationRevision: 'camera-revision-7'
 																})
 															}
 														: command.case === 'cameraConfigurationCommand' &&
-															  command.value.action.case === 'probeStreams'
+															  command.value.action.case === 'getCatalog'
 															? {
-																	case: 'cameraStreamProbeResult' as const,
-																	value: create(CameraStreamProbeResultSchema, {
-																		mainRtspUrl: 'rtsp://192.0.2.50/main',
-																		subRtspUrl: 'rtsp://192.0.2.50/sub',
-																		onvifPort: 8000,
-																		manufacturer: 'Reolink',
-																		model: 'RLC-811A',
-																		profiles: [
-																			create(HealthProfileSummarySchema, {
-																				name: 'mainStream',
-																				stream: 'main',
-																				encoding: 'h265',
-																				resolution: '3840x2160',
-																				framerate: 25
-																			})
-																		],
-																		streams: [
-																			create(CameraStreamVerificationSchema, {
-																				stream: 'main',
-																				verified: true,
-																				codec: 'h265',
-																				resolution: '3840x2160',
-																				declaredFps: 25,
-																				framesReceived: 2,
-																				keyframeReceived: true,
-																				elapsedMs: 120n
-																			})
-																		]
+																	case: 'cameraCatalogInfo' as const,
+																	value: create(CameraCatalogInfoSchema, {
+																		version: '2.1.0',
+																		tag: 'v2.1.0',
+																		generatedAt: '2026-08-22T06:13:00Z',
+																		cameraCount: 3433,
+																		websiteUrl: 'https://www.cctv-database.com/'
 																	})
 																}
 															: command.case === 'cameraConfigurationCommand' &&
-																  command.value.action.case === 'update'
-																? (() => {
-																		const update = command.value.action.value;
-																		if (
-																			update.username !== undefined ||
-																			update.password !== undefined
-																		) {
-																			throw new Error('omitted credentials must remain absent');
-																		}
-																		if (update.mainRtspUrl?.value.case !== 'clear') {
-																			throw new Error('null RTSP URL must encode as clear');
-																		}
-																		if (
-																			update.expectedConfigurationRevision !== 'camera-revision-7'
-																		) {
-																			throw new Error(
-																				'camera update must include the current revision'
-																			);
-																		}
-																		return {
-																			case: 'cameraConfigurationResult' as const,
-																			value: create(CameraConfigurationResultSchema, {
-																				camera: create(CameraSettingsSchema, {
-																					id: update.ip,
-																					ip: update.ip,
-																					displayName:
-																						update.displayName?.value.case === 'set'
-																							? update.displayName.value.value
-																							: undefined,
-																					usernameConfigured: true,
-																					passwordConfigured: true,
-																					backend: update.backend,
-																					transport: update.transport
-																				}),
-																				restartRequired: true,
-																				configurationRevision: 'camera-revision-8'
-																			})
-																		};
-																	})()
+																  command.value.action.case === 'searchCatalog'
+																? {
+																		case: 'cameraCatalogSearchResult' as const,
+																		value: create(CameraCatalogSearchResultSchema, {
+																			cameras: [catalogCamera()]
+																		})
+																	}
 																: command.case === 'cameraConfigurationCommand' &&
-																	  command.value.action.case === 'remove'
-																	? (() => {
-																			if (
-																				command.value.action.value.expectedConfigurationRevision !==
-																				'camera-revision-7'
-																			) {
-																				throw new Error(
-																					'camera removal must include the current revision'
-																				);
-																			}
-																			return {
-																				case: 'cameraConfigurationResult' as const,
-																				value: create(CameraConfigurationResultSchema, {
-																					removed: true,
-																					configurationRevision: 'camera-revision-8'
-																				})
-																			};
-																		})()
-																	: command.case === 'runtimeConfigurationCommand' &&
-																		  command.value.action.case === 'get'
+																	  command.value.action.case === 'discover'
+																	? {
+																			case: 'cameraDiscoveryResult' as const,
+																			value: create(CameraDiscoveryResultSchema, {
+																				cameras: [
+																					create(DiscoveredCameraSchema, {
+																						ip: '192.0.2.50',
+																						brand: 'reolink',
+																						name: 'Gate',
+																						onvifPort: 8000,
+																						sources: ['onvif'],
+																						configured: false,
+																						catalog: catalogCamera()
+																					})
+																				]
+																			})
+																		}
+																	: command.case === 'cameraConfigurationCommand' &&
+																		  command.value.action.case === 'probeStreams'
 																		? {
-																				case: 'runtimeConfigurationResult' as const,
-																				value: create(RuntimeConfigurationResultSchema, {
-																					config: create(SanitizedRuntimeConfigurationSchema, {
-																						host: '0.0.0.0',
-																						port: 3000,
-																						storage: create(RuntimeStorageConfigurationSchema, {
-																							mediumTermPath: '/recordings/medium',
-																							longTermPath: '/recordings/long',
-																							recordingCatalogPath: '/metadata/recordings.db',
-																							eventThumbnailPath: '/metadata/thumbnails'
-																						}),
-																						cameraCount: 1n,
-																						recordingEstimate: create(
-																							RecordingCapacityEstimateSchema
-																						)
-																					})
+																				case: 'cameraStreamProbeResult' as const,
+																				value: create(CameraStreamProbeResultSchema, {
+																					mainRtspUrl: 'rtsp://192.0.2.50/main',
+																					subRtspUrl: 'rtsp://192.0.2.50/sub',
+																					onvifPort: 8000,
+																					manufacturer: 'Reolink',
+																					model: 'RLC-811A',
+																					profiles: [
+																						create(HealthProfileSummarySchema, {
+																							name: 'mainStream',
+																							stream: 'main',
+																							encoding: 'h265',
+																							resolution: '3840x2160',
+																							framerate: 25
+																						})
+																					],
+																					streams: [
+																						create(CameraStreamVerificationSchema, {
+																							stream: 'main',
+																							verified: true,
+																							codec: 'h265',
+																							resolution: '3840x2160',
+																							declaredFps: 25,
+																							framesReceived: 2,
+																							keyframeReceived: true,
+																							elapsedMs: 120n
+																						})
+																					]
 																				})
 																			}
-																		: command.case === 'runtimeConfigurationCommand' &&
+																		: command.case === 'cameraConfigurationCommand' &&
 																			  command.value.action.case === 'update'
-																			? {
-																					case: 'runtimeConfigurationResult' as const,
-																					value: create(RuntimeConfigurationResultSchema, {
-																						config: create(SanitizedRuntimeConfigurationSchema, {
-																							host: command.value.action.value.host,
-																							port: command.value.action.value.port,
-																							storage: command.value.action.value.storage,
-																							cameraCount: 2n,
-																							recordingEstimate: create(
-																								RecordingCapacityEstimateSchema,
-																								{
-																									estimatedBitrateBps: 8_000_000n,
-																									bytesPerDay: 86_400_000_000n,
-																									knownStreams: 2n,
-																									estimatedRetentionDays: 2.5
-																								}
-																							)
-																						}),
-																						restartRequired: true
-																					})
-																				}
-																			: (() => {
-																					throw new Error('unexpected control command');
-																				})();
+																			? (() => {
+																					const update = command.value.action.value;
+																					if (
+																						update.username !== undefined ||
+																						update.password !== undefined
+																					) {
+																						throw new Error(
+																							'omitted credentials must remain absent'
+																						);
+																					}
+																					if (update.mainRtspUrl?.value.case !== 'clear') {
+																						throw new Error('null RTSP URL must encode as clear');
+																					}
+																					if (
+																						update.expectedConfigurationRevision !==
+																						'camera-revision-7'
+																					) {
+																						throw new Error(
+																							'camera update must include the current revision'
+																						);
+																					}
+																					return {
+																						case: 'cameraConfigurationResult' as const,
+																						value: create(CameraConfigurationResultSchema, {
+																							camera: create(CameraSettingsSchema, {
+																								id: update.ip,
+																								ip: update.ip,
+																								displayName:
+																									update.displayName?.value.case === 'set'
+																										? update.displayName.value.value
+																										: undefined,
+																								usernameConfigured: true,
+																								passwordConfigured: true,
+																								backend: update.backend,
+																								transport: update.transport
+																							}),
+																							restartRequired: true,
+																							configurationRevision: 'camera-revision-8'
+																						})
+																					};
+																				})()
+																			: command.case === 'cameraConfigurationCommand' &&
+																				  command.value.action.case === 'remove'
+																				? (() => {
+																						if (
+																							command.value.action.value
+																								.expectedConfigurationRevision !==
+																							'camera-revision-7'
+																						) {
+																							throw new Error(
+																								'camera removal must include the current revision'
+																							);
+																						}
+																						return {
+																							case: 'cameraConfigurationResult' as const,
+																							value: create(CameraConfigurationResultSchema, {
+																								removed: true,
+																								configurationRevision: 'camera-revision-8'
+																							})
+																						};
+																					})()
+																				: command.case === 'runtimeConfigurationCommand' &&
+																					  command.value.action.case === 'get'
+																					? {
+																							case: 'runtimeConfigurationResult' as const,
+																							value: create(RuntimeConfigurationResultSchema, {
+																								config: create(
+																									SanitizedRuntimeConfigurationSchema,
+																									{
+																										host: '0.0.0.0',
+																										port: 3000,
+																										storage: create(
+																											RuntimeStorageConfigurationSchema,
+																											{
+																												mediumTermPath: '/recordings/medium',
+																												longTermPath: '/recordings/long',
+																												recordingCatalogPath:
+																													'/metadata/recordings.db',
+																												eventThumbnailPath: '/metadata/thumbnails'
+																											}
+																										),
+																										cameraCount: 1n,
+																										recordingEstimate: create(
+																											RecordingCapacityEstimateSchema
+																										)
+																									}
+																								)
+																							})
+																						}
+																					: command.case === 'runtimeConfigurationCommand' &&
+																						  command.value.action.case === 'update'
+																						? {
+																								case: 'runtimeConfigurationResult' as const,
+																								value: create(RuntimeConfigurationResultSchema, {
+																									config: create(
+																										SanitizedRuntimeConfigurationSchema,
+																										{
+																											host: command.value.action.value.host,
+																											port: command.value.action.value.port,
+																											storage: command.value.action.value.storage,
+																											cameraCount: 2n,
+																											recordingEstimate: create(
+																												RecordingCapacityEstimateSchema,
+																												{
+																													estimatedBitrateBps: 8_000_000n,
+																													bytesPerDay: 86_400_000_000n,
+																													knownStreams: 2n,
+																													estimatedRetentionDays: 2.5
+																												}
+																											)
+																										}
+																									),
+																									restartRequired: true
+																								})
+																							}
+																						: (() => {
+																								throw new Error('unexpected control command');
+																							})();
 		const response = create(ControlEnvelopeSchema, {
 			message: {
 				case: 'response',
@@ -2094,18 +2210,56 @@ describe('ControlClient', () => {
 		}
 	);
 	it('keeps stale recording pagination local to the dashboard', async () => {
-		api.fetchRecordingCoverage.mockRejectedValue(
-			new api.ApiRequestError(409, 'Recording coverage changed')
-		);
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'coverage-stale',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
 		const client = new ControlClient();
 		const states: string[] = [];
 		client.onAccessState((state) => states.push(state.status));
+		await client.getServerCapabilities();
+		const statesBefore = states.length;
+		const channel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+		vi.spyOn(channel, 'send').mockImplementationOnce((payload) => {
+			const envelope = fromBinary(ControlEnvelopeSchema, payload as Uint8Array);
+			if (envelope.message.case !== 'request') return;
+			const requestId = envelope.message.value.requestId;
+			queueMicrotask(() => {
+				channel.onmessage?.(
+					new MessageEvent('message', {
+						data: toBinary(
+							ControlEnvelopeSchema,
+							create(ControlEnvelopeSchema, {
+								message: {
+									case: 'response',
+									value: create(ResponseSchema, {
+										requestId,
+										result: {
+											case: 'error',
+											value: create(ErrorSchema, {
+												code: ErrorCode.REJECTED,
+												message: 'Recording coverage changed'
+											})
+										}
+									})
+								}
+							})
+						).buffer
+					})
+				);
+			});
+		});
 
 		await expect(client.getRecordingCoverage({ pageToken: 'stale' })).rejects.toMatchObject({
 			status: 409
 		});
 
-		expect(states).toEqual(['checking']);
+		expect(states).toHaveLength(statesBefore);
+		expect(states.at(-1)).toBe('authenticated');
+		await client.close();
 	});
 
 	it('aborts a transmitted health request when report collection is cancelled', async () => {
@@ -2146,15 +2300,46 @@ describe('ControlClient', () => {
 		client.onAccessState((state) => states.push(state.status));
 		await client.signIn('550e8400-e29b-41d4-a716-446655440000');
 		const authenticatedChanges = states.length;
-		api.fetchLogSnapshot.mockRejectedValueOnce(new api.ApiRequestError(500, 'Unavailable'));
-		api.fetchMetricsSnapshot.mockRejectedValueOnce(new TypeError('Network unavailable'));
-		await expect(client.getLogSnapshot()).rejects.toMatchObject({ status: 500 });
+		const channel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+		const replyError = (code: ErrorCode, message: string) =>
+			vi.spyOn(channel, 'send').mockImplementationOnce((payload) => {
+				const envelope = fromBinary(ControlEnvelopeSchema, payload as Uint8Array);
+				if (envelope.message.case !== 'request') return;
+				const requestId = envelope.message.value.requestId;
+				queueMicrotask(() => {
+					channel.onmessage?.(
+						new MessageEvent('message', {
+							data: toBinary(
+								ControlEnvelopeSchema,
+								create(ControlEnvelopeSchema, {
+									message: {
+										case: 'response',
+										value: create(ResponseSchema, {
+											requestId,
+											result: {
+												case: 'error',
+												value: create(ErrorSchema, { code, message })
+											}
+										})
+									}
+								})
+							).buffer
+						})
+					);
+				});
+			});
+		replyError(ErrorCode.UNAVAILABLE, 'Unavailable');
+		replyError(ErrorCode.INTERNAL, 'Network unavailable');
+		await expect(client.getLogSnapshot()).rejects.toThrow('Unavailable');
 		await expect(client.getMetricsSnapshot()).rejects.toThrow('Network unavailable');
 		expect(states).toHaveLength(authenticatedChanges);
 		expect(states.at(-1)).toBe('authenticated');
-		api.fetchLogSnapshot.mockRejectedValueOnce(new api.ApiRequestError(401, 'Unauthorized'));
-		await expect(client.getLogSnapshot()).rejects.toMatchObject({ status: 401 });
-		expect(states.at(-1)).toBe('sign-in-required');
+		api.createSession.mockRejectedValueOnce(new api.ApiRequestError(401, 'Unauthorized'));
+		FakePeerConnection.latest!.connectionState = 'failed';
+		FakePeerConnection.latest!.onconnectionstatechange?.();
+		await vi.waitFor(() => expect(states.at(-1)).toBe('sign-in-required'));
 		await client.close();
 	});
 
@@ -4614,7 +4799,7 @@ describe('ControlClient', () => {
 		}
 	});
 
-	it('fetches bounded camera still snapshots over protobuf control', async () => {
+	it('fetches inline and DataChannel-chunked camera still snapshots over protobuf control', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		api.createSession.mockResolvedValueOnce({
 			session_id: 'snapshot-session',
@@ -4628,6 +4813,90 @@ describe('ControlClient', () => {
 			height: 360,
 			capturedAtMs: 1_796_400_000_000,
 			cached: true
+		});
+		const controlChannel = FakePeerConnection.latest!.channels.find(
+			(c) => c.label === 'control-channel'
+		)!;
+		expect(controlChannel.snapshotChunkingFlags).toEqual([true]);
+
+		const dataChannel = FakePeerConnection.latest!.channels.find(
+			(c) => c.label === 'reliable-data'
+		)!;
+		const origSend = controlChannel.send.bind(controlChannel);
+		const transferId = 'snap-transfer-1';
+		const part0 = new Uint8Array([0xff, 0xd8]);
+		const part1 = new Uint8Array([0xff, 0xd9]);
+		controlChannel.send = (data: ArrayBuffer) => {
+			const env = fromBinary(ControlEnvelopeSchema, new Uint8Array(data));
+			if (env.message.case === 'request') {
+				const requestId = env.message.value.requestId;
+				const emitChunk = (chunkIndex: number, payload: Uint8Array) => {
+					const msg = create(MessageSchema, {
+						message: {
+							case: 'cameraSnapshot',
+							value: create(CameraSnapshotMessageSchema, {
+								message: {
+									case: 'chunk',
+									value: create(CameraSnapshotChunkSchema, {
+										transferId,
+										chunkIndex,
+										chunkCount: 2,
+										payload
+									})
+								}
+							})
+						}
+					});
+					dataChannel.onmessage?.({ data: toBinary(MessageSchema, msg).buffer } as MessageEvent);
+				};
+				// Emit chunk 0 BEFORE control response (out-of-order across channels), and chunk 1 AFTER.
+				queueMicrotask(() => {
+					emitChunk(0, part0);
+					const resp = create(ControlEnvelopeSchema, {
+						message: {
+							case: 'response',
+							value: create(ResponseSchema, {
+								requestId,
+								result: {
+									case: 'ok',
+									value: create(OkSchema, {
+										result: {
+											case: 'cameraSnapshotResult',
+											value: create(CameraSnapshotResultSchema, {
+												sourceId: '192.0.2.142',
+												contentType: 'image/jpeg',
+												payload: new Uint8Array(),
+												width: 1280,
+												height: 720,
+												capturedAtMs: 1_796_400_000_005n,
+												cached: false,
+												transferId,
+												chunkCount: 2,
+												totalBytes: 4n
+											})
+										}
+									})
+								}
+							})
+						}
+					});
+					controlChannel.onmessage?.({
+						data: toBinary(ControlEnvelopeSchema, resp).buffer
+					} as MessageEvent);
+					queueMicrotask(() => emitChunk(1, part1));
+				});
+				return;
+			}
+			origSend(data);
+		};
+
+		const chunked = await client.getCameraSnapshot('192.0.2.142', 1280);
+		expect(chunked).toEqual({
+			dataUrl: 'data:image/jpeg;base64,/9j/2Q==',
+			width: 1280,
+			height: 720,
+			capturedAtMs: 1_796_400_000_005,
+			cached: false
 		});
 		await client.close();
 	});

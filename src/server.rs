@@ -32,7 +32,7 @@ use crate::{
         project_camera_health,
     },
     keeppeek::{KeepPeekControl, StreamKind},
-    logging::{LogStreamError, LoggingService, LoggingSettings},
+    logging::{LoggingService, LoggingSettings, TRACE_FILTER_MAX_BYTES},
     notifications::{
         AttemptRecord, ClearScope, Handle as NotificationHandle, HistoryEvent, HistoryGroup, Inbox,
         NotificationItem, RuleRecord, RuleStoreError, Stage, model::Rule as NotificationRule,
@@ -74,7 +74,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, TcpListener, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock, Weak,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -473,13 +473,11 @@ fn talkback_error(error: talkback::Error) -> ControlCommandError {
     ControlCommandError::new(code, 400, message)
 }
 
-fn required_access_role(command: Option<&control_request::Command>) -> AccessRole {
+const fn required_access_role(command: Option<&control_request::Command>) -> AccessRole {
     match command {
         Some(control_request::Command::CameraControlCommand(command)) => match command.action {
             Some(camera_control_command::Action::Ptz(_))
             | Some(camera_control_command::Action::GetMotionDetection(_))
-            | Some(camera_control_command::Action::PlayQuickReply(_))
-            | Some(camera_control_command::Action::PlayChime(_))
             | Some(camera_control_command::Action::GetSnapshot(_))
             | Some(camera_control_command::Action::GetDoorbellSettings(_))
             | Some(camera_control_command::Action::GetChimeSettings(_)) => AccessRole::User,
@@ -517,36 +515,20 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
             Some(server_command::Action::GetAccessSession(_)) => AccessRole::User,
             _ => AccessRole::Administrator,
         },
-        Some(control_request::Command::StateStoreCommand(command)) => {
-            let namespace = match &command.action {
-                Some(proto::state_store_command::Action::Get(request)) => &request.namespace,
-                Some(proto::state_store_command::Action::Put(request)) => &request.namespace,
-                Some(proto::state_store_command::Action::Delete(request)) => &request.namespace,
-                Some(proto::state_store_command::Action::Watch(request)) => &request.namespace,
-                Some(proto::state_store_command::Action::Unwatch(_))
-                | Some(proto::state_store_command::Action::WatchAck(_))
-                | None => "",
-            };
-            if matches!(
-                namespace,
-                "keeppeek.integrations.mqtt" | camera_permissions::NAMESPACE
-            ) {
-                AccessRole::Administrator
-            } else {
-                AccessRole::User
-            }
-        }
+        Some(control_request::Command::StateStoreCommand(_)) => AccessRole::User,
         Some(
             control_request::Command::SubscribeMedia(_)
             | control_request::Command::SubscribeEvents(_)
-            | control_request::Command::SubscribeData(_)
             | control_request::Command::Unsubscribe(_)
             | control_request::Command::StoredMediaCommand(_)
             | control_request::Command::EventWorkflowCommand(_)
-            | control_request::Command::GroupCommand(_)
-            | control_request::Command::PublicationCommand(_)
-            | control_request::Command::PublicationReport(_),
+            | control_request::Command::RecordingCoverageCommand(_)
+            | control_request::Command::PeekLayoutCommand(_),
         ) => AccessRole::User,
+        Some(
+            control_request::Command::CameraAccessCommand(_)
+            | control_request::Command::MqttIntegrationCommand(_),
+        ) => AccessRole::Administrator,
         Some(control_request::Command::TalkbackCommand(_)) => AccessRole::Administrator,
         _ => AccessRole::Administrator,
     }
@@ -556,17 +538,13 @@ const fn access_operation(command: Option<&control_request::Command>) -> &'stati
     match command {
         Some(control_request::Command::SubscribeMedia(_)) => "subscribe_media",
         Some(control_request::Command::SubscribeEvents(_)) => "subscribe_events",
-        Some(control_request::Command::SubscribeData(_)) => "subscribe_data",
         Some(control_request::Command::Unsubscribe(_)) => "unsubscribe",
         Some(control_request::Command::PublishEvent(_)) => "publish_event",
-        Some(control_request::Command::PublicationCommand(_)) => "publication",
         Some(control_request::Command::TalkbackCommand(_)) => "talkback",
         Some(control_request::Command::StoredMediaCommand(_)) => "stored_media",
         Some(control_request::Command::EventPublicationCommand(_)) => "event_publication",
-        Some(control_request::Command::GroupCommand(_)) => "group",
         Some(control_request::Command::StateStoreCommand(_)) => "state_store",
         Some(control_request::Command::CameraControlCommand(_)) => "camera_control",
-        Some(control_request::Command::PublicationReport(_)) => "publication_report",
         Some(control_request::Command::CameraConfigurationCommand(_)) => "camera_configuration",
         Some(control_request::Command::RuntimeConfigurationCommand(_)) => "runtime_configuration",
         Some(control_request::Command::LoggingCommand(_)) => "logging",
@@ -585,11 +563,16 @@ const fn access_operation(command: Option<&control_request::Command>) -> &'stati
         Some(control_request::Command::NotificationRuleCommand(_)) => "notification_rule",
         Some(control_request::Command::CloudNotificationCommand(_)) => "cloud_notification",
         Some(control_request::Command::ConfigurationCommand(_)) => "configuration",
+        Some(control_request::Command::RecordingCoverageCommand(_)) => "recording_coverage",
+        Some(control_request::Command::ReportingCommand(_)) => "reporting",
+        Some(control_request::Command::PeekLayoutCommand(_)) => "peek_layout",
+        Some(control_request::Command::CameraAccessCommand(_)) => "camera_access",
+        Some(control_request::Command::MqttIntegrationCommand(_)) => "mqtt_integration",
         None => "missing_command",
     }
 }
 
-fn sensitive_administrator_operation(
+const fn sensitive_administrator_operation(
     command: Option<&control_request::Command>,
 ) -> Option<&'static str> {
     match command {
@@ -672,14 +655,19 @@ fn sensitive_administrator_operation(
             }
             _ => None,
         },
-        Some(control_request::Command::StateStoreCommand(command)) => match &command.action {
-            Some(proto::state_store_command::Action::Put(request)) => {
-                match request.namespace.as_str() {
-                    "keeppeek.integrations.mqtt" => Some("mqtt_configuration_update"),
-                    camera_permissions::NAMESPACE => Some("camera_access_update"),
-                    peek_layouts::NAMESPACE => Some("peek_layout_registry_update"),
-                    _ => None,
-                }
+        Some(control_request::Command::PeekLayoutCommand(command)) => match command.action {
+            Some(proto::peek_layout_command::Action::Save(_)) => {
+                Some("peek_layout_registry_update")
+            }
+            _ => None,
+        },
+        Some(control_request::Command::CameraAccessCommand(command)) => match command.action {
+            Some(proto::camera_access_command::Action::Update(_)) => Some("camera_access_update"),
+            _ => None,
+        },
+        Some(control_request::Command::MqttIntegrationCommand(command)) => match command.action {
+            Some(proto::mqtt_integration_command::Action::Update(_)) => {
+                Some("mqtt_configuration_update")
             }
             _ => None,
         },
@@ -865,14 +853,20 @@ impl ControlRequestHandler for ServerControlHandler {
             }
             Ok(principal) => {
                 let result = match request.command {
-                    Some(control_request::Command::CameraControlCommand(command)) => self
-                        .handle_camera_control(session_id, &principal, command)
-                        .map(Some),
+                    Some(control_request::Command::CameraControlCommand(command)) => {
+                        match self.handle_camera_control(session_id, &principal, command) {
+                            Ok((result, messages)) => {
+                                data_messages = messages;
+                                Ok(Some(result))
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
                     Some(control_request::Command::CameraConfigurationCommand(command)) => self
                         .handle_camera_configuration(session_id, command)
                         .map(Some),
                     Some(control_request::Command::LoggingCommand(command)) => {
-                        logging::dispatch(&self.state, command).map(Some)
+                        logging::dispatch(&self.state, session_id, command).map(Some)
                     }
                     Some(control_request::Command::ServerCommand(command)) => {
                         match self.handle_server(session_id, &principal, command) {
@@ -887,23 +881,29 @@ impl ControlRequestHandler for ServerControlHandler {
                         runtime_configuration::dispatch(&self.state, command).map(Some)
                     }
                     Some(control_request::Command::StateStoreCommand(command)) => {
-                        if state_store::is_watch_lifecycle(&command) {
-                            state_store::dispatch(&self.state, session_id, &principal, command)
-                                .map(Some)
-                        } else if peek_layouts::handles(&command) {
-                            peek_layouts::dispatch(&self.state, &principal, command).map(Some)
-                        } else if camera_permissions::handles(&command) {
-                            camera_permissions::dispatch(self, &principal, command).map(Some)
-                        } else if mqtt_integration::handles(&command) {
-                            mqtt_integration::dispatch(&self.state, command).map(Some)
-                        } else if self.state.state_store_generic_enabled
-                            && state_store::handles(&command)
+                        if state_store::is_watch_lifecycle(&command)
+                            || (self.state.state_store_generic_enabled
+                                && state_store::handles(&command))
                         {
                             state_store::dispatch(&self.state, session_id, &principal, command)
                                 .map(Some)
                         } else {
-                            mqtt_integration::dispatch(&self.state, command).map(Some)
+                            let namespace = state_store::command_namespace(&command).unwrap_or("");
+                            Err(ControlCommandError::new(
+                                proto::ErrorCode::InvalidRequest,
+                                400,
+                                format!("unsupported state store namespace '{namespace}'"),
+                            ))
                         }
+                    }
+                    Some(control_request::Command::PeekLayoutCommand(command)) => {
+                        peek_layouts::dispatch(&self.state, &principal, command).map(Some)
+                    }
+                    Some(control_request::Command::CameraAccessCommand(command)) => {
+                        camera_permissions::dispatch(self, &principal, command).map(Some)
+                    }
+                    Some(control_request::Command::MqttIntegrationCommand(command)) => {
+                        mqtt_integration::dispatch(&self.state, command).map(Some)
                     }
                     Some(control_request::Command::HealthCommand(command)) => {
                         health_snapshot::dispatch(&self.state, &self.router_tx, command).map(Some)
@@ -969,6 +969,24 @@ impl ControlRequestHandler for ServerControlHandler {
                     }
                     Some(control_request::Command::ArchiveCommand(command)) => {
                         storage_archive::dispatch(&self.state, &principal, command).map(Some)
+                    }
+                    Some(control_request::Command::RecordingCoverageCommand(command)) => {
+                        recording_coverage::dispatch(
+                            &self.router_tx,
+                            &self.state,
+                            &principal,
+                            command,
+                        )
+                        .map(Some)
+                    }
+                    Some(control_request::Command::ReportingCommand(command)) => {
+                        reporting::dispatch(
+                            &self.state,
+                            &principal,
+                            self.session_classification(session_id),
+                            command,
+                        )
+                        .map(Some)
                     }
                     Some(control_request::Command::StoredMediaCommand(command)) => {
                         match stored_media::dispatch(&self.state, session_id, command) {
@@ -1152,7 +1170,15 @@ impl ControlRequestHandler for ServerControlHandler {
         ) {
             return Err(ControlHandlerError::new(
                 proto::ErrorCode::InvalidRequest,
-                "camera video requires RTP or reliable data delivery",
+                "camera media requires RTP or reliable data delivery",
+            ));
+        }
+        if media_kind == proto::MediaKind::Video
+            && delivery_transport != proto::DeliveryTransport::Rtp
+        {
+            return Err(ControlHandlerError::new(
+                proto::ErrorCode::InvalidRequest,
+                "camera video requires RTP delivery",
             ));
         }
         if request.source_session_id.is_empty() {
@@ -1531,7 +1557,7 @@ fn server_capabilities(
         .filter_map(proto_camera_stored_media_source)
         .collect();
     proto::ServerCapabilities {
-        revision: 2,
+        revision: state.capabilities_revision.load(Ordering::Relaxed),
         cameras,
         source_sessions,
         stored_media_sources,
@@ -1731,10 +1757,7 @@ pub(super) fn proto_camera_source_session_with_wake(
             } else {
                 profile_dimensions
             };
-            let mut delivery_transports = vec![proto::DeliveryTransport::Rtp as i32];
-            if !live_source.decoder_config.is_empty() {
-                delivery_transports.push(proto::DeliveryTransport::ReliableData as i32);
-            }
+            let delivery_transports = vec![proto::DeliveryTransport::Rtp as i32];
             Some(proto::MediaVariantCapability {
                 variant_id: stream.to_owned(),
                 codec: Some(proto::CodecDescriptor {
@@ -2809,6 +2832,19 @@ impl ServerControlHandler {
         session_id: SessionId,
         principal: &ApiPrincipal,
         command: proto::CameraControlCommand,
+    ) -> Result<(control_ok::Result, Vec<OutboundDataMessage>), ControlCommandError> {
+        if let Some(camera_control_command::Action::GetSnapshot(request)) = command.action {
+            return camera_snapshot::handle_get_camera_snapshot(&self.state, principal, request);
+        }
+        let result = self.handle_camera_control_inline(session_id, principal, command)?;
+        Ok((result, Vec::new()))
+    }
+
+    fn handle_camera_control_inline(
+        &self,
+        session_id: SessionId,
+        _principal: &ApiPrincipal,
+        command: proto::CameraControlCommand,
     ) -> Result<control_ok::Result, ControlCommandError> {
         match command.action {
             Some(camera_control_command::Action::Ptz(command)) => {
@@ -2882,9 +2918,7 @@ impl ServerControlHandler {
                     },
                 ))
             }
-            Some(camera_control_command::Action::GetSnapshot(request)) => {
-                camera_snapshot::handle_get_camera_snapshot(&self.state, principal, request)
-            }
+            Some(camera_control_command::Action::GetSnapshot(_)) => unreachable!(),
             Some(camera_control_command::Action::GetDoorbellSettings(request)) => {
                 camera_control::handle_get_doorbell_settings(&self.state, &request)
             }
@@ -3043,6 +3077,7 @@ impl ServerControlHandler {
                 let update = camera_settings_update_from_proto(request)?;
                 let result =
                     save_camera_settings(update, &self.router_tx, &self.state, &camera_id)?;
+                self.state.bump_capabilities_revision();
                 Ok(control_ok::Result::CameraConfigurationResult(
                     proto::CameraConfigurationResult {
                         camera: Some(proto_camera_settings(result.camera)),
@@ -3059,6 +3094,7 @@ impl ServerControlHandler {
                     &request.ip,
                     &request.expected_configuration_revision,
                 )?;
+                self.state.bump_capabilities_revision();
                 Ok(control_ok::Result::CameraConfigurationResult(
                     proto::CameraConfigurationResult {
                         camera: None,
@@ -3808,7 +3844,6 @@ impl ServerControlHandler {
             .access_metrics
             .sessions_revoked_or_expired
             .fetch_add(revoked.len() as u64, Ordering::Relaxed);
-        cancel_http_streams_for_credential(&self.state, credential_id);
         revoked
     }
 
@@ -3829,15 +3864,25 @@ impl ServerControlHandler {
                 Ok((control_ok::Result::ExportJob(job), Vec::new()))
             }
             Some(proto::export_command::Action::List(_)) => {
-                let jobs = export_storage::archive::list(&self.state, &requester_id)?;
+                let mut jobs = export_storage::archive::list(&self.state, &requester_id)?;
+                if !jobs.jobs.is_empty() {
+                    let access = camera_access::for_principal(&self.state, principal)?;
+                    jobs.jobs.retain(|job| access.allows(&job.source_id));
+                }
                 Ok((control_ok::Result::ExportJobs(jobs), Vec::new()))
             }
             Some(proto::export_command::Action::Get(request)) => {
                 let job =
                     export_storage::archive::get(&self.state, &requester_id, &request.job_id)?;
+                let access = camera_access::for_principal(&self.state, principal)?;
+                camera_access::require_camera(&access, &job.source_id)?;
                 Ok((control_ok::Result::ExportJob(job), Vec::new()))
             }
             Some(proto::export_command::Action::Cancel(request)) => {
+                let existing =
+                    export_storage::archive::get(&self.state, &requester_id, &request.job_id)?;
+                let access = camera_access::for_principal(&self.state, principal)?;
+                camera_access::require_camera(&access, &existing.source_id)?;
                 let job = cancel_export_job(&self.state, &requester_id, &request.job_id)?;
                 Ok((control_ok::Result::ExportJob(job), Vec::new()))
             }
@@ -3850,7 +3895,11 @@ impl ServerControlHandler {
                 Ok((control_ok::Result::ExportJob(job), Vec::new()))
             }
             Some(proto::export_command::Action::Download(request)) => {
-                let (result, messages) = download_export(&self.state, &requester_id, request)?;
+                let (result, messages) = export_storage::download::download_for_principal(
+                    &self.state,
+                    principal,
+                    request,
+                )?;
                 Ok((control_ok::Result::ExportDownload(result), messages))
             }
             None => Err(ControlCommandError::new(
@@ -4512,6 +4561,7 @@ fn retry_export_job(
     export_storage::creation::retry(state, requester_id, job_id)
 }
 
+#[cfg(test)]
 fn download_export(
     state: &ServerState,
     requester_id: &str,
@@ -9141,11 +9191,6 @@ struct ApiSessionPolicy {
     failed_authentication_window: Duration,
 }
 
-struct HttpStreamCancellation {
-    principal: ApiPrincipal,
-    cancelled: Weak<AtomicBool>,
-}
-
 #[derive(Default)]
 struct AccessMetrics {
     authentication_successes: AtomicU64,
@@ -9607,7 +9652,7 @@ pub struct ServerState {
     allowed_origins: Arc<HashSet<String>>,
     api_session_owners: Arc<Mutex<HashMap<SessionId, ApiSessionRecord>>>,
     session_recovery: Arc<session_recovery::Directory>,
-    http_stream_cancellations: Arc<Mutex<Vec<HttpStreamCancellation>>>,
+    log_streams: Arc<Mutex<HashMap<SessionId, Arc<AtomicBool>>>>,
     stored_media_cursors: Arc<Mutex<HashMap<(SessionId, String), StoredMediaCursor>>>,
     stored_keyframe_formats: Arc<Mutex<StoredKeyframeFormatCache>>,
     recorded_audio_workers: Arc<AtomicUsize>,
@@ -9662,10 +9707,15 @@ pub struct ServerState {
     notifications: Option<NotificationHandle>,
     cloud_notifications: Option<crate::notifications::cloud::CloudSignalRuntime>,
     event_forwarder: Option<EventForwarderHandle>,
+    capabilities_revision: Arc<AtomicU64>,
     started_at: Instant,
 }
 
 impl ServerState {
+    pub(super) fn bump_capabilities_revision(&self) {
+        self.capabilities_revision.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn mcp_enabled(&self) -> bool {
         self.mcp.enabled()
     }
@@ -9863,7 +9913,7 @@ impl ServerState {
             allowed_origins: Arc::new(config.direct_card.allowed_origins.iter().cloned().collect()),
             api_session_owners: Arc::new(Mutex::new(HashMap::new())),
             session_recovery: Arc::default(),
-            http_stream_cancellations: Arc::new(Mutex::new(Vec::new())),
+            log_streams: Arc::new(Mutex::new(HashMap::new())),
             stored_media_cursors: Arc::new(Mutex::new(HashMap::new())),
             stored_keyframe_formats: Arc::new(Mutex::new(StoredKeyframeFormatCache::default())),
             recorded_audio_workers: Arc::new(AtomicUsize::new(0)),
@@ -9920,6 +9970,7 @@ impl ServerState {
             notifications: None,
             cloud_notifications: None,
             event_forwarder: None,
+            capabilities_revision: Arc::new(AtomicU64::new(2)),
             started_at: Instant::now(),
         }
     }
@@ -10887,27 +10938,6 @@ fn close_api_sessions_action(webrtc: WebRtc, sessions: Vec<SessionId>) -> PostSe
     })
 }
 
-fn cancel_http_streams_for_credential(state: &ServerState, credential_id: Uuid) {
-    let mut streams = state
-        .http_stream_cancellations
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    streams.retain(|stream| {
-        let Some(cancelled) = stream.cancelled.upgrade() else {
-            return false;
-        };
-        if stream
-            .principal
-            .credential_binding()
-            .is_some_and(|(id, _)| id == credential_id)
-        {
-            cancelled.store(true, Ordering::Release);
-            return false;
-        }
-        true
-    });
-}
-
 fn notification_command_error(
     operation: &str,
     error: anyhow::Error,
@@ -10923,12 +10953,13 @@ fn notification_command_error(
             "notification rule revision conflict",
         )
         .with_detail(prost_types::Any {
-            type_url: "type.keeppeek.dev/notification-rule-conflict.v1".to_owned(),
-            value: serde_json::to_vec(&serde_json::json!({
-                "active_revision": active_revision,
-                "draft_revision": draft_revision,
-            }))
-            .unwrap_or_default(),
+            type_url: "type.googleapis.com/keeppeek.webrtc.v1.NotificationRuleConflictError"
+                .to_owned(),
+            value: proto::NotificationRuleConflictError {
+                active_revision: *active_revision,
+                draft_revision: *draft_revision,
+            }
+            .encode_to_vec(),
         }),
         Some(RuleStoreError::NotFound) => ControlCommandError::new(
             proto::ErrorCode::NotFound,
@@ -11561,30 +11592,12 @@ fn expire_api_sessions(state: &ServerState) {
         close_api_session(state, session_id);
         state.webrtc.request_api_session_close(session_id);
     }
-    expire_http_streams(state, now_at, now_ms);
     state
         .configuration_plans
         .restore_proofs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .expire(now_at, now_ms);
-}
-
-fn expire_http_streams(state: &ServerState, now_at: Instant, now_ms: i64) {
-    let mut streams = state
-        .http_stream_cancellations
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    streams.retain(|stream| {
-        let Some(cancelled) = stream.cancelled.upgrade() else {
-            return false;
-        };
-        if !authentication::active(state, &stream.principal, now_at, now_ms) {
-            cancelled.store(true, Ordering::Release);
-            return false;
-        }
-        true
-    });
 }
 
 pub fn run_server(
@@ -11615,18 +11628,8 @@ fn handle_request(
     if request_path == "/mcp/secret-entry" && !matches!(request.method(), "GET" | "POST") {
         return mcp_secret_handoff::handle_unsupported_method(state);
     }
-    if request_path == "/api/backups" || request_path.starts_with("/api/backups/") {
-        return service_error(404, "not found");
-    }
     if request.method() == "OPTIONS"
-        && matches!(
-            request_path.as_str(),
-            "/config/apply"
-                | "/config/export"
-                | "/reporting/status"
-                | "/reporting/grants"
-                | "/reporting/audit"
-        )
+        && matches!(request_path.as_str(), "/config/apply" | "/config/export")
     {
         return config_api_preflight(request, state);
     }
@@ -11647,24 +11650,9 @@ fn handle_request(
         (OPTIONS) (/delete) => {
             api_preflight(request, state)
         },
-        (GET) (/logs) => {
-            authenticated_api_request(request, state, false, AccessRole::Administrator, |identity| {
-                log_stream(request, state, &identity)
-            })
-        },
-        (GET) (/logs/snapshot) => {
-            authenticated_api_request(request, state, false, AccessRole::Administrator, |_| {
-                log_snapshot(state)
-            })
-        },
         (GET) (/metrics) => {
             authenticated_api_request(request, state, false, AccessRole::Administrator, |_| {
                 prometheus_metrics(request, router_tx, state)
-            })
-        },
-        (GET) (/recording-coverage) => {
-            authenticated_api_request(request, state, false, AccessRole::User, |identity| {
-                recording_coverage::get(request, router_tx, state, &identity.principal)
             })
         },
         (GET) (/config/export) => {
@@ -11675,21 +11663,6 @@ fn handle_request(
         (POST) (/config/apply) => {
             authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
                 config_apply(request, state, &identity)
-            })
-        },
-        (GET) (/reporting/status) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |_| {
-                reporting::status(state)
-            })
-        },
-        (POST) (/reporting/grants) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
-                reporting::create_grant(request, state, &identity)
-            })
-        },
-        (POST) (/reporting/audit) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
-                reporting::record_audit(request, state, &identity)
             })
         },
         (POST) (/mcp) => {
@@ -11785,8 +11758,12 @@ fn config_apply(
 }
 
 fn config_api_preflight(request: &Request, state: &ServerState) -> Response {
-    let response = api_preflight(request, state);
-    response.with_additional_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    preflight_with_methods(
+        request,
+        state,
+        "GET, POST, OPTIONS",
+        "Authorization, Content-Type, Content-Encoding, Prefer",
+    )
 }
 
 fn backup_manager(state: &ServerState) -> anyhow::Result<&BackupManager> {
@@ -11859,33 +11836,12 @@ fn backup_error_from_anyhow(error: anyhow::Error) -> Response {
             .with_additional_header("Cache-Control", "no-store");
     }
     tracing::warn!("backup operation failed without a public error classification");
-    Response::json(&crate::api::backup_proto::BackupError {
-        code: crate::api::backup_proto::BackupErrorCode::Internal as i32,
-        message: "backup operation failed".to_owned(),
-        field: String::new(),
-        retryable: false,
-    })
-    .with_status_code(500)
-    .with_additional_header("Cache-Control", "no-store")
+    api_status(500, "backup operation failed").with_additional_header("Cache-Control", "no-store")
 }
 
 fn backup_error_response(status: u16, message: &str) -> Response {
-    let code = match status {
-        404 => crate::api::backup_proto::BackupErrorCode::NotFound,
-        409 => crate::api::backup_proto::BackupErrorCode::Conflict,
-        410 => crate::api::backup_proto::BackupErrorCode::Expired,
-        413 => crate::api::backup_proto::BackupErrorCode::Capacity,
-        503 => crate::api::backup_proto::BackupErrorCode::Busy,
-        _ => crate::api::backup_proto::BackupErrorCode::InvalidRequest,
-    };
-    Response::json(&crate::api::backup_proto::BackupError {
-        code: code as i32,
-        message: message.chars().take(512).collect(),
-        field: String::new(),
-        retryable: matches!(status, 409 | 503),
-    })
-    .with_status_code(status)
-    .with_additional_header("Cache-Control", "no-store")
+    let message: String = message.chars().take(512).collect();
+    api_status(status, &message).with_additional_header("Cache-Control", "no-store")
 }
 
 fn authenticated_api_request(
@@ -11928,6 +11884,20 @@ fn authenticated_api_request(
 }
 
 fn api_preflight(request: &Request, state: &ServerState) -> Response {
+    let headers = if request.url() == "/create" {
+        "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session"
+    } else {
+        "Authorization, Content-Type, Content-Encoding, Prefer"
+    };
+    preflight_with_methods(request, state, "POST, OPTIONS", headers)
+}
+
+fn preflight_with_methods(
+    request: &Request,
+    state: &ServerState,
+    methods: &'static str,
+    headers: &'static str,
+) -> Response {
     let Some(origin) = request.header("Origin") else {
         return api_status(403, "CORS origin is required");
     };
@@ -11935,28 +11905,36 @@ fn api_preflight(request: &Request, state: &ServerState) -> Response {
         return api_status(403, "CORS origin is not allowed");
     };
     with_api_cors(Response::empty_204(), Some(origin.to_owned()))
-        .with_additional_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        .with_additional_header(
-            "Access-Control-Allow-Headers",
-            if request.url() == "/create" {
-                "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session"
-            } else {
-                "Authorization, Content-Type, Content-Encoding, Prefer"
-            },
-        )
+        .with_additional_header("Access-Control-Allow-Methods", methods)
+        .with_additional_header("Access-Control-Allow-Headers", headers)
 }
 
 fn api_request_origin(request: &Request, state: &ServerState) -> Result<Option<String>, Response> {
     let Some(origin) = request.header("Origin") else {
         return Ok(None);
     };
-    if request_origin(request).as_deref() == Some(origin)
+    if (local_host_matches(request) && request_origin(request).as_deref() == Some(origin))
         || state.allowed_origins.contains(origin)
         || authentication::allows_origin(request, state, origin)
     {
         return Ok(Some(origin.to_owned()));
     }
     Err(api_status(403, "CORS origin is not allowed"))
+}
+
+fn local_host_matches(request: &Request) -> bool {
+    let Some(host) = request.header("Host") else {
+        return false;
+    };
+    let scheme = if request.is_secure() { "https" } else { "http" };
+    let Ok(parsed) = Url::parse(&format!("{scheme}://{host}")) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 fn request_origin(request: &Request) -> Option<String> {
@@ -12216,7 +12194,8 @@ fn create_api_session(
     }
     let response = Response::from_data("application/json", compressed)
         .with_status_code(201)
-        .with_additional_header("Content-Encoding", "gzip");
+        .with_additional_header("Content-Encoding", "gzip")
+        .with_additional_header("Cache-Control", "no-store");
     if let Some(id) = previous {
         response
             .with_additional_header(session_recovery::HEADER, id.to_string())
@@ -12521,11 +12500,13 @@ fn close_deleted_session_response(
 ) -> Response {
     if return_representation {
         state.webrtc.close_api_session(session_id);
-        return Response::text("deleted").with_status_code(200);
+        return Response::text("deleted")
+            .with_status_code(200)
+            .with_additional_header("Cache-Control", "no-store");
     }
     Response {
         status_code: 204,
-        headers: Vec::new(),
+        headers: vec![("Cache-Control".into(), "no-store".into())],
         data: ResponseBody::from_reader_and_size(
             CloseApiSessionAfterResponse {
                 webrtc: state.webrtc.clone(),
@@ -12539,9 +12520,11 @@ fn close_deleted_session_response(
 
 fn deleted_session_response(return_representation: bool) -> Response {
     if return_representation {
-        Response::text("deleted").with_status_code(200)
+        Response::text("deleted")
+            .with_status_code(200)
+            .with_additional_header("Cache-Control", "no-store")
     } else {
-        Response::empty_204()
+        Response::empty_204().with_additional_header("Cache-Control", "no-store")
     }
 }
 
@@ -12597,11 +12580,11 @@ fn set_logging_filter(
         ));
     };
     let filter = filter.trim();
-    if filter.is_empty() {
+    if filter.is_empty() || filter.len() > TRACE_FILTER_MAX_BYTES {
         return Err(ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,
-            "log filter must not be empty",
+            format!("log filter must be between 1 and {TRACE_FILTER_MAX_BYTES} bytes"),
         ));
     }
     if let Err(error) = tracing_subscriber::EnvFilter::try_new(filter) {
@@ -12619,130 +12602,6 @@ fn set_logging_filter(
         )
     })?;
     Ok(logging.settings())
-}
-
-fn log_snapshot(state: &ServerState) -> Response {
-    let Some(logging) = &state.logging else {
-        return service_error(503, "logging service is unavailable");
-    };
-    let limit = logging.settings().buffer.max_entries;
-    Response::json(&logging.snapshot(None, limit))
-        .with_additional_header("Cache-Control", "no-store")
-}
-
-fn log_stream(
-    request: &Request,
-    state: &ServerState,
-    identity: &AuthenticatedApiRequest,
-) -> Response {
-    let Some(logging) = &state.logging else {
-        return service_error(503, "logging service is unavailable");
-    };
-    let after = match log_stream_cursor(request) {
-        Ok(after) => after,
-        Err(response) => return response,
-    };
-    let tail = match query_usize(
-        request,
-        "tail",
-        DEFAULT_LOG_STREAM_TAIL,
-        MAX_LOG_STREAM_TAIL,
-    ) {
-        Ok(tail) => tail,
-        Err(response) => return response,
-    };
-    let mut stream = match logging.stream(after, tail) {
-        Ok(stream) => stream,
-        Err(LogStreamError::LimitReached) => {
-            return service_error(429, "too many active log streams");
-        }
-        Err(LogStreamError::Closed) => {
-            return service_error(503, "log streaming is shutting down");
-        }
-    };
-    if !identity.principal.is_local() {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let mut streams = state
-            .http_stream_cancellations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !authentication::active(
-            state,
-            &identity.principal,
-            Instant::now(),
-            i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
-        ) {
-            tracing::warn!(
-                principal_id = %identity.principal.id(),
-                "GET /logs rejected with 401: authentication expired during stream creation",
-            );
-            return api_status(401, "authentication expired during stream creation");
-        }
-        streams.push(HttpStreamCancellation {
-            principal: identity.principal.clone(),
-            cancelled: Arc::downgrade(&cancelled),
-        });
-        stream = stream.with_cancellation(cancelled);
-    }
-    Response {
-        status_code: 200,
-        headers: vec![
-            (
-                "Content-Type".into(),
-                "text/event-stream; charset=utf-8".into(),
-            ),
-            ("Cache-Control".into(), "no-cache".into()),
-            ("X-Accel-Buffering".into(), "no".into()),
-        ],
-        data: ResponseBody::from_reader(stream),
-        upgrade: None,
-    }
-}
-
-fn log_stream_cursor(request: &Request) -> Result<Option<u64>, Response> {
-    optional_query_u64(request, "after")?.map_or_else(
-        || {
-            request
-                .header("Last-Event-ID")
-                .map(|value| {
-                    value.parse::<u64>().map_err(|_| {
-                        service_error(400, "Last-Event-ID must be an unsigned integer")
-                    })
-                })
-                .transpose()
-        },
-        |after| Ok(Some(after)),
-    )
-}
-
-fn optional_query_u64(request: &Request, name: &str) -> Result<Option<u64>, Response> {
-    request.get_param(name).map_or(Ok(None), |value| {
-        value
-            .parse::<u64>()
-            .map(Some)
-            .map_err(|_| service_error(400, &format!("{name} must be an unsigned integer")))
-    })
-}
-
-fn query_usize(
-    request: &Request,
-    name: &str,
-    default: usize,
-    maximum: usize,
-) -> Result<usize, Response> {
-    let Some(value) = request.get_param(name) else {
-        return Ok(default);
-    };
-    let value = value
-        .parse::<usize>()
-        .map_err(|_| service_error(400, &format!("{name} must be a positive integer")))?;
-    if value == 0 || value > maximum {
-        return Err(service_error(
-            400,
-            &format!("{name} must be between 1 and {maximum}"),
-        ));
-    }
-    Ok(value)
 }
 
 struct StreamProjectionContext<'a> {
@@ -13704,11 +13563,10 @@ fn append_server_health_issues(
     }
 }
 
-fn prometheus_metrics(
-    request: &Request,
+fn render_prometheus_metrics(
     router_tx: &FacadeSender<RouterMessage>,
     state: &ServerState,
-) -> Response {
+) -> Result<String, ControlCommandError> {
     let health = server_health(router_tx, state);
     let recording =
         recording_coverage::metric_snapshot(state, &health, unix_time_ms()).map_err(|error| {
@@ -13744,7 +13602,7 @@ fn prometheus_metrics(
             })
         })
         .collect::<Vec<_>>();
-    match crate::metrics::encode_health_with_events(
+    crate::metrics::encode_health_with_events(
         &health,
         crate::metrics::HealthMetricSnapshots {
             access: Some(access_metrics_snapshot(state)),
@@ -13760,19 +13618,33 @@ fn prometheus_metrics(
             analytics: state.analytics.metric_snapshot(state),
         },
         &event_reports,
-    ) {
+    )
+    .map_err(|error| {
+        tracing::error!(%error, "unable to encode Prometheus metrics");
+        ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "Prometheus metrics are unavailable",
+        )
+    })
+}
+
+fn prometheus_metrics(
+    request: &Request,
+    router_tx: &FacadeSender<RouterMessage>,
+    state: &ServerState,
+) -> Response {
+    match render_prometheus_metrics(router_tx, state) {
         Ok(metrics) => rouille::content_encoding::apply(
             request,
             Response::from_data(
                 "text/plain; version=0.0.4; charset=utf-8",
                 metrics.into_bytes(),
             )
-            .with_unique_header("Vary", "Accept-Encoding"),
+            .with_unique_header("Vary", "Accept-Encoding")
+            .with_additional_header("Cache-Control", "no-store"),
         ),
-        Err(error) => {
-            tracing::error!(%error, "unable to encode Prometheus metrics");
-            api_status(503, "Prometheus metrics are unavailable")
-        }
+        Err(error) => api_status(503, &error.message),
     }
 }
 
@@ -15875,7 +15747,7 @@ mod tests {
     use crate::logging::LogFilterFile;
     use crate::storage::RecordingCatalog;
     use crate::test_support::TestCameraCatalog;
-    use std::{io, net::SocketAddr};
+    use std::net::SocketAddr;
     fn response_data(response: Response) -> Vec<u8> {
         let (mut reader, _) = response.data.into_reader_and_size();
         let mut data = Vec::new();
@@ -16138,7 +16010,11 @@ mod tests {
         issued
     }
 
-    fn bind_credential_test_session(state: &ServerState, session_id: SessionId, key: AccessKey) {
+    pub(super) fn bind_credential_test_session(
+        state: &ServerState,
+        session_id: SessionId,
+        key: AccessKey,
+    ) {
         let address = "203.0.113.7".parse().unwrap();
         let authorization = format!("Bearer {}", key.canonical());
         let authenticated = state
@@ -17664,42 +17540,41 @@ mod tests {
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
         let remote = SocketAddr::from(([203, 0, 113, 7], 42_000));
 
-        for path in ["/logs", "/logs/snapshot"] {
-            let missing = handle_request(
-                &Request::fake_http_from(remote, "GET", path, Vec::new(), Vec::new()),
-                &router_tx,
-                &state,
-            );
-            assert_eq!(missing.status_code, 401);
+        let path = "/config/export";
+        let missing = handle_request(
+            &Request::fake_http_from(remote, "GET", path, Vec::new(), Vec::new()),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(missing.status_code, 401);
 
-            let wrong = handle_request(
-                &Request::fake_http_from(
-                    remote,
-                    "GET",
-                    path,
-                    vec![(
-                        "Authorization".to_owned(),
-                        "Bearer 123e4567-e89b-12d3-a456-426614174000".to_owned(),
-                    )],
-                    Vec::new(),
-                ),
-                &router_tx,
-                &state,
-            );
-            assert_eq!(wrong.status_code, 401);
+        let wrong = handle_request(
+            &Request::fake_http_from(
+                remote,
+                "GET",
+                path,
+                vec![(
+                    "Authorization".to_owned(),
+                    "Bearer 123e4567-e89b-12d3-a456-426614174000".to_owned(),
+                )],
+                Vec::new(),
+            ),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(wrong.status_code, 401);
 
-            let authenticated = handle_request(
-                &Request::fake_http_from(remote, "GET", path, vec![bearer_header()], Vec::new()),
-                &router_tx,
-                &state,
-            );
-            assert_eq!(authenticated.status_code, 503);
-        }
+        let authenticated = handle_request(
+            &Request::fake_http_from(remote, "GET", path, vec![bearer_header()], Vec::new()),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(authenticated.status_code, 503);
 
         let forwarded_local = handle_request(
             &Request::fake_http(
                 "GET",
-                "/logs",
+                "/config/export",
                 vec![("X-Forwarded-For".to_owned(), "203.0.113.7".to_owned())],
                 Vec::new(),
             ),
@@ -17716,7 +17591,13 @@ mod tests {
             SocketAddr::from(([0, 0, 0, 0, 0, 0xffff, 0xc0a8, 0x0132], 42_000)),
         ] {
             let response = handle_request(
-                &Request::fake_http_from(local_network, "GET", "/logs", Vec::new(), Vec::new()),
+                &Request::fake_http_from(
+                    local_network,
+                    "GET",
+                    "/config/export",
+                    Vec::new(),
+                    Vec::new(),
+                ),
                 &router_tx,
                 &state,
             );
@@ -17735,7 +17616,7 @@ mod tests {
             &Request::fake_http_from(
                 remote,
                 "GET",
-                "/logs/snapshot",
+                "/config/export",
                 vec![bearer_header()],
                 Vec::new(),
             ),
@@ -17748,7 +17629,7 @@ mod tests {
             &Request::fake_https_from(
                 remote,
                 "GET",
-                "/logs/snapshot",
+                "/config/export",
                 vec![bearer_header()],
                 Vec::new(),
             ),
@@ -17882,13 +17763,10 @@ mod tests {
         let user_commands = [
             control_request::Command::SubscribeMedia(proto::SubscribeMedia::default()),
             control_request::Command::SubscribeEvents(proto::SubscribeEvents::default()),
-            control_request::Command::SubscribeData(proto::SubscribeData::default()),
             control_request::Command::Unsubscribe(proto::Unsubscribe::default()),
             control_request::Command::StoredMediaCommand(proto::StoredMediaCommand::default()),
-            control_request::Command::GroupCommand(proto::GroupCommand::default()),
             control_request::Command::StateStoreCommand(proto::StateStoreCommand::default()),
-            control_request::Command::PublicationCommand(proto::PublicationCommand::default()),
-            control_request::Command::PublicationReport(proto::PublicationReport::default()),
+            control_request::Command::PeekLayoutCommand(proto::PeekLayoutCommand::default()),
             control_request::Command::CameraControlCommand(proto::CameraControlCommand {
                 action: Some(camera_control_command::Action::GetMotionDetection(
                     proto::GetMotionDetection::default(),
@@ -17923,12 +17801,10 @@ mod tests {
             control_request::Command::RuntimeConfigurationCommand(
                 proto::RuntimeConfigurationCommand::default(),
             ),
-            control_request::Command::StateStoreCommand(proto::StateStoreCommand {
-                action: Some(proto::state_store_command::Action::Get(proto::GetState {
-                    namespace: "keeppeek.integrations.mqtt".to_owned(),
-                    key: "configuration".to_owned(),
-                })),
-            }),
+            control_request::Command::CameraAccessCommand(proto::CameraAccessCommand::default()),
+            control_request::Command::MqttIntegrationCommand(
+                proto::MqttIntegrationCommand::default(),
+            ),
             control_request::Command::LoggingCommand(proto::LoggingCommand::default()),
             control_request::Command::ServerCommand(proto::ServerCommand::default()),
             control_request::Command::HealthCommand(proto::HealthCommand::default()),
@@ -17940,6 +17816,16 @@ mod tests {
             control_request::Command::CameraControlCommand(proto::CameraControlCommand {
                 action: Some(camera_control_command::Action::SetMotionDetection(
                     proto::SetMotionDetection::default(),
+                )),
+            }),
+            control_request::Command::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(camera_control_command::Action::PlayQuickReply(
+                    proto::PlayQuickReply::default(),
+                )),
+            }),
+            control_request::Command::CameraControlCommand(proto::CameraControlCommand {
+                action: Some(camera_control_command::Action::PlayChime(
+                    proto::PlayChime::default(),
                 )),
             }),
             control_request::Command::EventSearchCommand(proto::EventSearchCommand {
@@ -19531,9 +19417,16 @@ mod tests {
         };
         assert_eq!(error.code, proto::ErrorCode::Rejected as i32);
         assert_eq!(error.details.len(), 1);
-        let details: serde_json::Value = serde_json::from_slice(&error.details[0].value).unwrap();
-        assert_eq!(details["active_revision"], 1);
-        assert_eq!(details["draft_revision"], 2);
+        assert_eq!(
+            error.details[0].type_url,
+            "type.googleapis.com/keeppeek.webrtc.v1.NotificationRuleConflictError"
+        );
+        let details = <proto::NotificationRuleConflictError as prost::Message>::decode(
+            &error.details[0].value[..],
+        )
+        .unwrap();
+        assert_eq!(details.active_revision, 1);
+        assert_eq!(details.draft_revision, 2);
 
         let unauthorized = handler.handle_for_session(
             SessionId::from_u64(999),
@@ -19651,46 +19544,23 @@ mod tests {
 
     #[test]
     fn camera_access_state_store_is_admin_only_and_revokes_sessions() {
-        use prost_types::{ListValue, Struct, Value, value::Kind};
         let state = media_test_state();
         let issued = restricted_test_user(&state);
         let session_id = SessionId::from_u64(712);
         bind_credential_test_session(&state, session_id, issued.access_key);
         let request = proto::Request {
             request_id: 1,
-            command: Some(control_request::Command::StateStoreCommand(
-                proto::StateStoreCommand {
-                    action: Some(proto::state_store_command::Action::Put(proto::PutState {
-                        namespace: "keeppeek.camera-access".to_owned(),
-                        key: issued.metadata.id.to_string(),
-                        schema: "keeppeek.camera-access.v1".to_owned(),
-                        expected_revision: Some(issued.metadata.revision),
-                        value: Some(Struct {
-                            fields: [
-                                (
-                                    "all_cameras".to_owned(),
-                                    Value {
-                                        kind: Some(Kind::BoolValue(false)),
-                                    },
-                                ),
-                                (
-                                    "camera_ids".to_owned(),
-                                    Value {
-                                        kind: Some(Kind::ListValue(ListValue {
-                                            values: vec![Value {
-                                                kind: Some(Kind::StringValue(
-                                                    "127.0.0.1".to_owned(),
-                                                )),
-                                            }],
-                                        })),
-                                    },
-                                ),
-                            ]
-                            .into_iter()
-                            .collect(),
-                        }),
-                        ..Default::default()
-                    })),
+            command: Some(control_request::Command::CameraAccessCommand(
+                proto::CameraAccessCommand {
+                    action: Some(proto::camera_access_command::Action::Update(
+                        proto::UpdateCameraAccess {
+                            credential_id: issued.metadata.id.to_string(),
+                            expected_revision: issued.metadata.revision,
+                            all_cameras: false,
+                            group_ids: Vec::new(),
+                            camera_ids: vec!["127.0.0.1".to_owned()],
+                        },
+                    )),
                 },
             )),
         };
@@ -20049,7 +19919,7 @@ mod tests {
     }
 
     #[test]
-    fn mqtt_namespace_keeps_specialized_dispatch_with_generic_enabled() {
+    fn mqtt_namespace_rejects_generic_state_store_dispatch() {
         let mut state = media_test_state();
         state.state_store_generic_enabled = true;
         let handler = test_control_handler(state);
@@ -20061,7 +19931,7 @@ mod tests {
                     proto::StateStoreCommand {
                         action: Some(proto::state_store_command::Action::Delete(
                             proto::DeleteState {
-                                namespace: mqtt_integration::NAMESPACE.to_owned(),
+                                namespace: "keeppeek.integrations.mqtt".to_owned(),
                                 key: "configuration".to_owned(),
                                 expected_revision: None,
                             },
@@ -20071,11 +19941,11 @@ mod tests {
             },
         );
         let Some(control_response::Result::Error(error)) = deleted.response.result else {
-            panic!("MQTT delete must reach the specialized handler");
+            panic!("MQTT StateStoreCommand delete must be rejected");
         };
-        assert_eq!(error.code, proto::ErrorCode::UnsupportedRequest as i32);
+        assert_eq!(error.code, proto::ErrorCode::InvalidRequest as i32);
         assert!(
-            error.message.contains("not implemented by the server"),
+            error.message.contains("unsupported state store namespace"),
             "unexpected handler: {}",
             error.message
         );
@@ -20295,27 +20165,23 @@ mod tests {
             session_id,
             proto::Request {
                 request_id: 1,
-                command: Some(control_request::Command::StateStoreCommand(
-                    proto::StateStoreCommand {
-                        action: Some(proto::state_store_command::Action::Get(proto::GetState {
-                            namespace: peek_layouts::NAMESPACE.to_owned(),
-                            key: "registry".to_owned(),
-                        })),
+                command: Some(control_request::Command::PeekLayoutCommand(
+                    proto::PeekLayoutCommand {
+                        action: Some(proto::peek_layout_command::Action::Get(
+                            proto::GetPeekLayouts {},
+                        )),
                     },
                 )),
             },
         );
         let Some(control_response::Result::Ok(proto::Ok {
-            result:
-                Some(control_ok::Result::StateStoreResult(proto::StateStoreResult {
-                    result: Some(proto::state_store_result::Result::Entry(entry)),
-                })),
+            result: Some(control_ok::Result::PeekLayoutResult(entry)),
         })) = result.response.result
         else {
-            panic!("grid access must return an entry");
+            panic!("grid access must return a PeekLayoutResult");
         };
-        let value = entry.value.as_ref().unwrap();
-        let serialized = format!("{value:?}");
+        let registry = entry.registry.unwrap();
+        let serialized = format!("{registry:?}");
         assert!(
             !serialized.contains("127.0.0.1"),
             "grid must not reveal an unauthorized camera ID"
@@ -20324,16 +20190,14 @@ mod tests {
             session_id,
             proto::Request {
                 request_id: 2,
-                command: Some(control_request::Command::StateStoreCommand(
-                    proto::StateStoreCommand {
-                        action: Some(proto::state_store_command::Action::Put(proto::PutState {
-                            namespace: entry.namespace,
-                            key: entry.key,
-                            schema: entry.schema,
-                            value: entry.value,
-                            expected_revision: Some(entry.revision),
-                            ..Default::default()
-                        })),
+                command: Some(control_request::Command::PeekLayoutCommand(
+                    proto::PeekLayoutCommand {
+                        action: Some(proto::peek_layout_command::Action::Save(
+                            proto::SavePeekLayouts {
+                                expected_revision: entry.revision,
+                                registry: Some(registry),
+                            },
+                        )),
                     },
                 )),
             },
@@ -20352,30 +20216,43 @@ mod tests {
     }
 
     #[test]
-    fn camera_access_filters_recording_coverage_http() {
+    fn camera_access_filters_recording_coverage_command() {
         let state = media_test_state();
         let issued = restricted_test_user(&state);
+        let session_id = SessionId::from_u64(714);
+        bind_credential_test_session(&state, session_id, issued.access_key);
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
-        let response = handle_request(
-            &Request::fake_https_from(
-                SocketAddr::from(([203, 0, 113, 7], 42000)),
-                "GET",
-                "/recording-coverage",
-                vec![(
-                    "Authorization".to_owned(),
-                    format!("Bearer {}", issued.access_key.canonical()),
-                )],
-                Vec::new(),
-            ),
+        let retired = handle_request(
+            &Request::fake_http("GET", "/recording-coverage", Vec::new(), Vec::new()),
             &router_tx,
             &state,
         );
-        assert_eq!(response.status_code, 200);
-        let (reader, _) = response.data.into_reader_and_size();
-        let body: serde_json::Value = serde_json::from_reader(reader).unwrap();
-        assert!(body["cameras"].as_array().unwrap().is_empty());
-        assert!(body["findings"].as_array().unwrap().is_empty());
-        assert_eq!(body["totals"]["cameras"], 0);
+        assert_eq!(retired.status_code, 404);
+
+        let response = ServerControlHandler::new(state, router_tx)
+            .handle_for_session(
+                session_id,
+                proto::Request {
+                    request_id: 1,
+                    command: Some(control_request::Command::RecordingCoverageCommand(
+                        proto::RecordingCoverageCommand {
+                            action: Some(proto::recording_coverage_command::Action::Get(
+                                proto::GetRecordingCoverage::default(),
+                            )),
+                        },
+                    )),
+                },
+            )
+            .response;
+        let Some(control_response::Result::Ok(ok)) = response.result else {
+            panic!("restricted recording coverage command must succeed");
+        };
+        let Some(control_ok::Result::RecordingCoverageResult(coverage)) = ok.result else {
+            panic!("expected RecordingCoverageResult");
+        };
+        assert!(coverage.cameras.is_empty());
+        assert!(coverage.findings.is_empty());
+        assert_eq!(coverage.totals.unwrap().cameras, 0);
     }
 
     #[test]
@@ -20787,8 +20664,8 @@ mod tests {
     }
 
     #[test]
-    fn media_subscription_accepts_decoder_ready_h264_and_h265_data() {
-        for (filename, media_type, codec, codec_name, dimensions) in [
+    fn live_video_variants_advertise_only_rtp_and_reject_reliable_data() {
+        for (filename, media_type, _codec, codec_name, dimensions) in [
             (
                 "cc-4k-640x360-h264.mp4",
                 mp4::MediaType::H264,
@@ -20810,18 +20687,34 @@ mod tests {
                     camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                     stream: StreamKind::Sub,
                 },
-                codec,
+                if media_type == mp4::MediaType::H264 {
+                    crate::storage::VideoCodec::H264
+                } else {
+                    crate::storage::VideoCodec::H265
+                },
                 true,
                 Instant::now(),
                 None,
                 fixture_video_keyframe(filename, media_type),
             );
             let handler = test_control_handler(state);
+            let source = handler
+                .initial_capabilities(SessionId::from_u64(0))
+                .unwrap()
+                .source_sessions
+                .into_iter()
+                .find(|source| source.source_id == "127.0.0.1")
+                .unwrap();
+            let variant = source.video.unwrap().variants.remove(0);
+            assert_eq!(
+                variant.delivery_transports,
+                [proto::DeliveryTransport::Rtp as i32]
+            );
 
             let plan = handler
                 .resolve_media_subscription(&media_request(
                     proto::MediaKind::Video,
-                    proto::DeliveryTransport::ReliableData,
+                    proto::DeliveryTransport::Rtp,
                     proto::VideoQuality::Low,
                     "",
                 ))
@@ -20829,16 +20722,24 @@ mod tests {
 
             assert_eq!(plan.selected_variant_id, "sub");
             assert_eq!(plan.quality, StreamQuality::Low);
-            assert_eq!(
-                plan.delivery_transport,
-                proto::DeliveryTransport::ReliableData
-            );
+            assert_eq!(plan.delivery_transport, proto::DeliveryTransport::Rtp);
             assert_eq!(plan.codec.name, codec_name);
             let Some(proto::media_data_format::Format::Video(format)) = plan.format.format else {
-                panic!("reliable video subscription must return a video format");
+                panic!("video subscription must return a video format");
             };
             assert_eq!((format.width, format.height), dimensions);
             assert!(!format.decoder_config.is_empty());
+
+            let error = handler
+                .resolve_media_subscription(&media_request(
+                    proto::MediaKind::Video,
+                    proto::DeliveryTransport::ReliableData,
+                    proto::VideoQuality::Low,
+                    "",
+                ))
+                .unwrap_err();
+            assert_eq!(error.code, proto::ErrorCode::InvalidRequest);
+            assert_eq!(error.message, "camera video requires RTP delivery");
         }
     }
 
@@ -20879,11 +20780,8 @@ mod tests {
             ))
             .unwrap_err();
 
-        assert_eq!(error.code, proto::ErrorCode::Unavailable);
-        assert_eq!(
-            error.message,
-            "selected video delivery transport is unavailable"
-        );
+        assert_eq!(error.code, proto::ErrorCode::InvalidRequest);
+        assert_eq!(error.message, "camera video requires RTP delivery");
     }
 
     #[test]
@@ -26007,45 +25905,9 @@ mod tests {
         )
     }
 
-    fn read_http_until(
-        address: std::net::SocketAddr,
-        path: &str,
-        marker: &str,
-    ) -> io::Result<String> {
-        let mut stream = std::net::TcpStream::connect(address)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
-        )?;
-        stream.flush()?;
-
-        let mut response = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        while !response
-            .windows(marker.len())
-            .any(|window| window == marker.as_bytes())
-        {
-            match stream.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => response.extend_from_slice(&buffer[..read]),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(String::from_utf8_lossy(&response).into_owned())
-    }
-
     #[test]
-    fn live_server_serves_captured_logs_over_http_and_sse() {
-        let (state, _logging, dispatch, filter_file) = logging_test_state("trace");
+    fn live_server_serves_captured_logs_over_webrtc_and_retires_http_logs() {
+        let (state, logging, dispatch, filter_file) = logging_test_state("trace");
         tracing::dispatcher::with_default(&dispatch, || {
             tracing::info!(
                 target: "keeppeek::integration",
@@ -26054,41 +25916,76 @@ mod tests {
             );
         });
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let shutdown = Shutdown::new();
-        let server_shutdown = shutdown.clone();
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
-        let server = std::thread::spawn(move || {
-            serve_with_state_on_listener(listener, server_shutdown, router_tx, state)
-        });
+        for retired_path in ["/logs?tail=10", "/logs/snapshot"] {
+            let retired = handle_request(
+                &Request::fake_http("GET", retired_path, Vec::new(), Vec::new()),
+                &router_tx,
+                &state,
+            );
+            assert_eq!(retired.status_code, 404, "{retired_path} should be retired");
+        }
 
-        let response = read_http_until(address, "/logs?tail=10", "low-level server log");
+        let session_id = SessionId::from_u64(9001);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(session_id, local_test_session());
+        let notifications = state.webrtc.stage_test_api_session(session_id, 16);
+        let handler = ServerControlHandler::new(state, router_tx);
+        let sub_resp = handler
+            .handle_for_session(
+                session_id,
+                proto::Request {
+                    request_id: 1,
+                    command: Some(control_request::Command::LoggingCommand(
+                        proto::LoggingCommand {
+                            action: Some(logging_command::Action::SubscribeLogs(
+                                proto::SubscribeLogs {
+                                    after_sequence: None,
+                                    tail: 10,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            )
+            .response;
+        assert!(matches!(
+            sub_resp.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let event = notifications
+            .recv_notification_timeout(Duration::from_secs(2))
+            .expect("expected initial replayed LogStreamEvent notification");
+        let Some(proto::notification::Event::LogStreamEvent(stream_event)) = event.event else {
+            panic!("expected LogStreamEvent, got {event:?}");
+        };
+        let Some(proto::log_stream_event::Event::Entry(entry)) = stream_event.event else {
+            panic!("expected log Entry, got {stream_event:?}");
+        };
+        assert_eq!(entry.message, "low-level server log");
 
-        shutdown.cancel();
-        server.join().unwrap().unwrap();
+        logging.close_streams();
         let _ = std::fs::remove_dir_all(filter_file.path().parent().unwrap());
-
-        let stream = response.unwrap();
-
-        assert!(
-            stream.starts_with("HTTP/1.1 200 OK"),
-            "unexpected SSE response: {stream:?}"
-        );
-        assert!(stream.contains("Content-Type: text/event-stream"));
-        assert!(stream.contains("Transfer-Encoding: chunked"));
-        assert!(stream.contains("event: log"));
-        assert!(stream.contains("\"message\":\"low-level server log\""));
     }
 
     #[test]
     fn live_server_shutdown_closes_active_log_stream() {
         let (state, _logging, _dispatch, filter_file) = logging_test_state("trace");
+        let session_id = SessionId::from_u64(9002);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(session_id, local_test_session());
+        let _notifications = state.webrtc.stage_test_api_session(session_id, 16);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
         let shutdown = Shutdown::new();
         let server_shutdown = shutdown.clone();
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+        let handler = ServerControlHandler::new(state.clone(), router_tx.clone());
         let (stopped_tx, stopped_rx) = std::sync::mpsc::sync_channel(1);
         let server = std::thread::spawn(move || {
             let result = serve_with_state_on_listener(listener, server_shutdown, router_tx, state);
@@ -26096,32 +25993,37 @@ mod tests {
             result
         });
 
-        let mut stream = std::net::TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        write!(stream, "GET /logs HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
-        stream.flush().unwrap();
-        let mut response = Vec::new();
-        let mut buffer = [0_u8; 512];
-        while !response
-            .windows(b": connected\n\n".len())
-            .any(|window| window == b": connected\n\n")
-        {
-            let read = stream.read(&mut buffer).unwrap();
-            assert_ne!(read, 0, "SSE response ended before its initial frame");
-            response.extend_from_slice(&buffer[..read]);
-        }
+        let sub_resp = handler
+            .handle_for_session(
+                session_id,
+                proto::Request {
+                    request_id: 1,
+                    command: Some(control_request::Command::LoggingCommand(
+                        proto::LoggingCommand {
+                            action: Some(logging_command::Action::SubscribeLogs(
+                                proto::SubscribeLogs {
+                                    after_sequence: None,
+                                    tail: 10,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            )
+            .response;
+        assert!(matches!(
+            sub_resp.result,
+            Some(control_response::Result::Ok(_))
+        ));
 
         shutdown.cancel();
-        let stopped = stopped_rx.recv_timeout(Duration::from_secs(1));
-        drop(stream);
+        let stopped = stopped_rx.recv_timeout(Duration::from_secs(2));
         server.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(filter_file.path().parent().unwrap());
 
         assert!(
             stopped.is_ok(),
-            "server did not stop while a log stream remained connected"
+            "server did not stop while a log stream remained subscribed"
         );
     }
 
@@ -26206,7 +26108,7 @@ mod tests {
     }
 
     #[test]
-    fn log_snapshot_route_returns_the_retained_buffer_as_json() {
+    fn logging_get_snapshot_command_returns_the_retained_buffer() {
         let (state, _logging, dispatch, filter_file) = logging_test_state("trace");
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
         tracing::dispatcher::with_default(&dispatch, || {
@@ -26214,21 +26116,24 @@ mod tests {
             tracing::warn!(target: "keeppeek::test", "two");
         });
 
-        let response = handle_request(
-            &Request::fake_http("GET", "/logs/snapshot", Vec::new(), Vec::new()),
-            &router_tx,
-            &state,
-        );
-
-        assert_eq!(response.status_code, 200);
-        assert!(response.headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("Content-Type") && value.starts_with("application/json")
-        }));
-        assert!(response.headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("Cache-Control") && value == "no-store"
-        }));
-        let snapshot: crate::logging::LogSnapshot =
-            serde_json::from_slice(&response_data(response)).unwrap();
+        let response = ServerControlHandler::new(state, router_tx)
+            .handle(proto::Request {
+                request_id: 1,
+                command: Some(control_request::Command::LoggingCommand(
+                    proto::LoggingCommand {
+                        action: Some(logging_command::Action::GetSnapshot(
+                            proto::GetLogSnapshot {},
+                        )),
+                    },
+                )),
+            })
+            .response;
+        let Some(control_response::Result::Ok(ok)) = response.result else {
+            panic!("LoggingCommand::GetSnapshot must succeed");
+        };
+        let Some(control_ok::Result::LogSnapshotResult(snapshot)) = ok.result else {
+            panic!("expected LogSnapshotResult");
+        };
         assert_eq!(snapshot.entries.len(), 2);
         assert_eq!(snapshot.entries[0].message, "one");
         assert_eq!(snapshot.entries[1].message, "two");
@@ -26280,15 +26185,11 @@ mod tests {
         assert_eq!(archived_config, config);
         assert_eq!(archived_secrets, secrets);
         assert!(archive.by_name("recordings.db").is_err());
-        assert!(
-            state
-                .backup_manager
-                .as_ref()
+        assert_eq!(
+            std::fs::read_dir(directory.join(".backups"))
                 .unwrap()
-                .list()
-                .unwrap()
-                .backups
-                .is_empty()
+                .count(),
+            0
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -26347,25 +26248,12 @@ mod tests {
         );
 
         assert_eq!(response.status_code, 202);
-        let staged: crate::api::backup_proto::RestoreRecord =
+        let staged: crate::backup::RestoreRecord =
             serde_json::from_slice(&response_data(response)).unwrap();
-        assert_eq!(
-            staged.state,
-            crate::api::backup_proto::RestoreState::AwaitingRestart as i32
-        );
+        assert_eq!(staged.state, crate::backup::RestoreState::AwaitingRestart);
         assert_eq!(
             std::fs::read_to_string(&target_config).unwrap(),
             target_contents
-        );
-        assert!(
-            state
-                .backup_manager
-                .as_ref()
-                .unwrap()
-                .list()
-                .unwrap()
-                .backups
-                .is_empty()
         );
 
         crate::backup::recover_pending_restore(&target_config, 1_788_000_000_001).unwrap();
@@ -26439,13 +26327,8 @@ mod tests {
             &state,
         );
         assert_eq!(response.status_code, 400);
-        let error: crate::api::backup_proto::BackupError =
-            serde_json::from_slice(&response_data(response)).unwrap();
-        assert_eq!(
-            error.code,
-            crate::api::backup_proto::BackupErrorCode::InvalidRequest as i32
-        );
-        assert_eq!(error.field, "archive");
+        let error: crate::api::Status = serde_json::from_slice(&response_data(response)).unwrap();
+        assert_eq!(error.code, 400);
         assert!(!error.message.contains("provider-token"));
         assert!(!error.message.contains("/private/path"));
         assert_eq!(
@@ -26537,24 +26420,21 @@ mod tests {
             );
             assert_eq!(response.status_code, 403, "{method} {path}");
         }
-        assert!(
-            state
-                .backup_manager
-                .as_ref()
+        assert_eq!(
+            std::fs::read_dir(directory.join(".backups"))
                 .unwrap()
-                .list()
-                .unwrap()
-                .backups
-                .is_empty()
+                .count(),
+            0
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn config_http_preflight_advertises_one_complete_method_set() {
-        let state = ServerState::empty();
+        let mut state = ServerState::empty();
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
-        let response = handle_request(
+
+        let rejected = handle_request(
             &Request::fake_http(
                 "OPTIONS",
                 "/config/apply",
@@ -26564,8 +26444,27 @@ mod tests {
             &router_tx,
             &state,
         );
+        assert_eq!(rejected.status_code, 403);
+        assert!(
+            rejected
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("Access-Control-Allow-Methods"))
+        );
 
-        let methods = response
+        state.allowed_origins = Arc::new(HashSet::from(["http://localhost".to_owned()]));
+        let allowed = handle_request(
+            &Request::fake_http(
+                "OPTIONS",
+                "/config/apply",
+                vec![("Origin".to_owned(), "http://localhost".to_owned())],
+                Vec::new(),
+            ),
+            &router_tx,
+            &state,
+        );
+        assert_eq!(allowed.status_code, 204);
+        let methods = allowed
             .headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("Access-Control-Allow-Methods"))
@@ -26658,13 +26557,8 @@ mod tests {
             &state,
         );
         assert_eq!(response.status_code, 415);
-        let error: crate::api::backup_proto::BackupError =
-            serde_json::from_slice(&response_data(response)).unwrap();
-        assert_eq!(
-            error.code,
-            crate::api::backup_proto::BackupErrorCode::InvalidRequest as i32
-        );
-        assert!(error.field.is_empty());
+        let error: crate::api::Status = serde_json::from_slice(&response_data(response)).unwrap();
+        assert_eq!(error.code, 415);
         assert!(!error.message.contains("private"));
 
         let response = backup_error_from_anyhow(anyhow::anyhow!(
@@ -26678,33 +26572,74 @@ mod tests {
     }
 
     #[test]
-    fn log_stream_route_replays_last_event_id_as_sse() {
+    fn logging_subscribe_command_replays_after_sequence_over_webrtc() {
         let (state, logging, dispatch, filter_file) = logging_test_state("trace");
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
         tracing::dispatcher::with_default(&dispatch, || {
             tracing::info!(target: "keeppeek::test", "streamed");
         });
-        let request = Request::fake_http(
-            "GET",
-            "/logs",
-            vec![("Last-Event-ID".to_owned(), "0".to_owned())],
-            Vec::new(),
-        );
+        let session_id = SessionId::from_u64(9003);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(session_id, local_test_session());
+        let notifications = state.webrtc.stage_test_api_session(session_id, 16);
+        let handler = ServerControlHandler::new(state, router_tx);
+        let response = handler
+            .handle_for_session(
+                session_id,
+                proto::Request {
+                    request_id: 1,
+                    command: Some(control_request::Command::LoggingCommand(
+                        proto::LoggingCommand {
+                            action: Some(logging_command::Action::SubscribeLogs(
+                                proto::SubscribeLogs {
+                                    after_sequence: Some(0),
+                                    tail: 20,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            )
+            .response;
+        assert!(matches!(
+            response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let event = notifications
+            .recv_notification_timeout(Duration::from_secs(2))
+            .expect("expected replayed LogStreamEvent");
+        let Some(proto::notification::Event::LogStreamEvent(stream_event)) = event.event else {
+            panic!("expected LogStreamEvent, got {event:?}");
+        };
+        let Some(proto::log_stream_event::Event::Entry(entry)) = stream_event.event else {
+            panic!("expected log entry, got {stream_event:?}");
+        };
+        assert_eq!(entry.sequence, 1);
+        assert_eq!(entry.message, "streamed");
 
-        let response = handle_request(&request, &router_tx, &state);
-
-        assert_eq!(response.status_code, 200);
-        assert!(response.headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("Content-Type") && value.starts_with("text/event-stream")
-        }));
-        assert!(response.headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("X-Accel-Buffering") && value == "no"
-        }));
+        let unsub = handler
+            .handle_for_session(
+                session_id,
+                proto::Request {
+                    request_id: 2,
+                    command: Some(control_request::Command::LoggingCommand(
+                        proto::LoggingCommand {
+                            action: Some(logging_command::Action::UnsubscribeLogs(
+                                proto::UnsubscribeLogs {},
+                            )),
+                        },
+                    )),
+                },
+            )
+            .response;
+        assert!(matches!(
+            unsub.result,
+            Some(control_response::Result::Ok(_))
+        ));
         logging.close_streams();
-        let output = String::from_utf8(response_data(response)).unwrap();
-        assert!(output.starts_with(": connected\n\n"));
-        assert!(output.contains("id: 1\nevent: log\ndata: "));
-        assert!(output.contains("\"message\":\"streamed\""));
         std::fs::remove_dir_all(filter_file.path().parent().unwrap()).unwrap();
     }
 
@@ -26882,25 +26817,39 @@ mod tests {
             WebRtc::new(),
         )
         .with_recording_catalog(catalog_handle.clone());
-        let end_ms = unix_time_ms();
+        let end_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
         let start_ms = end_ms.saturating_sub(60_000);
-        let request = Request::fake_http(
-            "GET",
-            format!("/recording-coverage?start_ms={start_ms}&end_ms={end_ms}&page_size=1"),
-            Vec::new(),
-            Vec::new(),
-        );
         let (router, router_tx) = crate::runtime::Router::new().unwrap();
         let router_thread = spawn_router_query_worker(router);
-        let response = handle_request(&request, &router_tx, &state);
-        assert_eq!(response.status_code, 200);
+        let response = ServerControlHandler::new(state.clone(), router_tx)
+            .handle(proto::Request {
+                request_id: 1,
+                command: Some(control_request::Command::RecordingCoverageCommand(
+                    proto::RecordingCoverageCommand {
+                        action: Some(proto::recording_coverage_command::Action::Get(
+                            proto::GetRecordingCoverage {
+                                start_ms: Some(start_ms),
+                                end_ms: Some(end_ms),
+                                page_size: Some(1),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                )),
+            })
+            .response;
         assert_eq!(router_thread.join().unwrap(), 1);
-        let first: serde_json::Value = serde_json::from_slice(&response_data(response)).unwrap();
-        assert_eq!(first["cameras"].as_array().unwrap().len(), 1);
-        assert_eq!(first["groups"], serde_json::json!(["Exterior", "Interior"]));
-        let first_camera_id = first["cameras"][0]["camera_id"].as_str().unwrap();
-        assert_eq!(first["cameras"][0]["streams"][0]["coverage_percent"], 0.0);
-        let token = first["next_page_token"].as_str().unwrap();
+        let Some(control_response::Result::Ok(ok)) = response.result else {
+            panic!("RecordingCoverageCommand must succeed");
+        };
+        let Some(control_ok::Result::RecordingCoverageResult(first)) = ok.result else {
+            panic!("expected RecordingCoverageResult");
+        };
+        assert_eq!(first.cameras.len(), 1);
+        assert_eq!(first.groups, vec!["Exterior", "Interior"]);
+        let first_camera_id = first.cameras[0].camera_id.clone();
+        assert_eq!(first.cameras[0].streams[0].coverage_percent, 0.0);
+        let token = first.next_page_token.expect("expected next_page_token");
 
         let (router, router_tx) = crate::runtime::Router::new().unwrap();
         let router_thread = spawn_router_query_worker(router);
@@ -26918,20 +26867,32 @@ mod tests {
         )));
         assert!(metrics.contains("stream=\"main\"} 0"));
 
-        let request = Request::fake_http(
-            "GET",
-            format!("/recording-coverage?page_token={token}"),
-            Vec::new(),
-            Vec::new(),
-        );
         let (router, router_tx) = crate::runtime::Router::new().unwrap();
         let router_thread = spawn_router_query_worker(router);
-        let response = handle_request(&request, &router_tx, &state);
-        assert_eq!(response.status_code, 200);
+        let response = ServerControlHandler::new(state.clone(), router_tx)
+            .handle(proto::Request {
+                request_id: 2,
+                command: Some(control_request::Command::RecordingCoverageCommand(
+                    proto::RecordingCoverageCommand {
+                        action: Some(proto::recording_coverage_command::Action::Get(
+                            proto::GetRecordingCoverage {
+                                page_token: Some(token.clone()),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                )),
+            })
+            .response;
         assert_eq!(router_thread.join().unwrap(), 1);
-        let second: serde_json::Value = serde_json::from_slice(&response_data(response)).unwrap();
-        assert_eq!(second["cameras"].as_array().unwrap().len(), 1);
-        assert!(second["next_page_token"].is_null());
+        let Some(control_response::Result::Ok(ok)) = response.result else {
+            panic!("paged RecordingCoverageCommand must succeed");
+        };
+        let Some(control_ok::Result::RecordingCoverageResult(second)) = ok.result else {
+            panic!("expected RecordingCoverageResult");
+        };
+        assert_eq!(second.cameras.len(), 1);
+        assert!(second.next_page_token.is_none());
 
         catalog_handle
             .upsert_recording(crate::storage::CatalogRecording {
@@ -26939,7 +26900,7 @@ mod tests {
                 stream_id: "front-door/main".to_owned(),
                 source_id: Some("192.0.2.10".to_owned()),
                 logical_stream_id: Some("main".to_owned()),
-                started_at_ms: i64::try_from(start_ms).unwrap_or(i64::MAX),
+                started_at_ms: start_ms,
                 ended_at_ms: None,
                 path: directory
                     .join("revision-change.mp4.active")
@@ -26950,17 +26911,28 @@ mod tests {
                 finalized: false,
             })
             .unwrap();
-        let request = Request::fake_http(
-            "GET",
-            format!("/recording-coverage?page_token={token}"),
-            Vec::new(),
-            Vec::new(),
-        );
         let (router, router_tx) = crate::runtime::Router::new().unwrap();
         let router_thread = spawn_router_query_worker(router);
-        let response = handle_request(&request, &router_tx, &state);
-        assert_eq!(response.status_code, 409);
+        let response = ServerControlHandler::new(state.clone(), router_tx)
+            .handle(proto::Request {
+                request_id: 3,
+                command: Some(control_request::Command::RecordingCoverageCommand(
+                    proto::RecordingCoverageCommand {
+                        action: Some(proto::recording_coverage_command::Action::Get(
+                            proto::GetRecordingCoverage {
+                                page_token: Some(token),
+                                ..Default::default()
+                            },
+                        )),
+                    },
+                )),
+            })
+            .response;
         assert_eq!(router_thread.join().unwrap(), 1);
+        let Some(control_response::Result::Error(error)) = response.result else {
+            panic!("stale page_token must return conflict error");
+        };
+        assert_eq!(error.code, proto::ErrorCode::Rejected as i32);
 
         drop(state);
         drop(catalog_handle);
