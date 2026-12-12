@@ -69,7 +69,8 @@ impl ApiMediaRuntime {
         let demand = self.bandwidth_demand();
         let desired_bps = demand.desired_bps.min(MAX_DESIRED_BITRATE.as_u64());
         if self.bandwidth.desired_bitrate_bps != Some(desired_bps) {
-            rtc.bwe().set_desired_bitrate(Bitrate::bps(desired_bps));
+            rtc.bwe()
+                .set_bitrate(Bitrate::ZERO, Bitrate::bps(desired_bps));
             self.bandwidth.desired_bitrate_bps = Some(desired_bps);
         }
         let available_bps = self

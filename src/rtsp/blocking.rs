@@ -18,7 +18,6 @@ use crate::{
 };
 use ::isapi::blocking::{Client as IsapiClient, Speaker as IsapiSpeaker, Talk as IsapiTalk};
 use ::isapi::{Credentials as IsapiCredentials, management::AudioCodec as IsapiAudioCodec};
-use bytes::Bytes;
 use retina::{
     client::{
         Credentials,
@@ -983,7 +982,7 @@ impl RtspLoop {
                         video_watchdog.note_accepted_frame(received_at, is_keyframe);
                         let packet_timestamp = frame.timestamp();
                         let timestamp = packet_timestamp.elapsed_duration();
-                        let data = Bytes::from(frame.into_data());
+                        let data = crate::buffer_pool::adopt_bytes(frame.into_data());
                         let data_len = data.len();
                         stats.on_video_frame(is_keyframe, data_len);
                         let frame_codec = match video_meta.encoding {
@@ -1063,7 +1062,7 @@ impl RtspLoop {
                         }
                         let timestamp = frame.timestamp().elapsed_duration();
                         let duration = frame.duration();
-                        let data = Bytes::copy_from_slice(frame.data());
+                        let data = crate::buffer_pool::copy_bytes(frame.data());
                         let data_len = data.len();
                         stats.on_audio_frame(data_len);
                         if tracing::enabled!(tracing::Level::TRACE) {

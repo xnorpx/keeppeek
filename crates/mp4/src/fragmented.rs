@@ -83,6 +83,9 @@ pub struct FragmentedMp4Writer<W> {
     poisoned: bool,
     committed_metadata_bytes: u64,
     committed_box_count: u64,
+    scratch_moof: MoofBox,
+    scratch_spare_trafs: Vec<TrafBox>,
+    scratch_source_events: Vec<EmsgBox>,
 }
 
 /// Upper bound on recovery work for the committed file and the current open fragment.
@@ -249,7 +252,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 composition_range: CompositionRange::default(),
                 pending_payload: 0,
                 has_composition_offsets: false,
-                samples: Vec::new(),
+                samples: Vec::with_capacity(64),
                 committed_epoch: None,
                 pending_epoch: None,
                 source_timing: source_rtp::SourceTiming::default(),
@@ -257,6 +260,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         }
         write_initialization_metadata(&mut writer, moov_offset, config.timescale, &tracks)?;
         let init_end = moov_offset + INITIALIZATION_METADATA_CAPACITY;
+        let track_capacity = tracks.len();
         Ok(Self {
             writer,
             tracks,
@@ -270,6 +274,12 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             poisoned: false,
             committed_metadata_bytes: init_end - init_start,
             committed_box_count: 3,
+            scratch_moof: MoofBox {
+                mfhd: MfhdBox::default(),
+                trafs: Vec::with_capacity(track_capacity),
+            },
+            scratch_spare_trafs: Vec::with_capacity(track_capacity),
+            scratch_source_events: Vec::new(),
         })
     }
 
@@ -442,80 +452,41 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         }
 
         let fragment_start = self.writer.stream_position()?;
-        let mut moof = MoofBox {
-            mfhd: MfhdBox {
-                sequence_number: self.sequence_number,
-                ..MfhdBox::default()
-            },
-            trafs: Vec::new(),
-        };
+        self.scratch_moof.mfhd.sequence_number = self.sequence_number;
+        self.scratch_moof
+            .trafs
+            .append(&mut self.scratch_spare_trafs);
+        self.scratch_source_events.clear();
         let mut payload_len = 0u64;
-        let mut source_events = Vec::new();
+        let mut active_traf_count = 0usize;
 
         for track in self.tracks.iter().filter(|track| !track.samples.is_empty()) {
             let sample_count = u32::try_from(track.samples.len())
                 .map_err(|_| Error::InvalidData("fragmented MP4 fragment has too many samples"))?;
-            let first_sample = &track.samples[0];
-            let has_composition_offsets = track.has_composition_offsets;
-            let flags = budget::trun_flags(has_composition_offsets);
-            let sample_sizes = track
-                .samples
-                .iter()
-                .map(|sample| u32::try_from(sample.bytes.len()).unwrap())
-                .collect::<Vec<_>>();
             payload_len = payload_len
                 .checked_add(track.pending_payload)
                 .ok_or(Error::InvalidData("fragmented MP4 payload size overflow"))?;
-
-            let has_multiple_descriptions = track.sample_description_count > 1;
-            source_events.extend(track.source_timing.events(
-                track.track_id,
-                self.sequence_number,
-                track.timescale,
-                first_sample.start_time,
-            )?);
-            moof.trafs.push(TrafBox {
-                source_timing: Default::default(),
-                tfhd: TfhdBox {
-                    flags: budget::tfhd_flags(has_multiple_descriptions),
-                    track_id: track.track_id,
-                    base_data_offset: None,
-                    sample_description_index: has_multiple_descriptions
-                        .then_some(track.pending_sample_description_index.unwrap()),
-                    default_sample_duration: Some(first_sample.duration),
-                    default_sample_size: Some(u32::try_from(first_sample.bytes.len()).unwrap()),
-                    default_sample_flags: Some(default_sample_flags(track.track_type)),
-                    ..TfhdBox::default()
-                },
-                tfdt: Some(TfdtBox {
-                    version: 1,
-                    base_media_decode_time: track.samples[0].start_time,
-                    ..TfdtBox::default()
-                }),
-                trun: Some(TrunBox {
-                    version: track.composition_range.version(),
-                    flags,
-                    sample_count,
-                    data_offset: Some(0),
-                    sample_durations: track.samples.iter().map(|sample| sample.duration).collect(),
-                    sample_sizes,
-                    sample_flags: track
-                        .samples
-                        .iter()
-                        .map(|sample| sample_flags(track.track_type, sample.is_sync))
-                        .collect(),
-                    sample_cts: if has_composition_offsets {
-                        track
-                            .samples
-                            .iter()
-                            .map(|sample| sample.rendering_offset as u32)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
-                    ..TrunBox::default()
-                }),
-            });
+            let first_sample = &track.samples[0];
+            self.scratch_source_events
+                .extend(track.source_timing.events(
+                    track.track_id,
+                    self.sequence_number,
+                    track.timescale,
+                    first_sample.start_time,
+                )?);
+            if active_traf_count == self.scratch_moof.trafs.len() {
+                self.scratch_moof.trafs.push(TrafBox::default());
+            }
+            populate_reused_traf(
+                &mut self.scratch_moof.trafs[active_traf_count],
+                track,
+                sample_count,
+            );
+            active_traf_count += 1;
+        }
+        if self.scratch_moof.trafs.len() > active_traf_count {
+            self.scratch_spare_trafs
+                .extend(self.scratch_moof.trafs.drain(active_traf_count..));
         }
 
         let mdat_size = HEADER_SIZE
@@ -526,13 +497,18 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 "fragmented MP4 mdat exceeds 32-bit box size",
             ));
         }
-        let metadata_size = (moof.box_size()
-            + source_events.iter().map(Mp4Box::box_size).sum::<u64>())
+        let metadata_size = (self.scratch_moof.box_size()
+            + self
+                .scratch_source_events
+                .iter()
+                .map(Mp4Box::box_size)
+                .sum::<u64>())
         .checked_add(HEADER_SIZE)
         .ok_or(Error::InvalidData("fragmented MP4 data offset overflow"))?;
         let mut payload_offset = metadata_size;
         let mut video_keyframe = None;
-        for (traf, track) in moof
+        for (traf, track) in self
+            .scratch_moof
             .trafs
             .iter_mut()
             .zip(self.tracks.iter().filter(|track| !track.samples.is_empty()))
@@ -561,8 +537,8 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             }
         }
 
-        moof.write_box(&mut self.writer)?;
-        for event in &source_events {
+        self.scratch_moof.write_box(&mut self.writer)?;
+        for event in &self.scratch_source_events {
             event.write_box(&mut self.writer)?;
         }
         BoxHeader::new(BoxType::MdatBox, mdat_size).write(&mut self.writer)?;
@@ -574,7 +550,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         self.writer.flush()?;
         let fragment_end = self.writer.stream_position()?;
         self.committed_metadata_bytes += metadata_size;
-        self.committed_box_count += 2 + source_events.len() as u64;
+        self.committed_box_count += 2 + self.scratch_source_events.len() as u64;
         for track in &mut self.tracks {
             track.committed_epoch = track.pending_epoch;
             track.composition_range = CompositionRange::default();
@@ -641,6 +617,61 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         } else {
             Ok(())
         }
+    }
+}
+
+fn populate_reused_traf(traf: &mut TrafBox, track: &FragmentTrack, sample_count: u32) {
+    let first_sample = &track.samples[0];
+    let has_composition_offsets = track.has_composition_offsets;
+    let has_multiple_descriptions = track.sample_description_count > 1;
+    traf.source_timing = Default::default();
+    traf.tfhd = TfhdBox {
+        flags: budget::tfhd_flags(has_multiple_descriptions),
+        track_id: track.track_id,
+        base_data_offset: None,
+        sample_description_index: has_multiple_descriptions
+            .then_some(track.pending_sample_description_index.unwrap()),
+        default_sample_duration: Some(first_sample.duration),
+        default_sample_size: Some(u32::try_from(first_sample.bytes.len()).unwrap()),
+        default_sample_flags: Some(default_sample_flags(track.track_type)),
+        ..TfhdBox::default()
+    };
+    traf.tfdt = Some(TfdtBox {
+        version: 1,
+        base_media_decode_time: first_sample.start_time,
+        ..TfdtBox::default()
+    });
+    let trun = traf.trun.get_or_insert_with(TrunBox::default);
+    trun.version = track.composition_range.version();
+    trun.flags = budget::trun_flags(has_composition_offsets);
+    trun.sample_count = sample_count;
+    trun.data_offset = Some(0);
+    trun.first_sample_flags = None;
+    trun.sample_durations.clear();
+    trun.sample_durations
+        .extend(track.samples.iter().map(|sample| sample.duration));
+    trun.sample_sizes.clear();
+    trun.sample_sizes.extend(
+        track
+            .samples
+            .iter()
+            .map(|sample| u32::try_from(sample.bytes.len()).unwrap()),
+    );
+    trun.sample_flags.clear();
+    trun.sample_flags.extend(
+        track
+            .samples
+            .iter()
+            .map(|sample| sample_flags(track.track_type, sample.is_sync)),
+    );
+    trun.sample_cts.clear();
+    if has_composition_offsets {
+        trun.sample_cts.extend(
+            track
+                .samples
+                .iter()
+                .map(|sample| sample.rendering_offset as u32),
+        );
     }
 }
 
@@ -1998,5 +2029,36 @@ mod tests {
             &normalized[header.size as usize..],
             &original[header.size as usize..]
         );
+    }
+
+    #[test]
+    fn reused_scratch_trafs_support_alternating_track_counts() {
+        let mut writer = FragmentedMp4Writer::write_start(
+            Cursor::new(Vec::new()),
+            &mp4_config(),
+            &[video_track(), audio_track()],
+        )
+        .unwrap();
+        // Fragment 1: video + audio.
+        writer.write_sample(1, sample(0, true, b"v-key-1")).unwrap();
+        writer.write_sample(2, sample(0, true, b"a-1")).unwrap();
+        assert!(writer.flush_fragment().unwrap().is_some());
+        // Fragment 2: video only (one spare traf stashed).
+        writer
+            .write_sample(1, sample(1_000, true, b"v-key-2"))
+            .unwrap();
+        assert!(writer.flush_fragment().unwrap().is_some());
+        // Fragment 3: video + audio (spare traf reclaimed).
+        writer
+            .write_sample(1, sample(2_000, true, b"v-key-3"))
+            .unwrap();
+        writer.write_sample(2, sample(2_000, true, b"a-3")).unwrap();
+        assert!(writer.flush_fragment().unwrap().is_some());
+
+        let bytes = writer.into_writer().into_inner();
+        let reader =
+            Mp4Reader::read_header(Cursor::new(bytes.clone()), bytes.len() as u64).unwrap();
+        assert_eq!(reader.tracks()[&1].sample_count(), 3);
+        assert_eq!(reader.tracks()[&2].sample_count(), 2);
     }
 }

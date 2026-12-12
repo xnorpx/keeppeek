@@ -8,8 +8,7 @@ mod reolink_probe;
 mod replay;
 mod stream_test;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 #[derive(Debug, Parser)]
 #[command(

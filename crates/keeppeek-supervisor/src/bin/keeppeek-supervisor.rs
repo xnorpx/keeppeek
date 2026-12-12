@@ -38,8 +38,7 @@ use keeppeek_supervisor::version::{ReleaseVersion, UpdateChannel, current_superv
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 const DEFAULT_APPLY_WAIT_TIMEOUT_MS: u64 = 45_000;
 const SIGNING_SEED_ENV: &str = "KEEPPEEK_RELEASE_SIGNING_SEED_HEX";

@@ -5542,16 +5542,37 @@ async fn populate_fragment_archives(
     connection: &turso::Connection,
     fragments: &mut [CatalogMediaFragment],
 ) -> anyhow::Result<()> {
-    let mut archives: BTreeMap<String, Option<archive_playback::ArchiveRead>> = BTreeMap::new();
-    for fragment in fragments {
-        let archive = if let Some(cached) = archives.get(&fragment.recording_id) {
+    if fragments.is_empty() {
+        return Ok(());
+    }
+    let mut last_idx = 0usize;
+    let mut last_archive = archive_playback::read(connection, &fragments[0].recording_id).await?;
+    fragments[0].archive = last_archive.clone();
+    let mut archives: Option<BTreeMap<String, Option<archive_playback::ArchiveRead>>> = None;
+
+    for idx in 1..fragments.len() {
+        if fragments[idx].recording_id == fragments[last_idx].recording_id {
+            fragments[idx].archive = last_archive.clone();
+            continue;
+        }
+        let cache = archives.get_or_insert_with(|| {
+            let mut map = BTreeMap::new();
+            map.insert(
+                fragments[last_idx].recording_id.clone(),
+                last_archive.clone(),
+            );
+            map
+        });
+        let archive = if let Some(cached) = cache.get(&fragments[idx].recording_id) {
             cached.clone()
         } else {
-            let archive = archive_playback::read(connection, &fragment.recording_id).await?;
-            archives.insert(fragment.recording_id.clone(), archive.clone());
-            archive
+            let read = archive_playback::read(connection, &fragments[idx].recording_id).await?;
+            cache.insert(fragments[idx].recording_id.clone(), read.clone());
+            read
         };
-        fragment.archive = archive;
+        last_idx = idx;
+        last_archive = archive.clone();
+        fragments[idx].archive = archive;
     }
     Ok(())
 }
@@ -5560,9 +5581,10 @@ async fn query_media_fragments(
     connection: &turso::Connection,
     sql: &str,
     params: impl turso::IntoParams,
+    initial_capacity: usize,
 ) -> anyhow::Result<Vec<CatalogMediaFragment>> {
     let mut rows = connection.query(sql, params).await?;
-    let mut fragments = Vec::new();
+    let mut fragments = Vec::with_capacity(initial_capacity);
     while let Some(row) = rows.next().await? {
         fragments.push(catalog_media_fragment_from_row(&row)?);
     }
@@ -5592,6 +5614,7 @@ pub(super) async fn frame_step_fragments_in_window(
         connection,
         &covering_sql,
         (stream_id, anchor_ms, end_ms, covering_limit),
+        MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS + 1,
     )
     .await?;
     if covering.len() > MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS {
@@ -5611,6 +5634,7 @@ pub(super) async fn frame_step_fragments_in_window(
         connection,
         &previous_sql,
         (stream_id, anchor_ms, end_ms, start_ms),
+        covering.len().saturating_add(2),
     )
     .await?;
     fragments.extend(covering);
@@ -5625,7 +5649,7 @@ pub(super) async fn frame_step_fragments_in_window(
         "ORDER BY 7 ASC, 6 ASC LIMIT 1",
     );
     fragments.extend(
-        query_media_fragments(connection, &next_sql, (stream_id, anchor_ms, end_ms)).await?,
+        query_media_fragments(connection, &next_sql, (stream_id, anchor_ms, end_ms), 1).await?,
     );
     populate_fragment_archives(connection, &mut fragments).await?;
     Ok(fragments)
@@ -5649,7 +5673,7 @@ pub(super) async fn media_fragments_in_range_with_limit(
         (stream_id, start_ms, end_ms, row_limit),
     )
     .await?;
-    let mut fragments = Vec::new();
+    let mut fragments = Vec::with_capacity(maximum.map_or(256, |maximum| maximum as usize + 1));
     while let Some(row) = rows.next().await? {
         fragments.push(catalog_media_fragment_from_row(&row)?);
         if maximum.is_some_and(|maximum| fragments.len() > maximum as usize) {

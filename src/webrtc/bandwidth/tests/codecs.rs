@@ -132,7 +132,7 @@ fn cache_main_payload(fixture: &SharedFixture, payload: Bytes) {
         .keyframe
         .as_mut()
         .unwrap()
-        .data = Arc::new(MediaFrameData::new(payload));
+        .data = test_media_frame_data(MediaFrameData::new(payload));
 }
 
 fn assert_unavailable_without_handoff(fixture: &SharedFixture) {
@@ -165,7 +165,7 @@ fn sample(data: Bytes, is_keyframe: bool, received_at: Instant) -> MediaFrame {
         is_keyframe,
         received_at,
         timestamp: None,
-        data: Arc::new(MediaFrameData::new(data)),
+        data: test_media_frame_data(MediaFrameData::new(data)),
     }
 }
 

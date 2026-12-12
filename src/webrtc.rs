@@ -440,7 +440,14 @@ struct MediaFrame {
     is_keyframe: bool,
     received_at: Instant,
     timestamp: Option<Duration>,
-    data: Arc<MediaFrameData>,
+    data: plurality::Arc<MediaFrameData>,
+}
+
+#[cfg(test)]
+fn test_media_frame_data(data: MediaFrameData) -> plurality::Arc<MediaFrameData> {
+    static TEST_FRAME_POOL: std::sync::LazyLock<FrameDataPool> =
+        std::sync::LazyLock::new(FrameDataPool::default);
+    TEST_FRAME_POOL.alloc(data)
 }
 
 #[derive(Debug)]
@@ -461,17 +468,28 @@ impl MediaFrameData {
         }
     }
 
-    fn annexb(&self) -> Arc<[u8]> {
-        self.annexb
-            .get_or_init(|| Arc::from(nal::avcc_to_annexb(&self.avcc)))
-            .clone()
+    fn init_annexb(&self) -> &Arc<[u8]> {
+        self.annexb.get_or_init(|| {
+            let mut scratch = crate::buffer_pool::take(self.avcc.len());
+            nal::avcc_to_annexb_into(&self.avcc, &mut scratch);
+            Arc::<[u8]>::from(scratch.as_slice())
+        })
+    }
+
+    #[cfg(test)]
+    fn annexb(&self) -> &[u8] {
+        self.init_annexb().as_ref()
+    }
+
+    fn annexb_arc(&self) -> Arc<[u8]> {
+        Arc::clone(self.init_annexb())
     }
 
     fn h264_profile_level_id(&self) -> Option<u32> {
         *self.h264_profile_level_id.get_or_init(|| {
-            let (sps, _) = nal::extract_h264_sps_pps(&self.avcc);
+            let (sps, _) = nal::extract_h264_sps_pps_slices(&self.avcc);
             let sps = sps?;
-            let [_, profile_idc, profile_iop, level_idc, ..] = sps.as_slice() else {
+            let [_, profile_idc, profile_iop, level_idc, ..] = sps else {
                 return None;
             };
             Some(u32::from_be_bytes([
@@ -998,7 +1016,7 @@ impl QueuedApiData {
         }
     }
 
-    const fn byte_len(&self) -> usize {
+    fn byte_len(&self) -> usize {
         match self {
             Self::Message(message) => message.payload.value.len(),
             Self::Complete { .. } => 0,
@@ -1044,7 +1062,7 @@ struct QueuedDataMessage {
     target: DataChannelTarget,
     group: String,
     lifetime: Option<ApiDataLifetime>,
-    payload: GuardedMedia<Vec<u8>>,
+    payload: GuardedMedia<crate::buffer_pool::PooledVec>,
 }
 
 pub(crate) fn control_notification_encoded_len(
@@ -1082,7 +1100,7 @@ impl ApiMediaRuntime {
         let mut queued = Vec::with_capacity(messages.len());
         let mut added_bytes = 0usize;
         for message in messages {
-            let payload = message.message.encode_to_vec();
+            let payload = crate::buffer_pool::encode_prost(&message.message);
             added_bytes = added_bytes
                 .checked_add(payload.len())
                 .ok_or_else(|| anyhow::anyhow!("API data queue byte count overflowed"))?;
@@ -1115,7 +1133,7 @@ impl ApiMediaRuntime {
     }
 
     fn enqueue_background(&mut self, message: OutboundDataMessage, lifetime: ApiDataLifetime) {
-        let payload = message.message.encode_to_vec();
+        let payload = crate::buffer_pool::encode_prost(&message.message);
         self.outbound_bytes = self.outbound_bytes.saturating_add(payload.len());
         self.outbound
             .push_back(QueuedApiData::Message(QueuedDataMessage {
@@ -1428,13 +1446,18 @@ impl ApiMediaRuntime {
         &mut self,
         mut write: impl FnMut(&[u8]) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
+        if self.control_notifications.is_empty() {
+            return Ok(());
+        }
+        let mut payload = crate::buffer_pool::take(256);
         while let Some(notification) = self.control_notifications.pop_front() {
-            let payload = ControlEnvelope {
+            payload.clear();
+            ControlEnvelope {
                 message: Some(control_envelope::Message::Notification(
                     notification.value.clone(),
                 )),
             }
-            .encode_to_vec();
+            .encode(&mut *payload)?;
             let wrote = notification.deliver(|_| write(&payload)).transpose()?;
             if wrote == Some(true) {
                 self.permits.remember(notification.permit.as_ref())?;
@@ -1719,8 +1742,29 @@ struct TalkbackSink {
     audio: AudioQueue,
 }
 
+// Live pooled MediaFrameData slots are bounded by FRAME_QUEUE_CAPACITY per subscriber plus one cached keyframe per source.
+struct FrameDataPool(Mutex<plurality::Pool<MediaFrameData>>);
+
+impl Default for FrameDataPool {
+    fn default() -> Self {
+        Self(Mutex::new(
+            plurality::Pool::builder().chunk_size(128).build(),
+        ))
+    }
+}
+
+impl FrameDataPool {
+    fn alloc(&self, data: MediaFrameData) -> plurality::Arc<MediaFrameData> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .alloc_arc(data)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    frame_pool: FrameDataPool,
     sources: Mutex<HashMap<Source, SourceState>>,
     audio_capabilities: Mutex<HashMap<Source, LiveAudioSourceCapability>>,
     audio_subscribers: Mutex<Vec<AudioSubscriber>>,
@@ -3031,7 +3075,7 @@ impl Publisher {
                     is_keyframe,
                     received_at,
                     timestamp,
-                    data: Arc::new(MediaFrameData::new(avcc)),
+                    data: self.inner.frame_pool.alloc(MediaFrameData::new(avcc)),
                 };
                 self.deliver_video_frame(source, state, frame);
                 return;
@@ -3050,7 +3094,7 @@ impl Publisher {
             is_keyframe,
             received_at,
             timestamp,
-            data: Arc::new(MediaFrameData {
+            data: self.inner.frame_pool.alloc(MediaFrameData {
                 permit,
                 ..MediaFrameData::new(avcc)
             }),
@@ -4509,7 +4553,7 @@ fn next_video_frame(
             received: frame.received_at,
             timestamp: frame.timestamp,
             bytes: frame.data.avcc.len(),
-            payload_address: Arc::as_ptr(&frame.data) as usize,
+            payload_address: std::ptr::from_ref::<MediaFrameData>(&*frame.data) as usize,
         };
         if let Some(ready) = timing.admit(item, packet, now) {
             break ready;
@@ -5056,8 +5100,9 @@ fn send_rtc_close_notify(rtc: &mut Rtc, socket: &UdpSocket, permits: &TransportP
     for _ in 0..32 {
         match rtc.poll_output() {
             Ok(Output::Transmit(transmit)) => {
-                if send_datagram(permits, socket, &transmit.contents, transmit.destination).is_err()
-                {
+                let sent = send_datagram(permits, socket, &transmit.contents, transmit.destination);
+                rtc.recycle(transmit);
+                if sent.is_err() {
                     break;
                 }
             }
@@ -5104,12 +5149,14 @@ fn drain_api_outputs(
             }
             Output::Transmit(transmit) => {
                 flushed_pending = false;
-                send_datagram(
+                let sent = send_datagram(
                     &media.permits,
                     socket,
                     &transmit.contents,
                     transmit.destination,
-                )?;
+                );
+                rtc.recycle(transmit);
+                sent?;
             }
             Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
                 map_api_transport_end(
@@ -5606,7 +5653,7 @@ fn drive_session(
             if let Some(bitrate) = desired_bitrate
                 && Some(bitrate) != configured_desired_bitrate
             {
-                rtc.bwe().set_desired_bitrate(bitrate);
+                rtc.bwe().set_bitrate(Bitrate::ZERO, bitrate);
             }
             configured_quality = requested_quality;
             configured_desired_bitrate = desired_bitrate;
@@ -5898,7 +5945,9 @@ fn drain_outputs(
         match rtc.poll_output()? {
             Output::Timeout(deadline) => return Ok(deadline),
             Output::Transmit(transmit) => {
-                send_datagram(permits, socket, &transmit.contents, transmit.destination)?;
+                let sent = send_datagram(permits, socket, &transmit.contents, transmit.destination);
+                rtc.recycle(transmit);
+                sent?;
             }
             Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
                 transport
@@ -6385,7 +6434,7 @@ fn write_permitted_frame(
         return Ok(false);
     };
 
-    let payload = frame.data.annexb();
+    let payload = frame.data.annexb_arc();
     if timing.is_some_and(|permit| !permit.current(Instant::now())) {
         return Ok(false);
     }
@@ -6508,7 +6557,7 @@ mod tests {
             is_keyframe,
             received_at,
             timestamp: None,
-            data: Arc::new(MediaFrameData::new(Bytes::from(vec![0; bytes]))),
+            data: test_media_frame_data(MediaFrameData::new(Bytes::from(vec![0; bytes]))),
         }
     }
 
@@ -6841,7 +6890,7 @@ mod tests {
                 group: "full".to_owned(),
                 lifetime: None,
                 payload: GuardedMedia {
-                    value: vec![0; API_BACKGROUND_OUTBOUND_MAX_BYTES],
+                    value: crate::buffer_pool::adopt(vec![0; API_BACKGROUND_OUTBOUND_MAX_BYTES]),
                     timing: None,
                     permit: None,
                 },
@@ -9789,7 +9838,7 @@ mod tests {
             is_keyframe: true,
             received_at: Instant::now(),
             timestamp: Some(Duration::from_secs(11)),
-            data: Arc::new(MediaFrameData::new(fixture_video_keyframe(
+            data: test_media_frame_data(MediaFrameData::new(fixture_video_keyframe(
                 "cc-4k-640x360-h265.mp4",
                 mp4::MediaType::H265,
             ))),
@@ -10014,7 +10063,7 @@ mod tests {
         avcc[..4].copy_from_slice(&nal_size.to_be_bytes());
         let mut frame = live_frame(true);
         frame.received_at = received;
-        frame.data = Arc::new(MediaFrameData::new(avcc.clone().into()));
+        frame.data = test_media_frame_data(MediaFrameData::new(avcc.clone().into()));
         let send = |frame| {
             tx.send(SessionCommand::Frame {
                 sequence: 1,
@@ -10035,7 +10084,7 @@ mod tests {
         assert_eq!(ready.data.annexb().len(), avcc.len());
         assert!(frame.data.annexb.get().is_some());
         // A distinct frame with equal timing and bytes requires its own conversion cache.
-        frame.data = Arc::new(MediaFrameData::new(avcc.into()));
+        frame.data = test_media_frame_data(MediaFrameData::new(avcc.into()));
         send(frame);
         assert!(matches!(
             next_video_frame(&rx, &mut delayed, received),
@@ -10051,7 +10100,7 @@ mod tests {
             },
             _,
         ) = next_video_frame(&rx, &mut delayed, due).unwrap();
-        assert!(Arc::ptr_eq(&retained.data, &ready.data));
+        assert!(plurality::Arc::ptr_eq(&retained.data, &ready.data));
         assert_eq!(delayed.report(source.stream).held_video_bytes, 0);
     }
 
@@ -10080,7 +10129,7 @@ mod tests {
             next_video_frame(&rx, &mut timing, received + Duration::from_millis(100)).unwrap();
         assert_eq!(frame.timestamp, Some(Duration::from_millis(1100)));
         assert_eq!(raw.timestamp, Some(Duration::from_secs(1)));
-        assert!(Arc::ptr_eq(&raw.data, &frame.data));
+        assert!(plurality::Arc::ptr_eq(&raw.data, &frame.data));
         let permit = permit.unwrap();
         assert!(permit.current(received + Duration::from_millis(100)));
         let chunks = [permit.clone(), permit];
@@ -10459,6 +10508,7 @@ mod tests {
                                 },
                             ))
                             .unwrap();
+                        browser.recycle(tx);
                     }
                 }
             }
@@ -10479,6 +10529,7 @@ mod tests {
                                 },
                             ))
                             .unwrap();
+                        server.recycle(tx);
                     }
                 }
             }
@@ -10548,7 +10599,7 @@ mod tests {
             is_keyframe: true,
             received_at,
             timestamp: Some(timestamp),
-            data: Arc::new(MediaFrameData::new(avcc)),
+            data: test_media_frame_data(MediaFrameData::new(avcc)),
         }
     }
 
@@ -10610,6 +10661,7 @@ mod tests {
                         },
                     ))
                     .unwrap();
+                browser.recycle(tx);
             }
             loop {
                 match server.poll_output().unwrap() {
@@ -10629,6 +10681,7 @@ mod tests {
                                 },
                             ))
                             .unwrap();
+                        server.recycle(tx);
                     }
                 }
             }
@@ -10777,6 +10830,7 @@ mod tests {
                     if tx.destination.ip().is_loopback() {
                         let _ = socket.send_to(&tx.contents, tx.destination);
                     }
+                    browser.recycle(tx);
                 }
             }
         }
@@ -11014,7 +11068,7 @@ mod tests {
             is_keyframe: true,
             received_at: peers.now,
             timestamp: Some(Duration::ZERO),
-            data: Arc::new(MediaFrameData::new(fixture_video_keyframe(
+            data: test_media_frame_data(MediaFrameData::new(fixture_video_keyframe(
                 "cc-4k-640x360-h265.mp4",
                 mp4::MediaType::H265,
             ))),
@@ -11209,6 +11263,7 @@ mod tests {
                                 },
                             ))
                             .unwrap();
+                        peers.browser.recycle(tx);
                     }
                 }
             }

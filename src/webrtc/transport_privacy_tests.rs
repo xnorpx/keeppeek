@@ -128,7 +128,7 @@ impl NegotiatedPeers {
             is_keyframe: true,
             timestamp: Some(Duration::from_secs(1)),
             received_at: self.now,
-            data: Arc::new(MediaFrameData {
+            data: test_media_frame_data(MediaFrameData {
                 permit,
                 ..MediaFrameData::new(Bytes::from_static(&[0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21]))
             }),
@@ -186,7 +186,7 @@ impl NegotiatedPeers {
                 target,
                 lifetime: None,
                 payload: GuardedMedia {
-                    value: b"authorized fixture audio".to_vec(),
+                    value: crate::buffer_pool::adopt(b"authorized fixture audio".to_vec()),
                     timing: None,
                     permit,
                 },
@@ -227,6 +227,7 @@ fn drain_peer(from: &mut Rtc, to: &mut Rtc, now: Instant, mut events: Option<&mu
                     },
                 ))
                 .unwrap();
+                from.recycle(tx);
             }
         }
     }

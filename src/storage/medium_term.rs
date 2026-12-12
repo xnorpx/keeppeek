@@ -1419,6 +1419,9 @@ fn update_active_video_config(
     video: &VideoFrame,
 ) -> std::io::Result<()> {
     if video.is_keyframe {
+        if active_video_params_match(&active.video_media_config, video) {
+            return Ok(());
+        }
         if let Some(media_config) = video_media_config(video)? {
             active.video_sample_description_index = active
                 .writer
@@ -1456,7 +1459,10 @@ fn update_active_video_config(
         VideoCodec::H264 => nal::has_h264_parameter_sets(&video.data),
         VideoCodec::H265 => nal::has_h265_parameter_sets(&video.data),
     };
-    if has_parameters && required_video_media_config(video)? != active.video_media_config {
+    if has_parameters
+        && !active_video_params_match(&active.video_media_config, video)
+        && required_video_media_config(video)? != active.video_media_config
+    {
         tracing::warn!(
             recording = recording_id,
             codec = ?video.codec,
@@ -1468,6 +1474,22 @@ fn update_active_video_config(
         ));
     }
     Ok(())
+}
+
+fn active_video_params_match(active_config: &mp4::MediaConfig, video: &VideoFrame) -> bool {
+    match (video.codec, active_config) {
+        (VideoCodec::H264, mp4::MediaConfig::AvcConfig(cfg)) => {
+            let (sps, pps) = nal::extract_h264_sps_pps_slices(&video.data);
+            sps == Some(cfg.seq_param_set.as_slice()) && pps == Some(cfg.pic_param_set.as_slice())
+        }
+        (VideoCodec::H265, mp4::MediaConfig::HevcConfig(cfg)) => {
+            let (vps, sps, pps) = nal::extract_h265_param_slices(&video.data);
+            vps == Some(cfg.vps.as_slice())
+                && sps == Some(cfg.sps.as_slice())
+                && pps == Some(cfg.pps.as_slice())
+        }
+        _ => false,
+    }
 }
 
 fn log_sample_write_err(
@@ -3194,6 +3216,28 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(debug_clamps.load(Ordering::Relaxed), 1);
+        writer.finalize()?;
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn identical_keyframe_parameters_reuse_sample_description_without_growth() -> anyhow::Result<()>
+    {
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-sprop-reuse-{}", uuid::Uuid::new_v4()));
+        let start = Instant::now();
+        let mut writer = MediumTermWriter::create(&dir, "camera/main", start, 8192)?;
+        writer.append_one(video_frame(start, Duration::from_millis(0)))?;
+        writer.append_one(video_frame(
+            start + Duration::from_millis(40),
+            Duration::from_millis(40),
+        ))?;
+        if let super::WriterState::Active(ref active) = writer.state {
+            assert_eq!(active.video_sample_description_index, 1);
+        } else {
+            panic!("writer must be active after keyframes");
+        }
         writer.finalize()?;
         std::fs::remove_dir_all(dir)?;
         Ok(())

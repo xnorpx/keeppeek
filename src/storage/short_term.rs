@@ -27,6 +27,12 @@ impl ShortTermBuffer {
 
     /// Retain the entire decoding chain until the recorder can deliver the expired prefix.
     pub(super) fn push_for_recording(&mut self, frame: RecordingFrame) -> bool {
+        if self.chunks.capacity() == 0 && !self.max_duration.is_zero() {
+            let initial_capacity = (self.max_duration.as_secs().min(10) as usize)
+                .saturating_mul(32)
+                .max(16);
+            self.chunks.reserve(initial_capacity);
+        }
         let expires = self.chunks.front().is_some_and(|oldest| {
             frame
                 .received_at
@@ -56,15 +62,19 @@ impl ShortTermBuffer {
     }
 
     pub fn drain_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
-        let mut drained = Vec::new();
-        while let Some(front) = self.chunks.front() {
-            if front.received_at < cutoff {
-                let frame = self.chunks.pop_front().unwrap();
-                self.total_bytes -= frame.byte_len();
-                drained.push(frame);
-            } else {
-                break;
-            }
+        let expired_count = self
+            .chunks
+            .iter()
+            .take_while(|front| front.received_at < cutoff)
+            .count();
+        if expired_count == 0 {
+            return Vec::new();
+        }
+        let mut drained = Vec::with_capacity(expired_count);
+        for _ in 0..expired_count {
+            let frame = self.chunks.pop_front().unwrap();
+            self.total_bytes -= frame.byte_len();
+            drained.push(frame);
         }
         drained
     }

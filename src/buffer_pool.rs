@@ -1,0 +1,414 @@
+//! Bounded cross-thread byte buffer pool backed by `Vec<u8>` reuse.
+
+use bytes::Bytes;
+use std::fmt;
+use std::io;
+use std::ops::{Deref, DerefMut};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+#[cfg(test)]
+use std::sync::Arc;
+
+const BUCKET_CAPS: [usize; 13] = [
+    1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576,
+    2_097_152, 4_194_304,
+];
+const BUCKET_MAX_ENTRIES: [usize; 13] = [128, 128, 128, 64, 64, 32, 32, 16, 16, 8, 8, 4, 4];
+
+/// Largest buffer capacity retained in the cross-thread byte pool.
+pub const MAX_POOLED_BYTES: usize = 4_194_304;
+
+static GLOBAL_POOL: LazyLock<ByteVecPoolInner> = LazyLock::new(ByteVecPoolInner::new);
+
+const fn bucket_for_take(min_capacity: usize) -> Option<usize> {
+    let mut idx = 0;
+    while idx < BUCKET_CAPS.len() {
+        if BUCKET_CAPS[idx] >= min_capacity {
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
+}
+
+const fn bucket_for_return(capacity: usize) -> Option<usize> {
+    if capacity < BUCKET_CAPS[0] || capacity > MAX_POOLED_BYTES {
+        return None;
+    }
+    let mut idx = BUCKET_CAPS.len();
+    while idx > 0 {
+        idx -= 1;
+        if capacity >= BUCKET_CAPS[idx] {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[derive(Debug)]
+struct ByteVecPoolInner {
+    // ponytail: Per-bucket mutexes keep lock scopes to one Vec::pop/push; shard per thread if contention appears in profiles.
+    buckets: [Mutex<Vec<Vec<u8>>>; BUCKET_CAPS.len()],
+}
+
+impl ByteVecPoolInner {
+    fn new() -> Self {
+        Self {
+            buckets: std::array::from_fn(|_| Mutex::new(Vec::new())),
+        }
+    }
+
+    fn take_raw(&self, min_capacity: usize) -> Vec<u8> {
+        if let Some(idx) = bucket_for_take(min_capacity) {
+            let recycled = self.buckets[idx]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            if let Some(buf) = recycled {
+                debug_assert!(buf.is_empty());
+                debug_assert!(buf.capacity() >= BUCKET_CAPS[idx]);
+                return buf;
+            }
+            return Vec::with_capacity(BUCKET_CAPS[idx]);
+        }
+        Vec::with_capacity(min_capacity)
+    }
+
+    fn return_raw(&self, mut buf: Vec<u8>) {
+        let cap = buf.capacity();
+        let Some(idx) = bucket_for_return(cap) else {
+            return;
+        };
+        buf.clear();
+        let rejected = {
+            let mut bucket = self.buckets[idx]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if bucket.len() < BUCKET_MAX_ENTRIES[idx] {
+                bucket.push(buf);
+                None
+            } else {
+                Some(buf)
+            }
+        };
+        drop(rejected);
+    }
+
+    #[cfg(test)]
+    fn pooled_count(&self) -> usize {
+        self.buckets
+            .iter()
+            .map(|bucket| bucket.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .sum()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PoolRef {
+    Global,
+    #[cfg(test)]
+    Local(Arc<ByteVecPoolInner>),
+}
+
+impl PoolRef {
+    fn inner(&self) -> &ByteVecPoolInner {
+        match self {
+            Self::Global => &GLOBAL_POOL,
+            #[cfg(test)]
+            Self::Local(inner) => inner,
+        }
+    }
+}
+
+/// Bounded cross-thread pool of reusable byte buffers (`Vec<u8>`).
+#[derive(Clone, Debug)]
+pub struct ByteVecPool {
+    pool: PoolRef,
+}
+
+#[cfg(test)]
+impl Default for ByteVecPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ByteVecPool {
+    /// Creates an isolated pool instance (primarily for unit tests).
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self {
+            pool: PoolRef::Local(Arc::new(ByteVecPoolInner::new())),
+        }
+    }
+
+    /// Returns a handle backed by the process-wide pool.
+    pub const fn global() -> Self {
+        Self {
+            pool: PoolRef::Global,
+        }
+    }
+
+    /// Acquires a cleared `PooledVec` with capacity at least `min_capacity`.
+    pub fn take(&self, min_capacity: usize) -> PooledVec {
+        let buf = self.pool.inner().take_raw(min_capacity);
+        debug_assert!(buf.is_empty());
+        debug_assert!(buf.capacity() >= min_capacity);
+        PooledVec {
+            buf,
+            pool: self.pool.clone(),
+        }
+    }
+
+    /// Wraps an existing `Vec<u8>` so its backing allocation returns to this pool on drop.
+    pub fn adopt(&self, buf: Vec<u8>) -> PooledVec {
+        PooledVec {
+            buf,
+            pool: self.pool.clone(),
+        }
+    }
+
+    /// Copies `slice` into a pooled buffer and returns an immutable [`Bytes`] handle.
+    pub fn copy_bytes(&self, slice: &[u8]) -> Bytes {
+        if slice.is_empty() {
+            return Bytes::new();
+        }
+        if slice.len() < BUCKET_CAPS[0] || slice.len() > MAX_POOLED_BYTES {
+            return Bytes::copy_from_slice(slice);
+        }
+        let mut buf = self.take(slice.len());
+        buf.extend_from_slice(slice);
+        buf.into_bytes()
+    }
+
+    /// Wraps an existing `Vec<u8>` into a pooled [`Bytes`] handle.
+    pub fn adopt_bytes(&self, vec: Vec<u8>) -> Bytes {
+        if vec.is_empty() {
+            drop(self.adopt(vec));
+            return Bytes::new();
+        }
+        if bucket_for_return(vec.capacity()).is_none() {
+            return Bytes::from(vec);
+        }
+        self.adopt(vec).into_bytes()
+    }
+
+    /// Encodes a protobuf message into a pooled buffer.
+    pub fn encode_prost<M: prost::Message>(&self, message: &M) -> PooledVec {
+        let len = message.encoded_len();
+        let mut buf = self.take(len);
+        message
+            .encode(&mut *buf)
+            .expect("Vec<u8> prost encoding must succeed");
+        buf
+    }
+
+    #[cfg(test)]
+    pub fn pooled_count(&self) -> usize {
+        self.pool.inner().pooled_count()
+    }
+}
+
+/// Owned `Vec<u8>` guard whose backing allocation returns to the pool when dropped.
+pub struct PooledVec {
+    buf: Vec<u8>,
+    pool: PoolRef,
+}
+
+impl PooledVec {
+    /// Converts this pooled buffer into [`Bytes`] without copying its payload.
+    ///
+    /// When the final [`Bytes`] clone drops on any thread, the underlying `Vec<u8>`
+    /// returns to its pool bucket automatically.
+    pub fn into_bytes(self) -> Bytes {
+        if self.buf.is_empty() {
+            return Bytes::new();
+        }
+        Bytes::from_owner(self)
+    }
+}
+
+impl fmt::Debug for PooledVec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PooledVec")
+            .field("len", &self.buf.len())
+            .field("capacity", &self.buf.capacity())
+            .finish()
+    }
+}
+
+impl Deref for PooledVec {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.buf
+    }
+}
+
+impl DerefMut for PooledVec {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.buf
+    }
+}
+
+impl AsRef<[u8]> for PooledVec {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl io::Write for PooledVec {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for PooledVec {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.buf);
+        self.pool.inner().return_raw(buf);
+    }
+}
+
+/// Acquires a cleared `PooledVec` from the global cross-thread pool.
+pub fn take(min_capacity: usize) -> PooledVec {
+    ByteVecPool::global().take(min_capacity)
+}
+
+/// Wraps an existing `Vec<u8>` so it recycles into the global pool on drop.
+pub fn adopt(buf: Vec<u8>) -> PooledVec {
+    ByteVecPool::global().adopt(buf)
+}
+
+/// Copies `slice` into a globally pooled buffer and returns an immutable [`Bytes`].
+pub fn copy_bytes(slice: &[u8]) -> Bytes {
+    ByteVecPool::global().copy_bytes(slice)
+}
+
+/// Wraps an existing `Vec<u8>` into a globally pooled [`Bytes`].
+pub fn adopt_bytes(vec: Vec<u8>) -> Bytes {
+    ByteVecPool::global().adopt_bytes(vec)
+}
+
+/// Encodes a protobuf message into a globally pooled buffer.
+pub fn encode_prost<M: prost::Message>(message: &M) -> PooledVec {
+    ByteVecPool::global().encode_prost(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_drop_take_reuses_exact_backing_pointer() {
+        let pool = ByteVecPool::new();
+        let mut first = pool.take(1_500);
+        first.extend_from_slice(b"frame-bytes");
+        let ptr = first.as_ptr();
+        let cap = first.capacity();
+        assert!(cap >= 2_048);
+        drop(first);
+
+        assert_eq!(pool.pooled_count(), 1);
+        let second = pool.take(1_500);
+        assert!(second.is_empty());
+        assert_eq!(second.as_ptr(), ptr);
+        assert_eq!(second.capacity(), cap);
+        assert_eq!(pool.pooled_count(), 0);
+    }
+
+    #[test]
+    fn into_bytes_recycles_after_last_cross_thread_clone_drops() {
+        let pool = ByteVecPool::new();
+        let mut buf = pool.take(2_048);
+        buf.extend_from_slice(&[0xAB; 2_048]);
+        let ptr = buf.as_ptr() as usize;
+        let shared = buf.into_bytes();
+        let clone_a = shared.clone();
+        let clone_b = shared.clone();
+        drop(shared);
+
+        let handle_a = std::thread::spawn(move || {
+            assert_eq!(clone_a.len(), 2_048);
+            drop(clone_a);
+        });
+        let handle_b = std::thread::spawn(move || {
+            assert_eq!(clone_b.as_ptr() as usize, ptr);
+            drop(clone_b);
+        });
+        handle_a.join().unwrap();
+        handle_b.join().unwrap();
+
+        assert_eq!(pool.pooled_count(), 1);
+        let reused = pool.take(2_048);
+        assert_eq!(reused.as_ptr() as usize, ptr);
+        assert!(reused.is_empty());
+    }
+
+    #[test]
+    fn bucket_limits_and_oversized_buffers_remain_bounded() {
+        let pool = ByteVecPool::new();
+        for _ in 0..(BUCKET_MAX_ENTRIES[0] + 16) {
+            pool.adopt(Vec::with_capacity(BUCKET_CAPS[0]));
+        }
+        assert_eq!(pool.pooled_count(), BUCKET_MAX_ENTRIES[0]);
+
+        let oversized = pool.take(MAX_POOLED_BYTES + 1);
+        assert!(oversized.capacity() > MAX_POOLED_BYTES);
+        drop(oversized);
+        assert_eq!(pool.pooled_count(), BUCKET_MAX_ENTRIES[0]);
+
+        // Undersized capacity is not retained.
+        pool.adopt(Vec::with_capacity(512));
+        assert_eq!(pool.pooled_count(), BUCKET_MAX_ENTRIES[0]);
+    }
+
+    #[test]
+    fn adopt_copy_encode_and_empty_paths_recycle_cleanly() {
+        let pool = ByteVecPool::new();
+
+        let empty_copied = pool.copy_bytes(&[]);
+        assert!(empty_copied.is_empty());
+        assert_eq!(pool.pooled_count(), 0);
+
+        let mut empty_cap_vec = Vec::with_capacity(1_024);
+        let ptr = empty_cap_vec.as_ptr();
+        let empty_adopted = pool.adopt_bytes(std::mem::take(&mut empty_cap_vec));
+        assert!(empty_adopted.is_empty());
+        assert_eq!(pool.pooled_count(), 1);
+
+        let reused = pool.take(1_024);
+        assert_eq!(reused.as_ptr(), ptr);
+        drop(reused);
+        assert_eq!(pool.pooled_count(), 1);
+
+        let raw = Vec::with_capacity(1_024);
+        let raw_ptr = raw.as_ptr();
+        let mut owned = raw;
+        owned.extend_from_slice(b"adopted");
+        let adopted_bytes = pool.adopt_bytes(owned);
+        assert_eq!(adopted_bytes.as_ref(), b"adopted");
+        assert_eq!(adopted_bytes.as_ptr(), raw_ptr);
+        drop(adopted_bytes);
+        assert_eq!(pool.pooled_count(), 2);
+
+        let msg = crate::api::proto::Notification::default();
+        let encoded = pool.encode_prost(&msg);
+        assert_eq!(encoded.len(), prost::Message::encoded_len(&msg));
+
+        // Tiny slices and unpoolable capacities bypass pooling cleanly.
+        let count_before = pool.pooled_count();
+        let tiny = pool.copy_bytes(&[1, 2, 3, 4]);
+        assert_eq!(tiny.as_ref(), &[1, 2, 3, 4]);
+        drop(tiny);
+        let unpoolable = pool.adopt_bytes(vec![9u8; 512]);
+        assert_eq!(unpoolable.len(), 512);
+        drop(unpoolable);
+        assert_eq!(pool.pooled_count(), count_before);
+    }
+}
