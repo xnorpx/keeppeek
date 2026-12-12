@@ -635,6 +635,55 @@ fn zero_byte_uncheckpointed_recording_file_is_reclaimed_and_releases_reservation
 }
 
 #[test]
+fn unflushed_init_with_empty_unfinalized_catalog_row_is_released_as_unopened() -> anyhow::Result<()>
+{
+    let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
+    let object = Object {
+        kind: Kind::Recording,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let reservation = manager
+        .reserve(VolumeRole::Active, "camera", &[], object.clone(), 64)?
+        .unwrap();
+    let operation = reservation.operation.clone();
+    let path = reservation.path().to_path_buf();
+    let configuration = manager.configuration().clone();
+    let reserved = reservation.open()?;
+    catalog
+        .handle()
+        .upsert_recording(crate::storage::catalog::CatalogRecording {
+            id: object.id.clone(),
+            stream_id: "camera/main".to_owned(),
+            source_id: Some("camera".to_owned()),
+            logical_stream_id: Some("main".to_owned()),
+            started_at_ms: 1_000,
+            ended_at_ms: None,
+            path: path.to_string_lossy().into_owned(),
+            init_offset: 0,
+            init_len: 512,
+            finalized: false,
+        })?;
+    drop(reserved);
+    drop(manager);
+    assert_eq!(fs::metadata(&path)?.len(), 0);
+
+    catalog.shutdown();
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    assert!(manager.recover_pending_recording(&operation)?);
+    assert!(!path.exists());
+    assert_eq!(allocated(&catalog)?, 0);
+    assert_eq!(location(&catalog, &object)?, None);
+    let stats = catalog.handle().stats()?;
+    assert_eq!(stats.recording_files, 0);
+    assert_eq!(stats.active_files, 0);
+    drop(manager);
+    catalog.shutdown();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn zero_byte_hardlinked_leaf_is_not_reclaimed_by_unopened_recovery() -> anyhow::Result<()> {
     let (root, catalog, manager) = tests::fixture(2 * 1_048_576)?;
     let object = Object {

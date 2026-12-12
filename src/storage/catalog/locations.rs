@@ -268,6 +268,8 @@ pub enum Request {
     AdvanceMove(moves::Step),
     Usage,
     LegacyRecordingBytes,
+    #[doc(hidden)]
+    LegacyRecordingBytesUncached,
     Publish(Publication),
     Finalize(Publication),
     Lookup(Object),
@@ -305,6 +307,7 @@ impl Request {
             | Self::Archive(_)
             | Self::Usage
             | Self::LegacyRecordingBytes
+            | Self::LegacyRecordingBytesUncached
             | Self::Lookup(_)
             | Self::Objects(_)
             | Self::ObjectSource(_)
@@ -404,34 +407,56 @@ impl RecordingCatalogHandle {
         let deadline = Instant::now() + BUSY_TIMEOUT;
         if request.is_read_only() {
             let needs_fallback = matches!(request, Request::LegacyRecordingBytes);
-            let (reply, response) = mpsc::sync_channel(1);
-            match self
-                .location_read_tx
-                .try_send(super::LocationReadCommand::Execute {
-                    request: Box::new(request),
-                    deadline,
-                    reply,
-                }) {
-                Ok(()) => {}
-                Err(mpsc::TrySendError::Full(_)) => return Err(UnconfirmedOutcome.into()),
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    anyhow::bail!("volume read catalog unavailable");
-                }
-            }
-            match response
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| UnconfirmedOutcome)??
-            {
+            match self.send_location_read(request, deadline)? {
                 Some(reply) => return Ok(reply),
                 None if needs_fallback => {
-                    anyhow::ensure!(Instant::now() < deadline, UnconfirmedOutcome);
-                    // Uncached legacy byte totals recompute and persist on the single writer.
-                    return self.volume_location_writer(Request::LegacyRecordingBytes, deadline);
+                    if Instant::now() < deadline
+                        && let Ok(reply) =
+                            self.volume_location_writer(Request::LegacyRecordingBytes, deadline)
+                    {
+                        return Ok(reply);
+                    }
+                    // Fall back to a read-only WAL snapshot when writer healing is busy or timed out.
+                    let snapshot_deadline = Instant::now() + BUSY_TIMEOUT.saturating_mul(5);
+                    return self
+                        .send_location_read(
+                            Request::LegacyRecordingBytesUncached,
+                            snapshot_deadline,
+                        )?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "read-only legacy byte snapshot did not produce a reply"
+                            )
+                        });
                 }
                 None => anyhow::bail!("read-only volume location query did not produce a reply"),
             }
         }
         self.volume_location_writer(request, deadline)
+    }
+
+    fn send_location_read(
+        &self,
+        request: Request,
+        deadline: Instant,
+    ) -> anyhow::Result<Option<Reply>> {
+        let (reply, response) = mpsc::sync_channel(1);
+        match self
+            .location_read_tx
+            .try_send(super::LocationReadCommand::Execute {
+                request: Box::new(request),
+                deadline,
+                reply,
+            }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => return Err(UnconfirmedOutcome.into()),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("volume read catalog unavailable");
+            }
+        }
+        response
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| UnconfirmedOutcome)?
     }
 
     fn volume_location_writer(&self, request: Request, deadline: Instant) -> anyhow::Result<Reply> {
@@ -592,7 +617,10 @@ pub(in crate::storage::catalog) fn identifier(value: &str) -> anyhow::Result<()>
 
 fn validate(request: &Request) -> anyhow::Result<()> {
     match request {
-        Request::Revision | Request::Usage | Request::LegacyRecordingBytes => {}
+        Request::Revision
+        | Request::Usage
+        | Request::LegacyRecordingBytes
+        | Request::LegacyRecordingBytesUncached => {}
         Request::Move(id)
         | Request::EnsureRemovable(id)
         | Request::FindMove(id)
@@ -784,12 +812,14 @@ pub(super) async fn execute_read_only(
     );
     check_deadline(deadline)?;
     validate(&request)?;
-    let reply = if matches!(request, Request::LegacyRecordingBytes) {
-        recordings::legacy_bytes_read_only(connection)
+    let reply = match request {
+        Request::LegacyRecordingBytes => recordings::legacy_bytes_read_only(connection)
             .await?
-            .map(Reply::Bytes)
-    } else {
-        Some(dispatch(connection, request).await?)
+            .map(Reply::Bytes),
+        Request::LegacyRecordingBytesUncached => Some(Reply::Bytes(
+            recordings::read_snapshot_uncached(connection).await?,
+        )),
+        other => Some(dispatch(connection, other).await?),
     };
     check_deadline(deadline)?;
     Ok(reply)
@@ -876,7 +906,9 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
         Request::Publish(publication) => ownership::publish(connection, &publication).await?,
         Request::Finalize(publication) => ownership::finalize(connection, &publication).await?,
         Request::Lookup(object) => ownership::lookup(connection, &object).await?,
-        Request::LegacyRecordingBytes => Reply::Bytes(recordings::legacy_bytes(connection).await?),
+        Request::LegacyRecordingBytes | Request::LegacyRecordingBytesUncached => {
+            Reply::Bytes(recordings::legacy_bytes(connection).await?)
+        }
         Request::Revision => Reply::Revision(revision(connection).await?),
         other => dispatch_media_and_retirement(connection, other).await?,
     })

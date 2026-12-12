@@ -718,3 +718,33 @@ fn initialize_degrades_on_corrupt_named_row_and_legacy_bytes_tolerates_read_only
         anyhow::Ok(())
     })
 }
+
+#[test]
+fn scan_legacy_bytes_detects_overflow_and_negative_totals() -> Result<()> {
+    pollster::block_on(async {
+        let connection = setup_indexed_trigger_db().await?;
+        connection
+            .execute_batch(
+                "INSERT INTO recording_files VALUES
+                    ('max-1', 'C:\\max1.mp4', 9223372036854775807, 0),
+                    ('plus-1', 'C:\\plus1.mp4', 100, 0);",
+            )
+            .await?;
+        assert!(matches!(
+            super::scan_legacy_bytes(&connection).await?,
+            super::LegacyBytesScan::Overflow
+        ));
+
+        connection
+            .execute_batch(
+                "DELETE FROM recording_files;
+                 INSERT INTO recording_files VALUES ('neg-1', 'C:\\neg1.mp4', -1, 0);",
+            )
+            .await?;
+        assert!(matches!(
+            super::scan_legacy_bytes(&connection).await?,
+            super::LegacyBytesScan::Negative
+        ));
+        anyhow::Ok(())
+    })
+}
