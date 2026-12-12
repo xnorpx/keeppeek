@@ -363,7 +363,7 @@
 			{#if capabilities.supports('keeppeek.runtime-config.v1')}
 				<button
 					type="button"
-					class="min-h-11 w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+					class="min-h-11 w-full rounded-sm border border-transparent bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					disabled={updatingTransport}
 					onclick={() => void onswitchtotcp?.()}
 				>

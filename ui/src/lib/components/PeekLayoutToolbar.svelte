@@ -382,7 +382,7 @@
 			>
 			<button
 				type="button"
-				class="h-8 rounded-sm bg-primary px-3 text-xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11"
+				class="h-8 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100 max-md:min-h-11"
 				disabled={busy || layoutName.trim().length === 0}
 				onclick={applyName}>{busy ? 'Saving…' : 'Save'}</button
 			>

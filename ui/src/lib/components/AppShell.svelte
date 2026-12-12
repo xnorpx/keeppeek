@@ -1023,7 +1023,7 @@
 									type="button"
 									disabled={mcpBannerBusy !== null}
 									onclick={() => void handleMcpBannerAction('disable')}
-									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium text-on-destructive hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:h-7 md:min-h-7"
+									class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-destructive/50 bg-destructive px-2.5 text-xs font-medium text-on-destructive hover:bg-destructive/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100 md:h-7 md:min-h-7"
 								>
 									{mcpBannerBusy === 'disable' ? 'Disabling…' : 'Disable MCP'}
 								</button>

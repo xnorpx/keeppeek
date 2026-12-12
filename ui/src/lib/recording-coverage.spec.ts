@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+	formatCompactUtcDate,
+	formatCompactUtcTime,
 	formatFindingMessage,
 	formatTimestamp,
 	rangePosition,
@@ -73,7 +75,12 @@ describe('recording coverage presentation', () => {
 		expect(formatFindingMessage('Open recording gap: 228226 ms observed')).toBe(
 			'Open recording gap: 3m 48s observed'
 		);
-		expect(formatTimestamp(Date.UTC(2026, 10, 29, 6, 38, 5))).toContain('UTC');
+		const sample = Date.UTC(2026, 10, 29, 6, 38, 5);
+		expect(formatTimestamp(sample)).toContain('UTC');
+		expect(formatCompactUtcTime(sample)).toBe('06:38:05 UTC');
+		expect(formatCompactUtcDate(sample)).toContain('29');
+		expect(formatCompactUtcTime(null)).toBe('No evidence');
+		expect(formatCompactUtcDate(null)).toBe('No evidence');
 	});
 
 	it('summarizes event-only playable streams without requiring continuous recording_requested', () => {

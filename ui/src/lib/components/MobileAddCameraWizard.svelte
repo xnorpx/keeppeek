@@ -164,6 +164,17 @@
 	function subnetPrefix(cidr: string): string {
 		return cidr.endsWith('.0/24') ? cidr.slice(0, -5) : cidr;
 	}
+
+	function compactNetworkOption(network: CameraDiscoveryNetwork): string {
+		const rawName = network.interface_name.trim();
+		const shortName =
+			rawName === 'configured cameras'
+				? 'configured'
+				: rawName.length > 12
+					? `${rawName.slice(0, 11)}…`
+					: rawName;
+		return `${network.cidr} · ${shortName}${network.preferred ? ' · active' : ''}`;
+	}
 </script>
 
 <section
@@ -207,13 +218,16 @@
 				<label class="min-w-0 flex-1">
 					<span class="sr-only">Discovery network</span>
 					<select
-						class="h-12 w-full rounded-sm border border-hairline bg-raised px-3 font-mono text-2xs text-text-muted"
+						class="h-12 w-full rounded-sm border border-hairline bg-raised px-2.5 font-mono text-2xs text-text-muted"
 						value={subnetPrefixes.split(',')[0]?.trim()}
 						onchange={(event) => onsubnets?.(event.currentTarget.value)}
 					>
 						{#each discoveryNetworks as network (network.cidr)}
-							<option value={subnetPrefix(network.cidr)}>
-								{network.cidr} · {network.interface_name}{network.preferred ? ' · active' : ''}
+							<option
+								value={subnetPrefix(network.cidr)}
+								title={`${network.cidr} · ${network.interface_name}`}
+							>
+								{compactNetworkOption(network)}
 							</option>
 						{:else}
 							<option value={subnetPrefixes}>{subnetPrefixes}.0/24</option>
@@ -222,7 +236,7 @@
 				</label>
 				<button
 					type="button"
-					class="h-12 shrink-0 rounded-sm bg-primary px-4 font-mono text-2xs font-semibold text-on-primary disabled:opacity-60"
+					class="h-12 shrink-0 rounded-sm border border-transparent bg-primary px-4 font-mono text-2xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					onclick={() => (discovering ? oncanceldiscovery?.() : void ondiscover?.())}
 					aria-label={discovering ? 'Cancel camera discovery' : 'Scan this network'}
 				>
@@ -576,7 +590,7 @@
 					type="button"
 					class="{actionFixed
 						? 'h-11'
-						: 'h-9'} shrink-0 rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-50"
+						: 'h-9'} shrink-0 rounded-sm border border-transparent bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					onclick={() => void onconnect?.()}>{streamProbing ? 'Continue' : 'Connect'}</button
 				>
 			{:else if stage === 'streams'}
@@ -584,7 +598,7 @@
 					type="button"
 					class="inline-flex {actionFixed
 						? 'h-11'
-						: 'h-9'} items-center gap-1.5 px-1 text-xs-plus leading-4 text-primary-soft disabled:opacity-50"
+						: 'h-9'} items-center gap-1.5 px-1 text-xs-plus leading-4 text-primary-soft disabled:cursor-not-allowed disabled:text-text-faint disabled:opacity-100"
 					disabled={streamProbing}
 					onclick={onverifystreams}
 				>
@@ -594,7 +608,7 @@
 					type="button"
 					class="ml-auto {actionFixed
 						? 'h-11'
-						: 'h-9'} rounded-sm bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+						: 'h-9'} rounded-sm border border-transparent bg-primary px-4 text-md leading-[18px] font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					disabled={streamVerificationError !== null}
 					onclick={onreview}>Review</button
 				>
@@ -603,7 +617,7 @@
 					type="button"
 					class="{actionFixed
 						? 'h-11'
-						: 'h-[38px]'} w-full rounded-sm bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:opacity-45"
+						: 'h-[38px]'} w-full rounded-sm border border-transparent bg-primary text-md leading-[18px] font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					disabled={saving || streamVerificationError !== null}
 					onclick={() => void onsave?.()}
 				>
@@ -660,7 +674,7 @@
 					type="submit"
 					class="{actionFixed
 						? 'h-11'
-						: 'h-9'} shrink-0 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-50"
+						: 'h-9'} shrink-0 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					disabled={!catalogQuery.trim() || catalogSearching}
 				>
 					{catalogSearching ? 'Searching' : 'Search'}

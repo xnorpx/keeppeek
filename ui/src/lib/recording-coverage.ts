@@ -83,6 +83,26 @@ export function formatTimestamp(timestampMs: number | null): string {
 	}).format(new Date(timestampMs));
 }
 
+export function formatCompactUtcTime(timestampMs: number | null): string {
+	if (timestampMs === null) return 'No evidence';
+	return `${new Intl.DateTimeFormat('en-GB', {
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hour12: false,
+		timeZone: 'UTC'
+	}).format(new Date(timestampMs))} UTC`;
+}
+
+export function formatCompactUtcDate(timestampMs: number | null): string {
+	if (timestampMs === null) return 'No evidence';
+	return new Intl.DateTimeFormat(undefined, {
+		month: 'short',
+		day: 'numeric',
+		timeZone: 'UTC'
+	}).format(new Date(timestampMs));
+}
+
 export function formatAge(timestampMs: number | null, nowMs: number): string {
 	if (timestampMs === null) return 'No evidence';
 	return `${formatDuration(Math.max(0, nowMs - timestampMs))} ago`;

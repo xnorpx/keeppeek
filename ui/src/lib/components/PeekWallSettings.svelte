@@ -280,7 +280,7 @@
 									type="submit"
 									disabled={saving || !dirty}
 									aria-label="Save display settings"
-									class="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-sm bg-primary px-3 text-xs font-medium text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50"
+									class="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-sm border border-transparent bg-primary px-3 text-xs font-medium text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 									><SaveIcon class="size-4" />Save</button
 								>
 							</div>

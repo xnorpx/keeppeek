@@ -42,7 +42,7 @@
 		</div>
 		<button
 			type="button"
-			class="inline-flex h-8 items-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-45"
+			class="inline-flex h-8 items-center gap-2 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 			disabled
 			title="No event-source registration endpoint is implemented"
 		>

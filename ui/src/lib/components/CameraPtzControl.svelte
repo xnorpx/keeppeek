@@ -237,7 +237,7 @@
 				{:else}
 					<button
 						type="button"
-						class="grid size-10 place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {direction.position}"
+						class="grid size-10 place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-raised disabled:text-text-faint disabled:opacity-100 {direction.position}"
 						aria-label={direction.label}
 						disabled={!commandAvailable}
 						onclick={() => void stopPtz()}
@@ -323,7 +323,7 @@
 				{:else}
 					<button
 						type="button"
-						class="grid h-11 w-[52px] place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {direction.position}"
+						class="grid h-11 w-[52px] place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-raised disabled:text-text-faint disabled:opacity-100 {direction.position}"
 						aria-label={direction.label}
 						disabled={!commandAvailable}
 						onclick={() => void stopPtz()}
@@ -409,7 +409,7 @@
 					{:else}
 						<button
 							type="button"
-							class="grid place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 {variant ===
+							class="grid place-items-center rounded-sm border border-hairline-strong bg-primary text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-raised disabled:text-text-faint disabled:opacity-100 {variant ===
 							'mobile'
 								? 'size-12'
 								: 'size-11'} {direction.position}"

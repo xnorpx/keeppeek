@@ -106,4 +106,51 @@ describe('Board 25 mobile Add Camera stories', () => {
 		expect(passwordInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
 		await view.unmount();
 	});
+
+	it('formats attached configured-cameras subnet concisely without truncating on 390px mobile', async () => {
+		await page.viewport(390, 844);
+		const view = await render(MobileAddCameraWizard, {
+			props: {
+				stage: 'find-connect',
+				draft: {
+					ip: '',
+					displayName: '',
+					username: '',
+					password: '',
+					defaultUsernameConfigured: false,
+					defaultPasswordConfigured: false,
+					onvifPort: '8000',
+					httpPort: '80',
+					mainRtspUrl: '',
+					subRtspUrl: '',
+					backend: 'auto',
+					transport: 'tcp',
+					recordGenericMotionEvents: false,
+					recordingMode: 'event-boost',
+					eventRecordingDurationSeconds: '60',
+					eventPreRecordingDurationSeconds: '0',
+					eventRecordingStream: 'main',
+					discoveryEvidence: null
+				},
+				discovered: [],
+				discoveryNetworks: [
+					{ cidr: '192.168.137.0/24', interface_name: 'configured cameras', preferred: true }
+				],
+				subnetPrefixes: '192.168.137',
+				manualAddress: '',
+				discovering: false,
+				discoveryElapsedMs: 0,
+				discoveryAttempted: false,
+				error: null,
+				saving: false
+			}
+		});
+		const select = page
+			.getByRole('combobox', { name: 'Discovery network' })
+			.element() as HTMLSelectElement;
+		expect(select.selectedOptions[0]?.textContent?.trim()).toBe(
+			'192.168.137.0/24 · configured · active'
+		);
+		await view.unmount();
+	});
 });
