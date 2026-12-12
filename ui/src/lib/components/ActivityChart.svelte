@@ -96,13 +96,14 @@
 				{@const widthPct = Math.round((bucket.measures.eventCount / maxBucketCount) * 100)}
 				<li class="flex flex-wrap items-center gap-2 text-xs">
 					<span class="w-44 shrink-0 font-mono text-[11px]">{bucket.label}</span>
-					<div class="bg-bg relative h-6 min-w-32 flex-1 rounded-xs border border-border">
+					<div class="relative h-6 min-w-32 flex-1 rounded-xs border border-border bg-ground">
 						<div
+							data-activity-bar={bucket.completeness}
 							class="h-full rounded-xs {bucket.completeness === 'complete'
-								? 'bg-accent/70'
-								: 'bg-accent/40'}"
+								? 'bg-primary/85'
+								: 'bg-primary/50'}"
 							style="width: {widthPct}%; {bucket.completeness !== 'complete'
-								? 'background-image: repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255,255,255,0.2) 4px, rgba(255,255,255,0.2) 8px);'
+								? 'background-image: repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(255,255,255,0.28) 4px, rgba(255,255,255,0.28) 8px);'
 								: ''}"
 						></div>
 					</div>

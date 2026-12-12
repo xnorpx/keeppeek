@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page } from 'vitest/browser';
+import '../../app.css';
 import ActivitySummary, { type ActivityUiControls } from './ActivitySummary.svelte';
 import type { ActivitySummaryData } from '$lib/activity-analytics';
 
@@ -232,5 +233,65 @@ describe('ActivitySummary component', () => {
 
 		await page.getByRole('button', { name: 'Rebuild rollups' }).click();
 		expect(onRebuild).toHaveBeenCalledTimes(1);
+	});
+
+	it('renders visible chart bars, heatmap intensity, and defined control surfaces in light and dark themes', async () => {
+		for (const theme of ['light', 'dark'] as const) {
+			document.documentElement.classList.toggle('dark', theme === 'dark');
+			const view = await render(ActivitySummary, {
+				summary,
+				status: null,
+				cameras: [
+					{
+						id: 'cam-front',
+						ip: '192.0.2.10',
+						name: 'Front Porch',
+						manufacturer: null,
+						model: null,
+						firmware_version: null,
+						is_reolink: false,
+						group_ids: [],
+						profiles: []
+					}
+				],
+				controls,
+				isAdmin: true,
+				onControlsChange: vi.fn(),
+				onRefresh: vi.fn(),
+				onRebuild: vi.fn(),
+				onExport: vi.fn()
+			});
+
+			const bar = view.container.querySelector('[data-activity-bar]') as HTMLElement | null;
+			expect(bar).not.toBeNull();
+			const track = bar?.parentElement as HTMLElement | null;
+			expect(track).not.toBeNull();
+
+			const isTransparentBg = (bg: string): boolean =>
+				bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || bg === 'color(srgb 0 0 0 / 0)';
+
+			const barBg = getComputedStyle(bar!).backgroundColor;
+			const trackBg = getComputedStyle(track!).backgroundColor;
+			expect(isTransparentBg(barBg)).toBe(false);
+			expect(barBg).not.toBe(trackBg);
+
+			const filterSelect = view.container.querySelector('select') as HTMLSelectElement | null;
+			expect(filterSelect).not.toBeNull();
+			expect(isTransparentBg(getComputedStyle(filterSelect!).backgroundColor)).toBe(false);
+
+			const cells = Array.from(view.container.querySelectorAll('table tbody td')) as HTMLElement[];
+			const activeCell = cells.find((cell) => Number(cell.textContent?.trim()) > 0);
+			const zeroCell = cells.find((cell) => Number(cell.textContent?.trim()) === 0);
+			expect(activeCell).toBeDefined();
+			expect(zeroCell).toBeDefined();
+			const activeCellBg = getComputedStyle(activeCell!).backgroundColor;
+			const zeroCellBg = getComputedStyle(zeroCell!).backgroundColor;
+			expect(isTransparentBg(activeCellBg)).toBe(false);
+			expect(isTransparentBg(zeroCellBg)).toBe(true);
+			expect(activeCellBg).not.toBe(zeroCellBg);
+
+			view.unmount();
+		}
+		document.documentElement.classList.remove('dark');
 	});
 });
