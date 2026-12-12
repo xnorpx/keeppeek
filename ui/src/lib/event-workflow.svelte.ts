@@ -20,7 +20,13 @@ type Client = {
 type ReviewUndo = { before: EventWorkflowState[]; revisions: string[]; scope: string };
 type ReviewPatch = Partial<Pick<EventReviewChange, 'reviewed' | 'dismissed'>>;
 type RetryIntent =
-	| { kind: 'review'; changes: EventReviewChange[]; scope: string; patch: ReviewPatch | null }
+	| {
+			kind: 'review';
+			changes: EventReviewChange[];
+			scope: string;
+			patch: ReviewPatch | null;
+			rememberUndo: boolean;
+	  }
 	| { kind: 'bookmark'; change: EventBookmarkChange };
 const MAX_CACHED_STATES = 512;
 
@@ -206,7 +212,7 @@ export class EventWorkflow {
 		} catch (cause) {
 			if (generation !== this.#generation) return false;
 			this.restore(before, cause);
-			this.retryIntent = { kind: 'review', changes, scope, patch };
+			this.retryIntent = { kind: 'review', changes, scope, patch, rememberUndo };
 			return false;
 		} finally {
 			if (generation === this.#generation) this.pending = new Set();
@@ -270,7 +276,14 @@ export class EventWorkflow {
 				const current = this.stateFor(intent.change);
 				return current ? this.bookmark(current, intent.change.active, intent.change.note) : false;
 			}
-			const before = intent.changes.map((change) => this.stateFor(change)!);
+			const before = intent.changes.flatMap((change) => {
+				const state = this.stateFor(change);
+				return state ? [state] : [];
+			});
+			if (before.length !== intent.changes.length) {
+				this.error = 'Reloaded event state is incomplete. Refresh and try again.';
+				return false;
+			}
 			const changes = intent.changes.map((change, index) => ({
 				...change,
 				reviewed:
@@ -283,7 +296,15 @@ export class EventWorkflow {
 						: (intent.patch.dismissed ?? before[index]!.dismissed),
 				expectedRevision: before[index]!.reviewRevision
 			}));
-			return this.applyReview(changes, before, intent.scope, true, intent.patch);
+			const applied = await this.applyReview(
+				changes,
+				before,
+				intent.scope,
+				intent.rememberUndo,
+				intent.patch
+			);
+			if (applied && !intent.rememberUndo) this.undo = null;
+			return applied;
 		} catch (cause) {
 			if (generation === this.#generation)
 				this.error =

@@ -31,6 +31,12 @@
 	let noteBytes = $derived(new TextEncoder().encode(note).byteLength);
 	const inputId = $props.id();
 
+	$effect(() => {
+		if (editing && workflow.error !== null) {
+			noteRevision = current.bookmark?.revision ?? '0';
+		}
+	});
+
 	async function finish(action: Promise<boolean>): Promise<void> {
 		if (await action) onchanged?.();
 	}
@@ -46,6 +52,8 @@
 		if (await workflow.bookmark(current, true, note, noteRevision)) {
 			editing = false;
 			onchanged?.();
+		} else {
+			noteRevision = current.bookmark?.revision ?? '0';
 		}
 	}
 </script>
