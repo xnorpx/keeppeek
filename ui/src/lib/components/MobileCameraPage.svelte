@@ -286,6 +286,7 @@
 				{:else if previewAvailable}
 					<LiveVideo
 						cameraId={camera.id}
+						cameraName={camera.name || camera.id}
 						{stream}
 						quality="auto"
 						audioEnabled={!listenMuted}
@@ -427,6 +428,7 @@
 				{:else if previewAvailable}
 					<LiveVideo
 						cameraId={camera.id}
+						cameraName={camera.name || camera.id}
 						{stream}
 						quality="auto"
 						audioEnabled={!listenMuted}

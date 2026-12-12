@@ -339,11 +339,11 @@ test('persists an accessible dashboard selection for a User without mutation con
 
 	await page.goto('/');
 	let dashboardTrigger = page.getByRole('button', {
-		name: 'Choose dashboard, Front of house'
+		name: 'Dashboard: Front of house'
 	});
 	await dashboardTrigger.click();
 	await page.getByRole('menuitemradio', { name: 'Everything' }).click();
-	await expect(page.getByRole('button', { name: 'Choose dashboard, Everything' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Dashboard: Everything' })).toBeVisible();
 	await expect(page.locator('[data-peek-wall-content]')).toHaveAttribute(
 		'data-peek-layout-id',
 		'everything'
@@ -351,7 +351,7 @@ test('persists an accessible dashboard selection for a User without mutation con
 	await expect.poll(() => controls.peekLayoutUpdates.length).toBe(1);
 
 	await page.reload();
-	dashboardTrigger = page.getByRole('button', { name: 'Choose dashboard, Everything' });
+	dashboardTrigger = page.getByRole('button', { name: 'Dashboard: Everything' });
 	await expect(dashboardTrigger).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Edit grid' })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Manage access' })).toHaveCount(0);
@@ -740,7 +740,7 @@ test('shows only the saved active dashboard on a cold load', async ({ page }) =>
 	await expect
 		.poll(() => visibleRowCounts('[data-peek-wall-content] [data-peek-camera]'))
 		.toEqual([3, 3, 3]);
-	await expect(page.getByRole('button', { name: 'Choose dashboard, Grid 3x3' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Dashboard: Grid 3x3' })).toBeVisible();
 });
 
 test('reserves wall controls above a full-shell nine-camera wall', async ({ page }) => {
@@ -786,7 +786,7 @@ test('reserves wall controls above a full-shell nine-camera wall', async ({ page
 	await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toHaveCount(1);
 	await expect(page.getByRole('heading', { name: 'Peek', exact: true })).toHaveCount(0);
 	const dashboardTrigger = page.getByRole('button', {
-		name: 'Choose dashboard, Nine camera wall'
+		name: 'Dashboard: Nine camera wall'
 	});
 	await expect(dashboardTrigger).toBeVisible();
 	await expect(page.locator('[data-peek-dashboard-switcher] select')).toHaveCount(0);

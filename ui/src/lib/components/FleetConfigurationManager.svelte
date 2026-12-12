@@ -2,6 +2,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { onMount, tick, untrack } from 'svelte';
 	import { useCapabilityState } from '$lib/capability-context';
+	import { unsupportedCapabilityDiagnostic } from '$lib/capabilities';
 	import { ConfigurationRequestError } from '$lib/configuration-error';
 	import {
 		cameraPolicyPatch,
@@ -184,6 +185,28 @@
 		applyResult = null;
 		await tick();
 		document.getElementById(`configuration-tab-${activeTab}`)?.focus();
+	}
+
+	function domainOwnershipSummary(domain: ConfigurationSnapshot['domains'][number]): {
+		text: string;
+		diagnostic: string;
+	} {
+		if (domain.domain_id === 'appearance') {
+			return {
+				text: 'Managed in browser preferences',
+				diagnostic: domain.capability_id
+			};
+		}
+		if (domain.mutable) {
+			return {
+				text: 'Editable on this server',
+				diagnostic: domain.capability_id
+			};
+		}
+		return {
+			text: 'Unavailable on this server version',
+			diagnostic: domain.unavailable_reason ?? domain.capability_id
+		};
 	}
 
 	async function refreshSnapshot(preserveError = false): Promise<boolean> {
@@ -659,9 +682,10 @@
 				<div
 					class="border-b border-activity/40 bg-activity/10 px-4 py-3 text-sm text-activity"
 					role="status"
+					title={unsupportedCapabilityDiagnostic('keeppeek.configuration.v1')}
 				>
-					Server update required · keeppeek.configuration.v1. Current fleet inventory remains
-					available.
+					Fleet configuration changes are unavailable on this server version. Current fleet
+					inventory remains available.
 				</div>
 			{/if}
 			{#if error}
@@ -903,12 +927,13 @@
 						<div
 							class="mt-2 grid gap-px overflow-hidden border-y border-hairline bg-hairline lg:grid-cols-3 sm:grid-cols-2"
 						>
-							{#each filteredDomains as domain (domain.domain_id)}<a
+							{#each filteredDomains as domain (domain.domain_id)}{@const ownership =
+									domainOwnershipSummary(domain)}<a
 									href={domain.owner_path}
+									title={ownership.diagnostic}
 									class="bg-background p-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 									><span class="text-sm font-medium">{domain.label}</span><span
-										class="mt-1 block font-mono text-2xs text-text-faint"
-										>{domain.mutable ? domain.capability_id : domain.unavailable_reason}</span
+										class="mt-1 block text-xs text-text-faint">{ownership.text}</span
 									></a
 								>{/each}
 						</div>

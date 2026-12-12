@@ -33,12 +33,12 @@
 	<Popover.Root bind:open>
 		<Popover.Trigger
 			type="button"
-			class="flex h-full min-w-0 items-center gap-2 px-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-none disabled:opacity-60 {placement ===
+			class="flex h-full min-w-0 items-center gap-2 px-2.5 text-left text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset disabled:opacity-60 {placement ===
 			'floating'
 				? 'text-white/90 hover:bg-white/10 focus-visible:bg-white/10'
 				: 'text-foreground hover:bg-accent focus-visible:bg-accent dark:text-white/90 dark:hover:bg-white/10 dark:focus-visible:bg-white/10'}"
 			disabled={busy || activeLayout === null}
-			aria-label={`Choose dashboard, ${activeName}`}
+			aria-label={`Dashboard: ${activeName}`}
 		>
 			<span class="max-w-48 truncate">{activeName}</span>
 			<ChevronDownIcon

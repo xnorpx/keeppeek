@@ -60,7 +60,7 @@ test('the Talk control sends the browser microphone tone to the Hikvision speake
 			const tile = page.locator('[data-peek-camera="127.0.0.1"]');
 			await tile.getByRole('button', { name: /^Focus .* live view$/ }).click();
 			const focus = page.getByRole('region', { name: /focus$/ });
-			const talk = focus.getByRole('button', { name: 'Talk to 127.0.0.1', exact: true });
+			const talk = focus.getByRole('button', { name: 'Talk to hikvision', exact: true });
 			await expect(talk).toBeVisible({ timeout: 30_000 });
 			const started = performance.now();
 			await talk.click();
@@ -79,7 +79,7 @@ test('the Talk control sends the browser microphone tone to the Hikvision speake
 				contentType: 'application/json',
 				body: JSON.stringify({ ...speaker, hz, firstAudibleAfterMs })
 			});
-			await focus.getByRole('button', { name: 'Stop talkback to 127.0.0.1', exact: true }).click();
+			await focus.getByRole('button', { name: 'Stop talkback to hikvision', exact: true }).click();
 			await expect.poll(async () => (await observe()).active).toBe(false);
 			await expect.poll(async () => (await observe()).peerClosedUploads).toBe(1);
 			await expect(talk).toBeVisible();

@@ -48,8 +48,9 @@ describe('Board 18 Notifications story', () => {
 		expect(frame).not.toBeNull();
 
 		await expect
-			.element(page.getByText(/Server update required · keeppeek\.rules\.v1/).first())
+			.element(page.getByText('Unavailable on this server version').first())
 			.toBeVisible();
+		expect(frame!.querySelector('[data-capability="keeppeek.rules.v1"]')).not.toBeNull();
 		await expect
 			.element(page.getByText('FIRING HISTORY UNAVAILABLE', { exact: true }))
 			.toBeVisible();

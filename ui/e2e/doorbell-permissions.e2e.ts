@@ -46,7 +46,7 @@ for (const accessRole of ['user', 'administrator'] as const) {
 				{ action: 'playQuickReply', sourceId: 'front-door', assetId: 'reply-1' },
 				{ action: 'playChime', sourceId: 'front-door', assetId: 'chime-1' }
 			]);
-		const talk = focus.getByRole('button', { name: 'Talk to front-door', exact: true });
+		const talk = focus.getByRole('button', { name: 'Talk to Front Door', exact: true });
 		if (accessRole === 'administrator') await expect(talk).toBeVisible();
 		else await expect.soft(talk).toHaveCount(0);
 

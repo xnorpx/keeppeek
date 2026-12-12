@@ -270,7 +270,11 @@ test('preserves an export range while job creation fails closed', async ({ page 
 	const gate = page
 		.locator('[data-capability-gate][data-capability="keeppeek.media-export.v1"]')
 		.filter({ hasText: 'Create export' });
-	await expect(gate).toContainText('Server update required · keeppeek.media-export.v1');
+	await expect(gate).toContainText('Unavailable on this server version');
+	await expect(gate).toHaveAttribute(
+		'title',
+		'Requires server capability keeppeek.media-export.v1'
+	);
 	await expect(fromInput).toHaveValue('06:20:00');
 	await expect(page.getByRole('checkbox', { name: /burn in timestamp/i })).toBeChecked();
 	expect(noncanonicalRequests).toEqual([]);

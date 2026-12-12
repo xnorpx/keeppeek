@@ -92,6 +92,7 @@
 
 	type Props = {
 		cameraId: string;
+		cameraName?: string;
 		stream: 'main' | 'sub';
 		quality?: LiveQuality;
 		audioEnabled?: boolean;
@@ -135,6 +136,7 @@
 
 	let {
 		cameraId,
+		cameraName,
 		stream,
 		quality,
 		audioEnabled = false,
@@ -252,6 +254,7 @@
 	let diagnosticsAccessibleLabel = $derived(
 		diagnosticsLabel ? `${diagnosticsLabel} camera information` : 'WebRTC stream diagnostics'
 	);
+	let talkbackTarget = $derived(cameraName?.trim() || diagnosticsLabel?.trim() || cameraId);
 	let audioAssets = $derived(livePeer.cameraAudioAssets?.[cameraId]);
 	let failedCommand = $state<{ cameraId: string; message: string }>();
 	let talkbackControls = $derived(livePeer.canUseMicrophone && audioAssets?.twoWayAudio === true);
@@ -955,8 +958,8 @@
 							type="button"
 							class="{cameraControlIconClass} {cameraControlSurfaceClass} rounded-sm"
 							aria-label={talkbackActive
-								? `Stop talkback to ${cameraId}${halfDuplexTalkback ? ' (half-duplex)' : ''}`
-								: `Talk to ${cameraId}${halfDuplexTalkback ? ' (half-duplex)' : ''}`}
+								? `Stop talkback to ${talkbackTarget}${halfDuplexTalkback ? ' (half-duplex)' : ''}`
+								: `Talk to ${talkbackTarget}${halfDuplexTalkback ? ' (half-duplex)' : ''}`}
 							title={talkbackButtonTitle}
 							disabled={status !== 'live'}
 							onclick={() => void toggleTalkback()}

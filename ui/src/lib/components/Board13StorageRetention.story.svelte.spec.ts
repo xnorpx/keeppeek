@@ -68,8 +68,9 @@ describe('Board 13 Storage and Retention story', () => {
 			.element(page.getByText('Camera retention evidence', { exact: true }))
 			.toBeVisible();
 		await expect
-			.element(page.getByText(/Server update required · keeppeek\.offsite-archive\.v1/).first())
+			.element(page.getByText('Unavailable on this server version').first())
 			.toBeVisible();
+		expect(frame!.querySelector('[data-capability="keeppeek.offsite-archive.v1"]')).not.toBeNull();
 		expect(frame!.textContent).toContain('Catalog bounds observe 11 days');
 		expect(frame!.textContent).not.toContain('smb://nas.lan');
 		expect(frame!.textContent).not.toContain('Front Door');

@@ -80,7 +80,7 @@
 		<div class="max-w-2xl">
 			<p class="font-mono text-2xs tracking-caps text-primary-soft">APPEARANCE · SYSTEM · LOGS</p>
 			<h2 id="appearance-system-heading" class="mt-1 text-xl font-semibold">
-				The last three settings sections
+				Appearance, system, and diagnostics
 			</h2>
 			<p class="mt-1 text-sm leading-6 text-text-muted">
 				Theme is a browser preference. Runtime identity comes from server health. Restart and logs

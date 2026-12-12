@@ -199,9 +199,9 @@
 			class="px-5 py-4 text-xs text-text-muted"
 			role="status"
 			data-testid="cloud-push-unavailable"
+			title={`Requires server capability ${CLOUD_NOTIFICATIONS_CAPABILITY_ID}`}
 		>
-			Keeppeek Service mobile push signaling is unavailable because this server does not advertise
-			<code class="font-mono">{CLOUD_NOTIFICATIONS_CAPABILITY_ID}</code>. Local recording,
+			Keeppeek Service mobile push signaling is unavailable on this server version. Local recording,
 			notification rules, Pushover, browser alerts, and MQTT remain independent.
 		</div>
 	{:else}

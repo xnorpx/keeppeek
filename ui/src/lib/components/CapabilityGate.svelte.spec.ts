@@ -15,10 +15,11 @@ describe('CapabilityGate', () => {
 		});
 
 		const gate = page.getByRole('status');
+		await expect.element(gate).toHaveTextContent('Export clip Unavailable on this server version');
+		await expect.element(gate).toHaveAttribute('data-capability', 'keeppeek.media-export.v1');
 		await expect
 			.element(gate)
-			.toHaveTextContent('Export clip Server update required · keeppeek.media-export.v1');
-		await expect.element(gate).toHaveAttribute('data-capability', 'keeppeek.media-export.v1');
+			.toHaveAttribute('title', 'Requires server capability keeppeek.media-export.v1');
 	});
 
 	it('reactively removes the gate when exact support appears', async () => {

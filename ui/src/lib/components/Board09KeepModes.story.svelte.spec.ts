@@ -80,9 +80,8 @@ describe('Board 9 Keep mode stories', () => {
 		await expect
 			.element(page.getByRole('textbox', { name: 'TO', exact: true }))
 			.toHaveValue('06:13:48');
-		await expect
-			.element(page.getByText('Server update required · keeppeek.media-export.v1'))
-			.toBeVisible();
+		await expect.element(page.getByText('Unavailable on this server version')).toBeVisible();
+		expect(panel!.querySelector('[data-capability="keeppeek.media-export.v1"]')).not.toBeNull();
 	});
 
 	it('renders four indexed lanes on one exact shared clock', async () => {

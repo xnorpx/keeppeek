@@ -162,13 +162,13 @@ test('Board 18 gates notification rules without inventing firing or delivery his
 
 	await page.goto('/settings#notifications');
 
-	const section = page.getByRole('region', { name: 'A notification you ignore is a bug' });
+	const section = page.getByRole('region', { name: 'Notification channels and rules' });
 	await expect(section).toBeInViewport();
 	expect(
 		await section.evaluate((element) => element.getBoundingClientRect().width)
 	).toBeGreaterThan(1200);
 	await expect(section).toContainText('NOTIFICATIONS · TARGET');
-	await expect(section.getByText('Server update required · keeppeek.rules.v1')).toHaveCount(3);
+	await expect(section.getByText('Unavailable on this server version')).toHaveCount(3);
 	await expect(section.getByText('UNAVAILABLE', { exact: true })).toHaveCount(4);
 
 	for (const channel of ['Push to phones', 'Email', 'In this browser', 'MQTT and webhooks']) {

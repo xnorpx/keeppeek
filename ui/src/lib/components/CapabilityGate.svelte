@@ -2,7 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { useCapabilityState } from '$lib/capability-context';
 	import type { CapabilityState } from '$lib/capability-state.svelte';
-	import type { ServerCapabilityId } from '$lib/capabilities';
+	import { unsupportedCapabilityDiagnostic, type ServerCapabilityId } from '$lib/capabilities';
 	import { cn } from '$lib/utils';
 
 	type Props = {
@@ -28,6 +28,7 @@
 	<div
 		data-capability-gate
 		data-capability={capability}
+		title={unsupportedCapabilityDiagnostic(capability)}
 		class={cn(
 			'inline-flex min-h-8 max-w-full items-center gap-2 rounded-sm border border-border bg-muted px-2.5 py-1 font-mono text-xs text-muted-foreground',
 			className

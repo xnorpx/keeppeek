@@ -25,9 +25,7 @@ describe('capability command state', () => {
 			error: null,
 			capabilityLost: false
 		});
-		expect(state.label('keeppeek.media-export.v1')).toBe(
-			'Server update required · keeppeek.media-export.v1'
-		);
+		expect(state.label('keeppeek.media-export.v1')).toBe('Unavailable on this server version');
 	});
 
 	it('freezes submission when capability support disappears mid-draft', () => {

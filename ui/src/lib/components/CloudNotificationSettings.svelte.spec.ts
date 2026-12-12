@@ -33,7 +33,12 @@ describe('CloudNotificationSettings', () => {
 		} as unknown as ControlClient;
 
 		render(CloudNotificationSettingsFixture, { client, capabilities: [] });
-		await expect.element(page.getByTestId('cloud-push-unavailable')).toBeVisible();
+		const unavailable = page.getByTestId('cloud-push-unavailable');
+		await expect.element(unavailable).toBeVisible();
+		await expect.element(unavailable).not.toHaveTextContent('keeppeek.cloud-notifications.v1');
+		await expect
+			.element(unavailable)
+			.toHaveAttribute('title', 'Requires server capability keeppeek.cloud-notifications.v1');
 		expect(client.getCloudNotificationSettings).not.toHaveBeenCalled();
 	});
 

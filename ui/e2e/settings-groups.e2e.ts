@@ -80,7 +80,7 @@ test('Board 19 gates group administration without fabricating a directory', asyn
 	).toBeGreaterThan(1200);
 	await expect(section).toContainText('GROUPS · SERVER CONFIGURATION');
 	await expect(section).toContainText('New group');
-	await expect(section).toContainText('Server update required · keeppeek.group-admin.v1');
+	await expect(section).toContainText('Unavailable on this server version');
 	await expect(section).toContainText('Manage group definitions');
 	await expect(section).toContainText('Group directory unavailable');
 	await expect(section).toContainText('COUNT UNAVAILABLE');

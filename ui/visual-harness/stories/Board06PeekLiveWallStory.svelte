@@ -179,7 +179,7 @@
 			<button
 				type="button"
 				class="inline-flex h-full items-center gap-2 px-2.5 text-xs font-medium text-white/90"
-				aria-label="Choose dashboard, All cameras"
+				aria-label="Dashboard: All cameras"
 			>
 				All cameras<ChevronDownIcon class="size-3.5 text-white/55" />
 			</button>

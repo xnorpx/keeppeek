@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { useCapabilityState } from '$lib/capability-context';
+	import { unsupportedCapabilityDiagnostic } from '$lib/capabilities';
 	import { useControlClient } from '$lib/control-context';
 	import type { MediaExportJob } from '$lib/control-client';
 	import { saveExportDownload } from '$lib/save-export-download';
@@ -608,8 +609,12 @@
 			</div>
 
 			{#if !timelapseSupported}
-				<p role="status" class="mt-3 text-xs text-text-muted">
-					Server update required for sparse timelapse review (`keeppeek.timelapse.v1`).
+				<p
+					role="status"
+					class="mt-3 text-xs text-text-muted"
+					title={unsupportedCapabilityDiagnostic('keeppeek.timelapse.v1')}
+				>
+					Sparse timelapse review is unavailable on this server version.
 				</p>
 			{/if}
 			{#if planError}

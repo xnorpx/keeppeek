@@ -111,7 +111,8 @@
 								<span>{permission.label}</span>
 								{#if permission.requiresCapability}<span
 										class="ml-2 font-mono text-2xs text-text-faint"
-										>REQUIRES {permission.requiresCapability}</span
+										title={`Requires server capability ${permission.requiresCapability}`}
+										>REQUIRES EXPORT CAPABILITY</span
 									>{/if}
 							</td>
 							<td class="px-3 py-2.5 text-center font-mono text-2xs text-text-faint uppercase"
