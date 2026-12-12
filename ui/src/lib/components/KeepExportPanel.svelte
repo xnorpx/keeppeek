@@ -125,18 +125,32 @@
 
 	$effect(() => {
 		const jobId = job?.status === 'running' ? job.id : null;
+		const targetSourceId = sourceId;
 		if (jobId === null) return;
-		const timeout = setTimeout(() => {
-			void controlClient.getExport(jobId).then(
-				(nextJob) => {
-					if (job?.id === jobId) rememberJob(nextJob);
-				},
-				(cause: unknown) => {
-					if (job?.id === jobId) operationError = errorMessage(cause, 'Export status was lost.');
-				}
-			);
-		}, 750);
-		return () => clearTimeout(timeout);
+		let active = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const schedule = () => {
+			timer = setTimeout(() => {
+				void controlClient.getExport(jobId).then(
+					(nextJob) => {
+						if (!active || sourceId !== targetSourceId || job?.id !== jobId) return;
+						operationError = null;
+						rememberJob(nextJob);
+						if (nextJob.status === 'running') schedule();
+					},
+					(cause: unknown) => {
+						if (!active || sourceId !== targetSourceId || job?.id !== jobId) return;
+						operationError = errorMessage(cause, 'Export status was lost.');
+						schedule();
+					}
+				);
+			}, 750);
+		};
+		schedule();
+		return () => {
+			active = false;
+			clearTimeout(timer);
+		};
 	});
 
 	function formatTimeInput(timestampMs: number): string {
@@ -303,20 +317,23 @@
 		}
 		submitting = true;
 		operationError = null;
+		const targetSourceId = sourceId;
 		try {
-			rememberJob(
-				await controlClient.createExport({
-					sourceId,
-					streamId: segment.stream,
-					startMs: range.startMs,
-					endMs: range.endMs,
-					allowPartial,
-					burnInTimestamp,
-					event: event ?? undefined
-				})
-			);
+			const created = await controlClient.createExport({
+				sourceId: targetSourceId,
+				streamId: segment.stream,
+				startMs: range.startMs,
+				endMs: range.endMs,
+				allowPartial,
+				burnInTimestamp,
+				event: event ?? undefined
+			});
+			if (sourceId !== targetSourceId) return;
+			rememberJob(created);
 		} catch (cause) {
-			operationError = errorMessage(cause, 'The export could not be created.');
+			if (sourceId === targetSourceId) {
+				operationError = errorMessage(cause, 'The export could not be created.');
+			}
 		} finally {
 			submitting = false;
 		}
@@ -326,10 +343,15 @@
 		if (!job || !exportSupported || submitting) return;
 		submitting = true;
 		operationError = null;
+		const targetSourceId = sourceId;
 		try {
-			rememberJob(await controlClient.cancelExport(job.id));
+			const updated = await controlClient.cancelExport(job.id);
+			if (sourceId !== targetSourceId) return;
+			rememberJob(updated);
 		} catch (cause) {
-			operationError = errorMessage(cause, 'The export could not be cancelled.');
+			if (sourceId === targetSourceId) {
+				operationError = errorMessage(cause, 'The export could not be cancelled.');
+			}
 		} finally {
 			submitting = false;
 		}
@@ -339,10 +361,15 @@
 		if (!job || !exportSupported || submitting) return;
 		submitting = true;
 		operationError = null;
+		const targetSourceId = sourceId;
 		try {
-			rememberJob(await controlClient.retryExport(job.id));
+			const updated = await controlClient.retryExport(job.id);
+			if (sourceId !== targetSourceId) return;
+			rememberJob(updated);
 		} catch (cause) {
-			operationError = errorMessage(cause, 'The export could not be retried.');
+			if (sourceId === targetSourceId) {
+				operationError = errorMessage(cause, 'The export could not be retried.');
+			}
 		} finally {
 			submitting = false;
 		}

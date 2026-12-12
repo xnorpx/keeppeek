@@ -1,4 +1,5 @@
 import { page, userEvent } from 'vitest/browser';
+import { createSubscriber } from 'svelte/reactivity';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
@@ -11,6 +12,10 @@ const mockState = vi.hoisted(() => ({
 	accessRole: null as 'administrator' | 'user' | null,
 	details: null as CameraDetailsResponse | null,
 	settings: [] as CameraSettings[],
+	getCameraDetails: null as null | ((id: string) => Promise<CameraDetailsResponse | null>),
+	setCameraManufacturer: null as null | ((id: string, m: string | null) => Promise<string | null>),
+	subscribeUrl: null as null | (() => void),
+	notifyUrl: null as null | (() => void),
 	goto: vi.fn(async () => undefined),
 	removeCamera: vi.fn(async (_ip: string, _expectedRevision?: string): Promise<void> => undefined),
 	accessListeners: new Set<
@@ -58,11 +63,25 @@ const mockState = vi.hoisted(() => ({
 	)
 }));
 
+function setMockCameraId(nextId: string): void {
+	mockState.cameraId = nextId;
+	mockState.notifyUrl?.();
+}
+
 vi.mock('$app/navigation', () => ({ goto: mockState.goto }));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 vi.mock('$app/state', () => ({
 	page: {
 		get url() {
+			if (!mockState.subscribeUrl) {
+				mockState.subscribeUrl = createSubscriber((update) => {
+					mockState.notifyUrl = update;
+					return () => {
+						if (mockState.notifyUrl === update) mockState.notifyUrl = null;
+					};
+				});
+			}
+			mockState.subscribeUrl();
 			return new URL(`http://localhost/camera?camera=${encodeURIComponent(mockState.cameraId)}`);
 		}
 	}
@@ -92,9 +111,16 @@ vi.mock('$lib/control-context', () => ({
 				};
 			}
 		),
-		getCameraDetails: vi.fn(async () => mockState.details),
+		getCameraDetails: vi.fn(async (id: string) =>
+			mockState.getCameraDetails ? mockState.getCameraDetails(id) : mockState.details
+		),
 		getCameraSettings: vi.fn(async () => mockState.settings),
 		removeCamera: mockState.removeCamera,
+		setCameraManufacturer: vi.fn(async (id: string, manufacturer: string | null) =>
+			mockState.setCameraManufacturer
+				? mockState.setCameraManufacturer(id, manufacturer)
+				: manufacturer
+		),
 		getConfigurationSnapshot: vi.fn(async () => ({
 			contract_version: 1,
 			configuration_revision: 'rev-1',
@@ -764,6 +790,67 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		const rect = label!.getBoundingClientRect();
 		expect(rect.width).toBeGreaterThanOrEqual(44);
 		expect(rect.height).toBeGreaterThanOrEqual(44);
+		await view.unmount();
+	});
+
+	it('discards stale refreshCamera and saveManufacturer failures after switching cameras', async () => {
+		await page.viewport(1440, 900);
+		mockState.accessRole = 'administrator';
+		const cam1 = makeArgusDetails(false);
+		const cam2: CameraDetailsResponse = {
+			...cam1,
+			camera: {
+				...cam1.camera,
+				id: 'cam-2',
+				ip: '192.0.2.36',
+				name: 'Back Porch',
+				manufacturer: 'Dahua'
+			},
+			health: cam1.health
+				? {
+						...cam1.health,
+						id: 'cam-2',
+						ip: '192.0.2.36',
+						name: 'Back Porch',
+						manufacturer: 'Dahua'
+					}
+				: null
+		};
+		const cam1Refresh = Promise.withResolvers<CameraDetailsResponse | null>();
+		const cam1Manufacturer = Promise.withResolvers<string | null>();
+		let detailsCalls = 0;
+		mockState.getCameraDetails = async (id: string) => {
+			detailsCalls += 1;
+			if (id === 'argus-solar' && detailsCalls > 1) return cam1Refresh.promise;
+			return id === 'cam-2' ? cam2 : cam1;
+		};
+		mockState.setCameraManufacturer = async () => cam1Manufacturer.promise;
+		mockState.settings = [
+			makeArgusSettings('rev-1'),
+			{ ...makeArgusSettings('rev-2'), id: 'cam-2', ip: '192.0.2.36', display_name: 'Back Porch' }
+		];
+		setMockCameraId('argus-solar');
+
+		const view = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Argus Solar' })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Edit manufacturer', exact: true }).click();
+		await page.getByRole('button', { name: 'Save manufacturer', exact: true }).click();
+		await page.getByRole('button', { name: 'Refresh camera information', exact: true }).click();
+
+		setMockCameraId('cam-2');
+		await expect.element(page.getByRole('heading', { name: 'Back Porch' })).toBeVisible();
+
+		cam1Manufacturer.reject(new Error('Stale manufacturer save error'));
+		cam1Refresh.reject(new Error('Stale camera details error'));
+		await Promise.resolve();
+		await Promise.resolve();
+
+		await expect.element(page.getByRole('heading', { name: 'Back Porch' })).toBeVisible();
+		expect(view.container.textContent).not.toContain('Stale manufacturer save error');
+		expect(view.container.textContent).not.toContain('Stale camera details error');
+		mockState.getCameraDetails = null;
+		mockState.setCameraManufacturer = null;
 		await view.unmount();
 	});
 });

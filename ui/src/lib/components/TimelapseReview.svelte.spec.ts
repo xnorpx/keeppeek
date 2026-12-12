@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
 import TimelapseReview from './TimelapseReview.svelte';
+import type { MediaExportJob } from '$lib/control-client';
 import type { TimelapsePlanResponse } from '$lib/timelapse-review';
 
 const context = vi.hoisted(() => ({ control: vi.fn() }));
@@ -136,5 +137,147 @@ describe('TimelapseReview', () => {
 		await expect
 			.poll(() => container.querySelector('[data-timelapse-sample-card]')?.textContent ?? '')
 			.toContain('18:53:48 UTC');
+	});
+
+	it('surfaces invalid custom range validation inline without rejecting loadPlan', async () => {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (event: PromiseRejectionEvent) => {
+			unhandled.push(event.reason);
+		};
+		window.addEventListener('unhandledrejection', onUnhandled);
+		try {
+			const planTimelapse = vi.fn().mockResolvedValue(planResponse(5));
+			context.control.mockReturnValue({
+				planTimelapse,
+				listExports: vi.fn().mockResolvedValue([]),
+				fetchTimelapseSampleWindow: vi.fn()
+			});
+
+			const { container } = await render(TimelapseReview, {
+				props: {
+					sourceId: 'cam-1',
+					sourceName: 'Deck',
+					streamId: 'sub',
+					anchorMs: Date.UTC(2026, 10, 29, 19, 0, 0),
+					onseek: vi.fn()
+				}
+			});
+
+			await expect.poll(() => planTimelapse.mock.calls.length).toBe(1);
+			await page.getByRole('button', { name: 'Custom', exact: true }).click();
+			await page.getByLabelText('Start (local)').fill('2026-11-29T19:00');
+			await page.getByLabelText('End (local)').fill('2026-11-29T18:00');
+			await page.getByRole('button', { name: 'Preview plan' }).click();
+
+			await expect.element(page.getByRole('alert')).toBeVisible();
+			expect(
+				container.querySelector('[data-timelapse-plan-refresh]')?.hasAttribute('disabled')
+			).toBe(false);
+			expect(planTimelapse).toHaveBeenCalledTimes(1);
+			expect(unhandled).toHaveLength(0);
+		} finally {
+			window.removeEventListener('unhandledrejection', onUnhandled);
+		}
+	});
+
+	it('surfaces poll errors, clears them on recovery, serializes cancel, and ignores stale source polling', async () => {
+		const startMs = Date.UTC(2026, 10, 29, 18, 0, 0);
+		const endMs = Date.UTC(2026, 10, 29, 19, 0, 0);
+		const makeTimelapseJob = (overrides: Partial<MediaExportJob> = {}): MediaExportJob => ({
+			id: 'tl-job-1',
+			sourceId: 'cam-1',
+			streamId: 'sub',
+			requestedStartMs: startMs,
+			requestedEndMs: endMs,
+			alignedStartMs: startMs,
+			status: 'running',
+			progress: 0.2,
+			bytesWritten: 1024,
+			estimatedBytes: 4096,
+			fileName: null,
+			sha256: null,
+			expiresAtMs: null,
+			missingRanges: [],
+			error: null,
+			retryable: false,
+			burnInTimestamp: false,
+			eventSeed: null,
+			timelapse: {
+				sampleCount: 24,
+				gapCount: 0,
+				outputDurationMs: 2400,
+				outputWidth: 1280,
+				outputHeight: 720,
+				silent: true,
+				sourceFingerprint: 'fp-1',
+				siteTimezone: 'UTC',
+				manifestSchemaVersion: 1,
+				manifestFileName: null,
+				manifestSha256: null,
+				manifestBytes: null
+			},
+			...overrides
+		});
+
+		let pollAttempt = 0;
+		const delayedStalePoll = Promise.withResolvers<MediaExportJob>();
+		const getExport = vi.fn(async (jobId: string): Promise<MediaExportJob> => {
+			pollAttempt += 1;
+			if (pollAttempt === 1) throw new Error('Status endpoint unreachable');
+			if (pollAttempt === 2) return makeTimelapseJob({ id: jobId, progress: 0.5 });
+			return delayedStalePoll.promise;
+		});
+		const pendingCancel = Promise.withResolvers<MediaExportJob>();
+		const cancelExport = vi.fn(() => pendingCancel.promise);
+
+		context.control.mockReturnValue({
+			planTimelapse: vi.fn().mockResolvedValue(planResponse(5)),
+			listExports: vi.fn().mockResolvedValue([makeTimelapseJob()]),
+			getExport,
+			cancelExport,
+			retryExport: vi.fn(),
+			downloadExport: vi.fn(),
+			fetchTimelapseSampleWindow: vi.fn()
+		});
+
+		const view = await render(TimelapseReview, {
+			props: {
+				sourceId: 'cam-1',
+				sourceName: 'Deck',
+				streamId: 'sub',
+				anchorMs: endMs,
+				onseek: vi.fn()
+			}
+		});
+
+		await expect
+			.poll(() => getExport.mock.calls.length, { timeout: 8000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect.element(page.getByRole('alert')).toHaveTextContent('Status endpoint unreachable');
+
+		await expect
+			.poll(() => getExport.mock.calls.length, { timeout: 8000 })
+			.toBeGreaterThanOrEqual(2);
+		await expect.element(page.getByText('50%')).toBeVisible();
+		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+
+		const cancelButton = page.getByRole('button', { name: 'Cancel', exact: true });
+		await cancelButton.click();
+		await expect.element(cancelButton).toBeDisabled();
+		expect(cancelExport).toHaveBeenCalledTimes(1);
+
+		await view.rerender({
+			sourceId: 'cam-2',
+			sourceName: 'Side',
+			streamId: 'sub',
+			anchorMs: endMs,
+			onseek: vi.fn()
+		});
+		pendingCancel.resolve(makeTimelapseJob({ status: 'cancelled' }));
+		delayedStalePoll.resolve(makeTimelapseJob({ id: 'tl-job-1', progress: 0.9 }));
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(view.container.querySelector('[data-timelapse-cancel-job]')).toBeNull();
 	});
 });
