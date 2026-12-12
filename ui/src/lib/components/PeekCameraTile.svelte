@@ -601,7 +601,7 @@
 	{#if !batterySleeping && admission === undefined && !showsCachedFrame && !compactStatus && (presentation.state === 'degraded' || presentation.state === 'stale')}
 		<div
 			data-peek-camera-region="evidence"
-			class="pointer-events-none absolute right-2.5 left-2.5 z-20 rounded-sm border border-activity bg-activity/15 font-medium text-white {mobileFeatured
+			class="pointer-events-none absolute right-2.5 left-2.5 z-20 rounded-sm border border-activity bg-black/75 font-medium text-white backdrop-blur-xs {mobileFeatured
 				? 'bottom-9 px-2.5 py-2 text-xs'
 				: 'bottom-2 px-2 py-1.5 text-2xs'} md:bottom-9 md:px-2.5 md:py-2 md:text-xs"
 			role="status"
