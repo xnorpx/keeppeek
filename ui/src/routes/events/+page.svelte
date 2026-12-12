@@ -2107,6 +2107,7 @@
 			</div>
 		{:else if loading && records.length === 0}
 			<div
+				role="status"
 				class="grid min-h-64 place-items-center border-y border-hairline text-sm text-text-muted"
 			>
 				{loadingEarlier ? 'Loading earlier events…' : 'Loading events…'}
@@ -2229,10 +2230,14 @@
 		style:top={`${eventContextActions.y}px`}
 		role="menu"
 		aria-label="Event actions"
+		tabindex="-1"
+		onkeydown={(event) => {
+			if (event.key === 'Escape') eventContextActions = null;
+		}}
 	>
 		<button
 			type="button"
-			class="flex h-9 w-full items-center rounded-sm px-3 text-left text-xs hover:bg-raised focus-visible:bg-raised focus-visible:outline-none"
+			class="flex min-h-11 w-full items-center rounded-sm px-3 text-left text-xs hover:bg-raised focus-visible:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset md:min-h-9"
 			role="menuitem"
 			onclick={() => selectRecord(eventContextActions!.record)}
 		>
@@ -2241,7 +2246,7 @@
 		{#if capabilities.supports(capabilityActions.exportMoment.capability)}
 			<a
 				href={eventExportHref(eventContextActions.record)}
-				class="flex h-9 items-center rounded-sm px-3 text-xs font-semibold hover:bg-raised focus-visible:bg-raised focus-visible:outline-none"
+				class="flex min-h-11 items-center rounded-sm px-3 text-xs font-semibold hover:bg-raised focus-visible:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset md:min-h-9"
 				role="menuitem"
 			>
 				Export event

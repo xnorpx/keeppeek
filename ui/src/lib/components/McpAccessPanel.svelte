@@ -220,6 +220,7 @@
 						type="button"
 						variant="destructive"
 						size="sm"
+						class="max-md:min-h-11"
 						disabled={busy || mustReload}
 						onclick={() => void handleDisable()}
 					>
@@ -230,6 +231,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
+						class="max-md:min-h-11"
 						disabled={busy || mustReload || !mcpState.humanControlAllowed}
 						onclick={() => {
 							confirmingEnable = true;
@@ -242,7 +244,13 @@
 					</Button>
 				{/if}
 				{#if mustReload}
-					<Button type="button" variant="outline" size="sm" onclick={() => void loadState()}>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="max-md:min-h-11"
+						onclick={() => void loadState()}
+					>
 						<RefreshCwIcon class="size-3.5" />
 						Reload settings
 					</Button>
@@ -304,6 +312,7 @@
 							type="button"
 							variant="destructive"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy || mustReload}
 							onclick={() => void handleDisable()}
 						>
@@ -313,6 +322,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy || mustReload || !mcpState.humanControlAllowed}
 							onclick={() => void handleSilenceWarning()}
 						>
@@ -356,11 +366,14 @@
 						<code class="font-mono">[mcp]</code> policy limits. KeepPeek will warn Administrators if
 						MCP remains enabled for {warningThresholdDays} days or longer.
 					</p>
-					<label for="{id}-confirm-enable" class="flex cursor-pointer items-start gap-2">
+					<label
+						for="{id}-confirm-enable"
+						class="flex cursor-pointer items-start gap-2 max-md:min-h-11 max-md:items-center"
+					>
 						<input
 							id="{id}-confirm-enable"
 							type="checkbox"
-							class="mt-0.5 size-4"
+							class="mt-0.5 size-4 max-md:mt-0"
 							checked={enableConfirmed}
 							onchange={(event) => (enableConfirmed = event.currentTarget.checked)}
 						/>
@@ -370,6 +383,7 @@
 						<Button
 							type="button"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy || mustReload || !enableConfirmed}
 							onclick={() => void handleConfirmEnable()}
 						>
@@ -379,6 +393,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
+							class="max-md:min-h-11"
 							disabled={busy}
 							onclick={() => {
 								confirmingEnable = false;
@@ -399,7 +414,13 @@
 			{/if}
 		{:else if error}
 			<p class="text-xs text-destructive" role="alert">{error}</p>
-			<Button type="button" variant="outline" size="sm" onclick={() => void loadState()}>
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				class="max-md:min-h-11"
+				onclick={() => void loadState()}
+			>
 				<RefreshCwIcon class="size-3.5" />
 				Retry
 			</Button>

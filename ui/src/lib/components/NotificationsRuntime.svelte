@@ -620,15 +620,21 @@
 				<span>{suppressionCount} SUPPRESSED OR COLLAPSED</span>
 			</div>
 		</div>
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
 			{#if browserPermission !== 'granted' && browserPermission !== 'unsupported'}
-				<Button variant="outline" size="sm" onclick={enableBrowserNotifications}>
+				<Button
+					variant="outline"
+					size="sm"
+					class="max-md:min-h-11"
+					onclick={enableBrowserNotifications}
+				>
 					<BellIcon /> Enable browser alerts
 				</Button>
 			{/if}
 			<Button
 				variant="outline"
 				size="icon-sm"
+				class="max-md:min-h-11 max-md:min-w-11"
 				onclick={() => reload(false)}
 				disabled={refreshing}
 				aria-label="Refresh notifications"
@@ -636,7 +642,7 @@
 			>
 				<RefreshCwIcon class={refreshing ? 'animate-spin' : ''} />
 			</Button>
-			<Button size="sm" onclick={openNewRule}><PlusIcon /> Add rule</Button>
+			<Button size="sm" class="max-md:min-h-11" onclick={openNewRule}><PlusIcon /> Add rule</Button>
 		</div>
 	</header>
 
@@ -668,7 +674,12 @@
 			{/each}
 		</div>
 		{#if view === 'inbox' && inbox.items.length > 0}
-			<Button variant={pendingClearAll ? 'destructive' : 'ghost'} size="sm" onclick={clearAll}>
+			<Button
+				variant={pendingClearAll ? 'destructive' : 'ghost'}
+				size="sm"
+				class="max-md:min-h-11"
+				onclick={clearAll}
+			>
 				<TrashIcon />
 				{pendingClearAll ? 'Confirm clear all' : 'Clear all'}
 			</Button>
@@ -743,6 +754,7 @@
 									<Button
 										variant="ghost"
 										size="icon-sm"
+										class="max-md:min-h-11 max-md:min-w-11"
 										onclick={() => openRule(record)}
 										aria-label={`Edit ${record.draft.name}`}
 										title="Edit rule"><PencilIcon /></Button
@@ -750,6 +762,7 @@
 									<Button
 										variant="ghost"
 										size="icon-sm"
+										class="max-md:min-h-11 max-md:min-w-11"
 										onclick={() => testRule(record)}
 										aria-label={`Test ${record.draft.name}`}
 										title="Test rule"><FlaskConicalIcon /></Button
@@ -757,6 +770,7 @@
 									<Button
 										variant="ghost"
 										size="icon-sm"
+										class="max-md:min-h-11 max-md:min-w-11"
 										onclick={() => toggleRule(record)}
 										aria-label={`${record.active?.enabled ? 'Disable' : 'Enable'} ${record.draft.name}`}
 										title={record.active?.enabled ? 'Disable rule' : 'Enable rule'}
@@ -765,6 +779,7 @@
 									<Button
 										variant="ghost"
 										size="icon-sm"
+										class="max-md:min-h-11 max-md:min-w-11"
 										onclick={() => duplicateRule(record)}
 										aria-label={`Duplicate ${record.draft.name}`}
 										title="Duplicate rule"><CopyIcon /></Button
@@ -772,6 +787,7 @@
 									<Button
 										variant={pendingDeleteId === record.id ? 'destructive' : 'ghost'}
 										size="icon-sm"
+										class="max-md:min-h-11 max-md:min-w-11"
 										onclick={() => deleteRule(record)}
 										aria-label={`${pendingDeleteId === record.id ? 'Confirm delete' : 'Delete'} ${record.draft.name}`}
 										title={pendingDeleteId === record.id ? 'Confirm delete' : 'Delete rule'}
@@ -955,6 +971,7 @@
 				<Button
 					variant="ghost"
 					size="icon-sm"
+					class="max-md:min-h-11 max-md:min-w-11"
 					onclick={closeEditor}
 					aria-label="Close rule editor"
 					title="Close"><XIcon /></Button
@@ -988,7 +1005,7 @@
 								disabled={editorRecord !== null}
 							/></label
 						>
-						<label class="flex items-center gap-2 text-xs font-medium"
+						<label class="flex items-center gap-2 text-xs font-medium max-md:min-h-11"
 							><input
 								type="checkbox"
 								bind:checked={editorDraft.enabled}
@@ -1001,7 +1018,7 @@
 						<legend class="text-sm font-semibold">Triggers and scope</legend>
 						<div class="mt-3 flex flex-wrap gap-x-5 gap-y-2">
 							{#each triggerOptions as option (option.value)}<label
-									class="flex items-center gap-2 text-xs"
+									class="flex items-center gap-2 text-xs max-md:min-h-11"
 									><input
 										type="checkbox"
 										checked={editorDraft.triggers.includes(option.value)}
@@ -1060,7 +1077,7 @@
 							<label class="space-y-1.5 text-xs font-medium"
 								>Image predicate<select
 									bind:value={editorDraft.filter.attachment_required}
-									class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+									class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm max-md:min-h-11"
 									><option value={null}>Any</option><option value={true}>Image required</option
 									><option value={false}>No image</option></select
 								></label
@@ -1076,7 +1093,7 @@
 						<label class="space-y-1.5 text-xs font-medium"
 							>Cooldown scope<select
 								bind:value={editorDraft.cooldowns[0].scope}
-								class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+								class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm max-md:min-h-11"
 								><option value="event">Event family</option><option value="camera_event_kind"
 									>Camera + event kind</option
 								><option value="group">Group</option><option value="rule">Whole rule</option><option
@@ -1096,7 +1113,7 @@
 								required
 							/></label
 						>
-						<label class="flex items-center gap-2 text-xs font-medium"
+						<label class="flex items-center gap-2 text-xs font-medium max-md:min-h-11"
 							><input
 								type="checkbox"
 								checked={editorDraft.schedule.quiet_hours !== null}
@@ -1125,7 +1142,7 @@
 								bind:value={editorDraft.rate_limits[0].maximum}
 							/></label
 						>
-						<label class="flex items-center gap-2 text-xs font-medium"
+						<label class="flex items-center gap-2 text-xs font-medium max-md:min-h-11"
 							><input
 								type="checkbox"
 								checked={editorDraft.critical_bypass !== null}
@@ -1143,6 +1160,7 @@
 							<legend class="text-sm font-semibold">Ordered actions</legend><Button
 								variant="outline"
 								size="sm"
+								class="max-md:min-h-11"
 								onclick={addAction}
 								disabled={editorDraft.actions.length >= 8}><PlusIcon /> Add action</Button
 							>
@@ -1151,7 +1169,7 @@
 							{#each editorDraft.actions as action, index (index)}
 								<div class="grid gap-3 py-4 sm:grid-cols-[120px_minmax(0,1fr)_auto]">
 									<div class="space-y-3">
-										<label class="flex items-center gap-2 text-xs font-medium"
+										<label class="flex items-center gap-2 text-xs font-medium max-md:min-h-11"
 											><input
 												type="checkbox"
 												bind:checked={action.enabled}
@@ -1166,7 +1184,7 @@
 														action,
 														event.currentTarget.value as NotificationChannel
 													)}
-												class="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+												class="h-9 w-full rounded-md border border-input bg-background px-2 text-sm max-md:min-h-11"
 												><option value="browser">Browser</option><option value="push">Push</option
 												><option value="keeppeek_service">Keeppeek Service</option><option
 													value="webhook">Webhook</option
@@ -1204,7 +1222,7 @@
 										<label class="space-y-1.5 text-xs font-medium"
 											>Attachment<select
 												bind:value={action.attachment}
-												class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+												class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm max-md:min-h-11"
 												><option value="never">Never</option><option value="when_available"
 													>When available</option
 												><option value="required" disabled={action.channel === 'keeppeek_service'}
@@ -1224,7 +1242,7 @@
 												maxlength={4096}
 											/></label
 										>
-										<label class="flex items-center gap-2 text-xs"
+										<label class="flex items-center gap-2 text-xs max-md:min-h-11"
 											><input
 												type="checkbox"
 												bind:checked={action.allow_second_delivery}
@@ -1236,6 +1254,7 @@
 										<Button
 											variant="ghost"
 											size="icon-sm"
+											class="max-md:min-h-11 max-md:min-w-11"
 											onclick={() => moveAction(index, -1)}
 											disabled={index === 0}
 											aria-label="Move action up"
@@ -1243,6 +1262,7 @@
 										><Button
 											variant="ghost"
 											size="icon-sm"
+											class="max-md:min-h-11 max-md:min-w-11"
 											onclick={() => moveAction(index, 1)}
 											disabled={index === editorDraft!.actions.length - 1}
 											aria-label="Move action down"
@@ -1250,6 +1270,7 @@
 										><Button
 											variant="ghost"
 											size="icon-sm"
+											class="max-md:min-h-11 max-md:min-w-11"
 											onclick={() => removeAction(index)}
 											disabled={editorDraft!.actions.length === 1}
 											aria-label="Remove action"
@@ -1344,11 +1365,15 @@
 					<div class="mt-5 flex flex-col gap-2">
 						<Button
 							type="submit"
+							class="max-md:min-h-11"
 							disabled={editorBusy ||
 								editorDraft.triggers.length === 0 ||
 								editorDraft.actions.length === 0}><CheckIcon /> Save & activate</Button
-						><Button variant="outline" disabled={editorBusy} onclick={() => void saveDraft()}
-							><SaveIcon /> Save draft</Button
+						><Button
+							variant="outline"
+							class="max-md:min-h-11"
+							disabled={editorBusy}
+							onclick={() => void saveDraft()}><SaveIcon /> Save draft</Button
 						>
 					</div>
 				</aside>

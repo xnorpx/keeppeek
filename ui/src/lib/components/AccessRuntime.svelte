@@ -246,7 +246,7 @@
 				<span>Role</span>
 				<select
 					bind:value={role}
-					class="h-9 w-full rounded-sm border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="h-9 w-full rounded-sm border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
 				>
 					<option value="user">User</option>
 					<option value="administrator">Administrator</option>
@@ -257,12 +257,21 @@
 				<Input type="number" bind:value={expiresInDays} min="1" max="3650" step="1" />
 			</label>
 			<div class="flex gap-2 md:col-span-2">
-				<Button type="submit" size="sm" disabled={busyId === 'create' || !name.trim()}>
+				<Button
+					type="submit"
+					size="sm"
+					class="max-md:min-h-11"
+					disabled={busyId === 'create' || !name.trim()}
+				>
 					<KeyRoundIcon class="size-3.5" />
 					{busyId === 'create' ? 'Creating' : 'Create'}
 				</Button>
-				<Button type="button" variant="ghost" size="sm" onclick={() => (createOpen = false)}
-					>Cancel</Button
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					class="max-md:min-h-11"
+					onclick={() => (createOpen = false)}>Cancel</Button
 				>
 			</div>
 		</form>
@@ -278,10 +287,17 @@
 					</p>
 				</div>
 				<div class="flex gap-2">
-					<Button variant="outline" size="sm" onclick={() => void copyIssuedKey()}>
+					<Button
+						variant="outline"
+						size="sm"
+						class="max-md:min-h-11"
+						onclick={() => void copyIssuedKey()}
+					>
 						{#if copied}<CheckIcon class="size-3.5" /> Copied{:else}<CopyIcon class="size-3.5" /> Copy{/if}
 					</Button>
-					<Button variant="ghost" size="sm" onclick={hideIssuedKey}>Hide</Button>
+					<Button variant="ghost" size="sm" class="max-md:min-h-11" onclick={hideIssuedKey}
+						>Hide</Button
+					>
 				</div>
 			</div>
 			<code

@@ -151,6 +151,7 @@
 		<div class="flex flex-wrap items-center gap-3 border-b border-hairline px-5 py-4">
 			<Button
 				variant="outline"
+				class="max-md:min-h-11"
 				onclick={() => void exportConfiguration()}
 				disabled={action !== null}
 			>
@@ -190,10 +191,10 @@
 					Local restore retains the server's lockout guard. Use a remote Administrator session to
 					prove a replacement sign-in method.
 				</p>
-				<label class="flex items-start gap-2 text-xs leading-5">
+				<label class="flex items-start gap-2 text-xs leading-5 max-md:min-h-11 max-md:items-center">
 					<input
 						type="checkbox"
-						class="mt-1 size-4 shrink-0"
+						class="mt-1 size-4 shrink-0 max-md:mt-0"
 						bind:checked={confirmed}
 						disabled={!validFile || action !== null || staged !== null}
 					/>
@@ -203,6 +204,7 @@
 					>
 				</label>
 				<Button
+					class="max-md:min-h-11"
 					onclick={() => void applyConfiguration()}
 					disabled={!validFile || !confirmed || action !== null || staged !== null}
 				>
@@ -213,6 +215,7 @@
 				<div class="space-y-3 border-t border-hairline pt-4">
 					<p class="text-sm text-healthy" role="status">Configuration staged. Restart required.</p>
 					<Button
+						class="max-md:min-h-11"
 						onclick={() =>
 							void run('Restarting', async () => {
 								await onrestart();

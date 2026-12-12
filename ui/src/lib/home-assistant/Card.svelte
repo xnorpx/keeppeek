@@ -35,7 +35,7 @@
 				}}><ArrowLeft size={18} /></button
 			>{/if}
 		<h2>{config?.title ?? 'KeepPeek'}</h2>
-		<span class="connection-status"
+		<span class="connection-status" role="status" aria-live="polite"
 			>{!view.visible
 				? 'Paused'
 				: view.snapshot?.status === 'ready'
