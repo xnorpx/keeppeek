@@ -36,6 +36,9 @@ impl Database {
         let database = pollster::block_on(turso::Builder::new_local(path).build())
             .map_err(|_| Error::Storage)?;
         let connection = database.connect().map_err(|_| Error::Storage)?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| Error::Storage)?;
         let store = Self {
             connection,
             root,
@@ -347,26 +350,46 @@ impl Database {
         if self.fail_checkpoint.replace(false) {
             return Err(Error::Storage);
         }
-        pollster::block_on(async {
-            let mut rows = self
-                .connection
-                .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
-                .await
-                .map_err(|_| Error::Storage)?;
-            let row = rows
-                .next()
-                .await
-                .map_err(|_| Error::Storage)?
-                .ok_or(Error::Storage)?;
-            if row.get::<i64>(0).map_err(|_| Error::Storage)? != 0 {
-                return Err(Error::Storage);
+        const MAX_ATTEMPTS: usize = 5;
+        for attempt in 0..MAX_ATTEMPTS {
+            let outcome = pollster::block_on(async {
+                let mut rows = self
+                    .connection
+                    .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+                    .await
+                    .map_err(|error| (Error::Storage, is_busy(&error)))?;
+                let row = rows
+                    .next()
+                    .await
+                    .map_err(|error| (Error::Storage, is_busy(&error)))?
+                    .ok_or((Error::Storage, false))?;
+                if row.get::<i64>(0).map_err(|_| (Error::Storage, false))? != 0 {
+                    return Err((Error::Storage, true));
+                }
+                if rows
+                    .next()
+                    .await
+                    .map_err(|error| (Error::Storage, is_busy(&error)))?
+                    .is_some()
+                {
+                    return Err((Error::Storage, false));
+                }
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => return Ok(()),
+                Err((_, true)) if attempt + 1 < MAX_ATTEMPTS => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err((error, _)) => return Err(error),
             }
-            if rows.next().await.map_err(|_| Error::Storage)?.is_some() {
-                return Err(Error::Storage);
-            }
-            Ok(())
-        })
+        }
+        Err(Error::Storage)
     }
+}
+
+fn is_busy(error: &turso::Error) -> bool {
+    error.to_string().to_ascii_lowercase().contains("busy")
 }
 
 fn encode(record: &Record) -> Result<Vec<u8>, Error> {

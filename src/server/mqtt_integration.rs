@@ -143,6 +143,13 @@ fn put(
     let handle = state.event_forwarder.as_ref().ok_or_else(unavailable)?;
     match (request.key.as_str(), request.schema.as_str()) {
         (CONFIGURATION_KEY, CONFIGURATION_SCHEMA) => {
+            let Some(config_path) = &state.camera_config_path else {
+                return Err(unavailable());
+            };
+            let _update = state
+                .config_update
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if request
                 .expected_revision
                 .is_some_and(|expected| expected != handle.revision())
@@ -153,13 +160,6 @@ fn put(
                     "MQTT configuration changed after this editor was opened; reload before applying the draft",
                 ));
             }
-            let Some(config_path) = &state.camera_config_path else {
-                return Err(unavailable());
-            };
-            let _update = state
-                .config_update
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (next, password_update) = requested_config(submitted, &handle.config())?;
             let saved = config::update_mqtt_forwarder(config_path, next, password_update)
                 .map_err(|error| invalid(&error.to_string()))?;
@@ -524,5 +524,81 @@ mod tests {
         .expect_err("MQTT state must not accept a TTL");
         assert_eq!(error.code, proto::ErrorCode::InvalidRequest);
         assert_eq!(error._http_status, 400);
+    }
+
+    #[test]
+    fn concurrent_puts_with_same_expected_revision_reject_second_writer() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-mqtt-concurrent-rev-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_path = directory.join("config.toml");
+        config::write_private_file(&config_path, b"host = \"127.0.0.1\"\n").unwrap();
+        let shutdown = Shutdown::new();
+        let runtime = Runtime::open(MqttForwarderConfig::default(), shutdown.clone()).unwrap();
+        let state = std::sync::Arc::new(
+            ServerState::empty()
+                .with_camera_config_path(config_path)
+                .with_event_forwarder(runtime.handle()),
+        );
+        let request = proto::PutState {
+            namespace: NAMESPACE.to_owned(),
+            key: CONFIGURATION_KEY.to_owned(),
+            schema: CONFIGURATION_SCHEMA.to_owned(),
+            value: Some(
+                json_to_struct(serde_json::json!({
+                    "enabled": false,
+                    "broker_url": "mqtt://127.0.0.1:1883",
+                    "client_id": "keeppeek",
+                    "instance_id": "home-nvr",
+                    "forwarder_id": "mqtt",
+                    "topic_prefix": "keeppeek",
+                    "username": "operator",
+                    "password": null,
+                    "clear_password": false,
+                    "tls_ca_path": null,
+                    "qos": 1,
+                    "retain_events": false,
+                    "retain_health": true,
+                    "outbox_max_mb": 64,
+                    "retry_min_ms": 250,
+                    "retry_max_ms": 30000
+                }))
+                .unwrap(),
+            ),
+            expected_revision: Some(1),
+            ttl: None,
+        };
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let state = std::sync::Arc::clone(&state);
+            let request = request.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                put(&state, request)
+            }));
+        }
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let ok_count = results.iter().filter(|result| result.is_ok()).count();
+        let conflict_count = results
+            .iter()
+            .filter(|result| {
+                matches!(
+                    result,
+                    Err(error) if error.code == proto::ErrorCode::Rejected && error._http_status == 409
+                )
+            })
+            .count();
+        assert_eq!(ok_count, 1);
+        assert_eq!(conflict_count, 1);
+
+        shutdown.cancel();
+        runtime.join();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
