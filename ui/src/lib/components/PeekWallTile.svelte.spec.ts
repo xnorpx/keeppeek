@@ -326,4 +326,44 @@ describe('Peek wall tile presentation', () => {
 		});
 		expect(container.querySelector('[data-peek-camera-region="evidence"]')).toBeNull();
 	});
+
+	it.each(['degraded', 'stale'] as const)(
+		'uses a dark scrim behind %s evidence text so white text stays legible over bright video frames',
+		async (state) => {
+			const health: CameraHealth = {
+				id: 'front',
+				ip: '192.0.2.1',
+				name: 'Front Porch',
+				manufacturer: null,
+				model: null,
+				firmware_version: null,
+				backend: 'reo-proto',
+				transport: 'udp',
+				state,
+				reason: 'ingress_drops',
+				detail: '14% of frames dropped',
+				lifecycle: null,
+				last_error: null,
+				configured_profiles: [],
+				streams: []
+			};
+			const { container } = await render(PeekCameraTile, {
+				camera,
+				health,
+				stream: 'sub',
+				onfocus: vi.fn()
+			});
+
+			const evidence = container.querySelector<HTMLElement>('[data-peek-camera-region="evidence"]');
+			expect(evidence).not.toBeNull();
+			const style = getComputedStyle(evidence!);
+			expect(style.color).toBe('rgb(255, 255, 255)');
+			const bg = style.backgroundColor;
+			const alphaMatch =
+				/\/\s*([\d.]+)\s*\)$/.exec(bg) ?? /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)/.exec(bg);
+			const alpha = alphaMatch ? Number(alphaMatch[1]) : 1;
+			expect(bg).toMatch(/^(?:rgba?\(\s*0,\s*0,\s*0|oklab\(\s*0\s+0\s+0|color\(srgb\s+0\s+0\s+0)/);
+			expect(alpha).toBeGreaterThanOrEqual(0.55);
+		}
+	);
 });
