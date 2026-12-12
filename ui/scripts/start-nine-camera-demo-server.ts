@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCargoTargetRoot, resolveReleaseRoot } from './release-target';
 import {
 	nineCameraCircularStartSeparationSeconds,
 	nineCameraDemoRoot,
@@ -21,13 +22,12 @@ const testRoot = nineCameraDemoRoot(repositoryRoot);
 const configPath = path.join(testRoot, 'config.toml');
 const draftsPath = path.join(testRoot, 'camera-drafts.json');
 const fixtureManifestPath = path.join(
-	repositoryRoot,
-	'target',
+	resolveCargoTargetRoot(repositoryRoot),
 	'demo-fixtures',
 	'big-buck-bunny-camera-profiles.json'
 );
 const executableExtension = process.platform === 'win32' ? '.exe' : '';
-const releaseRoot = path.join(repositoryRoot, 'target', 'release');
+const releaseRoot = resolveReleaseRoot(repositoryRoot);
 const keeppeekBinary = requiredBinary('keeppeek');
 const testCameraBinary = requiredBinary('test_camera');
 const cameraNames = [

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { resolveCargoTargetRoot } from '../scripts/release-target';
 
 const h264FixturePath = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -21,9 +22,9 @@ const h265KeyframeOffset = 3_277;
 const h265KeyframeLength = 9_986;
 const h265DecoderConfigOffset = 547;
 const h265DecoderConfigLength = 2_414;
-const mixedCodecFixtureRoot = path.resolve(
-	path.dirname(fileURLToPath(import.meta.url)),
-	'../../target/e2e-mixed-codec'
+const mixedCodecFixtureRoot = path.join(
+	resolveCargoTargetRoot(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')),
+	'e2e-mixed-codec'
 );
 
 test('decodes the exact indexed H.264 keyframe with WebCodecs metadata', async ({ page }) => {

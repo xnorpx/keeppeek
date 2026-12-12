@@ -7,7 +7,8 @@ const testFiles = [
 	'scripts/bun-test-selection.spec.ts',
 	'scripts/storybook-readiness.spec.ts',
 	'scripts/run-loki-ci.spec.ts',
-	'scripts/paper-guest-contract.spec.ts'
+	'scripts/paper-guest-contract.spec.ts',
+	'scripts/release-target.spec.ts'
 ];
 
 for await (const testFile of testGlob.scan({ cwd: workspaceRoot, onlyFiles: true })) {

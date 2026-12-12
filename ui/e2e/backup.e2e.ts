@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { mockControlPeer } from './fixtures/control-peer';
+import { resolveReleaseRoot } from '../scripts/release-target';
 
 const execFileAsync = promisify(execFile);
 const keeppeekBinary = resolve(
-	process.cwd(),
-	`../target/release/keeppeek${process.platform === 'win32' ? '.exe' : ''}`
+	resolveReleaseRoot(resolve(process.cwd(), '..')),
+	`keeppeek${process.platform === 'win32' ? '.exe' : ''}`
 );
 const backendURL = `http://127.0.0.1:${process.env.KEEPPEEK_E2E_BACKEND_PORT ?? '4317'}`;
 

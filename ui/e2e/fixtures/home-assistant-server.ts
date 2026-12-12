@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { observeSpeaker, type SpeakerObservation } from './hikvision-speaker';
 import { seedCalibrationRecording } from './calibration-recording';
+import { resolveReleaseRoot } from '../../scripts/release-target';
 
 export const cardTestKeys = [
 	'550e8400-e29b-41d4-a716-446655440001',
@@ -393,10 +394,7 @@ async function preserveFixture(server: ChildProcess, directory: string, destinat
 export async function startHomeAssistantServer(origin: string, options: FixtureOptions = {}) {
 	const extension = process.platform === 'win32' ? '.exe' : '';
 	const binary = (name: string) =>
-		resolve(
-			options.releaseDirectory ?? resolve(repositoryRoot, 'target/release'),
-			`${name}${extension}`
-		);
+		resolve(options.releaseDirectory ?? resolveReleaseRoot(repositoryRoot), `${name}${extension}`);
 	await Promise.all([access(binary('keeppeek')), access(binary('test_camera'))]);
 	const parent = process.platform === 'win32' ? tmpdir() : resolve(repositoryRoot, 'target');
 	const directory = await mkdtemp(resolve(parent, 'home-assistant-e2e-'));

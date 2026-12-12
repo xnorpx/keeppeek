@@ -20,6 +20,8 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const INBAND_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 const FAKE_SESSION_ID: &str = "fake-session";
 const FAKE_SSRC: u32 = 0x0102_0304;
 const RTP_CLOCK_RATE: u32 = 90_000;
@@ -771,9 +773,11 @@ impl Connection<'_> {
 
             match self.stream.read(&mut buffer) {
                 Ok(0) => {
-                    return Err(FakeRtspCameraError::Protocol(
-                        "client closed the TCP connection before completing RTSP setup".to_string(),
-                    ));
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "client closed the TCP connection before completing RTSP setup",
+                    )
+                    .into());
                 }
                 Ok(read) => {
                     let messages = self
@@ -796,6 +800,70 @@ impl Connection<'_> {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+
+    fn service_inband_requests(
+        &mut self,
+        transcript: &mut FakeRtspCameraTranscript,
+    ) -> Result<bool, FakeRtspCameraError> {
+        let mut buffer = [0_u8; 4096];
+        loop {
+            while let Some(message) = self.messages.pop_front() {
+                if !self.handle_inband_message(message, transcript)? {
+                    return Ok(false);
+                }
+            }
+            match self.stream.read(&mut buffer) {
+                Ok(0) => return Ok(false),
+                Ok(read) => {
+                    let messages = self
+                        .framer
+                        .push(&buffer[..read])
+                        .map_err(|error| FakeRtspCameraError::Protocol(error.to_string()))?;
+                    self.messages
+                        .extend(messages.into_iter().map(|message| message.message));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(true);
+                }
+                Err(error) if client_disconnected(&error) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn handle_inband_message(
+        &mut self,
+        message: msg::Message,
+        transcript: &mut FakeRtspCameraTranscript,
+    ) -> Result<bool, FakeRtspCameraError> {
+        let msg::Message::Request(request) = message else {
+            return Ok(true);
+        };
+        if request.method == msg::Method::OPTIONS || request.method == msg::Method::GET_PARAMETER {
+            let mut headers = response_headers(&cseq(&request)?)?;
+            headers.insert(msg::HeaderName::SESSION, header_value(FAKE_SESSION_ID)?);
+            headers.insert(
+                msg::HeaderName::PUBLIC,
+                header_value("OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN")?,
+            );
+            send_response_nonblocking(&mut self.stream, headers, Bytes::new(), self.stop)?;
+            transcript.requests.push(request);
+            return Ok(true);
+        }
+        if request.method == msg::Method::TEARDOWN {
+            let mut headers = response_headers(&cseq(&request)?)?;
+            headers.insert(msg::HeaderName::SESSION, header_value(FAKE_SESSION_ID)?);
+            send_response_nonblocking(&mut self.stream, headers, Bytes::new(), self.stop)?;
+            transcript.requests.push(request);
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn wait_for_client_close(&mut self) -> Result<(), FakeRtspCameraError> {
@@ -834,6 +902,18 @@ fn client_disconnected(error: &io::Error) -> bool {
     )
 }
 
+fn recoverable_session_error(error: &FakeRtspCameraError) -> bool {
+    matches!(
+        error,
+        FakeRtspCameraError::Io(io_error)
+            if client_disconnected(io_error)
+                || matches!(
+                    io_error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                )
+    )
+}
+
 fn serve(
     listener: TcpListener,
     stop: Receiver<()>,
@@ -850,14 +930,20 @@ fn serve(
             Err(error) => return Err(error),
         };
         stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
-        stream.set_write_timeout(Some(READ_POLL_INTERVAL))?;
+        stream.set_write_timeout(Some(WRITE_STALL_TIMEOUT))?;
         let mut connection = Connection {
             stream,
             framer: RtspFramer::default(),
             messages: VecDeque::new(),
             stop: &stop,
         };
-        let describe = expect_request(&mut connection, msg::Method::DESCRIBE, &mut transcript)?;
+        let describe = match expect_request(&mut connection, msg::Method::DESCRIBE, &mut transcript)
+        {
+            Ok(describe) => describe,
+            Err(FakeRtspCameraError::Stopped) => return Ok(transcript),
+            Err(error) if recoverable_session_error(&error) => continue,
+            Err(error) => return Err(error),
+        };
         expect_header(&describe, "Accept", "application/sdp")?;
         let presentation_url = request_url(&describe)?;
         let source = source_for(&sources, &presentation_url)?;
@@ -870,6 +956,7 @@ fn serve(
         ) {
             Ok(()) => {}
             Err(FakeRtspCameraError::Stopped) => return Ok(transcript),
+            Err(error) if recoverable_session_error(&error) => continue,
             Err(error) => return Err(error),
         }
     }
@@ -922,23 +1009,31 @@ fn serve_presentation(
     }
     expect_header(&play, "Session", FAKE_SESSION_ID)?;
     send_play(&mut connection.stream, &cseq(&play)?, &stream_url, &source)?;
-    send_rtp_packets(
-        &mut connection.stream,
+    connection.stream.set_nonblocking(true)?;
+    let source_playback = source.playback;
+    let hold_after_media = source.hold_after_media;
+    let stop = connection.stop;
+    send_rtp_packets_with_stream(
+        RtpStream::Managed {
+            connection,
+            transcript,
+        },
         &transport,
         &source.rtp_packets,
         source.decode_schedule.as_ref(),
-        source.playback,
-        connection.stop,
+        source_playback,
+        stop,
     )?;
-    if source.hold_after_media {
+    if hold_after_media {
         loop {
-            if stopped(connection.stop) {
+            if stopped(stop) {
                 return Err(FakeRtspCameraError::Stopped);
             }
             thread::sleep(READ_POLL_INTERVAL);
         }
     }
     if matches!(&transport, SessionTransport::Udp { .. }) {
+        let _ = connection.stream.set_nonblocking(false);
         connection.wait_for_client_close()?;
     }
     Ok(())
@@ -1200,8 +1295,58 @@ fn send_play(
     send_response(stream, headers, Bytes::new())
 }
 
+enum RtpStream<'a, 'stop> {
+    Blocking(&'a mut TcpStream),
+    Managed {
+        connection: &'a mut Connection<'stop>,
+        transcript: &'a mut FakeRtspCameraTranscript,
+    },
+}
+
+impl RtpStream<'_, '_> {
+    const fn is_nonblocking(&self) -> bool {
+        matches!(self, Self::Managed { .. })
+    }
+
+    const fn tcp_mut(&mut self) -> &mut TcpStream {
+        match self {
+            Self::Blocking(stream) => stream,
+            Self::Managed { connection, .. } => &mut connection.stream,
+        }
+    }
+
+    fn service_inband(&mut self) -> Result<bool, FakeRtspCameraError> {
+        match self {
+            Self::Blocking(_) => Ok(true),
+            Self::Managed {
+                connection,
+                transcript,
+            } => connection.service_inband_requests(transcript),
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn send_rtp_packets(
     stream: &mut TcpStream,
+    transport: &SessionTransport,
+    packets: &[Bytes],
+    schedule: Option<&DecodeSchedule>,
+    playback: Mp4Playback,
+    stop: &Receiver<()>,
+) -> Result<(), FakeRtspCameraError> {
+    send_rtp_packets_with_stream(
+        RtpStream::Blocking(stream),
+        transport,
+        packets,
+        schedule,
+        playback,
+        stop,
+    )
+}
+
+fn send_rtp_packets_with_stream(
+    mut stream: RtpStream<'_, '_>,
     transport: &SessionTransport,
     packets: &[Bytes],
     schedule: Option<&DecodeSchedule>,
@@ -1228,6 +1373,8 @@ fn send_rtp_packets(
     })?;
     let playback_started = Instant::now();
     let mut loop_index = 0_u64;
+    let mut write_buf = Vec::new();
+    let mut last_inband_poll = Instant::now();
     loop {
         let loop_elapsed_ticks = match loop_duration_ticks {
             Some(duration) => loop_index.checked_mul(duration).ok_or_else(|| {
@@ -1265,28 +1412,63 @@ fn send_rtp_packets(
                             "RTP playback timeline overflowed".to_string(),
                         )
                     })?;
-                wait_for_media_time(playback_started, elapsed_ticks, stop)?;
+                if !wait_for_media_time_with_inband(
+                    playback_started,
+                    elapsed_ticks,
+                    stop,
+                    &mut stream,
+                )? {
+                    return Ok(());
+                }
+            } else if stream.is_nonblocking() && last_inband_poll.elapsed() >= INBAND_POLL_INTERVAL
+            {
+                last_inband_poll = Instant::now();
+                if !stream.service_inband()? {
+                    return Ok(());
+                }
             }
             let packet = if loop_index == 0 {
                 packet.clone()
             } else {
                 shifted_rtp_packet(packet, sequence_offset, timestamp_offset)?
             };
-            let result = match transport {
-                SessionTransport::Tcp { channel } => msg::OwnedMessage::Data {
-                    channel_id: *channel,
-                    body: packet,
+            let result: Result<(), FakeRtspCameraError> = match transport {
+                SessionTransport::Tcp { channel } => {
+                    if stream.is_nonblocking() {
+                        write_buf.clear();
+                        msg::OwnedMessage::Data {
+                            channel_id: *channel,
+                            body: packet,
+                        }
+                        .write(&mut write_buf)
+                        .map_err(FakeRtspCameraError::from)
+                        .and_then(|()| write_nonblocking(stream.tcp_mut(), &write_buf, stop))
+                    } else {
+                        msg::OwnedMessage::Data {
+                            channel_id: *channel,
+                            body: packet,
+                        }
+                        .write(stream.tcp_mut())
+                        .map_err(FakeRtspCameraError::from)
+                    }
                 }
-                .write(stream),
                 SessionTransport::Udp {
                     rtp, client_rtp, ..
-                } => rtp.send_to(&packet, client_rtp).map(|_| ()),
+                } => rtp
+                    .send_to(&packet, client_rtp)
+                    .map(|_| ())
+                    .map_err(FakeRtspCameraError::from),
             };
             if let Err(error) = result {
-                if accepts_client_close && client_disconnected(&error) {
+                if accepts_client_close
+                    && matches!(
+                        &error,
+                        FakeRtspCameraError::Io(io_error) if client_disconnected(io_error)
+                    )
+                {
                     return Ok(());
                 }
-                return Err(error.into());
+                return Err(error);
             }
         }
         if !playback.looping {
@@ -1296,27 +1478,39 @@ fn send_rtp_packets(
             FakeRtspCameraError::Protocol("RTP playback loop count overflowed".to_string())
         })?;
     }
-    match stream.flush() {
+    match stream.tcp_mut().flush() {
         Ok(()) => Ok(()),
         Err(error) if accepts_client_close && client_disconnected(&error) => Ok(()),
+        Err(error) if stream.is_nonblocking() && error.kind() == io::ErrorKind::WouldBlock => {
+            Ok(())
+        }
         Err(error) => Err(error.into()),
     }
 }
 
-fn wait_for_media_time(
+fn wait_for_media_time_with_inband(
     playback_started: Instant,
     elapsed_ticks: u64,
     stop: &Receiver<()>,
-) -> Result<(), FakeRtspCameraError> {
+    stream: &mut RtpStream<'_, '_>,
+) -> Result<bool, FakeRtspCameraError> {
     let elapsed_nanos = elapsed_ticks.checked_mul(1_000_000_000).ok_or_else(|| {
         FakeRtspCameraError::Protocol("RTP playback duration overflowed".to_string())
     })? / u64::from(RTP_CLOCK_RATE);
     let deadline = playback_started + Duration::from_nanos(elapsed_nanos);
     loop {
+        if !stream.service_inband()? {
+            return Ok(false);
+        }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Ok(());
+            return Ok(true);
         };
-        match stop.recv_timeout(remaining.min(READ_POLL_INTERVAL)) {
+        let poll_step = if stream.is_nonblocking() {
+            INBAND_POLL_INTERVAL
+        } else {
+            READ_POLL_INTERVAL
+        };
+        match stop.recv_timeout(remaining.min(poll_step)) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 return Err(FakeRtspCameraError::Stopped);
             }
@@ -1683,6 +1877,59 @@ fn send_response(
     Ok(())
 }
 
+fn send_response_nonblocking(
+    stream: &mut TcpStream,
+    headers: msg::Headers,
+    body: Bytes,
+    stop: &Receiver<()>,
+) -> Result<(), FakeRtspCameraError> {
+    let mut encoded = Vec::new();
+    msg::OwnedMessage::Response {
+        head: msg::Response {
+            status_code: msg::StatusCode::OK,
+            reason_phrase: "OK".to_string(),
+            headers,
+        },
+        body,
+    }
+    .write(&mut encoded)?;
+    write_nonblocking(stream, &encoded, stop)
+}
+
+fn write_nonblocking(
+    stream: &mut TcpStream,
+    mut bytes: &[u8],
+    stop: &Receiver<()>,
+) -> Result<(), FakeRtspCameraError> {
+    let mut blocked_since: Option<Instant> = None;
+    while !bytes.is_empty() {
+        if stopped(stop) {
+            return Err(FakeRtspCameraError::Stopped);
+        }
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+            Ok(written) => {
+                bytes = &bytes[written..];
+                blocked_since = None;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                let start = *blocked_since.get_or_insert_with(Instant::now);
+                if start.elapsed() >= WRITE_STALL_TIMEOUT {
+                    return Err(error.into());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1826,5 +2073,121 @@ mod tests {
         let mut packet = vec![0; length];
         stream.read_exact(&mut packet).unwrap();
         packet
+    }
+
+    fn read_next_rtsp_response(stream: &mut TcpStream, framer: &mut RtspFramer) -> String {
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF waiting for RTSP response");
+            for message in framer.push(&buf[..n]).unwrap() {
+                if let msg::Message::Response(response) = message.message {
+                    return format!(
+                        "{} CSeq={}",
+                        u16::from(response.status_code),
+                        response.headers.get("CSeq").map_or("", |value| &**value)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn answers_inband_options_and_reconnects_after_aborted_handshake() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/exact_frame_step/duplicate-pts.mp4");
+        let server = FakeRtspCamera::from_mp4_on_with_playback(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            &path,
+            Mp4Playback::realtime_looping(Duration::ZERO),
+        )
+        .unwrap();
+        let url = server.stream_url("stream").unwrap();
+        let addr = server.address();
+
+        // Aborted connection before DESCRIBE must not terminate the listener.
+        let aborted = TcpStream::connect(addr).unwrap();
+        drop(aborted);
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut framer = RtspFramer::default();
+        write!(
+            client,
+            "DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=1"
+        );
+
+        write!(
+            client,
+            "SETUP {url}/trackID=0 RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=2"
+        );
+
+        write!(
+            client,
+            "PLAY {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {FAKE_SESSION_ID}\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=3"
+        );
+
+        write!(
+            client,
+            "OPTIONS {url} RTSP/1.0\r\nCSeq: 4\r\nSession: {FAKE_SESSION_ID}\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=4"
+        );
+
+        write!(
+            client,
+            "TEARDOWN {url} RTSP/1.0\r\nCSeq: 5\r\nSession: {FAKE_SESSION_ID}\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=5"
+        );
+        drop(client);
+
+        // Listener remains alive for a subsequent session.
+        let mut second = TcpStream::connect(addr).unwrap();
+        second
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut second_framer = RtspFramer::default();
+        write!(
+            second,
+            "DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut second, &mut second_framer),
+            "200 CSeq=1"
+        );
+        drop(second);
+
+        let transcript = server.finish().unwrap();
+        assert!(
+            transcript
+                .requests()
+                .iter()
+                .any(|req| req.method == msg::Method::OPTIONS)
+        );
     }
 }

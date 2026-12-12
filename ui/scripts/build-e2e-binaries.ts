@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { resolveCargoTargetRoot, resolveReleaseRoot } from './release-target';
 
 const repositoryRoot = path.resolve(import.meta.dir, '../..');
 const executableExtension = process.platform === 'win32' ? '.exe' : '';
-const releaseRoot = path.join(repositoryRoot, 'target', 'release');
-const mixedCodecFixtureRoot = path.join(repositoryRoot, 'target', 'e2e-mixed-codec');
+const releaseRoot = resolveReleaseRoot(repositoryRoot);
+const mixedCodecFixtureRoot = path.join(resolveCargoTargetRoot(repositoryRoot), 'e2e-mixed-codec');
 const keeppeekFeatures =
 	process.platform === 'darwin' ? ['--features', 'keeppeek/macos-test-aws-crypto'] : [];
 
