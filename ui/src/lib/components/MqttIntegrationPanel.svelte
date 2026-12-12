@@ -87,8 +87,8 @@
 		};
 	}
 
-	async function load(initializeDraft: boolean, force = false): Promise<void> {
-		if (loadInFlight && !initializeDraft && !force) return;
+	async function load(initializeDraft: boolean): Promise<void> {
+		if (loadInFlight && !initializeDraft) return;
 		loadInFlight = true;
 		try {
 			const next = await controlClient.getMqttIntegration();
@@ -156,14 +156,7 @@
 				? 'MQTT settings saved and applied.'
 				: 'MQTT forwarding disabled. Queued events remain durable.';
 		} catch (cause) {
-			const message = cause instanceof Error ? cause.message : 'MQTT settings were not saved.';
-			await load(false, true);
-			if (integration && editingRevision !== integration.configuration_revision) {
-				editingRevision = integration.configuration_revision;
-				error = `${message} Latest server revision (${integration.configuration_revision}) was loaded. Review your draft and save again.`;
-			} else {
-				error = message;
-			}
+			error = cause instanceof Error ? cause.message : 'MQTT settings were not saved.';
 		} finally {
 			saving = false;
 		}
