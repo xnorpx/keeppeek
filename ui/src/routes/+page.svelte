@@ -1166,7 +1166,10 @@
 		};
 	}
 
-	function pruneStagingWallTargets(grants: ReadonlyMap<string, GridStreamGrant>): void {
+	function pruneStagingWallTargets(
+		grants: ReadonlyMap<string, GridStreamGrant>,
+		queued: ReadonlySet<string>
+	): void {
 		if (
 			wallRevealState !== 'staging' ||
 			!screenActive ||
@@ -1175,7 +1178,8 @@
 		) {
 			return;
 		}
-		const admittedTargets = wallTargetCameraIds.filter((id) => grants.has(id));
+		// ponytail: Keep cameras queued across 40ms admission batches instead of pruning targets to batch 1.
+		const admittedTargets = wallTargetCameraIds.filter((id) => grants.has(id) || queued.has(id));
 		if (admittedTargets.length === wallTargetCameraIds.length) return;
 		wallTargetCameraIds = admittedTargets;
 		if (admittedTargets.every((id) => wallFrameCameraIds.has(id))) {
@@ -1205,9 +1209,9 @@
 		);
 		const schedule = gridScheduler.reconcile(demands, nowMs, wallPreferences.streamingMode);
 		const grants = new Map(schedule.grants.map((grant) => [grant.cameraId, grant]));
-		pruneStagingWallTargets(grants);
 		const limited = new Set(schedule.limitedCameraIds);
 		const queued = new Set(schedule.queuedCameraIds);
+		pruneStagingWallTargets(grants, queued);
 		tileAdmissions = Object.fromEntries(
 			availableCameras.map((camera) => [
 				camera.id,

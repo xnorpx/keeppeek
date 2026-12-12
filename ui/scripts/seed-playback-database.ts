@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveReleaseRoot } from './release-target';
 
 export type PlaybackCorpusCamera = {
 	id: string;
@@ -59,7 +60,7 @@ export type SeededPlaybackDatabase = {
 };
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const releaseRoot = path.join(repositoryRoot, 'target', 'release');
+const releaseRoot = resolveReleaseRoot(repositoryRoot);
 const executableExtension = process.platform === 'win32' ? '.exe' : '';
 const defaultSourcePath = path.join(
 	repositoryRoot,

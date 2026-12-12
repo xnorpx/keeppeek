@@ -503,4 +503,52 @@ describe('/viewer battery Sleep / Wake controls', () => {
 		).not.toBeNull();
 		await autoOpenView.unmount();
 	});
+
+	it('keeps queued staggered-admission cameras in wall target count during staging', async () => {
+		const baseCamera = mockState.cameras[0]!;
+		const baseHealth = mockState.health!.cameras[0]!;
+		mockState.cameras = Array.from({ length: 5 }, (_, index) => ({
+			...baseCamera,
+			id: `cam-${index}`,
+			ip: `192.0.2.${10 + index}`,
+			name: `Camera ${index}`,
+			is_reolink: false,
+			backend: 'rtsp',
+			transport: 'tcp'
+		}));
+		mockState.health = {
+			...mockState.health!,
+			totals: {
+				...mockState.health!.totals,
+				configured_cameras: 5,
+				configured_video_streams: 10
+			},
+			cameras: mockState.cameras.map((camera) => ({
+				...baseHealth,
+				id: camera.id,
+				name: camera.name ?? camera.id,
+				ip: camera.ip,
+				state: 'healthy',
+				reason: 'healthy',
+				dimensions: {
+					...baseHealth.dimensions!,
+					battery_configured: false,
+					battery_sleeping: null
+				}
+			}))
+		};
+		mockState.url = new URL('http://localhost/');
+		const view = await render(PeekPage, { props: { view: 'dashboard' } });
+		try {
+			await vi.waitFor(() => {
+				const wall = view.container.querySelector('[data-peek-wall]');
+				expect(wall?.getAttribute('data-peek-wall-target-count')).toBe('5');
+			});
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			const wall = view.container.querySelector('[data-peek-wall]');
+			expect(wall?.getAttribute('data-peek-wall-target-count')).toBe('5');
+		} finally {
+			await view.unmount();
+		}
+	});
 });

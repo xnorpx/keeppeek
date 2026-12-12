@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { access, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCargoTargetRoot } from './release-target';
 import {
 	nineCameraKeyframeIntervalsSeconds,
 	nineCameraProfileGopFrames,
@@ -20,7 +21,7 @@ const sourceExcerptSha256 = '21be06202908ddfb5adaa53cb63f8b0564fcab446045bc37be7
 const sourceExcerptMaxBytes = 50_000_000;
 const derivativeVersion = 4;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const fixtureDirectory = join(repositoryRoot, 'target', 'demo-fixtures');
+const fixtureDirectory = join(resolveCargoTargetRoot(repositoryRoot), 'demo-fixtures');
 const sourcePath = join(
 	repositoryRoot,
 	'crates',

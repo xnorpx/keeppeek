@@ -6,6 +6,7 @@ import { cpus, platform, release } from 'node:os';
 import { resolve } from 'node:path';
 import { startHomeAssistantServer } from './fixtures/home-assistant-server';
 import { isolatedBackendRoute } from './fixtures/isolated-backend-route';
+import { resolveReleaseRoot } from '../scripts/release-target';
 
 function observeOperator() {
 	const revisions = new Map<string, { name: string; time: number }>();
@@ -149,7 +150,7 @@ test('durable activation, connected Settings revision and camera convergence', a
 	const count = smoke ? 2 : 30;
 	const directory =
 		process.env.KEEPPEEK_PROFILE_RELEASE_DIR ??
-		resolve(import.meta.dirname, '../../target/release');
+		resolveReleaseRoot(resolve(import.meta.dirname, '../..'));
 	const exe = platform() === 'win32' ? 'keeppeek.exe' : 'keeppeek';
 	const sha256 = createHash('sha256')
 		.update(await readFile(resolve(directory, exe)))

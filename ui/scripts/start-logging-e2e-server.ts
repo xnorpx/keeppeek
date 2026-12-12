@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { resolveReleaseRoot } from './release-target';
 
 const repositoryRoot = path.resolve(import.meta.dir, '../..');
 const runId = process.env.KEEPPEEK_E2E_RUN_ID ?? '';
@@ -15,7 +16,7 @@ const configPath = path.join(testRoot, 'config.toml');
 const cameraDraftPath = path.join(testRoot, 'camera-draft.json');
 const testdataRoot = path.join(repositoryRoot, 'crates', 'test-camera', 'testdata');
 const executableExtension = process.platform === 'win32' ? '.exe' : '';
-const releaseRoot = path.join(repositoryRoot, 'target', 'release');
+const releaseRoot = resolveReleaseRoot(repositoryRoot);
 const keeppeekBinary = requiredBinary('keeppeek');
 const testCameraBinary = requiredBinary('test_camera');
 const startWithEmptyFleet = process.env.KEEPPEEK_E2E_EMPTY_FLEET === '1';
