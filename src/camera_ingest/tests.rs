@@ -29,6 +29,21 @@ use uuid::Uuid;
 
 struct TempDirGuard(PathBuf);
 
+fn test_storage_config(dir: &Path) -> StorageConfig {
+    // Disable free-space safety pauses so temporary CI/dev drives below 20 GiB do not stall clip tests.
+    StorageConfig::from_toml(&StorageToml {
+        medium_term_path: Some(dir.join("recordings").to_string_lossy().into_owned()),
+        long_term_path: Some(dir.join("recordings").to_string_lossy().into_owned()),
+        recording_catalog_path: Some(dir.join("recordings.db").to_string_lossy().into_owned()),
+        event_thumbnail_path: Some(dir.join("thumbs").to_string_lossy().into_owned()),
+        minimum_free_gb: 0,
+        warning_free_gb: 0,
+        critical_free_gb: 0,
+        cleanup_hysteresis_gb: 0,
+        ..StorageToml::default()
+    })
+}
+
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
@@ -292,18 +307,7 @@ password = "{secret:INGEST_PW}"
 #[test]
 fn ftp_ingest_handles_jpeg_mp4_test_probe_and_security_guards() {
     let dir = TempDirGuard::new("camera-ingest-ftp");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("recordings").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("recordings").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(
-            dir.path()
-                .join("recordings.db")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     std::fs::create_dir_all(&storage_cfg.event_thumbnail_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
@@ -477,18 +481,7 @@ fn ftp_mode_command_and_clip_inherits_recent_snapshot_with_past_anchored_span() 
     use crate::storage::{EventImageFilter, EventMetadataQuery};
 
     let dir = TempDirGuard::new("camera-ingest-ftp-mode-span");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("recordings").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("recordings").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(
-            dir.path()
-                .join("recordings.db")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     std::fs::create_dir_all(&storage_cfg.event_thumbnail_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
@@ -835,12 +828,7 @@ Content-Transfer-Encoding: base64\r\n\r\n\
 #[test]
 fn storage_clip_ingest_respects_recording_off_and_privacy() {
     let dir = TempDirGuard::new("camera-ingest-policy");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(dir.path().join("rec.db").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
     let catalog_handle = catalog.handle();
@@ -1042,13 +1030,7 @@ fn ftp_mp4_ingest_writes_playable_segment_and_streamless_searchable_event() {
     use crate::storage::{EventImageFilter, EventMetadataQuery, EventStore};
 
     let dir = TempDirGuard::new("camera-ingest-e2e-mp4");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(dir.path().join("rec.db").to_string_lossy().into_owned()),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
     let catalog_handle = catalog.handle();
@@ -1155,13 +1137,7 @@ fn ftp_mp4_ingest_writes_playable_segment_and_streamless_searchable_event() {
 #[test]
 fn ftp_contiguous_mp4_clips_reuse_cached_jpeg_and_suppress_duplicate_jpg_bursts() {
     let dir = TempDirGuard::new("camera-ingest-ftp-dedup");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(dir.path().join("rec.db").to_string_lossy().into_owned()),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     std::fs::create_dir_all(&storage_cfg.event_thumbnail_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
@@ -1322,13 +1298,7 @@ fn smtp_text_normalizes_newlines_strips_reolink_boilerplate_and_handles_html() {
 #[test]
 fn ftp_mp4_before_jpg_attaches_thumbnail_and_recording_off_still_emits_event() {
     let dir = TempDirGuard::new("camera-ingest-mp4-first");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(dir.path().join("rec.db").to_string_lossy().into_owned()),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     std::fs::create_dir_all(&storage_cfg.event_thumbnail_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
@@ -1847,13 +1817,7 @@ fn runtime_deactivates_and_fences_inactive_or_restarted_cameras() {
 #[test]
 fn ftp_mp4_uses_configured_sub_clip_stream_for_event_only_sub_and_mode_sub() {
     let dir = TempDirGuard::new("camera-ingest-sub-stream");
-    let storage_cfg = StorageConfig::from_toml(&StorageToml {
-        medium_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        long_term_path: Some(dir.path().join("rec").to_string_lossy().into_owned()),
-        recording_catalog_path: Some(dir.path().join("rec.db").to_string_lossy().into_owned()),
-        event_thumbnail_path: Some(dir.path().join("thumbs").to_string_lossy().into_owned()),
-        ..StorageToml::default()
-    });
+    let storage_cfg = test_storage_config(dir.path());
     std::fs::create_dir_all(&storage_cfg.long_term_path).unwrap();
     std::fs::create_dir_all(&storage_cfg.event_thumbnail_path).unwrap();
     let catalog = RecordingCatalog::open(&storage_cfg.recording_catalog_path).unwrap();
