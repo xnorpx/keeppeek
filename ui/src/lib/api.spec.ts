@@ -255,7 +255,7 @@ describe('privacy signaling continuity', () => {
 			vi.stubGlobal('fetch', fetchMock);
 			const resume = createSession({ type: 'offer', sdp: 'v=0' }, 'current-credential', '17');
 			if (echoed) await expect(resume).resolves.toMatchObject({ session_id: '18' });
-			else await expect(resume).rejects.toMatchObject({ status: 401 });
+			else await expect(resume).rejects.toMatchObject({ status: 409 });
 			const [url, init] = fetchMock.mock.calls[0];
 			expect(url).toBe('/create');
 			expect(new Headers(init.headers).get('X-KeepPeek-Previous-Session')).toBe('17');

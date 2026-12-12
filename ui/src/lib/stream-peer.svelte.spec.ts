@@ -1859,6 +1859,24 @@ describe('LivePeer', () => {
 		await peer.close();
 	});
 
+	it('forgets an unresumable 409 continuation and recovers automatically with a fresh session', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const response = { session_id: 'initial', answer: { type: 'answer', sdp: 'v=0' } };
+		api.createSession
+			.mockResolvedValueOnce(response)
+			.mockRejectedValueOnce(new ApiRequestError(409, 'the previous session cannot be resumed'))
+			.mockResolvedValueOnce({ ...response, session_id: 'recovered' });
+		api.deleteSession.mockResolvedValue(undefined);
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		FakePeerConnection.latest!.channels[0].close();
+		await vi.waitFor(() => expect(peer.sessionId).toBe('recovered'));
+		expect(api.deleteSession).toHaveBeenCalledWith('initial', null, undefined);
+		expect(api.createSession).toHaveBeenCalledTimes(3);
+		expect(api.createSession).toHaveBeenLastCalledWith(expect.anything(), null, undefined);
+		await peer.close();
+	});
+
 	it('consumes an acknowledged continuation even if its opening media peer was displaced', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		const response = { session_id: 'original', answer: { type: 'answer', sdp: 'v=0' } };

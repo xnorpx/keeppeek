@@ -536,7 +536,9 @@ export function serverHealth(
 								| undefined) ?? null,
 						last_failure_at_ms: optionalNumber(safety.lastFailureAtMs),
 						last_failure: safety.lastFailure ?? null,
-						last_recovered_at_ms: optionalNumber(safety.lastRecoveredAtMs)
+						last_recovered_at_ms: optionalNumber(safety.lastRecoveredAtMs),
+						blocked_by_retention: safety.blockedByRetention,
+						retention_held_files: numeric(safety.retentionHeldFiles)
 					}
 				: null,
 			demand: {
@@ -615,6 +617,7 @@ export function serverHealth(
 			severity: issue.severity as 'critical' | 'warning' | 'info',
 			scope: issue.scope,
 			message: issue.message,
+			camera_id: issue.cameraId ?? null,
 			operational_event_id: issue.operationalEventId ?? null,
 			timeline_start_ms: issue.timelineStart ? timestampDate(issue.timelineStart).getTime() : null,
 			timeline_end_ms: issue.timelineEnd ? timestampDate(issue.timelineEnd).getTime() : null

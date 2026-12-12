@@ -2195,7 +2195,7 @@ describe('ControlClient', () => {
 			if (allowed) api.createSession.mockResolvedValueOnce({ ...response, session_id: 'restored' });
 			else
 				api.createSession.mockRejectedValueOnce(
-					new api.ApiRequestError(401, 'previous session unavailable')
+					new api.ApiRequestError(409, 'previous session unavailable')
 				);
 			api.deleteSession.mockResolvedValue(undefined);
 			const client = new ControlClient();
@@ -4821,7 +4821,7 @@ describe('ControlClient', () => {
 		await client.close();
 	});
 
-	it('clears a stale previous session after 401 so manual reconnect starts fresh', async () => {
+	it('clears a stale previous session after 409 so manual reconnect starts fresh', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		FakeDataChannel.localAccess = true;
 		api.createSession
@@ -4829,7 +4829,7 @@ describe('ControlClient', () => {
 				session_id: 'initial-local-session',
 				answer: { type: 'answer', sdp: 'v=0' }
 			})
-			.mockRejectedValueOnce(new api.ApiRequestError(401, 'previous session cannot be resumed'))
+			.mockRejectedValueOnce(new api.ApiRequestError(409, 'previous session cannot be resumed'))
 			.mockResolvedValueOnce({
 				session_id: 'recovered-local-session',
 				answer: { type: 'answer', sdp: 'v=0' }

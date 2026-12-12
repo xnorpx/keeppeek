@@ -61,6 +61,7 @@ pub(super) fn proto_health_snapshot(
                 operational_event_id: issue.operational_event_id,
                 timeline_start: issue.timeline_start_ms.map(millis_timestamp),
                 timeline_end: issue.timeline_end_ms.map(millis_timestamp),
+                camera_id: issue.camera_id,
             })
             .collect(),
         health_contract_version: health.health_contract_version,
@@ -639,6 +640,8 @@ fn proto_storage_health(storage: StorageHealth) -> proto::StorageHealthSnapshot 
             last_failure_at_ms: safety.last_failure_at_ms,
             last_failure: safety.last_failure,
             last_recovered_at_ms: safety.last_recovered_at_ms,
+            blocked_by_retention: safety.blocked_by_retention,
+            retention_held_files: safety.retention_held_files,
         }),
     }
 }
@@ -901,6 +904,9 @@ pub(super) fn aggregate_video_streams(
 
     let scope = camera_issue_scope(camera);
     let camera_label = camera_issue_label(camera, &scope);
+    let camera_id = (!camera.info.id.trim().is_empty())
+        .then(|| camera.info.id.trim().to_owned())
+        .or_else(|| (!camera.info.ip.trim().is_empty()).then(|| camera.info.ip.trim().to_owned()));
     for stream in video_streams {
         if stream.report.gap_max_ms > 2_000.0 {
             issues.push(HealthIssue {
@@ -910,6 +916,7 @@ pub(super) fn aggregate_video_streams(
                     "{camera_label}: {} maximum frame gap is {:.0} ms",
                     stream.report.kind, stream.report.gap_max_ms
                 ),
+                camera_id: camera_id.clone(),
                 operational_event_id: None,
                 timeline_start_ms: None,
                 timeline_end_ms: None,
@@ -923,6 +930,7 @@ pub(super) fn aggregate_video_streams(
                     "{camera_label}: {} recent drops {}, errors {}",
                     stream.report.kind, stream.recent_drops, stream.recent_errors
                 ),
+                camera_id: camera_id.clone(),
                 operational_event_id: None,
                 timeline_start_ms: None,
                 timeline_end_ms: None,

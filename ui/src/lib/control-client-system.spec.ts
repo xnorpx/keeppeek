@@ -16,6 +16,7 @@ import {
 	RecordingDemandHealthSnapshotSchema,
 	ServerHealthSnapshotSchema,
 	StorageHealthSnapshotSchema,
+	StorageSafetyHealthSnapshotSchema,
 	SystemHealthSnapshotSchema,
 	WebRtcHealthSnapshotSchema,
 	WebRtcSessionQueueHealthSnapshotSchema
@@ -148,7 +149,13 @@ describe('control client system mapping', () => {
 					load: create(LoadHealthSnapshotSchema)
 				}),
 				storage: create(StorageHealthSnapshotSchema, {
-					demand: create(RecordingDemandHealthSnapshotSchema)
+					demand: create(RecordingDemandHealthSnapshotSchema),
+					safety: create(StorageSafetyHealthSnapshotSchema, {
+						pressure: 'warning',
+						recordingState: 'degraded',
+						blockedByRetention: true,
+						retentionHeldFiles: 4n
+					})
 				}),
 				webrtc: create(WebRtcHealthSnapshotSchema),
 				cameras: [
@@ -189,6 +196,12 @@ describe('control client system mapping', () => {
 			{ id: 'known', state: 'healthy', reason: 'healthy' },
 			{ id: 'future', state: 'unknown', reason: 'unknown' }
 		]);
+		expect(health.storage.safety).toMatchObject({
+			pressure: 'warning',
+			recording_state: 'degraded',
+			blocked_by_retention: true,
+			retention_held_files: 4
+		});
 	});
 
 	it('clamps protobuf integers that exceed JavaScript safe precision', () => {
@@ -209,11 +222,18 @@ describe('control client system mapping', () => {
 					load: create(LoadHealthSnapshotSchema)
 				}),
 				storage: create(StorageHealthSnapshotSchema, {
-					demand: create(RecordingDemandHealthSnapshotSchema)
+					demand: create(RecordingDemandHealthSnapshotSchema),
+					safety: create(StorageSafetyHealthSnapshotSchema, {
+						pressure: 'warning',
+						recordingState: 'degraded',
+						blockedByRetention: true,
+						retentionHeldFiles: 4n
+					})
 				}),
 				webrtc: create(WebRtcHealthSnapshotSchema),
 				issues: [
 					create(HealthIssueSnapshotSchema, {
+						cameraId: 'front-door',
 						operationalEventId: 'operational-1',
 						timelineStart: timestampFromDate(new Date('2026-08-20T01:00:00Z')),
 						timelineEnd: timestampFromDate(new Date('2026-08-20T01:02:00Z'))
@@ -228,6 +248,7 @@ describe('control client system mapping', () => {
 		);
 
 		expect(health.issues[0]).toMatchObject({
+			camera_id: 'front-door',
 			operational_event_id: 'operational-1',
 			timeline_start_ms: Date.parse('2026-08-20T01:00:00Z'),
 			timeline_end_ms: Date.parse('2026-08-20T01:02:00Z')
@@ -248,7 +269,13 @@ describe('control client system mapping', () => {
 					load: create(LoadHealthSnapshotSchema)
 				}),
 				storage: create(StorageHealthSnapshotSchema, {
-					demand: create(RecordingDemandHealthSnapshotSchema)
+					demand: create(RecordingDemandHealthSnapshotSchema),
+					safety: create(StorageSafetyHealthSnapshotSchema, {
+						pressure: 'warning',
+						recordingState: 'degraded',
+						blockedByRetention: true,
+						retentionHeldFiles: 4n
+					})
 				}),
 				webrtc: create(WebRtcHealthSnapshotSchema, {
 					sessionQueues: [
@@ -315,7 +342,13 @@ describe('control client system mapping', () => {
 					process: create(ProcessHealthSnapshotSchema)
 				}),
 				storage: create(StorageHealthSnapshotSchema, {
-					demand: create(RecordingDemandHealthSnapshotSchema)
+					demand: create(RecordingDemandHealthSnapshotSchema),
+					safety: create(StorageSafetyHealthSnapshotSchema, {
+						pressure: 'warning',
+						recordingState: 'degraded',
+						blockedByRetention: true,
+						retentionHeldFiles: 4n
+					})
 				}),
 				webrtc: create(WebRtcHealthSnapshotSchema)
 			})

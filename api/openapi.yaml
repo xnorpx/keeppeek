@@ -401,6 +401,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The requested previous session cannot be resumed.
         "426":
           $ref: "#/components/responses/UpgradeRequired"
         "429":
