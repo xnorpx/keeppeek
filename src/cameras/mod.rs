@@ -354,7 +354,16 @@ impl fmt::Debug for CameraConfig {
 
 impl CameraConfig {
     pub fn display_name(&self) -> Option<&str> {
-        self.display_name.as_deref().or(self.name.as_deref())
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                self.name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+            })
     }
 
     pub fn manufacturer_override(&self) -> Option<&str> {
