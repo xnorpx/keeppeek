@@ -402,7 +402,7 @@
 					<ul class="divide-y divide-hairline">
 						{#each history as entry (entry.jobId)}<li>
 								<button
-									class="hover:bg-panel flex w-full flex-wrap items-center gap-x-4 gap-y-1 py-3 text-left text-xs"
+									class="flex w-full flex-wrap items-center gap-x-4 gap-y-1 py-3 text-left text-xs hover:bg-surface"
 									type="button"
 									disabled={busy}
 									onclick={() => void perform(() => client.get(entry.jobId))}
@@ -518,7 +518,7 @@
 					type="button"
 					onclick={dismissPreview}>Keep recordings</button
 				><button
-					class="flex h-11 items-center justify-center gap-2 rounded-sm bg-destructive px-4 text-sm font-medium text-white disabled:opacity-40"
+					class="flex h-11 items-center justify-center gap-2 rounded-sm border border-transparent bg-destructive px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 					type="button"
 					disabled={busy ||
 						!confirmationReady ||

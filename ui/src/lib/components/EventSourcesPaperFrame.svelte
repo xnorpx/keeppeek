@@ -38,7 +38,7 @@
 			</div>
 			<button
 				type="button"
-				class="h-[30px] rounded-sm bg-primary px-3.5 text-[13px] font-semibold text-on-primary disabled:opacity-45"
+				class="h-[30px] rounded-sm border border-transparent bg-primary px-3.5 text-[13px] font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 				disabled
 			>
 				Register a source

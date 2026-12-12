@@ -264,7 +264,7 @@
 		</span>
 		<button
 			type="button"
-			class="inline-flex items-center gap-2 rounded-sm bg-primary font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-45 {paperFrame
+			class="inline-flex items-center gap-2 rounded-sm border border-transparent bg-primary font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100 {paperFrame
 				? 'h-[38px] w-[174px] justify-center px-5 text-sm'
 				: 'min-h-11 px-4 text-xs md:h-9 md:min-h-0'}"
 			disabled={!storageEvidence.canStartRecorder}

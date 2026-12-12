@@ -504,7 +504,7 @@
 				{#if administrator}
 					<button
 						type="button"
-						class="min-h-11 rounded-sm border border-hairline-strong bg-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary"
+						class="min-h-11 rounded-sm border border-hairline-strong bg-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:text-text-faint"
 						disabled={!headerAvailable ||
 							activating ||
 							activeProfileId === null ||
@@ -606,7 +606,7 @@
 						</label>
 						<button
 							type="button"
-							class="min-h-11 rounded-sm bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+							class="min-h-11 rounded-sm border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 							disabled={Object.keys(draft.profiles).length >= maxRuntimeProfiles ||
 								newProfileName.trim().length === 0}
 							onclick={createProfile}
@@ -645,7 +645,7 @@
 									<div class="flex flex-wrap gap-2">
 										<button
 											type="button"
-											class="min-h-11 rounded-sm bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+											class="min-h-11 rounded-sm border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 											disabled={activating ||
 												!headerAvailable ||
 												selectedProfile.id === activeProfileId ||
@@ -826,7 +826,7 @@
 					<div class="flex flex-wrap items-center gap-3 border-t border-hairline pt-4">
 						<button
 							type="button"
-							class="min-h-11 rounded-sm bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+							class="min-h-11 rounded-sm border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 							disabled={!dirty || saving}
 							onclick={() => void saveProfiles()}
 						>

@@ -57,5 +57,19 @@ describe('Board 30 camera diagnosis story', () => {
 		expect(frame!.textContent).not.toContain('2h 14m');
 		expect(frame!.textContent).not.toContain('The hour before it stopped');
 		expect(frame!.textContent).not.toContain('packet loss');
+
+		const heading = frame!.querySelector<HTMLElement>('#diagnosis-heading')!;
+		const eyebrow = heading.previousElementSibling as HTMLElement;
+		expect(eyebrow.className).toContain('text-foreground');
+		expect(heading.className).toContain('text-foreground');
+		const evidenceSection = heading.closest('section')!;
+		expect(evidenceSection.className).not.toContain('text-live-text');
+		expect(evidenceSection.className).not.toContain('text-healthy');
+
+		const retryBtn = page.getByRole('button', { name: 'Retry now' }).element() as HTMLElement;
+		expect(retryBtn.className).toContain('disabled:bg-raised');
+		expect(retryBtn.className).toContain('disabled:text-text-faint');
+		expect(retryBtn.className).toContain('disabled:border-hairline-strong');
+		expect(getComputedStyle(retryBtn).opacity).toBe('1');
 	});
 });

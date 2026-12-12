@@ -864,7 +864,7 @@
 									{/if}
 									<button
 										type="button"
-										class="inline-flex h-9 items-center gap-2 rounded-sm bg-primary px-4 text-xs font-semibold text-on-primary disabled:opacity-50"
+										class="inline-flex h-9 items-center gap-2 rounded-sm border border-transparent bg-primary px-4 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 										disabled={discovering}
 										onclick={() => void discover()}
 										><SearchIcon class="size-3.5" />{discovering
@@ -1277,13 +1277,13 @@
 							>{/if}
 						{#if currentStep === 'review'}<button
 								type="button"
-								class="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-on-primary disabled:opacity-50"
+								class="inline-flex h-9 items-center gap-1.5 rounded-sm border border-transparent bg-primary px-4 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 								disabled={saving || streamVerificationError !== null}
 								onclick={() => void save()}
 								><CheckIcon class="size-3.5" />{saving ? 'Saving…' : 'Save camera'}</button
 							>{:else}<button
 								type="button"
-								class="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-on-primary disabled:opacity-50"
+								class="inline-flex h-9 items-center gap-1.5 rounded-sm border border-transparent bg-primary px-4 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 								disabled={currentStep === 'streams' && streamVerificationError !== null}
 								onclick={() => void next()}
 								>{streamProbing && (currentStep === 'find' || currentStep === 'connect')

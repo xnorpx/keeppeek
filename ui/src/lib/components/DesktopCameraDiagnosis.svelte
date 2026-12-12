@@ -73,11 +73,51 @@
 		return 'border-hairline-strong bg-raised text-text-muted';
 	}
 
+	function evidenceBorderClass(): string {
+		if (evidence.camera.state === 'healthy') return 'border-healthy/40';
+		if (
+			evidence.camera.state === 'degraded' ||
+			evidence.camera.state === 'stale' ||
+			evidence.camera.state === 'reconnecting'
+		) {
+			return 'border-activity/50';
+		}
+		if (evidence.camera.state === 'offline') return 'border-live/40';
+		return 'border-hairline-strong';
+	}
+
+	function evidenceHeaderBgClass(): string {
+		if (evidence.camera.state === 'healthy') return 'bg-healthy/5';
+		if (
+			evidence.camera.state === 'degraded' ||
+			evidence.camera.state === 'stale' ||
+			evidence.camera.state === 'reconnecting'
+		) {
+			return 'bg-activity/10';
+		}
+		if (evidence.camera.state === 'offline') return 'bg-live/10';
+		return 'bg-raised/40';
+	}
+
+	function evidenceValueClass(label: string): string {
+		if (label === 'CURRENT') return 'text-healthy';
+		if (label === 'MISSING') return 'text-live-text';
+		if (label === 'NOT REQUESTED') return 'text-activity';
+		return 'text-text-muted';
+	}
+
 	function evidenceLabel(value: boolean | null | undefined): string {
 		if (value === true) return 'CURRENT';
 		if (value === false) return 'MISSING';
 		return 'UNKNOWN';
 	}
+
+	let transportValue = $derived(
+		sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.transport_connected)
+	);
+	let framesValue = $derived(sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.frames_fresh));
+	let decodableValue = $derived(sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.decodable));
+	let recordingValue = $derived(recordingLabel());
 
 	function recordingLabel(): string {
 		if (dimensions?.recording_requested === false) return 'NOT REQUESTED';
@@ -124,7 +164,7 @@
 			</a>
 			<button
 				type="button"
-				class="inline-flex h-8 items-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-45"
+				class="inline-flex h-8 items-center gap-2 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 				disabled
 				title="The server does not expose a camera retry command"
 			>
@@ -152,12 +192,18 @@
 	>
 		<div class="min-w-0 space-y-5">
 			<section
-				class="overflow-hidden rounded-lg border bg-surface xl:h-[197px] {stateClasses()}"
+				class="overflow-hidden rounded-lg border bg-surface xl:h-[197px] {evidenceBorderClass()}"
 				aria-labelledby="diagnosis-heading"
 			>
-				<header class="min-h-[105px] border-b border-hairline px-5 py-[18px]">
-					<p class="font-mono text-2xs tracking-caps">SERVER-OBSERVED CAMERA EVIDENCE</p>
-					<h2 id="diagnosis-heading" class="mt-1 text-lg font-semibold">{primaryMessage}</h2>
+				<header
+					class="min-h-[105px] border-b border-hairline px-5 py-[18px] {evidenceHeaderBgClass()}"
+				>
+					<p class="font-mono text-2xs tracking-caps text-foreground">
+						SERVER-OBSERVED CAMERA EVIDENCE
+					</p>
+					<h2 id="diagnosis-heading" class="mt-1 text-lg font-semibold text-foreground">
+						{primaryMessage}
+					</h2>
 					<p class="mt-1 text-xs leading-5 text-text-muted">
 						Reason {evidence.camera.reason ?? 'unknown'} · Latest report {formatObservationTime(
 							evidence.latestStreamReportAtMs
@@ -165,28 +211,18 @@
 					</p>
 				</header>
 				<dl class="grid sm:h-[90px] sm:grid-cols-4">
-					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
-						<dt class="font-mono text-2xs tracking-caps text-text-faint">TRANSPORT</dt>
-						<dd class="mt-1 text-sm font-medium">
-							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.transport_connected)}
-						</dd>
-					</div>
-					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
-						<dt class="font-mono text-2xs tracking-caps text-text-faint">FRAMES</dt>
-						<dd class="mt-1 text-sm font-medium">
-							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.frames_fresh)}
-						</dd>
-					</div>
-					<div class="border-b border-hairline px-4 py-3 sm:border-r sm:border-b-0">
-						<dt class="font-mono text-2xs tracking-caps text-text-faint">DECODABLE</dt>
-						<dd class="mt-1 text-sm font-medium">
-							{sleeping ? 'SLEEPING' : evidenceLabel(dimensions?.decodable)}
-						</dd>
-					</div>
-					<div class="px-4 py-3">
-						<dt class="font-mono text-2xs tracking-caps text-text-faint">RECORDING</dt>
-						<dd class="mt-1 text-sm font-medium">{recordingLabel()}</dd>
-					</div>
+					{#each [['TRANSPORT', transportValue], ['FRAMES', framesValue], ['DECODABLE', decodableValue], ['RECORDING', recordingValue]] as const as [label, value], index (label)}
+						<div
+							class="border-hairline px-4 py-3 {index < 3
+								? 'border-b sm:border-r sm:border-b-0'
+								: ''}"
+						>
+							<dt class="font-mono text-2xs tracking-caps text-text-faint">{label}</dt>
+							<dd class="mt-1 text-sm font-medium {evidenceValueClass(value)}">
+								{value}
+							</dd>
+						</div>
+					{/each}
 				</dl>
 			</section>
 
@@ -279,7 +315,7 @@
 							{#if runtimeConfigSupported}
 								<button
 									type="button"
-									class="inline-flex h-8 items-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:opacity-45"
+									class="inline-flex h-8 items-center gap-2 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 									disabled={updatingTransport || onswitchtotcp === undefined}
 									onclick={() => void onswitchtotcp?.()}
 								>

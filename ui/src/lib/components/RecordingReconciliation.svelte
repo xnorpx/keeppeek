@@ -203,7 +203,7 @@
 			onclick={() => (pendingId = '')}>Cancel</button
 		><button
 			type="button"
-			class="h-11 rounded-sm bg-destructive px-4 text-sm font-medium text-white disabled:opacity-40"
+			class="h-11 rounded-sm border border-transparent bg-destructive px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 			disabled={busy || !enabled}
 			onclick={() => apply(pendingId, pendingRemedy)}
 			>{reindexing ? 'Rebuild index' : 'Retain tombstone'}</button

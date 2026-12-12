@@ -63,4 +63,23 @@ describe('token and contrast compliance', () => {
 		expect(linkEl?.className).not.toMatch(/\btext-primary\b(?!-)/);
 		await buttonView.unmount();
 	});
+
+	it('renders disabled default and destructive Buttons on a crisp muted hairline surface', async () => {
+		const defaultView = await render(Button, { variant: 'default', disabled: true });
+		const defaultBtn = defaultView.container.querySelector('button')!;
+		expect(defaultBtn.className).toContain('disabled:bg-raised');
+		expect(defaultBtn.className).toContain('disabled:text-text-faint');
+		expect(defaultBtn.className).toContain('disabled:border-hairline-strong');
+		expect(defaultBtn.className).toContain('disabled:opacity-100');
+		expect(getComputedStyle(defaultBtn).opacity).toBe('1');
+		await defaultView.unmount();
+
+		const destructiveView = await render(Button, { variant: 'destructive', disabled: true });
+		const destructiveBtn = destructiveView.container.querySelector('button')!;
+		expect(destructiveBtn.className).toContain('disabled:bg-raised');
+		expect(destructiveBtn.className).toContain('disabled:text-text-faint');
+		expect(destructiveBtn.className).toContain('disabled:opacity-100');
+		expect(getComputedStyle(destructiveBtn).opacity).toBe('1');
+		await destructiveView.unmount();
+	});
 });

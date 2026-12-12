@@ -584,7 +584,7 @@
 			{/if}
 			<button
 				type="button"
-				class="h-8 rounded-sm bg-primary px-3 text-xs font-medium text-on-primary disabled:opacity-50"
+				class="h-8 rounded-sm border border-transparent bg-primary px-3 text-xs font-medium text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
 				disabled={validationError !== null}
 				onclick={onapply}
 			>

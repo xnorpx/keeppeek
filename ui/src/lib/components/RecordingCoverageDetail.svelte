@@ -2,6 +2,8 @@
 	import {
 		formatAge,
 		formatBytes,
+		formatCompactUtcDate,
+		formatCompactUtcTime,
 		formatDuration,
 		formatPercent,
 		formatTimestamp,
@@ -115,13 +117,17 @@
 		<div
 			class="grid grid-cols-2 border-b border-hairline xl:grid-cols-2 sm:grid-cols-4 2xl:grid-cols-4"
 		>
-			{#each [['LAST FRAME', formatAge(selectedStream.last_frame_at_ms, nowMs), formatTimestamp(selectedStream.last_frame_at_ms)], ['LAST WRITE', formatAge(selectedStream.last_write_at_ms, nowMs), formatTimestamp(selectedStream.last_write_at_ms)], ['LAST FINALIZE', formatAge(selectedStream.last_finalize_at_ms, nowMs), formatTimestamp(selectedStream.last_finalize_at_ms)], ['CATALOG COMMIT', formatAge(selectedStream.last_catalog_commit_at_ms, nowMs), formatTimestamp(selectedStream.last_catalog_commit_at_ms)]] as metric (metric[0])}
+			{#each [['LAST FRAME', selectedStream.last_frame_at_ms], ['LAST WRITE', selectedStream.last_write_at_ms], ['LAST FINALIZE', selectedStream.last_finalize_at_ms], ['CATALOG COMMIT', selectedStream.last_catalog_commit_at_ms]] as const as [label, timestampMs] (label)}
+				{@const fullTimestamp = formatTimestamp(timestampMs)}
 				<div
 					class="min-w-0 border-r border-b border-hairline px-3 py-3 even:border-r-0 xl:even:border-r-0 sm:even:border-r 2xl:even:border-r"
+					title={fullTimestamp}
 				>
-					<p class="font-mono text-[10px] tracking-caps text-text-faint">{metric[0]}</p>
-					<p class="mt-1 truncate text-xs font-semibold">{metric[1]}</p>
-					<p class="mt-0.5 truncate font-mono text-[10px] text-text-faint">{metric[2]}</p>
+					<p class="font-mono text-[10px] tracking-caps text-text-faint">{label}</p>
+					<p class="mt-1 truncate text-xs font-semibold">{formatAge(timestampMs, nowMs)}</p>
+					<p class="mt-0.5 truncate font-mono text-[10px] text-text-faint" title={fullTimestamp}>
+						{formatCompactUtcTime(timestampMs)}
+					</p>
 				</div>
 			{/each}
 		</div>
@@ -149,16 +155,15 @@
 		<div
 			class="grid grid-cols-2 border-b border-hairline xl:grid-cols-2 sm:grid-cols-4 2xl:grid-cols-4"
 		>
-			{#each [['OLDEST', formatTimestamp(selectedStream.oldest_retained_at_ms)], ['NEWEST', formatTimestamp(selectedStream.newest_retained_at_ms)], ['RETENTION', formatDuration(selectedStream.effective_retention_ms)], ['STORAGE', formatBytes(selectedStream.recording_bytes)]] as metric (metric[0])}
+			{#each [['OLDEST', formatCompactUtcDate(selectedStream.oldest_retained_at_ms), selectedStream.oldest_retained_at_ms === null ? '' : formatCompactUtcTime(selectedStream.oldest_retained_at_ms), formatTimestamp(selectedStream.oldest_retained_at_ms)], ['NEWEST', formatCompactUtcDate(selectedStream.newest_retained_at_ms), selectedStream.newest_retained_at_ms === null ? '' : formatCompactUtcTime(selectedStream.newest_retained_at_ms), formatTimestamp(selectedStream.newest_retained_at_ms)], ['RETENTION', formatDuration(selectedStream.effective_retention_ms), '', ''], ['STORAGE', formatBytes(selectedStream.recording_bytes), `${formatBytes(selectedStream.estimated_bytes_per_day)} / DAY`, '']] as const as [label, value, subLabel, fullTitle] (label)}
 				<div
 					class="min-w-0 border-r border-hairline px-3 py-3 even:border-r-0 xl:even:border-r-0 sm:even:border-r 2xl:even:border-r"
+					title={fullTitle || undefined}
 				>
-					<p class="font-mono text-[10px] tracking-caps text-text-faint">{metric[0]}</p>
-					<p class="mt-1 truncate text-xs font-semibold">{metric[1]}</p>
-					{#if metric[0] === 'STORAGE'}
-						<p class="mt-0.5 truncate font-mono text-[10px] text-text-faint">
-							{formatBytes(selectedStream.estimated_bytes_per_day)} / DAY
-						</p>
+					<p class="font-mono text-[10px] tracking-caps text-text-faint">{label}</p>
+					<p class="mt-1 truncate text-xs font-semibold">{value}</p>
+					{#if subLabel}
+						<p class="mt-0.5 truncate font-mono text-[10px] text-text-faint">{subLabel}</p>
 					{/if}
 				</div>
 			{/each}
