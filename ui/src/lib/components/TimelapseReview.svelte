@@ -72,6 +72,7 @@
 	let timelapseJobs = $state.raw<MediaExportJob[]>([]);
 	let activeJob = $state.raw<MediaExportJob | null>(null);
 	let submittingExport = $state(false);
+	let mutatingJobId = $state<string | null>(null);
 	let downloadingId = $state<string | null>(null);
 	let exportError = $state<string | null>(null);
 
@@ -186,8 +187,6 @@
 		const requestSignature = currentDraftSignature;
 		const targetSourceId = sourceId;
 		const targetStreamId = streamId;
-		const range = currentRange();
-		const cadence = currentCadence();
 		const pageToken = append ? nextPageToken : '';
 		const preview = {
 			outputFps,
@@ -214,6 +213,8 @@
 		}
 		const requestPromise = (async () => {
 			try {
+				const range = currentRange();
+				const cadence = currentCadence();
 				const response = await controlClient.planTimelapse({
 					sourceId: targetSourceId,
 					streamId: targetStreamId,
@@ -268,11 +269,12 @@
 
 	async function startTimelapseExport(): Promise<void> {
 		if (!plan || !canGenerate) return;
+		const expectedSource = sourceId;
 		submittingExport = true;
 		exportError = null;
 		try {
 			const created = await controlClient.createExport({
-				sourceId,
+				sourceId: expectedSource,
 				streamId,
 				startMs: plan.requestedStartMs,
 				endMs: plan.requestedEndMs,
@@ -288,46 +290,71 @@
 					expectedSourceFingerprint: plan.sourceFingerprint
 				}
 			});
+			if (sourceId !== expectedSource) return;
 			activeJob = created;
 			await refreshHistory();
 		} catch (cause) {
-			exportError = cause instanceof Error ? cause.message : 'Unable to start timelapse export.';
+			if (sourceId === expectedSource) {
+				exportError = cause instanceof Error ? cause.message : 'Unable to start timelapse export.';
+			}
 		} finally {
 			submittingExport = false;
 		}
 	}
 
 	async function cancelJob(jobId: string): Promise<void> {
+		if (mutatingJobId !== null || submittingExport) return;
+		const expectedSource = sourceId;
+		mutatingJobId = jobId;
 		exportError = null;
 		try {
-			activeJob = await controlClient.cancelExport(jobId);
+			const updated = await controlClient.cancelExport(jobId);
+			if (sourceId !== expectedSource) return;
+			activeJob = updated;
 			await refreshHistory();
 		} catch (cause) {
-			exportError = cause instanceof Error ? cause.message : 'Unable to cancel timelapse export.';
+			if (sourceId === expectedSource) {
+				exportError = cause instanceof Error ? cause.message : 'Unable to cancel timelapse export.';
+			}
+		} finally {
+			mutatingJobId = null;
 		}
 	}
 
 	async function retryJob(jobId: string): Promise<void> {
+		if (mutatingJobId !== null || submittingExport) return;
+		const expectedSource = sourceId;
+		mutatingJobId = jobId;
 		exportError = null;
 		try {
-			activeJob = await controlClient.retryExport(jobId);
+			const updated = await controlClient.retryExport(jobId);
+			if (sourceId !== expectedSource) return;
+			activeJob = updated;
 			await refreshHistory();
 		} catch (cause) {
-			exportError = cause instanceof Error ? cause.message : 'Unable to retry timelapse export.';
+			if (sourceId === expectedSource) {
+				exportError = cause instanceof Error ? cause.message : 'Unable to retry timelapse export.';
+			}
+		} finally {
+			mutatingJobId = null;
 		}
 	}
 
 	async function downloadArtifact(jobId: string, artifact: 'media' | 'manifest'): Promise<void> {
+		const expectedSource = sourceId;
 		downloadingId = `${jobId}:${artifact}`;
 		exportError = null;
 		try {
 			const downloaded = await controlClient.downloadExport(jobId, artifact);
+			if (sourceId !== expectedSource) return;
 			const fallbackName =
 				artifact === 'manifest' ? `${jobId}.manifest.json` : `${jobId}-timelapse.mp4`;
 			saveExportDownload({ ...downloaded, fileName: downloaded.fileName ?? fallbackName });
 		} catch (cause) {
-			exportError =
-				cause instanceof Error ? cause.message : `Unable to download timelapse ${artifact}.`;
+			if (sourceId === expectedSource) {
+				exportError =
+					cause instanceof Error ? cause.message : `Unable to download timelapse ${artifact}.`;
+			}
 		} finally {
 			downloadingId = null;
 		}
@@ -425,18 +452,29 @@
 	});
 
 	$effect(() => {
-		const job = activeJob;
-		if (!job || job.status !== 'running') return;
+		const jobId = activeJob?.status === 'running' ? activeJob.id : null;
+		const targetSource = sourceId;
+		if (!jobId) return;
+		let cancelled = false;
 		const timer = setInterval(() => {
-			void controlClient
-				.getExport(job.id)
-				.then((updated) => {
+			void controlClient.getExport(jobId).then(
+				(updated) => {
+					if (cancelled || sourceId !== targetSource || activeJob?.id !== jobId) return;
+					exportError = null;
 					activeJob = updated;
 					if (updated.status !== 'running') void refreshHistory();
-				})
-				.catch(() => {});
+				},
+				(cause: unknown) => {
+					if (cancelled || sourceId !== targetSource || activeJob?.id !== jobId) return;
+					exportError =
+						cause instanceof Error ? cause.message : 'Unable to refresh timelapse export status.';
+				}
+			);
 		}, 1200);
-		return () => clearInterval(timer);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
 	});
 </script>
 
@@ -856,6 +894,7 @@
 							data-timelapse-cancel-job
 							size="sm"
 							variant="outline"
+							disabled={mutatingJobId !== null || submittingExport}
 							onclick={() => activeJob && void cancelJob(activeJob.id)}
 						>
 							<XIcon class="mr-1 size-3.5" />
@@ -867,6 +906,7 @@
 							data-timelapse-retry-job
 							size="sm"
 							variant="outline"
+							disabled={mutatingJobId !== null || submittingExport}
 							onclick={() => activeJob && void retryJob(activeJob.id)}
 						>
 							<RotateCcwIcon class="mr-1 size-3.5" />

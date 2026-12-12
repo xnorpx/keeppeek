@@ -474,7 +474,7 @@
 			error = null;
 			return true;
 		} catch (cause) {
-			if (signal?.aborted) return false;
+			if (signal?.aborted || id !== cameraId) return false;
 			error = cause instanceof Error ? cause.message : 'Camera information is unavailable.';
 			return false;
 		} finally {
@@ -593,27 +593,31 @@
 	}
 
 	async function saveConfiguration(update: CameraSettingsUpdate): Promise<void> {
-		if (!cameraSettings || savingConfiguration) return;
+		const target = cameraSettings;
+		const id = cameraId;
+		if (!target || savingConfiguration) return;
 		savingConfiguration = true;
 		configurationError = null;
 		configurationStatus = null;
 		try {
-			const result = await controlClient.updateCamera(cameraSettings.ip, {
+			const result = await controlClient.updateCamera(target.ip, {
 				...update,
-				expected_configuration_revision: cameraSettings.configuration_revision
+				expected_configuration_revision: target.configuration_revision
 			});
+			if (cameraId !== id) return;
 			cameraSettings = result.camera;
 			configurationStatus = result.restart_required
 				? 'Camera settings saved. Restart KeepPeek from System settings to apply them.'
 				: 'Camera settings saved.';
 			closeConfiguration();
 		} catch (cause) {
+			if (cameraId !== id) return;
 			if (cause instanceof ConfigurationRequestError) {
 				const current = await controlClient.getCameraSettings().catch(() => []);
+				if (cameraId !== id) return;
 				cameraSettings =
-					current.find(
-						(candidate) => candidate.id === cameraId || candidate.ip === cameraSettings?.ip
-					) ?? cameraSettings;
+					current.find((candidate) => candidate.id === id || candidate.ip === target.ip) ??
+					cameraSettings;
 			}
 			configurationError =
 				cause instanceof Error ? cause.message : 'Camera settings were not saved.';
@@ -652,15 +656,19 @@
 	}
 
 	async function savePrivacy(patch: PrivacySchedulePatch): Promise<void> {
-		if (!camera || !configurationSnapshot || savingPrivacy) return;
+		const targetCamera = camera;
+		const snapshot = configurationSnapshot;
+		const id = cameraId;
+		if (!targetCamera || !snapshot || savingPrivacy) return;
 		savingPrivacy = true;
 		privacyError = null;
 		try {
 			const plan = await controlClient.planConfigurationChange({
-				expected_configuration_revision: configurationSnapshot.configuration_revision,
-				targets: { mode: 'camera-ids', camera_ids: [camera.id] },
+				expected_configuration_revision: snapshot.configuration_revision,
+				targets: { mode: 'camera-ids', camera_ids: [targetCamera.id] },
 				change: { mode: 'privacy', patch: { schedule: patch } }
 			});
+			if (cameraId !== id) return;
 			if (!plan.valid) {
 				throw new Error(
 					plan.issues
@@ -673,12 +681,15 @@
 				plan.plan_id,
 				plan.configuration_revision
 			);
+			if (cameraId !== id) return;
 			configurationSnapshot = result.snapshot;
 			editingPrivacy = false;
 			configurationStatus = 'Privacy schedule saved. Server enforcement updated.';
-			await refreshHealth(camera.id);
+			await refreshHealth(targetCamera.id);
 		} catch (cause) {
-			privacyError = cause instanceof Error ? cause.message : 'Privacy schedule was not saved.';
+			if (cameraId === id) {
+				privacyError = cause instanceof Error ? cause.message : 'Privacy schedule was not saved.';
+			}
 		} finally {
 			savingPrivacy = false;
 		}
@@ -839,16 +850,20 @@
 	async function saveManufacturer(manufacturer: string | null) {
 		if (!camera || updatingManufacturer) return;
 		const currentCamera = camera;
+		const id = cameraId;
 		updatingManufacturer = true;
 		manufacturerError = null;
 		try {
 			const updated = await controlClient.setCameraManufacturer(currentCamera.id, manufacturer);
+			if (cameraId !== id) return;
 			applyManufacturer(updated);
 			editingManufacturer = false;
 			void loadCatalogReference({ ...currentCamera, manufacturer: updated }, currentCamera.id);
 		} catch (cause) {
-			manufacturerError =
-				cause instanceof Error ? cause.message : 'Manufacturer override was not saved.';
+			if (cameraId === id) {
+				manufacturerError =
+					cause instanceof Error ? cause.message : 'Manufacturer override was not saved.';
+			}
 		} finally {
 			updatingManufacturer = false;
 		}
