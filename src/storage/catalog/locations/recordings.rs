@@ -51,7 +51,7 @@ pub(super) async fn legacy_bytes(connection: &turso::Connection) -> anyhow::Resu
     compute_legacy_bytes_uncached(connection).await
 }
 
-async fn read_snapshot_uncached(connection: &turso::Connection) -> anyhow::Result<u64> {
+pub(super) async fn read_snapshot_uncached(connection: &turso::Connection) -> anyhow::Result<u64> {
     if connection.execute_batch("BEGIN").await.is_err() {
         return compute_legacy_bytes_uncached(connection).await;
     }

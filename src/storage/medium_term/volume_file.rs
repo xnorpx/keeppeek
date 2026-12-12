@@ -23,8 +23,7 @@ impl WriterFile {
                 drop(file);
                 std::fs::rename(active, destination)?;
                 if let Some(catalog) = catalog {
-                    catalog
-                        .update_recording_path(id, destination, true)
+                    update_legacy_recording_path_retried(catalog, id, destination)
                         .map_err(io::Error::other)?;
                 }
             }
@@ -34,6 +33,26 @@ impl WriterFile {
             }
         }
         Ok(())
+    }
+}
+
+fn update_legacy_recording_path_retried(
+    catalog: &RecordingCatalogHandle,
+    id: &str,
+    destination: &Path,
+) -> anyhow::Result<()> {
+    const RETRY_DELAYS_MS: [u64; 2] = [50, 100];
+    let mut attempt = 0;
+    loop {
+        match catalog.update_recording_path(id, destination, true) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < RETRY_DELAYS_MS.len() => {
+                std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                attempt += 1;
+                tracing::debug!(recording_id = id, attempt, %error, "retrying legacy recording path finalization");
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

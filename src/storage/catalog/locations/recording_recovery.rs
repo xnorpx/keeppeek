@@ -224,14 +224,25 @@ async fn release_unopened(
     );
     let mut rows = connection
         .query(
-            "SELECT 1 FROM recording_files WHERE id=?1",
+            "SELECT r.finalized, r.file_bytes,
+                    EXISTS(SELECT 1 FROM recording_fragments WHERE recording_id = r.id)
+             FROM recording_files r WHERE r.id=?1",
             [current.recording.as_str()],
         )
         .await?;
-    anyhow::ensure!(
-        rows.next().await?.is_none(),
-        "recording metadata exists without file evidence"
-    );
+    let empty_unfinalized_row = match rows.next().await? {
+        None => false,
+        Some(row) => {
+            let finalized = row.get::<i64>(0)?;
+            let file_bytes = row.get::<i64>(1)?;
+            let has_fragments = row.get::<i64>(2)? != 0;
+            anyhow::ensure!(
+                finalized == 0 && file_bytes == 0 && !has_fragments,
+                "recording metadata exists without file evidence"
+            );
+            true
+        }
+    };
     drop(rows);
     super::images::retirement::ensure_writable(connection, &current.owned.operation).await?;
     connection
@@ -246,6 +257,14 @@ async fn release_unopened(
             [current.owned.operation.as_str()],
         )
         .await?;
+    if empty_unfinalized_row {
+        connection
+            .execute(
+                "DELETE FROM recording_files WHERE id=?1 AND finalized=0",
+                [current.recording.as_str()],
+            )
+            .await?;
+    }
     bump_revision(connection).await?;
     Ok(Reply::Bound)
 }

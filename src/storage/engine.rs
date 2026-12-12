@@ -1106,6 +1106,9 @@ impl SegmentFinalizer {
                                 let path = match (*prepared).complete() {
                                     Ok(path) => path,
                                     Err(error) => {
+                                        if let Some(mover) = &context.config.volume_mover {
+                                            let _ = mover.scan();
+                                        }
                                         context.health.note_failure(&stream, &error.to_string());
                                         tracing::error!(camera = stream, %error, "unable to finalize recording segment");
                                         return false;
@@ -1815,6 +1818,9 @@ impl WriterWorker {
             // ponytail: A failed ReservedFile or consumed initialization reservation cannot accept
             // further writes; clear it so the next keyframe opens a replacement segment.
             pipeline.medium_term = None;
+            if let Some(mover) = &self.config.volume_mover {
+                let _ = mover.scan();
+            }
         }
     }
 
