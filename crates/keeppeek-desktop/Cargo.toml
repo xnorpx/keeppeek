@@ -6,7 +6,6 @@ license = "AGPL-3.0-only"
 authors = ["xnorpx <xnorpx@outlook.com>"]
 description = "Tauri desktop UI client for KeepPeek on Windows and macOS"
 repository = "https://github.com/xnorpx/keeppeek"
-homepage = "https://xnorpx.github.io/keeppeek/"
 documentation = "https://xnorpx.github.io/keeppeek/"
 
 [dependencies]

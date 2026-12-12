@@ -4010,7 +4010,11 @@ const fn initial_stream(has_sub_stream: bool) -> StreamKind {
 
 fn rtc_config() -> RtcConfig {
     #[cfg(all(target_os = "macos", feature = "macos-test-aws-crypto"))]
-    let provider = str0m_aws_lc_rs::default_provider();
+    let provider = {
+        // Keep the unconditional macOS dependency referenced when test builds select aws-lc-rs.
+        use str0m_apple_crypto as _;
+        str0m_aws_lc_rs::default_provider()
+    };
     #[cfg(all(target_os = "macos", not(feature = "macos-test-aws-crypto")))]
     let provider = str0m_apple_crypto::default_provider();
     #[cfg(target_os = "linux")]

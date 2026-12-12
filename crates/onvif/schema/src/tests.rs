@@ -6,10 +6,12 @@ use xsd_types::types as xs;
 
 mod utils;
 
+#[cfg(any(feature = "devicemgmt", feature = "event"))]
 pub struct FakeTransport {
     pub response: String,
 }
 
+#[cfg(any(feature = "devicemgmt", feature = "event"))]
 impl transport::Transport for FakeTransport {
     fn request(&self, _message: &str) -> Result<String, transport::Error> {
         Ok(self.response.clone())

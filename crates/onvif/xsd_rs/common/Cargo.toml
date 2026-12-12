@@ -5,14 +5,13 @@ edition = "2024"
 license = "MIT"
 
 [package.metadata.cargo-machete]
-ignored = ["xml-rs", "yaserde"]
+ignored = ["yaserde"]
 
 [lints]
 workspace = true
 
 [dependencies]
 validate = { path = "../../validate" }
-xml-rs = "1.0.0"
 xsd-macro-utils = { path = "../../xsd-macro-utils" }
 xsd-types = { path = "../../xsd-types" }
 yaserde = { workspace = true }
