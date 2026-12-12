@@ -928,6 +928,12 @@ impl KeepPeekLoop {
         self.publish_status(status);
     }
 
+    fn camera_name_for_ip(&self, camera_ip: IpAddr) -> Option<&str> {
+        self.camera_names
+            .get(&camera_ip.to_string())
+            .map(String::as_str)
+    }
+
     fn publish_status(&self, status: CameraStatus) {
         let Some(status_tx) = &self.status_tx else {
             return;
@@ -1052,10 +1058,10 @@ impl KeepPeekLoop {
         self.camera_definitions
             .insert(camera.config.ip, camera.clone());
         self.inactive_configurations.remove(&camera.config.ip);
-        if let Some(name) = &camera.config.name {
+        if let Some(name) = camera.config.display_name() {
             self.camera_names
-                .insert(camera.config.ip.to_string(), name.clone());
-            self.camera_names.insert(name.clone(), name.clone());
+                .insert(camera.config.ip.to_string(), name.to_owned());
+            self.camera_names.insert(name.to_owned(), name.to_owned());
         }
         if let Err(error) = self.ensure_worker_slot(camera) {
             self.deferred_camera_starts
@@ -2371,7 +2377,8 @@ impl KeepPeekLoop {
                 let _ = reply.send(committed);
             }
             KeepPeekEvent::StreamConnected { camera_ip, stream } => {
-                tracing::info!(%camera_ip, %stream, "stream connected");
+                let camera = self.camera_name_for_ip(camera_ip);
+                tracing::info!(camera, %camera_ip, %stream, "stream connected");
                 if let Some(uid) = self.battery_uids.get(&camera_ip)
                     && let Some(battery_wake) = &self.battery_wake
                 {
@@ -2390,7 +2397,8 @@ impl KeepPeekLoop {
                 stream,
                 error,
             } => {
-                tracing::warn!(%camera_ip, %stream, %error, "stream error");
+                let camera = self.camera_name_for_ip(camera_ip);
+                tracing::warn!(camera, %camera_ip, %stream, %error, "stream error");
                 if let Some(uid) = self.battery_uids.get(&camera_ip)
                     && let Some(battery_wake) = &self.battery_wake
                 {
@@ -2405,7 +2413,8 @@ impl KeepPeekLoop {
                 }
             }
             KeepPeekEvent::BatterySleeping { camera_ip } => {
-                tracing::debug!(%camera_ip, "battery camera returned to sleep");
+                let camera = self.camera_name_for_ip(camera_ip);
+                tracing::debug!(camera, %camera_ip, "battery camera returned to sleep");
                 let status = self
                     .stream_statuses
                     .get_mut(&camera_ip)
@@ -4428,5 +4437,60 @@ mod tests {
         camera.profiles.push(jpeg_profile);
         recorder.add_rtsp_camera(&camera, true, true, RtspTransport::Tcp);
         assert_eq!(recorder.camera_workers[&addr.ip()].handles.len(), 2);
+    }
+
+    #[test]
+    fn stream_error_and_connected_logs_include_camera_name_when_ip_is_redacted() {
+        let ip: IpAddr = "192.0.2.88".parse().unwrap();
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        recorder
+            .camera_names
+            .insert(ip.to_string(), "Tapo C200 Porch".to_owned());
+
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-stream-error-log-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[cameras.porch]\nip = \"192.0.2.88\"\ndisplay_name = \"Tapo C200 Porch\"\nusername = \"operator\"\npassword = \"secret-value\"\n",
+        )
+        .unwrap();
+        let (service, dispatch) =
+            crate::logging::LoggingService::for_test_with_config(&config_path, "info").unwrap();
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            recorder.handle_event(KeepPeekEvent::StreamConnected {
+                camera_ip: ip,
+                stream: StreamKind::Sub,
+            });
+            recorder.handle_event(KeepPeekEvent::StreamError {
+                camera_ip: ip,
+                stream: StreamKind::Sub,
+                error: "RTSP request CSeq 7 timed out".to_owned(),
+            });
+        });
+
+        let snapshot = service.snapshot(None, 10);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(snapshot.entries.len(), 2);
+        for entry in &snapshot.entries {
+            assert_eq!(
+                entry
+                    .fields
+                    .get("camera")
+                    .and_then(serde_json::Value::as_str),
+                Some("Tapo C200 Porch")
+            );
+            assert_eq!(
+                entry
+                    .fields
+                    .get("camera_ip")
+                    .and_then(serde_json::Value::as_str),
+                Some("[REDACTED]")
+            );
+        }
     }
 }

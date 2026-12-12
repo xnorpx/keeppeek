@@ -899,17 +899,15 @@ pub(super) fn aggregate_video_streams(
             .saturating_add(stream.report.reconnects.unwrap_or(0));
     }
 
+    let scope = camera_issue_scope(camera);
+    let camera_label = camera_issue_label(camera, &scope);
     for stream in video_streams {
         if stream.report.gap_max_ms > 2_000.0 {
             issues.push(HealthIssue {
                 severity: "warning".to_owned(),
-                scope: camera
-                    .info
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| camera.info.ip.clone()),
+                scope: scope.clone(),
                 message: format!(
-                    "{} maximum frame gap is {:.0} ms",
+                    "{camera_label}: {} maximum frame gap is {:.0} ms",
                     stream.report.kind, stream.report.gap_max_ms
                 ),
                 operational_event_id: None,
@@ -920,13 +918,9 @@ pub(super) fn aggregate_video_streams(
         if stream.recent_drops > 0 || stream.recent_errors > 0 {
             issues.push(HealthIssue {
                 severity: "info".to_owned(),
-                scope: camera
-                    .info
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| camera.info.ip.clone()),
+                scope: scope.clone(),
                 message: format!(
-                    "{} recent drops {}, errors {}",
+                    "{camera_label}: {} recent drops {}, errors {}",
                     stream.report.kind, stream.recent_drops, stream.recent_errors
                 ),
                 operational_event_id: None,
@@ -935,4 +929,23 @@ pub(super) fn aggregate_video_streams(
             });
         }
     }
+}
+
+fn camera_issue_scope(camera: &CameraEntry) -> String {
+    [camera.info.id.as_str(), camera.info.ip.as_str()]
+        .into_iter()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or("camera")
+        .to_owned()
+}
+
+fn camera_issue_label<'a>(camera: &'a CameraEntry, fallback_scope: &'a str) -> &'a str {
+    camera
+        .info
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback_scope)
 }

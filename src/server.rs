@@ -17008,6 +17008,127 @@ mod tests {
     }
 
     #[test]
+    fn video_stream_health_issues_identify_camera_even_with_blank_display_name() {
+        let config = Config::default();
+        let storage = StorageConfig::default();
+        let named_ip: IpAddr = "192.0.2.11".parse().unwrap();
+        let blank_ip: IpAddr = "192.0.2.12".parse().unwrap();
+        let named_camera = CameraConfig {
+            events: Default::default(),
+            ip: named_ip,
+            name: Some("front-c200".to_owned()),
+            display_name: Some("Front C200".to_owned()),
+            manufacturer: None,
+            username: String::new(),
+            password: String::new(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Retina,
+            transport: CameraTransport::Tcp,
+            record_generic_motion_events: false,
+            recording_mode: CameraRecordingMode::Off,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: None,
+        };
+        let blank_camera = CameraConfig {
+            ip: blank_ip,
+            name: Some("   ".to_owned()),
+            display_name: Some("".to_owned()),
+            ..named_camera.clone()
+        };
+        assert_eq!(blank_camera.display_name(), None);
+        let camera_configs =
+            HashMap::from([("cameras".to_owned(), vec![named_camera, blank_camera])]);
+        let registry = HealthRegistry::new();
+        let make_report = |ip: IpAddr, name: Option<String>, gap_ms: f64, errors: u64| {
+            crate::stats::CameraReport {
+                ip,
+                name,
+                brand: None,
+                port: 554,
+                streams: vec![crate::stats::StreamReport {
+                    kind: "video_sub".to_owned(),
+                    session_duration_ms: 10_000,
+                    codec: Some("h264".to_owned()),
+                    resolution: Some("640x360".to_owned()),
+                    fps: 15.0,
+                    expected_fps: 15.0,
+                    kf_fps: 0.5,
+                    kbps: 512.0,
+                    max_frame_kb: 32.0,
+                    gap_min_ms: 40.0,
+                    gap_avg_ms: 66.0,
+                    gap_max_ms: gap_ms,
+                    jitter_samples: 10,
+                    jitter_p50_ms: 60.0,
+                    jitter_p99_ms: 600.0,
+                    frames: Some(100),
+                    bytes: Some(1_000),
+                    keyframes: Some(5),
+                    reconnects: Some(0),
+                    drops: Some(0),
+                    errors: Some(errors),
+                }],
+            }
+        };
+        registry.publish(make_report(
+            named_ip,
+            Some("front-c200".to_owned()),
+            5842.0,
+            0,
+        ));
+        registry.publish(make_report(
+            named_ip,
+            Some("front-c200".to_owned()),
+            5842.0,
+            1,
+        ));
+        registry.publish(make_report(blank_ip, None, 3100.0, 0));
+        let state = ServerState::new(
+            &config,
+            &camera_configs,
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(Duration::ZERO),
+            WebRtc::new(),
+        )
+        .with_health_registry(registry);
+        let (router, router_tx) = crate::runtime::Router::new().unwrap();
+        let router_worker = spawn_router_query_worker(router);
+
+        let health = server_health(&router_tx, &state);
+        assert_eq!(router_worker.join().unwrap(), 1);
+
+        let named_gap = health
+            .issues
+            .iter()
+            .find(|issue| issue.scope == named_ip.to_string() && issue.message.contains("5842 ms"))
+            .expect("expected gap issue scoped to named camera id");
+        assert!(named_gap.message.starts_with("Front C200: "));
+
+        let blank_gap = health
+            .issues
+            .iter()
+            .find(|issue| issue.scope == blank_ip.to_string() && issue.message.contains("3100 ms"))
+            .expect("expected gap issue scoped to blank-name camera id");
+        assert!(blank_gap.message.starts_with("192.0.2.12: "));
+        assert!(
+            health
+                .issues
+                .iter()
+                .any(|issue| issue.scope == named_ip.to_string()
+                    && issue.message == "Front C200: video_sub recent drops 0, errors 1")
+        );
+    }
+
+    #[test]
     fn frame_rate_health_tolerates_night_shutter_halving_and_flags_severe_drops() {
         assert!(is_frame_rate_healthy(12.5, 25.0));
         assert!(is_frame_rate_healthy(10.0, 25.0));
