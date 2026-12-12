@@ -188,7 +188,7 @@
 			</a>
 			<button
 				type="button"
-				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint"
 				disabled={loading}
 				onclick={onRefresh}
 			>
@@ -196,7 +196,7 @@
 			</button>
 			<button
 				type="button"
-				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint"
 				disabled={!summary}
 				onclick={() => triggerExport('csv')}
 			>
@@ -204,7 +204,7 @@
 			</button>
 			<button
 				type="button"
-				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint"
 				disabled={!summary}
 				onclick={() => triggerExport('json')}
 			>
@@ -213,7 +213,7 @@
 			{#if isAdmin && onRebuild}
 				<button
 					type="button"
-					class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+					class="min-h-11 rounded-sm border border-border px-3 text-xs hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint"
 					disabled={rebuilding}
 					onclick={onRebuild}
 				>
@@ -238,7 +238,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Window</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.rangePreset}
 				onchange={(e) =>
 					update({ rangePreset: e.currentTarget.value as ActivityUiControls['rangePreset'] })}
@@ -252,7 +252,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Granularity</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.granularity}
 				onchange={(e) =>
 					update({ granularity: e.currentTarget.value as ActivityBucketGranularity })}
@@ -269,7 +269,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Display timezone (IANA)</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.timezone || status?.siteTimezone || 'UTC'}
 				onchange={(e) => update({ timezone: e.currentTarget.value })}
 			>
@@ -282,7 +282,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Comparison</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.comparison}
 				onchange={(e) => update({ comparison: e.currentTarget.value as ActivityComparisonMode })}
 			>
@@ -295,7 +295,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Camera</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.cameraId}
 				onchange={(e) => update({ cameraId: e.currentTarget.value })}
 			>
@@ -309,7 +309,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Event origin</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.origin}
 				onchange={(e) => update({ origin: e.currentTarget.value as '' | RecordingEvent['source'] })}
 			>
@@ -322,7 +322,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Confidence band</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.confidenceBand}
 				onchange={(e) => {
 					const val = e.currentTarget.value;
@@ -340,7 +340,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Week start</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.weekStart}
 				onchange={(e) => update({ weekStart: e.currentTarget.value as ActivityWeekStart })}
 			>
@@ -355,7 +355,7 @@
 				type="text"
 				list="activity-event-types"
 				placeholder="Any type"
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.eventType}
 				onchange={(e) => update({ eventType: e.currentTarget.value.trim() })}
 			/>
@@ -373,7 +373,7 @@
 				list="activity-zones"
 				placeholder={controls.missingZone ? 'Missing zone only' : 'Any zone'}
 				disabled={controls.missingZone}
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs disabled:opacity-50"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs disabled:opacity-50"
 				value={controls.zone}
 				onchange={(e) => update({ zone: e.currentTarget.value.trim(), missingZone: false })}
 			/>
@@ -387,7 +387,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Zone presence</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.missingZone ? 'missing' : 'any'}
 				onchange={(e) => {
 					const missingZone = e.currentTarget.value === 'missing';
@@ -402,7 +402,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Image</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.image}
 				onchange={(e) => update({ image: e.currentTarget.value as EventImageFilter })}
 			>
@@ -415,7 +415,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Review state</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.review}
 				onchange={(e) => update({ review: e.currentTarget.value as EventReviewFilter })}
 			>
@@ -429,7 +429,7 @@
 		<label class="flex flex-col gap-1 text-xs">
 			<span class="text-text-muted">Bookmarks</span>
 			<select
-				class="bg-bg min-h-11 rounded-sm border border-border px-2 text-xs"
+				class="min-h-11 rounded-sm border border-border bg-raised px-2 text-xs"
 				value={controls.bookmarks}
 				onchange={(e) =>
 					update({ bookmarks: e.currentTarget.value as ActivityUiControls['bookmarks'] })}
@@ -583,9 +583,11 @@
 									{#each heatmapGrid.rows[dayIndex] ?? [] as count, hour (`${dayIndex}-${hour}`)}
 										{@const intensity = count === 0 ? 0 : Math.max(0.15, count / heatmapGrid.peak)}
 										<td
-											class="border border-border/40 p-1 font-mono tabular-nums"
-											style="background-color: color-mix(in srgb, var(--color-accent, #3b82f6) {Math.round(
-												intensity * 65
+											class="border border-border/40 p-1 font-mono tabular-nums {count === 0
+												? 'text-text-faint'
+												: 'font-medium text-foreground'}"
+											style="background-color: color-mix(in srgb, var(--color-primary) {Math.round(
+												intensity * 50
 											)}%, transparent);"
 											aria-label="{dayLabel} {String(hour).padStart(
 												2,
