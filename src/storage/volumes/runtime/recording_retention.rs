@@ -319,6 +319,9 @@ impl Manager {
             }))?;
         match result {
             Reply::RecordingRetirement(Some(job)) => {
+                if let Some(safety) = self.safety_health() {
+                    safety.set_retention_block(false, 0);
+                }
                 if notify_worker {
                     self.push_priority_operation(job.operation.clone());
                 }
@@ -333,12 +336,23 @@ impl Manager {
                         Reply::ImagePressure(true)
                     );
                 if admitted {
+                    if let Some(safety) = self.safety_health() {
+                        safety.set_retention_block(false, 0);
+                    }
                     if notify_worker {
                         self.inner
                             .rescan_requested
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
                 } else {
+                    if let Some(safety) = self.safety_health() {
+                        let held = self
+                            .inner
+                            .catalog
+                            .count_retention_held_recordings()
+                            .unwrap_or(0);
+                        safety.set_retention_block(held > 0, held);
+                    }
                     // Clear tracked demand only if no newer pressure demand superseded it concurrently.
                     self.clear_pressure_demand_if(id, demand_generation);
                 }

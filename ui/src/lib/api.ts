@@ -281,7 +281,7 @@ export async function createSession(
 	const session: CreateResponse = await res.json();
 	if (previousSession && res.headers.get('X-KeepPeek-Previous-Session') !== previousSession) {
 		await deleteSession(session.session_id, accessKey).catch(() => undefined);
-		throw new ApiRequestError(401, 'The server did not confirm the previous session.');
+		throw new ApiRequestError(409, 'The server did not confirm the previous session.');
 	}
 	return session;
 }

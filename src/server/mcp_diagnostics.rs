@@ -1622,6 +1622,8 @@ mod tests {
         let storage = get_storage_status(&state, &router_tx, &admin, &json!({})).unwrap();
         assert!(storage.get("configuration").is_some());
         assert!(storage.get("health").is_some());
+        assert_eq!(storage["health"]["safety"]["blocked_by_retention"], false);
+        assert_eq!(storage["health"]["safety"]["retention_held_files"], 0);
         assert!(storage.get("named_volumes").is_some());
         assert!(storage.get("archive").is_some());
         assert!(storage.get("recording_maintenance").is_some());

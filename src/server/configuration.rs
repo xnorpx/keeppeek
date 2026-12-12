@@ -3604,6 +3604,23 @@ fn configuration_revision(
     Ok(revision)
 }
 
+fn domain_unavailable_reason(
+    domain_id: &str,
+    capability_id: &str,
+    mutable: bool,
+) -> Option<String> {
+    if mutable {
+        return None;
+    }
+    let reason = match domain_id {
+        "appearance" => "Managed in browser preferences",
+        "groups" => "Not supported on this server version",
+        "integrations" | "notifications" => "Not enabled on this server",
+        _ => "Not available on this server",
+    };
+    Some(format!("{reason} · {capability_id}"))
+}
+
 fn configuration_domains(state: &ServerState) -> Vec<proto::ConfigurationDomain> {
     [
         (
@@ -3686,8 +3703,7 @@ fn configuration_domains(state: &ServerState) -> Vec<proto::ConfigurationDomain>
             capability_id: capability_id.to_owned(),
             readable: true,
             mutable,
-            unavailable_reason: (!mutable)
-                .then(|| format!("Server update required · {capability_id}")),
+            unavailable_reason: domain_unavailable_reason(domain_id, capability_id, mutable),
         },
     )
     .collect()
@@ -5319,6 +5335,41 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             .expect("groups domain must exist");
         assert_eq!(groups.owner_path, "/settings#groups");
         assert_eq!(groups.capability_id, "keeppeek.group-admin.v1");
+        assert!(!groups.mutable);
+        assert_eq!(
+            groups.unavailable_reason.as_deref(),
+            Some("Not supported on this server version · keeppeek.group-admin.v1")
+        );
+
+        let appearance = domains
+            .iter()
+            .find(|domain| domain.domain_id == "appearance")
+            .expect("appearance domain must exist");
+        assert!(!appearance.mutable);
+        assert_eq!(
+            appearance.unavailable_reason.as_deref(),
+            Some("Managed in browser preferences · keeppeek.device-preferences.v1")
+        );
+
+        let integrations = domains
+            .iter()
+            .find(|domain| domain.domain_id == "integrations")
+            .expect("integrations domain must exist");
+        assert!(!integrations.mutable);
+        assert_eq!(
+            integrations.unavailable_reason.as_deref(),
+            Some("Not enabled on this server · keeppeek.mqtt-forwarder.v1")
+        );
+
+        let notifications = domains
+            .iter()
+            .find(|domain| domain.domain_id == "notifications")
+            .expect("notifications domain must exist");
+        assert!(!notifications.mutable);
+        assert_eq!(
+            notifications.unavailable_reason.as_deref(),
+            Some("Not enabled on this server · keeppeek.rules.v1")
+        );
     }
 
     fn nearest_rank(sorted: &[u128], percentile: usize) -> u128 {

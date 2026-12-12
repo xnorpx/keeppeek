@@ -12362,9 +12362,9 @@ fn register_api_session(
             session_id = %session_id,
             previous_session_id = %previous,
             principal_id = %identity.principal.id(),
-            "POST /create rejected with 401: previous session cannot be resumed",
+            "POST /create rejected with 409: previous session cannot be resumed",
         );
-        return Err(api_status(401, "the previous session cannot be resumed"));
+        return Err(api_status(409, "the previous session cannot be resumed"));
     }
     owners.insert(session_id, record);
     drop(owners);
@@ -13384,6 +13384,7 @@ fn acquire_health_sources(
                         severity: "warning".to_owned(),
                         scope: "storage".to_owned(),
                         message: format!("Operational event history is unavailable: {error}"),
+                        camera_id: None,
                         operational_event_id: None,
                         timeline_start_ms: None,
                         timeline_end_ms: None,
@@ -13406,6 +13407,7 @@ fn acquire_health_sources(
                 severity: "warning".to_owned(),
                 scope: "runtime".to_owned(),
                 message: "Router returned an unexpected camera response".to_owned(),
+                camera_id: None,
                 operational_event_id: None,
                 timeline_start_ms: None,
                 timeline_end_ms: None,
@@ -13418,6 +13420,7 @@ fn acquire_health_sources(
                 severity: "warning".to_owned(),
                 scope: "runtime".to_owned(),
                 message: "Camera lifecycle router did not answer the health query".to_owned(),
+                camera_id: None,
                 operational_event_id: None,
                 timeline_start_ms: None,
                 timeline_end_ms: None,
@@ -13500,6 +13503,7 @@ fn collect_camera_health(
                     severity: "warning".to_owned(),
                     scope: camera_health.id.clone(),
                     message: camera_health.detail.clone(),
+                    camera_id: Some(camera_health.id.clone()),
                     operational_event_id: None,
                     timeline_start_ms: None,
                     timeline_end_ms: None,
@@ -13509,6 +13513,7 @@ fn collect_camera_health(
                     severity: event.severity.as_str().to_owned(),
                     scope: camera_health.id.clone(),
                     message: event.evidence.explanation.clone(),
+                    camera_id: Some(camera_health.id.clone()),
                     operational_event_id: Some(event.id.clone()),
                     timeline_start_ms: Some(event.start_time_ms),
                     timeline_end_ms: event.end_time_ms,
@@ -13538,6 +13543,7 @@ fn collect_storage_health(
                     severity: "warning".to_owned(),
                     scope: "storage".to_owned(),
                     message: format!("Recording catalog statistics are unavailable: {error}"),
+                    camera_id: None,
                     operational_event_id: None,
                     timeline_start_ms: None,
                     timeline_end_ms: None,
@@ -13610,6 +13616,7 @@ fn storage_safety_health_issue(
                 },
                 |failure| format!("Recording is paused: {failure}"),
             ),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -13618,12 +13625,21 @@ fn storage_safety_health_issue(
     if matches!(safety.pressure.as_str(), "warning" | "critical") {
         let available = format_byte_count(safety.available_bytes.unwrap_or(0));
         let recovery_target = format_byte_count(safety.recovery_free_bytes);
+        let message = if safety.blocked_by_retention {
+            format!(
+                "Recording storage has {available} available; cleanup recovery target is {recovery_target}, but {} recording(s) are held by active retention policies",
+                safety.retention_held_files
+            )
+        } else {
+            format!(
+                "Recording storage has {available} available; cleanup recovery target is {recovery_target}"
+            )
+        };
         return Some(HealthIssue {
             severity: safety.pressure.as_str().to_owned(),
             scope: "storage".to_owned(),
-            message: format!(
-                "Recording storage has {available} available; cleanup recovery target is {recovery_target}"
-            ),
+            message,
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -13649,6 +13665,7 @@ fn append_server_health_issues(
             severity: "critical".to_owned(),
             scope: "system".to_owned(),
             message: "System memory has less than 5% available".to_owned(),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -13664,6 +13681,7 @@ fn append_server_health_issues(
                 webrtc.queue_discarded_frames,
                 webrtc.queue_recovery_drops
             ),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -13678,6 +13696,7 @@ fn append_server_health_issues(
             message: format!(
                 "MCP server access has been enabled for {days} days. Disable MCP when no longer needed or silence this warning in Settings -> Integrations."
             ),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -16410,6 +16429,7 @@ mod tests {
             severity: "warning".to_owned(),
             scope: "object-detector".to_owned(),
             message: "External detector is unavailable".to_owned(),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,
@@ -16454,6 +16474,40 @@ mod tests {
         assert!(mcp_issue.message.contains("PCAPNG"));
         assert!(mcp_issue.message.contains("camera credentials"));
         assert!(mcp_issue.message.contains("192.0.2.10"));
+        assert_eq!(mcp_issue.camera_id, None);
+        let proto = health_snapshot::proto_health_snapshot(&debug_state, debug_health);
+        let proto_mcp = proto
+            .issues
+            .iter()
+            .find(|issue| issue.scope == "mcp")
+            .expect("proto mcp warning issue should be present");
+        assert_eq!(proto_mcp.camera_id, None);
+    }
+
+    #[test]
+    fn health_issues_preserve_camera_id_for_camera_issues_only() {
+        let state = media_test_state();
+        let (router, tx) = crate::runtime::Router::new().unwrap();
+        let worker = spawn_router_query_worker(router);
+        let mut health = server_health(&tx, &state);
+        assert_eq!(worker.join().unwrap(), 1);
+        let camera_id = health.cameras[0].id.clone();
+        health.issues.push(HealthIssue {
+            severity: "warning".to_owned(),
+            scope: "camera".to_owned(),
+            message: "stream stalled".to_owned(),
+            camera_id: Some(camera_id.clone()),
+            operational_event_id: None,
+            timeline_start_ms: None,
+            timeline_end_ms: None,
+        });
+        let proto = health_snapshot::proto_health_snapshot(&state, health);
+        let camera_issue = proto
+            .issues
+            .iter()
+            .find(|issue| issue.scope == "camera")
+            .expect("camera issue should be present");
+        assert_eq!(camera_issue.camera_id.as_deref(), Some(camera_id.as_str()));
     }
 
     #[test]
@@ -16525,6 +16579,22 @@ mod tests {
         assert_eq!(
             paused_issue.message,
             "Recording is paused because storage cleanup could not restore headroom"
+        );
+
+        let blocked = StorageSafetyHealthSnapshot {
+            pressure: StoragePressure::Warning,
+            recording_state: StorageRecordingState::Degraded,
+            available_bytes: Some(11_260_157_952),
+            recovery_free_bytes: 26_843_545_600,
+            blocked_by_retention: true,
+            retention_held_files: 3,
+            ..StorageSafetyHealthSnapshot::default()
+        };
+        let blocked_issue = storage_safety_health_issue(&blocked)
+            .expect("retention-blocked warning should emit issue");
+        assert_eq!(
+            blocked_issue.message,
+            "Recording storage has 11.3 GB available; cleanup recovery target is 26.8 GB, but 3 recording(s) are held by active retention policies"
         );
     }
 
@@ -17427,7 +17497,7 @@ mod tests {
             serde_json::from_reader(GzDecoder::new(body.as_slice())).unwrap();
         let id = SessionId::from_u64(initial.session_id.parse().unwrap());
         assert_eq!(create(Some("00")).status_code, 400);
-        assert_eq!(create(Some(&initial.session_id)).status_code, 401);
+        assert_eq!(create(Some(&initial.session_id)).status_code, 409);
         let original = state.api_session_owners.lock().unwrap()[&id].clone();
         test_control_handler(state.clone()).session_privacy_retired(id);
         state.webrtc.close_api_session(id);
@@ -17452,7 +17522,7 @@ mod tests {
             original.absolute_expires_at_ms
         );
         assert_eq!(record.last_activity, original.last_activity);
-        assert_eq!(create(Some(&initial.session_id)).status_code, 401);
+        assert_eq!(create(Some(&initial.session_id)).status_code, 409);
         state.webrtc.close_api_session(next_id);
     }
 

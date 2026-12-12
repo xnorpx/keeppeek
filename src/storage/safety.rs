@@ -220,6 +220,8 @@ pub struct StorageSafetyHealthSnapshot {
     pub last_failure_at_ms: Option<u64>,
     pub last_failure: Option<String>,
     pub last_recovered_at_ms: Option<u64>,
+    pub blocked_by_retention: bool,
+    pub retention_held_files: u64,
 }
 
 impl Default for StorageSafetyHealthSnapshot {
@@ -246,6 +248,8 @@ impl Default for StorageSafetyHealthSnapshot {
             last_failure_at_ms: None,
             last_failure: None,
             last_recovered_at_ms: None,
+            blocked_by_retention: false,
+            retention_held_files: 0,
         }
     }
 }
@@ -289,6 +293,10 @@ impl StorageSafetyHealthRegistry {
                 snapshot.last_recovered_at_ms = Some(unix_time_ms());
             }
         }
+        if !evaluation.cleanup_required {
+            snapshot.blocked_by_retention = false;
+            snapshot.retention_held_files = 0;
+        }
     }
 
     pub fn cleanup_started(&self, reason: StorageCleanupReason) {
@@ -314,6 +322,10 @@ impl StorageSafetyHealthRegistry {
         snapshot.last_cleanup_ended_at_ms = Some(unix_time_ms());
         snapshot.last_cleanup_files_removed = files_removed;
         snapshot.last_cleanup_bytes_removed = bytes_removed;
+        if files_removed > 0 {
+            snapshot.blocked_by_retention = false;
+            snapshot.retention_held_files = 0;
+        }
         snapshot.recording_state = match snapshot.pressure {
             StoragePressure::Normal => StorageRecordingState::Active,
             StoragePressure::Warning | StoragePressure::Critical => StorageRecordingState::Degraded,
@@ -346,6 +358,15 @@ impl StorageSafetyHealthRegistry {
         snapshot.last_cleanup_ended_at_ms = Some(now);
         snapshot.last_failure_at_ms = Some(now);
         snapshot.last_failure = Some(error.chars().take(MAX_ERROR_CHARS).collect());
+    }
+
+    pub fn set_retention_block(&self, blocked: bool, held_files: u64) {
+        let mut snapshot = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snapshot.blocked_by_retention = blocked;
+        snapshot.retention_held_files = held_files;
     }
 
     pub fn recording_paused(&self) -> bool {

@@ -3677,6 +3677,7 @@ message HealthIssueSnapshot {
   optional string operational_event_id = 4;
   optional google.protobuf.Timestamp timeline_start = 5;
   optional google.protobuf.Timestamp timeline_end = 6;
+  optional string camera_id = 7;
 }
 
 message SystemHealthSnapshot {
@@ -3814,6 +3815,8 @@ message StorageSafetyHealthSnapshot {
   optional uint64 last_failure_at_ms = 19;
   optional string last_failure = 20;
   optional uint64 last_recovered_at_ms = 21;
+  bool blocked_by_retention = 22;
+  uint64 retention_held_files = 23;
 }
 
 message CatalogHealthSnapshot {

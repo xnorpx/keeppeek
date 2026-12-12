@@ -1075,3 +1075,33 @@ fn proactive_runway_honors_multi_gigabyte_warning_band_above_critical_floor() ->
     std::fs::remove_dir_all(&path)?;
     Ok(())
 }
+
+#[test]
+fn named_volume_disk_pressure_marks_blocked_by_retention_when_policies_hold_all_recordings()
+-> anyhow::Result<()> {
+    use crate::storage::retention::{Policy, Predicate, Rule};
+    use crate::storage::safety::StorageSafetyHealthRegistry;
+
+    let (root, catalog, manager) = shared_proactive_fixture()?;
+    let safety = StorageSafetyHealthRegistry::default();
+    manager.attach_safety_health(safety.clone());
+    let (held, _) = recording(&manager, &catalog, 1000, true)?;
+    let policy = Policy::new(vec![Rule::new(
+        "continuous",
+        i64::MAX as u64 - 1100,
+        Predicate::Continuous,
+    )?])?;
+    catalog.handle().commit_retention(&held.id, 1, &policy)?;
+
+    manager.set_simulated_available_bytes(Some(PROACTIVE_TEST_AVAILABLE_BYTES));
+    assert!(manager.collect_priority_retirements().is_empty());
+
+    let snap = safety.snapshot();
+    assert!(snap.blocked_by_retention);
+    assert_eq!(snap.retention_held_files, 1);
+
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

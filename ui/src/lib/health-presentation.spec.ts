@@ -153,4 +153,13 @@ describe('health presentation', () => {
 			} as unknown as ServerHealthResponse)
 		).toBe('0.4.2+3');
 	});
+
+	it('resolves camera findings via structured camera_id even when scope is generic', () => {
+		const target = camera({ id: 'front-door', name: 'Front Door', state: 'degraded' });
+		const findings = rankHealthFindings({
+			cameras: [target],
+			issues: [issue({ scope: 'camera', camera_id: 'front-door', message: 'Stream stalled' })]
+		});
+		expect(findings[0]?.camera).toBe(target);
+	});
 });

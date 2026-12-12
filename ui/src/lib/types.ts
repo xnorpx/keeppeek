@@ -1021,6 +1021,7 @@ export interface HealthIssue {
 	severity: 'critical' | 'warning' | 'info';
 	scope: string;
 	message: string;
+	camera_id?: string | null;
 	operational_event_id?: string | null;
 	timeline_start_ms?: number | null;
 	timeline_end_ms?: number | null;
@@ -1163,6 +1164,8 @@ export interface StorageSafetyHealth {
 	last_failure_at_ms: number | null;
 	last_failure: string | null;
 	last_recovered_at_ms: number | null;
+	blocked_by_retention?: boolean;
+	retention_held_files?: number;
 }
 
 export interface CatalogHealth {

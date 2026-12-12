@@ -108,6 +108,10 @@ export function runningVersion(health: ServerHealthResponse | null): string | nu
 }
 
 function cameraForIssue(cameras: readonly CameraHealth[], issue: HealthIssue): CameraHealth | null {
+	if (issue.camera_id) {
+		const byId = cameras.find((camera) => camera.id === issue.camera_id);
+		if (byId) return byId;
+	}
 	return (
 		cameras.find(
 			(camera) =>

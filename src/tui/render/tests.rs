@@ -293,6 +293,7 @@ fn renderer_canary_strips_terminal_escapes_and_registered_secrets() {
             severity: "critical\x1b[2J".into(),
             scope: "rtsp://admin:top-secret-canary-42@192.0.2.5/live".into(),
             message: "top-secret-\x1b[31mcanary-42\x1b]0;pwn\x07 failed".into(),
+            camera_id: None,
             operational_event_id: None,
             timeline_start_ms: None,
             timeline_end_ms: None,

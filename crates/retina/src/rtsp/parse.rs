@@ -146,6 +146,10 @@ fn head_exceeds_size_limit<'i, I: Input<'i>>(input: &I, max_head_bytes: usize) -
         if input.byte_at(start) == b'$' {
             return false;
         }
+        if input.byte_at(start) == b'\n' {
+            start += 1;
+            continue;
+        }
         if input.byte_at(start) != b'\r' {
             return line_exceeds_size_limit(input, start, max_head_bytes.saturating_sub(start));
         }
@@ -300,8 +304,12 @@ impl Parser {
     ) -> Result<Step<'i, I>, FeedError> {
         // Step over blank lines between messages so `msg_start_pos` points at the
         // first byte of the message itself.
-        while input.len() >= 2 && input.peek_byte() == Some(b'\r') && input.byte_at(1) == b'\n' {
-            input.advance(2);
+        while !input.is_empty() {
+            match input.peek_byte() {
+                Some(b'\n') => input.advance(1),
+                Some(b'\r') if input.len() >= 2 && input.byte_at(1) == b'\n' => input.advance(2),
+                _ => break,
+            }
         }
         self.msg_start_pos = start_pos + (initial_len - input.len()) as u64;
         let checkpoint = *input;
@@ -393,6 +401,10 @@ impl Parser {
             return Err(invalid("message-too-large"));
         }
         pending.extend_from_slice(&input.next_slice(end + 1).to_cow());
+        if pending == b"\r\n" {
+            self.state = ParserState::Idle;
+            return Ok(Step::Continue);
+        }
         let mut complete = Contiguous::new(&pending, false);
         let msg = match parse_head(&mut complete)? {
             Some(msg @ (Message::Request(_) | Message::Response(_))) => msg,
@@ -563,6 +575,9 @@ fn first_line_frame<'i, I: Input<'i>>(
             if input.len() < 2 {
                 return Err(incomplete_or_invalid(input));
             }
+            if input.byte_at(1) == b'$' {
+                return embedded_frame(input, max_text_bytes);
+            }
             Err(FeedError::invalid())
         }
         Some(_) => embedded_frame(input, max_text_bytes),
@@ -578,45 +593,50 @@ fn embedded_frame<'i, I: Input<'i>>(
     input: &I,
     max_text_bytes: usize,
 ) -> Result<Option<(usize, u8, u16)>, FeedError> {
-    let Some(at) = input.find_bytes2(b'$', b'\n') else {
-        return Ok(None);
-    };
-    if input.byte_at(at) != b'$' {
-        return Ok(None);
-    }
-    if input.len() < at + 2 {
+    let mut slice = *input;
+    let mut offset = 0usize;
+    while let Some(rel) = slice.find_bytes2(b'$', b'\n') {
+        if slice.byte_at(rel) != b'$' {
+            return Ok(None);
+        }
+        let at = offset + rel;
+        if input.len() < at + 2 {
+            if at > max_text_bytes {
+                return Err(invalid("message-too-large"));
+            }
+            return if input.is_partial() {
+                Err(FeedError::Incomplete(None))
+            } else {
+                Ok(None)
+            };
+        }
+        let channel_id = input.byte_at(at + 1);
+        if channel_id >= 0x20 || matches!(channel_id, b'\t' | b'\n' | b'\r') {
+            slice.advance(rel + 1);
+            offset = at + 1;
+            continue;
+        }
         if at > max_text_bytes {
             return Err(invalid("message-too-large"));
         }
-        return if input.is_partial() {
-            Err(FeedError::Incomplete(None))
-        } else {
-            Ok(None)
-        };
+        if input.len() < at + 4 {
+            return if input.is_partial() {
+                Err(FeedError::Incomplete(None))
+            } else {
+                Ok(None)
+            };
+        }
+        let body_len = u16::from(input.byte_at(at + 2)) << 8 | u16::from(input.byte_at(at + 3));
+        if input.len() < at + 4 + usize::from(body_len) {
+            return if input.is_partial() {
+                Err(FeedError::Incomplete(None))
+            } else {
+                Ok(None)
+            };
+        }
+        return Ok(Some((at, channel_id, body_len)));
     }
-    let channel_id = input.byte_at(at + 1);
-    if channel_id >= 0x20 || matches!(channel_id, b'\t' | b'\n' | b'\r') {
-        return Ok(None);
-    }
-    if at > max_text_bytes {
-        return Err(invalid("message-too-large"));
-    }
-    if input.len() < at + 4 {
-        return if input.is_partial() {
-            Err(FeedError::Incomplete(None))
-        } else {
-            Ok(None)
-        };
-    }
-    let body_len = u16::from(input.byte_at(at + 2)) << 8 | u16::from(input.byte_at(at + 3));
-    if input.len() < at + 4 + usize::from(body_len) {
-        return if input.is_partial() {
-            Err(FeedError::Incomplete(None))
-        } else {
-            Ok(None)
-        };
-    }
-    Ok(Some((at, channel_id, body_len)))
+    Ok(None)
 }
 
 /// Parses the rest of a header line split by an embedded frame, together with `pending`.
@@ -1388,5 +1408,40 @@ pub(crate) mod tests {
             parser.feed(&mut input),
             Err(FeedError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn tolerates_bare_lf_split_crlf_and_literal_dollar_before_embedded_frame() {
+        // 1. Bare LF between interleaved frame and response.
+        let mut data = rtp_frame(16, b"\x01\x02");
+        data.extend_from_slice(b"\nRTSP/1.0 200 OK\r\nCSeq: 1\r\nPublic: OPTIONS\r\n\r\n");
+        let mut parser = Parser::builder().max_message_size(128).build();
+        let mut input = Split::new(&data, &[], false);
+        assert_eq!(
+            messages(&mut parser, &mut input),
+            &["data 0 16", "response 1 OPTIONS"]
+        );
+
+        // 2. Blank CRLF split by an interleaved RTP frame.
+        let mut split_crlf = b"\r".to_vec();
+        split_crlf.extend(rtp_frame(16, b"\x03\x04"));
+        split_crlf.extend_from_slice(b"\nRTSP/1.0 200 OK\r\nCSeq: 2\r\nPublic: OPTIONS\r\n\r\n");
+        let mut parser = Parser::default();
+        let mut input = Split::new(&split_crlf, &[], false);
+        assert_eq!(
+            messages(&mut parser, &mut input),
+            &["data 0 16", "response 2 OPTIONS"]
+        );
+
+        // 3. Literal '$' in header line followed by an embedded RTP frame on the same line.
+        let mut literal_dollar = b"RTSP/1.0 200 OK\r\nCSeq: 3\r\nPublic: price$9".to_vec();
+        literal_dollar.extend(rtp_frame(16, b"\x05\x06"));
+        literal_dollar.extend_from_slice(b"\r\n\r\n");
+        let mut parser = Parser::default();
+        let mut input = Split::new(&literal_dollar, &[], false);
+        assert_eq!(
+            messages(&mut parser, &mut input),
+            &["data 0 16", "response 3 price$9"]
+        );
     }
 }

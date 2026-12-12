@@ -417,6 +417,7 @@ enum KeepaliveState {
         cseq: u32,
         retried_auth: bool,
         response_deadline: Option<Instant>,
+        saw_media: bool,
     },
 }
 
@@ -989,6 +990,7 @@ impl RtspClient {
                     return Ok(());
                 }
                 let items = self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
+                self.note_playing_media();
                 for item in items {
                     self.outputs
                         .push_back(Output::Event(Event::CodecItem(item)));
@@ -1005,6 +1007,12 @@ impl RtspClient {
                         retried_auth,
                         response,
                     );
+                }
+                if response.status_code == msg::StatusCode::SESSION_NOT_FOUND {
+                    self.fail_playing_connection(connection);
+                    return Err(CoreError::UnexpectedResponse(
+                        "RTSP OPTIONS keepalive returned 454".to_string(),
+                    ));
                 }
                 self.outputs.push_back(Output::Event(Event::Message {
                     connection,
@@ -1115,6 +1123,7 @@ impl RtspClient {
                 cseq,
                 retried_auth,
                 response_deadline: None,
+                saw_media: false,
             },
             pending_writes: prev_pending_writes + 1,
         };
@@ -1125,6 +1134,16 @@ impl RtspClient {
         self.outputs
             .push_back(Output::TcpTransmit { connection, data });
         Ok(())
+    }
+
+    const fn note_playing_media(&mut self) {
+        if let Phase::Playing {
+            keepalive: KeepaliveState::AwaitingResponse { saw_media, .. },
+            ..
+        } = &mut self.phase
+        {
+            *saw_media = true;
+        }
     }
 
     fn fail_playing_connection(&mut self, connection: TcpConnectionId) {
@@ -1247,7 +1266,9 @@ impl RtspClient {
         if !matches!(&self.phase, Phase::Playing { .. }) {
             return Ok(());
         }
-        self.handle_playing_udp_data(time, stream_id, kind, Bytes::copy_from_slice(data))
+        self.handle_playing_udp_data(time, stream_id, kind, Bytes::copy_from_slice(data))?;
+        self.note_playing_media();
+        Ok(())
     }
 
     fn handle_playing_udp_data(
@@ -1859,6 +1880,26 @@ impl RtspClient {
                 }
                 Ok(())
             }
+            Phase::Playing {
+                connection,
+                keepalive:
+                    KeepaliveState::AwaitingResponse {
+                        cseq,
+                        response_deadline: Some(deadline),
+                        saw_media,
+                        ..
+                    },
+                ..
+            } => {
+                self.handle_keepalive_timeout(
+                    time.monotonic,
+                    *connection,
+                    *cseq,
+                    *deadline,
+                    *saw_media,
+                );
+                Ok(())
+            }
             Phase::AwaitingDescribeResponse {
                 connection,
                 cseq,
@@ -1876,16 +1917,6 @@ impl RtspClient {
                 cseq,
                 deadline,
                 ..
-            }
-            | Phase::Playing {
-                connection,
-                keepalive:
-                    KeepaliveState::AwaitingResponse {
-                        cseq,
-                        response_deadline: Some(deadline),
-                        ..
-                    },
-                ..
             } => {
                 if time.monotonic < *deadline {
                     return Ok(());
@@ -1902,6 +1933,37 @@ impl RtspClient {
             }
             _ => Ok(()),
         }
+    }
+
+    fn handle_keepalive_timeout(
+        &mut self,
+        now: Instant,
+        connection: TcpConnectionId,
+        cseq: u32,
+        deadline: Instant,
+        saw_media: bool,
+    ) {
+        if now < deadline {
+            return;
+        }
+        if saw_media {
+            log::debug!(
+                "rtsp keepalive timeout ignored while media active conn={} cseq={cseq}",
+                connection.get()
+            );
+            let next_send = now + keepalive_interval(self.session.as_ref());
+            if let Phase::Playing { keepalive, .. } = &mut self.phase {
+                // ponytail: dead sessions still fail on the next keepalive timeout or media idle watchdog once traffic stops.
+                *keepalive = KeepaliveState::Scheduled { next_send };
+            }
+            return;
+        }
+        self.pending_udp.clear();
+        log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
+        self.phase = Phase::Failed;
+        self.outputs
+            .push_back(Output::Event(Event::RequestTimedOut { connection, cseq }));
+        self.outputs.push_back(Output::CloseTcp { connection });
     }
 
     const fn deadline(&self) -> Option<Instant> {
@@ -4198,6 +4260,71 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidState(_)));
+        assert_eq!(client.state(), ClientState::Failed);
+        assert!(matches!(
+            client.poll_output(),
+            Output::CloseTcp { connection: actual } if actual == connection
+        ));
+    }
+
+    #[test]
+    fn playing_keepalive_timeout_reschedules_while_media_is_active_and_fails_on_late_454() {
+        let setup = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: abc;timeout=20\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=4cacc3d1;mode=\"play\"\r\n\r\n";
+        let (mut client, connection, start) =
+            playing_client_with_setup(ClientOptions::default(), setup);
+        let _ = client.poll_output();
+
+        let ka_time = Duration::from_secs(10) + Duration::from_millis(9);
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, ka_time),
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let write_done = ka_time + Duration::from_millis(1);
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, write_done),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+
+        // Interleaved RTP packet arrives while awaiting keepalive response.
+        let rtp_pkt = [
+            b'$', 0x00, 0x00, 14, 0x80, 96, 0x5e, 0x28, 0, 0, 0, 1, 0x4c, 0xac, 0xc3, 0xd1, 0x65,
+            0x00,
+        ];
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, write_done + Duration::from_millis(100)),
+                connection,
+                data: &rtp_pkt,
+            })
+            .unwrap();
+        while !matches!(client.poll_output(), Output::Timeout(_)) {}
+
+        let timeout_at = write_done + DEFAULT_RESPONSE_TIMEOUT;
+        client
+            .handle_input(Input::Timeout {
+                time: time(start, timeout_at),
+            })
+            .unwrap();
+        assert_eq!(client.state(), ClientState::Playing);
+        assert!(matches!(
+            client.poll_output(),
+            Output::Timeout(Some(deadline)) if deadline == start + timeout_at + Duration::from_secs(10)
+        ));
+
+        // Late 454 Session Not Found after rescheduling must still fail immediately.
+        let err = client
+            .handle_input(Input::TcpData {
+                time: time(start, timeout_at + Duration::from_millis(5)),
+                connection,
+                data: b"RTSP/1.0 454 Session Not Found\r\nCSeq: 4\r\n\r\n",
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("454"), "{err}");
         assert_eq!(client.state(), ClientState::Failed);
         assert!(matches!(
             client.poll_output(),
