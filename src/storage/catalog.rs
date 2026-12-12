@@ -2949,49 +2949,133 @@ fn run_location_read_catalog(connection: turso::Connection, rx: Receiver<Locatio
     }
 }
 
+const LEGACY_UNFINALIZED_BACKFILL_SQL: &str = "SELECT r.id, r.path, r.finalized, r.cleanup_pending,
+        EXISTS (
+            SELECT 1
+            FROM recording_fragments AS f
+            LEFT JOIN recording_keyframes AS k
+                ON k.recording_id = f.recording_id
+               AND k.fragment_sequence = f.sequence
+            WHERE f.recording_id = r.id AND k.recording_id IS NULL
+        ),
+        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
+        r.finalized_at_ms IS NULL
+            OR r.ended_at_ms IS NULL
+            OR r.file_bytes IS NULL
+            OR r.file_bytes <= 0
+            OR r.file_identity IS NULL,
+        r.started_at_ms
+    FROM recording_files AS r INDEXED BY recording_files_unfinalized_active
+    WHERE r.finalized = 0
+      AND r.cleanup_pending = 0
+      AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+      AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id = r.id)
+      AND NOT EXISTS (SELECT 1 FROM archive_replicas a WHERE a.kind = 'recording' AND a.recording_id = r.id AND (a.state IN ('ready', 'deleting') OR a.local_evicted != 0))
+      AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled')";
+
+const LEGACY_INCOMPLETE_METADATA_BACKFILL_SQL: &str = "SELECT r.id, r.path, r.finalized, r.cleanup_pending,
+        EXISTS (
+            SELECT 1
+            FROM recording_fragments AS f
+            LEFT JOIN recording_keyframes AS k
+                ON k.recording_id = f.recording_id
+               AND k.fragment_sequence = f.sequence
+            WHERE f.recording_id = r.id AND k.recording_id IS NULL
+        ),
+        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
+        r.finalized_at_ms IS NULL
+            OR r.ended_at_ms IS NULL
+            OR r.file_bytes IS NULL
+            OR r.file_bytes <= 0
+            OR r.file_identity IS NULL,
+        r.started_at_ms
+    FROM recording_files AS r INDEXED BY recording_files_incomplete_metadata
+    WHERE r.finalized = 1
+      AND r.cleanup_pending = 0
+      AND (
+          r.finalized_at_ms IS NULL
+          OR r.ended_at_ms IS NULL
+          OR r.file_bytes IS NULL
+          OR r.file_bytes <= 0
+          OR r.file_identity IS NULL
+      )
+      AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+      AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id = r.id)
+      AND NOT EXISTS (SELECT 1 FROM archive_replicas a WHERE a.kind = 'recording' AND a.recording_id = r.id AND (a.state IN ('ready', 'deleting') OR a.local_evicted != 0))
+      AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled')";
+
+const LEGACY_KEYFRAME_BACKFILL_SQL: &str = "SELECT r.id, r.path, r.finalized, r.cleanup_pending,
+        EXISTS (
+            SELECT 1
+            FROM recording_fragments AS f
+            LEFT JOIN recording_keyframes AS k
+                ON k.recording_id = f.recording_id
+               AND k.fragment_sequence = f.sequence
+            WHERE f.recording_id = r.id AND k.recording_id IS NULL
+        ),
+        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
+        r.finalized_at_ms IS NULL
+            OR r.ended_at_ms IS NULL
+            OR r.file_bytes IS NULL
+            OR r.file_bytes <= 0
+            OR r.file_identity IS NULL,
+        r.started_at_ms
+    FROM recording_keyframe_backfill_pending AS p
+    CROSS JOIN recording_files AS r ON r.id = p.recording_id
+    WHERE p.recording_id >= ''
+      AND r.finalized = 1
+      AND r.cleanup_pending = 0
+      AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+      AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id = r.id)
+      AND NOT EXISTS (SELECT 1 FROM archive_replicas a WHERE a.kind = 'recording' AND a.recording_id = r.id AND (a.state IN ('ready', 'deleting') OR a.local_evicted != 0))
+      AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled')";
+
+async fn collect_legacy_backfill_arm(
+    connection: &turso::Connection,
+    sql: &'static str,
+    seen: &mut std::collections::HashSet<String>,
+    recordings: &mut Vec<(i64, LegacyRecording)>,
+) -> anyhow::Result<()> {
+    let mut rows = query_cached(connection, sql, ()).await?;
+    while let Some(row) = rows.next().await? {
+        let id = row.get::<String>(0)?;
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        recordings.push((
+            row.get::<i64>(7)?,
+            LegacyRecording {
+                id,
+                path: PathBuf::from(row.get::<String>(1)?),
+                finalized: row.get::<i64>(2)? != 0,
+                cleanup_pending: row.get::<i64>(3)? != 0,
+                needs_keyframe_backfill: row.get::<i64>(4)? != 0,
+                needs_finalization_refresh: row.get::<i64>(5)? != 0,
+                needs_file_metadata_refresh: row.get::<i64>(6)? != 0,
+            },
+        ));
+    }
+    Ok(())
+}
+
 async fn legacy_recordings_without_keyframes(
     connection: &turso::Connection,
 ) -> anyhow::Result<Vec<LegacyRecording>> {
-    let mut rows = connection
-        .query(
-                        "SELECT r.id, r.path, r.finalized, r.cleanup_pending,
-                                        EXISTS (
-                                                SELECT 1
-                                                FROM recording_fragments AS f
-                                                LEFT JOIN recording_keyframes AS k
-                                                    ON k.recording_id = f.recording_id
-                                                 AND k.fragment_sequence = f.sequence
-                                                WHERE f.recording_id = r.id AND k.recording_id IS NULL
-                                        ),
-                                        r.finalized_at_ms IS NULL OR r.ended_at_ms IS NULL,
-                                        r.finalized_at_ms IS NULL
-                                            OR r.ended_at_ms IS NULL
-                                            OR r.file_bytes IS NULL
-                                            OR r.file_bytes <= 0
-                                            OR r.file_identity IS NULL
-             FROM recording_files AS r
-             WHERE NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND NOT EXISTS (SELECT 1 FROM legacy_recording_relocations m WHERE m.id=r.id)
-               AND NOT EXISTS (SELECT 1 FROM archive_replicas a WHERE a.kind='recording' AND a.recording_id=r.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
-               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations
-                   WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled')
-             ORDER BY r.started_at_ms, r.id",
-            (),
-        )
-        .await?;
+    let mut seen = std::collections::HashSet::new();
     let mut recordings = Vec::new();
-    while let Some(row) = rows.next().await? {
-        recordings.push(LegacyRecording {
-            id: row.get(0)?,
-            path: PathBuf::from(row.get::<String>(1)?),
-            finalized: row.get::<i64>(2)? != 0,
-            cleanup_pending: row.get::<i64>(3)? != 0,
-            needs_keyframe_backfill: row.get::<i64>(4)? != 0,
-            needs_finalization_refresh: row.get::<i64>(5)? != 0,
-            needs_file_metadata_refresh: row.get::<i64>(6)? != 0,
-        });
+    for sql in [
+        LEGACY_UNFINALIZED_BACKFILL_SQL,
+        LEGACY_INCOMPLETE_METADATA_BACKFILL_SQL,
+        LEGACY_KEYFRAME_BACKFILL_SQL,
+    ] {
+        collect_legacy_backfill_arm(connection, sql, &mut seen, &mut recordings).await?;
     }
-    Ok(recordings)
+    recordings.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.id.cmp(&right.1.id))
+    });
+    Ok(recordings.into_iter().map(|(_, item)| item).collect())
 }
 
 fn backfill_legacy_recordings(
@@ -3193,6 +3277,20 @@ async fn insert_backfilled_keyframes(
             rebuild_recording_coverage(connection, recording_id).await?;
             bump_catalog_revision(connection).await?;
         }
+        connection
+            .execute(
+                "DELETE FROM recording_keyframe_backfill_pending
+                 WHERE recording_id = ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM recording_fragments AS f
+                       LEFT JOIN recording_keyframes AS k
+                         ON k.recording_id = f.recording_id
+                        AND k.fragment_sequence = f.sequence
+                       WHERE f.recording_id = ?1 AND k.recording_id IS NULL
+                   )",
+                turso::params![recording_id],
+            )
+            .await?;
         anyhow::Ok(())
     }
     .await;
@@ -3983,7 +4081,28 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  ON recording_files(finalized, protected, cleanup_pending, started_at_ms);
              CREATE INDEX IF NOT EXISTS recording_files_finalized_identity
                  ON recording_files(COALESCE(file_identity, 'path:' || path), file_bytes)
-                 WHERE finalized = 1;",
+                 WHERE finalized = 1;
+             CREATE INDEX IF NOT EXISTS recording_files_unfinalized_active
+                 ON recording_files(finalized, cleanup_pending, started_at_ms, id)
+                 WHERE finalized = 0 AND cleanup_pending = 0;
+             CREATE INDEX IF NOT EXISTS recording_files_incomplete_metadata
+                 ON recording_files(finalized, cleanup_pending, started_at_ms, id)
+                 WHERE finalized = 1 AND cleanup_pending = 0
+                   AND (
+                       finalized_at_ms IS NULL
+                       OR ended_at_ms IS NULL
+                       OR file_bytes IS NULL
+                       OR file_bytes <= 0
+                       OR file_identity IS NULL
+                   );
+             CREATE TABLE IF NOT EXISTS recording_keyframe_backfill_pending (
+                 recording_id TEXT PRIMARY KEY REFERENCES recording_files(id) ON DELETE CASCADE
+             );
+             CREATE TRIGGER IF NOT EXISTS recording_keyframe_backfill_pending_delete
+             AFTER DELETE ON recording_files
+             BEGIN
+                 DELETE FROM recording_keyframe_backfill_pending WHERE recording_id = OLD.id;
+             END;",
         )
         .await?;
     backfill_max_event_span(connection).await?;
@@ -3996,6 +4115,7 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
     initialize_operational_schema(connection).await?;
     archive::initialize(connection).await?;
     relocation::initialize(connection).await?;
+    seed_keyframe_backfill_pending(connection).await?;
     analytics::initialize(connection).await?;
     Ok(())
 }
@@ -4143,6 +4263,59 @@ async fn prepare_catalog(
     };
     let legacy = prepare_legacy_backfill(connection).await?;
     Ok((legacy, semantic_available))
+}
+
+async fn seed_keyframe_backfill_pending(connection: &turso::Connection) -> anyhow::Result<()> {
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        let applied = connection
+            .query(
+                "SELECT 1 FROM catalog_schema_migrations WHERE version = 6",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !applied {
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO recording_keyframe_backfill_pending (recording_id)
+                     SELECT r.id
+                     FROM recording_files AS r
+                     WHERE r.finalized = 1 AND r.cleanup_pending = 0
+                       AND NOT EXISTS (
+                           SELECT 1 FROM storage_volume_allocations
+                           WHERE kind = 'recording' AND object_id = r.id AND state != 'cancelled'
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM recording_fragments AS f
+                           LEFT JOIN recording_keyframes AS k
+                             ON k.recording_id = f.recording_id
+                            AND k.fragment_sequence = f.sequence
+                           WHERE f.recording_id = r.id AND k.recording_id IS NULL
+                       )",
+                    (),
+                )
+                .await?;
+            connection
+                .execute(
+                    "INSERT INTO catalog_schema_migrations (version, applied_at_ms)
+                     VALUES (6, CAST(unixepoch('subsec') * 1000 AS INTEGER))",
+                    (),
+                )
+                .await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK").await;
+            Err(error)
+        }
+    }
 }
 
 async fn prepare_legacy_backfill(
@@ -4639,7 +4812,7 @@ const INSERT_KEYFRAME_SQL: &str = "INSERT INTO recording_keyframes (
      recording_id, fragment_sequence, byte_offset, byte_len
  ) VALUES (?1, ?2, ?3, ?4)";
 
-async fn insert_fragment(
+async fn insert_fragment_row(
     connection: &turso::Connection,
     fragment: CatalogFragment,
 ) -> anyhow::Result<()> {
@@ -4655,6 +4828,26 @@ async fn insert_fragment(
             to_i64(fragment.byte_len, "fragment byte length")?,
             i64::from(fragment.random_access),
         ],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn insert_fragment(
+    connection: &turso::Connection,
+    fragment: CatalogFragment,
+) -> anyhow::Result<()> {
+    let recording_id = fragment.recording_id.clone();
+    insert_fragment_row(connection, fragment).await?;
+    execute_cached(
+        connection,
+        "INSERT OR IGNORE INTO recording_keyframe_backfill_pending (recording_id)
+         SELECT ?1
+         WHERE NOT EXISTS (
+             SELECT 1 FROM storage_volume_allocations
+             WHERE kind = 'recording' AND object_id = ?1 AND state != 'cancelled'
+         )",
+        [recording_id],
     )
     .await?;
     Ok(())
@@ -4783,7 +4976,7 @@ async fn insert_batch_items(
         let sequence = fragment.sequence;
         let start_ms = fragment.start_ms;
         let duration_ms = to_i64(fragment.duration_ms, "fragment duration")?;
-        insert_fragment(connection, fragment).await?;
+        insert_fragment_row(connection, fragment).await?;
         execute_cached(
             connection,
             INSERT_KEYFRAME_SQL,
@@ -12807,7 +13000,7 @@ mod turso_profile_tests {
                 6,
             )
         );
-        let query_cases: [(&str, &str); 18] = [
+        let query_cases: [(&str, &str); 21] = [
             ("reconcile_events", RECONCILE_EVENTS_SQL),
             (
                 "reconcile_keyframes_for_event",
@@ -12838,6 +13031,15 @@ mod turso_profile_tests {
             ("media_fragments_range", MEDIA_FRAGMENTS_RANGE_SQL),
             ("lookup", locations::LOOKUP_SQL),
             ("file_stats_fast", FILE_CATALOG_STATS_FAST_SQL),
+            (
+                "legacy_unfinalized_backfill",
+                LEGACY_UNFINALIZED_BACKFILL_SQL,
+            ),
+            (
+                "legacy_incomplete_metadata_backfill",
+                LEGACY_INCOMPLETE_METADATA_BACKFILL_SQL,
+            ),
+            ("legacy_keyframe_backfill", LEGACY_KEYFRAME_BACKFILL_SQL),
         ];
         for (label, sql) in query_cases {
             let scans = inspect_explain_query_plan(&conn, label, sql);
@@ -12862,6 +13064,9 @@ mod turso_profile_tests {
                     | "media_fragments_range"
                     | "lookup"
                     | "file_stats_fast"
+                    | "legacy_unfinalized_backfill"
+                    | "legacy_incomplete_metadata_backfill"
+                    | "legacy_keyframe_backfill"
             ) {
                 assert!(
                     scans.is_empty(),
@@ -14657,6 +14862,208 @@ mod turso_profile_tests {
         });
         drop(conn);
         drop(lease);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_recordings_without_keyframes_uses_indexed_arms_and_skips_complete_rows() {
+        let root = tests::test_dir("qa2-perf-legacy-backfill-indexed");
+        let complete_path = root.join("complete.mp4");
+        let missing_kf_path = root.join("missing-kf.mp4");
+        let unfinalized_path = root.join("unfinalized.mp4.active");
+        std::fs::write(&complete_path, [1, 2, 3, 4]).unwrap();
+        std::fs::write(&missing_kf_path, [1, 2, 3, 4]).unwrap();
+        std::fs::write(&unfinalized_path, [1, 2, 3, 4]).unwrap();
+        let db_path = root.join("catalog.db");
+        let catalog = RecordingCatalog::open(&db_path).unwrap();
+        let handle = catalog.handle();
+        for (id, started, finalized, path) in [
+            ("complete", 1_000, true, &complete_path),
+            ("missing-kf", 2_000, true, &missing_kf_path),
+            ("unfinalized", 3_000, false, &unfinalized_path),
+        ] {
+            handle
+                .upsert_recording(CatalogRecording {
+                    id: id.to_owned(),
+                    stream_id: "front/main".to_owned(),
+                    source_id: Some("front".to_owned()),
+                    logical_stream_id: Some("main".to_owned()),
+                    started_at_ms: started,
+                    ended_at_ms: Some(started + 1_000),
+                    path: path.to_string_lossy().into_owned(),
+                    init_offset: 0,
+                    init_len: 4,
+                    finalized,
+                })
+                .unwrap();
+        }
+        handle
+            .insert_fragment_with_keyframe(
+                CatalogFragment {
+                    recording_id: "complete".to_owned(),
+                    sequence: 1,
+                    start_ms: 1_000,
+                    duration_ms: 1_000,
+                    byte_offset: 4,
+                    byte_len: 8,
+                    random_access: true,
+                },
+                CatalogKeyframe {
+                    recording_id: "complete".to_owned(),
+                    fragment_sequence: 1,
+                    byte_offset: 4,
+                    byte_len: 8,
+                },
+            )
+            .unwrap();
+        handle
+            .update_recording_path("complete", &complete_path, true)
+            .unwrap();
+        handle
+            .insert_fragment(CatalogFragment {
+                recording_id: "missing-kf".to_owned(),
+                sequence: 1,
+                start_ms: 2_000,
+                duration_ms: 1_000,
+                byte_offset: 4,
+                byte_len: 8,
+                random_access: true,
+            })
+            .unwrap();
+        drop(handle);
+        catalog.shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            for (label, sql) in [
+                (
+                    "legacy_unfinalized_backfill",
+                    LEGACY_UNFINALIZED_BACKFILL_SQL,
+                ),
+                (
+                    "legacy_incomplete_metadata_backfill",
+                    LEGACY_INCOMPLETE_METADATA_BACKFILL_SQL,
+                ),
+                ("legacy_keyframe_backfill", LEGACY_KEYFRAME_BACKFILL_SQL),
+            ] {
+                let scans = inspect_explain_query_plan(&conn, label, sql);
+                assert!(scans.is_empty(), "unexpected scan in {label}: {scans:?}");
+            }
+            let legacy = legacy_recordings_without_keyframes(&conn).await.unwrap();
+            let ids = legacy
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, vec!["missing-kf", "unfinalized"]);
+            assert!(legacy[0].needs_keyframe_backfill);
+            assert!(!legacy[1].finalized);
+        });
+        drop(conn);
+        drop(lease);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run explicitly"]
+    fn legacy_recordings_startup_scan_benchmark() {
+        let root = tests::test_dir("qa2-perf-startup-scan");
+        let db_path = root.join("catalog.db");
+        RecordingCatalog::open(&db_path).unwrap().shutdown();
+
+        let mut lease = authority::Lease::acquire(&db_path).unwrap();
+        let conn = lease.connect().unwrap();
+        pollster::block_on(async {
+            configure_connection(&conn, WRITER_CACHE_SIZE_KIB)
+                .await
+                .unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+            conn.execute(
+                "INSERT INTO storage_volume_bindings(id,generation,root,filesystem,root_identity,writable,minimum_free_bytes)
+                 VALUES('v1',1,'/tmp/v1','ntfs','fs1',1,0)",
+                (),
+            )
+            .await
+            .unwrap();
+
+            let mut ins_rf = conn
+                .prepare("INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes,file_identity) VALUES (?1,'s1/main','s1','main',?2,?3,?4,0,100,1,?3,1000,?5)")
+                .await
+                .unwrap();
+            let mut ins_frag = conn
+                .prepare("INSERT INTO recording_fragments(recording_id,sequence,start_ms,duration_ms,byte_offset,byte_len,random_access) VALUES (?1,1,?2,1000,100,900,1)")
+                .await
+                .unwrap();
+            let mut ins_kf = conn
+                .prepare("INSERT INTO recording_keyframes(recording_id,fragment_sequence,byte_offset,byte_len) VALUES (?1,1,100,900)")
+                .await
+                .unwrap();
+            let mut ins_alloc = conn
+                .prepare("INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state,materialized_bytes,file_identity) VALUES (?1,'recording',?2,'v1',1,?3,?4,1000,1000,'published',1000,?5)")
+                .await
+                .unwrap();
+            let mut ins_cov = conn
+                .prepare("INSERT INTO recording_coverage_files(recording_id,stream_id,source_id,logical_stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES (?1,'s1/main','s1','main',1,900,1000,1)")
+                .await
+                .unwrap();
+
+            for i in 0..20_000_i64 {
+                let id = format!("rec-{i:06}");
+                let start = 1_700_000_000_000 + i * 1_000;
+                let end = start + 1_000;
+                let path = format!("/tmp/v1/f{i:06}.mp4");
+                let key = format!("f{i:06}.mp4");
+                let fid = format!("fid-{i:06}");
+                let op = format!("op-{i:06}");
+                ins_rf
+                    .execute(turso::params![
+                        id.as_str(),
+                        start,
+                        end,
+                        path.as_str(),
+                        fid.as_str()
+                    ])
+                    .await
+                    .unwrap();
+                ins_frag
+                    .execute(turso::params![id.as_str(), start])
+                    .await
+                    .unwrap();
+                ins_kf.execute(turso::params![id.as_str()]).await.unwrap();
+                ins_alloc
+                    .execute(turso::params![
+                        op.as_str(),
+                        id.as_str(),
+                        key.as_str(),
+                        path.as_str(),
+                        fid.as_str()
+                    ])
+                    .await
+                    .unwrap();
+                ins_cov.execute(turso::params![id.as_str()]).await.unwrap();
+            }
+            drop((ins_rf, ins_frag, ins_kf, ins_alloc, ins_cov));
+            conn.execute_batch("COMMIT").await.unwrap();
+
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                let legacy = legacy_recordings_without_keyframes(&conn).await.unwrap();
+                assert!(legacy.is_empty());
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("TIMING legacy_recordings_without_keyframes (20k rows): {times:.2?}");
+        });
+        drop(conn);
+        drop(lease);
+
+        let open_t0 = Instant::now();
+        let reopened = RecordingCatalog::open(&db_path).unwrap();
+        println!(
+            "TIMING RecordingCatalog::open (20k rows): {:.2} ms",
+            open_t0.elapsed().as_secs_f64() * 1000.0
+        );
+        reopened.shutdown();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
