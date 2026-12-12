@@ -21,7 +21,7 @@
 //! Glossary:
 //!
 //! - A websocket stream is made of multiple *messages*.
-//! - Each message is made of one or more *frames*. See https://tools.ietf.org/html/rfc6455#section-5.4.
+//! - Each message is made of one or more *frames*. See <https://tools.ietf.org/html/rfc6455#section-5.4>.
 //! - Each frame can be received progressively, where each packet is an `Element` object (below).
 
 /// A websocket element decoded from the data given to `StateMachine::feed`.

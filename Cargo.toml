@@ -349,7 +349,7 @@ use_self = "deny"
 
 [profile.dev]
 # https://doc.rust-lang.org/cargo/reference/profiles.html#dev
-# Basic optimization keeps macOS debug __eh_frame sections within ld's 16 MiB compact unwind limit.
+# Optimization level 1 keeps macOS debug __eh_frame sections within ld's 16 MiB compact unwind limit.
 opt-level = 1
 # Line-tables-only reduces debug info size and speeds up linking.
 debug = "line-tables-only"

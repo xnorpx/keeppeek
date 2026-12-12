@@ -1,5 +1,5 @@
 //! Cumulative ingress statistics — all counters are monotonically increasing.
-//! Diff two [`IngressSnapshot`]s to compute rates over any window.
+//! Diff two `IngressSnapshot` values to compute rates over any window.
 
 use crate::{cameras::VideoEncoding, keeppeek::StreamKind};
 use hdrhistogram::Histogram;

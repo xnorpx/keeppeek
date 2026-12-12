@@ -70,6 +70,8 @@ jobs:
           tool: cargo-llvm-cov
       - uses: ./.github/actions/setup-ffmpeg
       - name: Generate Rust coverage
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: "0"
         run: |
           mkdir -p target/main-coverage/rust
           cargo llvm-cov --locked --workspace --lib --bins --tests --lcov --output-path target/main-coverage/rust/lcov.info

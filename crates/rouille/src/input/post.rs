@@ -67,7 +67,7 @@
 //! In order to receive a file sent with a `<form>`, you should use one of the provided structs
 //! that represent a file:
 //!
-//! - [`BufferedFile`](struct.BufferedFile.html), in which case the body of the file will be stored
+//! - [`BufferedFile`], in which case the body of the file will be stored
 //!   in memory.
 //!
 //! Example:

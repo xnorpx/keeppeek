@@ -9,7 +9,7 @@
 
 //! The rouille library is very easy to get started with.
 //!
-//! Listening to a port is done by calling the [`start_server`](fn.start_server.html) function:
+//! Listening to a port is done by calling the [`start_server`] function:
 //!
 //! ```no_run
 //! use rouille::Request;
@@ -24,11 +24,11 @@
 //! passed as second parameter is called. This closure must then return a
 //! [`Response`](struct.Response.html) that will be sent back to the client.
 //!
-//! See the documentation of [`start_server`](fn.start_server.html) for more details.
+//! See the documentation of [`start_server`] for more details.
 //!
 //! # Analyzing the request
 //!
-//! The parameter that the closure receives is a [`Request`](struct.Request.html) object that
+//! The parameter that the closure receives is a [`Request`] object that
 //! represents the request made by the client.
 //!
 //! The `Request` object itself provides some getters, but most advanced functionalities are
@@ -52,7 +52,7 @@
 //!
 //! In order to apply content encodings (including compression such as gzip or deflate), see
 //! the [content_encoding module](content_encoding/index.html), and specifically the
-//! [content_encoding::apply](content_encoding/fn.apply.html) function.
+//! [content_encoding::apply] function.
 
 #![deny(unsafe_code)]
 
