@@ -388,12 +388,13 @@ impl SharedWorkerState {
     }
 
     fn signal_restart(&self) {
-        let _guard = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.restart_requested.store(true, Ordering::Release);
-        self.changed.notify_all();
+        self.update(|snapshot| {
+            if snapshot.phase == ComponentPhase::Failed {
+                snapshot.phase = ComponentPhase::Starting;
+                snapshot.last_error = None;
+            }
+            self.restart_requested.store(true, Ordering::Release);
+        });
     }
 
     fn snapshot(&self) -> ComponentSnapshot {
@@ -732,6 +733,7 @@ fn run_component_loop(
     let mut immediate_restart_timestamps: VecDeque<Instant> = VecDeque::new();
     let mut control_tracker = ControlTracker::new();
     let mut launches: u64 = 0;
+    let mut recovering_from_failed = false;
 
     // This loop runs until a stop request or a terminal failure occurs; each iteration bounds one child lifecycle.
     while !shared.stop_requested.load(Ordering::Acquire) {
@@ -765,6 +767,7 @@ fn run_component_loop(
                     ) {
                         break;
                     }
+                    recovering_from_failed = true;
                     crash_timestamps.clear();
                     immediate_restart_timestamps.clear();
                     continue;
@@ -791,12 +794,14 @@ fn run_component_loop(
                 ) {
                     break;
                 }
+                recovering_from_failed = true;
                 crash_timestamps.clear();
                 immediate_restart_timestamps.clear();
                 continue;
             }
         };
-        if launches > 0 {
+        if launches > 0 || recovering_from_failed {
+            recovering_from_failed = false;
             shared.update(|snapshot| {
                 snapshot.restart_count = snapshot.restart_count.saturating_add(1);
             });
@@ -835,6 +840,7 @@ fn run_component_loop(
                     ) {
                         break;
                     }
+                    recovering_from_failed = true;
                     crash_timestamps.clear();
                     immediate_restart_timestamps.clear();
                 }
@@ -860,6 +866,7 @@ fn run_component_loop(
                     ) {
                         break;
                     }
+                    recovering_from_failed = true;
                     crash_timestamps.clear();
                     immediate_restart_timestamps.clear();
                     continue;
@@ -885,6 +892,7 @@ fn run_component_loop(
                 ) {
                     break;
                 }
+                recovering_from_failed = true;
                 crash_timestamps.clear();
                 immediate_restart_timestamps.clear();
             }
@@ -1325,6 +1333,12 @@ fn wait_in_failed_state_for_control(
         }
         if let Some(request) = take_control_request(root, component) {
             control_tracker.begin(request.request_id, shared);
+            shared.update(|snapshot| {
+                if snapshot.phase == ComponentPhase::Failed {
+                    snapshot.phase = ComponentPhase::Starting;
+                    snapshot.last_error = None;
+                }
+            });
             return true;
         }
         let guard = shared
@@ -1340,4 +1354,25 @@ fn wait_in_failed_state_for_control(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_restart_clears_failed_phase_before_waiters_observe_it() {
+        let shared = SharedWorkerState::new(ComponentKind::Core);
+        shared.update(|snapshot| {
+            snapshot.phase = ComponentPhase::Failed;
+            snapshot.last_error = Some("boot crash".to_owned());
+        });
+
+        shared.signal_restart();
+
+        let snap = shared.snapshot();
+        assert_eq!(snap.phase, ComponentPhase::Starting);
+        assert_eq!(snap.last_error, None);
+        assert!(shared.restart_requested.load(Ordering::Acquire));
+    }
 }

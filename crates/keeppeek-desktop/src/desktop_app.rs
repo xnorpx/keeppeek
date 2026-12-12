@@ -350,20 +350,21 @@ async fn set_manage_local_server(
 async fn restart_managed_server(
     state: State<'_, ManagedDesktopState>,
 ) -> Result<DesktopStateSnapshot, String> {
-    let prior_restarts = {
+    let (prior_restarts, prior_phase) = {
         let guard = state.lock();
         let Some(managed) = guard.managed_supervisor.as_ref() else {
             return Err(
                 "No desktop-managed local KeepPeek server is currently running.".to_owned(),
             );
         };
-        let count = managed.snapshot().core.restart_count;
+        let core = managed.snapshot().core;
         if !managed.restart_core() {
             return Err("Unable to trigger managed local KeepPeek restart.".to_owned());
         }
-        count
+        (core.restart_count, core.phase)
     };
 
+    let mut left_failed = prior_phase != keeppeek_supervisor::supervisor::ComponentPhase::Failed;
     let deadline = Instant::now() + Duration::from_millis(DEFAULT_LOCAL_READY_TIMEOUT_MS);
     while Instant::now() < deadline {
         let done = {
@@ -378,19 +379,13 @@ async fn restart_managed_server(
                     ))
                 },
                 |managed| {
-                    let core = managed.snapshot().core;
-                    if core.restart_count > prior_restarts
-                        && core.phase == keeppeek_supervisor::supervisor::ComponentPhase::Running
-                    {
-                        Some(Ok(guard.snapshot()))
-                    } else if core.phase == keeppeek_supervisor::supervisor::ComponentPhase::Failed
-                    {
-                        Some(Err(core.last_error.unwrap_or_else(|| {
-                            "Managed local KeepPeek server failed during restart.".to_owned()
-                        })))
-                    } else {
-                        None
-                    }
+                    restart_wait_outcome(
+                        prior_restarts,
+                        prior_phase,
+                        &mut left_failed,
+                        managed.snapshot().core,
+                        &guard,
+                    )
                 },
             )
         };
@@ -404,6 +399,30 @@ async fn restart_managed_server(
         .map_err(|error| format!("Restart wait interrupted: {error}."))?;
     }
     Err("Timed out waiting for managed local KeepPeek server to restart.".to_owned())
+}
+
+fn restart_wait_outcome(
+    prior_restarts: u64,
+    prior_phase: keeppeek_supervisor::supervisor::ComponentPhase,
+    left_failed: &mut bool,
+    core: keeppeek_supervisor::supervisor::ComponentSnapshot,
+    desktop: &DesktopRuntimeState,
+) -> Option<Result<DesktopStateSnapshot, String>> {
+    use keeppeek_supervisor::supervisor::ComponentPhase;
+    if core.phase != ComponentPhase::Failed {
+        *left_failed = true;
+    }
+    if core.phase == ComponentPhase::Running
+        && (core.restart_count > prior_restarts || prior_phase == ComponentPhase::Failed)
+    {
+        return Some(Ok(desktop.snapshot()));
+    }
+    if *left_failed && core.phase == ComponentPhase::Failed {
+        return Some(Err(core.last_error.unwrap_or_else(|| {
+            "Managed local KeepPeek server failed during restart.".to_owned()
+        })));
+    }
+    None
 }
 
 async fn ensure_managed_local_server_if_opted_in(
@@ -798,4 +817,109 @@ fn write_diagnostics_if_configured(state: &DesktopRuntimeState) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(path, bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keeppeek_supervisor::manifest::ComponentKind;
+    use keeppeek_supervisor::supervisor::{ComponentPhase, ComponentSnapshot};
+
+    fn snapshot_with(
+        phase: ComponentPhase,
+        restart_count: u64,
+        error: Option<&str>,
+    ) -> ComponentSnapshot {
+        ComponentSnapshot {
+            component: ComponentKind::Core,
+            phase,
+            pid: None,
+            running_slot: None,
+            running_version: None,
+            active_slot: None,
+            active_version: None,
+            previous_slot: None,
+            previous_version: None,
+            pending_slot: None,
+            pending_version: None,
+            restart_count,
+            rollback_count: 0,
+            active_control_id: None,
+            last_control_id: None,
+            last_control_rolled_back: false,
+            last_error: error.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn restart_wait_recovers_from_failed_phase_and_surfaces_subsequent_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-desktop-restart-test-{}",
+            std::process::id()
+        ));
+        let config_path = dir.join("desktop.toml");
+        let desktop = DesktopRuntimeState::new(LaunchOptions {
+            target: ResolvedTarget {
+                origin: ServerOrigin::parse_user_input("http://127.0.0.1:8081").unwrap(),
+                source: TargetSource::DefaultLocal,
+                config_path,
+                saved_server_url: None,
+                manage_local_server: true,
+                supervisor_root: dir.join("supervisor"),
+            },
+            auto_connect: false,
+            server_bin: None,
+            allow_local: false,
+            diagnostics_file: None,
+            smoke_exit_ms: None,
+        });
+
+        let mut left_failed = false;
+        assert!(
+            restart_wait_outcome(
+                0,
+                ComponentPhase::Failed,
+                &mut left_failed,
+                snapshot_with(ComponentPhase::Failed, 0, Some("old crash")),
+                &desktop,
+            )
+            .is_none()
+        );
+        assert!(!left_failed);
+
+        assert!(
+            restart_wait_outcome(
+                0,
+                ComponentPhase::Failed,
+                &mut left_failed,
+                snapshot_with(ComponentPhase::Starting, 0, None),
+                &desktop,
+            )
+            .is_none()
+        );
+        assert!(left_failed);
+
+        assert!(
+            restart_wait_outcome(
+                0,
+                ComponentPhase::Failed,
+                &mut left_failed,
+                snapshot_with(ComponentPhase::Running, 0, None),
+                &desktop,
+            )
+            .expect("restart from failed should succeed even on first launch")
+            .is_ok()
+        );
+
+        let err = restart_wait_outcome(
+            0,
+            ComponentPhase::Failed,
+            &mut left_failed,
+            snapshot_with(ComponentPhase::Failed, 0, Some("re-failed")),
+            &desktop,
+        )
+        .expect("subsequent failure after leaving failed should surface")
+        .unwrap_err();
+        assert_eq!(err, "re-failed");
+    }
 }
