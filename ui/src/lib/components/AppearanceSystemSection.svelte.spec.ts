@@ -237,4 +237,53 @@ describe('AppearanceSystemSection', () => {
 		expect(container.textContent).not.toContain('Update check unavailable');
 		expect(container.textContent).not.toContain('Erase unavailable');
 	});
+
+	it('selects color schemes independently of theme mode and persists to localStorage and html dataset', async () => {
+		localStorage.clear();
+		delete document.documentElement.dataset.colorScheme;
+		delete document.documentElement.dataset.theme;
+		delete document.documentElement.dataset.themePreference;
+
+		await render(AppearanceSystemSection, {
+			health: makeHealth(),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn()
+		});
+
+		const radiogroup = page.getByRole('radiogroup', { name: 'Color scheme' });
+		await expect.element(radiogroup).toBeVisible();
+
+		const paperRadio = page.getByRole('radio', { name: /KeepPeek Paper/i });
+		const neutralRadio = page.getByRole('radio', { name: /Dark & White/i });
+		const slateRadio = page.getByRole('radio', { name: /Cool Slate/i });
+		const forestRadio = page.getByRole('radio', { name: /Forest/i });
+		const highContrastRadio = page.getByRole('radio', { name: /High Contrast/i });
+
+		await expect.element(paperRadio).toHaveAttribute('aria-checked', 'true');
+
+		await neutralRadio.click();
+		await expect.element(neutralRadio).toHaveAttribute('aria-checked', 'true');
+		await expect.element(paperRadio).toHaveAttribute('aria-checked', 'false');
+		expect(document.documentElement.dataset.colorScheme).toBe('neutral');
+		expect(localStorage.getItem('keeppeek-color-scheme')).toBe('neutral');
+
+		await page.getByRole('button', { name: 'Light' }).click();
+		expect(document.documentElement.dataset.theme).toBe('light');
+		expect(document.documentElement.dataset.colorScheme).toBe('neutral');
+		await expect.element(neutralRadio).toHaveAttribute('aria-checked', 'true');
+
+		await slateRadio.click();
+		expect(document.documentElement.dataset.colorScheme).toBe('slate');
+		expect(document.documentElement.dataset.theme).toBe('light');
+
+		await forestRadio.click();
+		expect(document.documentElement.dataset.colorScheme).toBe('forest');
+
+		await highContrastRadio.click();
+		expect(document.documentElement.dataset.colorScheme).toBe('high-contrast');
+		expect(localStorage.getItem('keeppeek-color-scheme')).toBe('high-contrast');
+	});
 });

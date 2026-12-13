@@ -71,3 +71,41 @@ test('applies persisted light roles before hydration without lightening video', 
 		'rgb(248, 244, 236)'
 	);
 });
+
+test('selects Dark & White color scheme, preserves it across desktop toggle and reload, and keeps video dark and /share isolated', async ({
+	page
+}) => {
+	await mockMixedHealth(page);
+	await page.goto('/settings');
+
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'paper');
+
+	const neutralRadio = page.getByRole('radio', { name: /Dark & White/i });
+	await expect(neutralRadio).toBeVisible();
+	await neutralRadio.click();
+
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'neutral');
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+	await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(9, 9, 11)');
+
+	await page.getByRole('button', { name: 'Switch to light theme' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'neutral');
+	await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(245, 246, 248)');
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'neutral');
+	await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(245, 246, 248)');
+
+	await page.goto('/');
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'neutral');
+	await expect(page.locator('[data-peek-camera="front-door"]')).toHaveCSS(
+		'background-color',
+		'rgb(10, 11, 12)'
+	);
+
+	await page.goto('/share', { waitUntil: 'domcontentloaded' });
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'paper');
+});

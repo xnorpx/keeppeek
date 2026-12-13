@@ -1,12 +1,100 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
 	appearanceSystemEvidence,
+	COLOR_SCHEME_OPTIONS,
 	formatServerTimeZone,
 	formatUtcOffset,
+	normalizeColorScheme,
 	normalizeThemePreference,
-	resolveEffectiveTheme
+	resolveEffectiveTheme,
+	type ColorScheme,
+	type EffectiveTheme
 } from '$lib/appearance-system';
 import type { ServerHealthResponse } from '$lib/types';
+
+const paperThemeCss =
+	readFileSync(fileURLToPath(new URL('../styles/paper-theme.css', import.meta.url)), 'utf8') +
+	'\n' +
+	readFileSync(fileURLToPath(new URL('../styles/color-schemes.css', import.meta.url)), 'utf8');
+
+function extractCssBlock(css: string, selector: string): Record<string, string> {
+	const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const match = css.match(new RegExp(`${escaped}\\s*\\{([\\s\\S]*?)\\}`));
+	if (!match?.[1]) throw new Error(`Missing CSS block for selector: ${selector}`);
+	const tokens: Record<string, string> = {};
+	for (const line of match[1].split('\n')) {
+		const tokenMatch = line.match(/(--[a-z0-9-]+)\s*:\s*([^;]+);/i);
+		if (tokenMatch?.[1] && tokenMatch[2]) {
+			tokens[tokenMatch[1]] = tokenMatch[2].trim();
+		}
+	}
+	return tokens;
+}
+
+function resolveSchemeTokens(scheme: ColorScheme, mode: EffectiveTheme): Record<string, string> {
+	const baseDark = extractCssBlock(paperThemeCss, '@theme');
+	const baseLight = extractCssBlock(paperThemeCss, ':root');
+
+	if (mode === 'dark') {
+		const darkOverrides =
+			scheme === 'paper'
+				? {}
+				: extractCssBlock(paperThemeCss, `:root.dark[data-color-scheme='${scheme}']`);
+		const merged = { ...baseDark, ...darkOverrides };
+		return {
+			...merged,
+			'--color-activity-text': merged['--color-activity-text'] ?? merged['--color-activity'],
+			'--color-healthy-text': merged['--color-healthy-text'] ?? merged['--color-healthy']
+		};
+	}
+
+	const lightVars =
+		scheme === 'paper'
+			? baseLight
+			: { ...baseLight, ...extractCssBlock(paperThemeCss, `:root[data-color-scheme='${scheme}']`) };
+	const lightColorOverrides =
+		scheme === 'paper'
+			? {}
+			: extractCssBlock(paperThemeCss, `:root:not(.dark)[data-color-scheme='${scheme}']`);
+	return {
+		...baseDark,
+		...lightColorOverrides,
+		'--color-ground': lightVars['--light-ground'],
+		'--color-surface': lightVars['--light-surface'],
+		'--color-raised': lightVars['--light-raised'],
+		'--color-hairline': lightVars['--light-hairline'],
+		'--color-hairline-strong': lightVars['--light-hairline-strong'],
+		'--color-text': lightVars['--light-text'],
+		'--color-text-muted': lightVars['--light-text-muted'],
+		'--color-text-faint': lightVars['--light-text-faint'],
+		'--color-primary-soft': lightVars['--light-primary-text'],
+		'--color-live-text': lightVars['--light-live-text'],
+		'--color-activity': lightVars['--light-activity'],
+		'--color-activity-text': lightVars['--light-activity-text'],
+		'--color-healthy': lightVars['--light-healthy'],
+		'--color-healthy-text': lightVars['--light-healthy-text'],
+		'--color-availability': lightVars['--light-availability']
+	};
+}
+
+function relativeLuminance(hex: string): number {
+	const clean = hex.replace('#', '');
+	const r = parseInt(clean.slice(0, 2), 16) / 255;
+	const g = parseInt(clean.slice(2, 4), 16) / 255;
+	const b = parseInt(clean.slice(4, 6), 16) / 255;
+	const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+	return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+	const l1 = relativeLuminance(hexA);
+	const l2 = relativeLuminance(hexB);
+	const lighter = Math.max(l1, l2);
+	const darker = Math.min(l1, l2);
+	return (lighter + 0.05) / (darker + 0.05);
+}
 
 describe('appearance and system evidence', () => {
 	it('normalizes persisted theme choices and resolves the system preference', () => {
@@ -16,6 +104,80 @@ describe('appearance and system evidence', () => {
 		expect(resolveEffectiveTheme('system', true)).toBe('dark');
 		expect(resolveEffectiveTheme('system', false)).toBe('light');
 		expect(resolveEffectiveTheme('dark', false)).toBe('dark');
+	});
+
+	it('normalizes persisted color schemes and defaults unknown or null values to paper', () => {
+		expect(normalizeColorScheme('paper')).toBe('paper');
+		expect(normalizeColorScheme('neutral')).toBe('neutral');
+		expect(normalizeColorScheme('slate')).toBe('slate');
+		expect(normalizeColorScheme('forest')).toBe('forest');
+		expect(normalizeColorScheme('high-contrast')).toBe('high-contrast');
+		expect(normalizeColorScheme('unknown')).toBe('paper');
+		expect(normalizeColorScheme(null)).toBe('paper');
+		expect(COLOR_SCHEME_OPTIONS.map((option) => option.id)).toEqual([
+			'paper',
+			'neutral',
+			'slate',
+			'forest',
+			'high-contrast'
+		]);
+	});
+
+	it.each(
+		COLOR_SCHEME_OPTIONS.flatMap((option) => [
+			[option.id, 'dark' as EffectiveTheme],
+			[option.id, 'light' as EffectiveTheme]
+		])
+	)('meets WCAG contrast thresholds and keeps --color-video dark for %s (%s)', (scheme, mode) => {
+		const tokens = resolveSchemeTokens(scheme, mode);
+		const textMin = scheme === 'high-contrast' ? 7 : 4.5;
+		const surfaces = ['--color-ground', '--color-surface', '--color-raised'] as const;
+
+		for (const surface of surfaces) {
+			expect(
+				contrastRatio(tokens['--color-text'], tokens[surface]),
+				`${scheme}/${mode} text on ${surface}`
+			).toBeGreaterThanOrEqual(textMin);
+			expect(
+				contrastRatio(tokens['--color-text-muted'], tokens[surface]),
+				`${scheme}/${mode} muted on ${surface}`
+			).toBeGreaterThanOrEqual(textMin);
+			expect(
+				contrastRatio(tokens['--color-text-faint'], tokens[surface]),
+				`${scheme}/${mode} faint on ${surface}`
+			).toBeGreaterThanOrEqual(textMin);
+		}
+
+		expect(
+			contrastRatio(tokens['--color-on-primary'], tokens['--color-primary']),
+			`${scheme}/${mode} on-primary on primary`
+		).toBeGreaterThanOrEqual(textMin);
+
+		for (const statusToken of [
+			'--color-live-text',
+			'--color-activity-text',
+			'--color-healthy-text'
+		] as const) {
+			expect(
+				contrastRatio(tokens[statusToken], tokens['--color-ground']),
+				`${scheme}/${mode} ${statusToken} on ground`
+			).toBeGreaterThanOrEqual(textMin);
+			expect(
+				contrastRatio(tokens[statusToken], tokens['--color-surface']),
+				`${scheme}/${mode} ${statusToken} on surface`
+			).toBeGreaterThanOrEqual(textMin);
+		}
+
+		expect(
+			contrastRatio(tokens['--color-primary'], tokens['--color-ground']),
+			`${scheme}/${mode} primary focus on ground`
+		).toBeGreaterThanOrEqual(3);
+		expect(
+			contrastRatio(tokens['--color-primary'], tokens['--color-surface']),
+			`${scheme}/${mode} primary focus on surface`
+		).toBeGreaterThanOrEqual(3);
+
+		expect(tokens['--color-video']).toBe('#0a0b0c');
 	});
 
 	it('formats UTC offsets and server time zone names deterministically', () => {
