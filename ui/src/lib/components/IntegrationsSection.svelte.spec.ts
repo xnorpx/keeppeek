@@ -4,7 +4,7 @@ import { render } from 'vitest-browser-svelte';
 import { CapabilityState } from '$lib/capability-state.svelte';
 import '../../app.css';
 
-const capabilityState = new CapabilityState(['keeppeek.mqtt-forwarder.v1']);
+const capabilityState = new CapabilityState(['keeppeek.mqtt-forwarder.v1', 'keeppeek.homekit.v1']);
 
 vi.mock('$lib/capability-context', () => ({
 	useCapabilityState: () => capabilityState
