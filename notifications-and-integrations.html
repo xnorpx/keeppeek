@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-79a836bb.js";
+            window.path_to_searchindex_js = "searchindex-30e492fc.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b11c5dda.js"></script>
+        <script src="toc-b8c573bb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -189,6 +189,7 @@
 <tr><td><strong>Webhook</strong></td><td><strong>Settings &gt; Notifications</strong> (<strong>Webhook</strong>)</td><td><code>keeppeek.rules.v1</code></td><td>Available</td><td>5s timeout, no redirects, no custom headers, no URL credentials; second delivery on enrichment opt-in.</td></tr>
 <tr><td><strong>Forwarder (rule action)</strong></td><td><strong>Settings &gt; Notifications</strong> (<strong>Forwarder</strong>)</td><td><code>keeppeek.rules.v1</code></td><td><strong>Unavailable (<code>channel_unavailable</code>)</strong></td><td>Exposed in the rule editor but fails visibly as <code>channel_unavailable</code>. <strong>Not</strong> the MQTT forwarder.</td></tr>
 <tr><td><strong>MQTT 5 event forwarder</strong></td><td><strong>Settings &gt; Integrations</strong></td><td><code>keeppeek.mqtt-forwarder.v1</code></td><td>Available</td><td>Separate MQTT 5 runtime (no 3.1/3.1.1 fallback); JSON snapshots (<code>schema_version = 1</code>), metadata only.</td></tr>
+<tr><td><strong>Apple HomeKit export</strong></td><td><strong>Settings &gt; Integrations</strong></td><td><code>keeppeek.homekit.v1</code></td><td>Available</td><td>Pure-Rust local HAP IP camera accessories on macOS, Linux, and Windows; zero FFmpeg, explicit opt-in.</td></tr>
 </tbody>
 </table>
 </div>

@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-79a836bb.js";
+            window.path_to_searchindex_js = "searchindex-30e492fc.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b11c5dda.js"></script>
+        <script src="toc-b8c573bb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -186,7 +186,7 @@
 <tbody>
 <tr><td>Server, first-party UI, desktop wrapper, reference examples (<code>examples/</code>), and most workspace crates</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open—including modified network deployments—with no camera-count limits.</td></tr>
 <tr><td>Public HTTP, WebRTC, protobuf, and SDP contracts under <a href="https://github.com/xnorpx/keeppeek/tree/main/api"><code>api/</code></a>, plus bindings generated solely from them</td><td><code>MIT</code></td><td>Lets independent clients and services implement the protocol under any open or commercial license.</td></tr>
-<tr><td>Permissive protocol library (<code>crates/isapi</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code></td><td>Retains original upstream authorship and licenses in each crate.</td></tr>
+<tr><td>Permissive protocol libraries (<code>crates/isapi</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>, <code>crates/aac-lc</code>, <code>crates/opus-rs</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code> / <code>MPL-2.0</code> / <code>BSD-3-Clause</code></td><td>Retains original upstream authorship and licenses in each crate.</td></tr>
 </tbody>
 </table>
 </div>
@@ -224,6 +224,10 @@
 <tr><td><strong><a href="https://github.com/alfg/mp4-rust">mp4-rust</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/mp4"><code>crates/mp4</code></a>)</td><td>Alf &amp; contributors</td><td><code>MIT</code></td><td>Local fork providing ISO BMFF / MP4 reading and writing.</td></tr>
 <tr><td><strong><a href="https://github.com/tomaka/rouille">rouille</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/rouille"><code>crates/rouille</code></a>)</td><td>Pierre Krieger &amp; contributors</td><td><code>MIT/Apache-2.0</code></td><td>Local fork providing the synchronous HTTP server layer.</td></tr>
 <tr><td><strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/isapi"><code>crates/isapi</code></a></strong> &amp; <strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/reo-proto"><code>crates/reo-proto</code></a></strong></td><td>KeepPeek contributors</td><td><code>MIT</code> / <code>AGPL-3.0-only</code></td><td>Plain-Rust Sans-I/O Hikvision ISAPI (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/isapi/UPSTREAM.md">provenance</a>) and Reolink Baichuan protocol (informed by <a href="https://github.com/QuantumEntangledAndy/neolink">neolink</a> and thirtythreeforty’s reverse-engineering notes).</td></tr>
+<tr><td><strong><a href="https://github.com/pdeljanov/Symphonia">Symphonia</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/aac-lc"><code>crates/aac-lc</code></a>)</td><td>Philip Deljanov, Kostya Shishkov &amp; contributors</td><td><code>MPL-2.0</code></td><td>Minimal zero-dependency pure-Rust AAC-LC decoder fork (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/aac-lc/UPSTREAM.md">provenance</a>).</td></tr>
+<tr><td><strong><a href="https://github.com/restsend/opus-rs">opus-rs</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/opus-rs"><code>crates/opus-rs</code></a>)</td><td>restsend / jinti &amp; Xiph/Opus authors</td><td><code>BSD-3-Clause</code></td><td>Pure-Rust RFC 6716 Opus encoder and decoder fork (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/opus-rs/UPSTREAM.md">provenance</a>).</td></tr>
+<tr><td><strong><a href="https://github.com/HEnquist/rubato">rubato</a></strong></td><td>Henrik Enquist &amp; contributors</td><td><code>MIT OR Apache-2.0</code></td><td>Pure-Rust anti-aliased FFT/sinc audio resampler used by <a href="https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode"><code>crates/audio-transcode</code></a> when input and target sample rates differ.</td></tr>
+<tr><td><strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/g711"><code>crates/g711</code></a></strong> &amp; <strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/hap-video"><code>crates/hap-video</code></a></strong></td><td>KeepPeek contributors</td><td><code>AGPL-3.0-only</code></td><td>Pure-Rust ITU-T G.711 μ-law/A-law codec and Sans-I/O Apple HomeKit HAP/SRTP core (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/hap-video/UPSTREAM.md">HAP provenance</a>).</td></tr>
 </tbody>
 </table>
 </div>

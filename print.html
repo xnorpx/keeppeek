@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-79a836bb.js";
+            window.path_to_searchindex_js = "searchindex-30e492fc.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b11c5dda.js"></script>
+        <script src="toc-b8c573bb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -2054,7 +2054,8 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 <tr><td><code>[state_store]</code></td><td><code>server::state_store_settings</code></td><td>Settings-backed <code>StateStore</code> adapter namespaces</td><td>Server-managed</td><td>Live (API)</td><td><a href="#settings-backed-state-store">Settings-backed state store</a></td></tr>
 <tr><td><code>[storage_migration]</code></td><td><code>StorageMigration</code></td><td>Staged legacy storage-path move journal</td><td>Server-managed</td><td>Startup migration</td><td><a href="#pending-storage-migration">Pending storage migration</a></td></tr>
 <tr><td><code>[updates]</code></td><td><code>UpdatesConfig</code></td><td>Host-operator supervisor update channel and mode</td><td>Host operator</td><td>Supervisor launch / check</td><td><a href="#supervisor-update-policy">Supervisor update policy</a></td></tr>
-<tr><td><code>[homekit]</code></td><td>None (reserved)</td><td>Reserved placeholder; not an implemented schema</td><td>Reserved (unimplemented)</td><td>N/A</td><td>—</td></tr>
+<tr><td><code>[homekit]</code></td><td><code>homekit::config::HomeKitConfig</code></td><td>Global Apple HomeKit HAP camera export settings</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
+<tr><td><code>[homekit.cameras."&lt;profile_identity&gt;"]</code></td><td><code>homekit::config::CameraHomeKitConfig</code></td><td>Per-camera HomeKit opt-in, display name, media</td><td>Operator</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -2908,6 +2909,48 @@ maximum_attempts = 3
 </table>
 </div>
 <p>Outbox and deduplication state live in memory and reset on restart; the retired <code>mqtt-forwarder.db</code> is deleted at startup without replay. See <a href="#notifications-and-integrations">Notifications and integrations</a>.</p>
+<h2 id="apple-homekit-export"><a class="header" href="#apple-homekit-export">Apple HomeKit export</a></h2>
+<p><strong>Type:</strong> <code>homekit::config::HomeKitConfig</code> &amp; <code>homekit::config::CameraHomeKitConfig</code> | <strong>Sections:</strong> <code>[homekit]</code> &amp; <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/config.rs">src/homekit/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/state.rs">src/homekit/state.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a></p>
+<p>Exports explicitly opted-in KeepPeek cameras directly to Apple Home over local HAP IP (<code>_hap._tcp.local</code> Bonjour mDNS) without a cloud relay. Enabling <code>[homekit].enabled = true</code> never exports cameras whose per-camera <code>enabled</code> flag is <code>false</code> or absent. The canonical writer omits <code>[homekit]</code> when all fields match their defaults.</p>
+<p><strong>Global <code>[homekit]</code> fields (<code>HomeKitConfig</code>):</strong></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the local HomeKit HAP/mDNS subsystem. Cameras still require per-camera <code>enabled = true</code>.</td></tr>
+<tr><td><code>bind</code></td><td><code>String</code></td><td><code>"0.0.0.0"</code></td><td>Valid IPv4 or IPv6 address literal on which HAP camera accessories bind and advertise.</td></tr>
+<tr><td><code>port_start</code></td><td><code>u16</code></td><td><code>32000</code></td><td>First unprivileged TCP port (<code>&gt;= 1024</code>) in the automatic accessory port allocation pool.</td></tr>
+<tr><td><code>port_end</code></td><td><code>u16</code></td><td><code>32063</code></td><td>Last inclusive TCP port in the pool (<code>&gt;= port_start</code>; inclusive span <code>port_end - port_start + 1 &lt;= 256</code>).</td></tr>
+<tr><td><code>profile</code></td><td><code>HomeKitProfile</code></td><td><code>"legacy"</code></td><td><code>"legacy"</code> (recommended H.264/Opus RTP/SRTP live view) or <code>"experimental_2026"</code> (accepts alias <code>"experimental-2026"</code>, opt-in preview gate; not HKSV).</td></tr>
+<tr><td><code>revision</code></td><td><code>u64</code></td><td><code>0</code></td><td>Server-owned monotonic optimistic-concurrency revision (<code>0..=i64::MAX</code>), incremented on every saved update; stale writes return a revision conflict.</td></tr>
+<tr><td><code>cameras</code></td><td><code>BTreeMap&lt;String, CameraHomeKitConfig&gt;</code></td><td><code>{}</code></td><td>Omitted when empty. Max <code>256</code> entries keyed by stable camera <code>profile_identity</code> (<code>1..=128</code> printable UTF-8 bytes, no surrounding whitespace/controls).</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Per-camera <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> fields (<code>CameraHomeKitConfig</code>):</strong></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Explicit per-camera opt-in. Exported only when both <code>[homekit].enabled = true</code> and this flag is <code>true</code>.</td></tr>
+<tr><td><code>name</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Custom accessory display name shown in Apple Home (<code>1..=64</code> printable characters after trimming, no control chars). Defaults to camera name.</td></tr>
+<tr><td><code>port</code></td><td>Optional <code>u16</code></td><td>Absent</td><td>Optional pinned unprivileged TCP port (<code>&gt;= 1024</code>, unique across all configured HomeKit cameras). Auto-allocated from the pool when omitted.</td></tr>
+<tr><td><code>stream_preference</code></td><td><code>HomeKitStreamPreference</code></td><td><code>"auto"</code></td><td><code>"auto"</code> (selects the best compatible stream, preferring native H.264), <code>"main"</code>, or <code>"sub"</code>.</td></tr>
+<tr><td><code>audio_enabled</code></td><td><code>bool</code></td><td><code>true</code></td><td>Advertises camera microphone audio streaming (Opus RTP/SRTP) when <code>true</code>.</td></tr>
+<tr><td><code>motion_enabled</code></td><td><code>bool</code></td><td><code>true</code></td><td>Advertises a HomeKit Motion Sensor service driven by KeepPeek motion events when <code>true</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Durable pairing state and security boundaries:</strong></p>
+<ul>
+<li>Per-camera HAP accessory identities, Ed25519 long-term keys, setup PIN codes, setup IDs, allocated TCP ports, configuration numbers (<code>c#</code>), lockout counters, and paired controller public keys (up to <code>16</code> controllers per accessory, <code>256</code> accessories total) are stored in a dedicated <code>0600</code> Turso SQLite database (<code>homekit.db</code>) under <code>storage.long_term_path</code>, never in <code>config.toml</code> or <code>secrets.toml</code>. The store fails closed on symlinked paths, unsupported schema versions, or corrupt files.</li>
+<li>Setup PIN codes and QR payloads are never returned by ordinary configuration reads or logged. Administrators reveal them explicitly on demand through the authenticated WebRTC control channel (<code>keeppeek.integrations.homekit</code> / <code>reveal-setup</code>, capability <code>keeppeek.homekit.v1</code>) and can factory-reset a camera’s pairings via <code>reset-pairings</code>.</li>
+<li>Changing <code>bind</code>, pinned <code>port</code>, or the host’s network identity can disconnect paired Apple Home controllers and require restarting KeepPeek or re-pairing affected cameras. See <a href="#apple-homekit-camera-export">Apple HomeKit camera export</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a> for cross-platform host support (macOS, Linux, Windows, Docker), zero-FFmpeg codec boundaries, networking, and Apple Home pairing details.</li>
+</ul>
 <h2 id="mcp-server"><a class="header" href="#mcp-server">MCP server</a></h2>
 <p><strong>Type:</strong> <code>McpConfig</code> | <strong>Section:</strong> <code>[mcp]</code> | <strong>Ownership:</strong> Operator (server-stamped <code>enabled_at_unix_secs</code>) | <strong>Apply:</strong> Live (<code>enabled</code> &amp; <code>long_enabled_warning_silenced</code> via Web UI / WebRTC <code>keeppeek.mcp-access.v1</code> or MCP <code>disable_mcp_access</code>) / Restart (file edits and policy limits) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config/mcp.rs">src/config/mcp.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/server/mcp.rs">src/server/mcp.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/server/mcp_access.rs">src/server/mcp_access.rs</a></p>
 <p>The embedded Streamable HTTP endpoint (<code>POST /mcp</code>), configuration writes, on-camera hardware writes, single-frame camera snapshots, and live camera protocol debugging default to disabled. The canonical writer omits <code>[mcp]</code> when all fields stay at defaults.</p>
@@ -4333,6 +4376,7 @@ smtp_wake_record_secs = 0
 <tr><td><strong>Webhook</strong></td><td><strong>Settings &gt; Notifications</strong> (<strong>Webhook</strong>)</td><td><code>keeppeek.rules.v1</code></td><td>Available</td><td>5s timeout, no redirects, no custom headers, no URL credentials; second delivery on enrichment opt-in.</td></tr>
 <tr><td><strong>Forwarder (rule action)</strong></td><td><strong>Settings &gt; Notifications</strong> (<strong>Forwarder</strong>)</td><td><code>keeppeek.rules.v1</code></td><td><strong>Unavailable (<code>channel_unavailable</code>)</strong></td><td>Exposed in the rule editor but fails visibly as <code>channel_unavailable</code>. <strong>Not</strong> the MQTT forwarder.</td></tr>
 <tr><td><strong>MQTT 5 event forwarder</strong></td><td><strong>Settings &gt; Integrations</strong></td><td><code>keeppeek.mqtt-forwarder.v1</code></td><td>Available</td><td>Separate MQTT 5 runtime (no 3.1/3.1.1 fallback); JSON snapshots (<code>schema_version = 1</code>), metadata only.</td></tr>
+<tr><td><strong>Apple HomeKit export</strong></td><td><strong>Settings &gt; Integrations</strong></td><td><code>keeppeek.homekit.v1</code></td><td>Available</td><td>Pure-Rust local HAP IP camera accessories on macOS, Linux, and Windows; zero FFmpeg, explicit opt-in.</td></tr>
 </tbody>
 </table>
 </div>
@@ -4586,6 +4630,109 @@ show_name: true
 </table>
 </div>
 <p>The <strong>Home Assistant Container</strong> Ubuntu CI job is required by the UI gate (normal <code>./check.sh</code> stays Docker-free and typechecks the suite). macOS ARM64 Docker Desktop works for local development testing only and is not a supported Home Assistant production deployment target. Local container tests do not replace post-release HACS install, upgrade, and rollback verification. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/home-assistant.md">detailed Home Assistant card reference</a> for full transport and test details.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="apple-homekit-camera-export"><a class="header" href="#apple-homekit-camera-export">Apple HomeKit camera export</a></h1>
+<p>This chapter covers exporting KeepPeek cameras directly to Apple Home over local HomeKit Accessory Protocol (HAP over IP) and Bonjour mDNS (<code>_hap._tcp.local</code>). Configuring HomeKit requires <strong>Administrator</strong> access (<strong>Settings &gt; Integrations &gt; Apple HomeKit</strong> or <code>config.toml</code>). Media streams directly over your local network between KeepPeek and Apple devices (or your Apple Home Hub for remote viewing) with <strong>no cloud relay and no FFmpeg dependency</strong>.</p>
+<h2 id="supported-hosts-macos-linux-windows-docker"><a class="header" href="#supported-hosts-macos-linux-windows-docker">Supported hosts (macOS, Linux, Windows, Docker)</a></h2>
+<p>Any machine that runs KeepPeek can forward cameras to Apple Home—not only a Mac. KeepPeek’s HAP protocol stack (<code>crates/hap-video</code>), SRTP encryption, JPEG snapshot resizing, and H.264 stream forwarding are implemented in pure Rust with zero Apple-only runtime dependencies.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Host platform</th><th>mDNS / Bonjour discovery</th><th>Requirements &amp; notes</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>macOS</strong></td><td>Native registration with Apple’s <code>mDNSResponder</code> via <code>/usr/bin/dns-sd</code></td><td>Works natively across active LAN interfaces (Ethernet and Wi-Fi).</td></tr>
+<tr><td><strong>Linux (x86 / ARM)</strong></td><td>Built-in pure-Rust multi-NIC UDP mDNS responder (<code>224.0.0.251:5353</code>)</td><td>No Avahi or external mDNS daemon required. Suitable for x86 servers and Raspberry Pi hosts.</td></tr>
+<tr><td><strong>Docker (Linux host)</strong></td><td>Built-in pure-Rust mDNS responder with <code>network_mode: host</code> (<code>--network host</code>)</td><td>Host networking is required so multicast UDP <code>5353</code> and direct LAN SRTP reach your Apple devices.</td></tr>
+<tr><td><strong>Windows</strong></td><td>Built-in pure-Rust multi-NIC UDP mDNS responder (<code>224.0.0.251:5353</code>)</td><td>No Bonjour Print Services install required; allow KeepPeek through Windows Defender Firewall on LAN.</td></tr>
+<tr><td><strong>Docker Desktop</strong></td><td><strong>Not recommended</strong> (macOS / Windows VM bridge isolates physical LAN mDNS multicast)</td><td>Run KeepPeek natively on macOS or Windows instead of inside Docker Desktop when exporting to HomeKit.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Only the pairing/viewing device needs to be an Apple device (iPhone, iPad, Mac, Apple TV, or HomePod). Local viewing streams directly from KeepPeek over the LAN; remote viewing outside your home requires an Apple Home Hub (Apple TV or HomePod) on the same LAN as KeepPeek.</p>
+<h2 id="setup-walkthrough"><a class="header" href="#setup-walkthrough">Setup walkthrough</a></h2>
+<ol>
+<li>Open <strong>Settings &gt; Integrations &gt; Apple HomeKit</strong> as an Administrator.</li>
+<li>Select <strong>Edit HomeKit settings</strong>:
+<ul>
+<li>Turn on <strong>Enable Apple HomeKit export</strong>.</li>
+<li>Keep <strong>Transport profile</strong> on <strong>Legacy H.264/Opus RTP (Recommended)</strong>.</li>
+<li>Confirm <strong>Bind IP</strong> (<code>0.0.0.0</code> by default, or your specific LAN IPv4 address on multi-homed hosts) and <strong>Port pool</strong> (<code>32000–32063</code> by default).</li>
+<li>Under <strong>Per-Camera Opt-In</strong>, toggle on only the cameras you want to appear in Apple Home, then select <strong>Save HomeKit settings</strong>. Enabling HomeKit globally never exposes cameras that stay opted out.</li>
+</ul>
+</li>
+<li>On each exported camera card, select <strong>Reveal Setup Code &amp; QR</strong> to display the QR code and 8-digit setup PIN (<code>XXX-XX-XXX</code>).</li>
+<li>On your iPhone or iPad (on the same LAN), open the <strong>Home</strong> app, tap <strong>+ &gt; Add Accessory</strong>, and scan the QR code (or choose <strong>More options…</strong> to enter the 8-digit code). Because KeepPeek runs local uncertified HAP accessories, choose <strong>Add Anyway</strong> when prompted.</li>
+</ol>
+<p>Equivalent <code>config.toml</code> snippet:</p>
+<pre><code class="language-toml">[homekit]
+enabled = true
+bind = "0.0.0.0"
+port_start = 32000
+port_end = 32063
+profile = "legacy"
+
+[homekit.cameras."&lt;camera-profile-identity&gt;"]
+enabled = true
+name = "Front Door"
+stream_preference = "auto"
+audio_enabled = true
+motion_enabled = true
+</code></pre>
+<p>See the <a href="#apple-homekit-export">Apple HomeKit export configuration reference</a> for every field, limit, and default, and <a href="#mcp-server-and-llm-configuration">MCP server and LLM configuration</a> for the Administrator MCP tools (<code>get_homekit_status</code> and <code>manage_homekit</code>).</p>
+<h2 id="zero-ffmpeg-media-pipeline-and-codecs"><a class="header" href="#zero-ffmpeg-media-pipeline-and-codecs">Zero-FFmpeg media pipeline and codecs</a></h2>
+<p>KeepPeek does <strong>not</strong> depend on or shell out to <code>ffmpeg</code> for Apple HomeKit export. All live video forwarding uses direct passthrough from KeepPeek’s existing camera ingest without opening duplicate connections to your cameras.</p>
+<h3 id="video-codecs"><a class="header" href="#video-codecs">Video codecs</a></h3>
+<ul>
+<li><strong>Legacy HAP RTP (<code>profile = "legacy"</code>):</strong> Apple Home’s standard <code>CameraRTPStreamManagement</code> live view requires <strong>H.264</strong> video over SRTP. KeepPeek forwards H.264 NAL units directly into SRTP with near-zero CPU overhead.</li>
+<li><strong>Automatic stream selection (<code>stream_preference = "auto"</code>):</strong> Prefers a native H.264 stream when available (for example, automatically picking an H.264 sub stream on a camera whose main stream is H.265). Set <code>stream_preference = "main"</code> or <code>"sub"</code> to pin a specific stream explicitly.</li>
+<li><strong>H.265-only streams:</strong> Because KeepPeek has no in-process FFmpeg transcoder, selecting an H.265-only stream under <code>profile = "legacy"</code> reports an explicit error rather than spawning a transcoder subprocess. Configure an H.264 stream on the camera (or use <code>stream_preference = "auto"</code> when an H.264 sub stream exists).</li>
+</ul>
+<h3 id="audio-codecs-legacy-hap-vs-newer-apple-homekit-protocols"><a class="header" href="#audio-codecs-legacy-hap-vs-newer-apple-homekit-protocols">Audio codecs (legacy HAP vs newer Apple HomeKit protocols)</a></h3>
+<p>IP cameras commonly send <strong>AAC-LC</strong> or <strong>G.711 (PCMU / PCMA)</strong> audio, which creates an important protocol boundary with Apple Home:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Apple HomeKit protocol</th><th>Video codecs</th><th>Live audio codecs accepted by Apple Home</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Legacy HAP RTP</strong> (<code>CameraRTPStreamManagement</code>, <code>profile = "legacy"</code>)</td><td>H.264</td><td><strong>Opus</strong> or <strong>AAC-ELD</strong> (iOS Home does not negotiate AAC-LC or G.711 PCMU/PCMA for live camera streaming)</td></tr>
+<tr><td><strong>Modern WebRTC HAP</strong> (<code>camera-webrtc-stream-management</code>, UUID <code>8033</code> / HKSV3)</td><td>H.265 (HEVC) and H.264</td><td><strong>Opus</strong> (mandatory real-time WebRTC audio codec at 48 kHz transmission; AAC-LC is used in fMP4/CMAF recording, not live)</td></tr>
+</tbody>
+</table>
+</div>
+<p>KeepPeek includes a pure-Rust, zero-FFmpeg in-process audio transcoding pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) that decodes camera <strong>AAC-LC</strong>, <strong>G.711 μ-law (PCMU)</strong>, <strong>G.711 A-law (PCMA)</strong>, and <strong>PCM S16LE</strong> audio in-process, passes native Opus sample rates through without resampling (or resamples non-Opus rates such as <code>11.025</code>, <code>22.05</code>, <code>32</code>, or <code>44.1 kHz</code> with <code>rubato</code>), and encodes <strong>Opus</strong> RTP/SRTP directly—with <code>#![forbid(unsafe_code)]</code> and no external binaries. Set <code>audio_enabled = false</code> for silent cameras.</p>
+<h3 id="snapshots-and-motion-sensor"><a class="header" href="#snapshots-and-motion-sensor">Snapshots and motion sensor</a></h3>
+<ul>
+<li><strong>Snapshots:</strong> Apple Home fetches JPEG snapshots over the encrypted HAP connection for Home grid tiles. KeepPeek generates bounded, aspect-preserving JPEGs in pure Rust from the camera’s live stream.</li>
+<li><strong>Motion sensor (<code>motion_enabled</code>, default <code>true</code>):</strong> Exposes a standard HAP Motion Sensor service on each exported camera accessory, updated from KeepPeek’s camera motion events so Apple Home can display motion state and trigger HomeKit automations.</li>
+</ul>
+<h2 id="networking-and-firewalls"><a class="header" href="#networking-and-firewalls">Networking and firewalls</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Protocol / Port</th><th>Direction</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td>UDP <code>5353</code> (<code>224.0.0.251</code>)</td><td>Bidirectional (multicast)</td><td>Bonjour mDNS discovery (<code>_hap._tcp.local</code>)</td></tr>
+<tr><td>TCP <code>32000–32063</code> (or pinned ports)</td><td>Apple devices → KeepPeek</td><td>HAP HTTP pairing, snapshots, and session negotiation</td></tr>
+<tr><td>Ephemeral UDP ports</td><td>Bidirectional (unicast)</td><td>Encrypted SRTP/SRTCP live video and audio streams</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li>On multi-NIC hosts (VPNs, Docker bridges, secondary adapters), set <code>[homekit].bind</code> to the specific LAN IPv4 address reachable by your Apple devices rather than <code>0.0.0.0</code>.</li>
+<li>Across VLANs, multicast mDNS does not cross routers by default; configure an mDNS reflector/repeater and allow unicast TCP (HAP ports) and UDP (SRTP) between the camera host subnet and your Apple devices / Home Hub.</li>
+</ul>
+<h2 id="security-pairing-resets-and-backups"><a class="header" href="#security-pairing-resets-and-backups">Security, pairing resets, and backups</a></h2>
+<ul>
+<li><strong>Explicit reveal only:</strong> Routine status reads and MCP tool responses never return setup PINs, setup URIs, QR SVGs, or Ed25519 keys. Setup codes appear only when an Administrator clicks <strong>Reveal Setup Code &amp; QR</strong> and auto-hide after <code>60</code> seconds.</li>
+<li><strong>Durable pairing database (<code>homekit.db</code>):</strong> Per-camera accessory identities, Ed25519 keys, setup codes, allocated ports, and paired controller public keys live in a <code>0600</code> SQLite database (<code>homekit.db</code>) under <code>storage.long_term_path</code>, separate from <code>config.toml</code> and <code>secrets.toml</code>.</li>
+<li><strong>Backups:</strong> Back up <code>homekit.db</code> alongside <code>config.toml</code> if you want existing Apple Home pairings to survive a host migration or rebuild.</li>
+<li><strong>Resetting pairings:</strong> Click <strong>Reset Pairings</strong> on a camera card (or run <code>manage_homekit</code> with <code>action: "reset_pairings"</code> and <code>confirm: true</code>) to clear paired controllers and make the camera pairable again, then remove the stale tile from Apple Home before re-pairing.</li>
+<li><strong>HomeKit Secure Video (HKSV):</strong> KeepPeek does <strong>not</strong> upload recordings to iCloud or implement HKSV recording. KeepPeek’s own local NVR recording, timeline, and event search remain the system of record.</li>
+</ul>
+<p>For protocol internals and developer architecture, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a> and KeepPeek’s <a href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">transcoding boundaries</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="mcp-server-and-llm-configuration"><a class="header" href="#mcp-server-and-llm-configuration">MCP server and LLM configuration</a></h1>
 <p>KeepPeek includes built-in Model Context Protocol (MCP) support so AI assistants and MCP clients
@@ -4889,9 +5036,9 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>,
 <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-36-total-and-resources"><a class="header" href="#available-mcp-tools-36-total-and-resources">Available MCP tools (36 total) and resources</a></h2>
+<h2 id="available-mcp-tools-38-total-and-resources"><a class="header" href="#available-mcp-tools-38-total-and-resources">Available MCP tools (38 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code> (<code>keeppeek://health</code>, <code>keeppeek://config/summary</code> for Administrators, and <code>keeppeek://logs/recent</code> for Administrators), all passed through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-24"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-24">Read-only, dry-run, onboarding, and secret-handoff tools (24)</a></h3>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-25"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-25">Read-only, dry-run, onboarding, and secret-handoff tools (25)</a></h3>
 <p>These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 <code>plan_configuration_change</code> always runs as a dry-run preview and remains available even when
 <code>allow_writes = false</code>.</p>
@@ -4911,6 +5058,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>plan_configuration_change</code></td><td>Administrator</td><td>Validate a proposed configuration change and return <code>plan_id</code>, revision, redacted diff, and impact.</td></tr>
 <tr><td><code>get_storage_status</code></td><td>Administrator</td><td>Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.</td></tr>
 <tr><td><code>get_notification_status</code></td><td>Administrator</td><td>Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.</td></tr>
+<tr><td><code>get_homekit_status</code></td><td>Administrator</td><td>Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).</td></tr>
 <tr><td><code>discover_cameras</code></td><td>Administrator</td><td>Run a bounded LAN camera discovery probe.</td></tr>
 <tr><td><code>search_camera_catalog</code></td><td>Administrator</td><td>Search KeepPeek’s embedded camera catalog (<code>limit</code> <code>1..=25</code>) and attach credential-free RTSP <code>stream_hints</code> by IP.</td></tr>
 <tr><td><code>probe_camera_streams</code></td><td>Administrator</td><td>Probe ONVIF/RTSP streams using single <code>{secret:KEY}</code> refs or <code>credential_candidates</code> (max 5); returns refs only.</td></tr>
@@ -4928,7 +5076,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-7"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-7">Opt-in KeepPeek configuration and device control write tools (7)</a></h3>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
 <p>Configuration and live camera control write tools require all three conditions:</p>
 <ol>
 <li><code>[mcp].allow_writes = true</code> in <code>config.toml</code>.</li>
@@ -4944,6 +5092,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a previously reviewed <code>plan_configuration_change</code> plan with revision verification.</td></tr>
 <tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
 <tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime storage, retention, or listener settings (always requires <code>expected_configuration_revision</code>).</td></tr>
+<tr><td><code>manage_homekit</code></td><td>Administrator</td><td>Configure Apple HomeKit export (<code>expected_revision</code>) or reset a camera’s pairings (<code>confirm: true</code>) without returning setup codes or QR payloads.</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically (bounded to 512 bytes).</td></tr>
 <tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) with non-blocking stop timer.</td></tr>
@@ -5262,7 +5411,12 @@ playback.</p>
     MP4 --&gt;|Playback via KeepPeek| Browser
 </pre>
 
-<p>Cameras supply encoded video (H.264 or H.265) and supported audio. KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video in the core ingest path; browsers and external services perform their own decoding. (When optional silent MP4 timelapse export is enabled and a user-installed <code>ffmpeg</code> binary is present, KeepPeek runs that external encoder incrementally outside the recording ingest path.)</p>
+<p>Cameras supply encoded video (H.264 or H.265) and supported audio (AAC-LC, G.711 μ-law/A-law, or PCM). KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video in the core ingest path; browsers and external services perform their own video decoding.</p>
+<p><strong>Transcoding boundaries:</strong></p>
+<ul>
+<li><strong>Video:</strong> No in-process video transcoding and zero FFmpeg dependency in live viewing, HomeKit, or recording. Use an H.264 stream (or <code>Auto</code> stream selection) for clients that require H.264, or run an external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) over the WebRTC API. (Optional silent MP4 timelapse export is the only feature that can invoke a user-installed external <code>ffmpeg</code> binary, outside the recording and live paths.)</li>
+<li><strong>Audio:</strong> Recordings keep original camera audio untouched. WebRTC browsers receive G.711 (PCMU/PCMA) directly over RTP with zero transcoding. When a consumer requires <strong>Opus</strong> (such as Apple HomeKit HAP RTP), KeepPeek runs its pure-Rust, zero-FFmpeg pipeline (<code>crates/audio-transcode</code>, backed by <code>crates/aac-lc</code>, <code>crates/g711</code>, and <code>crates/opus-rs</code>), skipping resampling when the camera’s sample rate already matches the target Opus rate (<code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, or <code>48</code> kHz) and resampling non-Opus rates (<code>11.025</code>, <code>22.05</code>, <code>32</code>, <code>44.1</code> kHz) with <code>rubato</code>.</li>
+</ul>
 <p>Camera control, native events, and media can use separate protocol connections, so health on one path does not prove the others are working. Native adapters (Reolink Baichuan, Hikvision/Annke ISAPI, ONVIF PullPoint, RTSP metadata) and optional external WebRTC analysis services publish events into a separate pipeline:</p>
 <pre class="mermaid">flowchart TB
     Source[Camera or analysis service] --&gt; Events[Validate and store event]
@@ -5327,6 +5481,8 @@ playback.</p>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/blob/main/src/webrtc.rs"><code>src/webrtc.rs</code></a></td><td>WebRTC peer management, media forwarding, and protobuf control dispatch.</td></tr>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/src/storage"><code>src/storage</code></a></td><td>Fragmented MP4 recording, SQLite catalog, volumes, archive, timelapse, and exports.</td></tr>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/src/tui"><code>src/tui</code></a></td><td>Foreground terminal health dashboard.</td></tr>
+<tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/src/homekit"><code>src/homekit</code></a></td><td>Opt-in Apple HomeKit HAP IP camera export, mDNS advertisement, and <code>homekit.db</code> pairing store.</td></tr>
+<tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode"><code>crates/audio-transcode</code></a></td><td>Pure-Rust, zero-FFmpeg audio transcoding pipeline (<code>aac-lc</code>, <code>g711</code>, <code>opus-rs</code>, and <code>rubato</code> for non-Opus rates).</td></tr>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/keeppeek-desktop"><code>crates/keeppeek-desktop</code></a></td><td>Optional Windows and macOS Tauri desktop client.</td></tr>
 </tbody>
 </table>
@@ -5477,14 +5633,25 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><td><strong>Home Assistant</strong></td><td>Lovelace card connects the browser directly to KeepPeek over WebRTC</td><td><strong>Shipped card</strong> for live cameras without proxying video through Home Assistant; optional entity integration remains separate</td></tr>
 <tr><td><strong>MQTT</strong></td><td>Built-in data-only MQTT 5 event forwarder configured in <strong>Settings &gt; Integrations</strong></td><td><strong>Shipped</strong>; publishes normalized events and optional snapshots to an existing broker without decoding video</td></tr>
 <tr><td><strong>Prometheus</strong></td><td>Monitoring stack scrapes <code>GET /metrics</code></td><td><strong>Shipped</strong>; exposes server, storage, camera, stream, recording, and WebRTC telemetry</td></tr>
-<tr><td><strong>HomeKit (HAP)</strong></td><td>Independent external bridge translating KeepPeek capabilities into HomeKit accessories</td><td><strong>Intended boundary (not in core)</strong>; keeps HomeKit credentials and quirks outside the recorder</td></tr>
+<tr><td><strong>HomeKit (HAP)</strong></td><td>Built-in opt-in local HAP IP camera accessories in <strong>Settings &gt; Integrations</strong></td><td><strong>Shipped</strong>; pure-Rust <code>crates/hap-video</code> + zero-FFmpeg audio pipeline (<code>aac-lc</code>, <code>g711</code>, <code>opus-rs</code>, <code>rubato</code>); no cloud relay</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="store-recordings-as-standard-mp4"><a class="header" href="#store-recordings-as-standard-mp4">Store recordings as standard MP4</a></h3>
 <p>Recordings use fragmented ISO MP4 (<code>.mp4.active</code> while recording, finalized to <code>.mp4</code> without remuxing). Initialization metadata followed by keyframe-aligned fragments allows safe flushing, exact byte-range timeline seeks, and direct playback or inspection in VLC, FFmpeg, and <code>ffprobe</code> without KeepPeek installed. The SQLite catalog indexes metadata and fragments for fast lookup, while encoded footage stays in ordinary files on disk. MP4 is a container, not a codec: playing an H.265 <code>.mp4</code> still requires an H.265-capable player.</p>
-<h3 id="keep-video-codecs-out-of-the-core-service"><a class="header" href="#keep-video-codecs-out-of-the-core-service">Keep video codecs out of the core service</a></h3>
-<p>KeepPeek is codec-aware (parsing H.264/H.265 framing, configuration, and keyframes) without bundling video decoders or encoders. Excluding codec packs avoids jurisdiction-dependent patent/licensing entanglement, large native attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (<code>Chrome</code>/<code>Chromium</code> — required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC — plus macOS <code>WKWebView</code>) and selects a compatible stream; keep an H.264 substream for universal playback, or attach an independent transcoder that publishes a compatible variant through the gateway. Optional silent MP4 timelapse export is capability-gated on a host-installed external <code>ffmpeg</code> binary rather than bundled codecs.</p>
+<h3 id="keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed"><a class="header" href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">Keep video transcoding out of core; use pure-Rust audio transcoding only where needed</a></h3>
+<p>KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:</p>
+<ul>
+<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (<code>Chrome</code>/<code>Chromium</code>—required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC—plus macOS <code>WKWebView</code>) and selects a compatible stream. Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
+<li><strong>Recordings (never re-encoded):</strong> Fragmented ISO MP4 recordings store the camera’s original encoded video and audio tracks untouched.</li>
+<li><strong>Audio (zero-FFmpeg pure-Rust pipeline):</strong> Because Apple HomeKit requires <strong>Opus</strong> (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, <code>#![forbid(unsafe_code)]</code> pure-Rust audio pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) with no FFmpeg or C codec dependencies:
+<ul>
+<li><strong>G.711 (PCMU / PCMA) to WebRTC browsers:</strong> Forwarded directly over RTP with zero transcoding.</li>
+<li><strong>AAC-LC / G.711 / PCM to Opus (for HomeKit and Opus consumers):</strong> Decodes baseline <strong>AAC-LC</strong> (whose core patents have expired; pure-Rust <code>MPL-2.0</code> fork of Symphonia) and ITU-T <strong>G.711</strong> in-process, then encodes royalty-free <strong>Opus</strong> (<code>BSD-3-Clause</code> pure-Rust fork of <code>opus-rs</code>).</li>
+<li><strong>Sample-rate policy (<code>rubato</code> only when needed):</strong> Opus natively supports <code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, and <code>48</code> kHz. When the camera’s sample rate already matches the target Opus rate, resampling is bypassed completely (<code>PassThrough</code>). When a camera outputs a non-Opus rate (<code>11.025</code>, <code>22.05</code>, <code>32</code>, or <code>44.1</code> kHz) or a different target rate is negotiated (such as <code>8 kHz → 16/24 kHz</code> for HomeKit), KeepPeek resamples with <code>rubato</code> (<code>MIT OR Apache-2.0</code>, anti-aliased FFT/sinc).</li>
+</ul>
+</li>
+</ul>
 <h3 id="core-stack-footprint-and-cross-platform-packaging"><a class="header" href="#core-stack-footprint-and-cross-platform-packaging">Core stack, footprint, and cross-platform packaging</a></h3>
 <div class="table-wrapper">
 <table>
@@ -5759,7 +5926,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tbody>
 <tr><td>Server, first-party UI, desktop wrapper, reference examples (<code>examples/</code>), and most workspace crates</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open—including modified network deployments—with no camera-count limits.</td></tr>
 <tr><td>Public HTTP, WebRTC, protobuf, and SDP contracts under <a href="https://github.com/xnorpx/keeppeek/tree/main/api"><code>api/</code></a>, plus bindings generated solely from them</td><td><code>MIT</code></td><td>Lets independent clients and services implement the protocol under any open or commercial license.</td></tr>
-<tr><td>Permissive protocol library (<code>crates/isapi</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code></td><td>Retains original upstream authorship and licenses in each crate.</td></tr>
+<tr><td>Permissive protocol libraries (<code>crates/isapi</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>, <code>crates/aac-lc</code>, <code>crates/opus-rs</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code> / <code>MPL-2.0</code> / <code>BSD-3-Clause</code></td><td>Retains original upstream authorship and licenses in each crate.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5797,6 +5964,10 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><td><strong><a href="https://github.com/alfg/mp4-rust">mp4-rust</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/mp4"><code>crates/mp4</code></a>)</td><td>Alf &amp; contributors</td><td><code>MIT</code></td><td>Local fork providing ISO BMFF / MP4 reading and writing.</td></tr>
 <tr><td><strong><a href="https://github.com/tomaka/rouille">rouille</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/rouille"><code>crates/rouille</code></a>)</td><td>Pierre Krieger &amp; contributors</td><td><code>MIT/Apache-2.0</code></td><td>Local fork providing the synchronous HTTP server layer.</td></tr>
 <tr><td><strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/isapi"><code>crates/isapi</code></a></strong> &amp; <strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/reo-proto"><code>crates/reo-proto</code></a></strong></td><td>KeepPeek contributors</td><td><code>MIT</code> / <code>AGPL-3.0-only</code></td><td>Plain-Rust Sans-I/O Hikvision ISAPI (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/isapi/UPSTREAM.md">provenance</a>) and Reolink Baichuan protocol (informed by <a href="https://github.com/QuantumEntangledAndy/neolink">neolink</a> and thirtythreeforty’s reverse-engineering notes).</td></tr>
+<tr><td><strong><a href="https://github.com/pdeljanov/Symphonia">Symphonia</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/aac-lc"><code>crates/aac-lc</code></a>)</td><td>Philip Deljanov, Kostya Shishkov &amp; contributors</td><td><code>MPL-2.0</code></td><td>Minimal zero-dependency pure-Rust AAC-LC decoder fork (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/aac-lc/UPSTREAM.md">provenance</a>).</td></tr>
+<tr><td><strong><a href="https://github.com/restsend/opus-rs">opus-rs</a></strong> (<a href="https://github.com/xnorpx/keeppeek/tree/main/crates/opus-rs"><code>crates/opus-rs</code></a>)</td><td>restsend / jinti &amp; Xiph/Opus authors</td><td><code>BSD-3-Clause</code></td><td>Pure-Rust RFC 6716 Opus encoder and decoder fork (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/opus-rs/UPSTREAM.md">provenance</a>).</td></tr>
+<tr><td><strong><a href="https://github.com/HEnquist/rubato">rubato</a></strong></td><td>Henrik Enquist &amp; contributors</td><td><code>MIT OR Apache-2.0</code></td><td>Pure-Rust anti-aliased FFT/sinc audio resampler used by <a href="https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode"><code>crates/audio-transcode</code></a> when input and target sample rates differ.</td></tr>
+<tr><td><strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/g711"><code>crates/g711</code></a></strong> &amp; <strong><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/hap-video"><code>crates/hap-video</code></a></strong></td><td>KeepPeek contributors</td><td><code>AGPL-3.0-only</code></td><td>Pure-Rust ITU-T G.711 μ-law/A-law codec and Sans-I/O Apple HomeKit HAP/SRTP core (<a href="https://github.com/xnorpx/keeppeek/blob/main/crates/hap-video/UPSTREAM.md">HAP provenance</a>).</td></tr>
 </tbody>
 </table>
 </div>

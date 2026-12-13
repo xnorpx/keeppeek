@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-79a836bb.js";
+            window.path_to_searchindex_js = "searchindex-30e492fc.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b11c5dda.js"></script>
+        <script src="toc-b8c573bb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -476,9 +476,9 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>,
 <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-36-total-and-resources"><a class="header" href="#available-mcp-tools-36-total-and-resources">Available MCP tools (36 total) and resources</a></h2>
+<h2 id="available-mcp-tools-38-total-and-resources"><a class="header" href="#available-mcp-tools-38-total-and-resources">Available MCP tools (38 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code> (<code>keeppeek://health</code>, <code>keeppeek://config/summary</code> for Administrators, and <code>keeppeek://logs/recent</code> for Administrators), all passed through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-24"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-24">Read-only, dry-run, onboarding, and secret-handoff tools (24)</a></h3>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-25"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-25">Read-only, dry-run, onboarding, and secret-handoff tools (25)</a></h3>
 <p>These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 <code>plan_configuration_change</code> always runs as a dry-run preview and remains available even when
 <code>allow_writes = false</code>.</p>
@@ -498,6 +498,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>plan_configuration_change</code></td><td>Administrator</td><td>Validate a proposed configuration change and return <code>plan_id</code>, revision, redacted diff, and impact.</td></tr>
 <tr><td><code>get_storage_status</code></td><td>Administrator</td><td>Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.</td></tr>
 <tr><td><code>get_notification_status</code></td><td>Administrator</td><td>Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.</td></tr>
+<tr><td><code>get_homekit_status</code></td><td>Administrator</td><td>Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).</td></tr>
 <tr><td><code>discover_cameras</code></td><td>Administrator</td><td>Run a bounded LAN camera discovery probe.</td></tr>
 <tr><td><code>search_camera_catalog</code></td><td>Administrator</td><td>Search KeepPeek’s embedded camera catalog (<code>limit</code> <code>1..=25</code>) and attach credential-free RTSP <code>stream_hints</code> by IP.</td></tr>
 <tr><td><code>probe_camera_streams</code></td><td>Administrator</td><td>Probe ONVIF/RTSP streams using single <code>{secret:KEY}</code> refs or <code>credential_candidates</code> (max 5); returns refs only.</td></tr>
@@ -515,7 +516,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-7"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-7">Opt-in KeepPeek configuration and device control write tools (7)</a></h3>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
 <p>Configuration and live camera control write tools require all three conditions:</p>
 <ol>
 <li><code>[mcp].allow_writes = true</code> in <code>config.toml</code>.</li>
@@ -531,6 +532,7 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a previously reviewed <code>plan_configuration_change</code> plan with revision verification.</td></tr>
 <tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
 <tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime storage, retention, or listener settings (always requires <code>expected_configuration_revision</code>).</td></tr>
+<tr><td><code>manage_homekit</code></td><td>Administrator</td><td>Configure Apple HomeKit export (<code>expected_revision</code>) or reset a camera’s pairings (<code>confirm: true</code>) without returning setup codes or QR payloads.</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically (bounded to 512 bytes).</td></tr>
 <tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) with non-blocking stop timer.</td></tr>
@@ -788,7 +790,7 @@ playback.</p>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="home-assistant.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="homekit.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -802,7 +804,7 @@ playback.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="home-assistant.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="homekit.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

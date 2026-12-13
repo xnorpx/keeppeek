@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-79a836bb.js";
+            window.path_to_searchindex_js = "searchindex-30e492fc.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b11c5dda.js"></script>
+        <script src="toc-b8c573bb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -224,7 +224,8 @@
 <tr><td><code>[state_store]</code></td><td><code>server::state_store_settings</code></td><td>Settings-backed <code>StateStore</code> adapter namespaces</td><td>Server-managed</td><td>Live (API)</td><td><a href="#settings-backed-state-store">Settings-backed state store</a></td></tr>
 <tr><td><code>[storage_migration]</code></td><td><code>StorageMigration</code></td><td>Staged legacy storage-path move journal</td><td>Server-managed</td><td>Startup migration</td><td><a href="#pending-storage-migration">Pending storage migration</a></td></tr>
 <tr><td><code>[updates]</code></td><td><code>UpdatesConfig</code></td><td>Host-operator supervisor update channel and mode</td><td>Host operator</td><td>Supervisor launch / check</td><td><a href="#supervisor-update-policy">Supervisor update policy</a></td></tr>
-<tr><td><code>[homekit]</code></td><td>None (reserved)</td><td>Reserved placeholder; not an implemented schema</td><td>Reserved (unimplemented)</td><td>N/A</td><td>—</td></tr>
+<tr><td><code>[homekit]</code></td><td><code>homekit::config::HomeKitConfig</code></td><td>Global Apple HomeKit HAP camera export settings</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
+<tr><td><code>[homekit.cameras."&lt;profile_identity&gt;"]</code></td><td><code>homekit::config::CameraHomeKitConfig</code></td><td>Per-camera HomeKit opt-in, display name, media</td><td>Operator</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -1078,6 +1079,48 @@ maximum_attempts = 3
 </table>
 </div>
 <p>Outbox and deduplication state live in memory and reset on restart; the retired <code>mqtt-forwarder.db</code> is deleted at startup without replay. See <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
+<h2 id="apple-homekit-export"><a class="header" href="#apple-homekit-export">Apple HomeKit export</a></h2>
+<p><strong>Type:</strong> <code>homekit::config::HomeKitConfig</code> &amp; <code>homekit::config::CameraHomeKitConfig</code> | <strong>Sections:</strong> <code>[homekit]</code> &amp; <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/config.rs">src/homekit/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/state.rs">src/homekit/state.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a></p>
+<p>Exports explicitly opted-in KeepPeek cameras directly to Apple Home over local HAP IP (<code>_hap._tcp.local</code> Bonjour mDNS) without a cloud relay. Enabling <code>[homekit].enabled = true</code> never exports cameras whose per-camera <code>enabled</code> flag is <code>false</code> or absent. The canonical writer omits <code>[homekit]</code> when all fields match their defaults.</p>
+<p><strong>Global <code>[homekit]</code> fields (<code>HomeKitConfig</code>):</strong></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the local HomeKit HAP/mDNS subsystem. Cameras still require per-camera <code>enabled = true</code>.</td></tr>
+<tr><td><code>bind</code></td><td><code>String</code></td><td><code>"0.0.0.0"</code></td><td>Valid IPv4 or IPv6 address literal on which HAP camera accessories bind and advertise.</td></tr>
+<tr><td><code>port_start</code></td><td><code>u16</code></td><td><code>32000</code></td><td>First unprivileged TCP port (<code>&gt;= 1024</code>) in the automatic accessory port allocation pool.</td></tr>
+<tr><td><code>port_end</code></td><td><code>u16</code></td><td><code>32063</code></td><td>Last inclusive TCP port in the pool (<code>&gt;= port_start</code>; inclusive span <code>port_end - port_start + 1 &lt;= 256</code>).</td></tr>
+<tr><td><code>profile</code></td><td><code>HomeKitProfile</code></td><td><code>"legacy"</code></td><td><code>"legacy"</code> (recommended H.264/Opus RTP/SRTP live view) or <code>"experimental_2026"</code> (accepts alias <code>"experimental-2026"</code>, opt-in preview gate; not HKSV).</td></tr>
+<tr><td><code>revision</code></td><td><code>u64</code></td><td><code>0</code></td><td>Server-owned monotonic optimistic-concurrency revision (<code>0..=i64::MAX</code>), incremented on every saved update; stale writes return a revision conflict.</td></tr>
+<tr><td><code>cameras</code></td><td><code>BTreeMap&lt;String, CameraHomeKitConfig&gt;</code></td><td><code>{}</code></td><td>Omitted when empty. Max <code>256</code> entries keyed by stable camera <code>profile_identity</code> (<code>1..=128</code> printable UTF-8 bytes, no surrounding whitespace/controls).</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Per-camera <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> fields (<code>CameraHomeKitConfig</code>):</strong></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Explicit per-camera opt-in. Exported only when both <code>[homekit].enabled = true</code> and this flag is <code>true</code>.</td></tr>
+<tr><td><code>name</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Custom accessory display name shown in Apple Home (<code>1..=64</code> printable characters after trimming, no control chars). Defaults to camera name.</td></tr>
+<tr><td><code>port</code></td><td>Optional <code>u16</code></td><td>Absent</td><td>Optional pinned unprivileged TCP port (<code>&gt;= 1024</code>, unique across all configured HomeKit cameras). Auto-allocated from the pool when omitted.</td></tr>
+<tr><td><code>stream_preference</code></td><td><code>HomeKitStreamPreference</code></td><td><code>"auto"</code></td><td><code>"auto"</code> (selects the best compatible stream, preferring native H.264), <code>"main"</code>, or <code>"sub"</code>.</td></tr>
+<tr><td><code>audio_enabled</code></td><td><code>bool</code></td><td><code>true</code></td><td>Advertises camera microphone audio streaming (Opus RTP/SRTP) when <code>true</code>.</td></tr>
+<tr><td><code>motion_enabled</code></td><td><code>bool</code></td><td><code>true</code></td><td>Advertises a HomeKit Motion Sensor service driven by KeepPeek motion events when <code>true</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Durable pairing state and security boundaries:</strong></p>
+<ul>
+<li>Per-camera HAP accessory identities, Ed25519 long-term keys, setup PIN codes, setup IDs, allocated TCP ports, configuration numbers (<code>c#</code>), lockout counters, and paired controller public keys (up to <code>16</code> controllers per accessory, <code>256</code> accessories total) are stored in a dedicated <code>0600</code> Turso SQLite database (<code>homekit.db</code>) under <code>storage.long_term_path</code>, never in <code>config.toml</code> or <code>secrets.toml</code>. The store fails closed on symlinked paths, unsupported schema versions, or corrupt files.</li>
+<li>Setup PIN codes and QR payloads are never returned by ordinary configuration reads or logged. Administrators reveal them explicitly on demand through the authenticated WebRTC control channel (<code>keeppeek.integrations.homekit</code> / <code>reveal-setup</code>, capability <code>keeppeek.homekit.v1</code>) and can factory-reset a camera’s pairings via <code>reset-pairings</code>.</li>
+<li>Changing <code>bind</code>, pinned <code>port</code>, or the host’s network identity can disconnect paired Apple Home controllers and require restarting KeepPeek or re-pairing affected cameras. See <a href="./homekit.html">Apple HomeKit camera export</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a> for cross-platform host support (macOS, Linux, Windows, Docker), zero-FFmpeg codec boundaries, networking, and Apple Home pairing details.</li>
+</ul>
 <h2 id="mcp-server"><a class="header" href="#mcp-server">MCP server</a></h2>
 <p><strong>Type:</strong> <code>McpConfig</code> | <strong>Section:</strong> <code>[mcp]</code> | <strong>Ownership:</strong> Operator (server-stamped <code>enabled_at_unix_secs</code>) | <strong>Apply:</strong> Live (<code>enabled</code> &amp; <code>long_enabled_warning_silenced</code> via Web UI / WebRTC <code>keeppeek.mcp-access.v1</code> or MCP <code>disable_mcp_access</code>) / Restart (file edits and policy limits) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config/mcp.rs">src/config/mcp.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/server/mcp.rs">src/server/mcp.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/server/mcp_access.rs">src/server/mcp_access.rs</a></p>
 <p>The embedded Streamable HTTP endpoint (<code>POST /mcp</code>), configuration writes, on-camera hardware writes, single-frame camera snapshots, and live camera protocol debugging default to disabled. The canonical writer omits <code>[mcp]</code> when all fields stay at defaults.</p>
