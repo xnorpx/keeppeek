@@ -8,9 +8,19 @@ const token = 'A'.repeat(43);
 
 type Handoff = { kind: 'none' | 'invalid' | 'token'; token?: string };
 
-function boot(href: string, html = template) {
+function boot(
+	href: string,
+	html = template,
+	storage: Record<string, string> = {
+		'keeppeek-theme': 'light',
+		'keeppeek-color-scheme': 'neutral'
+	}
+) {
 	let address = new URL(href);
-	const localStorage = { getItem: vi.fn(() => 'light'), setItem: vi.fn() };
+	const localStorage = {
+		getItem: vi.fn((key: string) => storage[key] ?? null),
+		setItem: vi.fn()
+	};
 	const sessionStorage = { getItem: vi.fn(), setItem: vi.fn() };
 	const dataset: Record<string, string> = {};
 	const document = { documentElement: { dataset, classList: { add: vi.fn(), toggle: vi.fn() } } };
@@ -94,6 +104,7 @@ describe('Early guest handoff', () => {
 		const state = boot('https://recorder.example/share');
 		expect(state.window.__keeppeekTakeGuestToken?.()).toEqual({ kind: 'none' });
 		expect(state.dataset.theme).toBe('dark');
+		expect(state.dataset.colorScheme).toBe('paper');
 	});
 
 	it('scrubs a later hash before downstream listeners and keeps its invalid context distinct', () => {
@@ -116,6 +127,17 @@ describe('Early guest handoff', () => {
 		expect(state.url().hash).toBe(`#${token}`);
 		expect(state.window.__keeppeekTakeGuestToken).toBeUndefined();
 		expect(state.localStorage.getItem).toHaveBeenCalledWith('keeppeek-theme');
+		expect(state.localStorage.getItem).toHaveBeenCalledWith('keeppeek-color-scheme');
 		expect(state.dataset.theme).toBe('light');
+		expect(state.dataset.colorScheme).toBe('neutral');
+	});
+
+	it('falls back to paper when stored color scheme is invalid outside the guest route', () => {
+		const state = boot('https://recorder.example/settings', template, {
+			'keeppeek-theme': 'dark',
+			'keeppeek-color-scheme': 'invalid-scheme'
+		});
+		expect(state.dataset.theme).toBe('dark');
+		expect(state.dataset.colorScheme).toBe('paper');
 	});
 });
