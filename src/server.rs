@@ -14289,12 +14289,16 @@ fn save_runtime_settings(
     let event_thumbnail_path = (!event_thumbnail_is_default
         || Path::new(&event_thumbnail_path) != state.storage_config.event_thumbnail_path)
         .then_some(event_thumbnail_path);
+    let preserved = preserved_storage_settings(config_path)?;
+    let (profile, short_term_max_bytes) =
+        resolve_runtime_storage_profile(&preserved, &update.storage);
     let settings = Config {
         host,
         port: update.port,
         storage: StorageToml {
+            profile,
             archive: update.storage.archive,
-            retention: preserved_retention_settings(config_path)?,
+            retention: preserved.retention,
             medium_term_path: Some(medium_term_path),
             metadata: state.storage_config.metadata.clone(),
             named_volumes: state
@@ -14310,6 +14314,7 @@ fn save_runtime_settings(
             medium_term_secs: update.storage.medium_term_secs,
             flush_interval_secs: update.storage.flush_interval_secs,
             write_buffer_bytes: update.storage.write_buffer_bytes,
+            short_term_max_bytes,
             long_term_max_gb: update.storage.long_term_max_gb,
             minimum_free_gb: update.storage.minimum_free_gb,
             maximum_used_percent: update.storage.maximum_used_percent,
@@ -14441,18 +14446,46 @@ fn settings_recording_catalog_path(
     }
 }
 
-fn preserved_retention_settings(
-    path: &Path,
-) -> Result<Option<crate::storage::retention::settings::Settings>, ControlCommandError> {
+fn preserved_storage_settings(path: &Path) -> Result<StorageToml, ControlCommandError> {
     config::load_config(path)
-        .map(|config| config.storage.retention)
+        .map(|config| config.storage)
         .map_err(|_| {
             ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "Cannot preserve retention settings from the current configuration",
+                "Cannot preserve storage settings from the current configuration",
             )
         })
+}
+
+fn resolve_runtime_storage_profile(
+    current: &StorageToml,
+    next: &RuntimeStorageSettingsUpdate,
+) -> (Option<config::StorageProfile>, u64) {
+    let buffering_changed = current.short_term_secs != next.short_term_secs
+        || current.medium_term_secs != next.medium_term_secs
+        || current.flush_interval_secs != next.flush_interval_secs
+        || current.write_buffer_bytes != next.write_buffer_bytes
+        || current.pre_recording_stream_max_bytes != next.pre_recording_stream_max_bytes
+        || current.pre_recording_global_max_bytes != next.pre_recording_global_max_bytes;
+    if !buffering_changed {
+        return (current.profile, current.short_term_max_bytes);
+    }
+    config::StorageProfile::match_runtime_settings(
+        next.short_term_secs,
+        next.medium_term_secs,
+        next.flush_interval_secs,
+        next.write_buffer_bytes,
+        next.pre_recording_stream_max_bytes,
+        next.pre_recording_global_max_bytes,
+    )
+    .map_or(
+        (
+            Some(config::StorageProfile::Custom),
+            current.short_term_max_bytes,
+        ),
+        |profile| (Some(profile), profile.settings().short_term_max_bytes),
+    )
 }
 
 fn save_camera_settings(

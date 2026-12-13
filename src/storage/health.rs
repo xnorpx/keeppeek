@@ -32,6 +32,7 @@ pub struct RecordingHealthRegistry {
     inner: Arc<Mutex<HashMap<String, RecordingStreamHealth>>>,
     storage: StorageSafetyHealthRegistry,
     pre_recording: Arc<Mutex<HashMap<String, super::event_recording::PreRecordStatus>>>,
+    short_term_pressure_flushes: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "event-preroll-benchmark-current")]
     benchmark_failures: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "event-preroll-benchmark-current")]
@@ -116,6 +117,17 @@ impl RecordingHealthRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(source);
     }
+    pub(crate) fn note_short_term_pressure_flush(&self) {
+        self.short_term_pressure_flushes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn short_term_pressure_flushes(&self) -> u64 {
+        self.short_term_pressure_flushes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn note_attempt(&self, stream_id: &str) {
         self.note_attempt_at(stream_id, Instant::now(), unix_time_ms());
     }

@@ -89,10 +89,14 @@ expects.
 
 `ShortTermBuffer` — a `VecDeque<RecordingFrame>` ring buffer.
 
-- Holds the most recent N seconds of frames while a stream is idle (default 120 s).
-- Automatically evicts frames older than `max_duration` on every push.
-- Drains completed segments on keyframe boundaries via
-  `drain_up_to_last_keyframe_before(cutoff)`.
+- Holds recent encoded frames while a stream is idle (default 60 s; global RAM cap
+  `short_term_max_bytes`, default 256 MiB).
+- Drains completed GOPs on video keyframe boundaries via `drain_completed_gops_before(cutoff)` once
+  `flush_interval` elapses, committing each multi-GOP flush in one batched catalog transaction.
+- When total short-term bytes across streams exceed `short_term_max_bytes`, the largest idle stream
+  flushes completed GOPs early to disk without dropping footage.
+- Setting both `short_term_duration` and `flush_interval` to `0` bypasses `ShortTermBuffer` and
+  writes 1 complete GOP directly per video keyframe.
 - A live WebRTC guard or renewable recording-review lease marks one stream active. Active streams
   drain queued frames immediately and remain active for a short grace period after the last viewer
   leaves; unrelated streams keep their idle batching window.
@@ -180,10 +184,11 @@ StorageConfig {
   recording_catalog_path:    PathBuf,
   event_thumbnail_path:      PathBuf,
   event_thumbnail_max_bytes: u64,
-  short_term_duration:       Duration,   // default 120 s
+  short_term_duration:       Duration,   // default 60 s
   medium_term_duration:      Duration,   // default 1800 s (30 min)
-  flush_interval:            Duration,   // default 60 s
-  write_buffer_bytes:        usize,
+  flush_interval:            Duration,   // default 30 s
+  write_buffer_bytes:        usize,      // default 256 KiB
+  short_term_max_bytes:      usize,      // default 256 MiB (0 disables)
   long_term_max_bytes:       u64,        // default 1024 GiB
   minimum_free_bytes:        u64,        // default 10 GiB
   maximum_used_percent:      Option<u8>, // default disabled

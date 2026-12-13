@@ -224,4 +224,74 @@ describe('Board 13 Storage and Retention story', () => {
 		const reviewButton = page.getByRole('button', { name: 'Continue to review' }).element();
 		expect(reviewButton.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
 	});
+
+	it('applies storage buffering profiles and stages their writer settings', async () => {
+		await page.viewport(1200, 950);
+		const onsave = vi.fn();
+		const config = {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 2,
+			storage: {
+				medium_term_path: '/mnt/keeppeek',
+				long_term_path: '/mnt/keeppeek',
+				recording_catalog_path: '/mnt/keeppeek/recordings.db',
+				event_thumbnail_path: '/mnt/keeppeek/.event-thumbnails',
+				event_thumbnail_max_mb: 1024,
+				short_term_secs: 120,
+				medium_term_secs: 1800,
+				flush_interval_secs: 60,
+				write_buffer_bytes: 8_192,
+				pre_recording_stream_max_bytes: 67_108_864,
+				pre_recording_global_max_bytes: 268_435_456,
+				long_term_max_gb: 1024
+			},
+			recording_estimate: {
+				estimated_bitrate_bps: 8_000_000,
+				bytes_per_day: 86_400_000_000,
+				known_streams: 2,
+				unknown_streams: 0,
+				estimated_retention_days: 12
+			}
+		} satisfies SanitizedConfig;
+
+		await render(StorageSettingsEditor, {
+			config,
+			preRecordingSupported: true,
+			health: {
+				system: { disks: [] },
+				storage: { long_term_max_bytes: 1_099_511_627_776, catalog: { fragment_bytes: 0 } }
+			} as unknown as ServerHealthResponse,
+			oncancel: vi.fn(),
+			onsave
+		});
+
+		const lowDiskButton = page.getByRole('button', { name: /Low disk writes/i });
+		await lowDiskButton.click();
+		await expect.element(lowDiskButton).toHaveAttribute('aria-pressed', 'true');
+
+		const customButton = page.getByRole('button', { name: /Custom/i });
+		await customButton.click();
+		await expect.element(customButton).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(page.getByLabelText('Memory buffer (seconds)')).toBeVisible();
+
+		await lowDiskButton.click();
+		await expect.element(lowDiskButton).toHaveAttribute('aria-pressed', 'true');
+
+		await page.getByRole('button', { name: 'Continue to review' }).click();
+		await page.getByRole('button', { name: 'Stage storage changes' }).click();
+
+		expect(onsave).toHaveBeenCalledWith(
+			expect.objectContaining({
+				storage: expect.objectContaining({
+					short_term_secs: 300,
+					medium_term_secs: 3_600,
+					flush_interval_secs: 180,
+					write_buffer_bytes: 1_048_576,
+					pre_recording_stream_max_bytes: 67_108_864,
+					pre_recording_global_max_bytes: 268_435_456
+				})
+			})
+		);
+	});
 });

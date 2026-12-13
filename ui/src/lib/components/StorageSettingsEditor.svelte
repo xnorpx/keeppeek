@@ -13,6 +13,13 @@
 		mostSpecificDiskForPath,
 		suggestedStorageDisks
 	} from '$lib/storage-retention';
+	import {
+		STORAGE_PROFILES,
+		estimateShortTermRamBytes,
+		matchStorageProfile,
+		type StorageProfileChoice,
+		type StorageProfileDefinition
+	} from '$lib/storage-profiles';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
@@ -20,6 +27,7 @@
 	import CheckCircle2Icon from '@lucide/svelte/icons/circle-check';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import HardDriveIcon from '@lucide/svelte/icons/hard-drive';
+	import MemoryStickIcon from '@lucide/svelte/icons/memory-stick';
 	import MoveIcon from '@lucide/svelte/icons/move-right';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import SaveIcon from '@lucide/svelte/icons/save';
@@ -88,6 +96,8 @@
 	let draft = $state<StorageDraft>({ ...initialDraft });
 	let migrationChoice = $state<MigrationChoice>('unselected');
 	let confirmUnlimited = $state(false);
+	let advancedOpen = $state(false);
+	let customSelected = $state(false);
 	let step = $state<Step>('configure');
 	let reviewHeading = $state<HTMLHeadingElement | null>(null);
 
@@ -127,6 +137,60 @@
 		return Math.max(0, indexed - effectiveLimit);
 	});
 	let changes = $derived.by(buildChanges);
+	let matchedProfileId = $derived.by<StorageProfileChoice>(() => {
+		const numeric = [
+			draft.shortTermSeconds,
+			draft.mediumTermSeconds,
+			draft.flushIntervalSeconds,
+			draft.writeBufferBytes,
+			draft.preRecordingStreamMaxBytes,
+			draft.preRecordingGlobalMaxBytes
+		];
+		if (numeric.some((value) => !/^\d+$/.test(String(value).trim()))) return 'custom';
+		const shortTermSecs = parseWholeNumber(draft.shortTermSeconds);
+		const mediumTermSecs = parseWholeNumber(draft.mediumTermSeconds);
+		const flushIntervalSecs = parseWholeNumber(draft.flushIntervalSeconds);
+		const writeBufferBytes = parseWholeNumber(draft.writeBufferBytes);
+		if (!preRecordingSupported) {
+			const match = STORAGE_PROFILES.find(
+				(profile) =>
+					profile.settings.short_term_secs === shortTermSecs &&
+					profile.settings.medium_term_secs === mediumTermSecs &&
+					profile.settings.flush_interval_secs === flushIntervalSecs &&
+					profile.settings.write_buffer_bytes === writeBufferBytes
+			);
+			return match ? match.id : 'custom';
+		}
+		return matchStorageProfile({
+			short_term_secs: shortTermSecs,
+			medium_term_secs: mediumTermSecs,
+			flush_interval_secs: flushIntervalSecs,
+			write_buffer_bytes: writeBufferBytes,
+			pre_recording_stream_max_bytes: parseWholeNumber(draft.preRecordingStreamMaxBytes),
+			pre_recording_global_max_bytes: parseWholeNumber(draft.preRecordingGlobalMaxBytes)
+		});
+	});
+	let activeProfileId = $derived<StorageProfileChoice>(
+		customSelected ? 'custom' : matchedProfileId
+	);
+	let activeProfile = $derived(
+		STORAGE_PROFILES.find((profile) => profile.id === activeProfileId) ?? null
+	);
+	let estimatedPeakBufferBytes = $derived.by(() => {
+		if (
+			!/^\d+$/.test(String(draft.shortTermSeconds).trim()) ||
+			!/^\d+$/.test(String(draft.flushIntervalSeconds).trim())
+		) {
+			return null;
+		}
+		const cap = activeProfile?.settings.short_term_max_bytes ?? 256 * 1_024 * 1_024;
+		return estimateShortTermRamBytes(
+			config.recording_estimate.bytes_per_day,
+			parseWholeNumber(draft.shortTermSeconds),
+			parseWholeNumber(draft.flushIntervalSeconds),
+			cap
+		);
+	});
 
 	beforeNavigate(({ cancel }) => {
 		if (!dirty || saving) return;
@@ -162,6 +226,23 @@
 	function childPath(root: string, name: string): string {
 		const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/';
 		return `${root.replace(/[\\/]+$/, '')}${separator}${name}`;
+	}
+
+	function applyStorageProfile(profile: StorageProfileDefinition): void {
+		customSelected = false;
+		draft.shortTermSeconds = profile.settings.short_term_secs.toString();
+		draft.mediumTermSeconds = profile.settings.medium_term_secs.toString();
+		draft.flushIntervalSeconds = profile.settings.flush_interval_secs.toString();
+		draft.writeBufferBytes = profile.settings.write_buffer_bytes.toString();
+		if (preRecordingSupported) {
+			draft.preRecordingStreamMaxBytes = profile.settings.pre_recording_stream_max_bytes.toString();
+			draft.preRecordingGlobalMaxBytes = profile.settings.pre_recording_global_max_bytes.toString();
+		}
+	}
+
+	function selectCustomProfile(): void {
+		customSelected = true;
+		advancedOpen = true;
 	}
 
 	function setRecordingLocation(value: string): void {
@@ -845,7 +926,71 @@
 						</section>
 					{/if}
 
-					<details class="group border-t border-hairline pt-5">
+					<section class="border-t border-hairline pt-5" aria-labelledby="storage-profile-heading">
+						<div class="flex flex-wrap items-baseline justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<MemoryStickIcon class="size-4 text-primary-soft" />
+								<h3 id="storage-profile-heading" class="text-base font-semibold">
+									Buffering & disk-write profile
+								</h3>
+							</div>
+							<span class="font-mono text-2xs tracking-caps text-text-muted">
+								{activeProfile ? activeProfile.label.toUpperCase() : 'CUSTOM'}
+								{#if estimatedPeakBufferBytes !== null}
+									· EST. IDLE RAM {formatBytes(estimatedPeakBufferBytes)}
+								{/if}
+							</span>
+						</div>
+						<p class="mt-1 text-xs leading-5 text-text-muted">
+							Choose a preset to trade off RAM usage, disk write frequency, and crash-loss window.
+							Every disk write commits at least one complete GOP; live viewing and events always
+							flush immediately.
+						</p>
+						<div class="mt-3 grid gap-2.5 sm:grid-cols-2">
+							{#each STORAGE_PROFILES as profile (profile.id)}
+								{@const selected = activeProfileId === profile.id}
+								<button
+									type="button"
+									aria-pressed={selected}
+									onclick={() => applyStorageProfile(profile)}
+									class="min-h-11 rounded-sm border p-3 text-left transition-colors {selected
+										? 'border-primary bg-primary/5'
+										: 'border-hairline bg-surface hover:border-hairline-strong'}"
+								>
+									<span class="flex items-center justify-between gap-2">
+										<span class="text-sm font-semibold text-text">{profile.label}</span>
+										<span class="font-mono text-2xs text-text-faint">{profile.crashWindow}</span>
+									</span>
+									<span class="mt-1 block text-xs text-text-muted">{profile.tagline}</span>
+									<span class="mt-2 block space-y-0.5 text-2xs leading-4 text-text-faint">
+										<span class="block">RAM: {profile.ramTradeoff}</span>
+										<span class="block">Disk: {profile.diskTradeoff}</span>
+										<span class="block">Best for: {profile.hardwareFit}</span>
+									</span>
+								</button>
+							{/each}
+							<button
+								type="button"
+								aria-pressed={activeProfileId === 'custom'}
+								onclick={selectCustomProfile}
+								class="min-h-11 rounded-sm border p-3 text-left transition-colors sm:col-span-2 {activeProfileId ===
+								'custom'
+									? 'border-primary bg-primary/5'
+									: 'border-hairline bg-surface hover:border-hairline-strong'}"
+							>
+								<span class="flex items-center justify-between gap-2">
+									<span class="text-sm font-semibold text-text">Custom</span>
+									<span class="font-mono text-2xs text-text-faint">Manual writer controls</span>
+								</span>
+								<span class="mt-1 block text-xs text-text-muted">
+									Tune memory buffer duration, flush interval, segment rollover, write buffer, and
+									pre-recording limits individually below.
+								</span>
+							</button>
+						</div>
+					</section>
+
+					<details bind:open={advancedOpen} class="group border-t border-hairline pt-5">
 						<summary
 							class="cursor-pointer py-2.5 text-sm font-semibold text-text marker:text-primary-soft"
 						>

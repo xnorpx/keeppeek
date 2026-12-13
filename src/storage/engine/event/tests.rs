@@ -1458,10 +1458,9 @@ fn buffered_input_flush_failure_latches_current_source() {
     std::fs::write(&root, b"file instead of recording directory").unwrap();
     let identity = RecordingStreamIdentity::new("camera", "sub", "different-label");
     worker.pipeline_for(&identity).last_flush = Instant::now() - Duration::from_secs(1);
-    worker.ingest(
-        identity,
-        key_frame(Instant::now() - Duration::from_millis(2)),
-    );
+    let now = Instant::now();
+    worker.ingest(identity.clone(), key_frame(now - Duration::from_millis(2)));
+    worker.ingest(identity, key_frame(now));
     assert!(handle.recording_configuration_failed("camera"));
     assert!(!handle.recording_configuration_failed("different-label"));
     std::fs::remove_file(root).unwrap();

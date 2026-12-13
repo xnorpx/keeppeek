@@ -61,7 +61,65 @@ impl ShortTermBuffer {
         }
     }
 
+    fn drain_count(&mut self, count: usize) -> Vec<RecordingFrame> {
+        assert!(
+            count <= self.chunks.len(),
+            "drain count {count} exceeds buffered frames {}",
+            self.chunks.len()
+        );
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut drained = Vec::with_capacity(count);
+        for _ in 0..count {
+            let frame = self.chunks.pop_front().expect("checked drain count");
+            self.total_bytes -= frame.byte_len();
+            drained.push(frame);
+        }
+        debug_assert!(
+            !self.chunks.is_empty() || self.total_bytes == 0,
+            "empty short-term buffer retained {} bytes",
+            self.total_bytes
+        );
+        drained
+    }
+
     pub fn drain_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
+        let expired_count = self
+            .chunks
+            .iter()
+            .take_while(|front| front.received_at < cutoff)
+            .count();
+        self.drain_count(expired_count)
+    }
+
+    pub(super) fn oldest_received_at(&self) -> Option<Instant> {
+        self.chunks.front().map(|front| front.received_at)
+    }
+
+    pub(super) fn front_is_video_keyframe(&self) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(RecordingFrame::is_video_keyframe)
+    }
+
+    pub(super) fn has_frame_before(&self, cutoff: Instant) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(|oldest| oldest.received_at < cutoff)
+    }
+
+    pub(super) fn has_complete_gop_before(&self, cutoff: Instant) -> bool {
+        self.has_frame_before(cutoff)
+            && self
+                .chunks
+                .iter()
+                .skip(1)
+                .any(RecordingFrame::is_video_keyframe)
+    }
+
+    /// Drains complete GOPs covering the expired prefix by stopping at a closing keyframe.
+    pub(super) fn drain_completed_gops_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
         let expired_count = self
             .chunks
             .iter()
@@ -70,19 +128,36 @@ impl ShortTermBuffer {
         if expired_count == 0 {
             return Vec::new();
         }
-        let mut drained = Vec::with_capacity(expired_count);
-        for _ in 0..expired_count {
-            let frame = self.chunks.pop_front().unwrap();
-            self.total_bytes -= frame.byte_len();
-            drained.push(frame);
-        }
-        drained
+        let closing_kf = self
+            .chunks
+            .iter()
+            .enumerate()
+            .skip(expired_count)
+            .find(|(_, frame)| frame.is_video_keyframe())
+            .or_else(|| {
+                self.chunks
+                    .iter()
+                    .enumerate()
+                    .take(expired_count)
+                    .skip(1)
+                    .rev()
+                    .find(|(_, frame)| frame.is_video_keyframe())
+            })
+            .map(|(index, _)| index);
+        closing_kf.map_or_else(Vec::new, |end_index| self.drain_count(end_index + 1))
     }
 
-    pub(super) fn has_frame_before(&self, cutoff: Instant) -> bool {
-        self.chunks
-            .front()
-            .is_some_and(|oldest| oldest.received_at < cutoff)
+    /// Drains every completed GOP up to the latest closing keyframe, keeping only the trailing partial GOP.
+    pub(super) fn drain_completed_gops_all(&mut self) -> Vec<RecordingFrame> {
+        let closing_kf = self
+            .chunks
+            .iter()
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find(|(_, frame)| frame.is_video_keyframe())
+            .map(|(index, _)| index);
+        closing_kf.map_or_else(Vec::new, |end_index| self.drain_count(end_index + 1))
     }
 
     pub(super) fn discard_expired_leading_non_keyframes(&mut self, cutoff: Instant) {
@@ -224,5 +299,70 @@ mod tests {
         let drained = buf.drain_up_to_last_keyframe_before(cutoff);
         assert_eq!(drained.len(), 3);
         assert_eq!(buf.len(), 2);
+    }
+
+    #[test]
+    fn drain_completed_gops_before_stops_at_closing_keyframe() {
+        let mut buf = ShortTermBuffer::new(Duration::from_secs(60));
+        let now = Instant::now();
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(90)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(89)));
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(80)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(79)));
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(55)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(54)));
+
+        let cutoff = now - Duration::from_secs(60);
+        assert!(buf.has_complete_gop_before(cutoff));
+        let drained = buf.drain_completed_gops_before(cutoff);
+        assert_eq!(drained.len(), 5);
+        assert!(drained.last().unwrap().is_video_keyframe());
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf.total_bytes(), 500);
+    }
+
+    #[test]
+    fn drain_completed_gops_before_skips_partial_single_gop() {
+        let mut buf = ShortTermBuffer::new(Duration::from_secs(60));
+        let now = Instant::now();
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(90)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(89)));
+
+        let cutoff = now - Duration::from_secs(60);
+        assert!(!buf.has_complete_gop_before(cutoff));
+        assert!(buf.drain_completed_gops_before(cutoff).is_empty());
+        assert_eq!(buf.len(), 2);
+    }
+
+    #[test]
+    fn drain_completed_gops_before_uses_last_expired_keyframe_when_all_expired() {
+        let mut buf = ShortTermBuffer::new(Duration::ZERO);
+        let now = Instant::now();
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(10)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(9)));
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(5)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(4)));
+
+        let drained = buf.drain_completed_gops_before(now);
+        assert_eq!(drained.len(), 3);
+        assert!(drained.last().unwrap().is_video_keyframe());
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf.total_bytes(), 500);
+    }
+
+    #[test]
+    fn drain_completed_gops_all_retains_trailing_partial_gop() {
+        let mut buf = ShortTermBuffer::new(Duration::from_secs(120));
+        let now = Instant::now();
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(10)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(9)));
+        buf.push_for_recording(video_frame(true, now - Duration::from_secs(6)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(5)));
+        buf.push_for_recording(video_frame(false, now - Duration::from_secs(4)));
+
+        let drained = buf.drain_completed_gops_all();
+        assert_eq!(drained.len(), 3);
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.total_bytes(), 1_000);
     }
 }
