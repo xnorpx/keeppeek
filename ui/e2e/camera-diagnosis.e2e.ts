@@ -295,11 +295,14 @@ test('runs saved-credential login probe in desktop and mobile diagnosis for admi
 	});
 
 	await page.goto('/system-health/camera/back-yard');
-	const desktopButton = page.getByRole('button', { name: 'Test login' });
+	const desktopDiagnosis = page.locator('[data-camera-diagnosis-body]');
+	const desktopButton = desktopDiagnosis.getByRole('button', { name: 'Test login' });
 	await expect(desktopButton).toBeEnabled();
 	await desktopButton.click();
-	await expect(page.locator('[data-login-probe-result="failed"]')).toContainText('auth_failed');
-	await expect(page.locator('[data-login-probe-result="failed"]')).toContainText(
+	await expect(desktopDiagnosis.locator('[data-login-probe-result="failed"]')).toContainText(
+		'auth_failed'
+	);
+	await expect(desktopDiagnosis.locator('[data-login-probe-result="failed"]')).toContainText(
 		'Saved credentials were rejected by the ONVIF service.'
 	);
 	expect(controls.loginProbes).toEqual(['back-yard']);

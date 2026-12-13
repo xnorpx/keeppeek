@@ -217,7 +217,7 @@ pub(super) fn authorize_command(
             if let Some(proto::camera_configuration_command::Action::ProbeLogin(request)) =
                 &command.action
             {
-                require_camera(&policy, &request.source_id)?;
+                require_camera(&policy, request.source_id.trim())?;
             }
             Ok(())
         }
