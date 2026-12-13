@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { demoAssetId, type StoryScenarioMetadata } from '$lib/storybook/demo';
+import { demoAssetId, type StoryScenarioMetadata } from '../../storybook/demo';
 
 export type DemoPublishAsset = {
 	fileName: string;
@@ -11,6 +11,7 @@ export type DemoPublishEntry = {
 	video: DemoPublishAsset;
 	captions: DemoPublishAsset;
 	metadataAsset: DemoPublishAsset;
+	poster?: DemoPublishAsset;
 };
 
 export type HostedDemoVideo = {
@@ -22,6 +23,7 @@ export type HostedDemoVideo = {
 	video: HostedAsset;
 	captions: HostedAsset;
 	metadata: HostedAsset;
+	poster?: HostedAsset;
 };
 
 export type HostedAsset = {
@@ -78,7 +80,8 @@ export function createDemoVideoManifest(options: {
 				purpose: demo.purpose,
 				video: hostedAsset(baseUrl, entry.video),
 				captions: hostedAsset(baseUrl, entry.captions),
-				metadata: hostedAsset(baseUrl, entry.metadataAsset)
+				metadata: hostedAsset(baseUrl, entry.metadataAsset),
+				...(entry.poster === undefined ? {} : { poster: hostedAsset(baseUrl, entry.poster) })
 			};
 		})
 		.toSorted((left, right) => left.assetId.localeCompare(right.assetId));

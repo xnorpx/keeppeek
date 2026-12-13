@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 786" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">Where Every Millisecond Goes: Python AI Detection Latency &amp; RTT</title>
+<desc id="diagram-desc">Horizontal waterfall showing camera GOP wait, WebRTC RTT, local ffmpeg decode, YOLO inference across hardware tiers, atomic protobuf commit, and live UI/MQTT fanout.</desc>
+<defs>
+<marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22c55e"/></marker>
+<marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#38bdf8"/></marker>
+<marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#f59e0b"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#a855f7"/></marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#ef4444"/></marker>
+</defs>
+<rect width="1120" height="786" rx="16" fill="#0b0f17"/>
+<rect x="0.5" y="0.5" width="1119" height="785" rx="15.5" fill="none" stroke="#243047" stroke-width="1"/>
+<rect x="32" y="22" width="256" height="22" rx="11" fill="#291d0c" stroke="#855312" stroke-width="1"/>
+<text x="160" y="36.675" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">END-TO-END LATENCY &amp; RTT WATERFALL</text>
+<circle cx="716" cy="33" r="4.5" fill="#38bdf8"/>
+<text x="727" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Camera / WebRTC</text>
+<circle cx="852" cy="33" r="4.5" fill="#f59e0b"/>
+<text x="863" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Decode / YOLO</text>
+<circle cx="972" cy="33" r="4.5" fill="#a855f7"/>
+<text x="983" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Commit / UI</text>
+<text x="32" y="75" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="-0.3">Where Every Millisecond Goes: Python AI Detection Latency &amp; RTT</text>
+<text x="32" y="99" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="400">Hop-by-hop timeline from physical motion in front of a camera to live event alert in KeepPeek UI.</text>
+<rect x="32" y="114" width="1056" height="486" rx="12" fill="#131926" stroke="#33415c" stroke-width="1.2"/>
+<text x="48" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600">PIPELINE HOP</text>
+<text x="1070" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="end">TYPICAL LAN / BUDGET</text>
+<line x1="32" y1="142" x2="1088" y2="142" stroke="#243047" stroke-width="1"/>
+<line x1="354" y1="142" x2="354" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="none"/>
+<text x="354" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">0 ms</text>
+<line x1="440" y1="142" x2="440" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="440" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">250 ms</text>
+<line x1="526" y1="142" x2="526" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="526" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">500 ms</text>
+<line x1="612" y1="142" x2="612" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="612" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">750 ms</text>
+<line x1="698" y1="142" x2="698" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="698" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">1 s</text>
+<line x1="784" y1="142" x2="784" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="784" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">1.25 s</text>
+<line x1="870" y1="142" x2="870" y2="594" stroke="#243047" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="870" y="135" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">1.5 s</text>
+<line x1="32" y1="224" x2="1088" y2="224" stroke="#243047" stroke-width="1"/>
+<rect x="48" y="155" width="48" height="20" rx="10" fill="#0e2438" stroke="#1f5e8a" stroke-width="1"/>
+<text x="72" y="168.325" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 1</text>
+<text x="104" y="169" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Camera Keyframe Wait (GOP)</text>
+<text x="48" y="191" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Example decodes keyframes only.</text>
+<text x="48" y="210" fill="#7dd3fc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="600">Tip: Set 1 s keyframe interval for snappiest alerts</text>
+<rect x="354" y="156" width="172" height="26" rx="5" fill="#38bdf8"/>
+<text x="440" y="173" fill="#0b0f17" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" text-anchor="middle">~500 ms avg (1 s GOP)</text>
+<rect x="526" y="156" width="172" height="26" rx="5" fill="#0e2438" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="612" y="173" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle">~1,000 ms avg (2 s GOP)</text>
+<line x1="698" y1="169" x2="862" y2="169" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#arrow-blue)"/>
+<text x="780" y="203" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="middle">worst-case 2,000 ms at 2 s GOP</text>
+<text x="1070" y="171" fill="#f8fafc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" text-anchor="end">0–2,000 ms</text>
+<text x="1070" y="190" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" text-anchor="end">avg ~500 ms (1 s GOP)</text>
+<line x1="32" y1="278" x2="1088" y2="278" stroke="#243047" stroke-width="1"/>
+<rect x="48" y="238" width="48" height="20" rx="10" fill="#0e2438" stroke="#1f5e8a" stroke-width="1"/>
+<text x="72" y="251.325" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 2</text>
+<text x="104" y="252" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">WebRTC Stream RTT</text>
+<text x="48" y="269" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Camera → KeepPeek → Python (0% server decode)</text>
+<line x1="526" y1="182" x2="526" y2="241" stroke="#1f5e8a" stroke-width="1.2" stroke-dasharray="2 2"/>
+<rect x="526" y="241" width="12" height="22" rx="3" fill="#38bdf8"/>
+<text x="548" y="256" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">~2–15 ms LAN encoded passthrough</text>
+<text x="1070" y="252" fill="#f8fafc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" text-anchor="end">~2–15 ms</text>
+<text x="1070" y="269" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="end">LAN wire RTT</text>
+<line x1="32" y1="354" x2="1088" y2="354" stroke="#243047" stroke-width="1"/>
+<rect x="48" y="292" width="48" height="20" rx="10" fill="#291d0c" stroke="#855312" stroke-width="1"/>
+<text x="72" y="305.325" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 3</text>
+<text x="104" y="306" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Local Keyframe Decode</text>
+<text x="48" y="325" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">External ffmpeg subprocess on AI host</text>
+<text x="48" y="343" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">Why --stream sub wins (~3× faster)</text>
+<line x1="532" y1="263" x2="532" y2="292" stroke="#1e6b3f" stroke-width="1.2" stroke-dasharray="2 2"/>
+<rect x="532" y="292" width="16" height="20" rx="3" fill="#22c55e"/>
+<text x="558" y="306" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">640×360 sub-stream: ~10–35 ms</text>
+<rect x="532" y="320" width="36" height="20" rx="3" fill="#291d0c" stroke="#f59e0b" stroke-width="1.2"/>
+<text x="578" y="334" fill="#cbd5e1" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">4K main stream: ~40–90 ms</text>
+<text x="1070" y="308" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" text-anchor="end">~10–35 ms</text>
+<text x="1070" y="334" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" text-anchor="end">vs ~40–90 ms (4K)</text>
+<line x1="32" y1="458" x2="1088" y2="458" stroke="#243047" stroke-width="1"/>
+<rect x="48" y="368" width="48" height="20" rx="10" fill="#291d0c" stroke="#855312" stroke-width="1"/>
+<text x="72" y="381.325" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 4</text>
+<text x="104" y="382" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Model Inference (yolo11n.pt)</text>
+<text x="48" y="402" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Side-by-side by AI host hardware</text>
+<text x="48" y="421" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">Bars aligned at sub decode end</text>
+<line x1="546" y1="312" x2="546" y2="448" stroke="#855312" stroke-width="1.2" stroke-dasharray="3 3"/>
+<rect x="546" y="368" width="18" height="21" rx="3" fill="#22c55e"/>
+<text x="572" y="383" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">GPU / Apple Silicon: ~10–30 ms</text>
+<rect x="546" y="396" width="68" height="21" rx="3" fill="#f59e0b"/>
+<text x="622" y="411" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">Modern CPU: ~60–180 ms</text>
+<rect x="546" y="424" width="204" height="21" rx="3" fill="#fb923c"/>
+<text x="758" y="439" fill="#fdba74" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">Edge / Pi: ~250–600 ms</text>
+<text x="1070" y="383" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" text-anchor="end">~10–30 ms</text>
+<text x="1070" y="411" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" text-anchor="end">~60–180 ms</text>
+<text x="1070" y="439" fill="#fdba74" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" text-anchor="end">~250–600 ms</text>
+<line x1="32" y1="534" x2="1088" y2="534" stroke="#243047" stroke-width="1"/>
+<rect x="48" y="472" width="48" height="20" rx="10" fill="#211334" stroke="#6834a6" stroke-width="1"/>
+<text x="72" y="485.325" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 5</text>
+<text x="104" y="486" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Publish RTT + Atomic Commit</text>
+<text x="48" y="505" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Start → Chunk → Commit (SQLite + fsync)</text>
+<text x="48" y="523" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">Exported via Prometheus /metrics →</text>
+<line x1="564" y1="389" x2="564" y2="473" stroke="#6834a6" stroke-width="1.2" stroke-dasharray="2 2"/>
+<rect x="564" y="473" width="14" height="22" rx="3" fill="#a855f7"/>
+<text x="588" y="488" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">~5–25 ms LAN</text>
+<rect x="692" y="473" width="172" height="22" rx="11" fill="#211334" stroke="#6834a6" stroke-width="1"/>
+<text x="778" y="487.675" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">CI p95 ≤ 2,000 ms</text>
+<text x="588" y="522" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5">keeppeek_external_analysis_event_publication_commit_latency_milliseconds</text>
+<text x="1070" y="486" fill="#f8fafc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" text-anchor="end">~5–25 ms</text>
+<text x="1070" y="504" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="end">CI ceiling ≤ 2,000 ms</text>
+<rect x="48" y="548" width="48" height="20" rx="10" fill="#211334" stroke="#6834a6" stroke-width="1"/>
+<text x="72" y="561.325" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">HOP 6</text>
+<text x="104" y="562" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Live UI / Push / MQTT Fanout</text>
+<text x="48" y="583" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Event router delivers to subscribed viewers</text>
+<line x1="578" y1="495" x2="578" y2="549" stroke="#6834a6" stroke-width="1.2" stroke-dasharray="2 2"/>
+<rect x="578" y="549" width="12" height="22" rx="3" fill="#d8b4fe"/>
+<text x="600" y="564" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">~5–20 ms LAN</text>
+<rect x="704" y="549" width="172" height="22" rx="11" fill="#211334" stroke="#6834a6" stroke-width="1"/>
+<text x="790" y="563.675" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">CI p95 ≤ 2,500 ms</text>
+<text x="1070" y="562" fill="#f8fafc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" text-anchor="end">~5–20 ms</text>
+<text x="1070" y="583" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" text-anchor="end">CI ceiling ≤ 2,500 ms</text>
+<rect x="32" y="614" width="340" height="88" rx="12" fill="#131926" stroke="#1f5e8a" stroke-width="1.2"/>
+<rect x="46" y="614" width="312" height="3" rx="1.5" fill="#38bdf8"/>
+<text x="50" y="637" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">FAST PATH (1 s GOP + SUB + GPU / APPLE SILICON)</text>
+<text x="50" y="669" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="700">~0.6 s median</text>
+<text x="50" y="691" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Keyframe wait is ~80% of total alert time.</text>
+<rect x="390" y="614" width="340" height="88" rx="12" fill="#131926" stroke="#855312" stroke-width="1.2"/>
+<rect x="404" y="614" width="312" height="3" rx="1.5" fill="#f59e0b"/>
+<text x="408" y="637" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">CPU PATH (2 s GOP + SUB + MODERN CPU)</text>
+<text x="408" y="669" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="700">~1.2 s median</text>
+<text x="408" y="691" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">No GPU needed; sub-stream keeps CPU light.</text>
+<rect x="748" y="614" width="340" height="88" rx="12" fill="#0d1e17" stroke="#22c55e" stroke-width="1.4"/>
+<rect x="762" y="614" width="312" height="3" rx="1.5" fill="#22c55e"/>
+<text x="766" y="637" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">KEEPPEEK RECORDING &amp; LIVE WALL IMPACT</text>
+<text x="766" y="669" fill="#4ade80" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="700">0 ms added</text>
+<text x="766" y="691" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Zero server video decode on the core path.</text>
+<rect x="32" y="716" width="1056" height="54" rx="8" fill="#101624" stroke="#243047" stroke-width="1"/>
+<text x="48" y="737" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5"><tspan fill="#f8fafc" font-weight="700">Methodology: </tspan>Bars show illustrative typical LAN ranges (hardware-dependent). CI-enforced conformance ceilings: commit p95 ≤ 2,000 ms, fanout p95 ≤ 2,500 ms, RSS delta p95 ≤ 128 MiB.</text>
+<text x="48" y="758" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5"><tspan fill="#f8fafc" font-weight="700">Licensing: </tspan>Python detector is reference example code only (AGPL-3.0-only); Ultralytics YOLO carries upstream AGPL-3.0 / Enterprise licensing; KeepPeek&apos;s public API (api/) is MIT-licensed.</text>
+</svg>

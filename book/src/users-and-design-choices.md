@@ -1,6 +1,6 @@
 # Users and design choices
 
-This page explains who KeepPeek is built for, how it decides which cameras and protocols to support, and the architectural trade-offs and non-goals behind the recorder. It records product rationale and intended boundaries; use the [feature guide](./feature-guide.md) for current screen availability, [How KeepPeek works](./how-it-works.md) for runtime behavior, and [release readiness](./release-readiness.md) for Alpha qualification limits.
+This page explains who KeepPeek is built for, how it decides which cameras and protocols to support, and the architectural trade-offs and non-goals behind the recorder. It records product rationale and intended boundaries; use the [feature guide](./feature-guide.md) for current screen availability, [How KeepPeek works](./how-it-works.md) for runtime behavior, and [release readiness](./release-readiness.md) for pre-`1.0.0` boundaries and known limitations.
 
 KeepPeek is a local-first network video recorder and WebRTC media gateway with a deliberately narrow center: ingest camera media, record it reliably as standard MP4, serve live and recorded streams, and provide a stable boundary for camera-native or external events. Inference frameworks, models, accelerators, and licensing change much faster than a recorder should, so KeepPeek exposes an open protocol instead of forcing one AI stack into every installation.
 
@@ -48,7 +48,7 @@ KeepPeek is a local-first network video recorder and WebRTC media gateway with a
 
 ![A gecko connecting camera events to lights, MQTT, Home Assistant, and HAP.](./images/users/home-automation-enthusiast.svg)
 
-- **Workflow:** Embed direct WebRTC views in Home Assistant, trigger automations from normalized MQTT events or webhooks, optionally expose cameras to Apple Home through an independent HAP bridge, and monitor health via Prometheus.
+- **Workflow:** Embed direct WebRTC views in Home Assistant, trigger automations from normalized MQTT events or webhooks, optionally expose cameras to Apple Home through KeepPeek's built-in opt-in local HomeKit (HAP) export, and monitor health via Prometheus.
 - **Product implication:** KeepPeek maintains stable source IDs, normalized event semantics, direct browser media, and explicit integration boundaries without trying to replace an automation hub.
 
 ### Residential Sysadmin
@@ -61,6 +61,8 @@ KeepPeek is a local-first network video recorder and WebRTC media gateway with a
 - **Product implication:** KeepPeek exposes stable health reason codes, structured logs, Prometheus metrics, and validated configuration/backup workflows in a predictable Rust binary.
 
 ### Residential Power Optimization Engineer
+
+> _Every watt has a job._
 
 ![A beaver balancing camera recording, edge compute, and household power usage.](./images/users/residential-power-optimization-engineer.svg)
 
@@ -139,12 +141,12 @@ WebRTC is the downstream gateway protocol, not a requirement imposed on cameras.
 
 ### Fit into home automation instead of replacing it
 
-| Integration        | Connection boundary                                                                 | Status and role                                                                                                                |
-| ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| **Home Assistant** | Lovelace card connects the browser directly to KeepPeek over WebRTC                 | **Shipped card** for live cameras without proxying video through Home Assistant; optional entity integration remains separate  |
-| **MQTT**           | Built-in data-only MQTT 5 event forwarder configured in **Settings > Integrations** | **Shipped**; publishes normalized events and optional snapshots to an existing broker without decoding video                   |
-| **Prometheus**     | Monitoring stack scrapes `GET /metrics`                                             | **Shipped**; exposes server, storage, camera, stream, recording, and WebRTC telemetry                                          |
-| **HomeKit (HAP)**  | Built-in opt-in local HAP IP camera accessories in **Settings > Integrations**      | **Shipped**; pure-Rust `crates/hap-video` + zero-FFmpeg audio pipeline (`aac-lc`, `g711`, `opus-rs`, `rubato`); no cloud relay |
+| Integration        | Connection boundary                                                                     | Status and role                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Home Assistant** | Lovelace card connects the browser directly to KeepPeek over WebRTC                     | **Shipped card** for live cameras without proxying video through Home Assistant; optional entity integration remains separate                     |
+| **MQTT**           | Built-in metadata-only MQTT 5 event forwarder configured in **Settings → Integrations** | **Shipped**; publishes normalized JSON event metadata and attachment descriptors (never image bytes) to an existing broker without decoding video |
+| **Prometheus**     | Monitoring stack scrapes `GET /metrics`                                                 | **Shipped**; exposes server, storage, camera, stream, recording, and WebRTC telemetry                                                             |
+| **HomeKit (HAP)**  | Built-in opt-in local HAP IP camera accessories in **Settings → Integrations**          | **Shipped**; pure-Rust `crates/hap-video` + zero-FFmpeg audio pipeline (`aac-lc`, `g711`, `opus-rs`, `rubato`); no cloud relay                    |
 
 ### Store recordings as standard MP4
 
@@ -172,11 +174,11 @@ KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming o
 
 KeepPeek maintains identical core behavior across platforms while packaging natively for each OS:
 
-| Platform    | First-class distribution                                                                                                                                                                                                                           |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Linux**   | Multi-arch GHCR Docker image (`linux/amd64`, `linux/arm64`) with a persistent configuration volume (primary Linux path), plus native `linux-x86_64` and `linux-aarch64` archives.                                                                  |
-| **macOS**   | Signed and notarized Apple Silicon (`aarch64`) `KeepPeek.app` DMG with a per-user `launchd` service, plus optional `KeepPeek Desktop.app` DMG (Tauri v2 client connecting to an existing server).                                                  |
-| **Windows** | Authenticode-signed, RFC 3161 timestamped `x86_64` and `aarch64` binaries (`keeppeek.exe`, `keeppeek-service.exe`, `keeppeek-supervisor.exe`, `keeppeek-desktop.exe`) and a unified signed NSIS installer registering/upgrading `KeepPeekService`. |
+| Platform    | First-class distribution                                                                                                                                                                                                                                              |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Linux**   | Multi-arch GHCR Docker image (`linux/amd64`, `linux/arm64`) with a persistent configuration volume (primary Linux path), plus native `linux-x86_64` and `linux-aarch64` archives.                                                                                     |
+| **macOS**   | Apple Silicon (`aarch64`) `KeepPeek.app` DMG with a per-user `launchd` service, plus optional `KeepPeek Desktop.app` DMG (Tauri v2 client; signed with Developer ID and notarized when the release workflow's Apple signing and notarization secrets are configured). |
+| **Windows** | Authenticode-signed, RFC 3161 timestamped `x86_64` and `aarch64` binaries (`keeppeek.exe`, `keeppeek-service.exe`, `keeppeek-supervisor.exe`, `keeppeek-desktop.exe`) and a unified signed NSIS installer registering/upgrading `KeepPeekService`.                    |
 
 ## Connecting users to choices
 

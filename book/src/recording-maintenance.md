@@ -1,12 +1,12 @@
 # Recording maintenance
 
-This chapter covers fleet recording-integrity checks (`/recordings`), explicit plan-then-confirm recording deletion and bounded catalog reconciliation (`/recordings/maintenance`), and Administrator-confirmed fourth-tier archive retention (**Settings → Storage & retention → Local archive**). Reading `/recordings` requires **User** access; all deletion, reconciliation, and archive-retention mutations require **Administrator** access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.
+Prove that every camera is actually recording as configured on `/recordings`, permanently delete scoped recordings with typed confirmation on `/recordings/maintenance`, reconcile catalog drift, and manage fourth-tier local archive retention safely. Reading `/recordings` requires **User** access, while all deletion, reconciliation, and archive-retention mutations require **Administrator** access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.
 
 ## Video walkthrough
 
 Watch Administrator recording deletion preview, typed `DELETE N` confirmation, durable ledger execution, and bounded catalog reconciliation on `/recordings/maintenance`.
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4">Download the recording maintenance demo</a>.
@@ -23,7 +23,7 @@ Watch Administrator recording deletion preview, typed `DELETE N` confirmation, d
 | **Filters & intervals**        | `24h`, `7d`, `30d` (API max 31 days), camera search (≤128 chars), state, stream (`main`/`sub`), group, and minimum camera gap (`≥1m` to `≥1h`).                                                                                                                                      |
 | **Pagination & detail bounds** | 25 cameras/page (API 1–50), bound to `catalog_revision` with 15-minute `page_token` expiry (HTTP `409` resets pagination). Up to 256 exact recent ranges and 256 deletion intervals per stream (10,000-entry ledger); aggregated strips use 15m / 1h / 6h buckets with exact totals. |
 
-See [Recording and evidence](./recording-and-evidence.md) for coverage interpretation and [recording integrity guide](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md) for Prometheus `/metrics`.
+See [Recording and evidence](./recording-and-evidence.md#local-fourth-tier-archive-archive) for fourth-tier archive setup and playback, and [recording integrity guide](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md) for Prometheus `/metrics`.
 
 ## Storage safety invariants
 
@@ -118,11 +118,11 @@ Internal preflight checks run an actor-owned queued job by taking one catalog re
 | `SizeMismatch`                                              | Observed file length differs from catalog byte count.                                                               |
 | `PathRejected` / `InspectionFailed`                         | Escapes, hidden directories (such as `.exports`), alternate streams, links, nonregular files, or OS I/O error.      |
 
-### What filesystem checks prove—and remaining Alpha boundaries
+### What filesystem checks prove—and remaining pre-1.0.0 boundaries
 
 - **Path & handle safety:** Inspection pins the archive root and traverses descendant directories without following links, rejecting hidden directories, traversal, alternate data streams, symlinks, nonregular files, and multi-hardlink files both before and on the opened non-writable handle (nonblocking open on Unix; attribute open on Windows; never reads media bytes or requests write/truncate access).
 - **Staging & OS guarantees:** Deletion moves files into owner-only private staging, revalidates identity, and syncs directories before catalog completion. Unix enforces process-owned directories, atomic no-replace rename, and post-unlink inode link-count verification. Native Windows requires **NTFS** with persistent ACLs, checked directory flushes, and handle-based rename/disposition—**ReFS** (which needs 128-bit identity and a separate durability contract), FAT, and network shares are rejected before mutation.
 - **Explicit limits:** A `Present` preflight is never standalone permission to delete (filesystem checks are not atomic with catalog reads or unlinks, and file IDs can be reused after handle drop). Checks do **not** isolate maintenance from another process running under the same OS user or `root`; do not treat retries after external staging tampering as qualified recovery.
-- **Qualification status:** Implementation [issue #133](https://github.com/xnorpx/keeppeek/issues/133) passed native Windows/macOS/Linux synthetic checks, while deployment-specific qualification remains open under [Alpha gate #145](https://github.com/xnorpx/keeppeek/issues/145) (adversarial replacement at mutation boundaries, full NTFS/Linux runtime and unsupported-FS coverage, cross-feature coordination/audit, crash recovery across all file/catalog/tombstone states, remaining reconciliation remedies, browser retry/revocation flows, and final-commit performance evidence).
+- **Qualification status:** Implementation [issue #133](https://github.com/xnorpx/keeppeek/issues/133) passed native Windows/macOS/Linux synthetic checks, while deployment-specific qualification remains open under [release gate #145](https://github.com/xnorpx/keeppeek/issues/145) (adversarial replacement at mutation boundaries, full NTFS/Linux runtime and unsupported-FS coverage, cross-feature coordination/audit, crash recovery across all file/catalog/tombstone states, remaining reconciliation remedies, browser retry/revocation flows, and final-commit performance evidence).
 
 See [Diagnose incomplete recovery](./recording-archive-recovery.md#diagnose-incomplete-recovery) when troubleshooting missing bytes vs. catalog drift, [Backup and restore](./backup-and-restore.md) before changing storage, and [Release readiness and known limitations](./release-readiness.md).

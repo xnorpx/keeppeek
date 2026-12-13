@@ -12,6 +12,7 @@
 	import MicOffIcon from '@lucide/svelte/icons/mic-off';
 	import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
 	import Volume2Icon from '@lucide/svelte/icons/volume-2';
+	import { DEMO_MEDIA_FRAMES, drawDemoFrameCover, loadDemoFrameImage } from '../demo-media';
 
 	const presets: PtzPreset[] = [
 		{ id: 1, name: 'Front step' },
@@ -227,60 +228,28 @@
 
 	function drawCameraBackdrop(
 		context: CanvasRenderingContext2D,
+		sceneImage: HTMLImageElement | null,
 		width: number,
 		height: number
 	): void {
-		const sky = context.createLinearGradient(0, 0, 0, height * 0.55);
-		sky.addColorStop(0, '#121e2e');
-		sky.addColorStop(1, '#1c2b3d');
-		context.fillStyle = sky;
-		context.fillRect(-140, -60, width + 280, height * 0.62);
+		// Overscan the photograph slightly so continuous PTZ pan and tilt stay filled.
+		const overscanX = 140;
+		const overscanY = 64;
+		context.save();
+		context.translate(-overscanX, -overscanY);
+		drawDemoFrameCover(
+			context,
+			sceneImage,
+			width + overscanX * 2,
+			height + overscanY * 2,
+			'#121c2a'
+		);
+		context.restore();
 
-		context.fillStyle = '#18212b';
-		context.fillRect(-140, height * 0.48, width + 280, height * 0.65);
-
-		context.fillStyle = '#232e3c';
-		context.beginPath();
-		context.moveTo(180, height * 0.48);
-		context.lineTo(540, height * 0.48);
-		context.lineTo(680, height + 40);
-		context.lineTo(60, height + 40);
-		context.closePath();
-		context.fill();
-
-		context.strokeStyle = '#334559';
-		context.lineWidth = 2;
-		context.beginPath();
-		context.moveTo(360, height * 0.5);
-		context.lineTo(360, height);
-		context.stroke();
-
-		context.fillStyle = '#263445';
-		context.fillRect(58, 128, 174, 108);
-		context.strokeStyle = '#3f5670';
-		context.strokeRect(58, 128, 174, 108);
-		context.fillStyle = '#d99b38';
-		context.globalAlpha = 0.24;
-		context.fillRect(92, 152, 46, 54);
-		context.globalAlpha = 1;
-
-		context.strokeStyle = '#536c88';
-		context.lineWidth = 3;
-		context.strokeRect(520, 148, 178, 86);
-		for (let bar = 540; bar < 695; bar += 22) {
-			context.beginPath();
-			context.moveTo(bar, 148);
-			context.lineTo(bar, 234);
-			context.stroke();
-		}
-		context.fillStyle = '#9bb8d6';
-		context.font = '600 11px monospace';
-		context.fillText('DRIVEWAY GATE', 552, 138);
-
-		context.strokeStyle = 'rgba(94, 180, 255, 0.25)';
-		context.lineWidth = 1;
-		context.setLineDash([5, 5]);
-		context.strokeRect(190, 185, 340, 160);
+		context.strokeStyle = 'rgba(94, 180, 255, 0.35)';
+		context.lineWidth = 1.5;
+		context.setLineDash([6, 4]);
+		context.strokeRect(190, 175, 340, 165);
 		context.setLineDash([]);
 	}
 
@@ -317,6 +286,7 @@
 
 	function drawCameraScene(
 		context: CanvasRenderingContext2D,
+		sceneImage: HTMLImageElement | null,
 		width: number,
 		height: number,
 		tick: number
@@ -328,7 +298,7 @@
 		context.translate(width / 2, height / 2);
 		context.scale(zoomFactor, zoomFactor);
 		context.translate(-width / 2 - panOffset * 2.2, -height / 2 + tiltOffset * 2.2);
-		drawCameraBackdrop(context, width, height);
+		drawCameraBackdrop(context, sceneImage, width, height);
 		context.restore();
 
 		drawCameraHud(context, width, height, tick);
@@ -341,6 +311,8 @@
 		const context = canvas.getContext('2d');
 		let frameTick = 0;
 		let stream: MediaStream | null = null;
+		let sceneImage: HTMLImageElement | null = null;
+		let disposed = false;
 
 		const renderFrame = () => {
 			if (activeVelocity.pan !== 0) {
@@ -356,9 +328,15 @@
 				tiltOffset += (targetTilt - tiltOffset) * 0.22;
 			}
 			zoomFactor += (targetZoom - zoomFactor) * 0.22;
-			if (context) drawCameraScene(context, canvas.width, canvas.height, frameTick);
+			if (context) drawCameraScene(context, sceneImage, canvas.width, canvas.height, frameTick);
 			frameTick += 1;
 		};
+
+		void loadDemoFrameImage(DEMO_MEDIA_FRAMES.sideGateEvening).then((loaded) => {
+			if (disposed || !loaded) return;
+			sceneImage = loaded;
+			if (context) drawCameraScene(context, sceneImage, canvas.width, canvas.height, frameTick);
+		});
 
 		renderFrame();
 		if (typeof canvas.captureStream === 'function') {
@@ -385,6 +363,7 @@
 
 		const timer = window.setInterval(renderFrame, 66);
 		return () => {
+			disposed = true;
 			window.clearInterval(timer);
 			if (motionTimer !== null) {
 				clearTimeout(motionTimer);

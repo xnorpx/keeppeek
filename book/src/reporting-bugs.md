@@ -15,13 +15,13 @@ Search open and closed Issues before filing so evidence stays on one report. Dup
 
 ## Inspect logs and download diagnostics (`/settings/logs`)
 
-Open **Settings > Diagnostics > View logs** or **Settings > Logs & diagnostics > Open logs** (`/settings/logs`) to inspect live **Server** (WebRTC `LoggingCommand.subscribe_logs` notifications) and **Browser / Svelte** logs, update the **Server capture filter**, pause/clear the view, or export redacted JSONL.
+Open **Settings → Diagnostics → View logs** or **Settings → Logs & diagnostics → Open logs** (`/settings/logs`) to inspect live **Server** (WebRTC `LoggingCommand.subscribe_logs` notifications) and **Browser / Svelte** logs, update the **Server capture filter**, pause/clear the view, or export redacted JSONL.
 
-Immediately after reproducing a defect, select **Download diagnostics** (available in **Settings > Logs & diagnostics** and on `/settings/logs`). KeepPeek builds `keeppeek-diagnostics-*.json.gz` from WebRTC `LoggingCommand.get_snapshot` (bounded retained server log buffer with a per-process `generation` epoch), current browser logs, health, runtime configuration, metrics, and collection metadata. The manifest marks `privacy: scrubbed`, but automated scrubbing can miss private data—always inspect the bundle before sharing. If a bundle cannot be generated, state the exact reason on the issue.
+Immediately after reproducing a defect, select **Download diagnostics** (available in **Settings → Logs & diagnostics** and on `/settings/logs`). KeepPeek builds `keeppeek-diagnostics-*.json.gz` from WebRTC `LoggingCommand.get_snapshot` (bounded retained server log buffer with a per-process `generation` epoch), current browser logs, health, runtime configuration, metrics, and collection metadata. The manifest marks `privacy: scrubbed`, but automated scrubbing can miss private data—always inspect the bundle before sharing. If a bundle cannot be generated, state the exact reason on the issue.
 
 ## In-app bug reporting (Administrators)
 
-Administrators can start a bounded capture session from **Settings** (`/settings`) or **Settings > Logs** (`/settings/logs`) by selecting **Report a bug**:
+Administrators can start a bounded capture session from **Settings** (`/settings`) or **Settings → Logs** (`/settings/logs`) by selecting **Report a bug**:
 
 1. Review what will be collected and choose **Collect logs only** or **Record screen**. Screen capture calls `getDisplayMedia({ video: true, audio: false })` and never requests a webcam, microphone, system audio, or tab audio.
 2. Reproduce the defect normally inside KeepPeek. A persistent status bar displays elapsed time, recorded bytes, **Stop**, and **Cancel**. Capture stops automatically at **5 minutes** or **100 MiB** of screen media.
@@ -54,14 +54,14 @@ When qualifying a release in a real desktop browser:
 
 1. Sign in as an Administrator over HTTPS or `localhost`, open **Settings**, and click **Report a bug**.
 2. Choose **Record screen**, select the current KeepPeek tab in the browser picker, and confirm no microphone, webcam, or audio prompt appears.
-3. Navigate to **Settings > Logs**, confirm the persistent bar stays visible with updating elapsed time and byte count, then end capture via **Stop** or the browser sharing banner.
+3. Navigate to **Settings → Logs**, confirm the persistent bar stays visible with updating elapsed time and byte count, then end capture via **Stop** or the browser sharing banner.
 4. Confirm the review dialog opens with a playable preview, download the recording, and run `ffprobe` to verify **one video stream and zero audio streams**.
 
 ## Video walkthrough
 
 This walkthrough covers the Appearance, System, and Logs viewer (`/settings/logs`), downloading a scrubbed diagnostics bundle, and the redacted Administrator **Report a bug** flow.
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.mp4">Download the logs and diagnostics bug-reporting demo</a>.
@@ -69,13 +69,13 @@ This walkthrough covers the Appearance, System, and Logs viewer (`/settings/logs
 
 ## Privacy-preserving usage reporting (separate from bug reports)
 
-KeepPeek also provides optional, Administrator-controlled **Usage reporting** under **Settings > Usage reporting** (`[usage_reporting]` in `config.toml`) to help prioritize OS, CPU, camera compatibility, and feature work. It is completely separate from bug reports and **disabled by default** on every fresh install and upgrade (never prompted during onboarding, generates no UUID, and sends zero requests unless enabled).
+KeepPeek also provides optional, Administrator-controlled **Usage reporting** under **Settings → Usage reporting** (`[usage_reporting]` in `config.toml`) to help prioritize OS, CPU, camera compatibility, and feature work. It is completely separate from bug reports and **disabled by default** on every fresh install and upgrade (never prompted during onboarding, generates no UUID, and sends zero requests unless enabled).
 
 - **Hierarchical opt-in**: **Basic system data** is required before enabling **Camera compatibility data** or **Feature adoption data**; disabled categories are omitted completely.
-- **Privacy and payload bounds**: Uses a dedicated pseudonymous UUID v4 + server-only proof token (separate from access keys), caps uncompressed payloads at `64 KiB` of strictly allowlisted fields (never camera names, IPs, URLs, credentials, firmware, events, logs, or media), and lets Administrators **Preview exact JSON payload** locally before opting in.
+- **Privacy and payload bounds**: Uses a dedicated pseudonymous UUID v4 + server-only proof token (separate from access keys, stored in `.keeppeek-usage-reporting-state.json` beside `config.toml`), caps uncompressed payloads at `64 KiB` of strictly allowlisted fields (never camera names, IPs, URLs, credentials, firmware, events, logs, or media), and lets Administrators **Preview exact JSON payload** locally before opting in.
 - **Schedule, retention, and deletion**: Sends over HTTPS at most once every 24 hours after a `>= 15` minute startup delay. Raw rows expire within 60 days, source IPs are not stored, and public aggregates enforce `k >= 10` installations with complementary suppression. Disabling or selecting **Reset installation ID** sends bounded deletion (`DELETE /v1/installations/{installation_id}`), with **Retry deletion** if offline.
 
-See [Configuration reference](./configuration-reference.md) and [`docs/usage-reporting.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/usage-reporting.md).
+See [Configuration reference](./configuration-reference.md), [`docs/usage-reporting.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/usage-reporting.md), and the open-source reference receiver in [`examples/usage_reporting_receiver/`](https://github.com/xnorpx/keeppeek/tree/main/examples/usage_reporting_receiver).
 
 ## Redaction rules
 

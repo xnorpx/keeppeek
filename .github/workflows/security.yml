@@ -17,7 +17,12 @@ concurrency:
 jobs:
   dependency-review:
     name: Dependency Review
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.event_name == 'pull_request' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -31,7 +36,10 @@ jobs:
 
   dependency-audit:
     name: Dependency Audit
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

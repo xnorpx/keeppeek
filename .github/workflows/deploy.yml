@@ -13,6 +13,11 @@ permissions:
 
 jobs:
   deploy:
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx'
     runs-on: ubuntu-latest
 
     steps:

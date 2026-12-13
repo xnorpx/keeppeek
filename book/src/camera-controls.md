@@ -1,6 +1,6 @@
 # Camera controls
 
-This chapter covers onboarding cameras (`/cameras`, `/cameras/new`), inspecting and editing camera details (`/camera`), operating PTZ and motion-detection switches, browser **Talk** and **Broadcast talkback**, and switching live streams or runtime profiles. Adding/editing cameras, toggling motion detection, using browser **Talk**, and managing runtime profiles require **Administrator**; **User** accounts can operate PTZ, recall presets, and play supported doorbell sounds on their granted cameras.
+Onboard IP cameras with live stream proof, aim PTZ heads and recall presets, talk through confirmed camera speakers, and tune per-camera recording policies—all from one fleet interface. Adding or editing cameras, toggling hardware motion detection, using browser **Talk**, and managing runtime profiles require **Administrator** access, while **User** accounts can operate PTZ, recall presets, and play supported doorbell sounds on their granted cameras.
 
 > **Evidence boundary:** A live video feed, manufacturer name, or capability badge does not guarantee a camera command will succeed. KeepPeek reports command errors separately from [camera and stream health](./camera-health.md).
 
@@ -8,7 +8,19 @@ This chapter covers onboarding cameras (`/cameras`, `/cameras/new`), inspecting 
 
 Open **Cameras** (`/cameras`) to search your fleet, filter **Not healthy** sources, select cameras for bulk **Configuration**, or launch **Add camera** (`/cameras/new`).
 
-The `/cameras/new` wizard guides you through five steps:
+### Zero-hardware tryout: Free public demo cameras
+
+On `/cameras/new`, you can skip local hardware setup and populate your live wall in seconds using **Free public demo cameras**. Select **Add 5 free demo cameras** in the page header—or pick individual streams (`Strbske Pleso`, `UC San Diego`, `Western Cape`, `Vaison-La-Romaine`, `Wowza Demo`) from the bottom panel and click **Add selected (N)**. Each demo camera configures Retina RTSP over TCP with `main` and `sub` URLs set, `recording_mode = "event-only"`, and `record_generic_motion_events = false`, skipping any stream already configured. External internet streams may occasionally go offline or throttle clients.
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the free public demo cameras walkthrough</a>.
+</video>
+
+### Five-step camera onboarding wizard
+
+For local IP cameras, `/cameras/new` guides you through five steps (nothing writes to `config.toml` until Step 5):
 
 1. **Find & connect:** Run subnet discovery (customizable `/24` prefixes, cancellable), enter a manual IPv4 or `rtsp://` address, or search the embedded **CCTV Database** catalog for model-specific credential-free RTSP hints (Reolink matches default to `reo-proto`, ONVIF port `8000`, HTTP port `80`).
 2. **Connection options:** Enter per-camera credentials (or leave blank to inherit server defaults), optional ONVIF/HTTP ports, backend (`auto`, `retina`, `reo-proto`), and transport (`tcp`/`udp`). Unless you supplied a manual `rtsp://` URL, KeepPeek probes ONVIF across common ports automatically.
@@ -23,13 +35,15 @@ The `/cameras/new` wizard guides you through five steps:
 
 This walkthrough shows LAN discovery, embedded **CCTV Database** catalog lookup, and stream verification before the first configuration write:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.mp4">Download the catalog-guided camera setup demo</a>.
 </video>
 
 ## Camera detail page (`/camera`)
+
+![KeepPeek Camera detail page with live preview and PTZ controls](./images/screens/07-camera-controls-ptz.png)
 
 Select any camera to open `/camera?camera=<id>`. Desktop navigation provides eight sections:
 
@@ -73,7 +87,7 @@ On `/camera`, **Motion detection → Enabled** modifies the camera's hardware de
 | **Store generic motion events** | Controls whether KeepPeek persists unclassified motion events in storage.             |
 | **Camera recording policy**     | Selects recorded streams (`event-boost`, `main`, `sub`, `both`, `event-only`, `off`). |
 
-Disabling generic motion retention does not disable the detector or native event subscriptions that smart person/vehicle classifications rely on. Configure regions, schedules, sensitivity, and vendor filters in the camera's own UI. See [Native camera events](./native-camera-events.md) and [Recording and evidence](./recording-and-evidence.md).
+Disabling generic motion retention does not disable the detector or native event subscriptions that smart person/vehicle classifications rely on. Configure regions, schedules, sensitivity, and vendor filters in the camera's own UI. See [Native camera events](./native-camera-events.md) and [Events and activity analytics](./events-and-activity.md).
 
 ## Two-way audio (Talk) and doorbell sounds
 
@@ -95,7 +109,7 @@ Listening to camera audio is independent of transmitting microphone audio to a c
 
 This walkthrough demonstrates continuous PTZ movement, **Stop PTZ**, preset recall, the **Motion detection → Enabled** switch distinction, and the browser **Talk** boundary on `/camera`:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.mp4">Download the camera details and PTZ demo</a>.
@@ -106,30 +120,20 @@ This walkthrough demonstrates continuous PTZ movement, **Stop PTZ**, preset reca
 - **Per-viewer stream switching:** In focused live view (`/` or `/viewer`), choose **Auto** (network-adaptive), **High**, **Low**, **Main**, or **Sub**. If a browser cannot decode the requested stream's codec, KeepPeek falls back to a compatible stream and shows a notice.
 - **Server-wide runtime profiles:** Administrators manage up to 32 named profiles in **Settings → Runtime profiles** (`/settings#runtime-profiles`), overriding up to 127 cameras each across four levers: `availability`, `recording_mode`, `privacy_enforced`, and `notifications_suppressed`. Profile switches apply asynchronously with per-camera `pending`, `applied`, or `degraded` status; see [Runtime profiles](./configuration-reference.md#runtime-profiles).
 
-## Unavailable controls
+## Unavailable controls and hardware verification
 
-Relative PTZ movement, preset creation/deletion, focus, guard position, sensitivity, detection regions, schedules, and vendor smart-rule editing are not shared KeepPeek browser controls. Manage them in the camera's native UI (**Open camera UI** on `/camera`).
+Relative PTZ movement, preset creation/deletion, focus, guard position, sensitivity, detection regions, schedules, and vendor smart-rule editing are not shared KeepPeek browser controls—manage them in the camera's native UI (**Open camera UI** on `/camera`).
 
-## Application and test coverage
-
-KeepPeek's camera control stack is verified with synthetic integration and browser tests rather than physical-device certification across every model and firmware:
-
-- **Hikvision/Annke (`test-hikvision`):** Covers HTTP Digest, motion config read-back, capability updates, PTZ session ownership and original-target disconnect cleanup, ISAPI audio busy/open/close, raw G.711 speaker writes, full-duplex progress, cancellation, expiry, and malformed responses.
-- **Dahua/EmpireTech (`test-dahua`):** Covers HTTP Digest (and opt-in Basic policy), 1-based vs 0-based channel mapping, `MotionDetect` read-back, PTZ ownership and stop cleanup, capability-gated G.711 talkback upload closure, and MCP snapshot/device-settings read-back.
-- **Reolink:** Covers CGI talk permission + read-only Baichuan speaker-profile verification, talkback routing/retirement on config change or removal, idle activity vs enabled detector state, and channel-0 PTZ behavior.
-- **TP-Link Tapo (`test-tapo`):** Covers Legacy HTTPS `encrypt_type=3` and old hashed login, strict monotonic `seq` ordering, `-40404` lockout/suspension, KLAP v1/v2 fallback, H200 hub `controlChild` sensitivity preservation, TCP `8800` Digest + AES-128-CBC MPEG-TS framing, backchannel-only talkback slot contention, and `sdvod` download bounds.
-- **Browser E2E:** Verifies Administrator-only Talk/Broadcast gating and User quick-reply/chime permissions in Peek.
-
-Real-world speaker volume, latency, half- vs full-duplex behavior, and firmware quirks still vary by physical camera model, firmware version, account permissions, and network topology—test directly on your hardware before relying on controls. See the [camera control reference](https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md) and [TP-Link Tapo integration notes](https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md) for protocol-level vendor mappings.
+Real-world speaker volume, latency, half- vs. full-duplex behavior, and firmware quirks vary by physical camera model, firmware version, account permissions, and network topology, so always test directly on your hardware before relying on controls. For protocol-level vendor mappings and synthetic test-suite coverage across Hikvision, Dahua, Reolink, and Tapo, see the [camera control engineering reference](https://github.com/xnorpx/keeppeek/blob/main/docs/camera-controls.md#application-and-test-coverage) and [TP-Link Tapo integration notes](https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md).
 
 ## Troubleshooting
 
-| Symptom                                      | What to check                                                                                                                                                                                                             |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Controls are missing or disabled             | Role requirement (Administrator vs User), camera grant, active privacy schedule, confirmed capability evidence, and WebRTC connection state.                                                                              |
-| **Verify streams** fails in `/cameras/new`   | Camera credentials, ONVIF/RTSP port, TCP vs UDP transport, and whether the stream emits a valid video keyframe.                                                                                                           |
-| PTZ works in vendor app only                 | Configured HTTP port, device account permissions, channel mapping (Reolink HTTP targets channel 0; Dahua CGI uses 1-based `ptz.cgi` channels), and supported adapter; RTSP alone does not verify HTTP controls.           |
-| **Talk** button does not appear              | Requires Administrator role plus confirmed speaker evidence (Reolink powered TCP + CGI permission + 8/16 kHz ADPCM profile; Hikvision explicit enabled speaker channel; Dahua `devAudioOutput.cgi` + G.711 confirmation). |
-| Motion is enabled but no events appear       | Camera detector schedule, regions, notification linkage, `record_generic_motion_events`, and native event status.                                                                                                         |
-| Capability badge shows yes but command fails | Device reachability and the returned command error; cached discovery evidence does not guarantee current reachability.                                                                                                    |
-| Zoom only crops the picture                  | You are using [Digital zoom](./digital-zoom.md); optical zoom is in the PTZ panel.                                                                                                                                        |
+| Symptom                                      | What to check                                                                                                                                                                                                                                                                    |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controls are missing or disabled             | Role requirement (Administrator vs User), camera grant, active privacy schedule, confirmed capability evidence, and WebRTC connection state.                                                                                                                                     |
+| **Verify streams** fails in `/cameras/new`   | Camera credentials, ONVIF/RTSP port, TCP vs UDP transport, and whether the stream emits a valid video keyframe.                                                                                                                                                                  |
+| PTZ works in vendor app only                 | Configured HTTP/ONVIF port, device account permissions, channel mapping (Reolink HTTP targets channel 0; Dahua CGI uses 1-based `ptz.cgi` channels; Tapo uses ONVIF port `2020` or HTTPS/KLAP `ptz_step_ms`), and supported adapter; RTSP alone does not verify HTTP controls.   |
+| **Talk** button does not appear              | Requires Administrator role plus confirmed speaker evidence (Reolink powered TCP + CGI permission + 8/16 kHz ADPCM profile; Hikvision explicit enabled speaker channel; Dahua `devAudioOutput.cgi` + G.711 confirmation; Tapo TCP `8800` Digest session with confirmed speaker). |
+| Motion is enabled but no events appear       | Camera detector schedule, regions, notification linkage, `record_generic_motion_events`, and native event status.                                                                                                                                                                |
+| Capability badge shows yes but command fails | Device reachability and the returned command error; cached discovery evidence does not guarantee current reachability.                                                                                                                                                           |
+| Zoom only crops the picture                  | You are using [Digital zoom](./digital-zoom.md); optical zoom is in the PTZ panel.                                                                                                                                                                                               |

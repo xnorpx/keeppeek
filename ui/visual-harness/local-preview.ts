@@ -36,6 +36,9 @@ import DemoConfigZipStory from './stories/DemoConfigZipStory.svelte';
 import DemoRecordingMaintenanceStory from './stories/DemoRecordingMaintenanceStory.svelte';
 import DemoNotificationsMqttStory from './stories/DemoNotificationsMqttStory.svelte';
 import DemoHomeAssistantCardStory from './stories/DemoHomeAssistantCardStory.svelte';
+import DemoHomeKitStory from './stories/DemoHomeKitStory.svelte';
+import DemoMcpStory from './stories/DemoMcpStory.svelte';
+import DemoAgentMcpSetupStory from './stories/DemoAgentMcpSetupStory.svelte';
 import DemoLogsDiagnosticsStory from './stories/DemoLogsDiagnosticsStory.svelte';
 import ExportLifecycleStory from './stories/ExportLifecycleStory.svelte';
 import LightThemePeekStory from './stories/LightThemePeekStory.svelte';
@@ -94,6 +97,9 @@ const demoComponents: Record<string, Component> = {
 	'recordings.desktop.maintenance': DemoRecordingMaintenanceStory,
 	'settings.desktop.notifications-mqtt': DemoNotificationsMqttStory,
 	'home-assistant.desktop.card': DemoHomeAssistantCardStory,
+	'integrations.desktop.homekit': DemoHomeKitStory,
+	'integrations.desktop.mcp': DemoMcpStory,
+	'integrations.desktop.agent-mcp-setup': DemoAgentMcpSetupStory,
 	'settings.desktop.logs-diagnostics': DemoLogsDiagnosticsStory
 };
 

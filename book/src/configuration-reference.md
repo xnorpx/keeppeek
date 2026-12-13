@@ -4,6 +4,17 @@ This chapter is the canonical reference for every supported on-disk section, ser
 
 Use [visual configuration](./configuration-management.md) for routine UI administration and [configuration exchange](./configuration-export-import.md) for validated export and import.
 
+## Starter configuration packs
+
+For complete, validated `config.toml` and `secrets.toml.example` pairs you can adapt right away, see the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples):
+
+| Starter pack                               | What it demonstrates                                                                     | Jump to reference sections                                                                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `examples/configs/01-home-starter/`        | Two wired H.264/RTSP cameras, `event-boost`, sensible storage bounds                     | [Camera entries](#camera-entries), [Recording storage](#recording-storage)                                                                                               |
+| `examples/configs/02-mixed-vendor-fleet/`  | Reolink (`reo-proto`), ONVIF/RTSP, Dahua CGI, TP-Link Tapo (pinned TLS), manual RTSP     | [Camera entries](#camera-entries), [Tapo camera settings](#tapo-camera-settings), [Native camera events](#native-camera-events)                                          |
+| `examples/configs/03-battery-push-ingest/` | Reolink Argus battery camera + `[camera_ingest]` FTP/SMTP + `sleep_when_idle = true`     | [Camera push ingest](#camera-push-ingest), [Battery wake](#battery-wake)                                                                                                 |
+| `examples/configs/04-small-business-rbac/` | Remote HTTPS hardening, `trusted_proxies`, privacy schedules, retention, MQTT 5, HomeKit | [Access policy](#access-policy), [Privacy schedules](#privacy-schedules), [MQTT event forwarding](#mqtt-event-forwarding), [Apple HomeKit export](#apple-homekit-export) |
+
 ## Quick section index
 
 | TOML section                                | Rust type                                | Purpose                                            | Ownership                                | Apply mode                                       | Reference                                                                       |

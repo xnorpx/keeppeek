@@ -2,166 +2,118 @@
 
 # KeepPeek object-detection service example
 
-This is a deliberately small Python 3.12 reference service showing that an external process can
-authenticate to KeepPeek, subscribe to encoded H.264 or H.265 camera video over WebRTC, decode
-selected keyframes with the user-installed `ffmpeg` executable, run Ultralytics inference, and
-publish bounded `person` or `vehicle` events through KeepPeek's protobuf API.
+A small Python 3.12 reference service showing how an external process authenticates to KeepPeek, subscribes to encoded H.264 or H.265 video over WebRTC, decodes selected keyframes with `ffmpeg`, runs Ultralytics inference, and publishes bounded `person` or `vehicle` events through KeepPeek's protobuf API.
 
-This example exists only for demonstration and CI. It is **not production-ready**, is **not a
-supported detector product**, and intentionally **will not evolve into a mature object-detection
-service**. KeepPeek owns and hardens the public integration API; detector products, model services,
-and their deployment remain independent of this repository. This example exists so community and
-third-party developers can implement their own compatible services.
+> **Scope:** This example is for demonstration and CI only. It is **not production-ready**, is **not a supported detector product**, and intentionally **will not evolve into a mature object-detection service**. KeepPeek owns and hardens the public integration API; detector products and model hosting remain independent of this repository.
 
-## Prerequisites
+## Run in 5 minutes
 
-- Python 3.12 or newer. CI and version-aware local tools read the pinned 3.12 baseline from
-  `.python-version`.
-- A current KeepPeek build that advertises `keeppeek.event-publication.v1`.
-- One active camera source with an H.264 or H.265 `main` or `sub` variant.
-- FFmpeg available as `ffmpeg` on `PATH`.
-- A KeepPeek access key supplied through an environment variable or owner-only file.
+### 1. Check prerequisites
 
-The service runs `ffmpeg -version` before contacting KeepPeek. It never installs, downloads, or
-bundles FFmpeg.
+- **Python 3.12 or newer** (CI reads the pinned 3.12 baseline from `.python-version`).
+- **FFmpeg** on `PATH` (`ffmpeg -version`). The service checks `ffmpeg -version` before contacting KeepPeek and never downloads or bundles FFmpeg.
+- **KeepPeek** advertising `keeppeek.event-publication.v1`, with at least one online H.264 or H.265 camera (`main` or `sub` variant) and a KeepPeek access key.
 
-### Install FFmpeg
-
-macOS with Homebrew:
+Install FFmpeg if needed:
 
 ```sh
+# macOS (Homebrew)
 brew install ffmpeg
-```
 
-Windows PowerShell with WinGet or Chocolatey:
-
-```powershell
-winget install Gyan.FFmpeg
-# Or: choco install ffmpeg
-```
-
-Debian or Ubuntu, Fedora, and Arch Linux respectively:
-
-```sh
+# Debian / Ubuntu, Fedora, or Arch Linux
 sudo apt install ffmpeg
 # sudo dnf install ffmpeg
 # sudo pacman -S ffmpeg
 ```
 
-Verify the executable independently:
-
-```sh
-ffmpeg -version
-```
-
 ```powershell
-ffmpeg -version
+# Windows PowerShell (WinGet or Chocolatey)
+winget install Gyan.FFmpeg
+# Or: choco install ffmpeg
 ```
 
-## Environment setup
+Verify FFmpeg independently with `ffmpeg -version`.
 
-Run these commands from `examples/object_detection_service`. This repository does not use Python
-virtual environments; install into the Python 3.12 interpreter directly.
+### 2. Install Python dependencies and generate protobuf bindings
+
+Run these commands from `examples/object_detection_service`. This repository does not use Python virtual environments; install directly into the Python 3.12 interpreter (add `--break-system-packages` on externally managed Homebrew or Debian interpreters).
 
 macOS or Linux:
 
 ```sh
+cd examples/object_detection_service
 python3.12 -m pip install -r requirements.txt
 python3.12 generate_protos.py
 ```
 
-Add `--break-system-packages` to the install command when the interpreter is externally managed,
-which is common for Homebrew and Debian system Python.
-
 Windows PowerShell:
 
 ```powershell
+cd examples\object_detection_service
 py -3.12 -m pip install -r requirements.txt
 py -3.12 generate_protos.py
 ```
 
-`generate_protos.py` deterministically compiles the canonical repository schema at
-`../../api/webrtc.proto`. It creates `generated/webrtc_pb2.py` and
-`generated/webrtc_pb2.pyi`; both receive an `SPDX-License-Identifier: MIT` header. Do not create
-handwritten copies of the wire messages.
+`generate_protos.py` deterministically compiles `../../api/webrtc.proto` into `generated/webrtc_pb2.py` and `generated/webrtc_pb2.pyi` (each marked `SPDX-License-Identifier: MIT`). Do not create handwritten copies of the wire messages.
 
-## KeepPeek configuration
+### 3. Supply your KeepPeek access key safely
 
-Find the camera's stable source ID in KeepPeek's Cameras UI. The source must be online before the
-service starts. KeepPeek must advertise a reliable-data H.264 or H.265 variant and the `person` or
-`vehicle` event type for that source.
+Never place access keys in shell history, example command lines, or committed files. Store only the access-key UUID (trailing newline optional) in an owner-only file, or load it from that file into `KEEPPEEK_ACCESS_KEY` (`KEEPPEEK_ACCESS_KEY` takes precedence over `KEEPPEEK_ACCESS_KEY_FILE`).
 
-Secrets never belong in command history, example command lines, or committed configuration. Use
-one of these methods.
-
-macOS or Linux environment variable:
-
-```sh
-export KEEPPEEK_ACCESS_KEY="$(cat "$HOME/.config/keeppeek/object-detector-access-key")"
-chmod 600 "$HOME/.config/keeppeek/object-detector-access-key"
-```
-
-macOS or Linux owner-only file:
+macOS or Linux:
 
 ```sh
 chmod 600 "$HOME/.config/keeppeek/object-detector-access-key"
 export KEEPPEEK_ACCESS_KEY_FILE="$HOME/.config/keeppeek/object-detector-access-key"
+# Or load into the environment:
+# export KEEPPEEK_ACCESS_KEY="$(cat "$HOME/.config/keeppeek/object-detector-access-key")"
 ```
 
-Windows PowerShell environment variable or file:
+Windows PowerShell (restrict the file ACL to the current owner):
 
 ```powershell
-$env:KEEPPEEK_ACCESS_KEY = Get-Content "$HOME\.keeppeek\object-detector-access-key" -Raw
-# Or:
 $env:KEEPPEEK_ACCESS_KEY_FILE = "$HOME\.keeppeek\object-detector-access-key"
+# Or:
+# $env:KEEPPEEK_ACCESS_KEY = Get-Content "$HOME\.keeppeek\object-detector-access-key" -Raw
 ```
 
-On Windows, restrict the file ACL to the current owner. The file contains only the access-key UUID
-and a trailing newline is optional. `KEEPPEEK_ACCESS_KEY` takes precedence over the file.
+Non-secret settings also accept `KEEPPEEK_URL`, `KEEPPEEK_SOURCE_ID`, `KEEPPEEK_STREAM`, `KEEPPEEK_MODEL`, `KEEPPEEK_CONFIDENCE`, `KEEPPEEK_COOLDOWN_SECONDS`, and `KEEPPEEK_INFERENCE_FPS`.
 
-Non-secret settings can also use `KEEPPEEK_URL`, `KEEPPEEK_SOURCE_ID`, `KEEPPEEK_STREAM`,
-`KEEPPEEK_MODEL`, `KEEPPEEK_CONFIDENCE`, `KEEPPEEK_COOLDOWN_SECONDS`, and
-`KEEPPEEK_INFERENCE_FPS`.
+### 4. Start the detector against an online camera
 
-## Run
+Find the camera's stable source ID in KeepPeek's Cameras UI. The source must be online and advertise an RTP H.264 or H.265 video variant plus the `person` or `vehicle` event type.
 
-Copy-pasteable macOS or Linux example:
+macOS or Linux:
 
 ```sh
 export KEEPPEEK_URL="http://127.0.0.1:8081"
 export KEEPPEEK_SOURCE_ID="front-door"
-python object_detection_service.py --stream sub --model yolo11n.pt
+python3.12 object_detection_service.py --stream sub --model yolo11n.pt
 ```
 
-Copy-pasteable Windows PowerShell example:
+Windows PowerShell:
 
 ```powershell
 $env:KEEPPEEK_URL = "http://127.0.0.1:8081"
 $env:KEEPPEEK_SOURCE_ID = "front-door"
-python .\object_detection_service.py --stream sub --model yolo11n.pt
+py -3.12 .\object_detection_service.py --stream sub --model yolo11n.pt
 ```
 
-The default `ultralytics` detector loads `yolo11n.pt` only after KeepPeek authentication,
-capability validation, and media-subscription acceptance succeed. If the weights are absent,
-Ultralytics downloads them during that load into its configured weights/cache location. The
-`ultralytics` package and Ultralytics model weights have upstream licensing terms, including
-AGPL-3.0 and an enterprise option; review the current
-[Ultralytics licensing documentation](https://www.ultralytics.com/license) before use. KeepPeek
-does not distribute or cache model weights.
+The default `ultralytics` detector loads `yolo11n.pt` only after KeepPeek authentication, capability validation, and media-subscription acceptance succeed. If the weights are absent, Ultralytics downloads them into its cache. Review the current [Ultralytics licensing documentation](https://www.ultralytics.com/license) (AGPL-3.0 / enterprise options) before use; KeepPeek does not distribute or cache model weights.
 
-The deterministic fake is only for tests and CI and never downloads weights:
+To test the pipeline without downloading weights (tests and CI only), run the deterministic fake detector:
 
 ```sh
-python object_detection_service.py --source-id front-door --stream sub --detector fake
+python3.12 object_detection_service.py --source-id front-door --stream sub --detector fake
 ```
 
 ```powershell
-python .\object_detection_service.py --source-id front-door --stream sub --detector fake
+py -3.12 .\object_detection_service.py --source-id front-door --stream sub --detector fake
 ```
 
-## Expected output and verification
+### 5. Verify output and published events
 
-After an eligible keyframe, normal logs resemble:
+After an eligible keyframe, normal logs look like:
 
 ```text
 INFO subscribed source_id=front-door stream=sub codec=h264
@@ -169,83 +121,96 @@ INFO loading Ultralytics model yolo11n.pt
 INFO published detection event_id=<uuid> class=person confidence=0.912
 ```
 
-Open KeepPeek's Events page and select the source and current UTC day. A published result appears
-as a `person` or `vehicle` event with:
+Open KeepPeek's **Events** page and select the source and current UTC day. Published results appear as `person` or `vehicle` events with:
 
 - stable source ID and selected `main` or `sub` stream identity;
 - the camera frame's source timestamp;
-- revision 1 and a globally unique event ID;
-- normalized `x`, `y`, `width`, and `height` bounding-box values;
-- confidence from 0 through 1;
+- revision `1` and a globally unique event ID;
+- normalized `x`, `y`, `width`, and `height` bounding-box values and confidence in `0..1`;
 - `keeppeek` origin and structured object-class/model metadata on the wire.
 
-The service keeps the highest-confidence detection per class and enforces a five-second default
-cooldown per class, so it does not publish one event per frame. A retry reuses the exact event ID
-and revision; KeepPeek treats an identical retry as idempotent.
+The service keeps the highest-confidence detection per class and applies a 5-second default per-class cooldown. Retries reuse the exact event ID and revision so KeepPeek handles retries idempotently.
 
-## Bounded processing
+### Opt-in PTZ tracking (dry-run `mimic` and `live`)
 
-The example intentionally favors recent evidence over backlog:
+PTZ tracking is **`off` by default** so no physical camera moves unless you opt in. Test tracking vectors safely without moving hardware using `mimic` mode:
 
-- encoded queue: 4 frames and 8 MiB;
-- decoded/inference queue: 1 frame and 24 MiB;
-- publication queue: 16 events and 16 KiB;
-- one encoded frame: at most 8 MiB and 256 protobuf fragments.
+```sh
+python3.12 object_detection_service.py --source-id front-door --stream sub --ptz-mode mimic
+```
 
-When a bound is reached, the oldest queued work is removed first. Only eligible keyframes are
-decoded, at no more than the configured inference rate. Session loss immediately deactivates the
-pipeline, clears all three queues and partial fragments, and discards results carrying the old
-session generation. Reconnection must establish a fresh authenticated session and accepted media
-subscription before work resumes.
+Switch to `--ptz-mode live` on a camera advertising continuous PTZ to send bounded move pulses (`--ptz-step-ms 50..1000`, default `250`) followed by mandatory `PtzStop` commands over KeepPeek's MIT-licensed WebRTC `PtzCommand` contract. Tune `--ptz-deadzone` (`0.05..0.45`, default `0.15`), `--ptz-speed` (`0.1..1.0`, default `0.4`), `--ptz-cooldown-seconds` (`0.5..30.0`, default `1.5`), and `--ptz-target-class` (`person|vehicle|any`, default `person`), or set matching `KEEPPEEK_PTZ_*` environment variables.
 
-## Tests and checks
+## Latency impact & bounded processing
+
+Running external inference adds **`0 ms`** to KeepPeek's recording or live-wall path: KeepPeek forwards encoded H.264/H.265 packets without decoding video in the core server, and bounded drop-oldest queues keep alert latency flat on slower hosts.
+
+![Zero recording impact and sidecar isolation](../../book/src/images/external-analysis/01-recording-vs-ai-isolation.png)
+
+![End-to-end Python AI detection latency and RTT waterfall](../../book/src/images/external-analysis/02-ai-latency-waterfall.png)
+
+![Bounded drop-oldest queues versus unbounded backlog](../../book/src/images/external-analysis/03-bounded-queue-backpressure.png)
+
+The service favors recent evidence over backlog:
+
+- encoded queue: `4` frames and `8 MiB`;
+- decoded/inference queue: `1` frame and `24 MiB`;
+- publication queue: `16` events and `16 KiB`;
+- single encoded frame: at most `8 MiB` and `1024` RTP packets.
+
+When a limit is reached, the oldest queued work is dropped first. Only eligible keyframes are decoded, at most at the configured inference FPS. Session loss deactivates the pipeline immediately, clears all three queues and partial fragments, and discards results from the old session generation until a fresh authenticated session and subscription succeed.
+
+## Troubleshooting
+
+- **`ffmpeg` not found or `ffmpeg -version` failed:** Install FFmpeg using the commands above, open a new shell, and verify `ffmpeg -version`. There is no Python decoder fallback.
+- **Unable to connect or HTTP `401`/`403`:** Check `KEEPPEEK_URL`, confirm KeepPeek is running, and replace the access key without printing it. Access keys, SDP bodies, input frames, and attachment bytes are never logged.
+- **Missing capability:** Update and restart KeepPeek so it advertises `keeppeek.event-publication.v1`.
+- **Source unknown or offline:** Use the stable source ID shown in KeepPeek and wait for the camera's source session and video variants to come online.
+- **Subscription rejected:** Confirm the requested `main` or `sub` variant exists and uses H.264 or H.265, or pass `--stream auto` to pick KeepPeek's low variant.
+- **FFmpeg rejects a camera keyframe:** Check the camera codec and keyframe interval. Malformed RTP-reassembled Annex-B access units are discarded; stale delta frames are never queued.
+- **Model load fails:** KeepPeek media ingest, recording, live view, and playback continue unaffected. Check Ultralytics compatibility and weight licensing, then restart the service.
+
+---
+
+## Vendor-neutral conformance & CI harness
+
+This section covers automated unit tests, static checks, the zero-model vendor-neutral conformance harness, and the opt-in real-Ultralytics end-to-end suite used by KeepPeek CI.
+
+### Unit tests and static checks
+
+The default test suite uses repository H.264 and H.265 fixtures, external `ffmpeg`, and the deterministic fake detector—no physical camera, GPU, cloud service, model download, or access key is required.
 
 macOS or Linux:
 
 ```sh
-python generate_protos.py
-python -m pytest -q
-python -m mypy --strict
-python -m black --check .
-python -m ruff check .
-python -m ruff format --check .
+python3.12 generate_protos.py
+python3.12 -m pytest -q
+python3.12 -m mypy --strict
+python3.12 -m black --check .
+python3.12 -m ruff check .
+python3.12 -m ruff format --check .
 ```
 
 Windows PowerShell:
 
 ```powershell
-python .\generate_protos.py
-python -m pytest -q
-python -m mypy --strict
-python -m black --check .
-python -m ruff check .
-python -m ruff format --check .
+py -3.12 .\generate_protos.py
+py -3.12 -m pytest -q
+py -3.12 -m mypy --strict
+py -3.12 -m black --check .
+py -3.12 -m ruff check .
+py -3.12 -m ruff format --check .
 ```
 
-Apply Python formatting with `python -m black .`, or run the repository-level `./fix.sh` or
-`fix.bat` script.
+Apply formatting with `python3.12 -m black .` or the repository-level `./fix.sh` / `fix.bat`.
 
-The default tests use repository H.264 and H.265 fixtures, the external `ffmpeg` executable, and a
-deterministic fake detector. They require no camera, GPU, cloud service, model download, access
-key, or other secret.
+### Zero-model vendor-neutral conformance test
 
-### Vendor-neutral conformance
+The finite conformance client (`conformance_client.py`) uses only KeepPeek's public HTTP, SDP, and protobuf contracts. It consumes two 640×360 low-bandwidth streams (one H.264, one H.265), decodes one keyframe from each, opens one bounded main-stream subscription on a deterministic fake detection to capture a timestamped 3840×2160 JPEG, and closes that high-quality path after atomic publication.
 
-The finite conformance client uses only the public HTTP, SDP, and protobuf contracts. It consumes
-two 640x360 low-bandwidth streams, one H.264 and one H.265, and decodes one keyframe from each. A
-deterministic fake detection then opens one bounded main-stream subscription, captures one
-timestamped 3840x2160 JPEG, and closes that high-quality path after atomic publication.
+The process test verifies source, stream, timestamp, class, confidence, bounding box, revision, structured payload, attachment descriptor, and exact JPEG bytes across live fanout, stored search, and the production Events UI. It also tests advancing live video, decoded stored playback, recording growth while another client withholds events, force-kill isolation, fresh two-codec reconnect, fixed-cardinality metrics, and zero credential/media/SDP disclosure in diagnostics and generated bindings.
 
-The process test verifies the same source, stream, timestamp, class, confidence, bounding box,
-revision, structured payload, attachment descriptor, and exact JPEG bytes through live fanout,
-stored search, and the production Events UI. It also verifies advancing live video, decoded stored
-playback, recording growth while another client withholds events, force-kill isolation, and a fresh
-two-codec reconnect. The run inspects fixed-cardinality operational metrics and scans runtime
-diagnostics and generated bindings for test access-key, metadata, JPEG, source-frame, and full-SDP
-credential disclosure.
-
-Build the two local binaries from the repository root. On macOS, use the same AWS-LC test provider
-as the browser suite:
+Build the two local binaries from the repository root (on macOS, pass `--features keeppeek/macos-test-aws-crypto`; omit that flag on Linux):
 
 ```sh
 cargo build --locked -p keeppeek -p test-camera \
@@ -253,7 +218,7 @@ cargo build --locked -p keeppeek -p test-camera \
   --features keeppeek/macos-test-aws-crypto
 ```
 
-Linux does not need the final `--features` argument. Then run:
+Run the conformance test (requires no camera, GPU, model, cloud service, or user secret):
 
 ```sh
 cd examples/object_detection_service
@@ -263,76 +228,36 @@ KEEPPEEK_RUN_EXTERNAL_CONFORMANCE=1 \
   python3.12 -m pytest -q tests/test_e2e.py -k two_stream_no_model
 ```
 
-This command needs no physical camera, GPU, model, cloud service, or user credential. The fixed UUID
-used by the leak scanner is synthetic test data created inside the isolated process run.
+### Opt-in real Ultralytics integration (CI flow)
 
-The conformance implementation in this directory is an AGPL-3.0-only reference, not a client SDK.
-Independent implementations can generate their own bindings solely from the MIT-licensed files in
-[`api`](../../api/README.md); doing so does not apply the example or server AGPL license to them.
+The full integration uses Intel's CC-BY-4.0 `person-bicycle-car-detection.mp4`, the repository fixture-camera server, KeepPeek, `aiortc`, FFmpeg, real Ultralytics inference, and an isolated catalog. Keep the upstream `LICENSE` and `README.md` in `data/sample-videos`; see [`data/README.md`](../../data/README.md) for the pinned commit, attribution, hashes, and clone command.
 
-The real-process integration uses Intel's CC-BY-4.0
-`person-bicycle-car-detection.mp4`, the repository fixture-camera server, KeepPeek, aiortc, FFmpeg,
-actual Ultralytics inference, and an isolated catalog. Keep the upstream dataset `LICENSE` and
-`README.md` in `data/sample-videos`; [data/README.md](../../data/README.md) records the pinned commit,
-attribution, hashes, and clone command.
+1. Run the opt-in model unit test from `target/` (downloads `yolo11n.pt` into ignored build output):
 
-First run the opt-in model test from `target/`. This downloads `yolo11n.pt` into ignored build
-output, decodes a fixture, and runs real inference:
+   ```sh
+   cd target
+   PYTHONPATH=../examples/object_detection_service \
+     KEEPPEEK_RUN_ULTRALYTICS=1 \
+     python3.12 -m pytest -q \
+     ../examples/object_detection_service/tests/test_detection_pipeline.py \
+     -k real_ultralytics
+   cd ..
+   ```
 
-```sh
-cd target
-PYTHONPATH=../examples/object_detection_service \
-  KEEPPEEK_RUN_ULTRALYTICS=1 \
-  python3.12 -m pytest -q \
-  ../examples/object_detection_service/tests/test_detection_pipeline.py \
-  -k real_ultralytics
-cd ..
-```
+2. Run the full real-process integration from the repository root:
 
-Then run the complete integration from the repository root:
+   ```sh
+   cargo build --locked -p keeppeek -p test-camera --bin keeppeek --bin test_camera
+   cd examples/object_detection_service
+   KEEPPEEK_RUN_OBJECT_DETECTION_E2E=1 \
+     KEEPPEEK_E2E_MODEL="$PWD/../../target/yolo11n.pt" \
+     python3.12 -m pytest -q tests/test_e2e.py
+   ```
 
-```sh
-cargo build --locked -p keeppeek -p test-camera --bin keeppeek --bin test_camera
-cd examples/object_detection_service
-KEEPPEEK_RUN_OBJECT_DETECTION_E2E=1 \
-  KEEPPEEK_E2E_MODEL="$PWD/../../target/yolo11n.pt" \
-  python -m pytest -q tests/test_e2e.py
-```
-
-It uses a fixed test-only UUID and loopback processes; no user secret or physical camera is read.
-The test requires a real `person` or normalized `vehicle` detection, verifies the persisted source,
-stream, timestamp, confidence, and bounding box, and confirms camera ingress stays healthy after
-the example stops. CI performs the same flow with pinned hashes for both the Intel video and model.
-
-## Troubleshooting
-
-**`ffmpeg` was not found or `ffmpeg -version` failed:** install it using the platform command above,
-open a new shell, and verify `ffmpeg -version`. The service does not fall back to a Python decoder.
-
-**Unable to connect or HTTP 401/403:** verify `KEEPPEEK_URL`, confirm KeepPeek is running, and
-replace the environment/file access key without printing it. Access keys, SDP bodies, input frames,
-and protobuf attachment bytes are never logged by this example.
-
-**Missing capability:** update and restart KeepPeek. The service requires
-`keeppeek.event-publication.v1`; it does not run the model against an incompatible server.
-
-**Source is unknown or offline:** use the stable source ID shown in KeepPeek, then wait for that
-camera's source session and video variants to become active.
-
-**Subscription rejected:** confirm the requested `main` or `sub` variant exists and is H.264 or
-H.265. Use `--stream auto` to select KeepPeek's low variant.
-
-**FFmpeg rejects a camera keyframe:** verify the camera codec and keyframe interval. A malformed or
-incomplete AVCC/HVCC access unit is discarded with a concise error; stale delta frames are not
-queued for later decoding.
-
-**Model load fails:** KeepPeek media remains independent and continues ingesting, recording, live
-view, and playback. Check the Ultralytics package/model compatibility and upstream weight license,
-then restart this example.
+The suite uses a fixed synthetic test UUID and loopback processes, requires a real `person` or normalized `vehicle` detection, checks persisted metadata and bounding boxes, and verifies camera ingress stays healthy after the service stops.
 
 ## Licensing
 
-The handwritten example is `AGPL-3.0-only`; see [LICENSE](LICENSE) and the repository root
-[LICENSE](../../LICENSE). The public API definitions under [api](../../api/README.md) are separately
-MIT-licensed. Generated protobuf bindings derived solely from that API remain MIT and do not make
-an independent API client subject to the example's AGPL license.
+The handwritten example and conformance client in this directory are **`AGPL-3.0-only`**; see [LICENSE](LICENSE) and the repository root [LICENSE](../../LICENSE). This directory is a reference implementation, not a client SDK.
+
+The public API definitions under [`api/`](../../api/README.md) are separately **`MIT`**-licensed. Independent implementations that generate bindings solely from `api/` remain under the MIT API terms and do not inherit the server or example AGPL license.

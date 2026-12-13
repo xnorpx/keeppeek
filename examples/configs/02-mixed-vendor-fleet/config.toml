@@ -1,0 +1,111 @@
+# KeepPeek mixed-vendor fleet configuration.
+# This pack combines Reolink, ONVIF/RTSP, Dahua, TP-Link Tapo, and manual RTSP cameras.
+# Replace RFC 5737 documentation IPs and placeholder secrets before running on a real network.
+
+host = "0.0.0.0"
+port = 8081
+
+# Provide fallback credentials and recording policy for cameras that omit overrides.
+[camera_defaults]
+username = "{secret:DEFAULT_CAMERA_USERNAME}"
+password = "{secret:DEFAULT_CAMERA_PASSWORD}"
+backend = "auto"
+transport = "tcp"
+recording_mode = "event-boost"
+event_pre_recording_duration_secs = 5
+event_recording_duration_secs = 60
+event_recording_stream = "main"
+
+[storage]
+long_term_max_gb = 500
+event_thumbnail_max_mb = 1024
+minimum_free_gb = 15
+warning_free_gb = 30
+critical_free_gb = 15
+cleanup_hysteresis_gb = 10
+maximum_used_percent = 90
+
+# Reolink wired camera using the native Baichuan binary protocol (reo-proto).
+[cameras.reolink_porch]
+ip = "192.0.2.20"
+display_name = "Front Porch (Reolink)"
+manufacturer = "Reolink"
+username = "{secret:REOLINK_USERNAME}"
+password = "{secret:REOLINK_PASSWORD}"
+backend = "reo-proto"
+transport = "tcp"
+recording_mode = "event-boost"
+
+# Standard ONVIF/RTSP camera with explicit ONVIF PullPoint event filtering.
+[cameras.onvif_courtyard]
+ip = "192.0.2.21"
+display_name = "Courtyard (ONVIF)"
+onvif_port = 8000
+http_port = 80
+username = "{secret:ONVIF_USERNAME}"
+password = "{secret:ONVIF_PASSWORD}"
+backend = "retina"
+transport = "tcp"
+record_generic_motion_events = true
+
+[cameras.onvif_courtyard.events]
+mode = "onvif-pullpoint"
+metadata_stream = "auto"
+include_topics = [
+  "{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm",
+  "{http://www.onvif.org/ver10/topics}RuleEngine/CellMotionDetector/Motion",
+]
+snapshots = true
+
+# Dahua or EmpireTech camera using Retina RTSP media and native HTTP/CGI controls.
+[cameras.dahua_driveway]
+ip = "192.0.2.22"
+display_name = "Driveway (Dahua)"
+manufacturer = "Dahua"
+onvif_port = 80
+http_port = 80
+username = "{secret:DAHUA_USERNAME}"
+password = "{secret:DAHUA_PASSWORD}"
+backend = "retina"
+transport = "tcp"
+recording_mode = "event-boost"
+
+# TP-Link Tapo wired camera with RTSP/ONVIF media and pinned TLS SHA-256 HTTPS control.
+[cameras.tapo_garage]
+ip = "192.0.2.23"
+display_name = "Garage (Tapo)"
+manufacturer = "TP-Link"
+onvif_port = 2020
+username = "{secret:TAPO_ACCOUNT_USERNAME}"
+password = "{secret:TAPO_ACCOUNT_PASSWORD}"
+backend = "retina"
+transport = "tcp"
+
+[cameras.tapo_garage.tapo]
+protocol = "legacy_https"
+control_port = 443
+media_backend = "rtsp"
+account_username = "{secret:TAPO_ACCOUNT_USERNAME}"
+account_password = "{secret:TAPO_ACCOUNT_PASSWORD}"
+cloud_password = "{secret:TAPO_CLOUD_PASSWORD}"
+# Pin the 64-character hexadecimal SHA-256 fingerprint of the camera leaf certificate.
+# Replace this synthetic example digest with the certificate digest from your Tapo camera.
+tls_mode = "pinned_sha256"
+tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+event_poll_interval_secs = 60
+ptz_step_ms = 250
+doorbell_listen_udp = false
+dual_lens = false
+
+# Manual RTSP camera that bypasses ONVIF discovery by using explicit stream URLs.
+# Use the |url modifier so special characters in credentials are percent-encoded safely.
+[cameras.manual_side_gate]
+ip = "192.0.2.24"
+display_name = "Side Gate (Manual RTSP)"
+username = "{secret:MANUAL_RTSP_USERNAME}"
+password = "{secret:MANUAL_RTSP_PASSWORD}"
+main_rtsp_url = "rtsp://{secret:MANUAL_RTSP_USERNAME|url}:{secret:MANUAL_RTSP_PASSWORD|url}@192.0.2.24:554/stream1"
+sub_rtsp_url = "rtsp://{secret:MANUAL_RTSP_USERNAME|url}:{secret:MANUAL_RTSP_PASSWORD|url}@192.0.2.24:554/stream2"
+backend = "retina"
+transport = "tcp"
+recording_mode = "sub"

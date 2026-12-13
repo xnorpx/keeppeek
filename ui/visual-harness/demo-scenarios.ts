@@ -1,4 +1,4 @@
-import type { DemoScenarioDefinition } from '../src/lib/storybook/demo';
+import { DEFAULT_AZURE_SPEECH_VOICE, type DemoScenarioDefinition } from '../src/lib/storybook/demo';
 import { integrationsDemoScenarios } from './demo-scenarios-integrations';
 import { onboardingDemoScenarios } from './demo-scenarios-onboarding';
 import { opsDemoScenarios } from './demo-scenarios-ops';
@@ -18,37 +18,33 @@ export const board31HistoryDemo = {
 			title: 'Review what just happened',
 			purpose: 'Show a focused camera opening Keep for deliberate timeline review.',
 			narration: {
-				voice: 'coral',
-				instructions: 'Use a calm, concise product-demo voice with clear transitions.',
-				cues: [
-					{
-						atMs: 0,
-						text: 'First, choose the live camera you want to review.',
-						pauseAfterMs: 250
-					},
-					{
-						atMs: 2_000,
-						text: 'Next, use History to open Keep for that focused camera.',
-						pauseAfterMs: 300
-					},
-					{
-						atMs: 6_000,
-						text: 'Keep opens at the live edge, ready for deliberate timeline review.',
-						pauseAfterMs: 300
-					}
-				]
+				provider: 'azure-speech',
+				voice: DEFAULT_AZURE_SPEECH_VOICE,
+				script:
+					'[[beat:intro]] Watching live is great—right up until you need to replay what just happened. [[beat:open-history]] Click History on any focused camera, and KeepPeek jumps straight into Keep at the live edge, ready to scrub without losing your place.'
 			},
-			durationMs: 9_000,
+			durationMs: 9_500,
 			viewport: { width: 928, height: 524 },
+			posterAtMs: 6_200,
 			captions: [
-				{ atMs: 0, text: 'Focus keeps the overview clean.' },
-				{ atMs: 2_000, text: 'History opens Keep for the focused camera.' },
-				{ atMs: 6_000, text: 'Keep owns timeline navigation and review.' }
+				{ atMs: 0, text: 'Focus keeps your live view clean.' },
+				{ atMs: 2_600, text: 'Click History to jump straight into Keep for that camera.' },
+				{ atMs: 6_200, text: 'Keep opens at the live edge, ready for timeline review.' }
 			],
 			actions: [
 				{
+					kind: 'lower-third',
+					atMs: 300,
+					beat: 'intro',
+					offsetMs: 0,
+					badge: 'LIVE TO KEEP',
+					headline: 'One click to the live edge',
+					durationMs: 2_800
+				},
+				{
 					kind: 'click',
-					atMs: 2_000,
+					atMs: 2_600,
+					beat: 'open-history',
 					selector: '[data-peek-history]'
 				}
 			],
@@ -80,59 +76,105 @@ export const cameraCatalogWizardDemo = {
 			purpose:
 				'Show discovery enrichment, optional manual catalog research, editable stream suggestions, and review before the first configuration write.',
 			narration: {
-				voice: 'coral',
-				instructions:
-					'Use a confident, concise product-demo voice without overselling unverified evidence.',
-				cues: [
-					{
-						atMs: 0,
-						text: 'Adding a camera begins with context, not a blank form.',
-						pauseAfterMs: 250
-					},
-					{
-						atMs: 1_800,
-						text: 'Discovery identifies the device. When its model matches, KeepPeek adds the catalog facts it knows.',
-						pauseAfterMs: 250
-					},
-					{
-						atMs: 4_500,
-						text: 'Need deeper manual research? Open CCTV Database in a separate tab while the draft stays here.',
-						pauseAfterMs: 250
-					},
-					{
-						atMs: 6_500,
-						text: 'For a quiet camera, enter its address and search the model directly.',
-						pauseAfterMs: 250
-					},
-					{
-						atMs: 12_000,
-						text: 'Catalog stream URLs fill automatically when ONVIF has not supplied endpoints. They remain editable suggestions.',
-						pauseAfterMs: 300
-					},
-					{
-						atMs: 16_000,
-						text: 'Review every value before saving. The final button is the first configuration write.',
-						pauseAfterMs: 300
-					}
-				]
+				provider: 'azure-speech',
+				voice: DEFAULT_AZURE_SPEECH_VOICE,
+				script:
+					"[[beat:intro]] Adding a camera shouldn't mean guessing RTSP URLs in a blank form. [[beat:discovery-match]] When discovery spots a camera on your network, KeepPeek matches it against its built-in catalog and fills in the known details for you. [[beat:catalog-research]] Want deeper hardware specs? Open CCTV Database in another tab while your draft stays right here. [[beat:manual-search]] And if a camera doesn't announce itself, switch to manual search, [[beat:run-search]] look up the model directly, [[beat:pick-model]] and let KeepPeek prefill editable main and sub stream paths automatically. [[beat:review-draft]] You review every field first—nothing touches config.toml until you hit Save. [[beat:finish-wizard]] Fast setup, zero guesswork."
 			},
-			durationMs: 21_000,
+			durationMs: 23_000,
 			viewport: { width: 1280, height: 800 },
+			posterAtMs: 20_800,
 			captions: [
-				{ atMs: 0, text: 'Add cameras with discovery and catalog context.' },
-				{ atMs: 1_800, text: 'Use a catalog match to fill the facts KeepPeek knows.' },
-				{ atMs: 4_500, text: 'Open CCTV Database for deeper manual research.' },
-				{ atMs: 6_500, text: 'Search a quiet camera by address and model.' },
-				{ atMs: 12_000, text: 'Catalog stream suggestions fill automatically when needed.' },
-				{ atMs: 16_000, text: 'Review first. Save is the first configuration write.' }
+				{ atMs: 0, text: 'Start camera setup with discovery and built-in catalog facts.' },
+				{ atMs: 2_200, text: 'Match a discovered device to fill known stream details.' },
+				{ atMs: 5_400, text: 'Open CCTV Database for extra specs without losing your draft.' },
+				{ atMs: 8_400, text: 'Search quiet cameras manually by address and model.' },
+				{ atMs: 13_400, text: 'Catalog stream paths prefill as editable suggestions.' },
+				{ atMs: 17_400, text: 'Review every field before writing config.toml.' }
 			],
 			actions: [
-				{ kind: 'click', atMs: 1_800, selector: '[data-demo-action="use-discovery-match"]' },
-				{ kind: 'click', atMs: 4_500, selector: '[data-demo-action="open-catalog-source"]' },
-				{ kind: 'click', atMs: 6_500, selector: '[data-demo-action="manual-search"]' },
-				{ kind: 'click', atMs: 8_000, selector: '[data-demo-action="run-model-search"]' },
-				{ kind: 'click', atMs: 10_000, selector: '[data-demo-action="select-catalog-model"]' },
-				{ kind: 'click', atMs: 16_000, selector: '[data-demo-action="review-setup"]' }
+				{
+					kind: 'lower-third',
+					atMs: 400,
+					beat: 'intro',
+					offsetMs: 0,
+					badge: 'CAMERA CATALOG',
+					headline: 'Auto-discovery, stream hints & safe draft review',
+					durationMs: 3_600
+				},
+				{
+					kind: 'click',
+					atMs: 2_200,
+					beat: 'discovery-match',
+					selector: '[data-demo-action="use-discovery-match"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 4_800,
+					beat: 'catalog-research',
+					offsetMs: 0,
+					selector: '[data-demo-action="open-catalog-source"]',
+					scale: 1.35,
+					durationMs: 460
+				},
+				{
+					kind: 'click',
+					atMs: 5_500,
+					beat: 'catalog-research',
+					offsetMs: 600,
+					selector: '[data-demo-action="open-catalog-source"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 7_800,
+					beat: 'manual-search',
+					offsetMs: 0,
+					scale: 1,
+					durationMs: 440
+				},
+				{
+					kind: 'click',
+					atMs: 8_400,
+					beat: 'manual-search',
+					offsetMs: 550,
+					selector: '[data-demo-action="manual-search"]'
+				},
+				{
+					kind: 'click',
+					atMs: 10_600,
+					beat: 'run-search',
+					selector: '[data-demo-action="run-model-search"]'
+				},
+				{
+					kind: 'click',
+					atMs: 13_200,
+					beat: 'pick-model',
+					selector: '[data-demo-action="select-catalog-model"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 16_800,
+					beat: 'review-draft',
+					offsetMs: 0,
+					selector: '[data-demo-action="review-setup"]',
+					scale: 1.35,
+					durationMs: 460
+				},
+				{
+					kind: 'click',
+					atMs: 17_500,
+					beat: 'review-draft',
+					offsetMs: 600,
+					selector: '[data-demo-action="review-setup"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 20_200,
+					beat: 'finish-wizard',
+					offsetMs: 0,
+					scale: 1,
+					durationMs: 440
+				}
 			],
 			completionSignal: { selector: '[data-demo-catalog-reviewed="true"]', state: 'visible' }
 		}

@@ -54,6 +54,7 @@ htmlcov/
 !.config/nextest.toml
 !ui/bunfig.toml
 !examples/object_detection_service/pyproject.toml
+!examples/configs/*/config.toml
 
 /examples/object_detection_service/generated/
 /data/sample-videos/

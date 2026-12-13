@@ -5,10 +5,13 @@ const workspaceRoot = resolve(import.meta.dir, '..');
 const testGlob = new Bun.Glob('src/**/*.{test,spec}.{js,ts}');
 const testFiles = [
 	'scripts/bun-test-selection.spec.ts',
+	'scripts/demo-director.spec.ts',
+	'scripts/flagship-movies.spec.ts',
 	'scripts/storybook-readiness.spec.ts',
 	'scripts/run-loki-ci.spec.ts',
 	'scripts/paper-guest-contract.spec.ts',
-	'scripts/release-target.spec.ts'
+	'scripts/release-target.spec.ts',
+	'scripts/workflow-security.spec.ts'
 ];
 
 for await (const testFile of testGlob.scan({ cwd: workspaceRoot, onlyFiles: true })) {

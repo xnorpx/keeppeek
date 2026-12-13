@@ -1,6 +1,6 @@
 # macOS installation
 
-KeepPeek releases for macOS support Apple Silicon (`arm64`) only.
+KeepPeek releases for macOS require macOS 14.4 (Sonoma)+ on Apple Silicon (`arm64`) only.
 
 Download the `keeppeek-<version>-macos-aarch64.dmg` release asset and its
 matching `.sha256` file. Verify its checksum:

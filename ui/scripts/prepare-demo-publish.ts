@@ -21,6 +21,7 @@ if (assetsArgument === undefined || baseUrl === undefined || outputArgument === 
 const assetsDirectory = resolve(assetsArgument);
 const outputPath = resolve(outputArgument);
 const fileNames = await readdir(assetsDirectory);
+const fileNameSet = new Set(fileNames);
 const metadataFiles = fileNames.filter((fileName) => extname(fileName) === '.json').toSorted();
 
 async function asset(fileName: string): Promise<DemoPublishAsset> {
@@ -40,11 +41,13 @@ for (const metadataFile of metadataFiles) {
 	if (demoAssetId(metadata) !== assetStem) {
 		throw new Error(`Metadata demo asset ID does not match filename: ${metadataFile}`);
 	}
+	const posterFileName = `${assetStem}.jpg`;
 	entries.push({
 		metadata,
 		video: await asset(`${assetStem}.mp4`),
 		captions: await asset(`${assetStem}.vtt`),
-		metadataAsset: await asset(metadataFile)
+		metadataAsset: await asset(metadataFile),
+		...(fileNameSet.has(posterFileName) ? { poster: await asset(posterFileName) } : {})
 	});
 }
 

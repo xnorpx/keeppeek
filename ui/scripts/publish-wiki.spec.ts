@@ -93,10 +93,12 @@ afterEach(() => {
 });
 
 describe('publishWiki', () => {
-	test('commits owned files with source provenance and skips identical output', () => {
+	test('commits owned files with source provenance and no Copilot trailer, and skips identical output', () => {
 		expect(publishWiki(generated, wiki)).toBe(true);
 		const commit = git(wiki, 'rev-parse', 'HEAD');
-		expect(git(wiki, 'log', '-1', '--format=%B')).toContain(sourceCommit);
+		const message = git(wiki, 'log', '-1', '--format=%B');
+		expect(message).toBe(`Publish wiki from ${sourceCommit}`);
+		expect(message).not.toMatch(/Co-authored-by|Copilot/i);
 		expect(publishWiki(generated, wiki)).toBe(false);
 		expect(git(wiki, 'rev-parse', 'HEAD')).toBe(commit);
 		expect(git(wiki, 'status', '--porcelain')).toBe('');
@@ -418,6 +420,7 @@ describe('Wiki publication workflow trust boundary', () => {
 		expect(workflow.on.push).toMatchObject({ branches: ['main'] });
 		const guard =
 			"github.repository == 'xnorpx/keeppeek' && github.ref == 'refs/heads/main' && " +
+			"github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' && " +
 			"(github.event_name == 'push' || github.event_name == 'workflow_dispatch')";
 		for (const job of Object.values(workflow.jobs)) {
 			expect(job.if.trim().replace(/\s+/g, ' ')).toBe(guard);
