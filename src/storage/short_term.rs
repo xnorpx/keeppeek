@@ -97,6 +97,12 @@ impl ShortTermBuffer {
         self.chunks.front().map(|front| front.received_at)
     }
 
+    pub(super) fn front_is_video_keyframe(&self) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(RecordingFrame::is_video_keyframe)
+    }
+
     pub(super) fn has_frame_before(&self, cutoff: Instant) -> bool {
         self.chunks
             .front()

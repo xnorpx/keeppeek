@@ -1616,7 +1616,8 @@ impl WriterWorker {
         }
         let has_expired_gop = expired_cutoff
             .is_some_and(|cutoff| pipeline.short_term.has_complete_gop_before(cutoff));
-        let keyframe_fallback_due = pipeline.medium_term.is_some()
+        let keyframe_fallback_due = (pipeline.medium_term.is_some()
+            || pipeline.short_term.front_is_video_keyframe())
             && pipeline
                 .short_term
                 .oldest_received_at()
@@ -1951,9 +1952,19 @@ impl WriterWorker {
                 clock
                     .checked_sub(self.config.short_term_duration)
                     .map_or_else(Vec::new, |cutoff| {
+                        if pipeline.medium_term.is_none() {
+                            pipeline
+                                .short_term
+                                .discard_expired_leading_non_keyframes(cutoff);
+                        }
                         let gops = pipeline.short_term.drain_completed_gops_before(cutoff);
-                        if !gops.is_empty() || pipeline.medium_term.is_none() {
+                        if !gops.is_empty() {
                             return gops;
+                        }
+                        if pipeline.medium_term.is_none()
+                            && !pipeline.short_term.front_is_video_keyframe()
+                        {
+                            return Vec::new();
                         }
                         let fallback_age = self
                             .config
