@@ -304,6 +304,10 @@ fn classify_ureq_error(error: &ureq::Error) -> &'static str {
                 || msg.contains("schannel")
                 || msg.contains("sec_e_")
                 || msg.contains("token supplied to the function is invalid")
+                || msg.contains("wrong version number")
+                || msg.contains("record layer")
+                || msg.contains("unknown protocol")
+                || msg.contains("bad record")
             {
                 "tls"
             } else {

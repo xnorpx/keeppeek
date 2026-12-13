@@ -782,9 +782,13 @@ mod tests {
         let tls_port = tls_listener.local_addr().unwrap().port();
         let tls_handle = thread::spawn(move || {
             if let Ok((mut stream, _)) = tls_listener.accept() {
-                let mut buf = [0_u8; 512];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut buf = [0_u8; 4096];
                 let _ = stream.read(&mut buf);
                 let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
             }
         });
 

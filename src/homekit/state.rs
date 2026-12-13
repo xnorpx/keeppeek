@@ -809,7 +809,7 @@ fn enforce_private_db_permissions(path: &Path) -> Result<(), HomeKitStateError> 
 }
 
 #[cfg(not(unix))]
-fn enforce_private_db_permissions(_path: &Path) -> Result<(), HomeKitStateError> {
+const fn enforce_private_db_permissions(_path: &Path) -> Result<(), HomeKitStateError> {
     Ok(())
 }
 
