@@ -297,6 +297,7 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	const controls = await mockControlPeer(page, {
+		capabilityIds: ['keeppeek.recording-maintenance.v1'],
 		runtimeConfiguration: {
 			host: '0.0.0.0',
 			port: 3000,
@@ -311,6 +312,19 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 				host_name: 'keeppeek.local',
 				os_name: 'macOS',
 				os_version: 'macOS 15.4',
+				timezone_name: 'Europe/Berlin',
+				timezone_offset_seconds: 3600,
+				config_file_path: '/etc/keeppeek/config.toml',
+				supervisor: {
+					supervised: false,
+					active_channel: null,
+					configured_channel: 'release',
+					update_mode: 'notify',
+					update_check_supported: false,
+					update_check_unavailable_reason:
+						'Running as a standalone binary without keeppeek-supervisor.',
+					allow_local: false
+				},
 				disks: [],
 				process: {
 					name: 'keeppeek',
@@ -342,9 +356,16 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 	await expect(section).toContainText('PRE-1.0 · 0.4.1-test');
 	await expect(section).toContainText('keeppeek.local');
 	await expect(section).toContainText('macOS 15.4');
+	await expect(section).toContainText('Europe/Berlin (UTC+01:00)');
 	await expect(section).toContainText('2d 3h 4m');
 	await expect(section).toContainText('/opt/keeppeek/bin/keeppeek');
 	await expect(section).toContainText('/opt/keeppeek');
+	await expect(section).toContainText('/etc/keeppeek/config.toml');
+	await expect(section).toContainText('Standalone (configured: release)');
+	await expect(section).toContainText('Manual upgrades only');
+	await expect(section).toContainText(
+		'Running as a standalone binary without keeppeek-supervisor.'
+	);
 	await expect(section).toContainText('2.1.0-test');
 	await expect(section).toContainText('3,433');
 	await expect(section).toContainText('2026-08-22T06:13:00Z');
@@ -366,9 +387,15 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 	await expect(page.locator('html')).toHaveClass(/dark/);
 
-	for (const command of ['Update check unavailable', 'Erase unavailable']) {
-		await expect(section.getByRole('button', { name: command })).toBeDisabled();
+	for (const removed of ['Update check unavailable', 'Erase unavailable', 'Check for updates']) {
+		await expect(section.getByRole('button', { name: removed })).toHaveCount(0);
 	}
+	await expect(section.getByText('Clock preference', { exact: true })).toHaveCount(0);
+	await expect(section.getByText('Week starts', { exact: true })).toHaveCount(0);
+	await expect(section.getByRole('link', { name: 'Open maintenance' })).toHaveAttribute(
+		'href',
+		'/recordings/maintenance'
+	);
 	await expect(section.getByRole('button', { name: 'Download diagnostics' })).toBeEnabled();
 	await expect(section.getByRole('link', { name: 'Open logs' })).toHaveAttribute(
 		'href',
@@ -391,6 +418,69 @@ test('Board 20 uses real theme, runtime, restart, and log evidence without inven
 	await expect
 		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 		.toBe(true);
+});
+
+test('Board 20 triggers bounded supervisor update checks and hides maintenance link when unsupported', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const controls = await mockControlPeer(page, {
+		capabilityIds: [],
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 0,
+			storage,
+			recording_estimate: recordingEstimate
+		},
+		health: {
+			version: '0.4.1-test',
+			uptime_seconds: 600,
+			system: {
+				host_name: 'keeppeek-sup.local',
+				os_name: 'Linux',
+				os_version: 'Ubuntu 24.04',
+				timezone_name: 'America/New_York',
+				timezone_offset_seconds: -18_000,
+				config_file_path: '/var/lib/keeppeek/config.toml',
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					running_slot: 'slot-a',
+					running_version: '0.4.1-test',
+					allow_local: false
+				},
+				disks: []
+			},
+			storage: { long_term_max_bytes: 0, catalog: null }
+		},
+		updateCheckResult: {
+			channel: 'release',
+			current_version: '0.4.1-test',
+			compatible_tag: 'v0.5.0',
+			compatible_version: '0.5.0',
+			update_available: true,
+			checked_at_unix_ms: 1_750_000_000_000
+		}
+	});
+	await page.route('**/metrics', async (route) => {
+		await route.fulfill({ contentType: 'text/plain', body: '# EOF\n' });
+	});
+
+	await page.goto('/settings#system');
+
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
+	await expect(section).toContainText('America/New_York (UTC-05:00)');
+	await expect(section).toContainText('/var/lib/keeppeek/config.toml');
+	await expect(section).toContainText('release (auto)');
+	await expect(section.getByRole('link', { name: 'Open maintenance' })).toHaveCount(0);
+
+	await section.getByRole('button', { name: 'Check for updates' }).click();
+	await expect.poll(() => controls.updateChecks.length).toBe(1);
+	await expect(section).toContainText('Update available on release: v0.5.0 (current 0.4.1-test).');
 });
 
 test('Board 13 shows measured storage evidence without presenting projected retention as history', async ({

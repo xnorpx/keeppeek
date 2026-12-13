@@ -171,11 +171,7 @@ export class SystemControlClient {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'restart', value: create(RestartServerSchema) }
 		});
-		const result = await this.sendRequest(
-			{ case: 'serverCommand', value: command },
-			undefined,
-			updateCheckTimeoutMs
-		);
+		const result = await this.sendRequest({ case: 'serverCommand', value: command });
 		if (result.case !== 'restartResult' || !result.value.restarting) {
 			throw new Error('Server did not acknowledge the restart request.');
 		}
@@ -223,11 +219,7 @@ export class SystemControlClient {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'getAccessKey', value: create(GetAccessKeySchema) }
 		});
-		const result = await this.sendRequest(
-			{ case: 'serverCommand', value: command },
-			undefined,
-			updateCheckTimeoutMs
-		);
+		const result = await this.sendRequest({ case: 'serverCommand', value: command });
 		if (result.case !== 'accessKeyResult' || result.value.rotated || !result.value.accessKey) {
 			throw new Error('Server returned an unexpected access key response.');
 		}
@@ -238,11 +230,7 @@ export class SystemControlClient {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'rotateAccessKey', value: create(RotateAccessKeySchema) }
 		});
-		const result = await this.sendRequest(
-			{ case: 'serverCommand', value: command },
-			undefined,
-			updateCheckTimeoutMs
-		);
+		const result = await this.sendRequest({ case: 'serverCommand', value: command });
 		if (result.case !== 'accessKeyResult' || !result.value.rotated || !result.value.accessKey) {
 			throw new Error('Server did not return the rotated access key.');
 		}

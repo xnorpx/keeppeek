@@ -449,4 +449,43 @@ describe('control client system mapping', () => {
 		expect(check.supervisor?.last_checked_unix_ms).toBe(1_750_000_050_000);
 		expect(seenTimeouts.at(-1)).toBe(35_000);
 	});
+
+	it('keeps restart and access key server commands on the default control timeout', async () => {
+		const seenTimeouts: Array<number | undefined> = [];
+		const client = new SystemControlClient(async (command, _signal, timeoutMs) => {
+			seenTimeouts.push(timeoutMs);
+			if (command.case === 'serverCommand' && command.value.action.case === 'restart') {
+				return {
+					case: 'restartResult',
+					value: { $typeName: 'keeppeek.webrtc.v1.RestartResult', restarting: true }
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'getAccessKey') {
+				return {
+					case: 'accessKeyResult',
+					value: {
+						$typeName: 'keeppeek.webrtc.v1.AccessKeyResult',
+						accessKey: 'key-1',
+						rotated: false
+					}
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'rotateAccessKey') {
+				return {
+					case: 'accessKeyResult',
+					value: {
+						$typeName: 'keeppeek.webrtc.v1.AccessKeyResult',
+						accessKey: 'key-2',
+						rotated: true
+					}
+				};
+			}
+			throw new Error(`unexpected command ${command.case}`);
+		}, unusedEventMapper);
+
+		await client.restartServer();
+		await expect(client.revealAccessKey()).resolves.toBe('key-1');
+		await expect(client.rotateAccessKey()).resolves.toBe('key-2');
+		expect(seenTimeouts).toEqual([undefined, undefined, undefined]);
+	});
 });

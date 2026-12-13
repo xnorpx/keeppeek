@@ -41,9 +41,9 @@ Every persisted write holds the shared configuration-update lock, checks the edi
 
 ### Browser-local appearance and read-only system evidence
 
-Under `/settings#appearance`, **Appearance & time** persists only your local browser theme (**Dark**, **Light**, or **Match system**). **Language** is fixed to English, **Browser reduced motion** reflects your OS/browser preference, and **Server time zone**, **Clock preference**, and **Week starts** are unavailable rather than cosmetic overrides—timeline and export timestamps stay unambiguous UTC.
+Under `/settings#appearance`, **Appearance & time** persists only your local browser theme (**Dark**, **Light**, or **Match system**). **Language** is fixed to English, **Browser reduced motion** reflects your OS/browser preference, and **Server time zone** shows the recorder host's reported timezone and UTC offset from health evidence while timeline and export timestamps remain UTC.
 
-Under **System & updates**, server version, host, OS, process, uptime, and camera-catalog metadata are read-only health evidence. **Update channel**, **Update check**, and **Erase all recordings** are intentionally disabled; use **Restart** to bounce the recorder cleanly, **Open logs** (`/settings/logs`) or **Download diagnostics** for scrubbed troubleshooting bundles, and [Upgrades and migrations](./upgrades-and-migrations.md) for version updates.
+Under **System & updates**, server version, host, OS, process, uptime, sanitized `config.toml` path, and camera-catalog metadata are read-only health evidence. When supervised by `keeppeek-supervisor`, **Update channel** shows the active channel (`release`, `main`, or `local`) and mode (`notify` or `automatic`), and Administrators can run a bounded **Check for updates** query; standalone deployments report unsupervised manual-upgrade mode honestly. Use **Restart** to bounce the recorder cleanly, **Recording maintenance** (`/recordings/maintenance`, when supported) for scoped recording deletions, **Open logs** (`/settings/logs`) or **Download diagnostics** for scrubbed troubleshooting bundles, and [Upgrades and migrations](./upgrades-and-migrations.md) for version updates.
 
 ## Camera fleet configuration (`/cameras`)
 

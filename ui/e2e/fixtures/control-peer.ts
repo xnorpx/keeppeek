@@ -82,6 +82,7 @@ import {
 	AccessSessionResultSchema,
 	AccessSessionSchema,
 	CatalogHealthSnapshotSchema,
+	CheckForUpdatesResultSchema,
 	StorageVolumeResultSchema,
 	CameraTransport as ProtoCameraTransport,
 	CameraDefaultValuesSchema,
@@ -243,6 +244,9 @@ import {
 	StateStoreResultSchema,
 	StreamHealthSnapshotSchema,
 	StreamHealthDimensionsSnapshotSchema,
+	SupervisorStatusSnapshotSchema,
+	SupervisorUpdateChannel as ProtoSupervisorUpdateChannel,
+	SupervisorUpdateMode as ProtoSupervisorUpdateMode,
 	SystemHealthSnapshotSchema,
 	TemperatureHealthSnapshotSchema,
 	CpuHealthSnapshotSchema,
@@ -279,7 +283,11 @@ import type {
 	SanitizedConfig,
 	ServerHealthResponse,
 	SettingsConfigUpdate,
-	SettingsConfigUpdateResponse
+	SettingsConfigUpdateResponse,
+	SupervisorUpdateChannel,
+	SupervisorUpdateMode,
+	SupervisorUpdateStatus,
+	UpdateCheckResult
 } from '../../src/lib/types';
 import type {
 	NotificationHistoryGroup,
@@ -422,6 +430,7 @@ export type ControlRequests = {
 	manufacturer: ManufacturerControlRequest[];
 	loggingFilters: string[];
 	restarts: number;
+	updateChecks: Array<'release' | 'main' | 'default'>;
 	accessKeyReveals: number;
 	accessKeyRotations: number;
 	accessCredentialCreates: number;
@@ -519,6 +528,7 @@ export type MockControlPeerOptions = {
 	runtimeUpdateResult?: SettingsConfigUpdateResponse;
 	runtimeUpdateError?: string;
 	runtimeUpdateGate?: Promise<void>;
+	updateCheckResult?: Partial<UpdateCheckResult>;
 	mqttIntegration?: MqttIntegration;
 	mqttIntegrationSequence?: readonly MqttIntegration[];
 	mqttUpdateResult?: MqttIntegration;
@@ -1223,6 +1233,7 @@ export async function mockControlPeer(
 		manufacturer: [],
 		loggingFilters: [],
 		restarts: 0,
+		updateChecks: [],
 		accessKeyReveals: 0,
 		accessKeyRotations: 0,
 		accessCredentialCreates: 0,
@@ -3244,6 +3255,42 @@ export async function mockControlPeer(
 		}
 		if (
 			request.command.case === 'serverCommand' &&
+			request.command.value.action.case === 'checkForUpdates'
+		) {
+			const requestedChannel = request.command.value.action.value.channel;
+			requests.updateChecks.push(
+				requestedChannel === ProtoSupervisorUpdateChannel.RELEASE
+					? 'release'
+					: requestedChannel === ProtoSupervisorUpdateChannel.MAIN
+						? 'main'
+						: 'default'
+			);
+			const result = options.updateCheckResult;
+			const channel =
+				result?.channel === 'main' || requestedChannel === ProtoSupervisorUpdateChannel.MAIN
+					? ProtoSupervisorUpdateChannel.MAIN
+					: ProtoSupervisorUpdateChannel.RELEASE;
+			const supervisor = result?.supervisor ?? options.health?.system?.supervisor ?? undefined;
+			return encodedOk(request.requestId, {
+				case: 'checkForUpdatesResult',
+				value: create(CheckForUpdatesResultSchema, {
+					channel,
+					currentVersion: result?.current_version ?? options.health?.version ?? '0.4.1-test',
+					notModified: result?.not_modified ?? false,
+					compatibleTag: result?.compatible_tag ?? undefined,
+					compatibleVersion: result?.compatible_version ?? undefined,
+					signedManifestAvailable: result?.signed_manifest_available ?? true,
+					standaloneBinaryAvailable: result?.standalone_binary_available ?? true,
+					newerMajorVersion: result?.newer_major_version ?? undefined,
+					requiresFreshInstall: result?.requires_fresh_install ?? false,
+					checkedAtUnixMs: fixtureBigInt(result?.checked_at_unix_ms ?? 1_750_000_000_000),
+					updateAvailable: result?.update_available ?? false,
+					supervisor: supervisor ? protoSupervisorStatus(supervisor) : undefined
+				})
+			});
+		}
+		if (
+			request.command.case === 'serverCommand' &&
 			request.command.value.action.case === 'getAccessKey'
 		) {
 			requests.accessKeyReveals += 1;
@@ -4345,7 +4392,11 @@ function protoHealthSnapshot(health: HealthFixture) {
 					maxCelsius: temperature.max_celsius ?? undefined,
 					criticalCelsius: temperature.critical_celsius ?? undefined
 				})
-			)
+			),
+			timezoneName: system.timezone_name ?? undefined,
+			timezoneOffsetSeconds: system.timezone_offset_seconds ?? undefined,
+			configFilePath: system.config_file_path ?? undefined,
+			supervisor: system.supervisor ? protoSupervisorStatus(system.supervisor) : undefined
 		}),
 		storage: create(StorageHealthSnapshotSchema, {
 			mediumTermPath: storage.medium_term_path ?? '',
@@ -4663,6 +4714,43 @@ function protoHealthSnapshot(health: HealthFixture) {
 				message: issue.message ?? ''
 			})
 		)
+	});
+}
+
+function protoSupervisorChannel(
+	channel: SupervisorUpdateChannel | null | undefined
+): ProtoSupervisorUpdateChannel {
+	switch (channel) {
+		case 'release':
+			return ProtoSupervisorUpdateChannel.RELEASE;
+		case 'main':
+			return ProtoSupervisorUpdateChannel.MAIN;
+		case 'local':
+			return ProtoSupervisorUpdateChannel.LOCAL;
+		default:
+			return ProtoSupervisorUpdateChannel.UNSPECIFIED;
+	}
+}
+
+function protoSupervisorMode(mode: SupervisorUpdateMode | undefined): ProtoSupervisorUpdateMode {
+	return mode === 'auto' ? ProtoSupervisorUpdateMode.AUTO : ProtoSupervisorUpdateMode.NOTIFY;
+}
+
+function protoSupervisorStatus(status: DeepPartial<SupervisorUpdateStatus>) {
+	return create(SupervisorStatusSnapshotSchema, {
+		supervised: status.supervised ?? false,
+		activeChannel: protoSupervisorChannel(status.active_channel),
+		configuredChannel: protoSupervisorChannel(status.configured_channel),
+		updateMode: protoSupervisorMode(status.update_mode),
+		updateCheckSupported: status.update_check_supported ?? false,
+		updateCheckUnavailableReason: status.update_check_unavailable_reason ?? undefined,
+		runningSlot: status.running_slot ?? undefined,
+		runningVersion: status.running_version ?? undefined,
+		pendingSlot: status.pending_slot ?? undefined,
+		pendingVersion: status.pending_version ?? undefined,
+		lastCheckedUnixMs: optionalFixtureBigInt(status.last_checked_unix_ms),
+		allowLocal: status.allow_local ?? false,
+		statusDetail: status.status_detail ?? undefined
 	});
 }
 
