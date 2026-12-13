@@ -71,6 +71,14 @@ import { SharingControlClient } from './control-client-sharing';
 import { UsageReportingControlClient } from './control-client-usage-reporting';
 import { McpAccessControlClient } from './control-client-mcp-access';
 import { PeekLayoutControlClient } from './control-client-peek-layouts';
+import {
+	RetentionBookmarkControlClient,
+	type CreateRetentionBookmarkInput,
+	type DeleteRetentionBookmarkResult,
+	type RetentionBookmark,
+	type RetentionBookmarkPage,
+	type RetentionBookmarkQuery
+} from './control-client-retention-bookmarks';
 import { RuntimeProfilesControlClient } from './control-client-runtime-profiles';
 import { CameraAccessControlClient } from './control-client-camera-access';
 import type { PeekLayoutRegistry } from './peek-layout';
@@ -871,6 +879,7 @@ export class ControlClient {
 	readonly homekit = new HomeKitControlClient((command) => this.request(command));
 	#mqtt = new MqttControlClient((command) => this.request(command));
 	#peekLayouts = new PeekLayoutControlClient((command) => this.request(command));
+	#retentionBookmarks = new RetentionBookmarkControlClient((command) => this.request(command));
 	#cameraAccess = new CameraAccessControlClient((command) => this.request(command));
 	#configuration = new ConfigurationControlClient((command) => this.request(command));
 	#eventWorkflow = new EventWorkflowControlClient(
@@ -1033,6 +1042,21 @@ export class ControlClient {
 	async listEventBookmarks(query: EventBookmarkQuery) {
 		await this.getServerCapabilities();
 		return this.#eventWorkflow.list(query);
+	}
+
+	async createRetentionBookmark(input: CreateRetentionBookmarkInput): Promise<RetentionBookmark> {
+		await this.getServerCapabilities();
+		return this.#retentionBookmarks.create(input);
+	}
+
+	async listRetentionBookmarks(query: RetentionBookmarkQuery = {}): Promise<RetentionBookmarkPage> {
+		await this.getServerCapabilities();
+		return this.#retentionBookmarks.list(query);
+	}
+
+	async deleteRetentionBookmark(bookmarkId: string): Promise<DeleteRetentionBookmarkResult> {
+		await this.getServerCapabilities();
+		return this.#retentionBookmarks.delete(bookmarkId);
 	}
 
 	async checkAccess(): Promise<void> {

@@ -208,6 +208,7 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "src/storage/catalog/retention/runtime/tests.rs",
         "src/storage/catalog/retention/runtime/work.rs",
         "src/storage/catalog/retention/runtime/work/events.rs",
+        "src/storage/catalog/retention_bookmarks.rs",
         "src/storage/catalog/startup_refresh_tests.rs",
         "src/storage/catalog/workflow.rs",
         "src/storage/catalog/workflow/bookmarks.rs",

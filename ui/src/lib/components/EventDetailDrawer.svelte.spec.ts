@@ -6,7 +6,14 @@ import type { EventBrowserRecord } from '$lib/event-browser';
 
 const clientMock = vi.hoisted(() => ({
 	openStoredMedia: vi.fn(),
+	listRetentionBookmarks: vi.fn(),
+	createRetentionBookmark: vi.fn(),
+	deleteRetentionBookmark: vi.fn(),
 	supports: () => false
+}));
+
+const capabilityMock = vi.hoisted(() => ({
+	bookmarksSupported: false
 }));
 
 vi.mock('$lib/control-context', () => ({
@@ -15,7 +22,8 @@ vi.mock('$lib/control-context', () => ({
 
 vi.mock('$lib/capability-context', () => ({
 	useCapabilityState: () => ({
-		supports: () => false,
+		supports: (capability: string) =>
+			capability === 'keeppeek.bookmarks.v1' && capabilityMock.bookmarksSupported,
 		label: () => 'Unavailable'
 	})
 }));
@@ -79,6 +87,10 @@ function sampleRecord(eventId = 'ftp-event-1'): EventBrowserRecord {
 describe('EventDetailDrawer', () => {
 	afterEach(() => {
 		clientMock.openStoredMedia.mockReset();
+		clientMock.listRetentionBookmarks.mockReset();
+		clientMock.createRetentionBookmark.mockReset();
+		clientMock.deleteRetentionBookmark.mockReset();
+		capabilityMock.bookmarksSupported = false;
 	});
 
 	it('renders EventPreview by default when playClip is enabled and switches to EventClipPlayer when Clip is clicked', async () => {
@@ -183,5 +195,77 @@ describe('EventDetailDrawer', () => {
 		} finally {
 			trigger.remove();
 		}
+	});
+
+	it('pins, displays persisted protection state, unpins, and surfaces errors without false protection', async () => {
+		capabilityMock.bookmarksSupported = true;
+		const record = sampleRecord();
+		const pin = {
+			id: 'pin-99',
+			sourceId: record.camera.id,
+			streamId: null,
+			startMs: record.event.start_time_ms,
+			endMs: record.event.end_time_ms!,
+			eventId: record.event.id,
+			label: 'Person',
+			note: '',
+			createdBy: 'local-administrator',
+			createdAtMs: record.event.start_time_ms,
+			protectedFiles: 2
+		};
+		clientMock.listRetentionBookmarks
+			.mockResolvedValueOnce({
+				bookmarks: [],
+				total: 0,
+				nextPageToken: '',
+				catalogProtectedFiles: 0
+			})
+			.mockResolvedValueOnce({
+				bookmarks: [],
+				total: 0,
+				nextPageToken: '',
+				catalogProtectedFiles: 0
+			});
+		clientMock.createRetentionBookmark
+			.mockRejectedValueOnce(new Error('overlapping recording is already claimed for cleanup'))
+			.mockResolvedValueOnce(pin);
+		clientMock.deleteRetentionBookmark.mockResolvedValueOnce({
+			bookmarkId: pin.id,
+			deleted: true,
+			catalogProtectedFiles: 0
+		});
+
+		const { container } = await render(EventDetailDrawer, {
+			props: { record }
+		});
+
+		await vi.waitFor(() => expect(clientMock.listRetentionBookmarks).toHaveBeenCalledTimes(1));
+		expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull();
+
+		// Failed pin must surface the error and never falsely report protected state.
+		await userEvent.click(page.getByRole('button', { name: 'Protect recording from retention' }));
+		await vi.waitFor(() =>
+			expect(container.querySelector('[data-retention-pin-error]')?.textContent).toContain(
+				'already claimed for cleanup'
+			)
+		);
+		expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull();
+
+		// Successful pin shows persisted protection status and file count.
+		await userEvent.click(page.getByRole('button', { name: 'Protect recording from retention' }));
+		await vi.waitFor(() =>
+			expect(
+				container.querySelector('[data-retention-pin-status="protected"]')?.textContent
+			).toContain('Protected from retention · 2 files')
+		);
+
+		// Unpinning calls delete and clears protected status.
+		await userEvent.click(page.getByRole('button', { name: 'Remove retention protection' }));
+		await vi.waitFor(() =>
+			expect(clientMock.deleteRetentionBookmark).toHaveBeenCalledWith('pin-99')
+		);
+		await vi.waitFor(() =>
+			expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull()
+		);
 	});
 });

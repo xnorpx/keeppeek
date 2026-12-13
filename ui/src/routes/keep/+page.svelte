@@ -223,6 +223,7 @@
 	let latestTimelineViewport = $state.raw<TimelineViewport | null>(null);
 	let eventSearchAvailable = $state(false);
 	let eventWorkflowAvailable = $state(false);
+	let bookmarksAvailable = $state(false);
 	let stillPreviewUrl = $state<string | null>(null);
 	let stillPreviewBitmap = $state.raw<ImageBitmap | null>(null);
 	let scrubPreviewCanvas = $state<HTMLCanvasElement | null>(null);
@@ -533,6 +534,7 @@
 			liveAudioSupported = capabilityIds.includes('keeppeek.live-audio-timing.v1');
 			eventSearchAvailable = capabilityIds.includes('keeppeek.event-search');
 			eventWorkflowAvailable = capabilityIds.includes(EVENT_WORKFLOW_CAPABILITY);
+			bookmarksAvailable = capabilityIds.includes('keeppeek.bookmarks.v1');
 			if (capabilityIds.length === 0) {
 				if (capabilitiesSeen) reconnectPending = true;
 				return;
@@ -1194,6 +1196,7 @@
 
 	async function openWorkflowDetail(event: RecordingEvent): Promise<void> {
 		selectedWorkflowEvent = event;
+		if (!workflowIdentity) return;
 		const target = { sourceId: event.source_id ?? cameraId, eventId: event.id };
 		try {
 			await workflow.load([target], true);
@@ -1648,7 +1651,7 @@
 			return;
 		}
 		selectedOperationalEventId = null;
-		if (workflowIdentity) void openWorkflowDetail(event);
+		if (workflowIdentity || bookmarksAvailable) void openWorkflowDetail(event);
 		stillPreviewUrl = event.thumbnail_url;
 		if (event.thumbnail_url) {
 			return;
@@ -3682,7 +3685,9 @@
 					events={storyModeEvents.map(withWorkflow)}
 					{workflow}
 					{workflowIdentity}
-					onopen={workflowIdentity ? (event) => void openWorkflowDetail(event) : undefined}
+					onopen={workflowIdentity || bookmarksAvailable
+						? (event) => void openWorkflowDetail(event)
+						: undefined}
 					{dates}
 					{selectedDate}
 					ondate={changeDate}
@@ -3998,7 +4003,7 @@
 		</div>
 	</div>
 
-	{#if selectedWorkflowEvent && selectedCamera && workflowIdentity}
+	{#if selectedWorkflowEvent && selectedCamera && (workflowIdentity || bookmarksAvailable)}
 		<button
 			type="button"
 			class="fixed inset-0 z-[80] cursor-default bg-black/55"
