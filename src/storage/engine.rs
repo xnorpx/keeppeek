@@ -39,6 +39,7 @@ use std::{
 };
 
 const DEMAND_INACTIVITY_GRACE: Duration = Duration::from_secs(30);
+const SHORT_TERM_KEYFRAME_FALLBACK_GRACE: Duration = Duration::from_secs(16);
 const MEBIBYTE_BYTES: u64 = 1_048_576;
 const GIBIBYTE_BYTES: u64 = 1_073_741_824;
 // This capacity absorbs short disk stalls and limits encoded camera data.
@@ -69,6 +70,7 @@ pub struct StorageConfig {
     pub medium_term_duration: Duration,
     pub flush_interval: Duration,
     pub write_buffer_bytes: usize,
+    pub short_term_max_bytes: usize,
     pub long_term_max_bytes: u64,
     pub minimum_free_bytes: u64,
     pub maximum_used_percent: Option<u8>,
@@ -144,6 +146,8 @@ impl StorageConfig {
             medium_term_duration: Duration::from_secs(toml.medium_term_secs),
             flush_interval: Duration::from_secs(toml.flush_interval_secs),
             write_buffer_bytes: toml.write_buffer_bytes,
+            short_term_max_bytes: usize::try_from(toml.short_term_max_bytes)
+                .expect("validated short-term memory budget fits this platform"),
             long_term_max_bytes: toml.long_term_max_gb.saturating_mul(GIBIBYTE_BYTES),
             minimum_free_bytes: toml.minimum_free_gb.saturating_mul(GIBIBYTE_BYTES),
             maximum_used_percent: toml.maximum_used_percent,
@@ -911,6 +915,7 @@ impl StorageEngine {
             medium_term_secs = config.medium_term_duration.as_secs(),
             flush_interval_secs = config.flush_interval.as_secs(),
             write_buffer_bytes = config.write_buffer_bytes,
+            short_term_max_bytes = config.short_term_max_bytes,
             direct_write = config.is_direct_write(),
             long_term_max_gb = config.long_term_max_bytes / GIBIBYTE_BYTES,
             minimum_free_gb = config.minimum_free_bytes / GIBIBYTE_BYTES,
@@ -1364,6 +1369,7 @@ impl WriterWorker {
         let mut dirty_indices: HashMap<String, usize> = HashMap::new();
         let mut next = Some(first);
         let mut count = 0usize;
+        let mut latest_received_at: Option<Instant> = None;
         while let Some(Command::Ingest {
             identity,
             frame,
@@ -1379,6 +1385,8 @@ impl WriterWorker {
                     self.ingest(identity, frame);
                 } else {
                     let received_at = frame.received_at;
+                    latest_received_at =
+                        Some(latest_received_at.map_or(received_at, |prev| prev.max(received_at)));
                     let storage_key = identity.storage_key.clone();
                     let source_id = identity.source_id.clone();
                     if self.ingest_buffered(identity, frame) {
@@ -1406,6 +1414,9 @@ impl WriterWorker {
         }
         for (storage_key, source_id, received_at) in dirty_streams {
             self.flush_dirty_stream(&storage_key, &source_id, received_at);
+        }
+        if let Some(received_at) = latest_received_at {
+            self.enforce_short_term_memory_cap(Instant::now().max(received_at));
         }
         next
     }
@@ -1532,6 +1543,7 @@ impl WriterWorker {
         if self.ingest_buffered(identity, frame) {
             self.flush_dirty_stream(&storage_key, &source_id, received_at);
         }
+        self.enforce_short_term_memory_cap(Instant::now().max(received_at));
     }
 
     fn pipeline_live_flush_active(&mut self, storage_key: &str, now: Instant) -> bool {
@@ -1584,10 +1596,12 @@ impl WriterWorker {
         let flush_interval = self.config.flush_interval;
         let short_term_duration = self.config.short_term_duration;
         let pipeline = self.pipeline_for(&identity);
-        let mut expires = pipeline.short_term.push_for_recording(frame);
+        let _ = pipeline.short_term.push_for_recording(frame);
+        if active {
+            return true;
+        }
         let expired_cutoff = now.checked_sub(short_term_duration);
-        if !active
-            && pipeline.medium_term.is_none()
+        if pipeline.medium_term.is_none()
             && let Some(cutoff) = expired_cutoff
         {
             // ponytail: Discard pre-keyframe expired frames in-place before waking the writer so
@@ -1595,11 +1609,102 @@ impl WriterWorker {
             pipeline
                 .short_term
                 .discard_expired_leading_non_keyframes(cutoff);
-            expires &= pipeline.short_term.has_frame_before(cutoff);
         }
-        let scheduled_due = pipeline.last_flush.elapsed() >= flush_interval
-            && expired_cutoff.is_some_and(|cutoff| pipeline.short_term.has_frame_before(cutoff));
-        active || expires || scheduled_due
+        let interval_elapsed = now.saturating_duration_since(pipeline.last_flush) >= flush_interval;
+        if !interval_elapsed {
+            return false;
+        }
+        let has_expired_gop = expired_cutoff
+            .is_some_and(|cutoff| pipeline.short_term.has_complete_gop_before(cutoff));
+        let keyframe_fallback_due = pipeline.medium_term.is_some()
+            && pipeline
+                .short_term
+                .oldest_received_at()
+                .is_some_and(|oldest| {
+                    now.saturating_duration_since(oldest)
+                        >= short_term_duration
+                            .saturating_add(flush_interval)
+                            .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE)
+                });
+        has_expired_gop || keyframe_fallback_due
+    }
+
+    fn total_short_term_bytes(&self) -> usize {
+        self.pipelines
+            .values()
+            .map(|pipeline| pipeline.short_term.total_bytes())
+            .sum()
+    }
+
+    fn enforce_short_term_memory_cap(&mut self, clock: Instant) {
+        let cap = self.config.short_term_max_bytes;
+        if cap == 0 || self.config.is_direct_write() {
+            return;
+        }
+        let max_flushes = self.pipelines.len();
+        for _ in 0..max_flushes {
+            let total = self.total_short_term_bytes();
+            if total <= cap {
+                break;
+            }
+            let Some((storage_key, source_id)) = self
+                .pipelines
+                .iter()
+                .filter(|(_, pipeline)| pipeline.short_term.total_bytes() > 0)
+                .max_by(|(left_key, left), (right_key, right)| {
+                    left.short_term
+                        .total_bytes()
+                        .cmp(&right.short_term.total_bytes())
+                        .then_with(|| {
+                            right
+                                .short_term
+                                .oldest_received_at()
+                                .cmp(&left.short_term.oldest_received_at())
+                        })
+                        .then_with(|| right_key.cmp(left_key))
+                })
+                .map(|(key, pipeline)| (key.clone(), pipeline.identity.source_id.clone()))
+            else {
+                break;
+            };
+            self.flush_pressure_stream(&storage_key, &source_id, clock);
+            if self.total_short_term_bytes() >= total {
+                break;
+            }
+        }
+    }
+
+    fn flush_pressure_stream(&mut self, storage_key: &str, source_id: &str, clock: Instant) {
+        let frames = {
+            let Some(pipeline) = self.pipelines.get_mut(storage_key) else {
+                return;
+            };
+            let gops = pipeline.short_term.drain_completed_gops_all();
+            if gops.is_empty() {
+                pipeline.short_term.drain_all()
+            } else {
+                gops
+            }
+        };
+        if frames.is_empty() {
+            return;
+        }
+        self.health.note_short_term_pressure_flush();
+        self.health.note_attempt(storage_key);
+        tracing::debug!(
+            camera = storage_key,
+            frames = frames.len(),
+            cap_bytes = self.config.short_term_max_bytes,
+            "flushing short-term buffer early to honor global memory cap"
+        );
+        match self.write_drained_frames(storage_key, frames, true, clock) {
+            Ok(progress) => progress.report(&self.health, storage_key),
+            Err(error) => {
+                self.health.note_failure(storage_key, &error.to_string());
+                self.admission.note_writer_failure(source_id);
+                tracing::error!(camera = storage_key, %error, "pressure flush to medium-term failed");
+            }
+        }
     }
 
     fn flush_dirty_stream(&mut self, storage_key: &str, source_id: &str, received_at: Instant) {
@@ -1845,9 +1950,40 @@ impl WriterWorker {
             } else {
                 clock
                     .checked_sub(self.config.short_term_duration)
-                    .map_or_else(Vec::new, |cutoff| pipeline.short_term.drain_before(cutoff))
+                    .map_or_else(Vec::new, |cutoff| {
+                        let gops = pipeline.short_term.drain_completed_gops_before(cutoff);
+                        if !gops.is_empty() || pipeline.medium_term.is_none() {
+                            return gops;
+                        }
+                        let fallback_age = self
+                            .config
+                            .short_term_duration
+                            .saturating_add(self.config.flush_interval)
+                            .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE);
+                        if pipeline
+                            .short_term
+                            .oldest_received_at()
+                            .is_some_and(|oldest| {
+                                clock.saturating_duration_since(oldest) >= fallback_age
+                            })
+                        {
+                            pipeline.short_term.drain_before(cutoff)
+                        } else {
+                            Vec::new()
+                        }
+                    })
             }
         };
+        self.write_drained_frames(camera_id, frames, publish_all, clock)
+    }
+
+    fn write_drained_frames(
+        &mut self,
+        camera_id: &str,
+        frames: Vec<RecordingFrame>,
+        publish_all: bool,
+        clock: Instant,
+    ) -> std::io::Result<WriteProgress> {
         let had_frames = !frames.is_empty();
         // The per-frame writer skips undecodable history until its first video keyframe
         // and keeps all subsequent references, including across scheduled flushes.
@@ -2515,6 +2651,7 @@ mod tests {
             medium_term_duration: Duration::from_secs(1_800),
             flush_interval: Duration::from_secs(60),
             write_buffer_bytes: 8 * 1024,
+            short_term_max_bytes: 256 * 1_048_576,
             long_term_max_bytes: 0,
             minimum_free_bytes: 0,
             maximum_used_percent: None,
@@ -4590,6 +4727,126 @@ mod tests {
         assert!(worker.pipelines[STREAM].medium_term.is_some());
         assert_eq!(worker.health.snapshot().streams.len(), 1);
         worker.finalize_all();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn idle_flush_interval_batches_multiple_gops_into_one_catalog_commit() {
+        const STREAM: &str = "front-door/main";
+        let mut config = storage_config("idle-batch-gops");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(10);
+        config.flush_interval = Duration::from_secs(10);
+        config.short_term_max_bytes = 64 * 1_048_576;
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let mut worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(handle.clone()),
+        );
+        let identity = RecordingStreamIdentity::legacy(STREAM);
+        let started = Instant::now();
+
+        // Fill initial 10 s window + trigger initial flush at t = 11 s.
+        for second in (0..=12).step_by(2) {
+            worker.ingest(
+                identity.clone(),
+                key_frame(started + Duration::from_secs(second)),
+            );
+        }
+        assert!(worker.pipelines[STREAM].medium_term.is_some());
+        let initial_fragments = handle
+            .media_fragments_in_range(STREAM, 0, i64::MAX)
+            .unwrap()
+            .len();
+        assert!(initial_fragments >= 1);
+
+        // Next 8 seconds (< flush_interval) must NOT commit single fragments one-by-one.
+        let (_, single_during_wait, batched_during_wait) = count_insert_spans(|| {
+            for second in (14..=20).step_by(2) {
+                worker.ingest(
+                    identity.clone(),
+                    key_frame(started + Duration::from_secs(second)),
+                );
+            }
+        });
+        assert_eq!(single_during_wait, 0);
+        assert_eq!(batched_during_wait, 0);
+
+        // Crossing flush_interval commits the accumulated expired GOPs in one batched tx.
+        let (_, single_on_flush, batched_on_flush) = count_insert_spans(|| {
+            worker.ingest(identity, key_frame(started + Duration::from_secs(24)));
+        });
+        assert_eq!(single_on_flush, 0);
+        assert_eq!(batched_on_flush, 1);
+        let after_batch = handle
+            .media_fragments_in_range(STREAM, 0, i64::MAX)
+            .unwrap()
+            .len();
+        assert!(
+            after_batch >= initial_fragments + 4,
+            "expected multi-GOP batch commit, got {initial_fragments} -> {after_batch}"
+        );
+
+        worker.finalize_all();
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn short_term_memory_cap_flushes_largest_idle_stream_early_without_dropping_frames() {
+        let mut config = storage_config("short-term-ram-cap");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        config.short_term_duration = Duration::from_secs(300);
+        config.flush_interval = Duration::from_secs(180);
+        let frame_bytes = key_frame(Instant::now()).byte_len();
+        config.short_term_max_bytes = frame_bytes * 4;
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let mut worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(handle.clone()),
+        );
+        let big = RecordingStreamIdentity::legacy("cam-big/main");
+        let small = RecordingStreamIdentity::legacy("cam-small/main");
+        let started = Instant::now();
+
+        worker.ingest(small, key_frame(started));
+        for idx in 0..5_u64 {
+            worker.ingest(
+                big.clone(),
+                key_frame(started + Duration::from_secs(idx * 2)),
+            );
+        }
+
+        assert!(
+            worker.total_short_term_bytes() <= frame_bytes * 4,
+            "aggregate short-term bytes {} exceeded cap {}",
+            worker.total_short_term_bytes(),
+            frame_bytes * 4
+        );
+        assert!(worker.health.short_term_pressure_flushes() >= 1);
+        assert_eq!(worker.pipelines["cam-small/main"].short_term.len(), 1);
+        let big_fragments = handle
+            .media_fragments_in_range("cam-big/main", 0, i64::MAX)
+            .unwrap();
+        assert!(
+            big_fragments.len() >= 3,
+            "largest idle stream must flush completed GOPs to disk under RAM cap"
+        );
+
+        worker.finalize_all();
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }
 

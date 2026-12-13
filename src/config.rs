@@ -797,8 +797,190 @@ const fn default_battery_wake_stale_after_secs() -> u64 {
     80
 }
 
+/// Built-in buffering and disk-write tradeoff presets for `[storage].profile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StorageProfile {
+    /// Minimizes RAM by writing each completed GOP directly to disk.
+    LowMemory,
+    /// Balances RAM usage, batched disk writes, and crash-loss exposure.
+    Balanced,
+    /// Minimizes disk write frequency and SQLite commits by batching in RAM.
+    LowDiskWrites,
+    /// Minimizes crash-loss exposure with direct GOP writes and full pre-roll budgets.
+    HighDurability,
+    /// Uses operator-supplied writer settings with `balanced` fallbacks for omitted fields.
+    Custom,
+}
+
+/// Default buffering and writer values defined by one [`StorageProfile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageProfileSettings {
+    pub short_term_secs: u64,
+    pub medium_term_secs: u64,
+    pub flush_interval_secs: u64,
+    pub write_buffer_bytes: usize,
+    pub short_term_max_bytes: u64,
+    pub pre_recording_stream_max_bytes: u64,
+    pub pre_recording_global_max_bytes: u64,
+}
+
+impl StorageProfile {
+    /// Built-in named presets in presentation order (excluding [`Self::Custom`]).
+    pub const PRESETS: [Self; 4] = [
+        Self::LowMemory,
+        Self::Balanced,
+        Self::LowDiskWrites,
+        Self::HighDurability,
+    ];
+
+    /// All storage profile values accepted in `config.toml`.
+    pub const ALL: [Self; 5] = [
+        Self::LowMemory,
+        Self::Balanced,
+        Self::LowDiskWrites,
+        Self::HighDurability,
+        Self::Custom,
+    ];
+
+    /// Returns the canonical TOML identifier for this profile.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LowMemory => "low-memory",
+            Self::Balanced => "balanced",
+            Self::LowDiskWrites => "low-disk-writes",
+            Self::HighDurability => "high-durability",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Returns the buffering and writer defaults for this profile.
+    #[must_use]
+    pub const fn settings(self) -> StorageProfileSettings {
+        match self {
+            Self::LowMemory => StorageProfileSettings {
+                short_term_secs: 0,
+                medium_term_secs: 900,
+                flush_interval_secs: 0,
+                write_buffer_bytes: 64 * 1024,
+                short_term_max_bytes: 0,
+                pre_recording_stream_max_bytes: 16 * 1024 * 1024,
+                pre_recording_global_max_bytes: 64 * 1024 * 1024,
+            },
+            Self::Balanced | Self::Custom => StorageProfileSettings {
+                short_term_secs: default_short_term_secs(),
+                medium_term_secs: default_medium_term_secs(),
+                flush_interval_secs: default_flush_interval_secs(),
+                write_buffer_bytes: default_write_buffer_bytes(),
+                short_term_max_bytes: default_short_term_max_bytes(),
+                pre_recording_stream_max_bytes: default_pre_recording_stream_max_bytes(),
+                pre_recording_global_max_bytes: default_pre_recording_global_max_bytes(),
+            },
+            Self::LowDiskWrites => StorageProfileSettings {
+                short_term_secs: 300,
+                medium_term_secs: 3_600,
+                flush_interval_secs: 180,
+                write_buffer_bytes: 1024 * 1024,
+                short_term_max_bytes: 1024 * 1024 * 1024,
+                pre_recording_stream_max_bytes: default_pre_recording_stream_max_bytes(),
+                pre_recording_global_max_bytes: default_pre_recording_global_max_bytes(),
+            },
+            Self::HighDurability => StorageProfileSettings {
+                short_term_secs: 0,
+                medium_term_secs: 600,
+                flush_interval_secs: 0,
+                write_buffer_bytes: 256 * 1024,
+                short_term_max_bytes: 0,
+                pre_recording_stream_max_bytes: default_pre_recording_stream_max_bytes(),
+                pre_recording_global_max_bytes: default_pre_recording_global_max_bytes(),
+            },
+        }
+    }
+
+    /// Matches the runtime-configurable writer fields against a built-in preset.
+    #[must_use]
+    pub fn match_runtime_settings(
+        short_term_secs: u64,
+        medium_term_secs: u64,
+        flush_interval_secs: u64,
+        write_buffer_bytes: usize,
+        pre_recording_stream_max_bytes: u64,
+        pre_recording_global_max_bytes: u64,
+    ) -> Option<Self> {
+        Self::PRESETS.into_iter().find(|profile| {
+            let preset = profile.settings();
+            preset.short_term_secs == short_term_secs
+                && preset.medium_term_secs == medium_term_secs
+                && preset.flush_interval_secs == flush_interval_secs
+                && preset.write_buffer_bytes == write_buffer_bytes
+                && preset.pre_recording_stream_max_bytes == pre_recording_stream_max_bytes
+                && preset.pre_recording_global_max_bytes == pre_recording_global_max_bytes
+        })
+    }
+}
+
+impl std::fmt::Display for StorageProfile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+struct StorageTomlRaw {
+    #[serde(default)]
+    profile: Option<StorageProfile>,
+    #[serde(default)]
+    archive: Option<crate::storage::archive::settings::Settings>,
+    #[serde(default)]
+    retention: Option<crate::storage::retention::settings::Settings>,
+    #[serde(default)]
+    metadata: Option<MetadataBinding>,
+    #[serde(default)]
+    named_volumes: Option<crate::storage::volumes::VolumeConfiguration>,
+    #[serde(default)]
+    medium_term_path: Option<String>,
+    #[serde(default)]
+    long_term_path: Option<String>,
+    #[serde(default)]
+    recording_catalog_path: Option<String>,
+    #[serde(default)]
+    event_thumbnail_path: Option<String>,
+    #[serde(default = "default_event_thumbnail_max_mb")]
+    event_thumbnail_max_mb: u64,
+    #[serde(default)]
+    short_term_secs: Option<u64>,
+    #[serde(default)]
+    medium_term_secs: Option<u64>,
+    #[serde(default)]
+    flush_interval_secs: Option<u64>,
+    #[serde(default)]
+    write_buffer_bytes: Option<usize>,
+    #[serde(default)]
+    short_term_max_bytes: Option<u64>,
+    #[serde(default = "default_long_term_max_gb")]
+    long_term_max_gb: u64,
+    #[serde(default = "default_minimum_free_gb")]
+    minimum_free_gb: u64,
+    #[serde(default)]
+    maximum_used_percent: Option<u8>,
+    #[serde(default = "default_warning_free_gb")]
+    warning_free_gb: u64,
+    #[serde(default = "default_critical_free_gb")]
+    critical_free_gb: u64,
+    #[serde(default = "default_cleanup_hysteresis_gb")]
+    cleanup_hysteresis_gb: u64,
+    #[serde(default)]
+    pre_recording_stream_max_bytes: Option<u64>,
+    #[serde(default)]
+    pre_recording_global_max_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(from = "StorageTomlRaw")]
 pub struct StorageToml {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<StorageProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<crate::storage::archive::settings::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -834,6 +1016,9 @@ pub struct StorageToml {
     #[serde(default = "default_write_buffer_bytes")]
     pub write_buffer_bytes: usize,
 
+    #[serde(default = "default_short_term_max_bytes")]
+    pub short_term_max_bytes: u64,
+
     #[serde(default = "default_long_term_max_gb")]
     pub long_term_max_gb: u64,
 
@@ -857,6 +1042,47 @@ pub struct StorageToml {
     pub pre_recording_global_max_bytes: u64,
 }
 
+impl From<StorageTomlRaw> for StorageToml {
+    fn from(raw: StorageTomlRaw) -> Self {
+        let base = raw.profile.unwrap_or(StorageProfile::Balanced).settings();
+        Self {
+            profile: raw.profile,
+            archive: raw.archive,
+            retention: raw.retention,
+            metadata: raw.metadata,
+            named_volumes: raw.named_volumes,
+            medium_term_path: raw.medium_term_path,
+            long_term_path: raw.long_term_path,
+            recording_catalog_path: raw.recording_catalog_path,
+            event_thumbnail_path: raw.event_thumbnail_path,
+            event_thumbnail_max_mb: raw.event_thumbnail_max_mb,
+            short_term_secs: raw.short_term_secs.unwrap_or(base.short_term_secs),
+            medium_term_secs: raw.medium_term_secs.unwrap_or(base.medium_term_secs),
+            flush_interval_secs: raw.flush_interval_secs.unwrap_or(base.flush_interval_secs),
+            write_buffer_bytes: raw.write_buffer_bytes.unwrap_or(base.write_buffer_bytes),
+            short_term_max_bytes: raw
+                .short_term_max_bytes
+                .unwrap_or(base.short_term_max_bytes),
+            long_term_max_gb: raw.long_term_max_gb,
+            minimum_free_gb: raw.minimum_free_gb,
+            maximum_used_percent: raw.maximum_used_percent,
+            warning_free_gb: raw.warning_free_gb,
+            critical_free_gb: raw.critical_free_gb,
+            cleanup_hysteresis_gb: raw.cleanup_hysteresis_gb,
+            pre_recording_stream_max_bytes: raw
+                .pre_recording_stream_max_bytes
+                .unwrap_or(base.pre_recording_stream_max_bytes),
+            pre_recording_global_max_bytes: raw
+                .pre_recording_global_max_bytes
+                .unwrap_or(base.pre_recording_global_max_bytes),
+        }
+    }
+}
+
+pub const fn default_short_term_max_bytes() -> u64 {
+    256 * 1024 * 1024
+}
+
 pub const fn default_pre_recording_stream_max_bytes() -> u64 {
     64 * 1024 * 1024
 }
@@ -865,7 +1091,7 @@ pub const fn default_pre_recording_global_max_bytes() -> u64 {
 }
 
 impl StorageToml {
-    fn validate_pre_recording_budgets(&self) -> anyhow::Result<()> {
+    fn validate_memory_budgets(&self) -> anyhow::Result<()> {
         if self.pre_recording_stream_max_bytes == 0
             || self.pre_recording_global_max_bytes == 0
             || self.pre_recording_stream_max_bytes > self.pre_recording_global_max_bytes
@@ -879,11 +1105,16 @@ impl StorageToml {
         })?;
         usize::try_from(self.pre_recording_global_max_bytes)
             .map_err(|_| anyhow::anyhow!("pre-recording budget exceeds this platform limit"))?;
+        i64::try_from(self.short_term_max_bytes).map_err(|_| {
+            anyhow::anyhow!("short-term memory budget exceeds the configuration integer limit")
+        })?;
+        usize::try_from(self.short_term_max_bytes)
+            .map_err(|_| anyhow::anyhow!("short-term memory budget exceeds this platform limit"))?;
         Ok(())
     }
 
     pub(crate) fn validate_safety_thresholds(&self) -> anyhow::Result<()> {
-        self.validate_pre_recording_budgets()?;
+        self.validate_memory_budgets()?;
         if self
             .maximum_used_percent
             .is_some_and(|percent| !(1..=99).contains(&percent))
@@ -1193,7 +1424,7 @@ impl StorageMigration {
 }
 
 const fn default_short_term_secs() -> u64 {
-    120
+    60
 }
 
 const fn default_medium_term_secs() -> u64 {
@@ -1201,11 +1432,11 @@ const fn default_medium_term_secs() -> u64 {
 }
 
 const fn default_flush_interval_secs() -> u64 {
-    60
+    30
 }
 
 const fn default_write_buffer_bytes() -> usize {
-    8 * 1024
+    256 * 1024
 }
 
 const fn default_event_thumbnail_max_mb() -> u64 {
@@ -1235,6 +1466,7 @@ const fn default_cleanup_hysteresis_gb() -> u64 {
 impl Default for StorageToml {
     fn default() -> Self {
         Self {
+            profile: None,
             archive: None,
             retention: None,
             metadata: None,
@@ -1248,6 +1480,7 @@ impl Default for StorageToml {
             medium_term_secs: default_medium_term_secs(),
             flush_interval_secs: default_flush_interval_secs(),
             write_buffer_bytes: default_write_buffer_bytes(),
+            short_term_max_bytes: default_short_term_max_bytes(),
             long_term_max_gb: default_long_term_max_gb(),
             minimum_free_gb: default_minimum_free_gb(),
             maximum_used_percent: None,
@@ -2125,6 +2358,17 @@ fn persist_storage_policies(
     settings: &StorageToml,
     secrets: &Secrets,
 ) -> anyhow::Result<()> {
+    match settings.profile {
+        Some(profile) => {
+            storage.insert(
+                "profile".into(),
+                toml::Value::String(profile.as_str().to_owned()),
+            );
+        }
+        None => {
+            storage.remove("profile");
+        }
+    }
     match &settings.retention {
         Some(retention) => {
             retention.validate()?;
@@ -2138,6 +2382,15 @@ fn persist_storage_policies(
         ("short_term_secs", settings.short_term_secs),
         ("medium_term_secs", settings.medium_term_secs),
         ("flush_interval_secs", settings.flush_interval_secs),
+        ("short_term_max_bytes", settings.short_term_max_bytes),
+        (
+            "pre_recording_stream_max_bytes",
+            settings.pre_recording_stream_max_bytes,
+        ),
+        (
+            "pre_recording_global_max_bytes",
+            settings.pre_recording_global_max_bytes,
+        ),
     ] {
         storage.insert(field.into(), toml::Value::Integer(i64::try_from(value)?));
     }
@@ -2351,7 +2604,7 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     config.cloud_notifications = cloud_notifications;
     config.runtime_profiles.validate()?;
     config.sharing.validate()?;
-    config.storage.validate_pre_recording_budgets()?;
+    config.storage.validate_memory_budgets()?;
     if let Some(retention) = &config.storage.retention {
         retention.validate()?;
     }
@@ -4594,6 +4847,123 @@ mod tests {
             restored.pre_recording_stream_max_bytes,
             original.pre_recording_stream_max_bytes
         );
+    }
+
+    #[test]
+    fn storage_profiles_resolve_defaults_allow_overrides_and_support_custom() {
+        let omitted: StorageToml = toml::from_str("").unwrap();
+        let balanced = StorageProfile::Balanced.settings();
+        assert_eq!(omitted.profile, None);
+        assert_eq!(omitted.short_term_secs, balanced.short_term_secs);
+        assert_eq!(omitted.flush_interval_secs, balanced.flush_interval_secs);
+        assert_eq!(omitted.medium_term_secs, balanced.medium_term_secs);
+        assert_eq!(omitted.write_buffer_bytes, balanced.write_buffer_bytes);
+        assert_eq!(omitted.short_term_max_bytes, balanced.short_term_max_bytes);
+
+        for profile in StorageProfile::PRESETS {
+            let parsed: StorageToml =
+                toml::from_str(&format!("profile = \"{}\"\n", profile.as_str())).unwrap();
+            let expected = profile.settings();
+            assert_eq!(parsed.profile, Some(profile));
+            assert_eq!(parsed.short_term_secs, expected.short_term_secs);
+            assert_eq!(parsed.medium_term_secs, expected.medium_term_secs);
+            assert_eq!(parsed.flush_interval_secs, expected.flush_interval_secs);
+            assert_eq!(parsed.write_buffer_bytes, expected.write_buffer_bytes);
+            assert_eq!(parsed.short_term_max_bytes, expected.short_term_max_bytes);
+            assert_eq!(
+                parsed.pre_recording_stream_max_bytes,
+                expected.pre_recording_stream_max_bytes
+            );
+            assert_eq!(
+                parsed.pre_recording_global_max_bytes,
+                expected.pre_recording_global_max_bytes
+            );
+            assert!(parsed.validate_safety_thresholds().is_ok());
+            assert_eq!(
+                StorageProfile::match_runtime_settings(
+                    parsed.short_term_secs,
+                    parsed.medium_term_secs,
+                    parsed.flush_interval_secs,
+                    parsed.write_buffer_bytes,
+                    parsed.pre_recording_stream_max_bytes,
+                    parsed.pre_recording_global_max_bytes,
+                ),
+                Some(profile)
+            );
+        }
+
+        let custom: StorageToml = toml::from_str(
+            r#"
+                profile = "custom"
+                short_term_secs = 45
+                flush_interval_secs = 15
+            "#,
+        )
+        .unwrap();
+        assert_eq!(custom.profile, Some(StorageProfile::Custom));
+        assert_eq!(custom.short_term_secs, 45);
+        assert_eq!(custom.flush_interval_secs, 15);
+        assert_eq!(custom.write_buffer_bytes, balanced.write_buffer_bytes);
+        assert_eq!(
+            StorageProfile::match_runtime_settings(
+                custom.short_term_secs,
+                custom.medium_term_secs,
+                custom.flush_interval_secs,
+                custom.write_buffer_bytes,
+                custom.pre_recording_stream_max_bytes,
+                custom.pre_recording_global_max_bytes,
+            ),
+            None
+        );
+
+        let overridden: StorageToml = toml::from_str(
+            r#"
+                profile = "low-disk-writes"
+                medium_term_secs = 1800
+                short_term_max_bytes = 536870912
+            "#,
+        )
+        .unwrap();
+        assert_eq!(overridden.profile, Some(StorageProfile::LowDiskWrites));
+        assert_eq!(overridden.short_term_secs, 300);
+        assert_eq!(overridden.flush_interval_secs, 180);
+        assert_eq!(overridden.write_buffer_bytes, 1_048_576);
+        assert_eq!(overridden.medium_term_secs, 1_800);
+        assert_eq!(overridden.short_term_max_bytes, 536_870_912);
+
+        let invalid = StorageToml {
+            short_term_max_bytes: u64::MAX,
+            ..StorageToml::default()
+        };
+        assert!(invalid.validate_safety_thresholds().is_err());
+
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-storage-profile-roundtrip-{}",
+            rand::random::<u64>()
+        ));
+        let path = directory.join("config.toml");
+        write_private_file(&path, b"[storage]\n").unwrap();
+        let low_mem = StorageProfile::LowMemory.settings();
+        let settings = Config {
+            storage: StorageToml {
+                profile: Some(StorageProfile::LowMemory),
+                short_term_secs: low_mem.short_term_secs,
+                medium_term_secs: low_mem.medium_term_secs,
+                flush_interval_secs: low_mem.flush_interval_secs,
+                write_buffer_bytes: low_mem.write_buffer_bytes,
+                short_term_max_bytes: low_mem.short_term_max_bytes,
+                pre_recording_stream_max_bytes: low_mem.pre_recording_stream_max_bytes,
+                pre_recording_global_max_bytes: low_mem.pre_recording_global_max_bytes,
+                ..StorageToml::default()
+            },
+            ..Config::default()
+        };
+        let saved = update_settings(&path, &settings).unwrap();
+        assert_eq!(saved.storage.profile, Some(StorageProfile::LowMemory));
+        assert_eq!(saved.storage.short_term_max_bytes, 0);
+        assert_eq!(saved.storage.pre_recording_stream_max_bytes, 16 * 1_048_576);
+        assert_eq!(saved.storage.pre_recording_global_max_bytes, 64 * 1_048_576);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Recording and evidence
 
-This page covers recorded investigation and exports in Keep (`/keep`), event search and triage in Events (`/events`), bounded temporal analytics in Activity (`/activity`), fleet recording integrity (`/recordings`), recording policies, the local fourth-tier archive, RTSP source-clock inspection, and live audio calibration. For full TOML schemas see [Configuration reference](./configuration-reference.md); for manual deletion and catalog drift repair see [Recording maintenance](./recording-maintenance.md).
+This page covers recorded investigation and exports in Keep (`/keep`), event search and triage in Events (`/events`), bounded temporal analytics in Activity (`/activity`), fleet recording integrity (`/recordings`), recording policies, the local fourth-tier archive, RTSP source-clock inspection, and live audio calibration. For storage buffering profiles and RAM vs. disk-write tradeoffs see [Storage, buffering, and disk tradeoffs](./storage.md); for full TOML schemas see [Configuration reference](./configuration-reference.md); for manual deletion and catalog drift repair see [Recording maintenance](./recording-maintenance.md).
 
 KeepPeek treats footage as evidence only when media is finalized, keyframe-indexed, and playable. A connected camera or MP4 filename alone does not prove an interval can be reviewed later; see [Camera and stream health](./camera-health.md) for live evidence dimensions.
 

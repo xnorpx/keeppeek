@@ -26,6 +26,7 @@
 - [Export and import configuration](./configuration-export-import.md)
 - [Backup and restore](./backup-and-restore.md)
 - [Upgrades and migrations](./upgrades-and-migrations.md)
+- [Storage, buffering, and disk tradeoffs](./storage.md)
 - [Recording maintenance](./recording-maintenance.md)
 - [Recording archive recovery](./recording-archive-recovery.md)
 
