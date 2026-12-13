@@ -13,6 +13,11 @@
 	import { useControlClient } from '$lib/control-context';
 	import { fixedRowWindow } from '$lib/fixed-row-virtualizer';
 	import { isBatterySleeping } from '$lib/peek-camera';
+	import {
+		PUBLIC_DEMO_CAMERAS,
+		addPublicDemoCameras,
+		formatPublicDemoSummary
+	} from '$lib/public-demo-cameras';
 	import { useLivePeer } from '$lib/stream-peer-context';
 	import type {
 		CameraHealth,
@@ -21,6 +26,8 @@
 		ServerHealthResponse
 	} from '$lib/types';
 	import CheckIcon from '@lucide/svelte/icons/check';
+	import GlobeIcon from '@lucide/svelte/icons/globe';
+	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
 
@@ -58,6 +65,10 @@
 	let removeTarget = $state.raw<RemoveTarget | null>(null);
 	let removingCamera = $state(false);
 	let removeCameraError = $state<string | null>(null);
+	let addingDemoCameras = $state(false);
+	let demoProgressLabel = $state<string | null>(null);
+	let demoStatusMessage = $state<string | null>(null);
+	let demoErrorMessage = $state<string | null>(null);
 	let removeSequence = 0;
 	let fleetReloadController: AbortController | null = null;
 	let healthById = $derived(
@@ -421,6 +432,82 @@
 		}
 	}
 
+	async function waitForAbortableDelay(ms: number, signal: AbortSignal): Promise<boolean> {
+		if (signal.aborted) return false;
+		return new Promise((resolveDelay) => {
+			const timer = setTimeout(() => {
+				signal.removeEventListener('abort', onAbort);
+				resolveDelay(true);
+			}, ms);
+			const onAbort = () => {
+				clearTimeout(timer);
+				resolveDelay(false);
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+		});
+	}
+
+	async function addFreeDemoCameras(): Promise<void> {
+		if (addingDemoCameras) return;
+		addingDemoCameras = true;
+		demoStatusMessage = null;
+		demoErrorMessage = null;
+		demoProgressLabel = `Adding 0 / ${PUBLIC_DEMO_CAMERAS.length}…`;
+		try {
+			const existingIps = new Set([...cameras.map((camera) => camera.ip), ...settingsByIp.keys()]);
+			const result = await addPublicDemoCameras(
+				existingIps,
+				(ip, update) => controlClient.updateCamera(ip, update),
+				(progress) => {
+					demoProgressLabel =
+						progress.completed < progress.total
+							? `Adding ${progress.completed + 1} / ${progress.total}…`
+							: 'Refreshing fleet…';
+				}
+			);
+			demoStatusMessage = formatPublicDemoSummary(result);
+			if (result.failed.length > 0) {
+				demoErrorMessage = result.failed
+					.map((entry) => `${entry.name}: ${entry.error}`)
+					.join(' · ');
+			}
+			fleetReloadController?.abort();
+			const controller = new AbortController();
+			fleetReloadController = controller;
+			if (result.added.length > 0) {
+				// Reconnect the control session so cached initialCapabilities refreshes with newly added cameras.
+				if (typeof controlClient.close === 'function') {
+					await controlClient.close().catch(() => undefined);
+				}
+				const expectedIps = new Set(
+					PUBLIC_DEMO_CAMERAS.filter((camera) => result.added.includes(camera.name)).map(
+						(camera) => camera.ip
+					)
+				);
+				for (let attempt = 0; attempt < 8 && !controller.signal.aborted; attempt += 1) {
+					if (attempt > 0) {
+						const shouldContinue = await waitForAbortableDelay(750, controller.signal);
+						if (!shouldContinue) break;
+						if (typeof controlClient.close === 'function') {
+							await controlClient.close().catch(() => undefined);
+						}
+					}
+					await loadFleet(controller.signal);
+					const presentIps = new Set(cameras.map((camera) => camera.ip));
+					if ([...expectedIps].every((ip) => presentIps.has(ip))) break;
+				}
+			} else {
+				await loadFleet(controller.signal);
+			}
+		} catch (cause) {
+			demoErrorMessage =
+				cause instanceof Error ? cause.message : 'Unable to add free demo cameras.';
+		} finally {
+			addingDemoCameras = false;
+			demoProgressLabel = null;
+		}
+	}
+
 	async function moveFleetFocus(event: KeyboardEvent, cameraId: string): Promise<void> {
 		if (event.key === ' ') {
 			event.preventDefault();
@@ -503,6 +590,23 @@
 		{:else}
 			<CapabilityGate action="Configuration" capability="keeppeek.configuration.v1" />
 		{/if}
+		{#if administrator}
+			<Button
+				variant="outline"
+				size="sm"
+				class="h-11 md:h-8"
+				disabled={addingDemoCameras}
+				onclick={() => void addFreeDemoCameras()}
+			>
+				{#if addingDemoCameras}
+					<LoaderCircleIcon class="animate-spin" />
+					{demoProgressLabel ?? 'Adding demo cameras…'}
+				{:else}
+					<GlobeIcon />
+					Add free demo cameras
+				{/if}
+			</Button>
+		{/if}
 		<a
 			href={resolve('/cameras/new')}
 			class="inline-flex h-11 items-center rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8"
@@ -510,6 +614,34 @@
 			Add camera
 		</a>
 	</header>
+
+	{#if demoStatusMessage || demoErrorMessage}
+		<div
+			class="flex flex-wrap items-center justify-between gap-2 rounded-sm border px-3 py-2 text-xs {demoErrorMessage
+				? 'border-activity/40 bg-activity/10 text-foreground'
+				: 'border-healthy/40 bg-healthy/10 text-foreground'}"
+			role="status"
+		>
+			<div class="space-y-0.5">
+				{#if demoStatusMessage}
+					<p class="font-medium">{demoStatusMessage}</p>
+				{/if}
+				{#if demoErrorMessage}
+					<p class="text-text-muted">{demoErrorMessage}</p>
+				{/if}
+			</div>
+			<button
+				type="button"
+				class="text-xs text-text-muted underline hover:text-foreground"
+				onclick={() => {
+					demoStatusMessage = null;
+					demoErrorMessage = null;
+				}}
+			>
+				Dismiss
+			</button>
+		</div>
+	{/if}
 
 	{#if loading}
 		<CameraFleetSkeleton cameraCount={cameras.length} />
@@ -525,6 +657,24 @@
 			<div>
 				<p class="text-sm font-medium">No cameras configured.</p>
 				<p class="mt-1 text-xs text-text-muted">Add a camera to begin building the fleet.</p>
+				{#if administrator}
+					<div class="mt-4 flex justify-center">
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={addingDemoCameras}
+							onclick={() => void addFreeDemoCameras()}
+						>
+							{#if addingDemoCameras}
+								<LoaderCircleIcon class="animate-spin" />
+								{demoProgressLabel ?? 'Adding demo cameras…'}
+							{:else}
+								<GlobeIcon />
+								Add {PUBLIC_DEMO_CAMERAS.length} free demo cameras
+							{/if}
+						</Button>
+					</div>
+				{/if}
 			</div>
 		</div>
 	{:else}

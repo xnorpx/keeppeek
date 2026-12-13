@@ -27,6 +27,7 @@
 		"format:check": "prettier --check .",
 		"format:markdown:check": "prettier --check \"../**/*.md\" \"!../target/**\"",
 		"registry:check": "bun scripts/check-public-registries.ts",
+		"demo-cameras:check": "bun scripts/check-public-demo-cameras.ts",
 		"wiki:build": "bun scripts/build-wiki.ts --output ../target/wiki",
 		"wiki:check": "bun scripts/build-wiki.ts --check",
 		"wiki:test": "svelte-kit sync && vitest run --config scripts/wiki-vitest.config.ts",
