@@ -604,8 +604,8 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
-    # ponytail: Allow 60 minutes for macOS and Windows core push-to-main suites and 45 minutes on Linux.
-    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os != 'ubuntu-latest' && 60 || 45) || 30 }}
+    # ponytail: Allow 60m/45m for macOS and Windows core/durable-state suites and 45m/30m on Linux.
+    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os != 'ubuntu-latest' && 60 || 45) || (matrix.os != 'ubuntu-latest' && 45 || 30) }}
     strategy:
       fail-fast: false
       matrix:
