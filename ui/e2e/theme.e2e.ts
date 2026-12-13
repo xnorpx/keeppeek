@@ -99,6 +99,13 @@ test('selects Dark & White color scheme, preserves it across desktop toggle and 
 				warning_free_gb: 20,
 				critical_free_gb: 10,
 				cleanup_hysteresis_gb: 5
+			},
+			recording_estimate: {
+				estimated_bitrate_bps: 8_576_000,
+				bytes_per_day: 92_620_800_000,
+				known_streams: 2,
+				unknown_streams: 0,
+				estimated_retention_days: 2
 			}
 		}
 	});
