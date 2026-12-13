@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { mockMixedHealth } from './fixtures/peek';
+import { mockControlPeer } from './fixtures/control-peer';
+import { mixedCameras, mixedHealth, mockMixedHealth } from './fixtures/peek';
 
 test('switches and persists one theme across Peek and Keep', async ({ page }) => {
 	await mockMixedHealth(page);
@@ -75,8 +76,33 @@ test('applies persisted light roles before hydration without lightening video', 
 test('selects Dark & White color scheme, preserves it across desktop toggle and reload, and keeps video dark and /share isolated', async ({
 	page
 }) => {
-	await mockMixedHealth(page);
-	await page.goto('/settings');
+	await mockControlPeer(page, {
+		cameras: mixedCameras,
+		health: mixedHealth,
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: mixedCameras.length,
+			storage: {
+				medium_term_path: '/recordings/medium',
+				long_term_path: '/recordings/long',
+				recording_catalog_path: '/recordings/long/recordings.db',
+				event_thumbnail_path: '/recordings/long/.event-thumbnails',
+				event_thumbnail_max_mb: 1024,
+				short_term_secs: 120,
+				medium_term_secs: 1800,
+				flush_interval_secs: 60,
+				write_buffer_bytes: 8192,
+				long_term_max_gb: 0,
+				minimum_free_gb: 10,
+				maximum_used_percent: null,
+				warning_free_gb: 20,
+				critical_free_gb: 10,
+				cleanup_hysteresis_gb: 5
+			}
+		}
+	});
+	await page.goto('/settings#appearance');
 
 	await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'paper');
 
