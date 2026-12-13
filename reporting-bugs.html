@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
+            window.path_to_searchindex_js = "searchindex-79a836bb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -192,27 +192,27 @@
 </div>
 <p>Search open and closed Issues before filing so evidence stays on one report. Duplicate, support, feature, or under-documented reports may be closed or marked <code>needs more info</code>.</p>
 <h2 id="inspect-logs-and-download-diagnostics-settingslogs"><a class="header" href="#inspect-logs-and-download-diagnostics-settingslogs">Inspect logs and download diagnostics (<code>/settings/logs</code>)</a></h2>
-<p>Open <strong>Settings &gt; Diagnostics &gt; View logs</strong> or <strong>Settings &gt; Logs &amp; diagnostics &gt; Open logs</strong> (<code>/settings/logs</code>) to inspect live <strong>Server</strong> (<code>GET /logs</code> SSE stream) and <strong>Browser / Svelte</strong> logs, update the <strong>Server capture filter</strong>, pause/clear the view, or export redacted JSONL.</p>
-<p>Immediately after reproducing a defect, select <strong>Download diagnostics</strong> (available in <strong>Settings &gt; Logs &amp; diagnostics</strong> and on <code>/settings/logs</code>). KeepPeek builds <code>keeppeek-diagnostics-*.json.gz</code> from <code>GET /logs/snapshot</code> (bounded retained server log buffer with a per-process <code>generation</code> epoch), current browser logs, health, runtime configuration, metrics, and collection metadata. The manifest marks <code>privacy: scrubbed</code>, but automated scrubbing can miss private data—always inspect the bundle before sharing. If a bundle cannot be generated, state the exact reason on the issue.</p>
+<p>Open <strong>Settings &gt; Diagnostics &gt; View logs</strong> or <strong>Settings &gt; Logs &amp; diagnostics &gt; Open logs</strong> (<code>/settings/logs</code>) to inspect live <strong>Server</strong> (WebRTC <code>LoggingCommand.subscribe_logs</code> notifications) and <strong>Browser / Svelte</strong> logs, update the <strong>Server capture filter</strong>, pause/clear the view, or export redacted JSONL.</p>
+<p>Immediately after reproducing a defect, select <strong>Download diagnostics</strong> (available in <strong>Settings &gt; Logs &amp; diagnostics</strong> and on <code>/settings/logs</code>). KeepPeek builds <code>keeppeek-diagnostics-*.json.gz</code> from WebRTC <code>LoggingCommand.get_snapshot</code> (bounded retained server log buffer with a per-process <code>generation</code> epoch), current browser logs, health, runtime configuration, metrics, and collection metadata. The manifest marks <code>privacy: scrubbed</code>, but automated scrubbing can miss private data—always inspect the bundle before sharing. If a bundle cannot be generated, state the exact reason on the issue.</p>
 <h2 id="in-app-bug-reporting-administrators"><a class="header" href="#in-app-bug-reporting-administrators">In-app bug reporting (Administrators)</a></h2>
 <p>Administrators can start a bounded capture session from <strong>Settings</strong> (<code>/settings</code>) or <strong>Settings &gt; Logs</strong> (<code>/settings/logs</code>) by selecting <strong>Report a bug</strong>:</p>
 <ol>
 <li>Review what will be collected and choose <strong>Collect logs only</strong> or <strong>Record screen</strong>. Screen capture calls <code>getDisplayMedia({ video: true, audio: false })</code> and never requests a webcam, microphone, system audio, or tab audio.</li>
 <li>Reproduce the defect normally inside KeepPeek. A persistent status bar displays elapsed time, recorded bytes, <strong>Stop</strong>, and <strong>Cancel</strong>. Capture stops automatically at <strong>5 minutes</strong> or <strong>100 MiB</strong> of screen media.</li>
-<li>Review the scrubbed issue text, server/browser log counts, UTC window, evidence warnings (active filters, buffer eviction, stream gaps, or recorder restarts detected via <code>LogSnapshot.generation</code>), artifact sizes, retention window, and private video preview. You can exclude or discard the screen recording before sharing.</li>
+<li>Review the scrubbed issue text, server/browser log counts, UTC window, evidence warnings (active filters, buffer eviction, stream gaps, or recorder restarts detected via <code>LogSnapshotResult.generation</code>), artifact sizes, retention window, and private video preview. You can exclude or discard the screen recording before sharing.</li>
 <li>Confirm once more to submit when <code>[reporting]</code> is configured in <code>config.toml</code>, or download the scrubbed diagnostics package, optional screen recording, and notes locally. Local download stays available whenever remote submission is unconfigured or fails.</li>
 </ol>
-<h3 id="recorder-reporting-endpoints-and-bounds"><a class="header" href="#recorder-reporting-endpoints-and-bounds">Recorder reporting endpoints and bounds</a></h3>
-<p>When <code>[reporting]</code> is configured in <code>config.toml</code> (canonical HTTPS <code>origin</code>, optional <code>credential = "{secret:KEY}"</code> in <code>secrets.toml</code>, <code>retention_days</code> <code>1..=30</code>, default <code>7</code>), the recorder exposes three Administrator-only endpoints enforcing <code>Cache-Control: no-store</code> and the remote HTTPS policy (<code>426</code> on plaintext remote HTTP):</p>
+<h3 id="recorder-reporting-commands-and-bounds"><a class="header" href="#recorder-reporting-commands-and-bounds">Recorder reporting commands and bounds</a></h3>
+<p>When <code>[reporting]</code> is configured in <code>config.toml</code> (canonical HTTPS <code>origin</code>, optional <code>credential = "{secret:KEY}"</code> in <code>secrets.toml</code>, <code>retention_days</code> <code>1..=30</code>, default <code>7</code>), the recorder exposes three Administrator-only actions under WebRTC <code>ReportingCommand</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Endpoint</th><th>Purpose &amp; bounds</th></tr>
+<tr><th>Action</th><th>Purpose &amp; bounds</th></tr>
 </thead>
 <tbody>
-<tr><td><code>GET /reporting/status</code></td><td>Returns <code>{ configured, origin?, retention_days? }</code> without credentials or secret references (<code>{ configured: false }</code> when <code>[reporting]</code> is omitted).</td></tr>
-<tr><td><code>POST /reporting/grants</code></td><td>Accepts <code>&lt;= 128 KiB</code> <code>{ idempotencyKey, manifest }</code>, validates the v1 manifest (<code>diagnostics &lt;= 28 MiB</code> gzip, optional <code>screen &lt;= 100 MiB</code> WebM/MP4, combined <code>&lt;= 128 MiB</code>, max 4 in-flight grants), resolves <code>{secret:KEY}</code> on the recorder, calls <code>POST {origin}/v1/reports</code> over verified HTTPS (no redirects, 10s timeout), registers the returned 5-minute single-report grant for log redaction, audits <code>bug_report_submit</code>, and returns <code>{ id, grant, expires }</code>.</td></tr>
-<tr><td><code>POST /reporting/audit</code></td><td>Accepts <code>&lt;= 512 B</code> closed-enum lifecycle events (<code>start</code>, <code>cancel</code>, <code>local_download</code>, <code>complete</code>, <code>failed</code>) with optional <code>mode</code> and opaque <code>report_id</code>; writes non-sensitive entries to the access audit log.</td></tr>
+<tr><td><code>ReportingCommand.get_status</code></td><td>Returns <code>{ configured, origin?, retention_days? }</code> without credentials or secret references (<code>{ configured: false }</code> when <code>[reporting]</code> is omitted).</td></tr>
+<tr><td><code>ReportingCommand.issue_grant</code></td><td>Accepts <code>&lt;= 128 KiB</code> <code>{ idempotencyKey, manifest }</code>, validates the v1 manifest (<code>diagnostics &lt;= 28 MiB</code> gzip, optional <code>screen &lt;= 100 MiB</code> WebM/MP4, combined <code>&lt;= 128 MiB</code>, max 4 in-flight grants), resolves <code>{secret:KEY}</code> on the recorder, calls <code>POST {origin}/v1/reports</code> over verified HTTPS (no redirects, 10s timeout), registers the returned 5-minute single-report grant for log redaction, audits <code>bug_report_submit</code>, and returns <code>{ id, grant, expires }</code>.</td></tr>
+<tr><td><code>ReportingCommand.record_audit</code></td><td>Accepts <code>&lt;= 512 B</code> closed-enum lifecycle events (<code>start</code>, <code>cancel</code>, <code>local_download</code>, <code>complete</code>, <code>failed</code>) with optional <code>mode</code> and opaque <code>report_id</code>; writes non-sensitive entries to the access audit log.</td></tr>
 </tbody>
 </table>
 </div>

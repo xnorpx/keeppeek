@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
+            window.path_to_searchindex_js = "searchindex-79a836bb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -221,7 +221,7 @@
 </thead>
 <tbody>
 <tr><td><strong>WebRTC sessions</strong></td><td>RTP/UDP + SCTP data channels (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/webrtc.proto"><code>api/webrtc.proto</code></a>)</td><td>Live video/audio, stored playback, typed protobuf control, capability negotiation, event search/analytics, and external media/event subscriptions.</td></tr>
-<tr><td><strong>HTTP routes</strong></td><td>Dedicated REST endpoints (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/openapi.yaml"><code>api/openapi.yaml</code></a>)</td><td>Session and OIDC auth (<code>/auth/session</code>, <code>/auth/login</code>, <code>/auth/callback</code>, <code>/auth/logout</code>), WebRTC signaling (<code>/create</code>, <code>/delete</code>), config ZIP export/apply (<code>/config/export</code>, <code>/config/apply</code>), backups (<code>/api/backups/*</code>), guest review (<code>/share</code>), logs (<code>/logs</code>, <code>/logs/snapshot</code>), bug reporting (<code>/reporting/*</code>), coverage (<code>/recording-coverage</code>), and Prometheus (<code>GET /metrics</code>).</td></tr>
+<tr><td><strong>HTTP routes</strong></td><td>Dedicated REST endpoints (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/openapi.yaml"><code>api/openapi.yaml</code></a>)</td><td>Session and OIDC auth (<code>/auth/session</code>, <code>/auth/login</code>, <code>/auth/callback</code>, <code>/auth/logout</code>), WebRTC signaling (<code>/create</code>, <code>/delete</code>), config ZIP export/apply (<code>/config/export</code>, <code>/config/apply</code>), guest review (<code>/share</code>), embedded MCP (<code>/mcp</code>, <code>/mcp/secret-entry</code>), and Prometheus (<code>GET /metrics</code>). Live logs, log snapshots, recording coverage, and bug reporting live on the WebRTC control channel and MCP.</td></tr>
 <tr><td><strong>Operator clients</strong></td><td>Browser UI, <code>keeppeek-desktop</code>, foreground TUI</td><td>Static Svelte 5 app served by KeepPeek, optional Tauri v2 desktop window on Windows/macOS, and terminal health dashboard on interactive TTY runs.</td></tr>
 </tbody>
 </table>

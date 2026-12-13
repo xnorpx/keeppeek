@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
+            window.path_to_searchindex_js = "searchindex-79a836bb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -315,16 +315,14 @@ camera onboarding, hardware tuning, and configuration management. See
 <h3 id="local-stdio-bridge-and-remote-diagnostic-cli"><a class="header" href="#local-stdio-bridge-and-remote-diagnostic-cli">Local <code>stdio</code> bridge and remote diagnostic CLI</a></h3>
 <p>Most desktop AI assistants launch MCP servers over <code>stdio</code>. KeepPeek provides a built-in <code>stdio</code>
 JSON-RPC bridge plus remote log-streaming and capture-download utilities over <code>POST /mcp</code>
-(with <code>[mcp].enabled = true</code>), <code>GET /logs</code>, and <code>GET /logs/snapshot</code> (<code>GET /logs</code> and
-<code>GET /logs/snapshot</code> do not require <code>[mcp].enabled = true</code> unless <code>logs --filter</code> calls
-<code>POST /mcp</code>):</p>
+(with <code>[mcp].enabled = true</code>):</p>
 <pre><code class="language-sh">keeppeek mcp [--server &lt;URL&gt;] [--config &lt;PATH&gt;] [--credential-file &lt;PATH&gt;] [--read-only]
 keeppeek mcp [--server &lt;URL&gt;] [--credential-file &lt;PATH&gt;] logs [--level &lt;LEVEL&gt;] [--target &lt;SUBSTR&gt;] [--camera &lt;ID&gt;] [--query &lt;SUBSTR&gt;] [--filter &lt;DIRECTIVE&gt;] [--follow] [--limit &lt;N&gt;]
 keeppeek mcp [--server &lt;URL&gt;] [--credential-file &lt;PATH&gt;] pull-capture &lt;CAPTURE_ID&gt; --output &lt;DIR&gt; [--artifact &lt;NAME&gt;...]
 </code></pre>
 <ul>
 <li><code>--server</code>, <code>--config</code>, <code>--credential-file</code>, and <code>--read-only</code> are top-level <code>keeppeek mcp</code> options and must appear <strong>before</strong> <code>logs</code>, <code>pull-capture</code>, or <code>skill</code>.</li>
-<li><code>keeppeek mcp logs</code> fetches <code>GET /logs/snapshot</code> (default, up to <code>--limit</code>, default <code>100</code>) or streams live <code>GET /logs</code> SSE events (<code>--follow</code>, tail <code>1..=1000</code>), filtering by <code>--level</code> (<code>trace | debug | info | warn | error</code>), <code>--target</code>, <code>--camera</code>, and <code>--query</code>, and printing compact JSONL <code>LogEntry</code> lines to <code>stdout</code>. Passing <code>--filter &lt;DIRECTIVE&gt;</code> temporarily applies an <code>EnvFilter</code> via <code>get_logging_settings</code> + <code>set_logging_filter</code> (requires Administrator + <code>[mcp].allow_writes = true</code>, without <code>--read-only</code>) and restores the server’s unboosted <code>base_filter</code> (falling back to <code>active_filter</code>) automatically on exit or <code>Ctrl-C</code> so concurrent <code>TraceFilterGuard</code> boosts are not persisted on disk.</li>
+<li><code>keeppeek mcp logs</code> queries MCP <code>search_logs</code> (default up to <code>--limit</code>, default <code>100</code>, or polls incrementally with <code>--follow</code> using the server log <code>sequence</code> cursor and <code>generation</code> epoch, <code>tail</code> <code>1..=1000</code>), filtering by <code>--level</code> (<code>trace | debug | info | warn | error</code>), <code>--target</code>, <code>--camera</code>, and <code>--query</code>, and printing compact JSONL <code>LogEntry</code> lines to <code>stdout</code>. Passing <code>--filter &lt;DIRECTIVE&gt;</code> temporarily applies an <code>EnvFilter</code> via <code>get_logging_settings</code> + <code>set_logging_filter</code> (requires Administrator + <code>[mcp].allow_writes = true</code>, without <code>--read-only</code>) and restores the server’s unboosted <code>base_filter</code> (falling back to <code>active_filter</code>) automatically on exit or <code>Ctrl-C</code> so concurrent <code>TraceFilterGuard</code> boosts are not persisted on disk.</li>
 <li><code>keeppeek mcp pull-capture</code> downloads every artifact (or specific <code>--artifact &lt;NAME&gt;</code> files) from <code>camera_debugging</code> (<code>list_captures</code> + chunked <code>read_artifact</code>), writes files atomically inside <code>--output &lt;DIR&gt;</code>, verifies SHA-256 digests, and prints <code>&lt;artifact&gt;\t&lt;bytes&gt;\t&lt;sha256&gt;</code>.</li>
 <li><code>--server &lt;URL&gt;</code> targets a specific KeepPeek server origin (for example <code>http://127.0.0.1:8081</code>
 or <code>https://keeppeek.example.net</code>).</li>
@@ -478,8 +476,9 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>,
 <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-30-total"><a class="header" href="#available-mcp-tools-30-total">Available MCP tools (30 total)</a></h2>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-18"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-18">Read-only, dry-run, onboarding, and secret-handoff tools (18)</a></h3>
+<h2 id="available-mcp-tools-36-total-and-resources"><a class="header" href="#available-mcp-tools-36-total-and-resources">Available MCP tools (36 total) and resources</a></h2>
+<p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code> (<code>keeppeek://health</code>, <code>keeppeek://config/summary</code> for Administrators, and <code>keeppeek://logs/recent</code> for Administrators), all passed through <code>SecretRedactor</code>.</p>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-24"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-24">Read-only, dry-run, onboarding, and secret-handoff tools (24)</a></h3>
 <p>These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 <code>plan_configuration_change</code> always runs as a dry-run preview and remains available even when
 <code>allow_writes = false</code>.</p>
@@ -507,10 +506,16 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>get_camera_device_settings</code></td><td>Administrator</td><td>Read live on-camera hardware settings and supported/unsupported sections for one configured camera.</td></tr>
 <tr><td><code>get_runtime_configuration</code></td><td>Administrator</td><td>Read runtime storage, retention, and listener settings and revision.</td></tr>
 <tr><td><code>list_runtime_profiles</code></td><td>Administrator</td><td>List saved runtime profiles and active selection.</td></tr>
+<tr><td><code>get_metrics_snapshot</code></td><td>Administrator</td><td>Read parsed server, camera, and storage Prometheus metrics as structured JSON (<code>generated_at_ms</code>).</td></tr>
+<tr><td><code>inspect_camera_pipeline</code></td><td>Administrator</td><td>Read live camera ingest backend, stream, health, and profile summary without enabling <code>[mcp].allow_camera_debugging</code>.</td></tr>
+<tr><td><code>get_access_audit</code></td><td>Administrator</td><td>Inspect redacted access, credential, and MCP audit log entries.</td></tr>
+<tr><td><code>list_operational_events</code></td><td>Administrator</td><td>List bounded system and camera operational events without raw credentials.</td></tr>
+<tr><td><code>get_restore_status</code></td><td>Administrator</td><td>Read active <code>POST /config/apply</code> restore journal status if available.</td></tr>
+<tr><td><code>get_privacy_status</code></td><td>Administrator</td><td>Inspect per-camera privacy schedule and temporary override state without exposing secrets.</td></tr>
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-7"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-7">Opt-in KeepPeek configuration and device control write tools (7)</a></h3>
 <p>Configuration and live camera control write tools require all three conditions:</p>
 <ol>
 <li><code>[mcp].allow_writes = true</code> in <code>config.toml</code>.</li>
@@ -526,11 +531,10 @@ When <code>[mcp].enabled = false</code>, <code>/mcp/secret-entry</code> returns 
 <tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a previously reviewed <code>plan_configuration_change</code> plan with revision verification.</td></tr>
 <tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
 <tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime storage, retention, or listener settings (always requires <code>expected_configuration_revision</code>).</td></tr>
-<tr><td><code>manage_configuration_template</code></td><td>Administrator</td><td>Save, duplicate, or delete reusable camera templates using <code>{secret:KEY}</code> references.</td></tr>
-<tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List (read-only), save draft, activate, or delete notification rules (<code>push</code>/<code>webhook</code>/<code>forwarder</code> require <code>{secret:KEY}</code> or <code>destination_ref</code>).</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
-<tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically.</td></tr>
-<tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive PTZ movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) when writable.</td></tr>
+<tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically (bounded to 512 bytes).</td></tr>
+<tr><td><code>control_camera_ptz</code></td><td>Administrator</td><td>Inspect PTZ capabilities/presets (<code>status</code>, <code>list_presets</code>) or drive movement (<code>move</code>, <code>stop</code>, <code>goto_preset</code>) with non-blocking stop timer.</td></tr>
+<tr><td><code>restart_camera_ingress</code></td><td>Administrator</td><td>Request an immediate restart of one camera’s live ingest worker.</td></tr>
 </tbody>
 </table>
 </div>
@@ -553,7 +557,7 @@ application (<code>dry_run: false</code>) requires all three conditions:</p>
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-snapshot-tool-1"><a class="header" href="#opt-in-snapshot-tool-1">Opt-in snapshot tool (1)</a></h3>
+<h3 id="opt-in-snapshot-tools-2"><a class="header" href="#opt-in-snapshot-tools-2">Opt-in snapshot tools (2)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -561,6 +565,7 @@ application (<code>dry_run: false</code>) requires all three conditions:</p>
 </thead>
 <tbody>
 <tr><td><code>get_camera_snapshot</code></td><td>User</td><td>Capture one privacy-gated, downscaled JPEG frame for a permitted camera when <code>[mcp].allow_snapshots = true</code>.</td></tr>
+<tr><td><code>get_event_snapshot</code></td><td>User</td><td>Return one privacy-gated, single-frame JPEG still associated with an authorized event (<code>[mcp].allow_snapshots = true</code>).</td></tr>
 </tbody>
 </table>
 </div>
@@ -625,6 +630,8 @@ unsupported sections honestly per protocol:</p>
 <tbody>
 <tr><td>Reolink</td><td><code>encoder</code> (read), <code>imaging</code> (brightness, contrast, saturation, sharpness, day/night, HDR), <code>lighting</code> (IR mode, white LED), <code>motion</code> (MD &amp; AI sensitivity), <code>osd</code> (channel name, max 32 chars), <code>time</code> (clock/NTP), <code>ptz</code> (presets, guard).</td></tr>
 <tr><td>Hikvision ISAPI</td><td><code>encoder</code> (stream resolution, bitrate, framerate), <code>motion</code> (motion + smart rules: <code>line</code>, <code>field</code>, <code>region_entrance</code>, <code>region_exit</code>), <code>time</code> (<code>manual</code>/<code>ntp</code>), <code>ptz</code> (<code>store_preset</code> 1–300).</td></tr>
+<tr><td>Dahua</td><td><code>encoder</code>, <code>imaging</code>, <code>lighting</code>, <code>motion</code>, <code>osd</code>, <code>time</code>, <code>ptz</code> (normalized capability probe and settings apply via camera CGI/ONVIF).</td></tr>
+<tr><td>TP-Link Tapo</td><td>Normalized capability probe and writable settings support across supported Tapo sections (<code>imaging</code>, <code>lighting</code>, <code>motion</code>, <code>osd</code>, <code>time</code>, <code>ptz</code>).</td></tr>
 <tr><td>ONVIF</td><td><code>encoder</code> (video encoder settings validated against camera <code>GetVideoEncoderConfigurationOptions</code>), <code>osd</code> (plain-text OSD up to 64 chars).</td></tr>
 <tr><td>RTSP-only</td><td>None (<code>supported_sections: []</code>, all 7 sections listed in <code>unsupported_sections</code>; live writes return <code>501</code>).</td></tr>
 </tbody>
@@ -675,12 +682,12 @@ loopback <code>request_secret_entry</code> UI handoff (or <code>KEEPPEEK_SECRET_
 environment), and reference them as <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code>. Never paste raw
 passwords into an LLM prompt.</li>
 <li>Run <code>discover_cameras</code> and <code>search_camera_catalog</code> for new devices, verify streams with
-<code>probe_camera_streams</code>, then call <code>plan_configuration_change</code> (or preview a <code>manage_camera</code> /
-<code>manage_notification_rule</code> payload).</li>
+<code>probe_camera_streams</code>, then call <code>plan_configuration_change</code> (or check a <code>manage_camera</code>
+configuration update).</li>
 <li>Review the returned redacted diff, validation errors, revision, and live-apply versus restart
 summary.</li>
 <li>Approve the plan explicitly, then allow the assistant to call <code>apply_configuration_plan</code> (or the
-approved <code>manage_camera</code> / <code>manage_notification_rule</code> write action).</li>
+approved <code>manage_camera</code> write action).</li>
 <li>If tuning on-camera settings, inspect with <code>get_camera_device_settings</code>, preview with
 <code>update_camera_device_settings</code> (<code>dry_run: true</code>), approve explicitly, and apply with
 <code>dry_run: false</code> (requires <code>[mcp].allow_camera_device_writes = true</code>).</li>
@@ -712,9 +719,9 @@ credential.</p>
 <p>Every MCP response, configuration snapshot, dry-run diff, probe diagnostic, log search result, and error passes through serialization-layer secret redaction before leaving KeepPeek:</p>
 <ul>
 <li>Raw values loaded from <code>secrets.toml</code> (including URL percent-encoded variants) are scrubbed.</li>
-<li>Fields with credential-like names (<code>password</code>, <code>secret</code>, <code>token</code>, <code>access_key</code>, <code>verifier</code>, <code>cookie</code>, <code>authorization</code>, <code>api_key</code>, <code>private_key</code>) are redacted unless they are already <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references.</li>
-<li>Embedded URL credentials (<code>scheme://user:pass@host</code>) are scrubbed while <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> tokens remain visible for safe editing.</li>
-<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>SecretRedactor</code> is bypassed by default on <code>capture</code> and <code>compare_transports</code> (both default <code>include_raw_auth: true</code> — pass <code>include_raw_auth: false</code> to redact), bypassed on authorized <code>read_artifact</code> responses (so <code>traces.jsonl</code>, <code>capture.pcapng</code>, and <code>protocol_transcript.json</code> download intact with SHA-256 parity), bypassed on <code>inspect_pipeline</code> only when <code>include_raw_auth: true</code> is passed (defaults to <code>false</code>), and bypassed on <code>export_repro_fixture</code> only when <code>strip_credentials: false</code> is passed (defaults to <code>true</code>). <code>SecretRedactor</code> remains strictly enforced on all other 29 MCP tools, error messages, disallowed cameras, and whenever <code>export_repro_fixture</code> runs with <code>strip_credentials: true</code>.</li>
+<li>Fields matching any of the 15 credential-like key fragments (<code>password</code>, <code>passwd</code>, <code>secret</code>, <code>token</code>, <code>access_key</code>, <code>verifier</code>, <code>cookie</code>, <code>authorization</code>, <code>api_key</code>, <code>apikey</code>, <code>private_key</code>, <code>credential</code>, <code>passphrase</code>, <code>signing_key</code>, <code>grant</code>) are redacted unless they are already <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references.</li>
+<li>Embedded URL credentials (<code>scheme://user:pass@host</code>) and sensitive query parameters (<code>pw</code>, <code>loginuse</code>, <code>loginpas</code>, etc.) are scrubbed while <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> tokens remain visible for safe editing.</li>
+<li><strong>Explicit <code>camera_debugging</code> boundary:</strong> When <code>[mcp].allow_camera_debugging = true</code>, <code>include_raw_auth</code> defaults to <code>false</code> across <code>capture</code>, <code>compare_transports</code>, and <code>inspect_pipeline</code> (<code>SecretRedactor</code> remains enabled unless explicitly opted in), <code>read_artifact</code> always passes through redaction (<code>bypass_redaction = false</code>) and blocks video artifacts (<code>muxed.mp4</code>, <code>*.h264</code>, <code>*.h265</code>) over MCP, and <code>export_repro_fixture</code> keeps <code>strip_credentials: true</code> by default while rejecting <code>keep_raw_frames</code>. <code>SecretRedactor</code> remains strictly enforced on all other MCP tools, resources, error messages, and disallowed cameras.</li>
 </ul>
 <h3 id="dns-rebinding-and-cross-origin-protection"><a class="header" href="#dns-rebinding-and-cross-origin-protection">DNS rebinding and cross-origin protection</a></h3>
 <p><code>POST /mcp</code> validates the <code>Host</code> header and enforces an explicit browser origin allowlist:</p>
@@ -762,7 +769,7 @@ playback.</p>
 </thead>
 <tbody>
 <tr><td><code>POST /mcp</code> or <code>/mcp/secret-entry</code> returns <code>404</code></td><td>Confirm MCP is enabled by a human Administrator in <strong>Settings &gt; Integrations</strong> (or <code>[mcp].enabled = true</code> in <code>config.toml</code> + restart).</td></tr>
-<tr><td><code>POST /mcp</code> returns <code>403</code></td><td>Check whether <code>Origin</code> is missing from <code>[direct_card].allowed_origins</code>, <code>Host</code> is non-local for local trust, or role is User.</td></tr>
+<tr><td><code>POST /mcp</code> returns HTTP <code>403</code> (Origin/Host) or JSON-RPC <code>-32001</code> (RBAC)</td><td>Check whether <code>Origin</code> is missing from <code>[direct_card].allowed_origins</code>, <code>Host</code> is non-local for local trust, or the JSON-RPC call returned <code>-32001</code> on HTTP <code>200</code> because a User token called an Administrator tool.</td></tr>
 <tr><td><code>/mcp/secret-entry</code> returns <code>403</code> or <code>410</code></td><td>Open the link directly from loopback without a reverse proxy, and verify the single-use token has not expired or been consumed.</td></tr>
 <tr><td><code>POST /mcp</code> returns <code>426</code></td><td>Remote plain HTTP is blocked by <code>[access].require_secure_remote = true</code>. Use HTTPS via a trusted proxy or a private VPN.</td></tr>
 <tr><td>Configuration write tool is denied</td><td>Confirm <code>[mcp].allow_writes = true</code>, an Administrator credential, and that <code>--read-only</code> is not set.</td></tr>

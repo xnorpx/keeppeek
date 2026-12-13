@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
+            window.path_to_searchindex_js = "searchindex-79a836bb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -184,7 +184,7 @@
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4">Download the recording maintenance demo</a>.
 </video>
 <h2 id="recording-integrity-and-coverage-recordings"><a class="header" href="#recording-integrity-and-coverage-recordings">Recording integrity and coverage (<code>/recordings</code>)</a></h2>
-<p><strong>Recording integrity</strong> (<code>/recordings</code>, backed by <code>GET /recording-coverage</code>) joins effective camera policy, live writer telemetry, keyframe-indexed finalized fragments, and the deletion ledger to prove whether requested streams are actually recording. It auto-refreshes every 30 seconds while visible and links Administrators directly to <strong>Maintenance</strong> (<code>/recordings/maintenance</code>) and <strong>Open Keep</strong> (<code>/keep</code>).</p>
+<p><strong>Recording integrity</strong> (<code>/recordings</code>, backed by WebRTC <code>RecordingCoverageCommand</code>) joins effective camera policy, live writer telemetry, keyframe-indexed finalized fragments, and the deletion ledger to prove whether requested streams are actually recording. It auto-refreshes every 30 seconds while visible and links Administrators directly to <strong>Maintenance</strong> (<code>/recordings/maintenance</code>) and <strong>Open Keep</strong> (<code>/keep</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>

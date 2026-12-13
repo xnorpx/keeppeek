@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fb1e8296.js";
+            window.path_to_searchindex_js = "searchindex-79a836bb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b11c5dda.js"></script>
@@ -184,8 +184,8 @@
 </thead>
 <tbody>
 <tr><td><strong>Settings → Groups</strong> (<strong>Groups &amp; two-way audio</strong>)</td><td>Displays <strong>Group directory unavailable</strong>; management actions explain the missing runtime handler.</td></tr>
-<tr><td>Generated protobuf contract (<code>api/</code>)</td><td>Declares <code>GroupCommand</code> (<code>ListGroups</code>, <code>JoinGroup</code>, <code>LeaveGroup</code>), <code>GroupCapability</code>, and <code>GroupState</code>.</td></tr>
-<tr><td>Running server &amp; browser runtime</td><td>Does <strong>not</strong> handle <code>GroupCommand</code>; no group names, participant counts, join sessions, or recordings exist.</td></tr>
+<tr><td>Protobuf wire contract (<code>api/webrtc.proto</code>)</td><td>Reserves legacy <code>GroupCommand</code> tags (no active group command, capability, or state messages).</td></tr>
+<tr><td>Running server &amp; browser runtime</td><td>Does <strong>not</strong> handle participant groups; no group names, participant counts, join sessions, or recordings exist.</td></tr>
 <tr><td><code>config.toml</code></td><td>No <code>[groups]</code> section exists. Do not invent one or infer runtime support from generated types.</td></tr>
 </tbody>
 </table>
