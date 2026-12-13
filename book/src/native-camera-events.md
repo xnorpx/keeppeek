@@ -1,8 +1,8 @@
 # Native camera events
 
-This chapter covers ingesting detections and alarm transitions reported directly by cameras over Reolink Baichuan, Hikvision/Annke/HiWatch ISAPI, Dahua/EmpireTech HTTP CGI, generic ONVIF PullPoint, and RTSP ONVIF metadata tracks without an external inference service. Native event processing runs independently of media ingest—an event failure never restarts healthy video or audio—and KeepPeek never modifies camera detection rules, regions, or schedules automatically.
+This chapter covers ingesting detections and alarm transitions reported directly by cameras over Reolink Baichuan, Hikvision/Annke/HiWatch ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo (ONVIF PullPoint, optional `searchDetectionList` reconciliation, and opt-in UDP `20005` doorbell rings), generic ONVIF PullPoint, and RTSP ONVIF metadata tracks without an external inference service. Native event processing runs independently of media ingest—an event failure never restarts healthy video or audio—and KeepPeek never modifies camera detection rules, regions, or schedules automatically.
 
-Supported detections enter the same catalog as external events and flow to **Events** (`/events`), **Keep** (`/keep`), notification rules, and MQTT. Compare native event status separately from [Camera and stream health](./camera-health.md).
+Supported detections enter the same catalog as external events and flow to **Events** (`/events`), **Activity** (`/activity`), **Keep** (`/keep`), notification rules, and MQTT. See [Events and activity analytics](./events-and-activity.md) for search and triage, and compare native event status separately from [Camera and stream health](./camera-health.md).
 
 ## Supported adapters and capabilities
 
@@ -31,7 +31,7 @@ A detector-enabled switch on the camera is not an activity indicator, and a came
 
 This walkthrough demonstrates verifying camera-origin events in **Events** (`/events`) and **Activity** (`/activity`).
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4">Download the Events and Activity review demo</a>.
@@ -48,13 +48,13 @@ metadata_stream = "auto"
 snapshots = true
 ```
 
-| `mode`            | Behavior                                                                                                                                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto` (default)  | Prefer an eligible Reolink, ISAPI, or Dahua CGI adapter; otherwise use generic ONVIF PullPoint and permit RTSP metadata. Unsupported ISAPI or Dahua HTTP `404`/`405` hands over to generic ONVIF after vendor cleanup. |
-| `vendor`          | Use only the eligible vendor adapter without generic fallback.                                                                                                                                                         |
-| `onvif-pullpoint` | Force generic ONVIF PullPoint regardless of video backend; RTSP metadata remains permitted unless disabled.                                                                                                            |
-| `rtsp-metadata`   | Consume metadata from existing RTSP workers without contacting an ONVIF Event Service.                                                                                                                                 |
-| `disabled`        | Stop native event workers and exclude native event capabilities while leaving camera media running.                                                                                                                    |
+| `mode`            | Behavior                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default)  | Prefer an eligible Reolink, ISAPI, or Dahua CGI adapter; otherwise use generic ONVIF PullPoint (including Tapo Camera Account port `2020`) and permit RTSP metadata. Unsupported ISAPI or Dahua HTTP `404`/`405` hands over to generic ONVIF after vendor cleanup; configured `[cameras.<name>.tapo]` reconciliation and doorbell listeners run alongside PullPoint with deduplication. |
+| `vendor`          | Use only the eligible vendor adapter without generic fallback.                                                                                                                                                                                                                                                                                                                          |
+| `onvif-pullpoint` | Force generic ONVIF PullPoint regardless of video backend; RTSP metadata remains permitted unless disabled.                                                                                                                                                                                                                                                                             |
+| `rtsp-metadata`   | Consume metadata from existing RTSP workers without contacting an ONVIF Event Service.                                                                                                                                                                                                                                                                                                  |
+| `disabled`        | Stop native event workers and exclude native event capabilities while leaving camera media running.                                                                                                                                                                                                                                                                                     |
 
 - `metadata_stream`: `auto` (default), `enabled`, or `disabled`. Does not override `vendor` or `disabled`.
 - `event_service_url`: optional HTTP(S) URL restricted to the exact configured camera IP with no credentials, query, or fragment.

@@ -1,0 +1,55 @@
+# Hardened non-root systemd unit for KeepPeek on Linux.
+# Install steps:
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin keeppeek
+#   sudo install -m 0755 keeppeek /usr/local/bin/keeppeek
+#   sudo install -m 0644 keeppeek.service /etc/systemd/system/keeppeek.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now keeppeek
+#
+# Place config.toml and owner-only secrets.toml (chmod 600) in /etc/keeppeek/.
+# To enable supervised A/B updates instead, run keeppeek-supervisor as ExecStart.
+
+[Unit]
+Description=KeepPeek local-first network video recorder
+Documentation=https://xnorpx.github.io/keeppeek/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=keeppeek
+Group=keeppeek
+# Create /etc/keeppeek and /var/lib/keeppeek with owner-only permissions.
+ConfigurationDirectory=keeppeek
+ConfigurationDirectoryMode=0700
+StateDirectory=keeppeek
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/keeppeek
+Environment=XDG_CONFIG_HOME=/var/lib/keeppeek
+# Disable the interactive terminal dashboard when running as a background service.
+ExecStart=/usr/local/bin/keeppeek --config /etc/keeppeek/config.toml --tui never
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+
+# Restrict filesystem, privilege, and kernel access to what KeepPeek needs.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Allow atomic writes to config.toml, secrets.toml, recordings, and catalog databases.
+ReadWritePaths=/etc/keeppeek /var/lib/keeppeek
+
+[Install]
+WantedBy=multi-user.target

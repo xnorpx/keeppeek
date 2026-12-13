@@ -1,0 +1,75 @@
+# KeepPeek battery camera and push-ingest configuration.
+# This pack pairs a Reolink Argus battery camera with local FTP and SMTP listeners.
+# Keep FTP and SMTP strictly on your local network and never port-forward them to the internet.
+
+host = "0.0.0.0"
+port = 8081
+
+[storage]
+long_term_max_gb = 250
+event_thumbnail_max_mb = 1024
+minimum_free_gb = 10
+warning_free_gb = 20
+critical_free_gb = 10
+cleanup_hysteresis_gb = 5
+maximum_used_percent = 90
+
+# Configure the Reolink Argus battery camera over Baichuan UDP (BCUDP).
+# Replace the documentation IP and example UID with your camera values.
+[cameras.argus_solar]
+ip = "198.51.100.20"
+display_name = "Front Porch Solar"
+manufacturer = "Reolink"
+username = "{secret:ARGUS_CAMERA_USERNAME}"
+password = "{secret:ARGUS_CAMERA_PASSWORD}"
+uid = "95270001EXAMPLE0"
+backend = "reo-proto"
+transport = "udp"
+# Store event footage only because battery cameras do not stream continuously.
+recording_mode = "event-only"
+event_recording_duration_secs = 30
+event_recording_stream = "main"
+
+# Start local FTP and SMTP listeners to receive clips, snapshots, and alerts from sleeping cameras.
+[camera_ingest]
+
+[camera_ingest.ftp]
+enabled = true
+bind = "0.0.0.0:2121"
+# Set public_ip to the host LAN IPv4 address when running behind Docker bridge port publishing or NAT.
+# Leave public_ip omitted when running directly on the host or with Docker host networking.
+passive_port_min = 2122
+passive_port_max = 2150
+max_connections = 8
+# Limit each uploaded clip to 64 MiB.
+max_file_bytes = 67108864
+idle_timeout_secs = 30
+
+[camera_ingest.smtp]
+enabled = true
+bind = "0.0.0.0:2525"
+max_connections = 8
+# Limit each incoming alert message to 16 MiB.
+max_message_bytes = 16777216
+idle_timeout_secs = 30
+
+# Register one ingest source per battery camera IP with a dedicated secret-referenced password.
+[[camera_ingest.sources]]
+ip = "198.51.100.20"
+username = "argus_solar"
+password = "{secret:ARGUS_INGEST_PASSWORD}"
+protocols = ["ftp", "smtp"]
+# Keep the camera worker asleep when nobody is watching live video.
+sleep_when_idle = true
+# Capture one bounded snapshot over Baichuan if an SMTP alert arrives without a JPEG attachment.
+smtp_wake_snapshot = true
+# Set to 0 when FTP already uploads MP4 clips; increase up to 300 to record live video on SMTP alerts.
+smtp_wake_record_secs = 0
+
+# Optional local Reolink battery wake middleman. Enable only if your network requires local wake relay.
+[battery_wake]
+enabled = false
+middleman_port = 9999
+register_port = 58200
+heartbeat_secs = 20
+stale_after_secs = 80

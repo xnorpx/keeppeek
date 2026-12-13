@@ -4,6 +4,7 @@ KeepPeek demo videos use the dedicated `keeppeekdemos` Azure Blob Storage accoun
 canonical self-updating host. Generated scenario assets keep stable names:
 
 - `assets/<scenario-id>.mp4`
+- `assets/<scenario-id>.jpg`
 - `assets/<scenario-id>.vtt`
 - `assets/<scenario-id>.json`
 - `manifest.json`
@@ -37,14 +38,17 @@ Add these environment variables:
 - `AZURE_DEMO_CONTAINER` — `demo-videos`
 - `AZURE_DEMO_PREFIX` — `demos`
 - `AZURE_DEMO_BASE_URL` — `https://keeppeekdemos.blob.core.windows.net/demo-videos/demos`
-- `AZURE_OPENAI_ENDPOINT` — the dedicated Azure OpenAI account endpoint
-- `AZURE_OPENAI_TTS_DEPLOYMENT` — `keeppeek-demo-tts-gpt-4o-mini-tts`
+- `AZURE_SPEECH_REGION` — `eastus`, `westeurope`, or `southeastasia` (regions where DragonHD voices are GA)
+- `AZURE_SPEECH_RESOURCE_ID` — ARM resource ID for the dedicated Azure AI Speech account (`/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/<name>`)
 
-The narration account is `keeppeek-openai` in East US 2. It deploys GA
-`gpt-4o-mini-tts` version `2025-12-15` on the consumption-based `GlobalStandard` SKU at capacity
-
-1. The deployment has no fixed charge; current pricing meters text input and generated audio
-   tokens. Local API-key authentication is disabled.
+Narration uses **Azure AI Speech DragonHD — Andrew (`en-US-Andrew:DragonHDLatestNeural`)** via
+`microsoft-cognitiveservices-speech-sdk` on consumption (`S0`) pricing with local API-key
+authentication disabled in production. In CI, the workflow exchanges its GitHub OIDC identity for an
+Entra ID access token (`https://cognitiveservices.azure.com`) and authenticates with
+`aad#<AZURE_SPEECH_RESOURCE_ID>#<AZURE_SPEECH_AUTH_TOKEN>`. For local developer testing only,
+`AZURE_SPEECH_KEY` may be supplied instead of the Entra token (never committed). Unchanged scripts
+reuse content-addressed SHA-256 cached WAV and word-boundary metadata under
+`DEMO_NARRATION_CACHE_DIR` (default `.cache/narration`).
 
 ## Recording Stories
 
@@ -138,26 +142,34 @@ The JSON records story/Paper IDs, action timeline, fixture SHA-256, commit SHA, 
 viewport, duration, codec, and stream count. Local and CI generation require Chromium, ffmpeg, and
 ffprobe.
 
-Every published demo uses ordered Azure OpenAI narration cues. `demo:narrate` writes one numbered
-WAV per cue plus a manifest containing its source timestamp, measured duration, size, and SHA-256.
-`demo:mux` verifies those files before producing the H.264/AAC video and narration-timed WebVTT.
+Every published demo uses **Azure AI Speech DragonHD** narration (`en-US-Andrew:DragonHDLatestNeural`)
+synthesized directly to 48 kHz 16-bit mono PCM WAV (`Riff48Khz16BitMonoPcm`) with native
+`WordBoundary` events:
 
-Narration controls pacing by partitioning the silent source at cue timestamps. Each visual phase
-plays at normal speed. When its WAV plus authored pause is longer than the phase, ffmpeg freezes the
-phase's final frame until speech catches up; the next phase never starts early. Short speech does not
-speed up the visual phase. The artifact retains silent sources, individual WAV files, and measured
-freeze durations for auditability, while only final narrated media is published to Blob Storage.
+- **Voice-led continuous scripts (`narration.script`):** The beat compiler strips `[[beat:id]]`
+  markers before synthesis, applies KeepPeek's pronunciation lexicon (`KeepPeek`, `RTSP`, `WebRTC`,
+  `ONVIF`, `PTZ`, `SHA-256`, `MQTT`, `Tapo`, `Reolink`, `HAP`, `SQLite`, `TOML`) via SSML
+  `<sub alias="...">` without altering caption text, and resolves every beat to its exact
+  millisecond `WordBoundary` timestamp. The Playwright Marketing Director (`ui/scripts/demo-director.ts`)
+  runs at those exact spoken timestamps with Retina `deviceScaleFactor: 2` capture, smooth
+  cubic-Bézier cursor glides, human typing cadence, GPU focus-camera zooms, and understated
+  lower-third pills so continuous renders hit **0 ms freeze frames** (enforced in CI at
+  `<= 200 ms`).
+- **Legacy cue-based scenarios (`narration.cues`):** Remain supported for existing scenarios. Each
+  cue synthesizes to a numbered 48 kHz WAV and partitions the silent video on integer 30 fps frame
+  boundaries (`tpad=stop_mode=clone:stop=<frames>`) so rounding never drifts.
 
-Narrated output uses 25 fps. Source cue boundaries select the first frame at or after each timestamp;
-each phase must contain at least one source frame. Speech plus its authored pause rounds up to a
-whole 40 ms frame. The muxer pads audio to that same phase duration, and captions use the resulting
-frame-aligned timeline. This prevents rounding differences from accumulating across concatenated
-phases.
+Final narrated output uses **30 fps** H.264 (`yuv420p`, `-crf 18`, `-movflags +faststart`) and
+broadcast-mastered **160 kbps 48 kHz AAC** (`highpass=f=70`, `acompressor`, `loudnorm=I=-16:TP=-1.5:LRA=7`).
+Multi-scene editorial assembly (`createEditedMovieMuxArgs`) supports clip trims, `xfade` dissolves,
+J-cut audio lead-in, intro/outro slates, and sidechain-ducked background beds (`-26 dB` under voice).
+Each asset exports a crisp poster frame (`<asset-id>.jpg`, `<= 1280px` wide) and phrase-wrapped
+WebVTT captions (`<= 2` lines, `<= 42` characters per line).
 
 Use a dedicated app registration whose federated subject is the `demo-videos` GitHub environment.
 Grant that identity **Storage Blob Data Contributor** on only the `keeppeekdemos` account. The
-same identity receives **Cognitive Services OpenAI User** on only the narration account. The
-workflow uses GitHub OIDC; no storage account key or Azure OpenAI key is stored in GitHub.
+same identity receives **Cognitive Services Speech User** on only the Azure AI Speech resource. The
+workflow uses GitHub OIDC; no storage account key or Azure Speech key is stored in GitHub.
 
 Disable **Blob versioning** and **soft delete for blobs** on this dedicated demo container or storage
 account. Otherwise Azure can retain historical blob versions even though the public URL always

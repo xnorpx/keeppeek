@@ -1,0 +1,63 @@
+# Home Assistant automation triggered by KeepPeek's MQTT 5 event forwarder.
+# KeepPeek publishes JSON snapshots (schema_version = 1) to:
+#   <topic_prefix>/<instance_id>/sources/<source_id>/events/<event_type>
+#
+# Required helper in Home Assistant configuration.yaml (for idempotent deduplication):
+#   input_text:
+#     keeppeek_front_door_last_event:
+#       name: KeepPeek Front Door Last Event Key
+#       max: 255
+#
+# Replace home-nvr, 192.0.2.10, and light.front_porch with your KeepPeek instance_id,
+# camera source_id (URL-encoded if it contains /, +, or #), and Home Assistant light entity.
+
+alias: KeepPeek — Turn on porch light on person detection after sunset
+description: >-
+  Turns on the front porch light when KeepPeek publishes a person detection
+  event for the front door camera after sunset, deduplicated by
+  (instance_id, event_id, revision).
+mode: queued
+max: 10
+triggers:
+  - trigger: mqtt
+    topic: keeppeek/home-nvr/sources/192.0.2.10/events/person
+variables:
+  payload: "{{ trigger.payload_json | default({}, true) }}"
+  dedup_key: >-
+    {{ payload.get('instance_id', '') }}:{{ payload.get('event_id', '') }}:{{ payload.get('revision', '') }}
+conditions:
+  # Accept only schema_version 1 created or updated transitions with sufficient confidence.
+  - condition: template
+    value_template: "{{ payload.get('schema_version') == 1 }}"
+  - condition: template
+    value_template: "{{ payload.get('transition') in ['created', 'updated'] }}"
+  - condition: template
+    value_template: "{{ (payload.get('confidence', 0) | float(0)) >= 0.75 }}"
+  # Ignore redeliveries whose (instance_id, event_id, revision) key was already processed.
+  - condition: template
+    value_template: >-
+      {{
+        payload.get('instance_id', '') != ''
+        and payload.get('event_id', '') != ''
+        and dedup_key != states('input_text.keeppeek_front_door_last_event')
+      }}
+  # Trigger only between sunset and sunrise.
+  - condition: sun
+    after: sunset
+    before: sunrise
+actions:
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.keeppeek_front_door_last_event
+    data:
+      value: "{{ dedup_key }}"
+  - action: light.turn_on
+    target:
+      entity_id: light.front_porch
+    data:
+      brightness_pct: 100
+  - delay:
+      minutes: 5
+  - action: light.turn_off
+    target:
+      entity_id: light.front_porch

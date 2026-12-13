@@ -1,0 +1,57 @@
+# KeepPeek Docker Compose deployment template.
+# Default mode runs in bridge networking with an explicit non-root UID 65532 volume mount.
+# Run `docker compose --profile hostnet up -d keeppeek-hostnet` on Linux hosts that need
+# Apple HomeKit mDNS discovery (UDP 5353) or battery push ingest (FTP/SMTP/BCUDP) without NAT.
+#
+# Prepare the host directory once before starting:
+#   mkdir -p ./keeppeek-data
+#   sudo chown 65532:65532 ./keeppeek-data
+#   chmod 700 ./keeppeek-data
+
+services:
+  keeppeek:
+    # Pin a specific release tag or digest instead of latest for reproducible upgrades.
+    image: ghcr.io/xnorpx/keeppeek:latest
+    container_name: keeppeek
+    restart: unless-stopped
+    # Match the non-root UID and GID built into the official distroless KeepPeek image.
+    user: "65532:65532"
+    ports:
+      # Bind to 127.0.0.1:8081:8081 when terminating HTTPS at a reverse proxy on the same host.
+      - "8081:8081"
+    volumes:
+      # KeepPeek stores config.toml, secrets.toml, recordings, and databases under /config/keeppeek.
+      - ./keeppeek-data:/config
+    environment:
+      XDG_CONFIG_HOME: /config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  keeppeek-hostnet:
+    # Use this profile on native Linux hosts for Apple HomeKit mDNS and battery camera push ingest.
+    # Do not run both services at the same time against the same ./keeppeek-data directory.
+    # Docker Desktop on macOS and Windows isolates host networking inside a Linux VM; run
+    # KeepPeek natively on macOS or Windows instead of using this profile there.
+    profiles:
+      - hostnet
+    image: ghcr.io/xnorpx/keeppeek:latest
+    container_name: keeppeek
+    restart: unless-stopped
+    user: "65532:65532"
+    network_mode: host
+    volumes:
+      - ./keeppeek-data:/config
+    environment:
+      XDG_CONFIG_HOME: /config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

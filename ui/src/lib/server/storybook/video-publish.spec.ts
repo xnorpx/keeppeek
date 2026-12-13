@@ -108,4 +108,30 @@ describe('demo video publishing manifest', () => {
 			})
 		).toThrow('must not contain a path');
 	});
+
+	it('includes optional poster assets while keeping schemaVersion 1 backwards-compatible', () => {
+		const withPoster: DemoPublishEntry = {
+			...entry('overview.desktop.keeppeek-tour', 'hero-mp4'),
+			poster: {
+				fileName: 'overview.desktop.keeppeek-tour.jpg',
+				contents: new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+			}
+		};
+		const withoutPoster = entry('peek.desktop.live', 'live-mp4');
+
+		const manifest = createDemoVideoManifest({
+			baseUrl: 'https://media.keeppeek.example/demos/',
+			commitSha: 'def456',
+			generatedAt: '2026-12-13T00:00:00.000Z',
+			entries: [withPoster, withoutPoster]
+		});
+
+		expect(manifest.schemaVersion).toBe(1);
+		expect(manifest.videos[0]?.poster).toEqual({
+			url: 'https://media.keeppeek.example/demos/assets/overview.desktop.keeppeek-tour.jpg',
+			bytes: 4,
+			sha256: expect.stringMatching(/^[a-f0-9]{64}$/)
+		});
+		expect(manifest.videos[1]?.poster).toBeUndefined();
+	});
 });

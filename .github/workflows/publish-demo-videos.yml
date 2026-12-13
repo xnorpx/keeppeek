@@ -48,6 +48,8 @@ jobs:
           test -d demo-videos/assets
           test -f demo-videos/manifest.json
           test "$(find demo-videos/assets -maxdepth 1 -type f | wc -l)" -gt 0
+          test "$(find demo-videos/assets -maxdepth 1 -name '*.jpg' | wc -l)" \
+            -eq "$(find demo-videos/assets -maxdepth 1 -name '*.mp4' | wc -l)"
           jq -e '.schemaVersion == 1 and (.videos | length > 0)' demo-videos/manifest.json >/dev/null
 
       - name: Validate publishing configuration

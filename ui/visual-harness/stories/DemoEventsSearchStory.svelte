@@ -31,6 +31,7 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import { DEMO_MEDIA_FRAMES } from '../demo-media';
 
 	setCapabilityState([
 		'keeppeek.event-search.advanced.v1',
@@ -42,31 +43,6 @@
 
 	const dayStartMs = Date.parse('2026-08-18T00:00:00Z');
 	const at = (time: string) => Date.parse(`2026-08-18T${time}Z`);
-
-	function makeSceneDataUri(
-		title: string,
-		timeUtc: string,
-		accent: string,
-		subject: 'person' | 'vehicle' | 'story'
-	): string {
-		const figure =
-			subject === 'person'
-				? `<circle cx="294" cy="112" r="24" fill="${accent}"/><rect x="266" y="142" width="56" height="114" rx="14" fill="${accent}" fill-opacity="0.88"/><rect x="234" y="210" width="38" height="28" rx="3" fill="#c08d56"/>`
-				: subject === 'vehicle'
-					? `<rect x="210" y="156" width="236" height="104" rx="18" fill="${accent}" fill-opacity="0.85"/><rect x="238" y="174" width="180" height="40" rx="6" fill="#0f172a"/><rect x="292" y="226" width="72" height="20" rx="3" fill="#f8fafc"/>`
-					: `<rect x="176" y="106" width="120" height="128" rx="8" fill="${accent}" fill-opacity="0.3" stroke="${accent}" stroke-width="3"/><rect x="332" y="128" width="132" height="96" rx="8" fill="#38bdf8" fill-opacity="0.25" stroke="#38bdf8" stroke-width="3"/>`;
-		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
-			<rect width="640" height="215" fill="#162133"/>
-			<rect y="215" width="640" height="145" fill="#1d2430"/>
-			<polygon points="150,215 510,215 620,360 35,360" fill="#273142"/>
-			<rect x="44" y="68" width="184" height="148" rx="4" fill="#293446" stroke="#475569" stroke-width="2"/>
-			<rect x="116" y="114" width="54" height="102" rx="2" fill="#3b2f2a" stroke="#64748b"/>
-			${figure}
-			<rect x="18" y="16" width="248" height="34" rx="4" fill="#090c12" fill-opacity="0.78"/>
-			<text x="28" y="38" fill="#f8fafc" font-family="monospace" font-size="15">${title} · ${timeUtc} UTC</text>
-		</svg>`;
-		return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-	}
 
 	const cameras: CameraListItem[] = [
 		{
@@ -142,17 +118,17 @@
 				start_time_ms: at('06:37:23'),
 				end_time_ms: at('06:37:41'),
 				confidence: 0.94,
-				bbox: [0.35, 0.22, 0.22, 0.56],
+				bbox: [0.345, 0.22, 0.115, 0.53],
 				bbox_attachment_id: 'att-porch-1',
 				canonical_attachment_id: 'att-porch-1',
 				zone: 'porch',
-				thumbnail_url: makeSceneDataUri('FRONT DOOR', '06:37:23', '#3b82f6', 'person'),
+				thumbnail_url: DEMO_MEDIA_FRAMES.frontDoorPerson,
 				attachments: [
 					{
 						id: 'att-porch-1',
 						type: 'snapshot',
-						content_type: 'image/png',
-						byte_length: 48_200,
+						content_type: 'image/jpeg',
+						byte_length: 29_013,
 						ordinal: 0,
 						timestamp_ms: at('06:37:23')
 					}
@@ -171,17 +147,17 @@
 				start_time_ms: at('06:24:11'),
 				end_time_ms: at('06:24:29'),
 				confidence: 0.89,
-				bbox: [0.36, 0.24, 0.22, 0.52],
+				bbox: [0.3, 0.16, 0.15, 0.58],
 				bbox_attachment_id: 'att-gate-1',
 				canonical_attachment_id: 'att-gate-1',
 				zone: 'walkway',
-				thumbnail_url: makeSceneDataUri('SIDE GATE', '06:24:11', '#60a5fa', 'person'),
+				thumbnail_url: DEMO_MEDIA_FRAMES.sideGateEvening,
 				attachments: [
 					{
 						id: 'att-gate-1',
 						type: 'snapshot',
-						content_type: 'image/png',
-						byte_length: 44_100,
+						content_type: 'image/jpeg',
+						byte_length: 55_346,
 						ordinal: 0,
 						timestamp_ms: at('06:24:11')
 					}
@@ -200,9 +176,9 @@
 				start_time_ms: at('06:12:04'),
 				end_time_ms: at('06:12:38'),
 				confidence: 0.86,
-				bbox: null,
+				bbox: [0.405, 0.32, 0.235, 0.66],
 				zone: 'driveway',
-				thumbnail_url: makeSceneDataUri('DRIVEWAY', '06:12:04', '#22c55e', 'vehicle'),
+				thumbnail_url: DEMO_MEDIA_FRAMES.drivewayCar,
 				workflow: makeWorkflowState('driveway', 'evt-vehicle-van')
 			}
 		},
@@ -219,7 +195,7 @@
 				confidence: 0.52,
 				bbox: null,
 				zone: 'street',
-				thumbnail_url: makeSceneDataUri('FRONT DOOR', '05:54:18', '#94a3b8', 'person'),
+				thumbnail_url: DEMO_MEDIA_FRAMES.hallwayEntry,
 				workflow: makeWorkflowState('front-door', 'evt-person-low')
 			}
 		},
@@ -236,7 +212,7 @@
 				confidence: null,
 				bbox: null,
 				zone: 'porch',
-				thumbnail_url: makeSceneDataUri('STORY', '05:31:00', '#a855f7', 'story'),
+				thumbnail_url: DEMO_MEDIA_FRAMES.storefrontActivity,
 				workflow: makeWorkflowState('front-door', 'evt-story-morning')
 			}
 		},

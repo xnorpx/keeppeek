@@ -23,6 +23,7 @@
 	import LinkIcon from '@lucide/svelte/icons/link';
 	import LockKeyholeIcon from '@lucide/svelte/icons/lock-keyhole';
 	import PlayIcon from '@lucide/svelte/icons/play';
+	import { DEMO_MEDIA_FRAMES } from '../demo-media';
 
 	type Stage = 'policy' | 'export' | 'guest' | 'grants';
 
@@ -323,61 +324,18 @@
 							class="overflow-hidden rounded-sm border border-hairline bg-video"
 							aria-label="Shared footage playback"
 						>
-							<svg
-								viewBox="0 0 960 400"
-								class="block w-full"
-								role="img"
-								aria-label="Isolated guest clip playback for Front Door"
-							>
-								<rect width="960" height="230" fill="#172336" />
-								<rect y="230" width="960" height="170" fill="#1e2530" />
-								<polygon points="270,230 740,230 920,400 80,400" fill="#273142" />
-								<rect
-									x="68"
-									y="82"
-									width="260"
-									height="156"
-									rx="4"
-									fill="#2b3546"
-									stroke="#475569"
-									stroke-width="2"
+							<div class="relative aspect-video max-h-[410px] w-full overflow-hidden bg-black">
+								<img
+									src={DEMO_MEDIA_FRAMES.drivewayCar}
+									alt="Isolated guest clip playback for Front Door"
+									class="block size-full object-cover"
 								/>
-								<rect
-									x="510"
-									y="192"
-									width="226"
-									height="112"
-									rx="14"
-									fill="#dbeafe"
-									stroke="#64748b"
-									stroke-width="2"
-								/>
-								<rect x="534" y="210" width="178" height="42" rx="6" fill="#1e293b" />
-								<rect x="586" y="268" width="74" height="22" rx="3" fill="#ffffff" />
-								<text
-									x="623"
-									y="283"
-									text-anchor="middle"
-									fill="#0f172a"
-									font-family="monospace"
-									font-size="12"
-									font-weight="700"
+								<div
+									class="pointer-events-none absolute top-3.5 left-4 rounded-sm bg-black/75 px-3 py-1.5 font-mono text-xs text-slate-100"
 								>
-									KP-4829
-								</text>
-								<rect
-									x="20"
-									y="18"
-									width="318"
-									height="32"
-									rx="4"
-									fill="#090c12"
-									fill-opacity="0.78"
-								/>
-								<text x="32" y="39" fill="#f8fafc" font-family="monospace" font-size="14">
 									2026-08-18 06:12:14 UTC · CLIP ONLY
-								</text>
-							</svg>
+								</div>
+							</div>
 							<div
 								class="flex h-10 items-center gap-3 border-t border-white/10 bg-black/80 px-4 font-mono text-2xs text-white/80"
 							>

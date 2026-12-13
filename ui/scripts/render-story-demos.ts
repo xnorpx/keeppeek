@@ -1,26 +1,41 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import { createServer } from 'vite';
+import {
+	assertDemoNarrationManifest,
+	type DemoNarrationManifest
+} from '../src/lib/server/storybook/demo-narration';
 import {
 	assertDemoRecordingCovers,
 	assertH264OnlyVideo,
 	createFfprobeDurationArgs,
 	createFfprobeStreamsArgs,
+	createPosterExtractArgs,
 	createSilentDemoVideoMuxArgs,
 	finalizeDemoRecordingDirectory,
+	NARRATED_DEMO_FRAME_RATE,
 	parseFfprobeDurationMs
 } from '../src/lib/server/storybook/demo-video';
 import {
 	createDemoWebVtt,
 	demoAssetId,
-	type DemoAction,
 	type DemoScenarioDefinition,
 	validateStoryScenarioMetadata
 } from '../src/lib/storybook/demo';
 import { demoScenarios } from '../visual-harness/demo-scenarios';
+import {
+	createDemoDirector,
+	installDemoDirectorOverlay,
+	performDirectorAction,
+	resolveActionSchedule,
+	resolveRetinaCaptureSize,
+	resolveVoiceLedDurationMs,
+	RETINA_CHROMIUM_LAUNCH_ARGS,
+	waitUntilDemoTimestamp
+} from './demo-director';
 
 type DemoRecordingMetadata = DemoScenarioDefinition['metadata'] & {
 	recording: {
@@ -29,18 +44,56 @@ type DemoRecordingMetadata = DemoScenarioDefinition['metadata'] & {
 		recordedAt: string;
 		fixtureSha256: string;
 		recordingPreRollMs: number;
+		durationMs: number;
+		frameRate: number;
+		voiceLed: boolean;
 		mp4FileName: string;
 		captionsFileName: string;
+		posterFileName: string;
 		videoCodec: 'h264';
 		streamCount: 1;
 	};
 };
 
-const requestedScenarioIds = process.argv.slice(2);
+type RenderCliOptions = {
+	scenarioIds: string[];
+	narrationManifestPath?: string;
+	narrationDirectory?: string;
+	retina: boolean;
+};
+
+function parseCliArgs(argv: readonly string[]): RenderCliOptions {
+	const scenarioIds: string[] = [];
+	let narrationManifestPath: string | undefined;
+	let narrationDirectory: string | undefined;
+	let retina = true;
+
+	for (let index = 0; index < argv.length; index += 1) {
+		const token = argv[index]!;
+		if (token === '--narration-manifest') {
+			const next = argv[++index];
+			if (!next) throw new Error('--narration-manifest requires a file path');
+			narrationManifestPath = resolve(next);
+		} else if (token === '--narration-dir') {
+			const next = argv[++index];
+			if (!next) throw new Error('--narration-dir requires a directory path');
+			narrationDirectory = resolve(next);
+		} else if (token === '--no-retina') {
+			retina = false;
+		} else if (token.startsWith('--')) {
+			throw new Error(`Unknown option: ${token}`);
+		} else {
+			scenarioIds.push(token);
+		}
+	}
+	return { scenarioIds, narrationManifestPath, narrationDirectory, retina };
+}
+
+const cliOptions = parseCliArgs(process.argv.slice(2));
 const selectedScenarios =
-	requestedScenarioIds.length === 0
+	cliOptions.scenarioIds.length === 0
 		? [...demoScenarios]
-		: requestedScenarioIds.map((requestedId) => {
+		: cliOptions.scenarioIds.map((requestedId) => {
 				const matches = demoScenarios.filter(
 					(candidate) =>
 						candidate.metadata.paper.scenarioId === requestedId ||
@@ -51,9 +104,15 @@ const selectedScenarios =
 				return matches[0];
 			});
 
+if (cliOptions.narrationManifestPath !== undefined && selectedScenarios.length !== 1) {
+	throw new Error('--narration-manifest can only be used when rendering a single scenario');
+}
+
 const outputDirectory = resolve(process.env.DEMO_OUTPUT_DIR ?? 'test-results/demo-videos/assets');
 const recordingDirectory = resolve('test-results/demo-videos/playwright-recordings');
-await rm(outputDirectory, { recursive: true, force: true });
+if (cliOptions.scenarioIds.length === 0) {
+	await rm(outputDirectory, { recursive: true, force: true });
+}
 await mkdir(outputDirectory, { recursive: true });
 await rm(recordingDirectory, { recursive: true, force: true });
 await mkdir(recordingDirectory, { recursive: true });
@@ -70,9 +129,13 @@ try {
 	await server.listen();
 	const baseUrl = server.resolvedUrls?.local[0];
 	if (!baseUrl) throw new Error('Demo preview server did not publish a local URL');
-	browser = await chromium.launch({ headless: true });
+	browser = await chromium.launch({
+		headless: true,
+		args: cliOptions.retina ? [...RETINA_CHROMIUM_LAUNCH_ARGS] : []
+	});
 	for (const scenario of selectedScenarios) {
-		await renderScenario(browser, baseUrl, scenario);
+		const manifest = await loadScenarioNarrationManifest(scenario, cliOptions);
+		await renderScenario(browser, baseUrl, scenario, manifest, cliOptions.retina);
 	}
 	renderingCompleted = true;
 } finally {
@@ -81,10 +144,36 @@ try {
 	await finalizeDemoRecordingDirectory({ recordingDirectory, completed: renderingCompleted });
 }
 
+async function loadScenarioNarrationManifest(
+	scenario: DemoScenarioDefinition,
+	options: RenderCliOptions
+): Promise<DemoNarrationManifest | undefined> {
+	const assetId = demoAssetId(scenario.metadata);
+	const candidatePath =
+		options.narrationManifestPath ??
+		(options.narrationDirectory === undefined
+			? undefined
+			: join(options.narrationDirectory, assetId, 'manifest.json'));
+	if (candidatePath === undefined) return undefined;
+	try {
+		await access(candidatePath);
+	} catch {
+		if (options.narrationManifestPath !== undefined) {
+			throw new Error(`Narration manifest not found: ${candidatePath}`);
+		}
+		return undefined;
+	}
+	const manifest = JSON.parse(await readFile(candidatePath, 'utf8')) as DemoNarrationManifest;
+	assertDemoNarrationManifest(scenario.metadata, manifest);
+	return manifest;
+}
+
 async function renderScenario(
 	browserInstance: Browser,
 	baseUrl: string,
-	scenario: DemoScenarioDefinition
+	scenario: DemoScenarioDefinition,
+	narrationManifest: DemoNarrationManifest | undefined,
+	useRetina: boolean
 ): Promise<void> {
 	const issues = validateStoryScenarioMetadata(scenario.metadata);
 	if (issues.length > 0) {
@@ -98,11 +187,18 @@ async function renderScenario(
 	const stem = join(outputDirectory, assetId);
 	const mp4Path = `${stem}.mp4`;
 	const captionsPath = `${stem}.vtt`;
+	const posterPath = `${stem}.jpg`;
 	const metadataPath = `${stem}.json`;
+	const voiceLed = narrationManifest?.mode === 'continuous';
+	const schedule = resolveActionSchedule(demo.actions, narrationManifest?.beats);
+	const targetDurationMs = resolveVoiceLedDurationMs(demo, narrationManifest);
+	const captureSize = useRetina ? resolveRetinaCaptureSize(demo.viewport) : demo.viewport;
+
 	const context = await browserInstance.newContext({
 		viewport: demo.viewport,
+		deviceScaleFactor: useRetina ? 2 : 1,
 		colorScheme: 'dark',
-		recordVideo: { dir: recordingDirectory, size: demo.viewport }
+		recordVideo: { dir: recordingDirectory, size: captureSize }
 	});
 	const pageCreatedAt = performance.now();
 	const page = await context.newPage();
@@ -142,10 +238,12 @@ async function renderScenario(
 		);
 	}
 
-	for (const [index, action] of demo.actions.entries()) {
-		await performAction(page, action, demoStartAt, scenarioId, index);
+	await installDemoDirectorOverlay(page);
+	const director = createDemoDirector(page, demo.viewport);
+	for (const entry of schedule) {
+		await performDirectorAction({ page, director, entry, demoStartAt, scenarioId });
 	}
-	await waitUntil(page, demoStartAt, demo.durationMs);
+	await waitUntilDemoTimestamp(page, demoStartAt, targetDurationMs);
 	await page.locator(demo.completionSignal.selector).waitFor({
 		state: demo.completionSignal.state,
 		timeout: 5_000
@@ -162,7 +260,7 @@ async function renderScenario(
 	const videoDurationMs = await probeDurationMs(recordedPath);
 	const recordingPreRollMs = Math.max(0, Math.round(demoStartAt - pageCreatedAt));
 	assertDemoRecordingCovers({
-		demoDurationMs: demo.durationMs,
+		demoDurationMs: targetDurationMs,
 		videoDurationMs,
 		recordingPreRollMs
 	});
@@ -173,15 +271,27 @@ async function renderScenario(
 		createSilentDemoVideoMuxArgs({
 			videoPath: recordedPath,
 			outputPath: mp4Path,
-			durationMs: demo.durationMs,
-			recordingPreRollMs
+			durationMs: targetDurationMs,
+			recordingPreRollMs,
+			frameRate: NARRATED_DEMO_FRAME_RATE
 		})
 	);
 	const mp4DurationMs = await probeDurationMs(mp4Path);
-	if (Math.abs(mp4DurationMs - demo.durationMs) > 100) {
-		throw new Error(`Rendered MP4 duration ${mp4DurationMs}ms does not match ${demo.durationMs}ms`);
+	if (Math.abs(mp4DurationMs - targetDurationMs) > 120) {
+		throw new Error(
+			`Rendered MP4 duration ${mp4DurationMs}ms does not match ${targetDurationMs}ms`
+		);
 	}
 	assertH264OnlyVideo(await runProcess('ffprobe', createFfprobeStreamsArgs(mp4Path), true));
+
+	const posterAtMs = Math.min(
+		Math.max(0, mp4DurationMs - 100),
+		demo.posterAtMs ?? Math.round(mp4DurationMs * 0.35)
+	);
+	await runProcess(
+		'ffmpeg',
+		createPosterExtractArgs({ videoPath: mp4Path, outputPath: posterPath, atMs: posterAtMs })
+	);
 
 	const metadata: DemoRecordingMetadata = {
 		...scenario.metadata,
@@ -191,8 +301,12 @@ async function renderScenario(
 			recordedAt: new Date().toISOString(),
 			fixtureSha256: await fixtureHash(scenario.fixtureSources),
 			recordingPreRollMs,
+			durationMs: mp4DurationMs,
+			frameRate: NARRATED_DEMO_FRAME_RATE,
+			voiceLed,
 			mp4FileName: basename(mp4Path),
 			captionsFileName: basename(captionsPath),
+			posterFileName: basename(posterPath),
 			videoCodec: 'h264',
 			streamCount: 1
 		}
@@ -202,71 +316,17 @@ async function renderScenario(
 		JSON.stringify({
 			scenarioId,
 			assetId,
+			voiceLed,
+			captureSize,
 			videoDurationMs,
 			recordingPreRollMs,
 			mp4DurationMs,
 			mp4: mp4Path,
+			poster: posterPath,
 			captions: captionsPath,
 			metadata: metadataPath
 		})
 	);
-}
-
-async function performAction(
-	page: Page,
-	action: DemoAction,
-	demoStartAt: number,
-	scenarioId: string,
-	actionIndex: number
-): Promise<void> {
-	await waitUntil(page, demoStartAt, action.atMs);
-	const startDriftMs = Math.round(performance.now() - demoStartAt - action.atMs);
-	if (startDriftMs > 750) {
-		throw new Error(
-			`${scenarioId} action ${actionIndex} (${action.kind}) started ${startDriftMs}ms late past ${action.atMs}ms`
-		);
-	}
-	if (action.kind === 'click') {
-		await page.locator(action.selector).click();
-	} else if (action.kind === 'fill') {
-		await page.locator(action.selector).fill(action.value);
-	} else if (action.kind === 'select') {
-		await page.locator(action.selector).selectOption(action.value);
-	} else if (action.kind === 'press') {
-		if (action.selector) await page.locator(action.selector).press(action.key);
-		else await page.keyboard.press(action.key);
-	} else {
-		const target = page.locator(action.selector);
-		await target.waitFor({ state: 'visible' });
-		const bounds = await target.boundingBox();
-		if (!bounds) throw new Error(`Unable to resolve drag target: ${action.selector}`);
-		const startX = bounds.x + bounds.width / 2;
-		const startY = bounds.y + bounds.height / 2;
-		const steps = action.steps ?? 20;
-		await page.mouse.move(startX, startY);
-		await page.mouse.down();
-		for (let step = 1; step <= steps; step += 1) {
-			await page.mouse.move(
-				startX + (action.deltaX * step) / steps,
-				startY + (action.deltaY * step) / steps
-			);
-			await page.waitForTimeout(action.durationMs / steps);
-		}
-		if (action.holdAfterMs) await page.waitForTimeout(action.holdAfterMs);
-		await page.mouse.up();
-		return;
-	}
-	const driftMs = Math.round(performance.now() - demoStartAt - action.atMs);
-	if (driftMs > 750) {
-		throw new Error(
-			`${scenarioId} action ${actionIndex} (${action.kind}) drifted by ${driftMs}ms past ${action.atMs}ms`
-		);
-	}
-}
-
-async function waitUntil(page: Page, demoStartAt: number, targetMs: number): Promise<void> {
-	const remainingMs = targetMs - (performance.now() - demoStartAt);
-	if (remainingMs > 0) await page.waitForTimeout(remainingMs);
 }
 
 async function probeDurationMs(mediaPath: string): Promise<number> {

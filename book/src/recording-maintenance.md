@@ -1,12 +1,12 @@
 # Recording maintenance
 
-This chapter covers fleet recording-integrity checks (`/recordings`), explicit plan-then-confirm recording deletion and bounded catalog reconciliation (`/recordings/maintenance`), and Administrator-confirmed fourth-tier archive retention (**Settings → Storage & retention → Local archive**). Reading `/recordings` requires **User** access; all deletion, reconciliation, and archive-retention mutations require **Administrator** access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.
+Prove that every camera is actually recording as configured on `/recordings`, permanently delete scoped recordings with typed confirmation on `/recordings/maintenance`, reconcile catalog drift, and manage fourth-tier local archive retention safely. Reading `/recordings` requires **User** access, while all deletion, reconciliation, and archive-retention mutations require **Administrator** access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.
 
 ## Video walkthrough
 
 Watch Administrator recording deletion preview, typed `DELETE N` confirmation, durable ledger execution, and bounded catalog reconciliation on `/recordings/maintenance`.
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4">Download the recording maintenance demo</a>.
@@ -23,7 +23,7 @@ Watch Administrator recording deletion preview, typed `DELETE N` confirmation, d
 | **Filters & intervals**        | `24h`, `7d`, `30d` (API max 31 days), camera search (≤128 chars), state, stream (`main`/`sub`), group, and minimum camera gap (`≥1m` to `≥1h`).                                                                                                                                      |
 | **Pagination & detail bounds** | 25 cameras/page (API 1–50), bound to `catalog_revision` with 15-minute `page_token` expiry (HTTP `409` resets pagination). Up to 256 exact recent ranges and 256 deletion intervals per stream (10,000-entry ledger); aggregated strips use 15m / 1h / 6h buckets with exact totals. |
 
-See [Recording and evidence](./recording-and-evidence.md) for coverage interpretation and [recording integrity guide](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md) for Prometheus `/metrics`.
+See [Recording and evidence](./recording-and-evidence.md#local-fourth-tier-archive-archive) for fourth-tier archive setup and playback, and [recording integrity guide](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md) for Prometheus `/metrics`.
 
 ## Storage safety invariants
 

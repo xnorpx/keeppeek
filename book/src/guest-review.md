@@ -1,12 +1,12 @@
 # Guest review links
 
-This page covers creating, opening, and revoking bounded guest review links on `/share`, deployment prerequisites in **Settings → Access → Guest sharing**, management in **Settings → Access → Guest links**, transport peer classification, and security/rate limits. Guest links grant temporary access to one completed export or one bounded recording range without a KeepPeek account.
+Share a single recorded clip or time range with someone outside your household or team—such as a neighbor, insurer, or courier—without creating a KeepPeek account or exposing your live wall. Recipients open the isolated `/share` review page over HTTPS within your chosen expiry and usage limits, and Administrators can configure policy and revoke links immediately under **Settings → Access**.
 
 ## Video walkthrough
 
 Watch enabling the guest sharing HTTPS policy, creating a bounded guest link, opening the isolated `/share` review page, and revoking the grant:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.mp4">Download the guest review link demo</a>.

@@ -1,8 +1,22 @@
 # Recording and evidence
 
-This page covers recorded investigation and exports in Keep (`/keep`), event search and triage in Events (`/events`), bounded temporal analytics in Activity (`/activity`), fleet recording integrity (`/recordings`), recording policies, the local fourth-tier archive, RTSP source-clock inspection, and live audio calibration. For full TOML schemas see [Configuration reference](./configuration-reference.md); for manual deletion and catalog drift repair see [Recording maintenance](./recording-maintenance.md).
+Review recorded footage on exact UTC timelines, step through incidents frame by frame, compare up to four synchronized cameras, and export SHA-256 verified MP4 evidence clips directly from **Keep** (`/keep`). KeepPeek treats footage as evidence only when media is finalized, keyframe-indexed, and playable—a connected camera or MP4 filename alone never proves an interval can be reviewed later.
 
-KeepPeek treats footage as evidence only when media is finalized, keyframe-indexed, and playable. A connected camera or MP4 filename alone does not prove an interval can be reviewed later; see [Camera and stream health](./camera-health.md) for live evidence dimensions.
+For event search, boolean/semantic queries, triage, bookmarks, and `/activity` analytics, see [Events and activity analytics](./events-and-activity.md). For manual deletion, catalog reconciliation, and archive retention removal, see [Recording maintenance](./recording-maintenance.md); for live stream diagnostics, see [Camera and stream health](./camera-health.md).
+
+## Four-tier storage and archive pipeline
+
+KeepPeek moves encoded camera footage through four explicit storage tiers without re-encoding video:
+
+```mermaid
+flowchart LR
+    C["Camera ingress (H.264 / H.265)"] --> T1["Tier 1: RAM pre-roll and short-term buffer"]
+    T1 --> T2["Tier 2: Active .mp4.active segments"]
+    T2 -->|"Finalize and index"| T3["Tier 3: Primary MP4 + SQLite catalog"]
+    T3 -->|"Optional verified copy"| T4["Tier 4: Local archive (ARCHIVE)"]
+    T3 --> K["Keep timeline and MP4 export"]
+    T4 -->|"On-demand range stream or restore"| K
+```
 
 ## Keep workspaces (`/keep`)
 
@@ -22,7 +36,7 @@ Open **Keep**, choose a camera and UTC recorded day, and select one of five inve
 
 Watch navigating **Timeline**, **Stories** and the **Footage calendar**, **Swimlanes**, **Export**, and **Timelapse** in Keep (`/keep`):
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.mp4">Download the Keep timeline, export, and timelapse demo</a>.
@@ -106,60 +120,11 @@ Administrators can export up to `2 minutes` of continuous or explicitly partial 
 - **Job guarantees:** Deduplicates identical running jobs; offers an existing matching `ready` file before creating a new one; names every missing interval before allowing a `partial` export; stops after `30 s` without progress or `5 min` total runtime; deletes partial files on failure/cancel; marks interrupted jobs `failed` and retryable after restart; re-verifies SHA-256 immediately before download.
 - **Retention and scope:** Ready files expire after `24 hours`; bounded job history retains up to `500` jobs for `30 days`, scoped to the creating Administrator identity. A `partial` file covers only its available intervals—never describe it as continuous coverage.
 
-## Events search, boolean queries, and triage (`/events`)
+To share a completed export or recording range externally without creating a KeepPeek account, see [Guest review links](./guest-review.md).
 
-Open **Events** to search authorized cameras by UTC date/time range, camera, event kind, origin, zone, confidence, image availability, text prefix, review state, and bookmarks. Select a card to inspect its canonical preview, metadata, revision, **Open at this moment**, or export (**Back to event** restores filters and selection). Check server capability notices before assuming an empty result means no events exist.
+## Events search and Activity analytics
 
-### Events search, review, and Activity walkthrough
-
-Watch **Advanced search** boolean filtering, inspecting the event detail drawer, managing bookmarks, and opening **Activity summary** (`/activity`):
-
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
-  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4" type="video/mp4">
-  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.vtt" kind="captions" srclang="en" label="English">
-  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4">Download the Events search, review, and Activity demo</a>.
-</video>
-
-### Advanced boolean and hybrid semantic search
-
-Select **Advanced search** (requires `keeppeek.event-search.advanced.v1`) to build nested `AND`, `OR`, and `NOT` trees over `14` indexed predicates (`camera_ids`, `group_ids`, `event_types`, `origins`, `zones`, `missing_zone`, `missing_confidence`, `has_image`, `confidence`, `time_range`, `text`, `workflow`, `producer_ids`, `model_ids`).
-
-- **Strict two-valued null and negation rules:** Every leaf evaluates to `true` or `false` inside the caller's authorized cameras and UTC window—never SQL `UNKNOWN`. Missing `zone` or `confidence` makes positive zone/threshold predicates `false`, so `NOT (zone in ['porch'])` includes events with missing zones, and `NOT (...)` never widens camera authorization or UTC bounds.
-- **Hybrid semantic ranking (`keeppeek.event-search.semantic.v1`):** Ranks structured-predicate matches by exact cosine similarity against embeddings supplied by authorized external producers (`Administrator` role). KeepPeek never generates embeddings implicitly and never returns raw embedding vectors in hits, summaries, logs, errors, exports, or planner diagnostics. Embeddings are keyed by `(event_id, model_id, model_version)` and bound to the event's current `revision` (invalidated/cascaded in the same transaction on update or delete). Queries compare only within exact `(model_id, model_version, dimensions)`, filter `minimum_score` before top-K, and tie-break deterministically by `(score DESC, start_time_ms DESC, event_id ASC)`. If semantic storage is unavailable, structured boolean and common search continue normally.
-- **Saved searches:** Owner-scoped saved searches persist under `[saved_event_searches]` in `config.toml` (not copied with catalog DB embeddings; see [Saved event searches](./configuration-reference.md#saved-event-searches)). Each entry tracks a revision, flags missing/tombstoned camera or group references, and preserves newer schema versions read-only.
-
-| Advanced search bound          | Limit                                                                                                     |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| Expression depth / AST nodes   | `<= 8` depth / `<= 64` nodes                                                                              |
-| Predicate list values / text   | `<= 64` total list values; `<= 256 B` value (`128 B` model/producer); `<= 16 KiB` expression              |
-| Cameras / UTC window           | `<= 127` authorized cameras / `<= 31 days`                                                                |
-| Candidates / page / URL `expr` | `<= 10,000` candidates / `<= 128` hits per page / `<= 2,048 B` URL param (use saved search ID above that) |
-
-### Review workflow, bookmarks, and canonical previews
-
-- **Review states:** **Reviewed** and **Dismissed** are independent per-identity flags (**Unreviewed** = neither set). Dismissal removes an item from the queue without deleting recordings or attachments, and event updates never reset workflow flags. Counts are server-computed. Bulk actions (**Mark N visible reviewed** / **Mark N selected reviewed**) support up to `128` selected events across pages; undo applies only to acknowledged targets, and stale writes prompt **Reload and retry** while keeping drafts.
-- **Identity:** Named credentials retain review state across credential rotation. Trusted-local browsers use a persistent **Local workspace** identity (clearing site storage starts a new workspace; unavailable storage disables mutations instead of silently using an ephemeral ID).
-- **Saved bookmarks:** Shared with authorized camera viewers; creator or Administrator can edit plain-text notes (up to `1,024` UTF-8 bytes) or delete. The bookmark library has its own source/date/creator filters. Bookmarks and exports do not pin recordings through retention; deleted-event references persist for `90 days` as honest metadata-only entries naming missing events, sources, or media.
-- **Canonical preview:** Events, Keep, notifications, MQTT, and exports share the same event revision and canonical preview (producer-named attachment, else snapshot → story frame → retained thumbnail by deterministic ordinal/time/ID order). Missing canonical bytes report unavailable instead of silently substituting another image; bounding boxes render only when their coordinate space matches the canonical image. Event `kind` is authoritative; semantic icons are presentation-only.
-
-## Activity summary and temporal analytics (`/activity`)
-
-Open **Activity summary** from Events (or `/activity`, requires `keeppeek.activity-analytics.v1`) for bounded temporal summaries of producer-reported `recording_events` metadata. Activity never reprocesses video, runs object detection, deduplicates real-world objects across cameras, or infers real-world identity, occupancy, or threat totals.
-
-- **Scope and privacy:** Camera authorization is enforced before counting, comparing, or ranking. `reviewed` and `dismissed` workflow filters stay strictly principal-local (global reviewed totals are never computed).
-- **Windows and civil timezones:** Choose **Last 24 hours**, **Last 7 days**, or **Last 30 days** (underlying storage always queries UTC half-open `[start, end)`), granularities (`Hour`, `Day`, `Week`, `Month`, `Hour of day (0-23)`, `Weekday vs weekend`), an IANA display timezone, week start (`Monday`/`Sunday`), and **Comparison** (**Previous equal duration**, **Previous calendar window**, or **No comparison**). Civil day/week/month boundaries respect 23/25-hour DST days and leap days; hour buckets record `utc_offset_seconds` and `dst_fold` (spring-forward missing hours are never fabricated); non-hour-offset zones (such as `Asia/Kolkata`) sum interior UTC-hour rollups and scan exact partial edge slices.
-- **Measures and confidence bands:** Reports `event_count` (`== distinct_event_count`), clipped interval durations (`total_duration_ms`, `average_duration_ms` excluding zero-length point events, plus `open_interval_event_count`), completeness percentages (`image`, `confidence`, `zone`), and fixed confidence bands: `unknown`, `low [0.0, 0.5)`, `medium [0.5, 0.8)`, `high [0.8, 1.0]`.
-- **Completeness and source health:** Retention deletions mark overlapping buckets `partial_retention`. Historical event-source health is never extrapolated backward from present status—cameras are classified per window as `reporting`, `healthy_no_reports`, `missing_health`, `no_expected_source`, or `unknown_history`.
-- **Exports and rollup recovery:** Use **Export CSV** or **Export JSON** (capped at `25,000` aggregate rows). Incremental double-buffered rollups degrade safely without blocking canonical event writes if quotas (`500,000` default rows, range `1,000`–`5,000,000`) or integrity checks trip; Administrators can run **Rebuild rollups** for a bounded shadow rebuild (`<= 512` events/tx, `<= 65,536` dirty catch-up IDs) without modifying canonical events.
-
-| Activity bound                | Limit                                                                         |
-| ----------------------------- | ----------------------------------------------------------------------------- |
-| Time buckets / grouped series | `<= 366` buckets / `<= 64` grouped series / `<= 64` ranked rows per dimension |
-| Cameras / `group_by` / range  | `<= 127` authorized cameras / `<= 8` dimensions / `<= 10 years` UTC           |
-| Canonical fallback / workflow | `<= 7 days` short-range fallback / `<= 250,000` events workflow scan          |
-| Response payload / export     | `<= 1 MiB` serialized response / `<= 25,000` aggregate export rows            |
-
-See [Event Activity Summaries and Temporal Analytics](https://github.com/xnorpx/keeppeek/blob/main/docs/activity-analytics.md).
+For searching events with boolean expressions and hybrid semantic ranking, managing per-identity review states and bookmarks, and viewing bounded temporal summaries on `/activity`, see [Events and activity analytics](./events-and-activity.md).
 
 ## Camera recording policies and pre-recording
 
@@ -183,31 +148,20 @@ Each camera uses one recording policy in its camera settings (see [Camera defaul
 KeepPeek separates RAM buffering, active recording files, finalized primary media, and the optional fourth **ARCHIVE** tier (a verified replica on a mounted local filesystem—distinct from the `archive` named-volume placement role, which relocates primary files without creating a second replica). Offsite providers are not yet supported.
 
 1. As Administrator, create a private directory owned by the recorder account on a mounted local disk that does not overlap primary or metadata roots.
-2. Configure target ID, root, limits, and optional source filter in **Settings → Storage → Local archive** (see [Fourth-tier local archive](./configuration-reference.md#fourth-tier-local-archive)), save with revision check (**Reload archive settings** discards drafts), restart KeepPeek, test the destination, and refresh jobs (a pending probe is not a passing test).
+2. Configure target ID, root, limits, and optional source filter in **Settings → Storage & retention → Local archive** (see [Fourth-tier local archive](./configuration-reference.md#fourth-tier-local-archive)), save with revision check (**Reload archive settings** discards drafts), restart KeepPeek, test the destination, and refresh jobs (a pending probe is not a passing test).
 3. Queue manual copies of finalized recordings or completed exports, or enable automatic copying after minimum age (empty source list selects all). Copies verify the replica independently; refresh before retrying uncertain results (duplicate replies reconcile by durable job ID).
 
 - **Playback and primary eviction:** Primary eviction defaults **off**. Enable automatic eviction deliberately or confirm **Evict primary** per job (checked against verified archive, active reader leases, and retention holds). Evicted recordings remain indexed in Keep and stream needed byte ranges directly from archive with the notice **ARCHIVE — Playing from archive. Startup and seeking may take longer.** Use **Restore primary** to transfer a verified copy back.
 - **Archived exports:** After local export expiry/pruning, **Keep → Export → Find completed exports** (same account, no segment selected) lists up to `64` additional verified archived exports newest-first (older exports remain accessible by job ID; active camera privacy hides and blocks downloads; download verifies the mounted target).
-- **Verified archive deletion:** **Preview archive deletion** or **Preview expired archive copies** (`16` jobs/page when retention days are set; blank retains indefinitely; expiry alone never deletes) previews targets/IDs/bytes; **Confirm archive deletion** authorizes only that page. Deletion verifies both copies within one operation timeout, then records retirement intent, quarantines, stages, and re-verifies before unlink (resuming from the last durable step on restart). Windows holds an exclusive read handle through removal; Linux requires `fs-verity` plus immutable inode flag (`chattr -i -- /abs/path/to/verified-primary.mp4` only after `acknowledged` if normal moves/retention must resume; `fs-verity` persists); mutable Linux/macOS retain both copies. Acknowledged deletions exclude that object from future automatic/manual archiving in the current catalog. Evicted recordings require **Restore primary** first; holds, active readers, changed media, or unavailable primary block deletion.
-- **Cancellation and offline mounts:** Cancel stops cancellable copy/restore jobs and cleans partial staging (**Retry / finish cleanup** keeps job identity and waits for acknowledged cleanup). Durable primary eviction intents cannot be cancelled and must reconcile. An offline archive mount marks archive health unavailable without blocking live recording ingest; never substitute a missing mount. See [Recording archive recovery](./recording-archive-recovery.md).
+- **Cancellation and offline mounts:** Cancel stops cancellable copy/restore jobs and cleans partial staging (**Retry / finish cleanup** keeps job identity and waits for acknowledged cleanup). Durable primary eviction intents cannot be cancelled and must reconcile. An offline archive mount marks archive health unavailable without blocking live recording ingest; never substitute a missing mount.
+
+For Administrator-confirmed archive retention deletion, platform primary-protection rules (`fs-verity`, NTFS handles), and catalog exclusion semantics, see [Administrator-confirmed local archive retention](./recording-maintenance.md#administrator-confirmed-local-archive-retention). For offline recovery, see [Recording archive recovery](./recording-archive-recovery.md).
 
 ## Prove recording integrity (`/recordings`)
 
-Open **Recording integrity** to verify retained footage before an incident occurs. It reports policy demand, writer state and latest frame/write/finalization/catalog timestamps, oldest/newest media, effective duration, attributed bytes, estimated daily growth, keyframe-indexed playable coverage (`24 h`, `7 d`, `30 d`), and exact open or closed gaps with causes (`source silence`, `transport outage`, `stale frames`, `decode failure`, `writer failure`, `disk pressure`, `retention deletion`, `storage migration`, `catalog mismatch`, `unknown`) plus links to nearby footage, health, and logs.
+Open **Recording integrity** (`/recordings`) to verify retained footage before an incident occurs. It pairs effective camera policy, live writer timestamps, finalized playable coverage (`24 h`, `7 d`, `30 d`), estimated daily growth, and explicit gap causes (`source silence`, `transport outage`, `stale frames`, `decode failure`, `writer failure`, `disk pressure`, `retention deletion`, `storage migration`, `catalog mismatch`, `unknown`) with links to nearby footage, health, and logs.
 
-| Fleet state            | Meaning                                                               |
-| ---------------------- | --------------------------------------------------------------------- |
-| **Recording healthy**  | Every requested stream has current writer progress.                   |
-| **Recording degraded** | A requested writer is stalled or failed.                              |
-| **Paused by policy**   | Effective policy intentionally requests no recording.                 |
-| **Not configured**     | No usable recording stream is configured (shown only when count > 0). |
-| **Unknown**            | Insufficient current evidence for a truthful determination.           |
-
-Bounds: `25` cameras/page default, at most `256` exact recent ranges per stream, and deterministic time buckets with exact totals over longer windows.
-
-### Interrupted legacy recording initialization
-
-On Unix, if a failed legacy header write encounters two files at the same active name, the current occupant stays in place and the displaced entry moves to `.keeppeek-header-recovery-v1/` in that recording hour. Its private `<active name>.pins-v2/` directory holds a hard link encoding the writer's device and inode across restarts. Listings, integrity scans, and pruning skip the recovery directory; the next request for that active name verifies the pin before reclaiming a failed partial file or restoring the displaced file. For older recordings, stop directory writers and inspect both files before changing either (entries without a valid recovery record or in untrusted/inaccessible directories are left untouched). Named storage volumes use their allocation ledger instead.
+See [Recording integrity and coverage](./recording-maintenance.md#recording-integrity-and-coverage-recordings) for fleet states, filter and pagination bounds, and maintenance workflows. On legacy Unix recording roots, never manually delete private recovery subdirectories left after an interrupted header write; see [recording integrity](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md) and [Recording archive recovery](./recording-archive-recovery.md).
 
 ## Compare RTSP source clocks
 
@@ -232,4 +186,4 @@ Open a camera's **Audio synchronization** settings and select **Live audio** to 
 
 Live timing is independent of recorded-audio sync and never modifies stored recordings or exports. Live diagnostics show saved vs. applied timing separately from browser jitter-buffer delay, and `HealthCommand` / camera health exposes `live_audio` held bytes, held encoded video frames, and capacity/expiry drops (rising drops indicate the server's time or memory hold budget was exceeded). Measurements end at the server listener handoff; camera capture, external transcoders, speakers, and physical distance require separate measurement.
 
-Further references: [recording integrity](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md), [event presentation](https://github.com/xnorpx/keeppeek/blob/main/docs/event-presentation.md), and [evidence exports](https://github.com/xnorpx/keeppeek/blob/main/docs/evidence-exports.md).
+Further references: [recording integrity](https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md), [exact frame step](https://github.com/xnorpx/keeppeek/blob/main/docs/exact-frame-step.md), and [evidence exports](https://github.com/xnorpx/keeppeek/blob/main/docs/evidence-exports.md).

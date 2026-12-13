@@ -15,6 +15,7 @@
 	import HomeIcon from '@lucide/svelte/icons/home';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import { demoFrameForCamera, drawDemoFrameCover, loadDemoFrameImage } from '../demo-media';
 
 	type CameraSpec = {
 		sourceId: string;
@@ -91,45 +92,21 @@
 	function drawCameraFrame(
 		context: CanvasRenderingContext2D,
 		spec: CameraSpec,
+		sceneImage: HTMLImageElement | null,
 		frameIndex: number
 	): void {
 		const width = context.canvas.width;
 		const height = context.canvas.height;
-		const gradient = context.createLinearGradient(0, 0, 0, height);
-		gradient.addColorStop(0, spec.skyTop);
-		gradient.addColorStop(1, spec.skyBottom);
-		context.fillStyle = gradient;
-		context.fillRect(0, 0, width, height);
+		drawDemoFrameCover(context, sceneImage, width, height, spec.skyTop);
 
-		context.fillStyle = 'rgba(255, 255, 255, 0.05)';
-		context.fillRect(0, height * 0.62, width, height * 0.38);
+		const scrim = context.createLinearGradient(0, height * 0.65, 0, height);
+		scrim.addColorStop(0, 'rgba(9, 13, 18, 0)');
+		scrim.addColorStop(1, 'rgba(9, 13, 18, 0.72)');
+		context.fillStyle = scrim;
+		context.fillRect(0, height * 0.65, width, height * 0.35);
 
-		context.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-		context.lineWidth = 1;
-		for (let line = 1; line <= 4; line += 1) {
-			const y = height * 0.62 + line * 22;
-			context.beginPath();
-			context.moveTo(0, y);
-			context.lineTo(width, y);
-			context.stroke();
-		}
-
-		const angle = frameIndex * 0.06 + spec.phaseOffset;
-		const sweepX = width * (0.22 + 0.56 * ((Math.sin(angle) + 1) / 2));
-		const sweepY = height * 0.68;
-		const halo = context.createRadialGradient(sweepX, sweepY, 6, sweepX, sweepY, 74);
-		halo.addColorStop(0, `${spec.accent}44`);
-		halo.addColorStop(1, `${spec.accent}00`);
-		context.fillStyle = halo;
-		context.fillRect(0, 0, width, height);
-
-		context.fillStyle = spec.accent;
-		context.beginPath();
-		context.arc(sweepX, sweepY - 8, 7, 0, Math.PI * 2);
-		context.fill();
-
-		context.fillStyle = 'rgba(11, 14, 17, 0.72)';
-		context.fillRect(14, 14, 198, 28);
+		context.fillStyle = 'rgba(11, 14, 17, 0.76)';
+		context.fillRect(14, 14, 168, 28);
 		context.fillStyle = '#edf1f3';
 		context.font = '600 13px sans-serif';
 		context.fillText(spec.title.toUpperCase(), 24, 33);
@@ -138,7 +115,7 @@
 		const sec = (23 + totalSeconds) % 60;
 		const min = 37 + Math.floor((23 + totalSeconds) / 60);
 		const timestamp = `2026-08-18 06:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-		context.fillStyle = 'rgba(11, 14, 17, 0.72)';
+		context.fillStyle = 'rgba(11, 14, 17, 0.76)';
 		context.fillRect(width - 178, 14, 164, 28);
 		context.fillStyle = '#cbd5e1';
 		context.font = '500 12px monospace';
@@ -148,7 +125,7 @@
 		context.beginPath();
 		context.arc(24, height - 22, 4, 0, Math.PI * 2);
 		context.fill();
-		context.fillStyle = 'rgba(237, 241, 243, 0.82)';
+		context.fillStyle = 'rgba(237, 241, 243, 0.92)';
 		context.font = '500 11px monospace';
 		context.fillText('DIRECT WEBRTC · 1080P · H.264', 36, height - 18);
 	}
@@ -191,7 +168,12 @@
 	$effect(() => {
 		const streams = new Map<string, StreamState>();
 		const activeStreams: MediaStream[] = [];
-		const canvases: Array<{ context: CanvasRenderingContext2D; spec: CameraSpec }> = [];
+		const canvases: Array<{
+			context: CanvasRenderingContext2D;
+			spec: CameraSpec;
+			image: HTMLImageElement | null;
+		}> = [];
+		let cancelled = false;
 
 		for (const spec of cameraSpecs) {
 			const canvas = document.createElement('canvas');
@@ -199,10 +181,17 @@
 			canvas.height = 270;
 			const context = canvas.getContext('2d');
 			if (!context) continue;
-			drawCameraFrame(context, spec, 0);
+			const entry = { context, spec, image: null as HTMLImageElement | null };
+			drawCameraFrame(context, spec, null, 0);
 			const stream = canvas.captureStream(15);
 			activeStreams.push(stream);
-			canvases.push({ context, spec });
+			canvases.push(entry);
+
+			void loadDemoFrameImage(demoFrameForCamera(spec.sourceId)).then((loaded) => {
+				if (cancelled || !loaded) return;
+				entry.image = loaded;
+				drawCameraFrame(entry.context, entry.spec, loaded, 0);
+			});
 
 			const liveState: StreamState = { status: 'live', stream, message: null };
 			for (const quality of ['auto', 'low', 'high'] as const) {
@@ -221,12 +210,13 @@
 		let frameIndex = 1;
 		const timer = window.setInterval(() => {
 			for (const entry of canvases) {
-				drawCameraFrame(entry.context, entry.spec, frameIndex);
+				drawCameraFrame(entry.context, entry.spec, entry.image, frameIndex);
 			}
 			frameIndex += 1;
 		}, 67);
 
 		return () => {
+			cancelled = true;
 			window.clearInterval(timer);
 			for (const stream of activeStreams) {
 				for (const track of stream.getTracks()) {

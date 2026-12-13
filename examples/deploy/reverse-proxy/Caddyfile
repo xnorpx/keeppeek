@@ -1,0 +1,23 @@
+# Caddy reverse-proxy template for KeepPeek.
+# Replace keeppeek.home.example with your real DNS name.
+# Configure KeepPeek with:
+#   host = "127.0.0.1"
+#   port = 8081
+#   [access]
+#   trusted_proxies = ["127.0.0.1/32"]
+#   require_secure_remote = true
+
+keeppeek.home.example {
+	reverse_proxy 127.0.0.1:8081 {
+		# KeepPeek requires exactly one X-Forwarded-For header with IP addresses only (no ports).
+		# Overwrite any client-supplied value with the immediate remote peer IP address.
+		header_up X-Forwarded-For {remote_host}
+		# Strip every other forwarding header so KeepPeek does not reject the request as malformed.
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
+		# Disable response buffering so server-sent log streams flush immediately.
+		flush_interval -1
+	}
+}

@@ -50,4 +50,4 @@ tls_mode = "pinned_sha256"
 tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ```
 
-See [Tapo camera settings](./configuration-reference.md#tapo-camera-settings) for every field (`protocol`, `control_port`, `media_port`, `media_backend`, `child_device_id`, `dual_lens`, `doorbell_listen_udp`, `event_poll_interval_secs`, `ptz_step_ms`, and credential/TLS fields), [Camera controls](./camera-controls.md), and [Native camera events](./native-camera-events.md).
+See [Tapo camera settings](./configuration-reference.md#tapo-camera-settings) for every field (`protocol`, `control_port`, `media_port`, `media_backend`, `child_device_id`, `dual_lens`, `doorbell_listen_udp`, `event_poll_interval_secs`, `ptz_step_ms`, and credential/TLS fields), [Camera controls](./camera-controls.md), [Native camera events](./native-camera-events.md), and the mixed-vendor starter config (`examples/configs/02-mixed-vendor-fleet/`) in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).

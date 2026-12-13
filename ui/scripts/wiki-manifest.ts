@@ -3,10 +3,14 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 
 export const selectedDocs = [
 	'access-control',
+	'activity-analytics',
+	'advanced-event-search',
 	'backup-and-restore',
 	'camera-controls',
+	'cloud-notifications',
 	'computer-vision',
 	'configuration-management',
+	'dahua-cgi',
 	'demo-video-publishing',
 	'desktop-app',
 	'event-forwarder',
@@ -15,6 +19,7 @@ export const selectedDocs = [
 	'event-search',
 	'event-workflow',
 	'evidence-exports',
+	'exact-frame-step',
 	'external-authentication',
 	'external-authentication-operations',
 	'external-authentication-performance',
@@ -22,7 +27,9 @@ export const selectedDocs = [
 	'groups',
 	'hikvision-isapi',
 	'home-assistant',
+	'homekit-implementation',
 	'macos-installation',
+	'mcp-debugging',
 	'native-event-performance',
 	'notifications',
 	'onvif-event-verification',
@@ -34,10 +41,15 @@ export const selectedDocs = [
 	'pushover',
 	'recording-integrity',
 	'recording-policy-audit',
+	'reolink-doorbells',
+	'reporting-service',
 	'runtime-profiles',
 	'secrets',
 	'state-store',
+	'tapo',
+	'timelapse',
 	'transcoding',
+	'usage-reporting',
 	'viewer',
 	'wiki-publishing',
 	'windows-service'
@@ -103,38 +115,96 @@ export function pageNames(paths: readonly string[]): Record<string, string> {
 	return pages;
 }
 
-export function bookPages(summary: string): string[] {
+export type BookSection = {
+	title?: string;
+	pages: string[];
+};
+
+type SummaryNode = {
+	type: string;
+	value?: string;
+	url?: string;
+	identifier?: string;
+	children?: SummaryNode[];
+};
+
+function headingText(heading: SummaryNode): string {
+	const parts: string[] = [];
+	const stack = [{ node: heading, depth: 0 }];
+	let count = 0;
+	while (stack.length) {
+		const { node, depth } = stack.pop()!;
+		if (++count > limits.nodes || depth > limits.depth) {
+			throw new Error('SUMMARY heading exceeds parse bounds');
+		}
+		if (node.type === 'text' && /\{\{#/.test(node.value ?? '')) {
+			throw new Error('Unsupported SUMMARY directive');
+		}
+		if (!node.children && node.type !== 'html') parts.push(node.value ?? '');
+		if (node.children) {
+			for (const child of node.children.toReversed()) stack.push({ node: child, depth: depth + 1 });
+		}
+	}
+	return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+export function bookSections(summary: string): BookSection[] {
 	if (Buffer.byteLength(summary) > limits.sourceBytes)
 		throw new Error('SUMMARY source size exceeds limit');
-	const tree = fromMarkdown(summary);
+	const tree = fromMarkdown(summary) as SummaryNode;
+	const children = tree.children ?? [];
 	const definitions = new Map(
-		tree.children
-			.filter((node) => node.type === 'definition')
-			.map((node) => [node.identifier, node.url])
+		children
+			.filter((node) => node.type === 'definition' && node.identifier && node.url)
+			.map((node) => [node.identifier!, node.url!])
 	);
-	const stack: { node: (typeof tree.children)[number]; depth: number }[] = tree.children
-		.toReversed()
-		.map((node) => ({ node, depth: 0 }));
+	const stack = children.toReversed().map((node) => ({ node, depth: 0 }));
+	const sections: BookSection[] = [];
+	let current: BookSection = { pages: [] };
 	const paths: string[] = [];
 	let count = 0;
 	while (stack.length) {
 		const { node, depth } = stack.pop()!;
 		if (++count > limits.nodes || depth > limits.depth)
 			throw new Error('SUMMARY exceeds parse bounds');
-		if (node.type === 'text' && /\{\{#/.test(node.value))
+		if (node.type === 'text' && /\{\{#/.test(node.value ?? ''))
 			throw new Error('Unsupported SUMMARY directive');
+		if (depth === 0 && node.type === 'heading') {
+			const title = headingText(node);
+			const isSummaryTitle =
+				sections.length === 0 &&
+				current.pages.length === 0 &&
+				current.title === undefined &&
+				title.toLowerCase() === 'summary';
+			if (title && !isSummaryTitle) {
+				if (current.pages.length > 0) sections.push(current);
+				current = { title, pages: [] };
+			}
+		}
 		if (node.type === 'link' || node.type === 'linkReference') {
-			const url = node.type === 'link' ? node.url : definitions.get(node.identifier);
+			const url =
+				node.type === 'link'
+					? node.url
+					: node.identifier
+						? definitions.get(node.identifier)
+						: undefined;
 			if (!url?.endsWith('.md') || url.startsWith('/')) {
 				throw new Error(`Unsupported SUMMARY target: ${url}`);
 			}
 			const relative = sourcePath(decodeURIComponent(url));
-			paths.push(sourcePath(posix.join('book/src', relative)));
+			const pagePath = sourcePath(posix.join('book/src', relative));
+			current.pages.push(pagePath);
+			paths.push(pagePath);
 		}
-		if ('children' in node) {
+		if (node.children) {
 			for (const child of node.children.toReversed()) stack.push({ node: child, depth: depth + 1 });
 		}
 	}
+	if (current.pages.length > 0) sections.push(current);
 	pageNames(paths);
-	return paths;
+	return sections;
+}
+
+export function bookPages(summary: string): string[] {
+	return bookSections(summary).flatMap((section) => section.pages);
 }

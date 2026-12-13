@@ -17,7 +17,7 @@ flowchart LR
 ## Prepare KeepPeek
 
 1. Verify the target cameras play in KeepPeek.
-2. Create a dedicated **User** credential with the intended camera grants in **Settings > Access** ([Authentication and access control](./authentication.md)).
+2. Create a dedicated **User** credential with the intended camera grants in **Settings → Access** ([Authentication and access control](./authentication.md)).
 3. Ensure both the KeepPeek HTTP endpoint and its advertised WebRTC addresses are reachable from the dashboard browser. Home Assistant Cloud does not relay card media; prefer a private VPN over public exposure.
 4. Add every exact Home Assistant browser origin (`scheme://host[:port]`, no path or trailing slash) to `[direct_card]` in `config.toml`, then restart KeepPeek:
 
@@ -94,13 +94,13 @@ In the visual editor, enter the endpoint and key, then click **Load sources** to
 | `show_name`           | `true`            | Displays camera names below video.                                                                             |
 | `view`                | `live`            | Only `live` is supported.                                                                                      |
 
-The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as `grid_options`).
+The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as `grid_options`). Ready-to-adapt Lovelace card and MQTT 5 automation examples (`examples/integrations/home-assistant/lovelace-card.yaml` and `examples/integrations/home-assistant/mqtt-porch-light-automation.yaml`) live in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
 
 ## Video walkthrough
 
 This walkthrough demonstrates the Lovelace visual editor and live `custom:keeppeek-card` `grid`, `single`, and focus controls.
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4">Download the Home Assistant card demo</a>.

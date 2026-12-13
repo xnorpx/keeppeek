@@ -1,12 +1,12 @@
 # Visual configuration management
 
-This chapter covers visual configuration across `/settings` and `/cameras`, including draft vs. live-apply vs. restart behavior, browser-local preferences, shared camera inheritance, camera templates, and runtime profiles. Configuration writes require **Administrator** access (Users can change only browser-local theme settings and observe active runtime-profile status); KeepPeek stores all durable settings in `config.toml` and file-backed secrets in sibling `secrets.toml` with no raw TOML editor, no general secret editor, and no blind overwrites.
+Manage shared camera defaults, reusable camera templates, instant runtime profiles, and server settings right from `/settings` and `/cameras`—without hand-editing TOML or risking blind overwrites. Configuration writes require **Administrator** access (Users can change only browser-local theme settings and view active runtime-profile status); KeepPeek stores all durable settings in `config.toml` and file-backed secrets in sibling `secrets.toml` with revision checks on every write.
 
 ## Video walkthrough
 
 Watch how Administrators inspect shared camera inheritance, create templates with `{secret:...}` references, and preview and apply bulk fleet changes on `/cameras`.
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.mp4">Download the camera fleet configuration demo</a>.

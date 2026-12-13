@@ -1,6 +1,6 @@
 # Authentication and access control
 
-This chapter explains KeepPeek's local-first trust model, trusted-local vs remote classification, Administrator and User roles, per-camera/group grants, HTTP authentication endpoints, bearer and external sign-in (OIDC and identity-aware proxy), session revocation, reverse-proxy HTTPS rules, and audit/metrics boundaries. Configuring access requires **Administrator** privileges; external authentication is opt-in and never disables trusted-local recovery.
+Use KeepPeek immediately on your trusted home network while locking down remote access with named bearer keys, OIDC or identity-proxy sign-in, per-camera User grants, and HTTPS reverse proxies. Every HTTP endpoint and WebRTC command enforces your effective role and camera scope on the server. Configuring access requires **Administrator** privileges; external authentication is opt-in and never disables trusted-local recovery.
 
 ## Access model
 
@@ -8,6 +8,21 @@ KeepPeek evaluates every request in two steps:
 
 1. **Network classification:** Is the client's effective IP address inside `access.local_networks`?
 2. **Remote identity:** If not local, does the client present a valid named bearer credential or an active opt-in external authentication session (OIDC or identity-aware proxy)?
+
+```mermaid
+flowchart TD
+    R["Incoming HTTP or WebRTC request"] --> P{"Peer in trusted_proxies?"}
+    P -->|"Yes"| X["Extract client IP from X-Forwarded-For"]
+    P -->|"No"| D["Use direct socket peer IP"]
+    X --> L{"Effective IP in local_networks?"}
+    D --> L
+    L -->|"Yes"| LA["Local Administrator (no sign-in)"]
+    L -->|"No (remote)"| T{"HTTPS or require_secure_remote = false?"}
+    T -->|"No"| E426["Reject HTTP 426"]
+    T -->|"Yes"| A{"Valid Bearer key or OIDC/proxy session?"}
+    A -->|"No"| E401["Reject 401 / 403"]
+    A -->|"Yes"| G["Enforce Role and per-camera/group grants"]
+```
 
 | Classification      | Source address rule                    | Resulting access                                                |
 | ------------------- | -------------------------------------- | --------------------------------------------------------------- |
@@ -133,7 +148,7 @@ Rotating, disabling, revoking, or expiring a credential (or revoking a session i
 
 This walkthrough demonstrates creating named credentials, assigning roles, scoping per-user camera and group grants in **User access**, and revoking an active session in **Settings → Access**:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4">Download the access and roles demo</a>.
@@ -162,6 +177,8 @@ location / {
 trusted_proxies = ["127.0.0.1/32"]
 require_secure_remote = true
 ```
+
+Ready-to-adapt reverse-proxy configs (`examples/deploy/reverse-proxy/Caddyfile`, `examples/deploy/reverse-proxy/nginx.conf`, `examples/deploy/reverse-proxy/traefik.yml`) and a hardened RBAC starter configuration (`examples/configs/04-small-business-rbac/`) are available in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
 
 ## Troubleshooting
 

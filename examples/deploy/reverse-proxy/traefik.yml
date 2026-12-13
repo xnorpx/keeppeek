@@ -1,0 +1,40 @@
+# Traefik v3 dynamic file-provider template for KeepPeek.
+# Replace keeppeek.home.example and certResolver with your deployment values.
+# Keep static entrypoint forwardedHeaders.insecure disabled (default) so external
+# clients cannot inject untrusted X-Forwarded-For entries.
+# Configure KeepPeek with the exact IP/CIDR of this Traefik instance:
+#   [access]
+#   trusted_proxies = ["127.0.0.1/32"]
+#   require_secure_remote = true
+
+http:
+  routers:
+    keeppeek:
+      rule: "Host(`keeppeek.home.example`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      middlewares:
+        - keeppeek-strip-forwarding
+      service: keeppeek
+
+  middlewares:
+    keeppeek-strip-forwarding:
+      headers:
+        # Remove headers that KeepPeek's strict trust contract rejects alongside X-Forwarded-For.
+        # Traefik's entrypoint retains a single X-Forwarded-For header with the remote client IP.
+        customRequestHeaders:
+          Forwarded: ""
+          X-Real-IP: ""
+          X-Forwarded-Host: ""
+          X-Forwarded-Proto: ""
+
+  services:
+    keeppeek:
+      loadBalancer:
+        passHostHeader: true
+        responseForwarding:
+          flushInterval: "-1"
+        servers:
+          - url: "http://127.0.0.1:8081"

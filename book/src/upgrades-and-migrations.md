@@ -1,10 +1,10 @@
 # Upgrades and migrations
 
-This chapter covers manual KeepPeek application upgrades, platform-specific service replacement, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; KeepPeek has **no automatic update checker or self-updater**—always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host during Alpha qualification.
+This chapter covers upgrading KeepPeek across manual platform packages and `keeppeek-supervisor`, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; background auto-updating stays disabled by default (`[updates].mode = "notify"`), standalone installs replace binaries or images manually, and supervised installs (`keeppeek-supervisor`, `keeppeek-service.exe`, or opt-in `keeppeek-desktop --manage-local-server`) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host during Alpha qualification.
 
 ## Pre-upgrade checklist
 
-**Settings → System & updates** shows the current version, host, and uptime, and provides **Restart**; **Update channel** and **Update check** are intentionally unavailable. Before replacing the binary or container:
+**Settings → System & updates** shows the current version, host, and uptime, and provides **Restart**. When KeepPeek runs under `keeppeek-supervisor`, **Update channel** shows the active channel (`release`, `main`, or CLI-only `local`) and mode (`notify` or `auto`), and Administrators can run a bounded on-demand **Check for updates** query; standalone and container installs report unsupervised manual-upgrade mode honestly. Before replacing the binary or container:
 
 1. Record the running version, install method, OS service account, listener address, and effective config, catalog, recording, and thumbnail paths (service accounts often use a different config directory than interactive logins).
 2. Review target release notes and [Release readiness and known limitations](./release-readiness.md); retain the exact previous package, installer, or container image digest for rollback.
