@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-270b5a79.js";
+            window.path_to_searchindex_js = "searchindex-881f14b8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-e6da535d.js"></script>
@@ -227,7 +227,7 @@ sudo chown 65532:65532 keeppeek-data
 <p>Use an explicit release tag or digest instead of <code>latest</code> for reproducible deployments, and add a restart policy (such as <code>--restart unless-stopped</code>) for unattended operation. If the container cannot write configuration or recordings, verify host mount permissions for UID <code>65532</code>. For native Linux hosts without Docker, extract <code>keeppeek-&lt;version&gt;-linux-&lt;arch&gt;.tar.gz</code>, verify its <code>.sha256</code> file, and run <code>./keeppeek</code>.</p>
 <p>For ready-to-adapt Docker Compose (<code>examples/deploy/docker-compose.yml</code>, including the <code>hostnet</code> profile for Apple HomeKit mDNS and battery push ingest) and hardened <code>systemd</code> units (<code>examples/deploy/systemd/keeppeek.service</code>), see the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 <h2 id="macos"><a class="header" href="#macos">macOS</a></h2>
-<p>macOS releases target Apple Silicon (<code>arm64</code>) only.</p>
+<p>macOS releases require macOS 14.4 (Sonoma)+ on Apple Silicon (<code>arm64</code>) only.</p>
 <ol>
 <li>Download <code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code> and its <code>.sha256</code> file, then verify the checksum:</li>
 </ol>
