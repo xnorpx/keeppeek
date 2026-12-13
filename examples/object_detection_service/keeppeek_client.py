@@ -8,6 +8,7 @@ import io
 import ipaddress
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -65,6 +66,38 @@ class ActiveSubscription:
     stream_id: str
     mid: str
     codec: CodecName
+
+
+@dataclass(frozen=True)
+class PtzCapabilities:
+    supported: bool = False
+    continuous: bool = False
+    relative: bool = False
+    presets: bool = False
+    zoom: bool = False
+
+
+@dataclass(frozen=True)
+class PtzPresetInfo:
+    preset_id: int
+    name: str
+
+
+PTZ_PRESET_ID_MAX = 0xFFFFFFFF
+
+
+def _require_ptz_source_id(source_id: str) -> str:
+    if not source_id or not source_id.strip():
+        raise ValueError("PTZ source ID is required")
+    return source_id
+
+
+def _clamp_ptz_axis(axis_name: str, value: float) -> float:
+    if isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError(f"PTZ {axis_name} must be finite")
+    clamped = min(max(float(value), -1.0), 1.0)
+    assert -1.0 <= clamped <= 1.0
+    return 0.0 if clamped == 0.0 else clamped
 
 
 class _NoopDecodeJitterBuffer:
@@ -636,6 +669,88 @@ class KeepPeekClient:
             raise ProtocolError("detection identity does not match the active media subscription")
         await self._event_publisher.publish(event, attachment)
 
+    def ptz_capability(self, source_id: str | None = None) -> PtzCapabilities:
+        if source_id is not None:
+            target_id = _require_ptz_source_id(source_id)
+        elif self._subscription is not None:
+            target_id = self._subscription.source_id
+        else:
+            target_id = self._source_id
+        capabilities = self._capabilities
+        if capabilities is None:
+            return PtzCapabilities()
+        camera = next(
+            (item for item in capabilities.cameras if item.source_id == target_id),
+            None,
+        )
+        if camera is None or not camera.HasField("ptz"):
+            return PtzCapabilities()
+        return PtzCapabilities(
+            supported=bool(camera.ptz.supported),
+            continuous=bool(camera.ptz.continuous),
+            relative=bool(camera.ptz.relative),
+            presets=bool(camera.ptz.presets),
+            zoom=bool(camera.ptz.zoom),
+        )
+
+    async def ptz_continuous(
+        self, source_id: str, pan: float, tilt: float, zoom: float = 0.0
+    ) -> None:
+        target_id = _require_ptz_source_id(source_id)
+        clamped_pan = _clamp_ptz_axis("pan", pan)
+        clamped_tilt = _clamp_ptz_axis("tilt", tilt)
+        clamped_zoom = _clamp_ptz_axis("zoom", zoom)
+        if clamped_pan == 0.0 and clamped_tilt == 0.0 and clamped_zoom == 0.0:
+            raise ValueError("PTZ continuous movement must include a nonzero axis")
+        await self._ptz_request(
+            pb.PtzCommand(
+                source_id=target_id,
+                continuous=pb.PtzContinuous(
+                    pan=clamped_pan,
+                    tilt=clamped_tilt,
+                    zoom=clamped_zoom,
+                ),
+            )
+        )
+
+    async def ptz_stop(self, source_id: str) -> None:
+        target_id = _require_ptz_source_id(source_id)
+        await self._ptz_request(pb.PtzCommand(source_id=target_id, stop=pb.PtzStop()))
+
+    async def ptz_list_presets(self, source_id: str) -> list[PtzPresetInfo]:
+        target_id = _require_ptz_source_id(source_id)
+        result = await self._ptz_request(
+            pb.PtzCommand(source_id=target_id, list_presets=pb.PtzPresetList())
+        )
+        return [
+            PtzPresetInfo(preset_id=int(preset.preset_id), name=str(preset.name))
+            for preset in result.presets
+        ]
+
+    async def ptz_goto_preset(self, source_id: str, preset_id: int) -> None:
+        target_id = _require_ptz_source_id(source_id)
+        if isinstance(preset_id, bool) or not 1 <= preset_id <= PTZ_PRESET_ID_MAX:
+            raise ValueError(f"PTZ preset ID must be between 1 and {PTZ_PRESET_ID_MAX}")
+        await self._ptz_request(
+            pb.PtzCommand(
+                source_id=target_id,
+                goto_preset=pb.PtzPresetGoto(preset_id=preset_id),
+            )
+        )
+
+    async def _ptz_request(self, command: pb.PtzCommand) -> pb.PtzResult:
+        assert command.source_id
+        assert command.WhichOneof("action") is not None
+        response = await self._request(
+            pb.Request(camera_control_command=pb.CameraControlCommand(ptz=command))
+        )
+        if response.ok.WhichOneof("result") != "ptz_result":
+            raise ProtocolError("KeepPeek PTZ response omitted its result")
+        result = response.ok.ptz_result
+        if result.source_id != command.source_id:
+            raise ProtocolError("KeepPeek PTZ response source ID mismatch")
+        return result
+
     def _send_reliable_message(self, message: pb.Message) -> None:
         if self._lost.is_set() or self._reliable.readyState != "open":
             raise SessionLostError("KeepPeek reliable data channel is unavailable")
@@ -951,8 +1066,24 @@ class KeepPeekClient:
                     if previous is not None and previous != state.active_variant_id:
                         self._awaiting_variant_keyframe = True
                         self._rtp_assembler.reset()
+            elif notification_kind == "camera_updated":
+                self._apply_camera_update(envelope.notification.camera_updated)
             elif notification_kind == "live_event" and self._live_events is not None:
                 self._live_events.receive_event(envelope.notification.live_event)
+
+    def _apply_camera_update(self, update: pb.CameraUpdated) -> None:
+        capabilities = self._capabilities
+        if capabilities is None or not update.HasField("camera"):
+            return
+        target_id = update.camera.source_id or update.source_id
+        if not target_id:
+            return
+        for existing in capabilities.cameras:
+            if existing.source_id == target_id:
+                existing.CopyFrom(update.camera)
+                return
+        added = capabilities.cameras.add()
+        added.CopyFrom(update.camera)
 
     def _on_data_message(self, value: object) -> None:
         if not isinstance(value, bytes):

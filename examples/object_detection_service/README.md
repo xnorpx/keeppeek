@@ -131,6 +131,16 @@ Open KeepPeek's **Events** page and select the source and current UTC day. Publi
 
 The service keeps the highest-confidence detection per class and applies a 5-second default per-class cooldown. Retries reuse the exact event ID and revision so KeepPeek handles retries idempotently.
 
+### Opt-in PTZ tracking (dry-run `mimic` and `live`)
+
+PTZ tracking is **`off` by default** so no physical camera moves unless you opt in. Test tracking vectors safely without moving hardware using `mimic` mode:
+
+```sh
+python3.12 object_detection_service.py --source-id front-door --stream sub --ptz-mode mimic
+```
+
+Switch to `--ptz-mode live` on a camera advertising continuous PTZ to send bounded move pulses (`--ptz-step-ms 50..1000`, default `250`) followed by mandatory `PtzStop` commands over KeepPeek's MIT-licensed WebRTC `PtzCommand` contract. Tune `--ptz-deadzone` (`0.05..0.45`, default `0.15`), `--ptz-speed` (`0.1..1.0`, default `0.4`), `--ptz-cooldown-seconds` (`0.5..30.0`, default `1.5`), and `--ptz-target-class` (`person|vehicle|any`, default `person`), or set matching `KEEPPEEK_PTZ_*` environment variables.
+
 ## Latency impact & bounded processing
 
 Running external inference adds **`0 ms`** to KeepPeek's recording or live-wall path: KeepPeek forwards encoded H.264/H.265 packets without decoding video in the core server, and bounded drop-oldest queues keep alert latency flat on slower hosts.

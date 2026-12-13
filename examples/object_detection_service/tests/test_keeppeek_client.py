@@ -2,7 +2,9 @@
 
 import asyncio
 import gzip
+import math
 import struct
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -25,6 +27,8 @@ from keeppeek_client import (
     LiveEventAssembler,
     LiveEventDelivery,
     ProtocolError,
+    PtzCapabilities,
+    PtzPresetInfo,
     RequestRejectedError,
     _NoopDecodeJitterBuffer,
     decode_session_body,
@@ -737,3 +741,187 @@ def test_register_aiortc_video_extensions_includes_h264_profiles_and_h265() -> N
     }
     assert {"4200", "42e0", "6400", "640c", "4d00"}.issubset(h264_profiles)
     assert any(ext.uri == DD_EXTENSION_URI for ext in aiortc_codecs.HEADER_EXTENSIONS["video"])
+
+
+def _install_control_wire_stub(
+    client: KeepPeekClient,
+    respond: Callable[[pb.Request], pb.Response],
+) -> list[pb.Request]:
+    sent: list[pb.Request] = []
+
+    class _StubControlChannel:
+        readyState = "open"
+
+        def send(self, payload: bytes) -> None:
+            envelope = pb.ControlEnvelope()
+            envelope.ParseFromString(payload)
+            assert envelope.WhichOneof("message") == "request"
+            request_copy = pb.Request()
+            request_copy.CopyFrom(envelope.request)
+            sent.append(request_copy)
+            response = respond(request_copy)
+            response.request_id = request_copy.request_id
+            reply = pb.ControlEnvelope(response=response)
+            client._on_control_message(reply.SerializeToString())
+
+    cast(Any, client)._control = _StubControlChannel()
+    return sent
+
+
+def test_ptz_wire_methods_frame_commands_and_parse_presets() -> None:
+    async def scenario() -> None:
+        client = KeepPeekClient(
+            "http://127.0.0.1:8081", "", "front-door", "sub", 1, lambda *_: None
+        )
+        try:
+
+            def respond(request: pb.Request) -> pb.Response:
+                ptz = request.camera_control_command.ptz
+                presets = (
+                    [
+                        pb.PtzPreset(preset_id=1, name="Driveway"),
+                        pb.PtzPreset(preset_id=2, name="Porch"),
+                    ]
+                    if ptz.WhichOneof("action") == "list_presets"
+                    else []
+                )
+                return pb.Response(
+                    ok=pb.Ok(ptz_result=pb.PtzResult(source_id=ptz.source_id, presets=presets))
+                )
+
+            sent = _install_control_wire_stub(client, respond)
+
+            await client.ptz_continuous("front-door", 2.5, -1.8, 0.0)
+            await client.ptz_stop("front-door")
+            presets = await client.ptz_list_presets("front-door")
+            await client.ptz_goto_preset("front-door", 2)
+
+            assert len(sent) == 4
+            assert all(req.WhichOneof("command") == "camera_control_command" for req in sent)
+            assert all(req.camera_control_command.WhichOneof("action") == "ptz" for req in sent)
+
+            continuous_cmd = sent[0].camera_control_command.ptz
+            assert continuous_cmd.source_id == "front-door"
+            assert continuous_cmd.WhichOneof("action") == "continuous"
+            assert continuous_cmd.continuous.pan == pytest.approx(1.0)
+            assert continuous_cmd.continuous.tilt == pytest.approx(-1.0)
+            assert continuous_cmd.continuous.zoom == pytest.approx(0.0)
+
+            stop_cmd = sent[1].camera_control_command.ptz
+            assert stop_cmd.source_id == "front-door"
+            assert stop_cmd.WhichOneof("action") == "stop"
+
+            list_cmd = sent[2].camera_control_command.ptz
+            assert list_cmd.source_id == "front-door"
+            assert list_cmd.WhichOneof("action") == "list_presets"
+            assert presets == [
+                PtzPresetInfo(preset_id=1, name="Driveway"),
+                PtzPresetInfo(preset_id=2, name="Porch"),
+            ]
+
+            goto_cmd = sent[3].camera_control_command.ptz
+            assert goto_cmd.source_id == "front-door"
+            assert goto_cmd.WhichOneof("action") == "goto_preset"
+            assert goto_cmd.goto_preset.preset_id == 2
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_ptz_wire_methods_validate_arguments_and_response_identity() -> None:
+    async def scenario() -> None:
+        client = KeepPeekClient(
+            "http://127.0.0.1:8081", "", "front-door", "sub", 1, lambda *_: None
+        )
+        try:
+            with pytest.raises(ValueError, match="finite"):
+                await client.ptz_continuous("front-door", math.nan, 0.0)
+            with pytest.raises(ValueError, match="finite"):
+                await client.ptz_continuous("front-door", 0.0, math.inf)
+            with pytest.raises(ValueError, match="nonzero axis"):
+                await client.ptz_continuous("front-door", 0.0, 0.0, 0.0)
+            with pytest.raises(ValueError, match="source ID"):
+                await client.ptz_stop("")
+            with pytest.raises(ValueError, match="preset ID"):
+                await client.ptz_goto_preset("front-door", 0)
+            with pytest.raises(ValueError, match="preset ID"):
+                await client.ptz_goto_preset("front-door", cast(int, True))
+
+            _install_control_wire_stub(
+                client,
+                lambda _req: pb.Response(ok=pb.Ok(ptz_result=pb.PtzResult(source_id="other-cam"))),
+            )
+            with pytest.raises(ProtocolError, match="source ID mismatch"):
+                await client.ptz_stop("front-door")
+
+            _install_control_wire_stub(client, lambda _req: pb.Response(ok=pb.Ok()))
+            with pytest.raises(ProtocolError, match="omitted its result"):
+                await client.ptz_stop("front-door")
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_ptz_capability_reads_initial_capabilities_and_camera_updates() -> None:
+    async def scenario() -> None:
+        client = KeepPeekClient(
+            "http://127.0.0.1:8081", "", "front-door", "sub", 1, lambda *_: None
+        )
+        try:
+            assert client.ptz_capability() == PtzCapabilities()
+
+            initial = pb.ControlEnvelope(
+                notification=pb.Notification(
+                    initial_capabilities=pb.ServerCapabilities(
+                        cameras=[
+                            pb.CameraInfo(
+                                source_id="front-door",
+                                ptz=pb.PtzCapability(
+                                    supported=True,
+                                    continuous=True,
+                                    presets=True,
+                                    zoom=False,
+                                ),
+                            ),
+                            pb.CameraInfo(source_id="porch"),
+                        ]
+                    )
+                )
+            )
+            client._on_control_message(initial.SerializeToString())
+
+            assert client.ptz_capability() == PtzCapabilities(
+                supported=True,
+                continuous=True,
+                relative=False,
+                presets=True,
+                zoom=False,
+            )
+            assert client.ptz_capability("porch") == PtzCapabilities()
+
+            update = pb.ControlEnvelope(
+                notification=pb.Notification(
+                    camera_updated=pb.CameraUpdated(
+                        source_id="front-door",
+                        camera=pb.CameraInfo(
+                            source_id="front-door",
+                            ptz=pb.PtzCapability(supported=True, continuous=False, presets=True),
+                        ),
+                    )
+                )
+            )
+            client._on_control_message(update.SerializeToString())
+
+            assert client.ptz_capability("front-door") == PtzCapabilities(
+                supported=True,
+                continuous=False,
+                relative=False,
+                presets=True,
+                zoom=False,
+            )
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())

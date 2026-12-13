@@ -21,6 +21,7 @@ files = [
   "object_detection_service.py",
   "keeppeek_client.py",
   "detection_pipeline.py",
+  "ptz_tracker.py",
   "rtp_video.py",
   "generate_protos.py",
   "tests",

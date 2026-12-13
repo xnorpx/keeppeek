@@ -67,6 +67,8 @@ External services must publish strictly through the public API—never write Kee
 - **Settings**: Configure non-secret inputs via `KEEPPEEK_URL`, `KEEPPEEK_SOURCE_ID`, `KEEPPEEK_STREAM`, `KEEPPEEK_MODEL`, `KEEPPEEK_CONFIDENCE`, `KEEPPEEK_COOLDOWN_SECONDS` (5s default per class), and `KEEPPEEK_INFERENCE_FPS`.
 - **Bounded queues**: Caps memory by dropping oldest work first—encoded queue: 4 frames / 8 MiB; decoded queue: 1 frame / 24 MiB; publication queue: 16 events / 16 KiB; single frame: `<= 8 MiB` and 256 fragments.
 - **Model weights**: Loads Ultralytics `yolo11n.pt` only after auth and media subscription succeed (Ultralytics may download missing weights under its own AGPL-3.0 / enterprise license; KeepPeek does not distribute weights). Use `--detector fake` for weight-free CI/local checks.
+- **Opt-in PTZ control over WebRTC**: Defaults to `--ptz-mode off`. Pass `--ptz-mode mimic` to compute and log deadzone-clamped pan/tilt tracking vectors safely without moving hardware, or `--ptz-mode live` on continuous-PTZ cameras to send bounded `PtzCommand` pulses with mandatory `PtzStop` cleanup.
+- **Licensing**: The handwritten Python service is reference example code under `AGPL-3.0-only`, Ultralytics YOLO carries upstream AGPL-3.0 / Enterprise terms, and KeepPeek's public API under [`api/`](https://github.com/xnorpx/keeppeek/tree/main/api) (plus generated bindings) is MIT-licensed.
 
 ## Verify results in KeepPeek
 
