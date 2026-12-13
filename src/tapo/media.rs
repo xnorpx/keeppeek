@@ -352,7 +352,9 @@ impl TapoMediaLoop {
             }
             session.has_established_keyframe = true;
         }
-        let avcc = Bytes::from(nal::annexb_to_avcc(&sample.data));
+        let mut avcc_buf = crate::buffer_pool::take(sample.data.len().saturating_add(16));
+        nal::annexb_to_avcc_into(&sample.data, &mut avcc_buf);
+        let avcc = avcc_buf.into_bytes();
         if avcc.is_empty() {
             return;
         }
@@ -468,7 +470,7 @@ impl TapoMediaLoop {
                 sample_rate_hz: 8_000,
                 channel_count: 1,
                 raw_aac_config: None,
-                data: Bytes::copy_from_slice(raw),
+                data: crate::buffer_pool::copy_bytes(raw),
             }),
             TapoAudioCodec::Pcmu16k => Some(PreparedAudioSample {
                 webrtc_codec: WebRtcAudioCodec::G711Ulaw,
@@ -486,7 +488,7 @@ impl TapoMediaLoop {
                     sample_rate_hz: rate,
                     channel_count: channels,
                     raw_aac_config: Some(asc),
-                    data: Bytes::copy_from_slice(payload),
+                    data: crate::buffer_pool::copy_bytes(payload),
                 })
             }
             TapoAudioCodec::Opus => {

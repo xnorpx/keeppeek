@@ -196,7 +196,11 @@ impl ByteVecPool {
     /// Encodes a protobuf message into a pooled buffer.
     pub fn encode_prost<M: prost::Message>(&self, message: &M) -> PooledVec {
         let len = message.encoded_len();
-        let mut buf = self.take(len);
+        let mut buf = if len < BUCKET_CAPS[0] {
+            self.adopt(Vec::with_capacity(len))
+        } else {
+            self.take(len)
+        };
         message
             .encode(&mut *buf)
             .expect("Vec<u8> prost encoding must succeed");
@@ -220,9 +224,12 @@ impl PooledVec {
     ///
     /// When the final [`Bytes`] clone drops on any thread, the underlying `Vec<u8>`
     /// returns to its pool bucket automatically.
-    pub fn into_bytes(self) -> Bytes {
+    pub fn into_bytes(mut self) -> Bytes {
         if self.buf.is_empty() {
             return Bytes::new();
+        }
+        if bucket_for_return(self.buf.capacity()).is_none() {
+            return Bytes::from(std::mem::take(&mut self.buf));
         }
         Bytes::from_owner(self)
     }

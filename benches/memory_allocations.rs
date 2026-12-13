@@ -323,7 +323,14 @@ fn print_top_call_sites(projected: &Callers, symbols: &[Symbol]) {
             }
             EventKind::Reallocated => {
                 entry.realloc_count += 1;
-                entry.alloc_bytes += event.size;
+                let delta = event.reallocation.map_or(event.size, |resize| {
+                    event.size.saturating_sub(resize.old_size)
+                });
+                entry.alloc_bytes += delta;
+                if !event.allocation_recorded && !deallocated.contains(&event.allocation_id) {
+                    entry.live_count += 1;
+                    entry.live_bytes += event.resized_size.unwrap_or(event.size);
+                }
             }
             EventKind::Deallocated => {}
             _ => {}

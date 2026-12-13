@@ -629,10 +629,16 @@ fn populate_reused_traf(traf: &mut TrafBox, track: &FragmentTrack, sample_count:
         flags: budget::tfhd_flags(has_multiple_descriptions),
         track_id: track.track_id,
         base_data_offset: None,
-        sample_description_index: has_multiple_descriptions
-            .then_some(track.pending_sample_description_index.unwrap()),
+        sample_description_index: has_multiple_descriptions.then(|| {
+            track
+                .pending_sample_description_index
+                .expect("multiple sample descriptions require an active description index")
+        }),
         default_sample_duration: Some(first_sample.duration),
-        default_sample_size: Some(u32::try_from(first_sample.bytes.len()).unwrap()),
+        default_sample_size: Some(
+            u32::try_from(first_sample.bytes.len())
+                .expect("fragmented first sample length must fit u32"),
+        ),
         default_sample_flags: Some(default_sample_flags(track.track_type)),
         ..TfhdBox::default()
     };
@@ -651,12 +657,9 @@ fn populate_reused_traf(traf: &mut TrafBox, track: &FragmentTrack, sample_count:
     trun.sample_durations
         .extend(track.samples.iter().map(|sample| sample.duration));
     trun.sample_sizes.clear();
-    trun.sample_sizes.extend(
-        track
-            .samples
-            .iter()
-            .map(|sample| u32::try_from(sample.bytes.len()).unwrap()),
-    );
+    trun.sample_sizes.extend(track.samples.iter().map(|sample| {
+        u32::try_from(sample.bytes.len()).expect("fragmented sample length must fit u32")
+    }));
     trun.sample_flags.clear();
     trun.sample_flags.extend(
         track

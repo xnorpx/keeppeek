@@ -42,7 +42,8 @@ pub fn annexb_to_avcc_into(annexb: &[u8], out: &mut Vec<u8>) {
 
         let nalu = &annexb[nalu_start..nalu_end];
         if !nalu.is_empty() {
-            out.extend_from_slice(&(nalu.len() as u32).to_be_bytes());
+            let nalu_len = u32::try_from(nalu.len()).expect("NAL unit length must fit u32");
+            out.extend_from_slice(&nalu_len.to_be_bytes());
             out.extend_from_slice(nalu);
         }
         i = nalu_end;

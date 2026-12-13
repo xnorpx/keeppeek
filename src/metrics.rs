@@ -76,8 +76,8 @@ struct SeverityLabels {
 struct OperationalEventLabels {
     camera_id: String,
     stream: String,
-    kind: String,
-    severity: String,
+    kind: &'static str,
+    severity: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -255,7 +255,7 @@ pub fn encode_health_with_events(
         events::register(&mut registry, health, event_reports);
     }
     let mut output = String::with_capacity(
-        8_192usize.saturating_add(health.cameras.len().saturating_mul(2_048)),
+        8_192usize.saturating_add(health.cameras.len().saturating_mul(2_560)),
     );
     encode_registry(&mut output, &registry)?;
     Ok(output)
@@ -688,8 +688,8 @@ fn health_registry(
                     .stream_id
                     .clone()
                     .unwrap_or_else(|| "camera".to_owned()),
-                kind: event.key.kind.as_str().to_owned(),
-                severity: event.severity.as_str().to_owned(),
+                kind: event.key.kind.as_str(),
+                severity: event.severity.as_str(),
             })
             .set(1);
     }

@@ -824,7 +824,7 @@ struct BackgroundControlDispatch {
 }
 
 enum QueuedControlOutput {
-    Payload(Vec<u8>),
+    Payload(crate::buffer_pool::PooledVec),
     Data {
         messages: Vec<OutboundDataMessage>,
         byte_len: usize,
@@ -840,14 +840,13 @@ impl ApiControlRuntime {
             data_messages,
             notifications,
         } = dispatch;
-        let response_payload = envelope.encode_to_vec();
+        let response_payload = crate::buffer_pool::encode_prost(&envelope);
         let notification_payloads = notifications
             .into_iter()
             .map(|notification| {
-                ControlEnvelope {
+                crate::buffer_pool::encode_prost(&ControlEnvelope {
                     message: Some(control_envelope::Message::Notification(notification)),
-                }
-                .encode_to_vec()
+                })
             })
             .collect::<Vec<_>>();
         let data_bytes = data_messages.iter().try_fold(0usize, |total, message| {
@@ -11236,7 +11235,9 @@ mod tests {
 
             control_runtime
                 .outbound
-                .push_back(QueuedControlOutput::Payload(vec![1, 2, 3, 4]));
+                .push_back(QueuedControlOutput::Payload(crate::buffer_pool::adopt(
+                    vec![1, 2, 3, 4],
+                )));
             media
                 .enqueue_control_notification(crate::api::proto::Notification { event: None })
                 .unwrap();
