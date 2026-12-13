@@ -95,6 +95,7 @@ mod bearer_benchmarks;
 mod camera_access;
 mod camera_control;
 mod camera_discovery;
+mod camera_login_probe;
 mod camera_metadata;
 mod camera_permissions;
 mod camera_snapshot;
@@ -628,6 +629,9 @@ const fn sensitive_administrator_operation(
                 }
                 Some(camera_configuration_command::Action::ProbeStreams(_)) => {
                     Some("camera_stream_probe")
+                }
+                Some(camera_configuration_command::Action::ProbeLogin(_)) => {
+                    Some("camera_login_probe")
                 }
                 Some(camera_configuration_command::Action::Update(_)) => {
                     Some("camera_configuration_update")
@@ -1643,6 +1647,7 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
         capability_ids.push(CONFIGURATION_CAPABILITY_ID.to_owned());
         capability_ids.push("keeppeek.recording.pre-roll.v1".to_owned());
         capability_ids.push("keeppeek.runtime-profiles.v1".to_owned());
+        capability_ids.push("keeppeek.runtime-config.v1".to_owned());
     }
     if state.backup_manager.is_some() {
         capability_ids.push("keeppeek.backup.v1".to_owned());
@@ -3010,6 +3015,9 @@ impl ServerControlHandler {
             }
             Some(camera_configuration_command::Action::ProbeStreams(request)) => {
                 self.handle_camera_stream_probe(request)
+            }
+            Some(camera_configuration_command::Action::ProbeLogin(request)) => {
+                camera_login_probe::probe_camera_login(&self.state, request)
             }
             Some(camera_configuration_command::Action::GetCatalog(_)) => {
                 Ok(control_ok::Result::CameraCatalogInfo(
@@ -19302,6 +19310,12 @@ mod tests {
                 .capability_ids
                 .iter()
                 .any(|capability| capability == "keeppeek.configuration.v1")
+        );
+        assert!(
+            persisted
+                .capability_ids
+                .iter()
+                .any(|capability| capability == "keeppeek.runtime-config.v1")
         );
         let _ = std::fs::remove_dir_all(directory);
     }

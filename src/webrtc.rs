@@ -5740,6 +5740,7 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
                 Some(
                     crate::api::proto::camera_configuration_command::Action::Discover(_)
                         | crate::api::proto::camera_configuration_command::Action::ProbeStreams(_)
+                        | crate::api::proto::camera_configuration_command::Action::ProbeLogin(_)
                 )
             )
         }
@@ -9011,12 +9012,13 @@ mod tests {
     fn camera_probe_and_event_commit_remain_background() {
         use crate::api::proto::{
             CameraConfigurationCommand, CommitEventPublication, DiscoverCameras,
-            EventPublicationCommand, ProbeCameraStreams, Request, camera_configuration_command,
-            event_publication_command, request,
+            EventPublicationCommand, ProbeCameraLogin, ProbeCameraStreams, Request,
+            camera_configuration_command, event_publication_command, request,
         };
         for action in [
             camera_configuration_command::Action::Discover(DiscoverCameras::default()),
             camera_configuration_command::Action::ProbeStreams(ProbeCameraStreams::default()),
+            camera_configuration_command::Action::ProbeLogin(ProbeCameraLogin::default()),
         ] {
             assert!(is_background_control_request(&Request {
                 request_id: 1,

@@ -462,6 +462,7 @@ message CameraConfigurationCommand {
     GetCameraOnboardingDefaults get_onboarding_defaults = 8;
     GetCameraDiscovery get_discovery = 9;
     CancelCameraDiscovery cancel_discovery = 10;
+    ProbeCameraLogin probe_login = 11;
   }
 }
 
@@ -486,6 +487,11 @@ message ProbeCameraStreams {
   optional string sub_rtsp_url = 6;
   optional CameraTransport transport = 7;
   optional bool query_onvif = 8;
+}
+
+// Tests saved credentials for an already-configured camera without accepting or returning secrets.
+message ProbeCameraLogin {
+  string source_id = 1;
 }
 
 message DiscoverCameras {
@@ -3379,6 +3385,7 @@ message Ok {
     CameraAccessResult camera_access_result = 63;
     MqttIntegrationResult mqtt_integration_result = 64;
     CheckForUpdatesResult check_for_updates_result = 65;
+    CameraLoginProbeResult camera_login_probe_result = 66;
   }
   reserved 3, 5, 8, 17, 18;
   reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
@@ -3535,6 +3542,32 @@ message CameraStreamVerification {
   bool keyframe_received = 7;
   uint64 elapsed_ms = 8;
   optional string error = 9;
+}
+
+enum CameraLoginProbeMethod {
+  CAMERA_LOGIN_PROBE_METHOD_UNSPECIFIED = 0;
+  CAMERA_LOGIN_PROBE_METHOD_REOLINK = 1;
+  CAMERA_LOGIN_PROBE_METHOD_ONVIF = 2;
+  CAMERA_LOGIN_PROBE_METHOD_RTSP = 3;
+}
+
+enum CameraLoginProbeFailureKind {
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_UNSPECIFIED = 0;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_AUTH_FAILED = 1;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_LOCKOUT_OR_RATE_LIMITED = 2;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_TIMEOUT = 3;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_TLS_ERROR = 4;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_UNREACHABLE = 5;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_CREDENTIALS_MISSING = 6;
+}
+
+message CameraLoginProbeResult {
+  string source_id = 1;
+  bool ok = 2;
+  CameraLoginProbeMethod method = 3;
+  CameraLoginProbeFailureKind failure_kind = 4;
+  string summary = 5;
+  uint64 elapsed_ms = 6;
 }
 
 message CameraOnboardingDefaults {

@@ -501,6 +501,26 @@ export interface CameraStreamVerification {
 	error: string | null;
 }
 
+export type CameraLoginProbeMethod = 'reolink' | 'onvif' | 'rtsp' | 'unknown';
+
+export type CameraLoginProbeFailureKind =
+	| 'auth_failed'
+	| 'lockout_or_rate_limited'
+	| 'timeout'
+	| 'tls_error'
+	| 'unreachable'
+	| 'credentials_missing'
+	| 'unknown';
+
+export interface CameraLoginProbeResult {
+	source_id: string;
+	ok: boolean;
+	method: CameraLoginProbeMethod;
+	failure_kind: CameraLoginProbeFailureKind | null;
+	summary: string;
+	elapsed_ms: number;
+}
+
 export interface CameraOnboardingDefaults {
 	username_configured: boolean;
 	password_configured: boolean;

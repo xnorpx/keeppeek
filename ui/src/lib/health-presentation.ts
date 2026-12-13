@@ -21,7 +21,7 @@ export type CameraDiagnosisEvidence = {
 	errors: number | null;
 	recordingGapStartMs: number | null;
 	retryEvidence: null;
-	credentialProbeAvailable: false;
+	credentialProbeAvailable: boolean;
 	canSuggestTcp: boolean;
 	reportingNormally: number;
 	otherUnhealthyCameras: number;
@@ -83,7 +83,7 @@ export function cameraDiagnosisEvidence(
 		errors: sumOptional(camera.streams, 'errors'),
 		recordingGapStartMs,
 		retryEvidence: null,
-		credentialProbeAvailable: false,
+		credentialProbeAvailable: true,
 		canSuggestTcp: camera.transport === 'udp' && camera.state === 'degraded' && currentDrops > 0,
 		reportingNormally: cameras.filter((candidate) => candidate.state === 'healthy').length,
 		otherUnhealthyCameras: cameras.filter(

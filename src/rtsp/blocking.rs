@@ -628,6 +628,28 @@ pub struct RtspVideoProbe {
     pub elapsed: Duration,
 }
 
+pub fn probe_rtsp_login(
+    rtsp_url: &str,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    let mut url = Url::parse(rtsp_url)?;
+    url.set_username("").ok();
+    url.set_password(None).ok();
+    let deadline = Instant::now() + timeout;
+    let _driver = BlockingRtsp::describe_with_shutdown_and_deadline(
+        url,
+        Credentials {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        },
+        Shutdown::new(),
+        Some(deadline),
+    )?;
+    Ok(())
+}
+
 pub fn probe_rtsp_video(
     rtsp_url: &str,
     username: &str,
