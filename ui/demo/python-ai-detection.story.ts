@@ -90,15 +90,15 @@ export function resolvePythonDetectorLaunchSpec(options: {
 }
 
 const pythonAiDetectionScript = [
-	'KeepPeek does not force one AI framework or GPU stack into your recorder.',
-	'[[beat:highlight-api]] Instead, it forwards encoded H.264 and H.265 streams over an open, MIT-licensed WebRTC API — so you can plug in whatever detector you want.',
-	'[[beat:run-detector]] Here is our simple Python reference example in examples/object_detection_service — just reference example code to show how the wire contract works, not a production detector. The example itself is licensed under AGPL-3.0-only, and Ultralytics YOLO carries its own upstream AGPL-3.0 or Enterprise license, so check those terms — or build your own service against KeepPeek’s MIT-licensed public API under whatever license fits you.',
-	'[[beat:log-published]] Launching with stream sub, model yolo11n.pt, and ptz-mode mimic subscribes to the sub-stream, decodes keyframes locally, publishes person and vehicle events back, and can even mimic or drive PTZ movement over the exact same WebRTC control channel — always bounded and explicitly stopped.',
-	'[[beat:open-events]] Switch to Events and those detections show up immediately with canonical thumbnails, confidence scores, and exact bounding boxes.',
-	'[[beat:open-detail]] Click any detection to inspect the frame and evidence metadata,',
-	'[[beat:open-in-keep]] or jump straight into Keep to watch the full recorded clip before and after that exact UTC moment.',
-	'[[beat:stop-detector]] Best of all, your AI work never slows down recording — if you stop your detector with Control-C, swap models, or move inference to another box, KeepPeek never drops a single frame.',
-	'[[beat:show-infographics]] Recording stays completely isolated at zero milliseconds of overhead, while bounded drop-oldest queues keep alert latency predictable. Use the Python reference example to see the protocol in action, then plug in any detector stack you choose.'
+	'KeepPeek does not force one AI stack into your recorder.',
+	'[[beat:highlight-api]] It forwards encoded H.264 and H.265 streams over an open, MIT-licensed WebRTC API so you can plug in any detector.',
+	'[[beat:run-detector]] Here is our Python reference example in examples/object_detection_service — reference example code showing the wire contract, not a production detector. The example is AGPL-3.0-only and Ultralytics YOLO carries its own AGPL-3.0 or Enterprise license, or you can build your own service against KeepPeek’s MIT-licensed public API under any license.',
+	'[[beat:log-published]] Running with stream sub, model yolo11n.pt, and ptz-mode mimic decodes keyframes locally, publishes person and vehicle events, and sends bounded PTZ mimic or live commands over the same WebRTC channel.',
+	'[[beat:open-events]] Switch to Events and detections appear with thumbnails, confidence scores, and bounding boxes.',
+	'[[beat:open-detail]] Click a card to inspect the evidence,',
+	'[[beat:open-in-keep]] or jump straight into Keep at that exact UTC moment.',
+	'[[beat:stop-detector]] Stop the detector with Control-C — KeepPeek recording never drops a single frame.',
+	'[[beat:show-infographics]] Recording stays isolated at zero milliseconds of overhead, while bounded drop-oldest queues keep alert latency predictable.'
 ].join(' ');
 
 const pythonAiDetectionCuts: readonly DemoEditorialCut[] = [

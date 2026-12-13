@@ -192,6 +192,35 @@ describe('Movie 1 hero multi-scene edit-list math and FFmpeg assembly', () => {
 		expect(clamped[0]!.startMs).toBe(0);
 		expect(clamped[0]!.endMs).toBe(12_000);
 
+		const extended = clampSceneClipsToProbedDurations(
+			[
+				{
+					id: 'seg-1',
+					label: 'Segment 1',
+					sourceAssetId: 'events.desktop.python-ai-detection',
+					beat: 'highlight-api',
+					startMs: 0,
+					endMs: 16_000,
+					transition: 'cut'
+				},
+				{
+					id: 'seg-2',
+					label: 'Segment 2',
+					sourceAssetId: 'events.desktop.python-ai-detection',
+					beat: 'show-infographics',
+					startMs: 16_000,
+					endMs: 92_000,
+					transition: 'xfade',
+					transitionDurationMs: 200
+				}
+			],
+			new Map([['events.desktop.python-ai-detection', 98_500]]),
+			(id) => `/assets/${id}.mp4`,
+			{ extendLastSceneToProbedDuration: true }
+		);
+		expect(extended[0]!.endMs).toBe(16_000);
+		expect(extended[1]!.endMs).toBe(98_500);
+
 		expect(() =>
 			clampSceneClipsToProbedDurations(singleScene, new Map(), (id) => `/assets/${id}.mp4`)
 		).toThrow('Missing probed source clip duration');

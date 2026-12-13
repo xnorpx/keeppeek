@@ -1,6 +1,6 @@
 # Upgrades and migrations
 
-This chapter covers upgrading KeepPeek across manual platform packages and `keeppeek-supervisor`, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; background auto-updating stays disabled by default (`[updates].mode = "notify"`), standalone installs replace binaries or images manually, and supervised installs (`keeppeek-supervisor`, `keeppeek-service.exe`, or opt-in `keeppeek-desktop --manage-local-server`) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host during Alpha qualification.
+This chapter covers upgrading KeepPeek across manual platform packages and `keeppeek-supervisor`, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; background auto-updating stays disabled by default (`[updates].mode = "notify"`), standalone installs replace binaries or images manually, and supervised installs (`keeppeek-supervisor`, `keeppeek-service.exe`, or opt-in `keeppeek-desktop --manage-local-server`) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-`1.0.0`.
 
 ## Pre-upgrade checklist
 

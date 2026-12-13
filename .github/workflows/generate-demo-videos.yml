@@ -95,6 +95,8 @@ jobs:
           DEMO_NARRATION_CACHE_DIR: .cache/narration
         run: |
           set +x
+          AZURE_SPEECH_REGION="$(printf '%s' "$AZURE_SPEECH_REGION" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          AZURE_SPEECH_RESOURCE_ID="$(printf '%s' "$AZURE_SPEECH_RESOURCE_ID" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           test -n "$AZURE_SPEECH_REGION"
           test -n "$AZURE_SPEECH_RESOURCE_ID"
           case "$AZURE_SPEECH_REGION" in
@@ -104,10 +106,11 @@ jobs:
           AZURE_SPEECH_AUTH_TOKEN="$(az account get-access-token \
             --resource https://cognitiveservices.azure.com \
             --query accessToken \
-            --output tsv)"
+            --output tsv | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          test -n "$AZURE_SPEECH_AUTH_TOKEN"
           echo "::add-mask::$AZURE_SPEECH_AUTH_TOKEN"
           echo "::add-mask::aad#${AZURE_SPEECH_RESOURCE_ID}#${AZURE_SPEECH_AUTH_TOKEN}"
-          export AZURE_SPEECH_AUTH_TOKEN
+          export AZURE_SPEECH_REGION AZURE_SPEECH_RESOURCE_ID AZURE_SPEECH_AUTH_TOKEN
           bun run demo:narrate:all
           unset AZURE_SPEECH_AUTH_TOKEN
 

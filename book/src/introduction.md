@@ -2,7 +2,7 @@
 
 KeepPeek lets you record IP cameras locally as standard MP4 files, watch low-latency multi-camera live walls, search events, and export verified clips—without vendor clouds, subscriptions, or bundled AI bloat. It runs natively on Linux, macOS, and Windows, and you can try it in 60 seconds with five built-in free public demo cameras even before connecting your own hardware.
 
-> **Alpha qualification:** KeepPeek is in **Alpha qualification** and is not yet production-ready. Active promotion evidence is tracked in [Alpha gate #145](https://github.com/xnorpx/keeppeek/issues/145); see [Release readiness and known limitations](./release-readiness.md) before relying on a build.
+> **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. See [Release readiness and known limitations](./release-readiness.md) before relying on a build.
 
 ## Product tour
 
@@ -75,7 +75,7 @@ Explore KeepPeek's core screens (captured reproducibly from the UI with CC-BY-4.
 |                                  | [Recording archive recovery](./recording-archive-recovery.md)           | Recover offline or incomplete recording archives, catalogs, state stores, HomeKit pairings, and guest share grants.  |
 | **Understanding & contributing** | [How KeepPeek works](./how-it-works.md)                                 | Trace runtime media/event paths, persistence boundaries, HTTP/WebRTC surfaces, and code entry points.                |
 |                                  | [Users and design choices](./users-and-design-choices.md)               | Review target users, brand/protocol support policy, architecture trade-offs, and product non-goals.                  |
-|                                  | [Release readiness and known limitations](./release-readiness.md)       | Check Alpha qualification criteria, supply-chain policy, soak checks, and known limitations.                         |
+|                                  | [Release readiness and known limitations](./release-readiness.md)       | Check pre-1.0.0 qualification criteria, supply-chain policy, soak checks, and known limitations.                     |
 |                                  | [Reporting bugs](./reporting-bugs.md)                                   | Capture logs (`/settings/logs`), diagnostics packages, bug-reporting grants, usage reporting, and issue evidence.    |
 |                                  | [Open source and licensing](./open-source-and-licensing.md)             | Review third-party credits and the AGPL server vs. MIT API licensing split.                                          |
 |                                  | [Contributing](./contributing.md)                                       | Follow repository checks, API contract rules, tooling policies, and pull request workflow.                           |

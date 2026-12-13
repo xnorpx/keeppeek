@@ -18,7 +18,7 @@ export const CAPTION_LINES_MAX = 2;
 const DEFAULT_CAPTION_PAUSE_BREAK_MS = 350;
 const azureSpeechVoicePattern = /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9:_-]+Neural$/;
 const sha256HexPattern = /^[a-f0-9]{64}$/;
-const attachedPunctuationPattern = /^[,.;:!?%)\]}]+$/;
+const attachedPunctuationPattern = /^(?:['’]s|[,.;:!?%)\]}])+$/u;
 const sentenceEndPattern = /[.!?]["')\]]*$/;
 
 export type DemoWordBoundary = ResolvedWordBoundary;

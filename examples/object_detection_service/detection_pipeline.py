@@ -448,6 +448,7 @@ def select_detections(
 
 
 Detect = Callable[[Image], list[Detection]]
+OnDetections = Callable[[Sequence[Detection], int], None]
 Publish = Callable[[pb.Event, int], Awaitable[None]]
 
 ENCODED_QUEUE_ITEMS = 4
@@ -468,6 +469,7 @@ class DetectionPipeline:
         inference_interval: timedelta,
         cooldown: timedelta,
         confidence_threshold: float,
+        on_detections: OnDetections | None = None,
     ) -> None:
         self._ffmpeg = ffmpeg
         self._detect = detect
@@ -476,6 +478,7 @@ class DetectionPipeline:
         self._inference_interval = inference_interval
         self._cooldown = cooldown
         self._confidence_threshold = confidence_threshold
+        self._on_detections = on_detections
         self.encoded_queue = BoundedLatestQueue[EncodedFrame](
             ENCODED_QUEUE_ITEMS, ENCODED_QUEUE_BYTES, lambda frame: len(frame.payload)
         )
@@ -573,6 +576,8 @@ class DetectionPipeline:
                 continue
             if frame.generation != self._generation:
                 continue
+            if detections and self._on_detections is not None:
+                self._on_detections(detections, frame.generation)
             selected = select_detections(
                 detections,
                 frame.timestamp,

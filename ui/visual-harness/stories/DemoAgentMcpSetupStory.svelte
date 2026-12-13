@@ -470,13 +470,13 @@
 						<pre
 							class="flex-1 overflow-auto rounded-sm border border-hairline bg-ground p-3 font-mono text-[11px] leading-5"
 							>{`+ [cameras."192.0.2.50"]
-+ name = "Front Door"
++ display_name = "Front Door"
 + backend = "reo-proto"
 + transport = "tcp"
 + username = "{secret:FRONT_CAM_USER}"
 + password = "{secret:FRONT_CAM_PASS}"
 + recording_mode = "event-boost"
-+ pre_record_seconds = 10`}</pre
++ event_pre_recording_duration_secs = 10`}</pre
 						>
 
 						<div class="flex items-center justify-between border-t border-hairline pt-3">

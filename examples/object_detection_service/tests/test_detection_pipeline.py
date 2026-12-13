@@ -4,6 +4,8 @@ import asyncio
 import math
 import os
 import subprocess
+import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -329,5 +331,64 @@ def test_inference_loop_recovers_after_detector_failure() -> None:
             await pipeline.stop()
 
         assert calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_on_detections_drops_stale_generation_after_reconnect() -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        started_first = asyncio.Event()
+        release_first = threading.Event()
+        received_second = asyncio.Event()
+        observed: list[tuple[int, int]] = []
+        calls = 0
+
+        def slow_first_detector(image: np.ndarray) -> list[Detection]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                loop.call_soon_threadsafe(started_first.set)
+                release_first.wait(timeout=2)
+            return fake_detection(image)
+
+        def on_detections(detections: Sequence[Detection], generation: int) -> None:
+            observed.append((generation, len(detections)))
+            if generation == 2:
+                received_second.set()
+
+        async def publish(_: pb.Event, __: int) -> None:
+            return None
+
+        pipeline = DetectionPipeline(
+            verify_ffmpeg(),
+            slow_first_detector,
+            "deterministic-fake",
+            publish,
+            timedelta(0),
+            timedelta(0),
+            0.5,
+            on_detections=on_detections,
+        )
+        pipeline.activate(1, "camera-1", "session-1", "sub")
+        pipeline.start()
+        image = np.zeros((2, 2, 3), dtype=np.uint8)
+        try:
+            pipeline.inference_queue.put_latest(
+                DecodedFrame(datetime(2026, 8, 29, tzinfo=UTC), image, 1)
+            )
+            await asyncio.wait_for(started_first.wait(), timeout=1)
+            pipeline.deactivate()
+            pipeline.activate(2, "camera-1", "session-2", "sub")
+            release_first.set()
+            pipeline.inference_queue.put_latest(
+                DecodedFrame(datetime(2026, 8, 29, 0, 0, 1, tzinfo=UTC), image, 2)
+            )
+            await asyncio.wait_for(received_second.wait(), timeout=1)
+        finally:
+            release_first.set()
+            await pipeline.stop()
+
+        assert observed == [(2, 1)]
 
     asyncio.run(scenario())

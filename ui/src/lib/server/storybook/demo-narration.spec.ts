@@ -213,5 +213,15 @@ Then, do that.
 		expect(
 			wrapCaptionPhrase('One two three four five six seven eight nine ten eleven', 25, 2)
 		).toEqual(['One two three four five', 'six seven eight nine ten', 'eleven']);
+
+		const possessiveVtt = createPhraseWrappedWebVtt(
+			[
+				{ text: 'KeepPeek', startMs: 0, durationMs: 250, textOffset: 0, boundaryType: 'word' },
+				{ text: '’s', startMs: 250, durationMs: 120, textOffset: 8, boundaryType: 'word' },
+				{ text: 'API.', startMs: 400, durationMs: 250, textOffset: 11, boundaryType: 'word' }
+			],
+			1_000
+		);
+		expect(possessiveVtt).toContain('KeepPeek’s API.');
 	});
 });

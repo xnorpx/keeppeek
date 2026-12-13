@@ -1,6 +1,6 @@
 # Users and design choices
 
-This page explains who KeepPeek is built for, how it decides which cameras and protocols to support, and the architectural trade-offs and non-goals behind the recorder. It records product rationale and intended boundaries; use the [feature guide](./feature-guide.md) for current screen availability, [How KeepPeek works](./how-it-works.md) for runtime behavior, and [release readiness](./release-readiness.md) for Alpha qualification limits.
+This page explains who KeepPeek is built for, how it decides which cameras and protocols to support, and the architectural trade-offs and non-goals behind the recorder. It records product rationale and intended boundaries; use the [feature guide](./feature-guide.md) for current screen availability, [How KeepPeek works](./how-it-works.md) for runtime behavior, and [release readiness](./release-readiness.md) for pre-`1.0.0` boundaries and known limitations.
 
 KeepPeek is a local-first network video recorder and WebRTC media gateway with a deliberately narrow center: ingest camera media, record it reliably as standard MP4, serve live and recorded streams, and provide a stable boundary for camera-native or external events. Inference frameworks, models, accelerators, and licensing change much faster than a recorder should, so KeepPeek exposes an open protocol instead of forcing one AI stack into every installation.
 

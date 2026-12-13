@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { overviewKeepPeekTourMovie } from '../demo/movies/overview-keeppeek-tour.movie';
+import { publicDemoWizardMovie, pythonAiDetectionMovie } from './render-flagship-movies';
 import type { DemoNarrationManifest } from '../src/lib/server/storybook/demo-narration';
 import { demoAssetId, type StoryScenarioMetadata } from '../src/lib/storybook/demo';
 import { demoScenarios } from '../visual-harness/demo-scenarios';
@@ -33,6 +34,10 @@ await Promise.all(
 );
 
 const storybookAssets = new Set(demoScenarios.map((scenario) => demoAssetId(scenario.metadata)));
+const realServerFlagshipConfigs = new Map<string, string>([
+	[publicDemoWizardMovie.assetId, 'playwright.public-demo-wizard.config.ts'],
+	[pythonAiDetectionMovie.assetId, 'playwright.python-ai-detection.config.ts']
+]);
 
 if (voiceLedOnly) {
 	await runAudioFirstStorybookPipeline();
@@ -87,15 +92,34 @@ async function runDirectoryNarrationPipeline(): Promise<void> {
 		]);
 		const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as DemoNarrationManifest;
 
-		// Re-record continuous Storybook scenarios against exact spoken beat timestamps so freeze stays 0 ms.
+		// Re-record continuous Storybook and real-server flagship scenarios against spoken beat timestamps.
+		const flagshipPlaywrightConfig = realServerFlagshipConfigs.get(assetId);
 		if (manifest.mode === 'continuous' && storybookAssets.has(assetId)) {
 			await runBunScript(
 				'scripts/render-story-demos.ts',
 				['--narration-manifest', manifestPath, assetId],
 				{ ...process.env, DEMO_OUTPUT_DIR: assetsDirectory }
 			);
+		} else if (manifest.mode === 'continuous' && flagshipPlaywrightConfig !== undefined) {
+			await runPlaywrightConfig(flagshipPlaywrightConfig, {
+				...process.env,
+				DEMO_OUTPUT_DIR: assetsDirectory,
+				DEMO_NARRATION_MANIFEST: manifestPath
+			});
 		}
-		await muxScenarioFromAssets(assetId, manifestPath);
+		if (flagshipPlaywrightConfig !== undefined) {
+			await runBunScript('scripts/render-flagship-movies.ts', [
+				'--assets-dir',
+				assetsDirectory,
+				'--silent-dir',
+				silentDirectory,
+				'--narration-manifest',
+				manifestPath,
+				assetId
+			]);
+		} else {
+			await muxScenarioFromAssets(assetId, manifestPath);
+		}
 	}
 
 	let renderedCount = metadataFiles.length;
@@ -179,6 +203,30 @@ async function muxScenarioFromAssets(assetId: string, manifestPath: string): Pro
 		rename(narratedCaptionsPath, sourceCaptionsPath),
 		rename(narratedPosterPath, sourcePosterPath)
 	]);
+}
+
+async function runPlaywrightConfig(
+	configPath: string,
+	environment: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+	await new Promise<void>((resolveProcess, rejectProcess) => {
+		const processHandle = spawn(
+			process.execPath,
+			['x', 'playwright', 'test', '--config', resolve(configPath)],
+			{
+				stdio: 'inherit',
+				env: environment
+			}
+		);
+		processHandle.on('error', rejectProcess);
+		processHandle.on('close', (exitCode) => {
+			if (exitCode !== 0) {
+				rejectProcess(new Error(`playwright (${configPath}) exited with code ${exitCode}`));
+				return;
+			}
+			resolveProcess();
+		});
+	});
 }
 
 async function runBunScript(

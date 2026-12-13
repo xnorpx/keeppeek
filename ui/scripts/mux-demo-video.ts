@@ -12,6 +12,7 @@ import {
 import {
 	assertH264AacVideo,
 	assertNarrationFreezeBudget,
+	computeContinuousFreezeDurationMs,
 	createEditedMovieMuxArgs,
 	createEditedMoviePlan,
 	createFfprobeDurationArgs,
@@ -136,7 +137,7 @@ async function muxContinuousVoiceLed(
 	};
 	const plan = createEditedMoviePlan(editOptions);
 	const audioDurationMs = narrationManifest.audio!.durationMs;
-	const freezeDurationMs = Math.max(0, audioDurationMs - plan.outputDurationMs);
+	const freezeDurationMs = computeContinuousFreezeDurationMs(plan, audioDurationMs);
 	assertNarrationFreezeBudget([{ freezeDurationMs }]);
 
 	const wordBoundaries = narrationManifest.wordBoundaries ?? [];

@@ -6,7 +6,8 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now keeppeek
 #
-# Place config.toml and owner-only secrets.toml (chmod 600) in /etc/keeppeek/.
+# Place config.toml and owner-only secrets.toml (chmod 600) in /var/lib/keeppeek/.
+# KeepPeek stores recordings, catalog databases, and thumbnails under /var/lib/keeppeek/storage/ by default.
 # To enable supervised A/B updates instead, run keeppeek-supervisor as ExecStart.
 
 [Unit]
@@ -19,15 +20,12 @@ Wants=network-online.target
 Type=simple
 User=keeppeek
 Group=keeppeek
-# Create /etc/keeppeek and /var/lib/keeppeek with owner-only permissions.
-ConfigurationDirectory=keeppeek
-ConfigurationDirectoryMode=0700
+# Create /var/lib/keeppeek with owner-only permissions for config, secrets, and storage.
 StateDirectory=keeppeek
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/keeppeek
-Environment=XDG_CONFIG_HOME=/var/lib/keeppeek
 # Disable the interactive terminal dashboard when running as a background service.
-ExecStart=/usr/local/bin/keeppeek --config /etc/keeppeek/config.toml --tui never
+ExecStart=/usr/local/bin/keeppeek --config /var/lib/keeppeek/config.toml --tui never
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -49,7 +47,7 @@ RestrictSUIDSGID=true
 CapabilityBoundingSet=
 AmbientCapabilities=
 # Allow atomic writes to config.toml, secrets.toml, recordings, and catalog databases.
-ReadWritePaths=/etc/keeppeek /var/lib/keeppeek
+ReadWritePaths=/var/lib/keeppeek
 
 [Install]
 WantedBy=multi-user.target

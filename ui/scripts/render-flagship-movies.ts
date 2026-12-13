@@ -20,6 +20,7 @@ import {
 import {
 	assertH264AacVideo,
 	assertNarrationFreezeBudget,
+	computeContinuousFreezeDurationMs,
 	createEditedMovieMuxArgs,
 	createEditedMoviePlan,
 	createFfprobeDurationArgs,
@@ -218,12 +219,13 @@ export function resolveFlagshipMovie(assetId: string): FlagshipMovieSpec {
 export function clampSceneClipsToProbedDurations(
 	scenes: readonly FlagshipSceneSpec[],
 	probedDurationByAssetId: ReadonlyMap<string, number>,
-	resolveVideoPath: (sourceAssetId: string) => string
+	resolveVideoPath: (sourceAssetId: string) => string,
+	options?: { readonly extendLastSceneToProbedDuration?: boolean }
 ): EditedMovieClip[] {
 	if (scenes.length === 0 || scenes.length > MAX_FLAGSHIP_SCENES) {
 		throw new Error(`Flagship movies require between 1 and ${MAX_FLAGSHIP_SCENES} scene clips`);
 	}
-	return scenes.map((scene) => {
+	return scenes.map((scene, index) => {
 		const probedMs = probedDurationByAssetId.get(scene.sourceAssetId);
 		if (probedMs === undefined || !Number.isInteger(probedMs) || probedMs <= 0) {
 			throw new Error(`Missing probed source clip duration for "${scene.sourceAssetId}"`);
@@ -231,7 +233,12 @@ export function clampSceneClipsToProbedDurations(
 		if (scene.endMs <= scene.startMs) {
 			throw new Error(`Scene "${scene.id}" endMs must exceed startMs`);
 		}
-		const requestedDurationMs = scene.endMs - scene.startMs;
+		const isLastScene = index === scenes.length - 1;
+		const effectiveEndMs =
+			options?.extendLastSceneToProbedDuration === true && isLastScene && probedMs > scene.endMs
+				? probedMs
+				: scene.endMs;
+		const requestedDurationMs = effectiveEndMs - scene.startMs;
 		const startMs = Math.min(scene.startMs, Math.max(0, probedMs - requestedDurationMs));
 		const endMs = Math.min(probedMs, startMs + requestedDurationMs);
 		if (endMs - startMs < MIN_SCENE_CLIP_DURATION_MS) {
@@ -589,8 +596,11 @@ async function assembleFlagshipMovie(
 		throw new Error(issues.map((issue) => `${issue.path} ${issue.message}`).join('; '));
 	}
 	const probedDurations = await probeSourceClipDurations(movie.scenes, options.assetsDir);
-	const clips = clampSceneClipsToProbedDurations(movie.scenes, probedDurations, (sourceAssetId) =>
-		join(options.assetsDir, `${sourceAssetId}.mp4`)
+	const clips = clampSceneClipsToProbedDurations(
+		movie.scenes,
+		probedDurations,
+		(sourceAssetId) => join(options.assetsDir, `${sourceAssetId}.mp4`),
+		{ extendLastSceneToProbedDuration: movie.kind === 'real-server' }
 	);
 	const loadedNarration = await loadOptionalManifest(movie, options);
 	const stem = join(options.assetsDir, movie.assetId);
@@ -620,9 +630,9 @@ async function assembleFlagshipMovie(
 
 		let freezeDurationMs = 0;
 		if (loadedNarration?.manifest.audio !== undefined) {
-			freezeDurationMs = Math.max(
-				0,
-				loadedNarration.manifest.audio.durationMs - bundle.plan.outputDurationMs
+			freezeDurationMs = computeContinuousFreezeDurationMs(
+				bundle.plan,
+				loadedNarration.manifest.audio.durationMs
 			);
 			assertNarrationFreezeBudget([{ freezeDurationMs }]);
 		}
@@ -752,5 +762,5 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-	void main();
+	await main();
 }

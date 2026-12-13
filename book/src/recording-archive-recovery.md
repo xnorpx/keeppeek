@@ -89,4 +89,4 @@ Startup reconciles narrow interrupted states automatically; it is **not** a full
 
 ## Record the recovery result
 
-Archive a recovery report capturing: exact KeepPeek build, OS/filesystem, source and destination layouts, backup timestamp, downtime window, commands run, verification checksums, tested pre- and post-backup recording intervals, interrupted-work tests, and any discrepancies. Representative recovery and sustained-operation evidence remains part of the [Alpha qualification matrix](./release-readiness.md).
+Archive a recovery report capturing: exact KeepPeek build, OS/filesystem, source and destination layouts, backup timestamp, downtime window, commands run, verification checksums, tested pre- and post-backup recording intervals, interrupted-work tests, and any discrepancies. Representative recovery and sustained-operation evidence remains part of the [pre-1.0.0 qualification matrix](./release-readiness.md).

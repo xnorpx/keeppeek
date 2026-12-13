@@ -78,7 +78,7 @@ jobs:
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
           rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build\.rs|build_support/|godzilla\.py|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
-          ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/ci\.yml)')"
+          ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|\.github/workflows/ci\.yml)')"
           container="$(has_match '^(Dockerfile|\.dockerignore)')"

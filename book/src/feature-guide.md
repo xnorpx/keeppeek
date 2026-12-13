@@ -1,6 +1,6 @@
 # Feature guide and navigation
 
-Use this directory to find the KeepPeek screen, Settings section, or integration path that owns any task. It also separates active runtime capabilities from unavailable or read-only controls so you never waste time hunting for an unimplemented toggle. KeepPeek is in [Alpha qualification](./release-readiness.md); a visible panel, design reference, or generated API type does not prove runtime support, and availability also depends on your role, camera grants, device capabilities, recording coverage, and browser codec support.
+Use this directory to find the KeepPeek screen, Settings section, or integration path that owns any task. It also separates active runtime capabilities from unavailable or read-only controls so you never waste time hunting for an unimplemented toggle. KeepPeek is [pre-`1.0.0`](./release-readiness.md), so the API and configuration can introduce breaking changes in minor releases; a visible panel, design reference, or generated API type does not prove runtime support, and availability also depends on your role, camera grants, device capabilities, recording coverage, and browser codec support.
 
 ## Screen and route directory
 

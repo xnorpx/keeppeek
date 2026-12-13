@@ -2,7 +2,7 @@
 
 Install KeepPeek on Linux, macOS, or Windows, verify your local recording storage, and light up a live camera wall in minutes. You can connect your own local IP cameras right away—or try five built-in free public demo cameras in 60 seconds with zero camera hardware. First-run setup requires **Administrator** access (granted automatically from trusted local networks by default).
 
-> **Alpha status:** KeepPeek is in Alpha qualification and is not yet production-ready. Track promotion evidence in the [Alpha gate](https://github.com/xnorpx/keeppeek/issues/145).
+> **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. Review [Release readiness and known limitations](./release-readiness.md) before deploying.
 
 ## Choose an installation path
 

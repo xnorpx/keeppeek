@@ -514,13 +514,21 @@ function buildEditedVideoFilters(
 	return { filters, outputLabel: currentLabel };
 }
 
+export function computeContinuousFreezeDurationMs(
+	plan: Pick<EditedMoviePlan, 'narrationDelayMs' | 'outputDurationMs'>,
+	audioDurationMs: number
+): number {
+	return Math.max(0, plan.narrationDelayMs + audioDurationMs - plan.outputDurationMs);
+}
+
 export function createEditedMovieMuxArgs(options: EditedMovieMuxOptions): string[] {
 	const setup = buildEditedVisualSegments(options);
 	const plan = createEditedMoviePlan(options);
 	const width = options.width ?? 1_920;
 	const height = options.height ?? 1_080;
+	const hasSlates = setup.segments.some((segment) => segment.kind !== 'clip');
 	const scaleFilter =
-		options.width !== undefined && options.height !== undefined
+		hasSlates || (options.width !== undefined && options.height !== undefined)
 			? `,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${DEFAULT_SLATE_COLOR},setsar=1`
 			: '';
 

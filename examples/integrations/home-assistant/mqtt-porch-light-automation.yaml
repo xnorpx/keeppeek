@@ -16,8 +16,7 @@ description: >-
   Turns on the front porch light when KeepPeek publishes a person detection
   event for the front door camera after sunset, deduplicated by
   (instance_id, event_id, revision).
-mode: queued
-max: 10
+mode: restart
 triggers:
   - trigger: mqtt
     topic: keeppeek/home-nvr/sources/192.0.2.10/events/person

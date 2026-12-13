@@ -81,7 +81,7 @@ Non-secret settings also accept `KEEPPEEK_URL`, `KEEPPEEK_SOURCE_ID`, `KEEPPEEK_
 
 ### 4. Start the detector against an online camera
 
-Find the camera's stable source ID in KeepPeek's Cameras UI. The source must be online and advertise a reliable-data H.264 or H.265 variant plus the `person` or `vehicle` event type.
+Find the camera's stable source ID in KeepPeek's Cameras UI. The source must be online and advertise an RTP H.264 or H.265 video variant plus the `person` or `vehicle` event type.
 
 macOS or Linux:
 
@@ -156,7 +156,7 @@ The service favors recent evidence over backlog:
 - encoded queue: `4` frames and `8 MiB`;
 - decoded/inference queue: `1` frame and `24 MiB`;
 - publication queue: `16` events and `16 KiB`;
-- single encoded frame: at most `8 MiB` and `256` protobuf fragments.
+- single encoded frame: at most `8 MiB` and `1024` RTP packets.
 
 When a limit is reached, the oldest queued work is dropped first. Only eligible keyframes are decoded, at most at the configured inference FPS. Session loss deactivates the pipeline immediately, clears all three queues and partial fragments, and discards results from the old session generation until a fresh authenticated session and subscription succeed.
 
@@ -167,7 +167,7 @@ When a limit is reached, the oldest queued work is dropped first. Only eligible 
 - **Missing capability:** Update and restart KeepPeek so it advertises `keeppeek.event-publication.v1`.
 - **Source unknown or offline:** Use the stable source ID shown in KeepPeek and wait for the camera's source session and video variants to come online.
 - **Subscription rejected:** Confirm the requested `main` or `sub` variant exists and uses H.264 or H.265, or pass `--stream auto` to pick KeepPeek's low variant.
-- **FFmpeg rejects a camera keyframe:** Check the camera codec and keyframe interval. Malformed AVCC/HVCC access units are discarded; stale delta frames are never queued.
+- **FFmpeg rejects a camera keyframe:** Check the camera codec and keyframe interval. Malformed RTP-reassembled Annex-B access units are discarded; stale delta frames are never queued.
 - **Model load fails:** KeepPeek media ingest, recording, live view, and playback continue unaffected. Check Ultralytics compatibility and weight licensing, then restart the service.
 
 ---

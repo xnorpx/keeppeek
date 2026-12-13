@@ -90,6 +90,7 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 			const doc = Bun.YAML.parse(source) as WorkflowDocument;
 			const triggers = doc.on && !Array.isArray(doc.on) ? doc.on : {};
 			const hasPullRequestTrigger = 'pull_request' in triggers;
+			const hasScheduleTrigger = 'schedule' in triggers;
 			const hasWorkflowRunTrigger = 'workflow_run' in triggers;
 
 			for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
@@ -113,6 +114,12 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 					expect(condition, `${fileName}:${jobId} must pin triggering_actor`).toContain(
 						"github.triggering_actor == 'xnorpx'"
 					);
+					if (hasScheduleTrigger && condition.includes("github.event_name == 'schedule'")) {
+						expect(
+							condition,
+							`${fileName}:${jobId} must restrict schedule runs to refs/heads/main`
+						).toContain("github.ref == 'refs/heads/main'");
+					}
 					if (
 						hasPullRequestTrigger &&
 						!condition.includes("github.event_name == 'push'") &&

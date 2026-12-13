@@ -1,8 +1,8 @@
 # Release readiness and known limitations
 
-This page defines KeepPeek's Alpha qualification bar, supply-chain and release checks, representative deployment evidence, soak criteria, and known current limitations. Use it before promoting or relying on a build; active evidence is tracked in [Alpha gate #145](https://github.com/xnorpx/keeppeek/issues/145), and later phases live on the [roadmap](https://github.com/xnorpx/keeppeek/issues/147).
+This page defines KeepPeek's pre-`1.0.0` qualification bar, supply-chain and release checks, representative deployment evidence, soak criteria, and known current limitations. Use it before promoting or relying on a build; active promotion evidence is tracked in [release gate #145](https://github.com/xnorpx/keeppeek/issues/145), and later milestones live on the [roadmap](https://github.com/xnorpx/keeppeek/issues/147).
 
-KeepPeek is in **Alpha qualification** (POC and MVP gates are complete). Closing Alpha implementation issues does not establish an early-adopter matrix or feature freeze, and passing automated tests alone does not certify production readiness.
+KeepPeek is **pre-`1.0.0`**, so the API and configuration can introduce breaking changes in minor releases. Closing individual tracking issues does not establish a feature freeze, and passing automated tests alone does not certify every host, disk, or camera combination.
 
 ## What automated validation proves
 
@@ -84,4 +84,4 @@ Record concrete results for the exact candidate build before signing off. Leave 
 | **Integrations and evidence** | Provider/broker outage and restart behavior, completed/failed/cancelled exports, and verified downloaded bytes.                          |
 | **Decision**                  | Open issues, workarounds, evidence location, and an explicit promote or reject decision.                                                 |
 
-Use [Upgrades and migrations](./upgrades-and-migrations.md) to plan version changes and [Reporting bugs](./reporting-bugs.md) for reproducible defects. This page does not close the Alpha gate, declare a feature freeze, or substitute for long-running deployment qualification.
+Use [Upgrades and migrations](./upgrades-and-migrations.md) to plan version changes and [Reporting bugs](./reporting-bugs.md) for reproducible defects. This page does not declare a `1.0.0` stability freeze or substitute for long-running deployment qualification.

@@ -9,6 +9,7 @@ import {
 	assertH264OnlyVideo,
 	assertNarrationFreezeBudget,
 	BROADCAST_VOICE_AUDIO_FILTER,
+	computeContinuousFreezeDurationMs,
 	createEditedMovieMuxArgs,
 	createEditedMoviePlan,
 	createFfprobeDurationArgs,
@@ -413,12 +414,36 @@ describe('demo video muxing', () => {
 		}
 	}, 60_000);
 
-	it('enforces the voice-led zero-freeze quality budget', () => {
+	it('enforces the voice-led zero-freeze quality budget including narrationDelayMs', () => {
+		expect(
+			computeContinuousFreezeDurationMs(
+				{ narrationDelayMs: 1_400, outputDurationMs: 10_000 },
+				8_600
+			)
+		).toBe(0);
+		expect(
+			computeContinuousFreezeDurationMs(
+				{ narrationDelayMs: 1_400, outputDurationMs: 10_000 },
+				9_000
+			)
+		).toBe(400);
 		expect(() =>
 			assertNarrationFreezeBudget([{ freezeDurationMs: 0 }, { freezeDurationMs: 200 }])
 		).not.toThrow();
 		expect(() =>
 			assertNarrationFreezeBudget([{ freezeDurationMs: 0 }, { freezeDurationMs: 201 }])
 		).toThrow('exceeds 200ms budget');
+	});
+
+	it('normalizes clip dimensions when slates are present even without explicit width or height', () => {
+		const args = createEditedMovieMuxArgs({
+			introSlate: { durationMs: 1_200 },
+			clips: [{ videoPath: 'capture.mp4', startMs: 0, endMs: 5_000 }],
+			narrationAudioPath: 'voice.wav',
+			outputPath: 'out.mp4'
+		});
+		const filterGraph = args[args.indexOf('-filter_complex') + 1]!;
+		expect(filterGraph).toContain('color=c=#090d16:s=1920x1080');
+		expect(filterGraph).toContain(',scale=1920:1080:force_original_aspect_ratio=decrease');
 	});
 });

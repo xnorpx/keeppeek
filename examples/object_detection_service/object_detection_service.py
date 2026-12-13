@@ -25,7 +25,6 @@ from detection_pipeline import (
     Detection,
     DetectionPipeline,
     EncodedFrame,
-    Image,
     ServiceError,
     UltralyticsDetector,
     fake_detection,
@@ -231,22 +230,6 @@ def validate_access_key(value: str) -> str:
     return str(parsed)
 
 
-def _wrap_detect_for_ptz(
-    detect: Detect,
-    loop: asyncio.AbstractEventLoop,
-    get_generation: Callable[[], int],
-    dispatch: Callable[[list[Detection], int], None],
-) -> Detect:
-    def wrapped(image: Image) -> list[Detection]:
-        observed_generation = get_generation()
-        detections = detect(image)
-        if detections:
-            loop.call_soon_threadsafe(dispatch, list(detections), observed_generation)
-        return detections
-
-    return wrapped
-
-
 async def _load_detector(config: ServiceConfig) -> tuple[Detect, str]:
     if config.detector == "fake":
         LOGGER.warning("using deterministic fake detector; this mode is only for tests and CI")
@@ -313,7 +296,6 @@ def _activate_pipeline(
 async def run_service(config: ServiceConfig) -> None:
     ffmpeg = verify_ffmpeg()
     access_key = load_access_key(config)
-    loop = asyncio.get_running_loop()
     ptz_tracker = PtzTracker(config.ptz)
     pipeline: DetectionPipeline | None = None
     active_client: KeepPeekClient | None = None
@@ -324,7 +306,7 @@ async def run_service(config: ServiceConfig) -> None:
         if pipeline is not None:
             pipeline.submit_frame(frame)
 
-    def dispatch_ptz(detections: list[Detection], observed_generation: int) -> None:
+    def dispatch_ptz(detections: Sequence[Detection], observed_generation: int) -> None:
         client = active_client
         if stopping or client is None or client.generation != observed_generation:
             return
@@ -340,8 +322,6 @@ async def run_service(config: ServiceConfig) -> None:
         # Do not initialize a model, which may download weights, until KeepPeek has accepted media.
         active_client = await _connect_client(config, access_key, generation, handle_frame)
         detect, model_name = await _load_detector(config)
-        if config.ptz.mode != "off":
-            detect = _wrap_detect_for_ptz(detect, loop, lambda: generation, dispatch_ptz)
         pipeline = DetectionPipeline(
             ffmpeg,
             detect,
@@ -350,6 +330,7 @@ async def run_service(config: ServiceConfig) -> None:
             timedelta(seconds=1 / config.inference_fps),
             timedelta(seconds=config.cooldown_seconds),
             config.confidence,
+            on_detections=dispatch_ptz if config.ptz.mode != "off" else None,
         )
         pipeline.start()
         _activate_pipeline(pipeline, active_client, generation)

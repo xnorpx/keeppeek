@@ -228,9 +228,11 @@
 							</p>
 							<pre class="mt-1.5 leading-5 text-text-muted"
 								>{`[cameras."driveway"]
-name = "Driveway"
+display_name = "Driveway"
 password = "{secret:DRIVEWAY_RTSP_PASS}"
-retention_days = 14`}</pre
+
+[storage.retention.cameras."driveway"]
+continuous_days = 14`}</pre
 							>
 						</div>
 
@@ -290,10 +292,11 @@ retention_days = 14`}</pre
 									>{`--- config.toml (rev-15)
 +++ config.toml (planned)
  [cameras."driveway"]
- name = "Driveway"
+ display_name = "Driveway"
  password = "{secret:DRIVEWAY_RTSP_PASS}"
--retention_days = 14
-+retention_days = 30`}</pre
+ [storage.retention.cameras."driveway"]
+-continuous_days = 14
++continuous_days = 30`}</pre
 								>
 
 								<p class="flex items-center gap-2 text-xs text-healthy">
