@@ -25,7 +25,7 @@ use crate::manifest::ComponentKind;
 use crate::version::{ReleaseVersion, SlotId};
 use crate::{
     ENV_ACTIVE_SLOT, ENV_ACTIVE_VERSION, ENV_COMPONENT, ENV_READY_FILE, ENV_STOP_FILE,
-    ENV_SUPERVISED, EXIT_CODE_RESTART_REQUESTED, ReadyMarker,
+    ENV_SUPERVISED, ENV_SUPERVISOR_ROOT, EXIT_CODE_RESTART_REQUESTED, ReadyMarker,
 };
 
 const MAX_READY_FILE_BYTES: u64 = 4096;
@@ -360,6 +360,15 @@ fn build_child_command(spec: &ChildSpawnSpec, ready_file: &Path, stop_file: &Pat
     let mut command = Command::new(&spec.binary_path);
     command.args(&spec.args);
     command.env(ENV_SUPERVISED, "1");
+    if let Some(root) = spec
+        .runtime_dir
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
+        command.env(ENV_SUPERVISOR_ROOT, root);
+    } else {
+        command.env_remove(ENV_SUPERVISOR_ROOT);
+    }
     command.env(ENV_COMPONENT, spec.component.as_str());
     command.env(ENV_READY_FILE, ready_file);
     command.env(ENV_STOP_FILE, stop_file);

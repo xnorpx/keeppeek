@@ -304,6 +304,7 @@ function privateValues(input: DiagnosticsBundleInput): DiagnosticPrivateValue[] 
 	add(input.health?.system.host_name, '[REDACTED_HOST]');
 	add(input.health?.system.process.executable, '[REDACTED_PATH]');
 	add(input.health?.system.process.working_directory, '[REDACTED_PATH]');
+	add(input.health?.system.config_file_path, '[REDACTED_PATH]');
 	for (const disk of input.health?.system.disks ?? []) {
 		add(disk.name, '[REDACTED_DISK]');
 		add(disk.mount_point, '[REDACTED_PATH]');

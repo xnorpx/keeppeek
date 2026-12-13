@@ -159,6 +159,10 @@ fn system() -> SystemHealth {
         networks: Vec::new(),
         disks: Vec::new(),
         temperatures: Vec::new(),
+        timezone_name: None,
+        timezone_offset_seconds: None,
+        config_file_path: None,
+        supervisor: None,
     }
 }
 

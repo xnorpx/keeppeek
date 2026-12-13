@@ -48,6 +48,7 @@ test-hikvision = { path = "crates/test-hikvision", version = "0.1.0" }
 test-tapo = { path = "crates/test-tapo", version = "0.1.0" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
   "std",
+  "clock",
 ] }
 dahua = { path = "crates/dahua", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
@@ -191,7 +192,9 @@ base64 = { version = "0.23.1" }
 bytes = { version = "1.12.1" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
   "std",
+  "clock",
 ] }
+iana-time-zone = { version = "0.1.65", default-features = false }
 chrono-tz = { package = "sad-chrono-tz", version = "0.11.1" }
 clap = { version = "4.6.6", default-features = false, features = [
   "std",

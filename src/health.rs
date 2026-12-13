@@ -6,9 +6,12 @@ use crate::{
     storage::{catalog::CatalogStats, demand::RecordingDemandHealth},
     webrtc::WebRtcHealth,
 };
+use chrono::{Local, Offset as _, Utc};
+use chrono_tz::Tz;
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
+    str::FromStr as _,
     time::{Duration, Instant},
 };
 use sysinfo::{
@@ -519,6 +522,70 @@ pub struct StorageHealth {
     pub(crate) demand: RecordingDemandHealth,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorChannelStatus {
+    Release,
+    Main,
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorModeStatus {
+    Notify,
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SupervisorUpdateStatus {
+    pub supervised: bool,
+    pub active_channel: Option<SupervisorChannelStatus>,
+    pub configured_channel: Option<SupervisorChannelStatus>,
+    pub update_mode: SupervisorModeStatus,
+    pub update_check_supported: bool,
+    pub update_check_unavailable_reason: Option<String>,
+    pub running_slot: Option<String>,
+    pub running_version: Option<String>,
+    pub pending_slot: Option<String>,
+    pub pending_version: Option<String>,
+    pub last_checked_unix_ms: Option<u64>,
+    pub allow_local: bool,
+    pub status_detail: Option<String>,
+}
+
+const MAX_TIMEZONE_NAME_BYTES: usize = 128;
+
+/// Resolves the host timezone name and current UTC offset in seconds.
+#[must_use]
+pub(crate) fn detect_system_timezone() -> (Option<String>, Option<i32>) {
+    let raw_name = iana_time_zone::get_timezone().ok().and_then(|name| {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_TIMEZONE_NAME_BYTES
+            || trimmed.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    });
+    let offset_seconds = raw_name
+        .as_deref()
+        .and_then(|name| Tz::from_str(name).ok())
+        .map_or_else(
+            || Local::now().offset().fix().local_minus_utc(),
+            |tz| {
+                Utc::now()
+                    .with_timezone(&tz)
+                    .offset()
+                    .fix()
+                    .local_minus_utc()
+            },
+        );
+    (raw_name, Some(offset_seconds))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemHealth {
     pub host_name: Option<String>,
@@ -540,6 +607,10 @@ pub struct SystemHealth {
     pub networks: Vec<NetworkHealth>,
     pub disks: Vec<DiskHealth>,
     pub temperatures: Vec<TemperatureHealth>,
+    pub timezone_name: Option<String>,
+    pub timezone_offset_seconds: Option<i32>,
+    pub config_file_path: Option<String>,
+    pub supervisor: Option<SupervisorUpdateStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -833,6 +904,7 @@ impl SystemMonitor {
             .collect::<Vec<_>>();
         temperatures.sort_unstable_by(|left, right| left.label.cmp(&right.label));
 
+        let (timezone_name, timezone_offset_seconds) = detect_system_timezone();
         let health = SystemHealth {
             host_name: self.metadata.host_name.clone(),
             os_name: self.metadata.os_name.clone(),
@@ -894,6 +966,10 @@ impl SystemMonitor {
             networks,
             disks,
             temperatures,
+            timezone_name,
+            timezone_offset_seconds,
+            config_file_path: None,
+            supervisor: None,
         };
         self.cached_snapshot = Some((cache_key, now, health.clone()));
         health
@@ -956,6 +1032,10 @@ impl SystemMonitor {
             networks: Vec::new(),
             disks: Vec::new(),
             temperatures: Vec::new(),
+            timezone_name: None,
+            timezone_offset_seconds: None,
+            config_file_path: None,
+            supervisor: None,
         }
     }
 

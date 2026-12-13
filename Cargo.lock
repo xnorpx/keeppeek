@@ -3483,6 +3483,7 @@ dependencies = [
  "h264-reader 0.9.0",
  "hdrhistogram",
  "hmac",
+ "iana-time-zone",
  "image",
  "include_dir",
  "ipnet",

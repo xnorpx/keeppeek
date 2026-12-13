@@ -8,9 +8,11 @@ import type {
 	LogBufferStats as ProtoLogBufferStats,
 	LoggingSettingsResult,
 	SanitizedRuntimeConfiguration,
-	ServerHealthSnapshot
+	ServerHealthSnapshot,
+	SupervisorStatusSnapshot
 } from './proto/webrtc_pb';
 import {
+	CheckForUpdatesSchema,
 	GetAccessKeySchema,
 	GetHealthSchema,
 	GetLoggingSettingsSchema,
@@ -26,6 +28,8 @@ import {
 	PreRecordingReason,
 	ServerCommandSchema,
 	SetLoggingFilterSchema,
+	SupervisorUpdateChannel as ProtoSupervisorUpdateChannel,
+	SupervisorUpdateMode as ProtoSupervisorUpdateMode,
 	UpdateRuntimeConfigurationSchema
 } from './proto/webrtc_pb';
 import type {
@@ -42,12 +46,22 @@ import type {
 	SettingsConfigUpdate,
 	SettingsConfigUpdateResponse,
 	StreamHealth,
-	StreamHealthDimensions
+	StreamHealthDimensions,
+	SupervisorUpdateChannel,
+	SupervisorUpdateMode,
+	SupervisorUpdateStatus,
+	UpdateCheckResult
 } from './types';
 import type { StorageWriteProbe } from './first-run';
 
-type SendRequest = (command: Request['command'], signal?: AbortSignal) => Promise<Ok['result']>;
+type SendRequest = (
+	command: Request['command'],
+	signal?: AbortSignal,
+	timeoutMs?: number
+) => Promise<Ok['result']>;
 type MapRecordingEvent = (event: ProtoEvent) => RecordingEvent;
+
+const updateCheckTimeoutMs = 35_000;
 
 export class SystemControlClient {
 	#healthInFlight: {
@@ -157,17 +171,63 @@ export class SystemControlClient {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'restart', value: create(RestartServerSchema) }
 		});
-		const result = await this.sendRequest({ case: 'serverCommand', value: command });
+		const result = await this.sendRequest(
+			{ case: 'serverCommand', value: command },
+			undefined,
+			updateCheckTimeoutMs
+		);
 		if (result.case !== 'restartResult' || !result.value.restarting) {
 			throw new Error('Server did not acknowledge the restart request.');
 		}
+	}
+
+	async checkForUpdates(channel?: 'release' | 'main'): Promise<UpdateCheckResult> {
+		const protoChannel =
+			channel === 'release'
+				? ProtoSupervisorUpdateChannel.RELEASE
+				: channel === 'main'
+					? ProtoSupervisorUpdateChannel.MAIN
+					: ProtoSupervisorUpdateChannel.UNSPECIFIED;
+		const command = create(ServerCommandSchema, {
+			action: {
+				case: 'checkForUpdates',
+				value: create(CheckForUpdatesSchema, { channel: protoChannel })
+			}
+		});
+		const result = await this.sendRequest(
+			{ case: 'serverCommand', value: command },
+			undefined,
+			updateCheckTimeoutMs
+		);
+		if (result.case !== 'checkForUpdatesResult') {
+			throw new Error('Server returned an unexpected update check response.');
+		}
+		const mappedChannel = supervisorChannel(result.value.channel);
+		return {
+			channel: mappedChannel === 'main' ? 'main' : 'release',
+			current_version: result.value.currentVersion,
+			not_modified: result.value.notModified,
+			compatible_tag: result.value.compatibleTag ?? null,
+			compatible_version: result.value.compatibleVersion ?? null,
+			signed_manifest_available: result.value.signedManifestAvailable,
+			standalone_binary_available: result.value.standaloneBinaryAvailable,
+			newer_major_version: result.value.newerMajorVersion ?? null,
+			requires_fresh_install: result.value.requiresFreshInstall,
+			checked_at_unix_ms: numeric(result.value.checkedAtUnixMs),
+			update_available: result.value.updateAvailable,
+			supervisor: result.value.supervisor ? supervisorStatus(result.value.supervisor) : null
+		};
 	}
 
 	async revealAccessKey(): Promise<string> {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'getAccessKey', value: create(GetAccessKeySchema) }
 		});
-		const result = await this.sendRequest({ case: 'serverCommand', value: command });
+		const result = await this.sendRequest(
+			{ case: 'serverCommand', value: command },
+			undefined,
+			updateCheckTimeoutMs
+		);
 		if (result.case !== 'accessKeyResult' || result.value.rotated || !result.value.accessKey) {
 			throw new Error('Server returned an unexpected access key response.');
 		}
@@ -178,7 +238,11 @@ export class SystemControlClient {
 		const command = create(ServerCommandSchema, {
 			action: { case: 'rotateAccessKey', value: create(RotateAccessKeySchema) }
 		});
-		const result = await this.sendRequest({ case: 'serverCommand', value: command });
+		const result = await this.sendRequest(
+			{ case: 'serverCommand', value: command },
+			undefined,
+			updateCheckTimeoutMs
+		);
 		if (result.case !== 'accessKeyResult' || !result.value.rotated || !result.value.accessKey) {
 			throw new Error('Server did not return the rotated access key.');
 		}
@@ -478,7 +542,11 @@ export function serverHealth(
 				current_celsius: temperature.currentCelsius ?? null,
 				max_celsius: temperature.maxCelsius ?? null,
 				critical_celsius: temperature.criticalCelsius ?? null
-			}))
+			})),
+			timezone_name: system.timezoneName ?? null,
+			timezone_offset_seconds: system.timezoneOffsetSeconds ?? null,
+			config_file_path: system.configFilePath ?? null,
+			supervisor: system.supervisor ? supervisorStatus(system.supervisor) : null
 		},
 		storage: {
 			medium_term_path: storage.mediumTermPath,
@@ -894,4 +962,34 @@ function optionalNumber(value: bigint | undefined): number | null {
 
 function optionalUndefinedNumber(value: bigint | undefined): number | undefined {
 	return value === undefined ? undefined : numeric(value);
+}
+
+function supervisorChannel(channel: ProtoSupervisorUpdateChannel): SupervisorUpdateChannel | null {
+	if (channel === ProtoSupervisorUpdateChannel.RELEASE) return 'release';
+	if (channel === ProtoSupervisorUpdateChannel.MAIN) return 'main';
+	if (channel === ProtoSupervisorUpdateChannel.LOCAL) return 'local';
+	return null;
+}
+
+function supervisorMode(mode: ProtoSupervisorUpdateMode): SupervisorUpdateMode {
+	return mode === ProtoSupervisorUpdateMode.AUTO ? 'auto' : 'notify';
+}
+
+function supervisorStatus(status: SupervisorStatusSnapshot): SupervisorUpdateStatus {
+	const configured = supervisorChannel(status.configuredChannel);
+	return {
+		supervised: status.supervised,
+		active_channel: supervisorChannel(status.activeChannel),
+		configured_channel: configured === 'release' || configured === 'main' ? configured : null,
+		update_mode: supervisorMode(status.updateMode),
+		update_check_supported: status.updateCheckSupported,
+		update_check_unavailable_reason: status.updateCheckUnavailableReason ?? null,
+		running_slot: status.runningSlot ?? null,
+		running_version: status.runningVersion ?? null,
+		pending_slot: status.pendingSlot ?? null,
+		pending_version: status.pendingVersion ?? null,
+		last_checked_unix_ms: optionalNumber(status.lastCheckedUnixMs),
+		allow_local: status.allowLocal,
+		status_detail: status.statusDetail ?? null
+	};
 }

@@ -1027,6 +1027,40 @@ export interface HealthIssue {
 	timeline_end_ms?: number | null;
 }
 
+export type SupervisorUpdateChannel = 'release' | 'main' | 'local';
+export type SupervisorUpdateMode = 'notify' | 'auto';
+
+export interface SupervisorUpdateStatus {
+	supervised: boolean;
+	active_channel: SupervisorUpdateChannel | null;
+	configured_channel: 'release' | 'main' | null;
+	update_mode: SupervisorUpdateMode;
+	update_check_supported: boolean;
+	update_check_unavailable_reason: string | null;
+	running_slot: string | null;
+	running_version: string | null;
+	pending_slot: string | null;
+	pending_version: string | null;
+	last_checked_unix_ms: number | null;
+	allow_local: boolean;
+	status_detail: string | null;
+}
+
+export interface UpdateCheckResult {
+	channel: 'release' | 'main';
+	current_version: string;
+	not_modified: boolean;
+	compatible_tag: string | null;
+	compatible_version: string | null;
+	signed_manifest_available: boolean;
+	standalone_binary_available: boolean;
+	newer_major_version: string | null;
+	requires_fresh_install: boolean;
+	checked_at_unix_ms: number;
+	update_available: boolean;
+	supervisor: SupervisorUpdateStatus | null;
+}
+
 export interface SystemHealth {
 	host_name: string | null;
 	os_name: string | null;
@@ -1047,6 +1081,10 @@ export interface SystemHealth {
 	networks: NetworkHealth[];
 	disks: DiskHealth[];
 	temperatures: TemperatureHealth[];
+	timezone_name?: string | null;
+	timezone_offset_seconds?: number | null;
+	config_file_path?: string | null;
+	supervisor?: SupervisorUpdateStatus | null;
 }
 
 export interface ProcessHealth {

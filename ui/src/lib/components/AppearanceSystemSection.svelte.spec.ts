@@ -1,0 +1,240 @@
+import { page } from 'vitest/browser';
+import { describe, expect, it, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+import { AppearanceState } from '$lib/appearance-state.svelte';
+import type { ServerHealthResponse, UpdateCheckResult } from '$lib/types';
+import '../../app.css';
+
+vi.mock('$lib/appearance-context', () => ({
+	useAppearanceState: () => new AppearanceState()
+}));
+
+import AppearanceSystemSection from './AppearanceSystemSection.svelte';
+
+function makeHealth(overrides: Partial<ServerHealthResponse['system']> = {}): ServerHealthResponse {
+	return {
+		status: 'healthy',
+		health_contract_version: 1,
+		generated_at_ms: 1_750_000_000_000,
+		uptime_seconds: 7_200,
+		version: '0.1.0',
+		totals: {
+			configured_cameras: 0,
+			connected_cameras: 0,
+			fresh_cameras: 0,
+			decodable_cameras: 0,
+			recording_requested_cameras: 0,
+			recording_cameras: 0,
+			unknown_cameras: 0,
+			configured_video_streams: 0,
+			connected_video_streams: 0,
+			fresh_video_streams: 0,
+			decodable_video_streams: 0,
+			recording_requested_video_streams: 0,
+			recording_video_streams: 0,
+			ingress_fps: 0,
+			ingress_bitrate_bps: 0,
+			frames: 0,
+			keyframes: 0,
+			drops: 0,
+			errors: 0,
+			reconnects: 0
+		},
+		system: {
+			host_name: 'nvr.local',
+			os_name: 'Linux',
+			os_version: 'Ubuntu 24.04',
+			kernel_version: '6.8',
+			architecture: 'x86_64',
+			system_uptime_seconds: 1000,
+			boot_time_seconds: 100,
+			logical_cores: 4,
+			physical_cores: 4,
+			cpu_brand: 'Test CPU',
+			system_cpu_percent: 10,
+			process: {
+				pid: 123,
+				name: 'keeppeek',
+				executable: '/opt/keeppeek/keeppeek',
+				working_directory: '/opt/keeppeek',
+				cpu_percent: 1,
+				cpu_capacity_percent: 1,
+				cpu_core_equivalents: 0.1,
+				resident_memory_bytes: 1024,
+				memory_capacity_percent: 1,
+				virtual_memory_bytes: 2048,
+				started_at_seconds: 100,
+				uptime_seconds: 7200,
+				tasks: 4,
+				read_bytes_per_second: 0,
+				write_bytes_per_second: 0,
+				total_read_bytes: 0,
+				total_written_bytes: 0
+			},
+			memory: {
+				total_bytes: 1024,
+				used_bytes: 512,
+				available_bytes: 512,
+				total_swap_bytes: 0,
+				used_swap_bytes: 0
+			},
+			load: { one_minute: 0, five_minutes: 0, fifteen_minutes: 0 },
+			cpus: [],
+			network_egress_bps: 0,
+			networks: [],
+			disks: [],
+			temperatures: [],
+			timezone_name: 'America/New_York',
+			timezone_offset_seconds: -18_000,
+			config_file_path: '/etc/keeppeek/config.toml',
+			supervisor: {
+				supervised: true,
+				active_channel: 'release',
+				configured_channel: 'release',
+				update_mode: 'notify',
+				update_check_supported: true,
+				update_check_unavailable_reason: null,
+				running_slot: 'release-0.1.0-0123456789abcdef',
+				running_version: '0.1.0',
+				pending_slot: null,
+				pending_version: null,
+				last_checked_unix_ms: null,
+				allow_local: false,
+				status_detail: null
+			},
+			...overrides
+		},
+		storage: {
+			medium_term_path: '/var/lib/keeppeek',
+			long_term_path: '/var/lib/keeppeek',
+			paths_are_same: true,
+			short_term_seconds: 60,
+			medium_term_seconds: 300,
+			flush_interval_seconds: 5,
+			write_buffer_bytes: 1024,
+			long_term_max_bytes: 10_000_000,
+			minimum_free_bytes: 1024,
+			maximum_used_percent: null,
+			warning_free_bytes: 1024,
+			critical_free_bytes: 512,
+			cleanup_hysteresis_gb: undefined,
+			cleanup_hysteresis_bytes: 0,
+			catalog_bytes: null,
+			catalog: null,
+			safety: null,
+			demand: { active_streams: 0, total_viewers: 0, leased_streams: 0, streams: [] }
+		} as unknown as ServerHealthResponse['storage'],
+		webrtc: {
+			active_sessions: 0,
+			adaptive_sessions: 0,
+			browser_sessions: 0,
+			browser_tracks: 0,
+			fixed_sessions: 0,
+			active_main: 0,
+			active_sub: 0,
+			requested_auto: 0,
+			requested_high: 0,
+			requested_low: 0,
+			estimated_bitrate_min_bps: null,
+			estimated_bitrate_avg_bps: null,
+			estimated_bitrate_max_bps: null,
+			source_bitrate_bps: 0,
+			published_frames: 0,
+			published_bytes: 0,
+			delivered_frames: 0,
+			written_frames: 0,
+			queue_capacity: 0,
+			queued_frames: 0,
+			queue_depth_max: 0,
+			queue_high_water: 0,
+			queue_drops: 0,
+			queue_discarded_frames: 0,
+			queue_recovery_drops: 0,
+			session_queues: [],
+			sources: []
+		},
+		cameras: [],
+		issues: []
+	};
+}
+
+describe('AppearanceSystemSection', () => {
+	it('renders server timezone, config path, active supervised channel, maintenance link, and triggers update checks', async () => {
+		const checkResult: UpdateCheckResult = {
+			channel: 'release',
+			current_version: '0.1.0',
+			not_modified: false,
+			compatible_tag: '0.1.2',
+			compatible_version: '0.1.2',
+			signed_manifest_available: true,
+			standalone_binary_available: true,
+			newer_major_version: null,
+			requires_fresh_install: false,
+			checked_at_unix_ms: 1_750_000_123_000,
+			update_available: true,
+			supervisor: null
+		};
+		const oncheckupdates = vi.fn(async () => checkResult);
+
+		const { container } = await render(AppearanceSystemSection, {
+			health: makeHealth(),
+			recordingMaintenanceSupported: true,
+			timeZoneOverride: 'America/New_York',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates
+		});
+
+		await expect.element(page.getByText('America/New_York (UTC-05:00)')).toBeVisible();
+		await expect.element(page.getByText('/etc/keeppeek/config.toml')).toBeVisible();
+		await expect.element(page.getByText('release (notify)')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Open maintenance' }))
+			.toHaveAttribute('href', '/recordings/maintenance');
+
+		expect(container.textContent).not.toContain('Clock preference');
+		expect(container.textContent).not.toContain('Week starts');
+		expect(container.textContent).not.toContain('Erase unavailable');
+		expect(container.textContent).not.toContain('Path unavailable');
+
+		const button = page.getByRole('button', { name: 'Check for updates' });
+		await expect.element(button).toBeEnabled();
+		await button.click();
+		expect(oncheckupdates).toHaveBeenCalledTimes(1);
+		await expect.element(page.getByText(/Update available on release:\s+0\.1\.2/)).toBeVisible();
+	});
+
+	it('renders standalone deployments honestly without stub disabled buttons', async () => {
+		const { container } = await render(AppearanceSystemSection, {
+			health: makeHealth({
+				supervisor: {
+					supervised: false,
+					active_channel: null,
+					configured_channel: null,
+					update_mode: 'notify',
+					update_check_supported: false,
+					update_check_unavailable_reason:
+						'Running as a standalone binary; supervisor update management is not active.',
+					running_slot: null,
+					running_version: null,
+					pending_slot: null,
+					pending_version: null,
+					last_checked_unix_ms: null,
+					allow_local: false,
+					status_detail:
+						'Running as a standalone binary; supervisor update management is not active.'
+				}
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn()
+		});
+
+		await expect.element(page.getByText('Standalone (unsupervised)')).toBeVisible();
+		await expect.element(page.getByText('Manual upgrades only')).toBeVisible();
+		expect(container.textContent).not.toContain('Update check unavailable');
+		expect(container.textContent).not.toContain('Erase unavailable');
+	});
+});
