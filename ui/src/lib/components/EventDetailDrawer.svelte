@@ -117,7 +117,9 @@
 			});
 			if (version !== retentionVersion) return;
 			retentionBookmark =
-				page.bookmarks.find((item) => item.eventId === eventId) ?? page.bookmarks[0] ?? null;
+				page.bookmarks.find((item) => item.eventId === eventId) ??
+				page.bookmarks.find((item) => item.startMs <= startMs && item.endMs >= endMs) ??
+				null;
 		} catch (cause) {
 			if (version !== retentionVersion) return;
 			retentionBookmark = null;

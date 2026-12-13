@@ -268,4 +268,37 @@ describe('EventDetailDrawer', () => {
 			expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull()
 		);
 	});
+
+	it('does not treat a partial-overlap bookmark for another event as protecting this event', async () => {
+		capabilityMock.bookmarksSupported = true;
+		const record = sampleRecord('event-b');
+		const partialOtherPin = {
+			id: 'pin-other-a',
+			sourceId: record.camera.id,
+			streamId: null,
+			startMs: record.event.start_time_ms - 1_000,
+			endMs: record.event.start_time_ms + 1_000,
+			eventId: 'event-a',
+			label: 'Other event pin',
+			note: '',
+			createdBy: 'local-administrator',
+			createdAtMs: record.event.start_time_ms,
+			protectedFiles: 1
+		};
+		clientMock.listRetentionBookmarks.mockResolvedValueOnce({
+			bookmarks: [partialOtherPin],
+			total: 1,
+			nextPageToken: '',
+			catalogProtectedFiles: 1
+		});
+
+		const { container } = await render(EventDetailDrawer, {
+			props: { record }
+		});
+
+		await vi.waitFor(() => expect(clientMock.listRetentionBookmarks).toHaveBeenCalledTimes(1));
+		expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull();
+		expect(container.querySelector('button[data-retention-pin-toggle="pin"]')).not.toBeNull();
+		expect(container.querySelector('button[data-retention-pin-toggle="unpin"]')).toBeNull();
+	});
 });
