@@ -2,7 +2,11 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { useAppearanceState } from '$lib/appearance-context';
-	import { appearanceSystemEvidence, type ThemePreference } from '$lib/appearance-system';
+	import {
+		appearanceSystemEvidence,
+		COLOR_SCHEME_OPTIONS,
+		type ThemePreference
+	} from '$lib/appearance-system';
 	import type { CameraCatalogInfo, ServerHealthResponse, UpdateCheckResult } from '$lib/types';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
@@ -114,6 +118,26 @@
 		{ value: 'light', label: 'Light' },
 		{ value: 'system', label: 'Match system' }
 	];
+	let activeColorSchemeLabel = $derived(
+		COLOR_SCHEME_OPTIONS.find((option) => option.id === appearance.colorScheme)?.label ??
+			'KeepPeek Paper'
+	);
+
+	function handleColorSchemeKeydown(event: KeyboardEvent, currentIndex: number): void {
+		const isNext = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+		const isPrevious = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
+		if (!isNext && !isPrevious) return;
+		event.preventDefault();
+		const count = COLOR_SCHEME_OPTIONS.length;
+		const nextIndex = isNext ? (currentIndex + 1) % count : (currentIndex - 1 + count) % count;
+		const nextOption = COLOR_SCHEME_OPTIONS[nextIndex];
+		if (!nextOption) return;
+		appearance.setColorScheme(nextOption.id);
+		const radiogroup = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+		radiogroup
+			?.querySelector<HTMLButtonElement>(`[data-color-scheme-option="${nextOption.id}"]`)
+			?.focus();
+	}
 	let channelDisplay = $derived(updateChannelDisplay());
 	let lastCheckedLabel = $derived(
 		formatCheckedAt(
@@ -174,8 +198,50 @@
 					{/each}
 				</div>
 				<p class="mt-2 text-xs text-text-faint">
-					Effective theme: {appearance.effectiveTheme}. Video surfaces stay dark in both themes.
+					Effective theme: {appearance.effectiveTheme} ({activeColorSchemeLabel}). Video surfaces
+					stay dark in all modes and schemes.
 				</p>
+			</div>
+
+			<div>
+				<p class="font-mono text-2xs tracking-caps text-text-faint">COLOR SCHEME</p>
+				<div class="mt-2 space-y-1.5" role="radiogroup" aria-label="Color scheme">
+					{#each COLOR_SCHEME_OPTIONS as scheme, index (scheme.id)}
+						{@const selected = appearance.colorScheme === scheme.id}
+						{@const swatch = scheme.swatches[appearance.effectiveTheme]}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={selected}
+							tabindex={selected ? 0 : -1}
+							data-color-scheme-option={scheme.id}
+							class="flex w-full items-center justify-between gap-3 rounded-sm border px-3 py-2 text-left transition-colors max-md:min-h-11 {selected
+								? 'border-primary bg-primary/10 text-text'
+								: 'border-hairline bg-raised text-text-muted hover:border-hairline-strong hover:text-text'}"
+							onclick={() => appearance.setColorScheme(scheme.id)}
+							onkeydown={(event) => handleColorSchemeKeydown(event, index)}
+						>
+							<span class="min-w-0">
+								<span class="block text-xs font-semibold text-text">{scheme.label}</span>
+								<span class="block truncate text-2xs text-text-faint">{scheme.description}</span>
+							</span>
+							<span class="flex shrink-0 items-center gap-1" aria-hidden="true">
+								<span
+									class="size-3.5 rounded-xs border border-hairline-strong"
+									style:background-color={swatch.ground}
+								></span>
+								<span
+									class="size-3.5 rounded-xs border border-hairline-strong"
+									style:background-color={swatch.surface}
+								></span>
+								<span
+									class="size-3.5 rounded-xs border border-hairline-strong"
+									style:background-color={swatch.primary}
+								></span>
+							</span>
+						</button>
+					{/each}
+				</div>
 			</div>
 
 			<dl class="divide-y divide-hairline border-y border-hairline text-xs">

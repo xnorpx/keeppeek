@@ -30,7 +30,7 @@ See [Recording and evidence](./recording-and-evidence.md#local-fourth-tier-archi
 - **Manual vs. automatic retention:** Automatic retention runs separately from manual deletion. Active manual claims exclude their recordings from automatic retention and new playback/export resolution until they reach a terminal state.
 - **Named storage volumes:** Deletion follows each recording's current catalog owner (including relocated recordings), requires the bound root to be online and writable, and blocks while readers or unfinished moves hold the object. Interrupted jobs retain capacity ownership until durable checkpoints finish.
 - **Active files (`.active`):** Startup preserves `.active` files and catalog rows in every root without assuming temporary names authorize deletion. Writers create `.active` files exclusively and fail rather than truncating or replacing an existing path.
-- **No side-effect removals:** Bookmarks do **not** protect footage from deletion, ready exports are **not** deleted when source recordings are removed, and unknown files are **never** automatically adopted or deleted.
+- **No side-effect removals:** Workflow bookmarks do **not** protect footage from deletion (only explicit retention pins created via `keeppeek.bookmarks.v1` / **Pin recording** keep overlapping finalized segments protected until unpinned), ready exports are **not** deleted when source recordings are removed, and unknown files are **never** automatically adopted or deleted.
 
 ## Plan-then-confirm recording deletion (`/recordings/maintenance`)
 

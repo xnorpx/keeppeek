@@ -43,6 +43,7 @@ mod read_cache;
 pub(crate) mod readers;
 pub(crate) mod relocation;
 pub mod retention;
+pub mod retention_bookmarks;
 pub mod workflow;
 
 // ponytail: Turso caches immutable Arc<PreparedProgram> per connection and mints a fresh
@@ -663,6 +664,9 @@ enum Command {
         protected: bool,
         reply: SyncSender<anyhow::Result<()>>,
     },
+    RetentionBookmark {
+        command: retention_bookmarks::Command,
+    },
     CountRetentionHeldRecordings {
         reply: SyncSender<anyhow::Result<u64>>,
     },
@@ -701,6 +705,10 @@ enum SearchCommand {
     Bookmarks {
         query: workflow::BookmarkQuery,
         reply: SyncSender<anyhow::Result<workflow::BookmarkPage>>,
+    },
+    RetentionBookmarks {
+        query: retention_bookmarks::RetentionBookmarkQuery,
+        reply: SyncSender<anyhow::Result<retention_bookmarks::RetentionBookmarkPage>>,
     },
     Metadata {
         query: EventMetadataQuery,
@@ -2721,6 +2729,13 @@ fn run_catalog(
                 }
                 let _ = reply.send(result);
             }
+            Command::RetentionBookmark { command } => {
+                let _ = pollster::block_on(retention_bookmarks::execute(
+                    &connection,
+                    command,
+                    read_cache,
+                ));
+            }
             Command::CountRetentionHeldRecordings { reply } => {
                 let _ = reply.send(pollster::block_on(count_retention_held_recordings(
                     &connection,
@@ -2809,6 +2824,12 @@ fn run_search_catalog(
             }
             SearchCommand::Bookmarks { query, reply } => {
                 let _ = reply.send(pollster::block_on(workflow::list_bookmarks(
+                    &connection,
+                    &query,
+                )));
+            }
+            SearchCommand::RetentionBookmarks { query, reply } => {
+                let _ = reply.send(pollster::block_on(retention_bookmarks::list(
                     &connection,
                     &query,
                 )));
@@ -3805,12 +3826,23 @@ async fn set_recording_protected(
     recording_id: &str,
     protected: bool,
 ) -> anyhow::Result<()> {
+    let keep_protected = if protected {
+        true
+    } else {
+        retention_bookmarks::has_overlapping_pin(connection, recording_id).await?
+    };
     connection
         .execute(
             "UPDATE recording_files
-             SET protected = ?1, cleanup_pending = CASE WHEN ?1 = 1 THEN 0 ELSE cleanup_pending END
-             WHERE id = ?2",
-            (i64::from(protected), recording_id),
+             SET manual_protected = ?1,
+                 protected = ?2,
+                 cleanup_pending = CASE WHEN ?2 = 1 THEN 0 ELSE cleanup_pending END
+             WHERE id = ?3",
+            (
+                i64::from(protected),
+                i64::from(keep_protected),
+                recording_id,
+            ),
         )
         .await?;
     Ok(())
@@ -4507,6 +4539,7 @@ async fn initialize_operational_schema(connection: &turso::Connection) -> anyhow
     maintenance::jobs::initialize(connection).await?;
     locations::initialize(connection).await?;
     retention::initialize(connection).await?;
+    retention_bookmarks::initialize(connection).await?;
     Ok(())
 }
 
@@ -4916,6 +4949,8 @@ async fn upsert_recording(
     connection: &turso::Connection,
     recording: CatalogRecording,
 ) -> anyhow::Result<()> {
+    let recording_id = recording.id.clone();
+    let finalized = recording.finalized;
     execute_cached(
         connection,
         UPSERT_RECORDING_SQL,
@@ -4933,6 +4968,9 @@ async fn upsert_recording(
         ],
     )
     .await?;
+    if finalized {
+        retention_bookmarks::protect_matching_recording(connection, &recording_id).await?;
+    }
     Ok(())
 }
 
@@ -5377,6 +5415,7 @@ async fn update_recording_path(
             if changed > 0 {
                 rebuild_recording_coverage(connection, recording_id).await?;
             }
+            retention_bookmarks::protect_matching_recording(connection, recording_id).await?;
         } else {
             connection
                 .execute(

@@ -172,6 +172,52 @@ ureq = "3.5.2"
             )
             assert godzilla.check_manifests(root) == []
 
+    def test_rejects_ffmpeg_and_libav_dependencies_across_sections_and_renames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                """
+[workspace.dependencies]
+media_wrap = { package = "ffmpeg-sidecar", version = "2" }
+
+[dependencies]
+ffmpeg = "0.3"
+ffmpeg_next = "7"
+ac-ffmpeg = "0.19"
+rsmpeg = "0.16"
+
+[dev-dependencies]
+ez_ffmpeg = "0.5"
+ffprobe = "0.4"
+
+[build-dependencies]
+ffmpeg-sys-next = "7"
+
+[target.'cfg(unix)'.dependencies]
+libavcodec-sys = "0.1"
+
+[patch.crates-io]
+sneaky = { package = "rusty_ffmpeg", path = "crates/sneaky" }
+""",
+                encoding="utf-8",
+            )
+            violations = godzilla.check_manifests(root)
+            messages = [v.message for v in violations]
+            assert len(violations) == 10, messages
+            for expected in (
+                "ffmpeg-sidecar",
+                "ffmpeg",
+                "ffmpeg-next",
+                "ac-ffmpeg",
+                "rsmpeg",
+                "ez-ffmpeg",
+                "ffprobe",
+                "ffmpeg-sys-next",
+                "libavcodec-sys",
+                "rusty-ffmpeg",
+            ):
+                assert any(f"'{expected}'" in msg for msg in messages), (expected, messages)
+
 
 class CargoMetadataPolicyTests(unittest.TestCase):
     def test_catches_transitive_tokio_through_normal_and_root_dev_deps(self) -> None:
@@ -192,6 +238,28 @@ class CargoMetadataPolicyTests(unittest.TestCase):
         messages = [v.message for v in violations]
         assert any("keeppeek -> rumqttc" in m for m in messages), messages
         assert any("keeppeek -> futures-util" in m for m in messages), messages
+
+    def test_catches_transitive_ffmpeg_dependencies(self) -> None:
+        metadata = _make_metadata(
+            packages=[
+                ("kp", "keeppeek"),
+                ("vh", "video-helper"),
+                ("fs", "ffmpeg-sys-next"),
+                ("mt", "media-tools"),
+                ("rs", "rsmpeg"),
+            ],
+            workspace_ids=["kp"],
+            edges={
+                "kp": [("vh", [None]), ("mt", ["dev"])],
+                "vh": [("fs", [None])],
+                "mt": [("rs", [None])],
+            },
+        )
+        violations = godzilla.check_metadata_document(metadata, "aarch64-apple-darwin")
+        messages = [v.message for v in violations]
+        assert len(violations) == 2, messages
+        assert any("keeppeek -> video-helper -> ffmpeg-sys-next" in m for m in messages), messages
+        assert any("keeppeek -> media-tools -> rsmpeg" in m for m in messages), messages
 
     def test_normal_dep_is_not_mislabeled_when_shorter_dev_path_shares_node(self) -> None:
         metadata = _make_metadata(
@@ -335,6 +403,40 @@ class RustSourcePolicyTests(unittest.TestCase):
         for prefix in godzilla.BANNED_CRATE_PREFIXES:
             ident = f"{prefix.replace('-', '_')}sample"
             assert godzilla._CANDIDATE_RE.search(f"{ident}::foo") is not None, ident
+        for sub in godzilla.BANNED_CRATE_SUBSTRINGS:
+            base = sub.replace("-", "_")
+            for ident in (base, f"{base}_next", f"rusty_{base}"):
+                assert godzilla._CANDIDATE_RE.search(f"{ident}::foo") is not None, ident
+
+    def test_rejects_ffmpeg_crate_imports_while_allowing_cli_literals_and_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "media.rs").write_text(
+                "struct Config { ffmpeg_binary: String }\n"
+                'fn probe() { let _ = std::process::Command::new("ffmpeg"); }\n'
+                "// ffmpeg_next::init() in a comment is allowed.\n"
+                "use ffmpeg_next::format;\n"
+                "use ac_ffmpeg::codec;\n"
+                "use rsmpeg::avcodec;\n"
+                "use libavcodec_sys::AVCodec;\n"
+                "extern crate rusty_ffmpeg;\n"
+                'fn run() { let _ = ::ffprobe::ffprobe("clip.mp4"); }\n',
+                encoding="utf-8",
+            )
+            violations = godzilla.check_rust_sources(
+                root,
+                turso_async_files=frozenset(),
+                tauri_async_files=frozenset(),
+            )
+            assert [(v.rule, v.location) for v in violations] == [
+                ("forbidden-runtime", "src/media.rs:4"),
+                ("forbidden-runtime", "src/media.rs:5"),
+                ("forbidden-runtime", "src/media.rs:6"),
+                ("forbidden-runtime", "src/media.rs:7"),
+                ("forbidden-runtime", "src/media.rs:8"),
+                ("forbidden-runtime", "src/media.rs:9"),
+            ], violations
 
     def test_rejects_async_runtime_leading_colons_braced_uses_and_task_items(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -2182,6 +2182,14 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   tag `66`) with `ok`, `method`, `failure_kind`, a redacted `summary`, and `elapsed_ms`. The
   request never accepts credentials, and responses and logs never expose saved passwords,
   usernames, or URL userinfo.
+- **Retention-protected bookmarks (`RetentionBookmarkCommand`, tag `41`, `Ok.retention_bookmark_result`, capability `keeppeek.bookmarks.v1`)**:
+  Requires `AccessRole::User` and enforces per-camera read access on `create`, `list`, and `delete`
+  (plus creator-or-Administrator ownership on `delete`). `create` validates bounded timestamps
+  (`0 <= start_ms <= end_ms`, span at most 366 days), camera existence, and catalog capacity, and
+  atomically marks overlapping finalized recordings protected (`recording_files.protected = 1`);
+  if any overlapping finalized recording is already claimed for cleanup/eviction, creation fails
+  without persisting an unprotected pin. `delete` removes the pin and clears protection on
+  overlapping recordings only when no remaining pin or manual protection covers them.
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).

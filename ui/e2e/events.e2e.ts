@@ -519,3 +519,44 @@ test('keeps mixed Event cards and detail usable at the authored mobile viewport'
 	await page.getByRole('button', { name: 'Close event detail', exact: true }).click();
 	await expect(page.locator('[data-event-card]')).toHaveCount(5);
 });
+
+test('pins and unpins a retention-protected recording from Event detail across reloads', async ({
+	page
+}) => {
+	await mockEvents(page, [], {
+		capabilityIds: ['keeppeek.bookmarks.v1', 'keeppeek.media-export.v1']
+	});
+	await page.goto(`/events?date=${eventDate}&event=person-high&eventCamera=front-door`);
+
+	const detail = page.getByRole('complementary', { name: 'Event detail' });
+	await expect(detail).toBeVisible();
+	const pinButton = detail.getByRole('button', { name: 'Protect recording from retention' });
+	await expect(pinButton).toBeVisible();
+	await expect(pinButton).toContainText('Pin recording');
+	await pinButton.click();
+
+	await expect(detail.locator('[data-retention-pin-status="protected"]')).toContainText(
+		'Protected from retention'
+	);
+	const unpinButton = detail.getByRole('button', { name: 'Remove retention protection' });
+	await expect(unpinButton).toBeVisible();
+	await expect(unpinButton).toContainText('Unpin recording');
+
+	await page.reload();
+	const reloadedDetail = page.getByRole('complementary', { name: 'Event detail' });
+	await expect(reloadedDetail.locator('[data-retention-pin-status="protected"]')).toContainText(
+		'Protected from retention'
+	);
+
+	await reloadedDetail.getByRole('button', { name: 'Remove retention protection' }).click();
+	await expect(reloadedDetail.locator('[data-retention-pin-status="protected"]')).toHaveCount(0);
+	const repinButton = reloadedDetail.getByRole('button', {
+		name: 'Protect recording from retention'
+	});
+	await expect(repinButton).toBeEnabled();
+	await expect(repinButton).toContainText('Pin recording');
+	await repinButton.click();
+	await expect(reloadedDetail.locator('[data-retention-pin-status="protected"]')).toContainText(
+		'Protected from retention'
+	);
+});

@@ -2868,6 +2868,74 @@ mod tests {
     }
 
     #[test]
+    fn retention_bookmarks_skip_pinned_segments_during_capacity_cleanup_until_unpinned() {
+        let mut config = storage_config("storage-safety-retention-bookmarks");
+        let root = config.long_term_path.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let catalog = RecordingCatalog::open(&config.recording_catalog_path).unwrap();
+        let handle = catalog.handle();
+        let pinned = root.join("pinned.mp4");
+        let unpinned = root.join("unpinned.mp4");
+        insert_cleanup_recording(&handle, "pinned", &pinned, 1_000, 32);
+        insert_cleanup_recording(&handle, "unpinned", &unpinned, 2_000, 32);
+        let pin = handle
+            .create_retention_bookmark(
+                crate::storage::catalog::retention_bookmarks::CreateRetentionBookmarkInput {
+                    source_id: "front".to_owned(),
+                    stream_id: None,
+                    start_ms: 1_000,
+                    end_ms: 1_500,
+                    event_id: None,
+                    label: "Keep".to_owned(),
+                    note: String::new(),
+                    created_by: "admin".to_owned(),
+                },
+            )
+            .unwrap();
+        assert_eq!(pin.protected_files, 1);
+        assert_eq!(handle.stats().unwrap().protected_files, 1);
+        config.long_term_max_bytes = 16;
+        let worker = WriterWorker::new(
+            config,
+            RecordingDemand::new(Duration::ZERO),
+            Some(handle.clone()),
+        );
+
+        worker.enforce_storage_limit_with_capacity(
+            StorageCleanupTrigger::Startup,
+            FilesystemCapacity {
+                total_bytes: 1_000,
+                available_bytes: 100,
+                keeppeek_bytes: 0,
+            },
+        );
+
+        assert!(pinned.exists());
+        assert!(!unpinned.exists());
+
+        handle
+            .delete_retention_bookmark(&pin.id, "admin", true, None)
+            .unwrap();
+        assert_eq!(handle.stats().unwrap().protected_files, 0);
+
+        worker.enforce_storage_limit_with_capacity(
+            StorageCleanupTrigger::Startup,
+            FilesystemCapacity {
+                total_bytes: 1_000,
+                available_bytes: 100,
+                keeppeek_bytes: 0,
+            },
+        );
+        assert!(!pinned.exists());
+
+        drop(worker);
+        drop(handle);
+        catalog.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cleanup_delete_failure_is_actionable_and_capacity_recovery_resumes_recording() {
         let mut config = storage_config("storage-safety-delete-failure");
         let root = config.long_term_path.clone();

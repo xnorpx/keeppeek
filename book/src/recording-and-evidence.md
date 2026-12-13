@@ -126,7 +126,7 @@ To share a completed export or recording range externally without creating a Kee
 
 ## Events search and Activity analytics
 
-For searching events with boolean expressions and hybrid semantic ranking, managing per-identity review states and bookmarks, and viewing bounded temporal summaries on `/activity`, see [Events and activity analytics](./events-and-activity.md).
+For searching events with boolean expressions and hybrid semantic ranking, managing per-identity review states, bookmarks, and retention pins, and viewing bounded temporal summaries on `/activity`, see [Events and activity analytics](./events-and-activity.md).
 
 ## Camera recording policies and pre-recording
 

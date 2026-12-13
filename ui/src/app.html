@@ -47,6 +47,7 @@
 					document.documentElement.classList.add('dark');
 					document.documentElement.dataset.theme = 'dark';
 					document.documentElement.dataset.themePreference = 'dark';
+					document.documentElement.dataset.colorScheme = 'paper';
 				} else {
 					try {
 						const stored = localStorage.getItem('keeppeek-theme');
@@ -57,13 +58,23 @@
 									? 'dark'
 									: 'light'
 								: preference;
+						const storedScheme = localStorage.getItem('keeppeek-color-scheme');
+						const scheme =
+							storedScheme === 'neutral' ||
+							storedScheme === 'slate' ||
+							storedScheme === 'forest' ||
+							storedScheme === 'high-contrast'
+								? storedScheme
+								: 'paper';
 						document.documentElement.classList.toggle('dark', theme === 'dark');
 						document.documentElement.dataset.theme = theme;
 						document.documentElement.dataset.themePreference = preference;
+						document.documentElement.dataset.colorScheme = scheme;
 					} catch {
 						document.documentElement.classList.add('dark');
 						document.documentElement.dataset.theme = 'dark';
 						document.documentElement.dataset.themePreference = 'dark';
+						document.documentElement.dataset.colorScheme = 'paper';
 					}
 					const verifying =
 						window.location.hash.split('?')[0] === '#verify-administrator' ||

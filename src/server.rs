@@ -139,6 +139,7 @@ mod recorded_audio_settings_tests;
 pub(crate) mod recording_coverage;
 mod recording_maintenance;
 mod reporting;
+mod retention_bookmarks;
 mod stored_encoding;
 mod stored_playback;
 mod stored_read;
@@ -543,7 +544,8 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
             | control_request::Command::StoredMediaCommand(_)
             | control_request::Command::EventWorkflowCommand(_)
             | control_request::Command::RecordingCoverageCommand(_)
-            | control_request::Command::PeekLayoutCommand(_),
+            | control_request::Command::PeekLayoutCommand(_)
+            | control_request::Command::RetentionBookmarkCommand(_),
         ) => AccessRole::User,
         Some(
             control_request::Command::CameraAccessCommand(_)
@@ -588,6 +590,7 @@ const fn access_operation(command: Option<&control_request::Command>) -> &'stati
         Some(control_request::Command::PeekLayoutCommand(_)) => "peek_layout",
         Some(control_request::Command::CameraAccessCommand(_)) => "camera_access",
         Some(control_request::Command::MqttIntegrationCommand(_)) => "mqtt_integration",
+        Some(control_request::Command::RetentionBookmarkCommand(_)) => "retention_bookmarks",
         None => "missing_command",
     }
 }
@@ -985,6 +988,9 @@ impl ControlRequestHandler for ServerControlHandler {
                     }
                     Some(control_request::Command::EventWorkflowCommand(command)) => {
                         event_workflow::dispatch(&self.state, &principal, command).map(Some)
+                    }
+                    Some(control_request::Command::RetentionBookmarkCommand(command)) => {
+                        retention_bookmarks::dispatch(&self.state, &principal, command).map(Some)
                     }
                     Some(control_request::Command::RecordingMaintenanceCommand(command)) => {
                         recording_maintenance::dispatch(self, session_id, &principal, command)
@@ -1605,6 +1611,7 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
     if state.catalog.is_some() {
         capability_ids.push(stored_frame_step::CAPABILITY_ID.to_owned());
         capability_ids.push(timelapse::CAPABILITY_ID.to_owned());
+        capability_ids.push(retention_bookmarks::CAPABILITY_ID.to_owned());
         if state.timelapse.encoder_available() {
             capability_ids.push(timelapse::EXPORT_CAPABILITY_ID.to_owned());
         }
