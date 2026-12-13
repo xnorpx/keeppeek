@@ -553,6 +553,13 @@ fn proto_system_health(system: crate::health::SystemHealth) -> proto::SystemHeal
                 critical_celsius: temperature.critical_celsius,
             })
             .collect(),
+        timezone_name: system.timezone_name,
+        timezone_offset_seconds: system.timezone_offset_seconds,
+        config_file_path: system.config_file_path,
+        supervisor: system
+            .supervisor
+            .as_ref()
+            .map(super::supervisor_updates::proto_supervisor_status),
     }
 }
 

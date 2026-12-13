@@ -165,6 +165,7 @@ mod storage_archive;
 mod storage_volumes;
 mod stored_frame_step;
 mod stored_media;
+mod supervisor_updates;
 mod talkback;
 mod timelapse;
 #[cfg(test)]
@@ -3677,6 +3678,16 @@ impl ServerControlHandler {
                     principal,
                     classification,
                     command,
+                )?,
+                Box::new(|| {}),
+            )),
+            Some(server_command::Action::CheckForUpdates(request)) => Ok((
+                supervisor_updates::dispatch_check_for_updates(
+                    &self.state,
+                    principal,
+                    classification,
+                    &request,
+                    now_ms,
                 )?,
                 Box::new(|| {}),
             )),
@@ -9733,6 +9744,7 @@ pub struct ServerState {
     notifications: Option<NotificationHandle>,
     cloud_notifications: Option<crate::notifications::cloud::CloudSignalRuntime>,
     event_forwarder: Option<EventForwarderHandle>,
+    supervisor_runtime: supervisor_updates::SupervisorRuntime,
     capabilities_revision: Arc<AtomicU64>,
     homekit: Option<HomeKitHandle>,
     started_at: Instant,
@@ -9998,6 +10010,9 @@ impl ServerState {
             notifications: None,
             cloud_notifications: None,
             event_forwarder: None,
+            supervisor_runtime: supervisor_updates::SupervisorRuntime::from_env_and_config(
+                &config.updates,
+            ),
             capabilities_revision: Arc::new(AtomicU64::new(2)),
             homekit: None,
             started_at: Instant::now(),
@@ -10067,6 +10082,8 @@ impl ServerState {
         );
         let _ = std::fs::remove_dir_all(&storage.long_term_path);
         state.export_history_path = None;
+        state.supervisor_runtime =
+            supervisor_updates::SupervisorRuntime::standalone(&config.updates);
         state
     }
 
@@ -10731,6 +10748,15 @@ fn normalize_catalog_codec(codec: &str) -> String {
 impl ServerState {
     pub fn with_camera_config_path(mut self, config_path: PathBuf) -> Self {
         self.camera_config_path = Some(config_path);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_supervisor_runtime(
+        mut self,
+        supervisor_runtime: supervisor_updates::SupervisorRuntime,
+    ) -> Self {
+        self.supervisor_runtime = supervisor_runtime;
         self
     }
 
@@ -13223,7 +13249,7 @@ fn collect_server_health(
     history_mode: HealthHistoryMode,
 ) -> (ServerHealthResponse, bool) {
     let uptime_seconds = state.started_at.elapsed().as_secs();
-    let system = {
+    let mut system = {
         let mut monitor = state
             .system
             .lock()
@@ -13233,6 +13259,11 @@ fn collect_server_health(
             HealthHistoryMode::LiveOnly => monitor.live_snapshot(),
         }
     };
+    if history_mode == HealthHistoryMode::Full {
+        system.config_file_path =
+            supervisor_updates::sanitized_config_file_path(state.camera_config_path.as_deref());
+        system.supervisor = Some(state.supervisor_runtime.status());
+    }
     let HealthAcquisition {
         lifecycle,
         operational_events,
@@ -16081,7 +16112,7 @@ mod tests {
         }
     }
 
-    fn secured_test_state() -> ServerState {
+    pub(super) fn secured_test_state() -> ServerState {
         let mut state = ServerState::empty();
         let access_key = AccessKey::parse("550e8400-e29b-41d4-a716-446655440000").unwrap();
         state.access_key = Arc::new(RwLock::new(access_key));

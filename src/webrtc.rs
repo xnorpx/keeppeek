@@ -5797,6 +5797,12 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
             command.action.as_ref(),
             Some(crate::api::proto::mqtt_integration_command::Action::Test(_))
         ),
+        Some(crate::api::proto::request::Command::ServerCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(crate::api::proto::server_command::Action::CheckForUpdates(
+                _
+            ))
+        ),
         _ => false,
     }
 }
@@ -9060,6 +9066,19 @@ mod tests {
                 )),
             }));
         }
+    }
+
+    #[test]
+    fn server_check_for_updates_runs_as_background_control_request() {
+        use crate::api::proto::{
+            CheckForUpdates, Request, ServerCommand, request, server_command::Action,
+        };
+        assert!(is_background_control_request(&Request {
+            request_id: 31,
+            command: Some(request::Command::ServerCommand(ServerCommand {
+                action: Some(Action::CheckForUpdates(CheckForUpdates::default())),
+            })),
+        }));
     }
 
     #[test]

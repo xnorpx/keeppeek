@@ -339,7 +339,8 @@ import type {
 	ServerHealthResponse,
 	ServerLogEntry,
 	SettingsConfigUpdate,
-	SettingsConfigUpdateResponse
+	SettingsConfigUpdateResponse,
+	UpdateCheckResult
 } from './types';
 import type { StorageWriteProbe } from './first-run';
 
@@ -871,7 +872,8 @@ export class ControlClient {
 	);
 	#backups = new BackupHttpClient(() => this.#accessKey ?? null);
 	#system = new SystemControlClient(
-		(command, signal) => this.request(command, controlTimeoutMs, { signal }),
+		(command, signal, timeoutMs) =>
+			this.request(command, timeoutMs ?? controlTimeoutMs, { signal }),
 		(event) => recordingEvent(event, new Map<string, ChunkAccumulator>(), () => {})
 	);
 	#stateStore = new ControlClientStateStore((command) => this.request(command));
@@ -2803,6 +2805,10 @@ export class ControlClient {
 
 	async restartServer(): Promise<void> {
 		return this.#system.restartServer();
+	}
+
+	async checkForUpdates(channel?: 'release' | 'main'): Promise<UpdateCheckResult> {
+		return this.#system.checkForUpdates(channel);
 	}
 
 	async revealAccessKey(): Promise<string> {

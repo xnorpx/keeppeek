@@ -3556,6 +3556,7 @@ dependencies = [
  "hap-video",
  "hdrhistogram",
  "hmac",
+ "iana-time-zone",
  "image",
  "include_dir",
  "ipnet",

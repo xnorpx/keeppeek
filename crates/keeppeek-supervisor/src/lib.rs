@@ -22,8 +22,10 @@ pub mod version;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use version::{ReleaseVersion, SlotId};
 
 /// Exit code returned by a supervised child to request a clean supervisor restart.
 ///
@@ -33,6 +35,9 @@ pub const EXIT_CODE_RESTART_REQUESTED: u8 = 75;
 
 /// Environment variable set to `"1"` when a child process runs under a supervisor.
 pub const ENV_SUPERVISED: &str = "KEEPPEEK_SUPERVISED";
+
+/// Environment variable naming the supervisor root directory for the current child process.
+pub const ENV_SUPERVISOR_ROOT: &str = "KEEPPEEK_SUPERVISOR_ROOT";
 
 /// Environment variable naming the readiness marker file written by a child process.
 pub const ENV_READY_FILE: &str = "KEEPPEEK_SUPERVISOR_READY_FILE";
@@ -66,6 +71,39 @@ pub fn is_supervised_process() -> bool {
     std::env::var(ENV_SUPERVISED)
         .map(|value| value.trim() == "1")
         .unwrap_or(false)
+}
+
+/// Returns the supervisor root directory from environment variables when supervised.
+#[must_use]
+pub fn supervisor_root_from_env() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os(ENV_SUPERVISOR_ROOT).filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(root));
+    }
+    let sentinel = std::env::var_os(ENV_READY_FILE)
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os(ENV_STOP_FILE).filter(|value| !value.is_empty()))?;
+    let runtime_dir = Path::new(&sentinel).parent()?;
+    if runtime_dir.file_name().and_then(|name| name.to_str()) != Some("runtime") {
+        return None;
+    }
+    runtime_dir
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
+/// Returns the active [`SlotId`] passed to the child process, if present and valid.
+#[must_use]
+pub fn active_slot_from_env() -> Option<SlotId> {
+    let raw = std::env::var(ENV_ACTIVE_SLOT).ok()?;
+    SlotId::from_str(raw.trim()).ok()
+}
+
+/// Returns the active [`ReleaseVersion`] passed to the child process, if present and valid.
+#[must_use]
+pub fn active_version_from_env() -> Option<ReleaseVersion> {
+    let raw = std::env::var(ENV_ACTIVE_VERSION).ok()?;
+    ReleaseVersion::from_str(raw.trim()).ok()
 }
 
 /// Returns the stop sentinel path configured for the current child process, if any.

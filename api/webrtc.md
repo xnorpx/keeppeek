@@ -2178,3 +2178,14 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).
+- **System metadata & supervisor updates (`SystemHealthSnapshot` tags `20..23`, `ServerCommand.check_for_updates` tag `14`)**:
+  - `SystemHealthSnapshot` includes additive server metadata: `timezone_name` (host IANA zone when
+    known), `timezone_offset_seconds` (current UTC offset in seconds), `config_file_path`
+    (sanitized active `config.toml` path), and `supervisor` (`SupervisorStatusSnapshot` reporting
+    supervised vs standalone mode, active/configured channel, `[updates].mode`, running/pending
+    slot versions, last check timestamp, and update-check availability). Non-admin MCP
+    `get_server_health` omits `system` as before.
+  - `ServerCommand.check_for_updates` requires `AccessRole::Administrator`, validates a remote
+    channel (`release` or `main`), fails closed (`UNAVAILABLE`) when running standalone or on a
+    `local` developer slot without a remote channel, runs a bounded GitHub Releases check through
+    `keeppeek-supervisor`, and returns `Ok.check_for_updates_result` (tag `65`).

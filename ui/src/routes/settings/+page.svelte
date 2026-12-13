@@ -10,7 +10,8 @@
 		ConfigurationSnapshot,
 		SanitizedConfig,
 		ServerHealthResponse,
-		SettingsConfigUpdate
+		SettingsConfigUpdate,
+		UpdateCheckResult
 	} from '$lib/types';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import AccessSection from '$lib/components/AccessSection.svelte';
@@ -206,6 +207,20 @@
 		if (config && page.url.searchParams.get('edit') === 'storage') {
 			await openStorageSettings();
 		}
+	}
+
+	async function checkForUpdates(): Promise<UpdateCheckResult> {
+		const result = await controlClient.checkForUpdates();
+		if (result.supervisor && serverHealth) {
+			serverHealth = {
+				...serverHealth,
+				system: {
+					...serverHealth.system,
+					supervisor: result.supervisor
+				}
+			};
+		}
+		return result;
 	}
 
 	async function exportDiagnostics(): Promise<void> {
@@ -682,8 +697,12 @@
 						{restarting}
 						{downloadingDiagnostics}
 						{diagnosticsError}
+						recordingMaintenanceSupported={capabilities.supports(
+							'keeppeek.recording-maintenance.v1'
+						)}
 						onrestart={() => void restartRecorder()}
 						ondownloaddiagnostics={exportDiagnostics}
+						oncheckupdates={checkForUpdates}
 					/>
 					{#if administrator && capabilities.supports(usageReportingCapability)}
 						<div class="mt-6">

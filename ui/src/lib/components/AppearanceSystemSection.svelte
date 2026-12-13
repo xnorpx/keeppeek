@@ -3,12 +3,13 @@
 	import { resolve } from '$app/paths';
 	import { useAppearanceState } from '$lib/appearance-context';
 	import { appearanceSystemEvidence, type ThemePreference } from '$lib/appearance-system';
-	import type { CameraCatalogInfo, ServerHealthResponse } from '$lib/types';
+	import type { CameraCatalogInfo, ServerHealthResponse, UpdateCheckResult } from '$lib/types';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import FileTextIcon from '@lucide/svelte/icons/file-text';
+	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SunMoonIcon from '@lucide/svelte/icons/sun-moon';
 	import ReportBugButton from './ReportBugButton.svelte';
@@ -22,8 +23,10 @@
 		reducedMotionOverride?: boolean | null;
 		downloadingDiagnostics?: boolean;
 		diagnosticsError?: string | null;
+		recordingMaintenanceSupported?: boolean;
 		onrestart: () => void;
 		ondownloaddiagnostics?: () => void | Promise<void>;
+		oncheckupdates?: () => Promise<UpdateCheckResult>;
 	};
 
 	let {
@@ -35,12 +38,17 @@
 		reducedMotionOverride,
 		downloadingDiagnostics = false,
 		diagnosticsError = null,
+		recordingMaintenanceSupported = false,
 		onrestart,
-		ondownloaddiagnostics
+		ondownloaddiagnostics,
+		oncheckupdates
 	}: Props = $props();
 	const appearance = useAppearanceState();
 	let browserTimeZone = $state<string | null>(null);
 	let prefersReducedMotion = $state<boolean | null>(null);
+	let checkingUpdates = $state(false);
+	let updateCheckResult = $state<UpdateCheckResult | null>(null);
+	let updateCheckError = $state<string | null>(null);
 	let evidence = $derived(appearanceSystemEvidence(health));
 
 	onMount(() => {
@@ -64,11 +72,54 @@
 		return `${minutes}m`;
 	}
 
+	function formatCheckedAt(unixMs: number | null): string | null {
+		if (unixMs === null) return null;
+		return new Date(unixMs).toLocaleString();
+	}
+
+	function updateChannelDisplay(): { label: string; muted: boolean } {
+		const supervisor = evidence.supervisor;
+		if (!supervisor) return { label: 'Unavailable', muted: true };
+		if (!supervisor.supervised) {
+			return {
+				label: supervisor.configured_channel
+					? `Standalone (configured: ${supervisor.configured_channel})`
+					: 'Standalone (unsupervised)',
+				muted: false
+			};
+		}
+		const active = supervisor.active_channel ?? 'release';
+		const suffix =
+			supervisor.configured_channel && supervisor.configured_channel !== active
+				? ` · configured: ${supervisor.configured_channel}`
+				: '';
+		return { label: `${active} (${supervisor.update_mode})${suffix}`, muted: false };
+	}
+
+	async function runUpdateCheck(): Promise<void> {
+		if (!oncheckupdates || checkingUpdates) return;
+		checkingUpdates = true;
+		updateCheckError = null;
+		try {
+			updateCheckResult = await oncheckupdates();
+		} catch (cause) {
+			updateCheckError = cause instanceof Error ? cause.message : 'Unable to check for updates.';
+		} finally {
+			checkingUpdates = false;
+		}
+	}
+
 	const themeOptions: Array<{ value: ThemePreference; label: string }> = [
 		{ value: 'dark', label: 'Dark' },
 		{ value: 'light', label: 'Light' },
 		{ value: 'system', label: 'Match system' }
 	];
+	let channelDisplay = $derived(updateChannelDisplay());
+	let lastCheckedLabel = $derived(
+		formatCheckedAt(
+			updateCheckResult?.checked_at_unix_ms ?? evidence.supervisor?.last_checked_unix_ms ?? null
+		)
+	);
 </script>
 
 <section
@@ -83,8 +134,8 @@
 				Appearance, system, and diagnostics
 			</h2>
 			<p class="mt-1 text-sm leading-6 text-text-muted">
-				Theme is a browser preference. Runtime identity comes from server health. Restart and logs
-				are implemented commands; every other system setting below remains evidence-only.
+				Theme is stored in this browser. Server timezone, active configuration path, supervisor
+				channel, and update checks come from live server health.
 			</p>
 		</div>
 		{#if health}
@@ -131,19 +182,17 @@
 				<div class="py-3">
 					<div class="flex justify-between gap-3">
 						<dt class="text-text-muted">Server time zone</dt>
-						<dd class="font-mono text-text-faint">Unavailable</dd>
+						<dd class="font-mono {evidence.timeZone ? '' : 'text-text-faint'}">
+							{evidence.timeZone ?? 'Unavailable'}
+						</dd>
 					</div>
 					<p class="mt-1 text-text-faint">
-						Browser reports {browserTimeZone ?? 'unavailable'}; this is not server evidence.
+						{#if evidence.timeZone}
+							Browser reports {browserTimeZone ?? 'unavailable'}.
+						{:else}
+							Browser reports {browserTimeZone ?? 'unavailable'}; server health is unavailable.
+						{/if}
 					</p>
-				</div>
-				<div class="flex justify-between gap-3 py-3">
-					<dt class="text-text-muted">Clock preference</dt>
-					<dd class="font-mono text-text-faint">Unavailable</dd>
-				</div>
-				<div class="flex justify-between gap-3 py-3">
-					<dt class="text-text-muted">Week starts</dt>
-					<dd class="font-mono text-text-faint">Unavailable</dd>
 				</div>
 				<div class="flex justify-between gap-3 py-3">
 					<dt class="text-text-muted">Language</dt>
@@ -161,8 +210,8 @@
 				</div>
 			</dl>
 			<p class="text-xs leading-5 text-text-faint">
-				Timeline and export timezone formatting is not rewired by a cosmetic control; no unsupported
-				preference is persisted.
+				Timeline and export timestamps use UTC; Activity Analytics week-start is configured under
+				[analytics] and on the Activity page.
 			</p>
 		</article>
 
@@ -203,11 +252,25 @@
 				</div>
 				<div class="flex justify-between gap-3 py-2.5">
 					<dt class="text-text-muted">Update channel</dt>
-					<dd class="font-mono text-text-faint">Unavailable</dd>
+					<dd class="text-right font-mono {channelDisplay.muted ? 'text-text-faint' : ''}">
+						{channelDisplay.label}
+					</dd>
 				</div>
+				{#if evidence.supervisor?.pending_version}
+					<div class="flex justify-between gap-3 py-2.5">
+						<dt class="text-text-muted">Staged update</dt>
+						<dd class="font-mono text-primary-soft">{evidence.supervisor.pending_version}</dd>
+					</div>
+				{/if}
 				<div class="flex justify-between gap-3 py-2.5">
 					<dt class="text-text-muted">Config file</dt>
-					<dd class="font-mono text-text-faint">Path unavailable</dd>
+					<dd
+						class="max-w-[65%] text-right font-mono break-all {evidence.configFilePath
+							? ''
+							: 'text-text-faint'}"
+					>
+						{evidence.configFilePath ?? (health ? 'Not backed by config.toml' : 'Unavailable')}
+					</dd>
 				</div>
 				{#if catalogInfo}
 					<div class="flex justify-between gap-3 py-2.5">
@@ -244,13 +307,66 @@
 					</div>
 				{/if}
 			</dl>
-			<div>
-				<button
-					type="button"
-					class="h-8 w-full rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed max-md:min-h-11"
-					disabled>Update check unavailable</button
-				>
-			</div>
+
+			{#if evidence.supervisor?.supervised && evidence.supervisor.update_check_supported && oncheckupdates}
+				<div class="space-y-2">
+					<button
+						type="button"
+						class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+						disabled={checkingUpdates}
+						onclick={() => void runUpdateCheck()}
+					>
+						<RefreshCwIcon class="size-3.5 {checkingUpdates ? 'animate-spin' : ''}" />
+						{checkingUpdates ? 'Checking for updates' : 'Check for updates'}
+					</button>
+					{#if updateCheckError}
+						<p class="text-xs leading-5 text-live-text" role="alert">{updateCheckError}</p>
+					{:else if updateCheckResult}
+						<div class="rounded-sm border border-hairline bg-raised px-3 py-2 text-xs leading-5">
+							{#if updateCheckResult.requires_fresh_install && updateCheckResult.newer_major_version}
+								<p class="font-medium text-activity">
+									Major version {updateCheckResult.newer_major_version} requires a fresh supervisor install.
+								</p>
+							{:else if updateCheckResult.update_available}
+								<p class="font-medium text-primary-soft">
+									Update available on {updateCheckResult.channel}:
+									{updateCheckResult.compatible_tag ?? updateCheckResult.compatible_version}
+									(current {updateCheckResult.current_version}).
+								</p>
+							{:else if updateCheckResult.not_modified}
+								<p class="text-text-muted">
+									Remote {updateCheckResult.channel} feed is unchanged since the last check (current
+									{updateCheckResult.current_version}).
+								</p>
+							{:else}
+								<p class="text-text-muted">
+									Up to date on {updateCheckResult.channel} ({updateCheckResult.current_version}).
+								</p>
+							{/if}
+						</div>
+					{/if}
+					{#if lastCheckedLabel}
+						<p class="text-xs text-text-faint">Last checked: {lastCheckedLabel}</p>
+					{/if}
+				</div>
+			{:else if evidence.supervisor}
+				<div class="rounded-sm border border-hairline bg-raised px-3 py-2.5 text-xs leading-5">
+					<p class="font-medium text-text-muted">
+						{evidence.supervisor.supervised
+							? 'Remote update check inactive'
+							: 'Manual upgrades only'}
+					</p>
+					<p class="mt-1 text-text-faint">
+						{evidence.supervisor.update_check_unavailable_reason ??
+							'Running as a standalone binary; stop the process and replace the executable manually to upgrade.'}
+					</p>
+				</div>
+			{:else}
+				<p class="text-xs leading-5 text-text-faint">
+					Update status requires server health evidence.
+				</p>
+			{/if}
+
 			<div class="border-t border-hairline pt-3">
 				<p class="font-mono text-2xs tracking-caps text-live-text">RUNTIME COMMAND</p>
 				<div class="mt-2 flex items-center justify-between gap-3">
@@ -271,17 +387,22 @@
 					</button>
 				</div>
 			</div>
-			<div class="flex items-center justify-between gap-3 border-t border-hairline pt-3">
-				<div>
-					<p class="text-sm font-medium">Erase all recordings</p>
-					<p class="mt-1 text-xs text-text-faint">No destructive erase endpoint exists.</p>
+			{#if recordingMaintenanceSupported}
+				<div class="flex items-center justify-between gap-3 border-t border-hairline pt-3">
+					<div>
+						<p class="text-sm font-medium">Recording maintenance</p>
+						<p class="mt-1 text-xs text-text-faint">
+							Preview, confirm, and delete scoped recordings safely.
+						</p>
+					</div>
+					<a
+						href={resolve('/recordings/maintenance')}
+						class="inline-flex h-8 shrink-0 items-center justify-center rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium max-md:min-h-11"
+					>
+						Open maintenance
+					</a>
 				</div>
-				<button
-					type="button"
-					class="h-8 rounded-sm border border-hairline px-3 text-xs text-text-faint disabled:cursor-not-allowed max-md:min-h-11"
-					disabled>Erase unavailable</button
-				>
-			</div>
+			{/if}
 		</article>
 
 		<article id="logs" class="scroll-mt-4 space-y-4 p-5">
