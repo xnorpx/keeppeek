@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5440fabd.js";
+            window.path_to_searchindex_js = "searchindex-5e4a8735.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b8c573bb.js"></script>
@@ -204,7 +204,7 @@
 <li><strong>Manual vs. automatic retention:</strong> Automatic retention runs separately from manual deletion. Active manual claims exclude their recordings from automatic retention and new playback/export resolution until they reach a terminal state.</li>
 <li><strong>Named storage volumes:</strong> Deletion follows each recording’s current catalog owner (including relocated recordings), requires the bound root to be online and writable, and blocks while readers or unfinished moves hold the object. Interrupted jobs retain capacity ownership until durable checkpoints finish.</li>
 <li><strong>Active files (<code>.active</code>):</strong> Startup preserves <code>.active</code> files and catalog rows in every root without assuming temporary names authorize deletion. Writers create <code>.active</code> files exclusively and fail rather than truncating or replacing an existing path.</li>
-<li><strong>No side-effect removals:</strong> Bookmarks do <strong>not</strong> protect footage from deletion, ready exports are <strong>not</strong> deleted when source recordings are removed, and unknown files are <strong>never</strong> automatically adopted or deleted.</li>
+<li><strong>No side-effect removals:</strong> Workflow bookmarks do <strong>not</strong> protect footage from deletion (only explicit retention pins created via <code>keeppeek.bookmarks.v1</code> / <strong>Pin recording</strong> keep overlapping finalized segments protected until unpinned), ready exports are <strong>not</strong> deleted when source recordings are removed, and unknown files are <strong>never</strong> automatically adopted or deleted.</li>
 </ul>
 <h2 id="plan-then-confirm-recording-deletion-recordingsmaintenance"><a class="header" href="#plan-then-confirm-recording-deletion-recordingsmaintenance">Plan-then-confirm recording deletion (<code>/recordings/maintenance</code>)</a></h2>
 <p>Requires <strong>Administrator</strong> access and <code>keeppeek.recording-maintenance.v1</code> over WebRTC. Before deleting irreplaceable footage, retain and independently verify an evidence export or <a href="./recording-archive-recovery.html">archive recovery copy</a>.</p>

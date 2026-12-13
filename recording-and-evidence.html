@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5440fabd.js";
+            window.path_to_searchindex_js = "searchindex-5e4a8735.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b8c573bb.js"></script>
@@ -311,7 +311,7 @@
 <ul>
 <li><strong>Review states:</strong> <strong>Reviewed</strong> and <strong>Dismissed</strong> are independent per-identity flags (<strong>Unreviewed</strong> = neither set). Dismissal removes an item from the queue without deleting recordings or attachments, and event updates never reset workflow flags. Counts are server-computed. Bulk actions (<strong>Mark N visible reviewed</strong> / <strong>Mark N selected reviewed</strong>) support up to <code>128</code> selected events across pages; undo applies only to acknowledged targets, and stale writes prompt <strong>Reload and retry</strong> while keeping drafts.</li>
 <li><strong>Identity:</strong> Named credentials retain review state across credential rotation. Trusted-local browsers use a persistent <strong>Local workspace</strong> identity (clearing site storage starts a new workspace; unavailable storage disables mutations instead of silently using an ephemeral ID).</li>
-<li><strong>Saved bookmarks:</strong> Shared with authorized camera viewers; creator or Administrator can edit plain-text notes (up to <code>1,024</code> UTF-8 bytes) or delete. The bookmark library has its own source/date/creator filters. Bookmarks and exports do not pin recordings through retention; deleted-event references persist for <code>90 days</code> as honest metadata-only entries naming missing events, sources, or media.</li>
+<li><strong>Saved bookmarks and retention pins:</strong> Shared with authorized camera viewers; creator or Administrator can edit plain-text notes (up to <code>1,024</code> UTF-8 bytes) or delete. The bookmark library has its own source/date/creator filters. Workflow bookmarks and exports do not pin recordings through retention, while explicit retention pins (<code>keeppeek.bookmarks.v1</code> / <strong>Pin recording</strong>) protect overlapping finalized recording segments until unpinned; deleted-event references persist for <code>90 days</code> as honest metadata-only entries naming missing events, sources, or media.</li>
 <li><strong>Canonical preview:</strong> Events, Keep, notifications, MQTT, and exports share the same event revision and canonical preview (producer-named attachment, else snapshot → story frame → retained thumbnail by deterministic ordinal/time/ID order). Missing canonical bytes report unavailable instead of silently substituting another image; bounding boxes render only when their coordinate space matches the canonical image. Event <code>kind</code> is authoritative; semantic icons are presentation-only.</li>
 </ul>
 <h2 id="activity-summary-and-temporal-analytics-activity"><a class="header" href="#activity-summary-and-temporal-analytics-activity">Activity summary and temporal analytics (<code>/activity</code>)</a></h2>
