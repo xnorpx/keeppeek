@@ -26,9 +26,7 @@ const config = {
 	}
 };
 
-test('Board 14 shows catalog event evidence without inventing a publisher registry', async ({
-	page
-}) => {
+test('prunes the unimplemented Event sources stub from live Settings', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const writes: string[] = [];
 	page.on('request', (request) => {
@@ -44,53 +42,26 @@ test('Board 14 shows catalog event evidence without inventing a publisher regist
 			storage: {
 				long_term_max_bytes: 2_199_023_255_552,
 				catalog_bytes: 8_388_608,
-				catalog: {
-					recording_files: 1_000,
-					finalized_files: 990,
-					active_files: 10,
-					fragments: 50_000,
-					fragment_bytes: 1_800_000_000_000,
-					events: 1_402,
-					open_events: 2,
-					event_thumbnails: 350
-				}
+				catalog: null
 			}
 		}
 	});
 
 	await page.goto('/settings#event-sources');
 
-	const section = page.getByRole('region', { name: 'Event sources' });
-	await expect(section).toBeInViewport();
-	expect(
-		await section.evaluate((element) => element.getBoundingClientRect().width)
-	).toBeGreaterThan(1200);
-	await expect(section.getByText('1,402', { exact: true })).toBeVisible();
-	await expect(section.getByText('Total events', { exact: true })).toBeVisible();
-	await expect(section).toContainText('Catalog counts are all-time aggregates');
-	await expect(section).toContainText('camera');
-	await expect(section).toContainText('keeppeek');
-	await expect(section).toContainText('SOURCE REGISTRY UNAVAILABLE');
-	await expect(section).toContainText('NOT PUBLISHER IDENTITIES');
-	await expect(section.getByRole('button', { name: 'Register a source' })).toBeDisabled();
-	await expect(section.getByRole('button', { name: 'Manage source' })).toBeDisabled();
-	await expect(section.getByRole('button', { name: 'Rotate token' })).toBeDisabled();
-	await expect(section.getByRole('link', { name: 'Browse stored event evidence' })).toHaveAttribute(
-		'href',
-		'/events'
-	);
-
-	for (const field of ['source', 'confidence', 'bbox', 'zone', 'thumbnail_url']) {
-		await expect(section.getByText(field, { exact: true })).toBeVisible();
-	}
-	for (const field of ['source_id', 'revision', 'text', 'payload', 'attachments[]']) {
-		await expect(section.getByText(field, { exact: true })).toBeVisible();
-	}
-	await expect(section).toContainText('Protocol types only');
-	await expect(section.getByText('object-detect', { exact: true })).toHaveCount(0);
-	await expect(section.getByText('doorbell-bridge', { exact: true })).toHaveCount(0);
-	await expect(section.getByText('1,402 EVENTS INGESTED TODAY', { exact: true })).toHaveCount(0);
-	await expect(section.getByText(/kp_[a-z0-9]+/)).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Storage & retention' })).toBeVisible();
+	await expect(page.locator('#event-sources')).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Event sources' })).toHaveCount(0);
+	await expect(page.getByText('SOURCE REGISTRY UNAVAILABLE')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Register a source' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Manage source' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Rotate token' })).toHaveCount(0);
+	await expect(
+		page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', {
+			name: 'Event sources',
+			exact: true
+		})
+	).toHaveCount(0);
 	expect(writes).toEqual([]);
 	await expect
 		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))

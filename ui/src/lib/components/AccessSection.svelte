@@ -60,10 +60,12 @@
 				manage credentials, sessions, and security audit records.
 			</p>
 		</div>
-		<div class="flex flex-wrap gap-2">
-			<CapabilityGate {...capabilityActions.inviteSomeone} />
-			<CapabilityGate {...capabilityActions.newAccessToken} />
-		</div>
+		{#if !controller}
+			<div class="flex flex-wrap gap-2">
+				<CapabilityGate {...capabilityActions.inviteSomeone} />
+				<CapabilityGate {...capabilityActions.newAccessToken} />
+			</div>
+		{/if}
 	</header>
 
 	<div
@@ -80,66 +82,73 @@
 					</p>
 				</div>
 			</div>
-			<CapabilityGate {...capabilityActions.enableRemoteSignIn} class="shrink-0" />
+			{#if !controller}
+				<CapabilityGate {...capabilityActions.enableRemoteSignIn} class="shrink-0" />
+			{/if}
 		</div>
 	</div>
 
-	<div class="{controller ? 'hidden md:block' : ''} border-b border-hairline p-5">
-		<div class="mb-3 flex flex-wrap items-end justify-between gap-2">
-			<div>
-				<h3 class="text-base font-semibold">Target role matrix</h3>
-				<p class="mt-1 text-xs text-text-muted">Enforced centrally by the server</p>
+	{#if !controller}
+		<div class="border-b border-hairline p-5">
+			<div class="mb-3 flex flex-wrap items-end justify-between gap-2">
+				<div>
+					<h3 class="text-base font-semibold">Target role matrix</h3>
+					<p class="mt-1 text-xs text-text-muted">Enforced centrally by the server</p>
+				</div>
+				<span class="font-mono text-2xs tracking-caps text-activity">TARGET · IDENTITY.V1</span>
 			</div>
-			<span class="font-mono text-2xs tracking-caps text-activity">TARGET · IDENTITY.V1</span>
-		</div>
-		<div class="overflow-x-auto border-y border-hairline">
-			<table class="w-full min-w-[44rem] text-left text-xs">
-				<thead class="bg-raised text-text-faint">
-					<tr>
-						<th class="px-3 py-2 font-mono text-2xs tracking-caps">ACTION</th>
-						<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps">KIND</th>
-						<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps"
-							>ADMINISTRATOR</th
-						>
-						<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps">USER</th>
-					</tr>
-				</thead>
-				<tbody class="divide-y divide-hairline">
-					{#each evidence.permissions as permission (permission.label)}
+			<div class="overflow-x-auto border-y border-hairline">
+				<table class="w-full min-w-[44rem] text-left text-xs">
+					<thead class="bg-raised text-text-faint">
 						<tr>
-							<td class="px-3 py-2.5">
-								<span>{permission.label}</span>
-								{#if permission.requiresCapability}<span
-										class="ml-2 font-mono text-2xs text-text-faint"
-										title={`Requires server capability ${permission.requiresCapability}`}
-										>REQUIRES EXPORT CAPABILITY</span
-									>{/if}
-							</td>
-							<td class="px-3 py-2.5 text-center font-mono text-2xs text-text-faint uppercase"
-								>{permission.kind}</td
+							<th class="px-3 py-2 font-mono text-2xs tracking-caps">ACTION</th>
+							<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps">KIND</th>
+							<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps"
+								>ADMINISTRATOR</th
 							>
-							<td class="px-3 py-2.5"
-								><CheckIcon
-									class="mx-auto size-4 text-healthy"
-									aria-label="Administrator target allows"
-								/></td
-							>
-							<td class="px-3 py-2.5">
-								{#if permission.user}
-									<CheckIcon class="mx-auto size-4 text-healthy" aria-label="User target allows" />
-								{:else}
-									<MinusIcon
-										class="mx-auto size-4 text-text-faint"
-										aria-label="User target excludes"
-									/>
-								{/if}
-							</td>
+							<th class="w-36 px-3 py-2 text-center font-mono text-2xs tracking-caps">USER</th>
 						</tr>
-					{/each}
-				</tbody>
-			</table>
+					</thead>
+					<tbody class="divide-y divide-hairline">
+						{#each evidence.permissions as permission (permission.label)}
+							<tr>
+								<td class="px-3 py-2.5">
+									<span>{permission.label}</span>
+									{#if permission.requiresCapability}<span
+											class="ml-2 font-mono text-2xs text-text-faint"
+											title={`Requires server capability ${permission.requiresCapability}`}
+											>REQUIRES EXPORT CAPABILITY</span
+										>{/if}
+								</td>
+								<td class="px-3 py-2.5 text-center font-mono text-2xs text-text-faint uppercase"
+									>{permission.kind}</td
+								>
+								<td class="px-3 py-2.5"
+									><CheckIcon
+										class="mx-auto size-4 text-healthy"
+										aria-label="Administrator target allows"
+									/></td
+								>
+								<td class="px-3 py-2.5">
+									{#if permission.user}
+										<CheckIcon
+											class="mx-auto size-4 text-healthy"
+											aria-label="User target allows"
+										/>
+									{:else}
+										<MinusIcon
+											class="mx-auto size-4 text-text-faint"
+											aria-label="User target excludes"
+										/>
+									{/if}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
 		</div>
-	</div>
+	{/if}
 
 	{#if controller}
 		<!-- Keep one mounted runtime across responsive breakpoints so open dialogs and drafts survive resize. -->

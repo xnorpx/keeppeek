@@ -101,24 +101,34 @@ test('Board 17 configures and observes the MQTT 5 event forwarder', async ({ pag
 		await section.evaluate((element) => element.getBoundingClientRect().width)
 	).toBeGreaterThan(1200);
 	await expect(section).toContainText('NO THIRD-PARTY MEDIA RELAY');
-	await expect(section.getByText('RUNTIME UNAVAILABLE')).toHaveCount(4);
-	await expect(section.getByRole('button', { name: 'Configuration unavailable' })).toHaveCount(4);
+	await expect(section.getByText('RUNTIME UNAVAILABLE')).toHaveCount(1);
+	await expect(section.getByRole('button', { name: 'Configuration unavailable' })).toHaveCount(1);
+	await expect(section.getByText('MISSING CONTRACTS')).toHaveCount(0);
+	await expect(section.getByText('Webhooks', { exact: true })).toHaveCount(0);
 
-	for (const integration of [
-		'Home Assistant',
-		'MQTT 5',
-		'Apple HomeKit',
-		'Webhooks',
-		'Prometheus'
-	]) {
+	for (const integration of ['Home Assistant', 'MQTT 5', 'Apple HomeKit', 'Prometheus']) {
 		await expect(section.getByText(integration, { exact: true })).toBeVisible();
 	}
+	await expect(section).toContainText('CARD PACKAGE SHIPPED');
+	await expect(section).toContainText('custom:keeppeek-card');
+	await expect(section).toContainText('/local/keeppeek.js');
+	await expect(section).toContainText('[direct_card].allowed_origins');
+	await expect(section.getByRole('button', { name: 'Copy card YAML' })).toBeEnabled();
+	await expect(section.getByRole('link', { name: 'Access credentials' })).toHaveAttribute(
+		'href',
+		'#access'
+	);
+
 	await expect(section).toContainText('Committed event revisions and camera health transitions');
-	await expect(section.getByText('MISSING CONTRACTS')).toHaveCount(3);
-	await expect(section).toContainText('direct card package');
-	await expect(section).toContainText('durable retry queue');
-	await expect(section).toContainText('scrape configuration UI');
-	await expect(section.getByText('/metrics', { exact: true })).toBeVisible();
+	await expect(section.getByText('/metrics', { exact: true }).first()).toBeVisible();
+	await expect(section.getByText('AVAILABLE', { exact: true })).toBeVisible();
+	await expect(section.getByRole('link', { name: 'Open /metrics' })).toHaveAttribute(
+		'href',
+		'/metrics'
+	);
+	await expect(section.getByRole('button', { name: 'Copy scrape config' })).toBeEnabled();
+	await expect(section).toContainText('metrics_path: /metrics');
+	await expect(section).toContainText('GET /metrics requires Administrator access');
 
 	await expect(section).toContainText(/connected · MQTT 5 · 2 QUEUED/i);
 	await expect(section.getByText('mqtt://broker.home:1883', { exact: true })).toBeVisible();

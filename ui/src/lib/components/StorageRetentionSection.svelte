@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { capabilityActions } from '$lib/capability-actions';
-	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import {
 		formatStorageBufferDuration,
 		formatStorageDuration,
@@ -286,10 +284,6 @@
 			<h3 id="storage-locations-heading" class="flex items-center gap-2 text-lg font-semibold">
 				<HardDriveIcon class="size-4" /> Where it is written
 			</h3>
-			<CapabilityGate
-				{...capabilityActions.addOffsiteArchive}
-				class="h-[30px] min-h-[30px] px-3 text-[11px]"
-			/>
 		</header>
 		<div
 			class="hidden border-b border-hairline-strong pb-2 font-mono text-2xs tracking-caps text-text-faint sm:grid sm:grid-cols-[minmax(0,2fr)_minmax(8rem,0.8fr)_minmax(7rem,0.6fr)_minmax(6rem,0.5fr)] sm:gap-4"

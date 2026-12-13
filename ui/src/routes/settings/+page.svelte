@@ -23,8 +23,6 @@
 	import MobileSettingsActionBar from '$lib/components/MobileSettingsActionBar.svelte';
 	import MobileSettingsHeader from '$lib/components/MobileSettingsHeader.svelte';
 	import AppearanceSystemSection from '$lib/components/AppearanceSystemSection.svelte';
-	import EventSourcesSection from '$lib/components/EventSourcesSection.svelte';
-	import GroupsSection from '$lib/components/GroupsSection.svelte';
 	import IntegrationsSection from '$lib/components/IntegrationsSection.svelte';
 	import MobileSettingsIndex from '$lib/components/MobileSettingsIndex.svelte';
 	import NotificationsSection from '$lib/components/NotificationsSection.svelte';
@@ -87,14 +85,12 @@
 		const sections: Array<{ id: string; label: string }> = [
 			{ id: 'dashboards', label: 'Dashboards' },
 			{ id: 'runtime-profiles', label: 'Runtime profiles' },
-			{ id: 'storage', label: 'Storage & retention' },
-			{ id: 'event-sources', label: 'Event sources' }
+			{ id: 'storage', label: 'Storage & retention' }
 		];
 		if (backupAvailable) {
 			sections.push({ id: 'backups', label: 'Backup & restore' });
 		}
 		sections.push(
-			{ id: 'groups', label: 'Groups' },
 			{ id: 'access', label: 'Access' },
 			{ id: 'integrations', label: 'Integrations' },
 			{ id: 'notifications', label: 'Notifications' },
@@ -245,8 +241,6 @@
 				'dashboards',
 				'backups',
 				'storage',
-				'event-sources',
-				'groups',
 				'access',
 				'integrations',
 				'notifications',
@@ -455,7 +449,7 @@
 	}
 
 	function mobileFocusTrailing(target: MobileSettingsRenderTarget): string | undefined {
-		if (target === 'access') return 'Target · identity v1';
+		if (target === 'access') return 'Enforced · identity v1';
 		return undefined;
 	}
 </script>
@@ -646,16 +640,8 @@
 					{/if}
 				</div>
 
-				<div class={mobileSectionClass('event-sources')}>
-					<EventSourcesSection health={serverHealth} healthError={serverHealthError} />
-				</div>
-
 				<div class={mobileSectionClass('backups')}>
 					<BackupRestoreSection controller={controlClient} onrestart={restartRecorder} />
-				</div>
-
-				<div class={mobileSectionClass('groups')}>
-					<GroupsSection />
 				</div>
 
 				<div

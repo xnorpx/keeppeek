@@ -564,7 +564,8 @@ test('Board 13 shows measured storage evidence without presenting projected rete
 	await expect(section).toContainText('Actual oldest footage');
 	await expect(section.locator('time')).toHaveAttribute('datetime', '2026-08-01T00:00:00.000Z');
 	await expect(section).toContainText('23.5 days of indexed footage observed');
-	await expect(section).toContainText('Unavailable on this server version');
+	await expect(section).not.toContainText('Add offsite archive');
+	await expect(section).not.toContainText('Unavailable on this server version');
 	await expect(section.getByText('11 days', { exact: true })).toHaveCount(0);
 	await expect(section.getByText('OLDEST FOOTAGE ON DISK', { exact: true })).toHaveCount(0);
 

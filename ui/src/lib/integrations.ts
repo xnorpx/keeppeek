@@ -14,11 +14,14 @@ const integrations = Object.freeze<IntegrationEvidence[]>([
 		id: 'home-assistant',
 		label: 'Home Assistant',
 		architecture: 'Direct browser card; Home Assistant is not a media proxy.',
-		egress: 'A configured dashboard browser would connect directly to KeepPeek.',
-		configurationRuntime: 'unavailable',
+		egress: 'Configured dashboard browsers connect directly to KeepPeek over HTTPS and WebRTC.',
+		configurationRuntime: 'available',
 		healthRuntime: 'unavailable',
-		implementedEndpoint: null,
-		prerequisites: ['direct card package']
+		implementedEndpoint: '/create',
+		prerequisites: [
+			'Add the dashboard origin to [direct_card].allowed_origins in config.toml and restart KeepPeek.',
+			'Create a dedicated User credential in Settings > Access for the card token.'
+		]
 	},
 	{
 		id: 'mqtt-forwarder',
@@ -44,13 +47,41 @@ const integrations = Object.freeze<IntegrationEvidence[]>([
 		id: 'prometheus',
 		label: 'Prometheus',
 		architecture: 'A collector pulls text metrics; KeepPeek sends nothing proactively.',
-		egress: 'No push. A remote collector would read metrics from KeepPeek.',
-		configurationRuntime: 'unavailable',
-		healthRuntime: 'unavailable',
+		egress: 'No push. Remote collectors read metrics from GET /metrics.',
+		configurationRuntime: 'available',
+		healthRuntime: 'available',
 		implementedEndpoint: '/metrics',
-		prerequisites: ['scrape configuration UI', 'scrape health evidence']
+		prerequisites: []
 	}
 ]);
+
+export function homeAssistantCardYaml(origin: string): string {
+	const endpoint = origin.trim() || 'https://keeppeek.example.net';
+	return [
+		'type: custom:keeppeek-card',
+		`endpoint: ${endpoint}`,
+		'token: !secret keeppeek_lovelace_token',
+		'title: Cameras',
+		'sources:',
+		'  - source_id: "192.168.1.20"',
+		'    quality: auto'
+	].join('\n');
+}
+
+export function prometheusScrapeConfigYaml(host: string, scheme: 'http' | 'https'): string {
+	const target = host.trim() || 'localhost:3000';
+	return [
+		'scrape_configs:',
+		'  - job_name: keeppeek',
+		'    metrics_path: /metrics',
+		`    scheme: ${scheme}`,
+		'    authorization:',
+		'      type: Bearer',
+		'      credentials_file: /etc/prometheus/keeppeek_token',
+		'    static_configs:',
+		`      - targets: ["${target}"]`
+	].join('\n');
+}
 
 export type IntegrationsEvidence = {
 	integrations: readonly IntegrationEvidence[];

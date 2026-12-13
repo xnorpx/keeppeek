@@ -49,24 +49,9 @@ test('manages enforced roles, credentials, sessions, and audit records', async (
 		await section.evaluate((element) => element.getBoundingClientRect().width)
 	).toBeGreaterThan(1200);
 	await expect(section).toContainText('Server-authoritative access policy');
-	await expect(section).toContainText('Enforced centrally by the server');
-	await expect(section).toContainText('TARGET · IDENTITY.V1');
-
-	for (const action of [
-		'Watch live video',
-		'Open stored recordings',
-		'Operate camera PTZ and presets',
-		'Join a group and publish local media',
-		'Export a clip or still',
-		'Configure cameras',
-		'Configure storage and services',
-		'Manage identities and tokens'
-	]) {
-		await expect(section.getByText(action, { exact: true })).toBeVisible();
-	}
-	await expect(section.locator('[aria-label="Administrator target allows"]')).toHaveCount(8);
-	await expect(section.locator('[aria-label="User target allows"]')).toHaveCount(4);
-	await expect(section.locator('[aria-label="User target excludes"]')).toHaveCount(4);
+	await expect(section).not.toContainText('Target role matrix');
+	await expect(section).not.toContainText('TARGET · IDENTITY.V1');
+	await expect(section.locator('[data-capability-gate]')).toHaveCount(0);
 
 	await expect(section).toContainText('Access credentials');
 	await expect(section).toContainText('Initial Administrator');
@@ -113,7 +98,8 @@ test('renders credential and session management on mobile without horizontal ove
 	const section = page.locator('[data-mobile-access]');
 	const actionBar = page.locator('[data-mobile-settings-action-bar]');
 	await expect(header).toContainText('Access');
-	await expect(header).toContainText('Target · identity v1');
+	await expect(header).toContainText('Enforced · identity v1');
+	await expect(header).not.toContainText('Target');
 	await expect(section).toContainText('Access policy active');
 	await expect(section).toContainText('Initial Administrator');
 	await expect(section).toContainText('Active sessions');
