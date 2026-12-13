@@ -20,6 +20,8 @@ flowchart LR
 
 ## Keep workspaces (`/keep`)
 
+![KeepPeek Keep UTC timeline, event markers, and MP4 evidence export](./images/screens/04-keep-timeline-export.png)
+
 Open **Keep**, choose a camera and UTC recorded day, and select one of five investigation modes:
 
 | Mode          | Purpose                                                                                                                          |

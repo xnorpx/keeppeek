@@ -4,6 +4,8 @@ Spot offline cameras, stalled frames, missing keyframes, and storage pressure fr
 
 KeepPeek computes camera and stream health once on the server (contract version `1`). Peek, Cameras, Health, camera diagnosis, fleet counts, the foreground TUI, the control API, and `/metrics` all project that same state. Clients never infer health from display text, local video decode, or alert severity, and must map unknown future states or reason codes to `unknown`—never `healthy`.
 
+![KeepPeek Camera and stream health triage and per-camera diagnosis](./images/screens/08-system-health-diagnosis.png)
+
 ## Video walkthrough
 
 Watch triaging prioritized fleet findings on **Health** (`/system-health`), opening single-camera diagnosis (`/system-health/camera/[cameraId]`), and switching an affected camera to TCP transport:

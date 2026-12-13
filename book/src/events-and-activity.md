@@ -4,6 +4,8 @@ Find the exact moment a person, vehicle, or alarm appeared across your entire ca
 
 For recorded timeline playback, synchronized multi-camera review, timelapse, and MP4 clip exports, see [Recording and evidence](./recording-and-evidence.md). For configuring event producers, see [Native camera events](./native-camera-events.md) and [External analysis](./external-analysis.md).
 
+![KeepPeek Events search, confidence scores, and bounding-box review](./images/screens/05-events-detail-activity.png)
+
 ## Video walkthrough
 
 Watch **Advanced search** boolean filtering, inspecting the event detail drawer, managing bookmarks, and opening **Activity summary** (`/activity`):

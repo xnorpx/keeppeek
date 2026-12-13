@@ -43,6 +43,8 @@ This walkthrough shows LAN discovery, embedded **CCTV Database** catalog lookup,
 
 ## Camera detail page (`/camera`)
 
+![KeepPeek Camera detail page with live preview and PTZ controls](./images/screens/07-camera-controls-ptz.png)
+
 Select any camera to open `/camera?camera=<id>`. Desktop navigation provides eight sections:
 
 | Section           | Purpose                                                                                                                         |

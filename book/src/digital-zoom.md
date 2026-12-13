@@ -2,6 +2,8 @@
 
 This page covers browser-side digital zoom and pan (`1.0x`–`8.0x`) on already-decoded media in Viewer (`/viewer`), Keep recorded playback (`/keep`), and Events detail images (`/events`). Digital zoom enlarges local pixels only—it never moves a camera, switches streams, changes source resolution, or modifies recordings and exports.
 
+![KeepPeek Viewer with browser-side digital zoom and pan controls](./images/screens/03-viewer-digital-zoom.png)
+
 ## Video walkthrough
 
 Watch `1.0x`–`8.0x` browser-side **Digital** zoom, bounded drag and keyboard panning, and instant reset—independent of physical PTZ:

@@ -12,6 +12,16 @@ flowchart LR
     S --> K
 ```
 
+## Video walkthrough
+
+Watch enabling the human-gated MCP server in **Settings → Integrations → MCP server**, inspecting bounded read/write policy switches, and previewing audited configuration changes:
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4">Download the MCP server walkthrough</a>.
+</video>
+
 ## Use the bundled agent skills
 
 KeepPeek ships two canonical agent skills:

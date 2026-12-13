@@ -4,6 +4,8 @@ Watch your entire camera fleet on custom live walls in **Dashboard** (`/`), focu
 
 ## Dashboard (`/`) and Viewer (`/viewer`)
 
+![KeepPeek nine-camera live WebRTC wall on Dashboard](./images/screens/01-live-wall-dark.png)
+
 KeepPeek separates multi-camera monitoring from focused single-camera inspection:
 
 | Surface       | Route      | Purpose                                                                                                                                    |
@@ -59,6 +61,8 @@ Watch arranging a custom dashboard layout, adjusting **Wall display settings**, 
 </video>
 
 ## Wall display settings and persistence
+
+![KeepPeek Dashboard live wall in light theme](./images/screens/02-live-wall-light.png)
 
 Open **Wall display settings** (sliders icon, upper-right of `/`) to adjust presentation and browser streaming policy for the active dashboard. Changes are persisted per dashboard in `[peek_layouts]` in `config.toml` under its versioned `display` object (`version = 1`), following duplication, layout export/import, configuration export/import, and restart. See [Peek layout registry](./configuration-reference.md#peek-layout-registry).
 

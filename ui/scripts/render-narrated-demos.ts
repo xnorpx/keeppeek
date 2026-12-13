@@ -1,6 +1,16 @@
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+	access,
+	copyFile,
+	mkdir,
+	readFile,
+	readdir,
+	rename,
+	rm,
+	writeFile
+} from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { overviewKeepPeekTourMovie } from '../demo/movies/overview-keeppeek-tour.movie';
 import type { DemoNarrationManifest } from '../src/lib/server/storybook/demo-narration';
 import { demoAssetId, type StoryScenarioMetadata } from '../src/lib/storybook/demo';
 import { demoScenarios } from '../visual-harness/demo-scenarios';
@@ -88,7 +98,54 @@ async function runDirectoryNarrationPipeline(): Promise<void> {
 		await muxScenarioFromAssets(assetId, manifestPath);
 	}
 
-	console.log(`Rendered ${metadataFiles.length} narrated demo(s)`);
+	let renderedCount = metadataFiles.length;
+	if (!metadataFiles.includes(`${overviewKeepPeekTourMovie.assetId}.json`)) {
+		const assembled = await assembleOverviewMovieIfSourcesPresent();
+		if (assembled) renderedCount += 1;
+	}
+
+	console.log(`Rendered ${renderedCount} narrated demo(s)`);
+}
+
+async function assembleOverviewMovieIfSourcesPresent(): Promise<boolean> {
+	const requiredSources = [
+		...new Set(overviewKeepPeekTourMovie.scenes.map((scene) => scene.sourceAssetId))
+	];
+	for (const sourceAssetId of requiredSources) {
+		try {
+			await access(join(assetsDirectory, `${sourceAssetId}.mp4`));
+		} catch {
+			return false;
+		}
+	}
+
+	const seedDirectory = join(rootDirectory, 'seed-metadata');
+	await mkdir(seedDirectory, { recursive: true });
+	const seedMetadataPath = join(seedDirectory, `${overviewKeepPeekTourMovie.assetId}.json`);
+	const movieNarrationDirectory = join(narrationDirectory, overviewKeepPeekTourMovie.assetId);
+	const manifestPath = join(movieNarrationDirectory, 'manifest.json');
+	try {
+		await writeFile(
+			seedMetadataPath,
+			`${JSON.stringify(overviewKeepPeekTourMovie.metadata, null, 2)}\n`
+		);
+		await runBunScript('scripts/synthesize-demo-narration.ts', [
+			seedMetadataPath,
+			movieNarrationDirectory
+		]);
+		await runBunScript('scripts/render-flagship-movies.ts', [
+			'--assets-dir',
+			assetsDirectory,
+			'--silent-dir',
+			silentDirectory,
+			'--narration-manifest',
+			manifestPath,
+			overviewKeepPeekTourMovie.assetId
+		]);
+		return true;
+	} finally {
+		await rm(seedDirectory, { recursive: true, force: true });
+	}
 }
 
 async function muxScenarioFromAssets(assetId: string, manifestPath: string): Promise<void> {

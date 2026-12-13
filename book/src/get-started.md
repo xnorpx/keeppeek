@@ -113,6 +113,8 @@ This walkthrough verifies first-run storage proof, browser time zone, and the on
 
 ## Try KeepPeek in 60 seconds (Free public demo cameras)
 
+![KeepPeek Add Camera wizard and Free public demo cameras](./images/screens/06-camera-wizard-catalog.png)
+
 Want to test live WebRTC playback, multi-camera walls, and digital zoom before pointing KeepPeek at physical IP cameras? **Add camera** (`/cameras/new`) includes five curated, unauthenticated public H.264 RTSP demo streams:
 
 | Demo camera           | Region       | Transport & recording preset                                                 |

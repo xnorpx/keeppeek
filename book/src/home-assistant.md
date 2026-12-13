@@ -9,6 +9,8 @@ flowchart LR
     K -->|Direct WebRTC video| B
 ```
 
+![KeepPeek direct WebRTC Lovelace card in Home Assistant](./images/screens/09-home-assistant-and-integrations.png)
+
 | Scope                | Details                                                                                                                                                                                                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Supported**        | Live video, visual editor (**Load sources**), camera selection, `grid` and `single` layouts, focus, shared connections, HA theme matching.                                                                                                                               |

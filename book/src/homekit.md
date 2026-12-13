@@ -18,6 +18,14 @@ Only the pairing/viewing device needs to be an Apple device (iPhone, iPad, Mac, 
 
 ## Setup walkthrough
 
+Watch enabling Apple HomeKit export, opting in cameras individually, and revealing a local QR pairing code in **Settings → Integrations → Apple HomeKit**:
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4">Download the Apple HomeKit export walkthrough</a>.
+</video>
+
 1. Open **Settings → Integrations → Apple HomeKit** as an Administrator.
 2. Select **Edit HomeKit settings**:
    - Turn on **Enable Apple HomeKit export**.
