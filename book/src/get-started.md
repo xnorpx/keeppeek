@@ -47,7 +47,7 @@ For ready-to-adapt Docker Compose (`examples/deploy/docker-compose.yml`, includi
 
 ## macOS
 
-macOS releases target Apple Silicon (`arm64`) only.
+macOS releases require macOS 14.4 (Sonoma)+ on Apple Silicon (`arm64`) only.
 
 1. Download `keeppeek-<version>-macos-aarch64.dmg` and its `.sha256` file, then verify the checksum:
 

@@ -19,7 +19,7 @@ Keeping default mode connect-only ensures a 24/7 recorder keeps capturing footag
 | OS      | Minimum version               | Architectures             | Native webview                     | Release artifacts                                                                                  |
 | ------- | ----------------------------- | ------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
 | Windows | Windows 10 1809+ / Windows 11 | `x86_64`, `aarch64`       | Microsoft Edge WebView2 (Chromium) | `keeppeek-<version>-windows-<arch>-installer.exe`, `keeppeek-desktop-<version>-windows-<arch>.exe` |
-| macOS   | macOS 11 (Big Sur)+           | `aarch64` (Apple Silicon) | System `WKWebView` (WebKit)        | `keeppeek-desktop-<version>-macos-aarch64.dmg`                                                     |
+| macOS   | macOS 14.4 (Sonoma)+          | `aarch64` (Apple Silicon) | System `WKWebView` (WebKit)        | `keeppeek-desktop-<version>-macos-aarch64.dmg`                                                     |
 
 Linux and mobile desktop builds are out of scope; use a standard browser on those platforms.
 
