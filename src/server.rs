@@ -476,7 +476,7 @@ fn talkback_error(error: talkback::Error) -> ControlCommandError {
     ControlCommandError::new(code, 400, message)
 }
 
-const fn required_access_role(command: Option<&control_request::Command>) -> AccessRole {
+fn required_access_role(command: Option<&control_request::Command>) -> AccessRole {
     match command {
         Some(control_request::Command::CameraControlCommand(command)) => match command.action {
             Some(camera_control_command::Action::Ptz(_))

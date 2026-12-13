@@ -1698,7 +1698,7 @@ pub(crate) struct LiveVideoFrame {
         expect(dead_code, reason = "Observed by raw-subscription tests")
     )]
     pub(crate) epoch: u64,
-    data: Arc<MediaFrameData>,
+    data: plurality::Arc<MediaFrameData>,
 }
 
 impl LiveVideoFrame {
@@ -1710,13 +1710,13 @@ impl LiveVideoFrame {
             received_at: frame.received_at,
             avcc: frame.data.avcc.clone(),
             epoch,
-            data: Arc::clone(&frame.data),
+            data: plurality::Arc::clone(&frame.data),
         }
     }
 
     /// Returns Annex-B NAL units lazily converted from AVCC and shared across subscribers.
     #[cfg(test)]
-    pub(crate) fn annexb(&self) -> Arc<[u8]> {
+    pub(crate) fn annexb(&self) -> &[u8] {
         self.data.annexb()
     }
 
@@ -12095,7 +12095,7 @@ mod tests {
         assert_eq!(cached.timestamp, Some(Duration::from_millis(33)));
         assert_eq!(cached.received_at, t0);
         assert_eq!(cached.avcc, keyframe_avcc);
-        assert_eq!(&*cached.annexb(), &[0, 0, 0, 1, 0x65, 0x88]);
+        assert_eq!(cached.annexb(), &[0, 0, 0, 1, 0x65, 0x88]);
         assert!(cached.h264_profile_level_id().is_none());
         assert_eq!(cached.epoch, 0);
         assert_eq!(first.source(), source);
