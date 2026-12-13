@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail the gate when Rust code or Cargo dependencies introduce tokio or async."""
+"""Fail the gate when Rust code or Cargo dependencies introduce tokio, async, or ffmpeg."""
 
 from __future__ import annotations
 
@@ -45,12 +45,21 @@ BANNED_CRATE_EXACT: frozenset[str] = frozenset(
         "glommio",
         "hyper",
         "lapin",
+        "libav",
+        "libavcodec",
+        "libavdevice",
+        "libavfilter",
+        "libavformat",
+        "libavutil",
+        "libswresample",
+        "libswscale",
         "may",
         "monoio",
         "poem",
         "pollster",
         "reqwest",
         "rocket",
+        "rsmpeg",
         "rumqttc",
         "salvo",
         "smol",
@@ -70,10 +79,24 @@ BANNED_CRATE_PREFIXES: tuple[str, ...] = (
     "embassy-",
     "futures-",
     "hyper-",
+    "libav-",
+    "libavcodec-",
+    "libavdevice-",
+    "libavfilter-",
+    "libavformat-",
+    "libavutil-",
+    "libswresample-",
+    "libswscale-",
+    "rsmpeg-",
     "sqlx-",
     "tokio-",
     "tonic-",
     "tower-",
+)
+
+BANNED_CRATE_SUBSTRINGS: tuple[str, ...] = (
+    "ffmpeg",
+    "ffprobe",
 )
 
 # Allow pollster only in the two manifests that drive turso's async SQLite API synchronously.
@@ -233,13 +256,16 @@ TAURI_ASYNC_FILES: frozenset[str] = frozenset(
 
 
 def _build_runtime_ident_pattern() -> str:
+    substring_idents = sorted(sub.replace("-", "_") for sub in BANNED_CRATE_SUBSTRINGS)
     prefix_idents = sorted(prefix.replace("-", "_") for prefix in BANNED_CRATE_PREFIXES)
     exact_idents = sorted(
         name.replace("-", "_")
         for name in BANNED_CRATE_EXACT - {"pollster"}
         if not any(name.startswith(prefix) for prefix in BANNED_CRATE_PREFIXES)
+        and not any(sub in name for sub in BANNED_CRATE_SUBSTRINGS)
     )
-    parts = [f"{prefix}[a-z0-9_]+" for prefix in prefix_idents]
+    parts = [f"[a-z0-9_]*{sub}[a-z0-9_]*" for sub in substring_idents]
+    parts.extend(f"{prefix}[a-z0-9_]+" for prefix in prefix_idents)
     parts.extend(exact_idents)
     return "(?:" + "|".join(parts) + ")"
 
@@ -250,6 +276,8 @@ def _build_candidate_regex() -> re.Pattern[str]:
         tokens.add(name.replace("-", "_"))
     for prefix in BANNED_CRATE_PREFIXES:
         tokens.add(prefix.replace("-", "_"))
+    for sub in BANNED_CRATE_SUBSTRINGS:
+        tokens.add(sub.replace("-", "_"))
     escaped = sorted((re.escape(token) for token in tokens), key=len, reverse=True)
     return re.compile("|".join(escaped))
 
@@ -304,7 +332,11 @@ def normalize_crate_name(name: str) -> str:
 
 def is_banned_crate(name: str) -> bool:
     normalized = normalize_crate_name(name)
-    return normalized in BANNED_CRATE_EXACT or normalized.startswith(BANNED_CRATE_PREFIXES)
+    return (
+        normalized in BANNED_CRATE_EXACT
+        or normalized.startswith(BANNED_CRATE_PREFIXES)
+        or any(sub in normalized for sub in BANNED_CRATE_SUBSTRINGS)
+    )
 
 
 def _iter_repo_files(repo_root: Path, filename_or_suffix: str, exact_name: bool) -> list[Path]:
@@ -829,7 +861,7 @@ def _classify_use_path(path: str) -> tuple[str, str] | None:
         return None
     root = segments[0]
     if _FORBIDDEN_RUNTIME_IDENT_RE.match(root):
-        return ("forbidden-runtime", f"forbidden async runtime import '{path}'")
+        return ("forbidden-runtime", f"forbidden crate import '{path}'")
     if len(segments) >= 2 and segments[0] == "tauri" and segments[1] == "async_runtime":
         return (
             "tauri-async-runtime",
@@ -891,7 +923,7 @@ def _scan_rust_file(
     for match in _FORBIDDEN_RUNTIME_RE.finditer(stripped):
         line = _line_number(stripped, match.start())
         token = " ".join(match.group(0).split())
-        record("forbidden-runtime", line, f"forbidden async runtime reference '{token}'")
+        record("forbidden-runtime", line, f"forbidden crate reference '{token}'")
 
     for match in _TAURI_ASYNC_RUNTIME_RE.finditer(stripped):
         if allow_tauri:
@@ -975,7 +1007,9 @@ def check_repository(repo_root: Path = REPOSITORY_ROOT) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fail the gate when Rust code or Cargo dependencies introduce tokio or async."
+        description=(
+            "Fail the gate when Rust code or Cargo dependencies introduce tokio, async, or ffmpeg."
+        )
     )
     parser.add_argument(
         "--repo-root",
@@ -987,13 +1021,13 @@ def main(argv: list[str] | None = None) -> int:
     violations = check_repository(args.repo_root.resolve())
     if violations:
         print(
-            f"Godzilla: FAILED — found {len(violations)} tokio/async policy violation(s):",
+            f"Godzilla: FAILED — found {len(violations)} tokio/async/ffmpeg policy violation(s):",
             file=sys.stderr,
         )
         for violation in violations:
             print(f"  {violation.format_line()}", file=sys.stderr)
         return 1
-    print("Godzilla: OK — no forbidden tokio or async usage detected.")
+    print("Godzilla: OK — no forbidden tokio, async, or ffmpeg usage detected.")
     return 0
 
 
