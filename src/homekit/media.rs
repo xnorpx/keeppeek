@@ -40,6 +40,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use zeroize::Zeroize as _;
 
 /// Number of concurrent `CameraRTPStreamManagement` slots per accessory.
 pub const STREAM_SLOT_COUNT: usize = 2;
@@ -222,6 +223,18 @@ impl StreamSlot {
             SlotLifecycle::Idle => StreamingStatus::Available,
             SlotLifecycle::Prepared(_) | SlotLifecycle::Running(_) => StreamingStatus::InUse,
         }
+    }
+
+    fn clear_cached_tlv(&mut self) {
+        self.last_setup_response.zeroize();
+        self.last_setup_response.clear();
+        self.last_selected_request.clear();
+    }
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        self.clear_cached_tlv();
     }
 }
 
@@ -565,6 +578,7 @@ impl MediaSlotManager {
                     return Ok((None, false));
                 }
                 let worker = stop_slot_lifecycle(&mut slot.lifecycle);
+                slot.clear_cached_tlv();
                 Ok((worker, true))
             }
             LegacyStreamCommand::Suspend => {
@@ -611,6 +625,7 @@ impl MediaSlotManager {
                     if let Some(worker) = stop_slot_lifecycle(&mut slot.lifecycle) {
                         workers.push(worker);
                     }
+                    slot.clear_cached_tlv();
                     changed_slots.push(index);
                 }
             }
@@ -636,6 +651,7 @@ impl MediaSlotManager {
                 if let Some(worker) = stop_slot_lifecycle(&mut slot.lifecycle) {
                     workers.push(worker);
                 }
+                slot.clear_cached_tlv();
             }
             workers.append(&mut inner.retired_workers);
         }
@@ -723,6 +739,7 @@ impl MediaSlotManager {
                             workers.push(handle);
                         }
                     }
+                    slot.clear_cached_tlv();
                     changed_slots.push(index);
                 }
             }
@@ -774,7 +791,10 @@ fn join_worker(worker: Option<JoinHandle<()>>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream worker helper passes explicit slot parameters and handles"
+)]
 fn spawn_stream_worker(
     slot_index: usize,
     camera_ip: IpAddr,
@@ -842,6 +862,7 @@ fn clear_finished_slot(
             let active_flag = inner.slots[slot_index].active_flag;
             let finished =
                 std::mem::replace(&mut inner.slots[slot_index].lifecycle, SlotLifecycle::Idle);
+            inner.slots[slot_index].clear_cached_tlv();
             if let SlotLifecycle::Running(mut running) = finished {
                 let slot_error = running
                     .metrics
@@ -900,7 +921,10 @@ struct VideoWorkerState {
     metrics: Arc<Mutex<ActiveSlotMetrics>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream worker helper passes explicit slot parameters and handles"
+)]
 fn run_stream_worker(
     slot_index: usize,
     camera_ip: IpAddr,
@@ -975,7 +999,10 @@ fn run_stream_worker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream worker helper passes explicit slot parameters and handles"
+)]
 fn init_video_worker_state(
     slot_index: usize,
     camera_ip: IpAddr,
@@ -1186,14 +1213,9 @@ impl VideoWorkerState {
                 || next_video.maximum_bitrate_kbps != self.video_params.maximum_bitrate_kbps;
             self.video_params = next_video;
             if mtu_changed {
-                let next_seq = self.packetizer.next_sequence();
                 let max_mtu = self.video_params.maximum_mtu.unwrap_or(DEFAULT_MAX_MTU);
-                self.packetizer = H264Packetizer::from_max_mtu(
-                    self.video_params.payload_type,
-                    self.video_ssrc,
-                    next_seq,
-                    max_mtu,
-                );
+                self.packetizer
+                    .update_transport(self.video_params.payload_type, max_mtu);
             }
             if dims_changed {
                 let mut m = self
@@ -1368,7 +1390,10 @@ struct AudioWorkerHandle {
 }
 
 impl AudioWorkerHandle {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal stream worker helper passes explicit slot parameters and handles"
+    )]
     fn start(
         slot_index: usize,
         publisher: Publisher,
@@ -1433,7 +1458,10 @@ impl Drop for AudioWorkerHandle {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream worker helper passes explicit slot parameters and handles"
+)]
 fn run_audio_worker(
     publisher: Publisher,
     source: Source,

@@ -1363,7 +1363,10 @@ fn handle_get_characteristics(session: &ConnectionSession<'_>, target: &str) -> 
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "HAP connection worker takes explicit owned handles and per-camera callbacks"
+)]
 fn read_single_characteristic(
     session: &ConnectionSession<'_>,
     cfg: &CameraAccessoryConfig,

@@ -2281,7 +2281,6 @@ fn validated_configuration_table_with_secrets(
     config.analytics.validate()?;
     config.privacy.validate()?;
     config.event_forwarder.mqtt.validate()?;
-    config.homekit.validate()?;
     config.storage.validate_safety_thresholds()?;
     crate::notifications::validate_configuration(path, root)?;
     crate::server::validate_peek_layout_configuration(root)?;

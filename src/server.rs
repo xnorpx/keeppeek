@@ -14955,9 +14955,13 @@ fn sync_homekit_camera_targets(
             .and_then(|item| item.info.model.as_deref())
             .unwrap_or("IP Camera")
             .to_owned();
+        let serial_number = entry
+            .and_then(|item| item.info.serial_number.as_deref())
+            .unwrap_or(profile_identity)
+            .to_owned();
         let firmware_revision = entry
             .and_then(|item| item.info.firmware_version.as_deref())
-            .unwrap_or("1.0.0")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
             .to_owned();
         targets.push(crate::homekit::HomeKitCameraTarget {
             profile_identity: profile_identity.clone(),
@@ -14966,7 +14970,7 @@ fn sync_homekit_camera_targets(
             camera_name,
             manufacturer,
             model,
-            serial_number: profile_identity.clone(),
+            serial_number,
             firmware_revision,
         });
     }

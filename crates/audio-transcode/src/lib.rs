@@ -556,6 +556,12 @@ impl AudioTranscoder {
             }
         }
 
+        let remainder = self.decoded_scratch.len() % self.in_channels;
+        if remainder != 0 {
+            self.decoded_scratch
+                .truncate(self.decoded_scratch.len() - remainder);
+        }
+
         self.mixed_scratch.clear();
         mix_channels(
             &self.decoded_scratch,

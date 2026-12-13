@@ -236,7 +236,10 @@ impl HomeKitService {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor forwards explicit subsystem handles for both live and test mDNS"
+    )]
     fn start_inner(
         state_db_path: &Path,
         config: HomeKitConfig,

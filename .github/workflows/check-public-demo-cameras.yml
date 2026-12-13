@@ -30,6 +30,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
-      - name: Probe public demo RTSP camera sources
+      - name: Run public demo camera unit tests
+        working-directory: ui
+        run: bun test scripts/check-public-demo-cameras.spec.ts src/lib/public-demo-cameras.spec.ts
+      - name: Probe live public demo RTSP camera sources
+        if: github.event_name != 'pull_request'
         working-directory: ui
         run: bun run demo-cameras:check

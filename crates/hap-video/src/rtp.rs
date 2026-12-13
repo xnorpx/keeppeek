@@ -166,6 +166,13 @@ impl H264Packetizer {
         }
     }
 
+    /// Updates payload type and maximum MTU in place (e.g., on HAP `Reconfigure`)
+    /// without resetting sequence numbers, cached SPS/PPS, or cumulative RTCP SR counters.
+    pub const fn update_transport(&mut self, payload_type: u8, max_mtu: u16) {
+        self.payload_type = payload_type & 0x7F;
+        self.max_payload = (max_mtu as usize).saturating_sub(RTP_FIXED_HEADER_LEN + AUTH_TAG_LEN);
+    }
+
     /// Returns the sequence number the next emitted packet will carry.
     pub const fn next_sequence(&self) -> u16 {
         self.sequence
@@ -246,7 +253,7 @@ impl H264Packetizer {
             if has_idr && matches!(nal_type, NAL_TYPE_SPS | NAL_TYPE_PPS) {
                 continue;
             }
-            if nal_type == NAL_TYPE_IDR && !emitted_idr_params {
+            if has_idr && !emitted_idr_params {
                 self.emit_parameter_sets(timestamp, output);
                 emitted_idr_params = true;
             }
@@ -832,5 +839,57 @@ mod tests {
         assert!(summary.has_receiver_report);
         assert!(summary.has_bye);
         assert_eq!(summary.packet_types, vec![201, 203]);
+    }
+
+    #[test]
+    fn sei_on_idr_is_emitted_after_stap_a_parameter_sets() {
+        let mut p = H264Packetizer::from_max_mtu(99, 0x1234, 1, 1200);
+        let mut au = Vec::new();
+        // [AUD(9), SPS(7), PPS(8), SEI(6), IDR(5)]
+        for nal in [
+            &[0x09_u8, 0x10][..],
+            &[0x67, 0x64, 0x00, 0x1F][..],
+            &[0x68, 0xEE, 0x3C, 0x80][..],
+            &[0x06, 0x05, 0x01, 0xAA][..],
+            &[0x65, 0x88, 0x84, 0x21][..],
+        ] {
+            au.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            au.extend_from_slice(nal);
+        }
+        let mut out = Vec::new();
+        p.packetize_avcc(&au, 90_000, &mut out).unwrap();
+        assert_eq!(out.len(), 3);
+        // Packet 0 must be STAP-A containing [SPS, PPS], BEFORE SEI and IDR.
+        assert_eq!(payload(&out[0])[0], STAP_A_HEADER);
+        assert_eq!(payload(&out[1])[0] & 0x1F, 6); // SEI
+        assert_eq!(payload(&out[2])[0] & 0x1F, NAL_TYPE_IDR); // IDR
+        assert_eq!(out[2][1] & 0x80, 0x80); // Marker bit on last packet
+    }
+
+    #[test]
+    fn update_transport_preserves_sequence_counters_and_parameter_sets() {
+        let mut p = H264Packetizer::from_max_mtu(99, 0x5678, 100, 1200);
+        p.set_parameter_sets(&[0x67, 0x42, 0x00, 0x1E], &[0x68, 0xCE, 0x38, 0x80]);
+        let mut au = Vec::new();
+        let idr = [0x65_u8, 0x88, 0x01, 0x02];
+        au.extend_from_slice(&(idr.len() as u32).to_be_bytes());
+        au.extend_from_slice(&idr);
+        let mut out = Vec::new();
+        p.packetize_avcc(&au, 1_000, &mut out).unwrap();
+        let packets_before = p.packets_sent();
+        let octets_before = p.octets_sent();
+        let seq_before = p.next_sequence();
+
+        p.update_transport(102, 500);
+        assert_eq!(p.packets_sent(), packets_before);
+        assert_eq!(p.octets_sent(), octets_before);
+        assert_eq!(p.next_sequence(), seq_before);
+
+        out.clear();
+        p.packetize_avcc(&au, 4_000, &mut out).unwrap();
+        assert_eq!(out.len(), 2); // Cached SPS/PPS still emitted as STAP-A before IDR
+        assert_eq!(out[0][1] & 0x7F, 102);
+        assert_eq!(p.packets_sent(), packets_before + 2);
+        assert!(p.octets_sent() > octets_before);
     }
 }

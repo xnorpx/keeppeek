@@ -200,17 +200,20 @@ impl MdnsResponder {
     /// Starts a live mDNS responder for `_hap._tcp.local` services.
     ///
     /// On macOS, delegates registration to Apple's system `mDNSResponder` via `/usr/bin/dns-sd`
-    /// when available so advertisements work across all active LAN interfaces without requiring
-    /// raw multicast socket privileges. On other platforms (or if `dns-sd` is absent), binds a
-    /// multicast UDP socket on port `5353` and emits across every advertised IPv4 interface.
+    /// when `bind` is unspecified (`0.0.0.0` / `::`) or loopback (`-lo`) so advertisements work
+    /// across active interfaces without raw multicast socket privileges while honoring loopback
+    /// isolation. For an explicit single-NIC `bind` address on macOS, or on other platforms (or if
+    /// `dns-sd` is absent), binds a multicast UDP socket on port `5353` advertising only `bind`.
     ///
     /// # Errors
     /// Returns an error if no LAN address can be selected, the multicast socket cannot bind,
     /// or the responder thread cannot be spawned.
     pub fn start(bind: IpAddr, shutdown: Shutdown) -> anyhow::Result<Self> {
         #[cfg(target_os = "macos")]
-        if std::path::Path::new(MACOS_DNS_SD_PATH).is_file() {
-            return Self::start_macos_dns_sd(shutdown);
+        if (bind.is_unspecified() || bind.is_loopback())
+            && std::path::Path::new(MACOS_DNS_SD_PATH).is_file()
+        {
+            return Self::start_macos_dns_sd(bind.is_loopback(), shutdown);
         }
 
         let addresses = resolve_advertised_addresses(bind);
@@ -249,7 +252,7 @@ impl MdnsResponder {
     }
 
     #[cfg(target_os = "macos")]
-    fn start_macos_dns_sd(shutdown: Shutdown) -> anyhow::Result<Self> {
+    fn start_macos_dns_sd(loopback_only: bool, shutdown: Shutdown) -> anyhow::Result<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let last_error = Arc::new(Mutex::new(None));
         let (commands_tx, commands_rx) = bounded(MDNS_COMMAND_QUEUE_CAPACITY);
@@ -258,7 +261,13 @@ impl MdnsResponder {
         let worker = thread::Builder::new()
             .name("homekit-mdns-bonjour".to_owned())
             .spawn(move || {
-                run_macos_dns_sd_responder(commands_rx, worker_stop, worker_error, shutdown);
+                run_macos_dns_sd_responder(
+                    loopback_only,
+                    commands_rx,
+                    worker_stop,
+                    worker_error,
+                    shutdown,
+                );
             })?;
         Ok(Self {
             commands_tx,
@@ -725,6 +734,7 @@ const MACOS_DNS_SD_PATH: &str = "/usr/bin/dns-sd";
 
 #[cfg(target_os = "macos")]
 fn run_macos_dns_sd_responder(
+    loopback_only: bool,
     commands_rx: Receiver<ResponderCommand>,
     stop_flag: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
@@ -745,7 +755,7 @@ fn run_macos_dns_sd_responder(
                     );
                     continue;
                 }
-                match spawn_macos_dns_sd(&service) {
+                match spawn_macos_dns_sd(&service, loopback_only) {
                     Ok(child) => {
                         children.insert(service.key, child);
                         clear_mdns_error(&last_error);
@@ -778,8 +788,14 @@ fn run_macos_dns_sd_responder(
 }
 
 #[cfg(target_os = "macos")]
-fn spawn_macos_dns_sd(service: &MdnsService) -> std::io::Result<std::process::Child> {
+fn spawn_macos_dns_sd(
+    service: &MdnsService,
+    loopback_only: bool,
+) -> std::io::Result<std::process::Child> {
     let mut cmd = std::process::Command::new(MACOS_DNS_SD_PATH);
+    if loopback_only {
+        cmd.arg("-lo");
+    }
     cmd.arg("-R")
         .arg(&service.instance_name)
         .arg("_hap._tcp")
