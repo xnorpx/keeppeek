@@ -1,6 +1,5 @@
 #[cfg(windows)]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 #[cfg(windows)]
 fn main() -> windows_service::Result<()> {

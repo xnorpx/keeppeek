@@ -13,8 +13,7 @@ use clap::Parser;
 use keeppeek_desktop::config_store::{self, SERVER_URL_ENV};
 use tracing_subscriber::EnvFilter;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 #[derive(Debug, Parser)]
 #[command(name = "keeppeek-desktop", version)]

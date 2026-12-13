@@ -40,7 +40,6 @@ use crate::{
         audio::{AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame},
     },
 };
-use bytes::Bytes;
 use reo_proto::{
     BcUdpConfig, BcUdpConnection, BcUdpDiscovery, BcUdpDiscoveryConfig, BcUdpDiscoveryOutput,
     BcUdpOutput, LoginParams,
@@ -1374,7 +1373,10 @@ impl ReolinkLoop {
                             );
                             entry.stats.on_video_frame(is_keyframe, data_len);
 
-                            let avcc = Bytes::from(nal::annexb_to_avcc(data));
+                            let mut avcc_buf =
+                                crate::buffer_pool::take(data.len().saturating_add(16));
+                            nal::annexb_to_avcc_into(data, &mut avcc_buf);
+                            let avcc = avcc_buf.into_bytes();
                             if let Some(live) = &self.live {
                                 live.publish(
                                     Source {
@@ -1478,8 +1480,16 @@ impl ReolinkLoop {
                                     AudioCodec::G711Ulaw => Some(WebRtcAudioCodec::G711Ulaw),
                                     AudioCodec::Adpcm => None,
                                 };
-                                if let Some(live) = &self.live
-                                    && let Some(web_codec) = web_codec
+                                let publish_live = self.live.is_some()
+                                    && web_codec.is_some()
+                                    && audio_stream == preferred_kind;
+                                let audio_bytes = if publish_live || self.storage.is_some() {
+                                    Some(crate::buffer_pool::copy_bytes(data))
+                                } else {
+                                    None
+                                };
+                                if let (Some(live), Some(web_codec), Some(bytes)) =
+                                    (&self.live, web_codec, audio_bytes.as_ref())
                                     && audio_stream == preferred_kind
                                 {
                                     live.publish_audio(
@@ -1494,17 +1504,17 @@ impl ReolinkLoop {
                                             duration: Some(duration),
                                             timestamp: None,
                                             received_at: Instant::now(),
-                                            data: Bytes::copy_from_slice(data),
+                                            data: bytes.clone(),
                                         },
                                     );
                                 }
-                                if let Some(storage) = &self.storage {
+                                if let (Some(storage), Some(bytes)) = (&self.storage, audio_bytes) {
                                     let frame = MediaFrame::Audio(AudioFrame {
                                         codec: fc,
                                         sample_rate,
                                         raw_aac_config: None,
                                         duration,
-                                        data: data.to_vec().into(),
+                                        data: bytes,
                                     });
                                     storage.ingest_stream(
                                         RecordingStreamIdentity::new(

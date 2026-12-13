@@ -20,7 +20,7 @@ type FloatGauge = Gauge<f64, AtomicU64>;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct ServerInfoLabels {
-    version: String,
+    version: &'static str,
     status: String,
 }
 
@@ -28,7 +28,7 @@ struct ServerInfoLabels {
 struct CameraStateLabels {
     camera_id: String,
     camera_name: String,
-    state: String,
+    state: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -43,14 +43,14 @@ struct RecordingWriterLabels {
     camera_id: String,
     camera_name: String,
     stream: String,
-    state: String,
+    state: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CameraDimensionLabels {
     camera_id: String,
     camera_name: String,
-    dimension: String,
+    dimension: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -58,7 +58,7 @@ struct CameraStreamDimensionLabels {
     camera_id: String,
     camera_name: String,
     stream: String,
-    dimension: String,
+    dimension: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -69,15 +69,15 @@ struct DiskLabels {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct SeverityLabels {
-    severity: String,
+    severity: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct OperationalEventLabels {
     camera_id: String,
     stream: String,
-    kind: String,
-    severity: String,
+    kind: &'static str,
+    severity: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -88,12 +88,12 @@ struct WebRtcSourceLabels {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct QuantileLabels {
-    quantile: String,
+    quantile: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CloudNotificationStateLabels {
-    state: String,
+    state: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,7 +187,9 @@ pub fn encode_health_metrics(
         mqtt,
         external_analysis,
     );
-    let mut output = String::new();
+    let mut output = String::with_capacity(
+        8_192usize.saturating_add(health.cameras.len().saturating_mul(2_048)),
+    );
     encode_registry(&mut output, &registry)?;
     Ok(output)
 }
@@ -252,7 +254,9 @@ pub fn encode_health_with_events(
     if !event_reports.is_empty() {
         events::register(&mut registry, health, event_reports);
     }
-    let mut output = String::new();
+    let mut output = String::with_capacity(
+        8_192usize.saturating_add(health.cameras.len().saturating_mul(2_560)),
+    );
     encode_registry(&mut output, &registry)?;
     Ok(output)
 }
@@ -271,7 +275,7 @@ fn health_registry(
     let server_info = Family::<ServerInfoLabels, Gauge>::default();
     server_info
         .get_or_create(&ServerInfoLabels {
-            version: health.version.to_owned(),
+            version: health.version,
             status: health.status.clone(),
         })
         .set(1);
@@ -665,9 +669,7 @@ fn health_registry(
             .filter(|issue| issue.severity == severity)
             .count();
         issue_count
-            .get_or_create(&SeverityLabels {
-                severity: severity.to_owned(),
-            })
+            .get_or_create(&SeverityLabels { severity })
             .set(saturating_i64(count));
     }
     registry.register(
@@ -686,8 +688,8 @@ fn health_registry(
                     .stream_id
                     .clone()
                     .unwrap_or_else(|| "camera".to_owned()),
-                kind: event.key.kind.as_str().to_owned(),
-                severity: event.severity.as_str().to_owned(),
+                kind: event.key.kind.as_str(),
+                severity: event.severity.as_str(),
             })
             .set(1);
     }
@@ -1027,7 +1029,7 @@ fn register_cloud_notification_metrics(
         let state_gauge = Family::<CloudNotificationStateLabels, Gauge>::default();
         state_gauge
             .get_or_create(&CloudNotificationStateLabels {
-                state: state.as_str().to_owned(),
+                state: state.as_str(),
             })
             .set(1);
         registry.register(
@@ -1162,9 +1164,7 @@ fn register_external_analysis_latency(
         ("p95", snapshot.event_publication_commit_latency_ms_p95),
     ] {
         commit_latency
-            .get_or_create(&QuantileLabels {
-                quantile: quantile.to_owned(),
-            })
+            .get_or_create(&QuantileLabels { quantile })
             .set(saturating_i64(value));
     }
     registry.register(
@@ -1249,7 +1249,7 @@ fn register_recording_metrics(
                     camera_id: camera.camera_id.clone(),
                     camera_name: camera.camera_name.clone(),
                     stream: stream.stream_id.clone(),
-                    state: stream.writer_state.as_str().to_owned(),
+                    state: stream.writer_state.as_str(),
                 })
                 .set(1);
             if let Some(value) = stream.last_frame_at_ms {
@@ -1420,7 +1420,7 @@ fn register_camera_metrics(registry: &mut Registry, health: &ServerHealthRespons
             .get_or_create(&CameraStateLabels {
                 camera_id: camera.id.clone(),
                 camera_name: camera.name.clone(),
-                state: camera.state.as_str().to_owned(),
+                state: camera.state.as_str(),
             })
             .set(1);
         for (dimension, value) in [
@@ -1440,7 +1440,7 @@ fn register_camera_metrics(registry: &mut Registry, health: &ServerHealthRespons
             let labels = CameraDimensionLabels {
                 camera_id: camera.id.clone(),
                 camera_name: camera.name.clone(),
-                dimension: dimension.to_owned(),
+                dimension,
             };
             camera_dimensions
                 .get_or_create(&labels)
@@ -1494,7 +1494,7 @@ fn register_camera_metrics(registry: &mut Registry, health: &ServerHealthRespons
                     camera_id: camera.id.clone(),
                     camera_name: camera.name.clone(),
                     stream: report.kind.clone(),
-                    dimension: dimension.to_owned(),
+                    dimension,
                 };
                 stream_dimensions
                     .get_or_create(&labels)

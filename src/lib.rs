@@ -3,6 +3,8 @@ pub mod api;
 pub mod app;
 pub mod backup;
 pub mod battery_wake;
+#[doc(hidden)]
+pub mod buffer_pool;
 pub mod camera_catalog;
 pub(crate) mod camera_database;
 pub mod camera_debug;

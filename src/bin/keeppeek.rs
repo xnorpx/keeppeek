@@ -8,8 +8,7 @@ use keeppeek::{
 };
 use tracing::info;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 #[derive(Parser)]
 #[command(name = "keeppeek", version)]
@@ -105,6 +104,7 @@ fn run() -> Result<RunOutcome, MainError> {
 fn run_server(tui: keeppeek::tui::DashboardMode) -> anyhow::Result<RunOutcome> {
     let (cfg, config_path) = config::load()?;
     let logging = initialize_global_logging(&config_path)?;
+    let mut seismograph_monitor = start_seismograph_monitor();
 
     info!("Starting KeepPeek - press Ctrl+C to stop");
 
@@ -128,10 +128,40 @@ fn run_server(tui: keeppeek::tui::DashboardMode) -> anyhow::Result<RunOutcome> {
             return Ok(RunOutcome::SupervisedRestart);
         }
         tracing::info!("restarting to apply camera configuration");
+        drop(seismograph_monitor.take());
         restart_current_process()?;
     }
 
     Ok(RunOutcome::Finished)
+}
+
+fn seismograph_monitor_enabled(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true")
+}
+
+fn start_seismograph_monitor() -> Option<seismograph::monitor::Monitor> {
+    let Ok(raw) = std::env::var("KEEPPEEK_SEISMOGRAPH_MONITOR") else {
+        return None;
+    };
+    if !seismograph_monitor_enabled(&raw) {
+        return None;
+    }
+    match seismograph::monitor::Monitor::builder()
+        .name("keeppeek")
+        .start()
+    {
+        Ok(monitor) => {
+            tracing::info!(
+                descriptor = ?monitor.descriptor(),
+                "started Seismograph live monitor"
+            );
+            Some(monitor)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "unable to start Seismograph live monitor");
+            None
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -221,5 +251,15 @@ mod tests {
         assert!(
             Cli::try_parse_from(["keeppeek", "mcp", "skill", "--list", "--output", "out"]).is_err()
         );
+    }
+
+    #[test]
+    fn seismograph_monitor_flag_accepts_expected_values() {
+        assert!(seismograph_monitor_enabled("1"));
+        assert!(seismograph_monitor_enabled(" true "));
+        assert!(seismograph_monitor_enabled("TRUE"));
+        assert!(!seismograph_monitor_enabled("0"));
+        assert!(!seismograph_monitor_enabled("false"));
+        assert!(!seismograph_monitor_enabled(""));
     }
 }

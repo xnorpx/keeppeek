@@ -122,6 +122,7 @@ impl CameraUpdates {
         mut write: impl FnMut(&[u8]) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
         let mut wrote = false;
+        let mut payload_buf = crate::buffer_pool::take(256);
         for _ in 0..BATCH_SIZE {
             let Some(source_id) = self.pop() else { break };
             let Some(camera) = project(&source_id) else {
@@ -135,11 +136,15 @@ impl CameraUpdates {
                     })),
                 })),
             };
+            let encoded_len = payload.encoded_len();
             anyhow::ensure!(
-                payload.encoded_len() <= super::MAX_CONTROL_MESSAGE_BYTES,
+                encoded_len <= super::MAX_CONTROL_MESSAGE_BYTES,
                 "camera capability update exceeds the control message limit"
             );
-            if !write(&payload.encode_to_vec())? {
+            payload_buf.clear();
+            payload_buf.reserve(encoded_len);
+            payload.encode(&mut *payload_buf)?;
+            if !write(&payload_buf)? {
                 // Keep only the ID. Retrying rechecks the viewer and fetches the latest metadata.
                 self.mark(&source_id);
                 break;

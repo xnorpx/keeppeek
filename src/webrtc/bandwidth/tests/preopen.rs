@@ -312,6 +312,7 @@ impl ApiHandshake {
                         .send_to(&transmit.contents, transmit.destination)
                         .unwrap();
                     self.peer_sent_packets += 1;
+                    self.peer.recycle(transmit);
                 }
                 Output::Event(Event::ChannelData(data)) if data.id == self.peer_control => {
                     assert!(data.binary);
