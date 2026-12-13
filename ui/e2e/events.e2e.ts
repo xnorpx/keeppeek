@@ -550,7 +550,13 @@ test('pins and unpins a retention-protected recording from Event detail across r
 
 	await reloadedDetail.getByRole('button', { name: 'Remove retention protection' }).click();
 	await expect(reloadedDetail.locator('[data-retention-pin-status="protected"]')).toHaveCount(0);
-	await expect(
-		reloadedDetail.getByRole('button', { name: 'Protect recording from retention' })
-	).toBeVisible();
+	const repinButton = reloadedDetail.getByRole('button', {
+		name: 'Protect recording from retention'
+	});
+	await expect(repinButton).toBeEnabled();
+	await expect(repinButton).toContainText('Pin recording');
+	await repinButton.click();
+	await expect(reloadedDetail.locator('[data-retention-pin-status="protected"]')).toContainText(
+		'Protected from retention'
+	);
 });

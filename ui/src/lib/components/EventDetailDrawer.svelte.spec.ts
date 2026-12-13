@@ -259,13 +259,23 @@ describe('EventDetailDrawer', () => {
 			).toContain('Protected from retention · 2 files')
 		);
 
-		// Unpinning calls delete and clears protected status.
+		// Unpinning calls delete, clears protected status, and re-enables Pin recording.
+		clientMock.createRetentionBookmark.mockResolvedValueOnce(pin);
 		await userEvent.click(page.getByRole('button', { name: 'Remove retention protection' }));
 		await vi.waitFor(() =>
 			expect(clientMock.deleteRetentionBookmark).toHaveBeenCalledWith('pin-99')
 		);
 		await vi.waitFor(() =>
 			expect(container.querySelector('[data-retention-pin-status="protected"]')).toBeNull()
+		);
+		const rePinButton = page.getByRole('button', { name: 'Protect recording from retention' });
+		await expect.element(rePinButton).toBeEnabled();
+		await expect.element(rePinButton).toHaveTextContent('Pin recording');
+		await userEvent.click(rePinButton);
+		await vi.waitFor(() =>
+			expect(
+				container.querySelector('[data-retention-pin-status="protected"]')?.textContent
+			).toContain('Protected from retention · 2 files')
 		);
 	});
 

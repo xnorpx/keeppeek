@@ -245,6 +245,12 @@ pub(super) fn validate_query(query: &RetentionBookmarkQuery) -> anyhow::Result<(
             Failure::Invalid("retention bookmark filter start_ms must be non-negative")
         );
     }
+    if let Some(end_ms) = query.end_ms {
+        anyhow::ensure!(
+            end_ms >= 0,
+            Failure::Invalid("retention bookmark filter end_ms must be non-negative")
+        );
+    }
     if let (Some(start_ms), Some(end_ms)) = (query.start_ms, query.end_ms) {
         anyhow::ensure!(
             start_ms <= end_ms,
@@ -420,7 +426,7 @@ pub(in crate::storage::catalog) async fn has_overlapping_pin(
             &format!(
                 "SELECT 1 FROM recording_files AS r
                  JOIN retention_bookmarks AS b ON {overlap}
-                 WHERE r.id = ?1 LIMIT 1"
+                 WHERE r.id = ?1 AND r.finalized = 1 LIMIT 1"
             ),
             turso::params![recording_id],
         )
@@ -549,7 +555,17 @@ async fn ensure_overlapping_recordings_pinnable(
                    AND (
                        r.cleanup_pending != 0
                        OR EXISTS (SELECT 1 FROM storage_recording_retirements AS sr WHERE sr.recording_id = r.id AND sr.complete = 0)
-                       OR EXISTS (SELECT 1 FROM recording_maintenance_claims AS mc WHERE mc.recording_id = r.id AND mc.active = 1)
+                       OR EXISTS (SELECT 1 FROM storage_recording_recovery AS rr WHERE rr.recording_id = r.id AND rr.complete = 0)
+                       OR EXISTS (
+                           SELECT 1 FROM recording_maintenance_claims AS mc
+                           WHERE (mc.recording_id = r.id OR mc.path = r.path)
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM recording_maintenance_execution AS me
+                                 WHERE me.job_id = mc.job_id
+                                   AND me.recording_id = mc.recording_id
+                                   AND me.phase IN ('deleted', 'cancelled')
+                             )
+                       )
                        OR EXISTS (SELECT 1 FROM archive_replicas AS ar WHERE ar.kind = 'recording' AND ar.recording_id = r.id AND (ar.local_evicted = 2 OR ar.state = 'deleting'))
                    )
                  LIMIT 1"
@@ -571,7 +587,9 @@ fn map_protection_fence_error(error: turso::Error) -> anyhow::Error {
     if message.contains("automatic cleanup owns this recording")
         || message.contains("archive deletion is in progress")
         || message.contains("archive eviction is in progress")
-        || message.contains("image retirement owns this evidence")
+        || message.contains("recording retirement owns this object")
+        || message.contains("recording maintenance is pending")
+        || message.contains("recording recovery owns this object")
     {
         Failure::Conflict("overlapping recording cannot be protected while deletion is active")
             .into()
@@ -612,14 +630,6 @@ async fn delete(
             Failure::CameraForbidden
         );
         anyhow::ensure!(administrator || created_by == actor, Failure::Forbidden);
-        let candidate_ids = overlapping_protected_ids(
-            connection,
-            &source_id,
-            stream_id.as_deref(),
-            start_ms,
-            end_ms,
-        )
-        .await?;
         let deleted = connection
             .execute(
                 "DELETE FROM retention_bookmarks WHERE id = ?1",
@@ -627,8 +637,15 @@ async fn delete(
             )
             .await?
             > 0;
-        if deleted && !candidate_ids.is_empty() {
-            release_unpinned_recordings(connection, &candidate_ids).await?;
+        if deleted {
+            release_unpinned_recordings(
+                connection,
+                &source_id,
+                stream_id.as_deref(),
+                start_ms,
+                end_ms,
+            )
+            .await?;
         }
         let catalog_protected_files = query_catalog_protected_files(connection).await?;
         Ok(DeleteRetentionBookmarkResult {
@@ -641,59 +658,35 @@ async fn delete(
     finish_tx(connection, result).await
 }
 
-async fn overlapping_protected_ids(
+async fn release_unpinned_recordings(
     connection: &turso::Connection,
     source_id: &str,
     stream_id: Option<&str>,
     start_ms: i64,
     end_ms: i64,
-) -> anyhow::Result<Vec<String>> {
-    let mut rows = connection
-        .query(
-            "SELECT r.id
-             FROM recording_files AS r
-             WHERE r.finalized = 1
-               AND r.protected = 1
-               AND r.manual_protected = 0
-               AND (r.source_id = ?1 OR (r.source_id IS NULL AND (r.stream_id = ?1 OR substr(r.stream_id, 1, length(?1) + 1) = ?1 || '/')))
-               AND (?2 IS NULL OR r.logical_stream_id = ?2 OR (r.logical_stream_id IS NULL AND (r.stream_id = ?2 OR (length(r.stream_id) > length(?2) AND substr(r.stream_id, length(r.stream_id) - length(?2)) = '/' || ?2))))
-               AND r.started_at_ms <= ?4
-               AND COALESCE(
-                   r.ended_at_ms,
-                   (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = r.id),
-                   r.started_at_ms
-               ) >= ?3",
+) -> anyhow::Result<()> {
+    let overlap = recording_overlap_sql("recording_files", "b");
+    connection
+        .execute(
+            &format!(
+                "UPDATE recording_files
+                 SET protected = 0
+                 WHERE finalized = 1
+                   AND protected = 1
+                   AND manual_protected = 0
+                   AND (recording_files.source_id = ?1 OR (recording_files.source_id IS NULL AND (recording_files.stream_id = ?1 OR substr(recording_files.stream_id, 1, length(?1) + 1) = ?1 || '/')))
+                   AND (?2 IS NULL OR recording_files.logical_stream_id = ?2 OR (recording_files.logical_stream_id IS NULL AND (recording_files.stream_id = ?2 OR (length(recording_files.stream_id) > length(?2) AND substr(recording_files.stream_id, length(recording_files.stream_id) - length(?2)) = '/' || ?2))))
+                   AND recording_files.started_at_ms <= ?4
+                   AND COALESCE(
+                       recording_files.ended_at_ms,
+                       (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = recording_files.id),
+                       recording_files.started_at_ms
+                   ) >= ?3
+                   AND NOT EXISTS (SELECT 1 FROM retention_bookmarks AS b WHERE {overlap})"
+            ),
             turso::params![source_id, stream_id, start_ms, end_ms],
         )
         .await?;
-    let mut ids = Vec::new();
-    while let Some(row) = rows.next().await? {
-        ids.push(row.get(0)?);
-    }
-    Ok(ids)
-}
-
-async fn release_unpinned_recordings(
-    connection: &turso::Connection,
-    candidate_ids: &[String],
-) -> anyhow::Result<()> {
-    let overlap = recording_overlap_sql("recording_files", "b");
-    for id in candidate_ids {
-        connection
-            .execute(
-                &format!(
-                    "UPDATE recording_files
-                     SET protected = 0
-                     WHERE id = ?1
-                       AND finalized = 1
-                       AND protected = 1
-                       AND manual_protected = 0
-                       AND NOT EXISTS (SELECT 1 FROM retention_bookmarks AS b WHERE {overlap})"
-                ),
-                turso::params![id.as_str()],
-            )
-            .await?;
-    }
     Ok(())
 }
 

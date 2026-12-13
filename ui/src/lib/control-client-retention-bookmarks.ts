@@ -119,7 +119,7 @@ export class RetentionBookmarkControlClient {
 		if (
 			(query.startMs !== undefined &&
 				(!Number.isSafeInteger(query.startMs) || query.startMs < 0)) ||
-			(query.endMs !== undefined && !Number.isSafeInteger(query.endMs)) ||
+			(query.endMs !== undefined && (!Number.isSafeInteger(query.endMs) || query.endMs < 0)) ||
 			(query.startMs !== undefined && query.endMs !== undefined && query.startMs > query.endMs)
 		) {
 			throw new Error('Retention pin query range is invalid.');

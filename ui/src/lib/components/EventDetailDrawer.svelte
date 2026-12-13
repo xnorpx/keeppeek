@@ -81,6 +81,7 @@
 	let retentionBusy = $state(false);
 	let retentionError = $state<string | null>(null);
 	let retentionVersion = 0;
+	let retentionMutationToken = 0;
 
 	let eventSpanEndMs = $derived(
 		record.event.end_time_ms !== null &&
@@ -138,21 +139,25 @@
 		const endMs = eventSpanEndMs;
 		retentionBookmark = null;
 		retentionError = null;
+		retentionBusy = false;
 		if (paperFrame || !bookmarksSupported || !client) {
 			retentionVersion += 1;
+			retentionMutationToken += 1;
 			retentionLoading = false;
 			return;
 		}
 		void loadRetentionBookmark(client, sourceId, eventId, startMs, endMs);
 		return () => {
 			retentionVersion += 1;
+			retentionMutationToken += 1;
+			retentionBusy = false;
 		};
 	});
 
 	async function toggleRetentionPin(): Promise<void> {
 		const client = bookmarkClient;
 		if (!client || retentionBusy || !bookmarksSupported) return;
-		const version = retentionVersion;
+		const token = ++retentionMutationToken;
 		retentionBusy = true;
 		retentionError = null;
 		try {
@@ -161,7 +166,7 @@
 					throw new Error('Retention bookmark removal is unavailable.');
 				}
 				await client.deleteRetentionBookmark(retentionBookmark.id);
-				if (version !== retentionVersion) return;
+				if (token !== retentionMutationToken) return;
 				await loadRetentionBookmark(
 					client,
 					record.camera.id,
@@ -180,15 +185,15 @@
 					eventId: record.event.id,
 					label: eventLabel()
 				});
-				if (version !== retentionVersion) return;
+				if (token !== retentionMutationToken) return;
 				retentionBookmark = created;
 			}
 		} catch (cause) {
-			if (version !== retentionVersion) return;
+			if (token !== retentionMutationToken) return;
 			retentionError =
 				cause instanceof Error ? cause.message : 'Retention protection change failed.';
 		} finally {
-			if (version === retentionVersion) retentionBusy = false;
+			if (token === retentionMutationToken) retentionBusy = false;
 		}
 	}
 
