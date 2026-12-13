@@ -261,7 +261,7 @@ function settledValue<T>(
 	errors: Record<string, string>
 ): T | undefined {
 	if (result.status === 'fulfilled') return result.value;
-	errors[name] = result.reason instanceof Error ? result.reason.message : String(result.reason);
+	errors[name] = 'unavailable';
 	return undefined;
 }
 

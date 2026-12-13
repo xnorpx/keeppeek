@@ -500,6 +500,8 @@ class KeepPeekClient:
         self._rtp_assembler = RtpVideoAssembler()
         self._rtp_codec: CodecName | None = None
         self._rtp_hook_installed = False
+        self._active_variant_id: str | None = None
+        self._awaiting_variant_keyframe = False
         self._event_publisher = AtomicEventPublisher(self._request, self._send_reliable_message)
         self._session_id: str | None = None
         self._closed = False
@@ -786,6 +788,15 @@ class KeepPeekClient:
         if codec_name not in {"h264", "h265"}:
             raise ProtocolError(f"KeepPeek selected unsupported codec {codec_name}")
         codec = cast(CodecName, codec_name)
+        initial_variant = (
+            result.live_quality.active_variant_id
+            if result.HasField("live_quality")
+            else result.selected_variant_id
+        )
+        if self._active_variant_id is None:
+            self._active_variant_id = initial_variant
+        if self._stream != "auto" and self._active_variant_id != self._stream:
+            self._awaiting_variant_keyframe = True
         self._install_rtp_receiver(result.rtp.mid, codec)
         return ActiveSubscription(
             source_id=source.source_id,
@@ -816,16 +827,21 @@ class KeepPeekClient:
             setattr(receiver, jb_attr, _NoopDecodeJitterBuffer(jitter_buffer))
 
         original_handle_rtp_packet = receiver._handle_rtp_packet
-        codecs_map = cast(
-            dict[int, RTCRtpCodecParameters],
-            getattr(receiver, "_RTCRtpReceiver__codecs", {}),
-        )
-        rtx_ssrc_map = cast(dict[int, int], getattr(receiver, "_RTCRtpReceiver__rtx_ssrc", {}))
 
         async def wrapped_handle_rtp_packet(packet: RtpPacket, arrival_time_ms: int) -> None:
             if not getattr(receiver, "_enabled", True):
                 await original_handle_rtp_packet(packet, arrival_time_ms)
                 return
+            # Read __codecs and __rtx_ssrc per packet: aiortc 1.17+ replaces both dicts
+            # inside receive() (and on renegotiation) after setRemoteDescription.
+            codecs_map = cast(
+                dict[int, RTCRtpCodecParameters],
+                getattr(receiver, "_RTCRtpReceiver__codecs", {}),
+            )
+            rtx_ssrc_map = cast(
+                dict[int, int],
+                getattr(receiver, "_RTCRtpReceiver__rtx_ssrc", {}),
+            )
             media_packet = packet
             codec_params = codecs_map.get(packet.payload_type)
             if codec_params is None:
@@ -864,7 +880,14 @@ class KeepPeekClient:
                     generation=self._generation,
                 )
                 if assembled is not None:
-                    self._frame_handler(assembled)
+                    if self._stream != "auto" and self._active_variant_id != self._stream:
+                        pass
+                    elif self._awaiting_variant_keyframe:
+                        if assembled.key_frame:
+                            self._awaiting_variant_keyframe = False
+                            self._frame_handler(assembled)
+                    else:
+                        self._frame_handler(assembled)
             await original_handle_rtp_packet(packet, arrival_time_ms)
 
         cast(Any, receiver)._handle_rtp_packet = wrapped_handle_rtp_packet
@@ -920,6 +943,14 @@ class KeepPeekClient:
                     for source in capabilities.source_sessions
                 ):
                     self._signal_lost("subscribed KeepPeek source session ended")
+            elif notification_kind == "subscription_stream_state":
+                state = envelope.notification.subscription_stream_state
+                if state.subscription_id == "object-detector-input" and state.active_variant_id:
+                    previous = self._active_variant_id
+                    self._active_variant_id = state.active_variant_id
+                    if previous is not None and previous != state.active_variant_id:
+                        self._awaiting_variant_keyframe = True
+                        self._rtp_assembler.reset()
             elif notification_kind == "live_event" and self._live_events is not None:
                 self._live_events.receive_event(envelope.notification.live_event)
 

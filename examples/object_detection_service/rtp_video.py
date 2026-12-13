@@ -57,7 +57,7 @@ def serialize_dd_extension(dd: DependencyDescriptor) -> bytes:
 def patch_aiortc_dependency_descriptor() -> None:
     """Monkey-patch aiortc's RTP header extension parser/serializer to support AOM DD.
 
-    Upstream aiortc 1.15.x hardcodes only seven standard RTP header extensions in
+    Upstream aiortc hardcodes only seven standard RTP header extensions in
     ``aiortc.rtp.HeaderExtensions`` and ``HeaderExtensionsMap`` (abs-send-time, audio-level,
     mid, repaired-rtp-stream-id, rtp-stream-id, toffset, transport-cc) and silently drops
     the AOM Dependency Descriptor ``extmap`` URI. Patching ``HeaderExtensions`` and
@@ -120,38 +120,87 @@ def patch_aiortc_dependency_descriptor() -> None:
     setattr(HeaderExtensionsMap, _PATCHED_ATTR, True)
 
 
+_VIDEO_RTCP_FEEDBACK = [
+    RTCRtcpFeedback(type="nack"),
+    RTCRtcpFeedback(type="nack", parameter="pli"),
+    RTCRtcpFeedback(type="goog-remb"),
+]
+# aiortc only registers Baseline (42001f) and Constrained Baseline (42e01f); cameras and
+# test fixtures commonly stream Main/High/Constrained High, which str0m requires in SDP.
+_H264_EXTRA_PROFILE_LEVEL_IDS = ("640033", "640c33", "4d0033")
+
+
+def _append_video_codec(
+    video_codecs: list[RTCRtpCodecParameters],
+    used_pts: set[int],
+    *,
+    mime_type: str,
+    preferred_pt: int,
+    parameters: dict[str, int | str | None],
+) -> None:
+    pt = preferred_pt
+    while pt in used_pts or (pt + 1) in used_pts:
+        pt += 2
+    used_pts.add(pt)
+    used_pts.add(pt + 1)
+    video_codecs.extend(
+        [
+            RTCRtpCodecParameters(
+                mimeType=mime_type,
+                clockRate=90000,
+                payloadType=pt,
+                rtcpFeedback=list(_VIDEO_RTCP_FEEDBACK),
+                parameters=parameters,
+            ),
+            RTCRtpCodecParameters(
+                mimeType="video/rtx",
+                clockRate=90000,
+                payloadType=pt + 1,
+                parameters={"apt": pt},
+            ),
+        ]
+    )
+
+
 def register_aiortc_video_extensions() -> None:
-    """Register H.265 and AOM Dependency Descriptor support in aiortc."""
-    # ponytail: aiortc 1.15 lacks H.265 and custom header extension entries; registering H.265
-    # and the DD extmap URI plus monkey-patching aiortc.rtp keeps all patches self-contained.
+    """Register H.264 Main/High, H.265, and AOM Dependency Descriptor support in aiortc."""
+    # ponytail: aiortc lacks H.264 Main/High, H.265, and custom header extension entries;
+    # registering them plus monkey-patching aiortc.rtp keeps all patches self-contained.
     patch_aiortc_dependency_descriptor()
     video_codecs = aiortc_codecs.CODECS["video"]
     used_pts = {codec.payloadType for codec in video_codecs}
     if not any(codec.mimeType.casefold() == "video/h265" for codec in video_codecs):
-        pt = H265_PAYLOAD_TYPE
-        while pt in used_pts or (pt + 1) in used_pts:
-            pt += 2
-        video_codecs.extend(
-            [
-                RTCRtpCodecParameters(
-                    mimeType="video/H265",
-                    clockRate=90000,
-                    payloadType=pt,
-                    rtcpFeedback=[
-                        RTCRtcpFeedback(type="nack"),
-                        RTCRtcpFeedback(type="nack", parameter="pli"),
-                        RTCRtcpFeedback(type="goog-remb"),
-                    ],
-                    parameters={},
-                ),
-                RTCRtpCodecParameters(
-                    mimeType="video/rtx",
-                    clockRate=90000,
-                    payloadType=pt + 1,
-                    parameters={"apt": pt},
-                ),
-            ]
+        _append_video_codec(
+            video_codecs,
+            used_pts,
+            mime_type="video/H265",
+            preferred_pt=H265_PAYLOAD_TYPE,
+            parameters={},
         )
+
+    existing_h264_profiles = {
+        str(codec.parameters.get("profile-level-id", ""))[:4].casefold()
+        for codec in video_codecs
+        if codec.mimeType.casefold() == "video/h264"
+    }
+    next_pt = H265_RTX_PAYLOAD_TYPE + 1
+    for profile_level_id in _H264_EXTRA_PROFILE_LEVEL_IDS:
+        prefix = profile_level_id[:4].casefold()
+        if prefix in existing_h264_profiles:
+            continue
+        _append_video_codec(
+            video_codecs,
+            used_pts,
+            mime_type="video/H264",
+            preferred_pt=next_pt,
+            parameters={
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": profile_level_id,
+            },
+        )
+        existing_h264_profiles.add(prefix)
+        next_pt += 2
 
     video_exts = aiortc_codecs.HEADER_EXTENSIONS["video"]
     if not any(ext.uri == DD_EXTENSION_URI for ext in video_exts):

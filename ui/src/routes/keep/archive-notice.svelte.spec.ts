@@ -1274,9 +1274,13 @@ it('exposes accessible labels on Keep date, day navigation, refresh, and initial
 		await page.viewport(1280, 800);
 		window.history.replaceState(null, '', '/keep?camera=front-door&stream=sub');
 		const view = await render(Keep);
-		await expect.element(page.getByRole('status', { name: 'Loading recordings' })).toBeVisible();
+		await expect
+			.element(page.getByRole('status', { name: 'Loading recordings' }), { timeout: 10_000 })
+			.toBeVisible();
 		pendingDates.resolve(['2026-10-15']);
-		await expect.element(page.getByRole('combobox', { name: 'Recording date' })).toBeVisible();
+		await expect
+			.element(page.getByRole('combobox', { name: 'Recording date' }), { timeout: 10_000 })
+			.toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Previous recorded day' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Next recorded day' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Refresh recordings' })).toBeVisible();

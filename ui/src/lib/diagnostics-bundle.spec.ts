@@ -228,6 +228,14 @@ it('identifies each unavailable report section without exposing transport errors
 	const signal = new AbortController().signal;
 	const partial = await collectReportDiagnosticsBundle(control, data.server, report, signal);
 	expect(partial.diagnostics).toBeInstanceOf(Blob);
+	const decompressed = await new Response(
+		(partial.diagnostics as Blob).stream().pipeThrough(new DecompressionStream('gzip'))
+	).text();
+	expect(decompressed).not.toContain('private diagnostic detail');
+	expect(JSON.parse(decompressed).collection_errors).toEqual({
+		'logging-settings': 'unavailable',
+		metrics: 'unavailable'
+	});
 	expect(
 		partial.redactText?.('Replay front-door-private while saving to /Users/marcus/private')
 	).toBe('Replay camera-001 while saving to [REDACTED_PATH]');
