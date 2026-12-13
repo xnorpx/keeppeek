@@ -221,6 +221,9 @@ pub(super) fn authorize_command(
             }
             Ok(())
         }
+        Some(control_request::Command::RetentionBookmarkCommand(command)) => {
+            authorize_retention_bookmarks(&policy, command)
+        }
         _ => Ok(()),
     }
 }
@@ -437,6 +440,21 @@ pub(super) fn authorize_event_query(
             Err(denied())
         }
         _ => Ok(()),
+    }
+}
+
+fn authorize_retention_bookmarks(
+    policy: &CameraAccess,
+    command: &proto::RetentionBookmarkCommand,
+) -> Result<(), ControlCommandError> {
+    match &command.action {
+        Some(proto::retention_bookmark_command::Action::Create(request)) => {
+            require_camera(policy, &request.source_id)
+        }
+        Some(proto::retention_bookmark_command::Action::List(request)) => {
+            require_cameras(policy, &request.source_ids)
+        }
+        Some(proto::retention_bookmark_command::Action::Delete(_)) | None => Ok(()),
     }
 }
 

@@ -198,6 +198,10 @@ import {
 	RecordingDemandHealthSnapshotSchema,
 	RecordingDemandStreamHealthSnapshotSchema,
 	ResponseSchema,
+	RetentionBookmarkDeleteResultSchema,
+	RetentionBookmarkListSchema,
+	RetentionBookmarkResultSchema,
+	RetentionBookmarkSchema,
 	RtpDeliverySchema,
 	RuntimeConfigurationResultSchema,
 	RuntimeStorageConfigurationSchema,
@@ -260,6 +264,7 @@ import {
 	WebRtcSourceHealthSnapshotSchema,
 	type Ok,
 	type ExportJob,
+	type RetentionBookmark as ProtoRetentionBookmark,
 	type ConfigurationResult as ProtoConfigurationResult,
 	type PeekLayoutRegistry as ProtoPeekLayoutRegistry,
 	type StoredMediaState,
@@ -334,6 +339,20 @@ export type StoredRangeFixture = {
 	streamId: 'main' | 'sub';
 	startMs: number;
 	endMs: number;
+};
+
+export type RetentionBookmarkFixture = {
+	id: string;
+	sourceId: string;
+	streamId?: string;
+	startMs: number;
+	endMs: number;
+	eventId?: string;
+	label?: string;
+	note?: string;
+	createdBy?: string;
+	createdAtMs?: number;
+	protectedFiles?: number;
 };
 
 export type StoredEventFixture = {
@@ -563,6 +582,7 @@ export type MockControlPeerOptions = {
 	storedSeekError?: string;
 	storedCommitPlaybackError?: string;
 	capabilityIds?: readonly string[];
+	retentionBookmarks?: readonly RetentionBookmarkFixture[];
 	exportJobs?: readonly ExportJobFixture[];
 	exportCreateResults?: readonly ExportJobFixture[];
 	exportGetResults?: readonly ExportJobFixture[];
@@ -1359,6 +1379,26 @@ export async function mockControlPeer(
 		const exportJob = fixtureExportJob(fixture, exportFileHash);
 		exportJobs.set(exportJob.jobId, exportJob);
 	}
+	const retentionBookmarks = new Map<string, ProtoRetentionBookmark>();
+	for (const fixture of options.retentionBookmarks ?? []) {
+		retentionBookmarks.set(
+			fixture.id,
+			create(RetentionBookmarkSchema, {
+				id: fixture.id,
+				sourceId: fixture.sourceId,
+				streamId: fixture.streamId,
+				startMs: BigInt(fixture.startMs),
+				endMs: BigInt(fixture.endMs),
+				eventId: fixture.eventId,
+				label: fixture.label ?? '',
+				note: fixture.note ?? '',
+				createdBy: fixture.createdBy ?? 'e2e-operator',
+				createdAtMs: BigInt(fixture.createdAtMs ?? fixture.startMs),
+				protectedFiles: BigInt(fixture.protectedFiles ?? 1)
+			})
+		);
+	}
+	let nextRetentionBookmarkSequence = retentionBookmarks.size + 1;
 	const exportCreateResults = [...(options.exportCreateResults ?? [])];
 	const exportGetResults = [...(options.exportGetResults ?? [])];
 	let notificationRules: NotificationRuleRecord[] = structuredClone([
@@ -1726,6 +1766,83 @@ export async function mockControlPeer(
 				);
 			}
 			return encodedError(request.requestId, 'unsupported peek layout request');
+		}
+		if (request.command.case === 'retentionBookmarkCommand') {
+			const action = request.command.value.action;
+			if (action.case === 'create') {
+				const value = action.value;
+				if (!value.sourceId || value.startMs > value.endMs) {
+					return encodedError(request.requestId, 'Retention pin request is invalid.');
+				}
+				const id = `pin-${nextRetentionBookmarkSequence++}`;
+				const bookmark = create(RetentionBookmarkSchema, {
+					id,
+					sourceId: value.sourceId,
+					streamId: value.streamId,
+					startMs: value.startMs,
+					endMs: value.endMs,
+					eventId: value.eventId,
+					label: value.label,
+					note: value.note,
+					createdBy: accessSessions[0]!.principalId,
+					createdAtMs: BigInt(Date.now()),
+					protectedFiles: 1n
+				});
+				retentionBookmarks.set(id, bookmark);
+				return encodedOk(request.requestId, {
+					case: 'retentionBookmarkResult',
+					value: create(RetentionBookmarkResultSchema, {
+						result: { case: 'bookmark', value: bookmark }
+					})
+				});
+			}
+			if (action.case === 'list') {
+				const query = action.value;
+				const sourceFilter = new Set(query.sourceIds);
+				const startFilter = query.startMs;
+				const endFilter = query.endMs;
+				const matched = [...retentionBookmarks.values()]
+					.filter((item) => {
+						if (sourceFilter.size > 0 && !sourceFilter.has(item.sourceId)) return false;
+						if (endFilter !== undefined && item.startMs > endFilter) return false;
+						if (startFilter !== undefined && item.endMs < startFilter) return false;
+						return true;
+					})
+					.sort((left, right) => Number(right.createdAtMs - left.createdAtMs));
+				const pageSize = Math.max(1, Math.min(64, query.pageSize || 16));
+				const page = matched.slice(0, pageSize);
+				return encodedOk(request.requestId, {
+					case: 'retentionBookmarkResult',
+					value: create(RetentionBookmarkResultSchema, {
+						result: {
+							case: 'list',
+							value: create(RetentionBookmarkListSchema, {
+								bookmarks: page,
+								total: BigInt(matched.length),
+								nextPageToken: '',
+								catalogProtectedFiles: BigInt(retentionBookmarks.size)
+							})
+						}
+					})
+				});
+			}
+			if (action.case === 'delete') {
+				const deleted = retentionBookmarks.delete(action.value.bookmarkId);
+				return encodedOk(request.requestId, {
+					case: 'retentionBookmarkResult',
+					value: create(RetentionBookmarkResultSchema, {
+						result: {
+							case: 'deleteResult',
+							value: create(RetentionBookmarkDeleteResultSchema, {
+								bookmarkId: action.value.bookmarkId,
+								deleted,
+								catalogProtectedFiles: BigInt(retentionBookmarks.size)
+							})
+						}
+					})
+				});
+			}
+			return encodedError(request.requestId, 'unsupported retention bookmark request');
 		}
 		if (request.command.case === 'mqttIntegrationCommand') {
 			const action = request.command.value.action;

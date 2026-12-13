@@ -12,7 +12,16 @@
 	import CheckCircleIcon from '@lucide/svelte/icons/circle-check';
 	import FilmIcon from '@lucide/svelte/icons/film';
 	import ImagesIcon from '@lucide/svelte/icons/images';
+	import PinIcon from '@lucide/svelte/icons/pin';
+	import PinOffIcon from '@lucide/svelte/icons/pin-off';
+	import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
 	import XIcon from '@lucide/svelte/icons/x';
+	import { useCapabilityState } from '$lib/capability-context';
+	import { useControlClient } from '$lib/control-context';
+	import {
+		RETENTION_BOOKMARKS_CAPABILITY,
+		type RetentionBookmark
+	} from '$lib/control-client-retention-bookmarks';
 	import CapabilityGate from './CapabilityGate.svelte';
 	import EventClipPlayer from './EventClipPlayer.svelte';
 	import EventPreview from './EventPreview.svelte';
@@ -58,6 +67,135 @@
 	let mediaModeOverride = $state<{ key: string; mode: 'clip' | 'snapshot' } | null>(null);
 	let closeButton = $state<HTMLButtonElement | null>(null);
 	let drawerElement = $state<HTMLElement | null>(null);
+	const capabilityState = useCapabilityState();
+	let fallbackControlClient: ControlClient | null = null;
+	try {
+		fallbackControlClient = useControlClient();
+	} catch {
+		fallbackControlClient = null;
+	}
+	let bookmarkClient = $derived(sharingController ?? fallbackControlClient);
+	let bookmarksSupported = $derived(capabilityState.supports(RETENTION_BOOKMARKS_CAPABILITY));
+	let retentionBookmark = $state.raw<RetentionBookmark | null>(null);
+	let retentionLoading = $state(false);
+	let retentionBusy = $state(false);
+	let retentionError = $state<string | null>(null);
+	let retentionVersion = 0;
+	let retentionMutationToken = 0;
+
+	let eventSpanEndMs = $derived(
+		record.event.end_time_ms !== null &&
+			Number.isFinite(record.event.end_time_ms) &&
+			record.event.end_time_ms >= record.event.start_time_ms
+			? record.event.end_time_ms
+			: record.event.start_time_ms
+	);
+
+	let canUnpinRetention = $derived(
+		!retentionBookmark ||
+			!workflowIdentity ||
+			workflowIdentity.administrator ||
+			retentionBookmark.createdBy === workflowIdentity.actorId
+	);
+
+	async function loadRetentionBookmark(
+		client: ControlClient,
+		sourceId: string,
+		eventId: string,
+		startMs: number,
+		endMs: number
+	): Promise<void> {
+		if (typeof client.listRetentionBookmarks !== 'function') return;
+		const version = ++retentionVersion;
+		retentionLoading = true;
+		retentionError = null;
+		try {
+			const page = await client.listRetentionBookmarks({
+				sourceIds: [sourceId],
+				startMs,
+				endMs,
+				pageSize: 16
+			});
+			if (version !== retentionVersion) return;
+			retentionBookmark =
+				page.bookmarks.find((item) => item.eventId === eventId) ??
+				page.bookmarks.find((item) => item.startMs <= startMs && item.endMs >= endMs) ??
+				null;
+		} catch (cause) {
+			if (version !== retentionVersion) return;
+			retentionBookmark = null;
+			retentionError =
+				cause instanceof Error ? cause.message : 'Retention protection state could not be loaded.';
+		} finally {
+			if (version === retentionVersion) retentionLoading = false;
+		}
+	}
+
+	$effect(() => {
+		const client = bookmarkClient;
+		const sourceId = record.camera.id;
+		const eventId = record.event.id;
+		const startMs = record.event.start_time_ms;
+		const endMs = eventSpanEndMs;
+		retentionBookmark = null;
+		retentionError = null;
+		retentionBusy = false;
+		if (paperFrame || !bookmarksSupported || !client) {
+			retentionVersion += 1;
+			retentionMutationToken += 1;
+			retentionLoading = false;
+			return;
+		}
+		void loadRetentionBookmark(client, sourceId, eventId, startMs, endMs);
+		return () => {
+			retentionVersion += 1;
+			retentionMutationToken += 1;
+			retentionBusy = false;
+		};
+	});
+
+	async function toggleRetentionPin(): Promise<void> {
+		const client = bookmarkClient;
+		if (!client || retentionBusy || !bookmarksSupported) return;
+		const token = ++retentionMutationToken;
+		retentionBusy = true;
+		retentionError = null;
+		try {
+			if (retentionBookmark) {
+				if (typeof client.deleteRetentionBookmark !== 'function') {
+					throw new Error('Retention bookmark removal is unavailable.');
+				}
+				await client.deleteRetentionBookmark(retentionBookmark.id);
+				if (token !== retentionMutationToken) return;
+				await loadRetentionBookmark(
+					client,
+					record.camera.id,
+					record.event.id,
+					record.event.start_time_ms,
+					eventSpanEndMs
+				);
+			} else {
+				if (typeof client.createRetentionBookmark !== 'function') {
+					throw new Error('Retention bookmark creation is unavailable.');
+				}
+				const created = await client.createRetentionBookmark({
+					sourceId: record.camera.id,
+					startMs: record.event.start_time_ms,
+					endMs: eventSpanEndMs,
+					eventId: record.event.id,
+					label: eventLabel()
+				});
+				if (token !== retentionMutationToken) return;
+				retentionBookmark = created;
+			}
+		} catch (cause) {
+			if (token !== retentionMutationToken) return;
+			retentionError =
+				cause instanceof Error ? cause.message : 'Retention protection change failed.';
+		} finally {
+			if (token === retentionMutationToken) retentionBusy = false;
+		}
+	}
 
 	function focusableControls(container: HTMLElement): HTMLElement[] {
 		return [
@@ -459,10 +597,69 @@
 					<ExternalLinkIcon class="size-3.5" /> Export event
 				</a>
 			</CapabilityGate>
-			{#if !workflowIdentity}<CapabilityGate
-					{...capabilityActions.bookmarkMoment}
-					class="min-w-0 flex-1"
-				/>{/if}
+			{#if paperFrame}
+				{#if !workflowIdentity}<CapabilityGate
+						{...capabilityActions.bookmarkMoment}
+						class="min-w-0 flex-1"
+					/>{/if}
+			{:else if !workflowIdentity || bookmarksSupported}
+				<CapabilityGate {...capabilityActions.bookmarkMoment} class="min-w-0 flex-1">
+					<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+						{#if retentionBookmark}
+							<span
+								data-retention-pin-status="protected"
+								class="inline-flex h-11 items-center gap-1.5 rounded-sm border border-healthy/40 bg-healthy/10 px-2.5 text-xs font-medium text-healthy md:h-9"
+							>
+								<ShieldCheckIcon class="size-3.5 shrink-0" />
+								<span>
+									Protected from retention{retentionBookmark.protectedFiles > 0
+										? ` · ${retentionBookmark.protectedFiles} ${retentionBookmark.protectedFiles === 1 ? 'file' : 'files'}`
+										: ''}
+								</span>
+							</span>
+							<button
+								type="button"
+								data-retention-pin-toggle="unpin"
+								aria-pressed="true"
+								aria-label="Remove retention protection"
+								title={!canUnpinRetention
+									? 'Only the pin creator or an administrator can remove this retention pin'
+									: 'Remove retention protection'}
+								disabled={retentionBusy ||
+									retentionLoading ||
+									!canUnpinRetention ||
+									!bookmarkClient}
+								class="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-3 text-xs font-semibold hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:h-9"
+								onclick={() => void toggleRetentionPin()}
+							>
+								<PinOffIcon class="size-3.5" />
+								<span>{retentionBusy ? 'Updating…' : 'Unpin recording'}</span>
+							</button>
+						{:else}
+							<button
+								type="button"
+								data-retention-pin-toggle="pin"
+								aria-pressed="false"
+								aria-label="Protect recording from retention"
+								title="Protect recording from automatic retention cleanup"
+								disabled={retentionBusy ||
+									retentionLoading ||
+									typeof bookmarkClient?.createRetentionBookmark !== 'function'}
+								class="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-3 text-xs font-semibold hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 md:h-9"
+								onclick={() => void toggleRetentionPin()}
+							>
+								<PinIcon class="size-3.5" />
+								<span>{retentionBusy ? 'Pinning…' : 'Pin recording'}</span>
+							</button>
+						{/if}
+					</div>
+				</CapabilityGate>
+			{/if}
 		</div>
+		{#if !paperFrame && retentionError}
+			<p role="alert" data-retention-pin-error class="text-xs text-destructive">
+				{retentionError}
+			</p>
+		{/if}
 	</div>
 </aside>

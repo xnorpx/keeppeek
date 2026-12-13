@@ -57,6 +57,7 @@ message Request {
     PeekLayoutCommand peek_layout_command = 38;
     CameraAccessCommand camera_access_command = 39;
     MqttIntegrationCommand mqtt_integration_command = 40;
+    RetentionBookmarkCommand retention_bookmark_command = 41;
   }
   reserved 4, 7, 10, 11, 14, 19, 20;
   reserved "subscribe_data", "publication_command", "group_command", "publication_report", "recording_command", "live_session_command";
@@ -3386,6 +3387,7 @@ message Ok {
     MqttIntegrationResult mqtt_integration_result = 64;
     CheckForUpdatesResult check_for_updates_result = 65;
     CameraLoginProbeResult camera_login_probe_result = 66;
+    RetentionBookmarkResult retention_bookmark_result = 67;
   }
   reserved 3, 5, 8, 17, 18;
   reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
@@ -6252,5 +6254,70 @@ message MqttIntegrationResult {
   oneof result {
     MqttSettingsSnapshot settings = 1;
     MqttTestResult test_result = 2;
+  }
+}
+
+message RetentionBookmarkCommand {
+  oneof action {
+    CreateRetentionBookmark create = 1;
+    ListRetentionBookmarks list = 2;
+    DeleteRetentionBookmark delete = 3;
+  }
+}
+
+message CreateRetentionBookmark {
+  string source_id = 1;
+  optional string stream_id = 2;
+  int64 start_ms = 3;
+  int64 end_ms = 4;
+  optional string event_id = 5;
+  string label = 6;
+  string note = 7;
+}
+
+message ListRetentionBookmarks {
+  repeated string source_ids = 1;
+  optional int64 start_ms = 2;
+  optional int64 end_ms = 3;
+  uint32 page_size = 4;
+  string page_token = 5;
+}
+
+message DeleteRetentionBookmark {
+  string bookmark_id = 1;
+}
+
+message RetentionBookmark {
+  string id = 1;
+  string source_id = 2;
+  optional string stream_id = 3;
+  int64 start_ms = 4;
+  int64 end_ms = 5;
+  optional string event_id = 6;
+  string label = 7;
+  string note = 8;
+  string created_by = 9;
+  int64 created_at_ms = 10;
+  uint64 protected_files = 11;
+}
+
+message RetentionBookmarkList {
+  repeated RetentionBookmark bookmarks = 1;
+  uint64 total = 2;
+  string next_page_token = 3;
+  uint64 catalog_protected_files = 4;
+}
+
+message RetentionBookmarkDeleteResult {
+  string bookmark_id = 1;
+  bool deleted = 2;
+  uint64 catalog_protected_files = 3;
+}
+
+message RetentionBookmarkResult {
+  oneof result {
+    RetentionBookmark bookmark = 1;
+    RetentionBookmarkList list = 2;
+    RetentionBookmarkDeleteResult delete_result = 3;
   }
 }

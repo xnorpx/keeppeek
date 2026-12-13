@@ -105,6 +105,7 @@ pub(super) async fn finalize(
     .await?;
     anyhow::ensure!(changed == 1, "recording disappeared or pending cleanup");
     super::super::rebuild_recording_coverage(connection, &id).await?;
+    super::super::retention_bookmarks::protect_matching_recording(connection, &id).await?;
     publish(connection, publication).await
 }
 

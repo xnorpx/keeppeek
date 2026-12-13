@@ -265,7 +265,7 @@ export const serverCapabilityCatalog = {
 			'Local recording never blocks on offsite failure; backlog evidence remains visible'
 	},
 	'keeppeek.bookmarks.v1': {
-		delivery: 'target',
+		delivery: 'ships',
 		serverOwns: 'Pinning a moment or span through retention, listing it, and removing it',
 		unlocks: 'Bookmarks in the event drawer and timeline',
 		whenMissing: 'Existing pins stay visible and protected; new pins cannot be made',
