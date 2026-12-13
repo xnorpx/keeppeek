@@ -136,6 +136,8 @@ import {
 	CancelActivityAnalyticsQuerySchema,
 	CameraConfigurationCommandSchema,
 	CameraControlCommandSchema,
+	CameraLoginProbeFailureKind,
+	CameraLoginProbeMethod,
 	CameraRecordingMode as ProtoCameraRecordingMode,
 	EventRecordingStream as ProtoEventRecordingStream,
 	CameraTransport as ProtoCameraTransport,
@@ -194,6 +196,7 @@ import {
 	OpenStoredMediaSchema,
 	OptionalStringUpdateSchema,
 	OptionalUint32UpdateSchema,
+	ProbeCameraLoginSchema,
 	ProbeCameraStreamsSchema,
 	PtzCommandSchema,
 	PtzContinuousSchema,
@@ -304,6 +307,9 @@ import type {
 	CameraCatalogInfo,
 	CameraDetailsResponse,
 	CameraListItem,
+	CameraLoginProbeFailureKind as CameraLoginProbeFailureKindText,
+	CameraLoginProbeMethod as CameraLoginProbeMethodText,
+	CameraLoginProbeResult,
 	CameraOnboardingDefaults,
 	CameraRecordingMode,
 	CameraSettings,
@@ -350,6 +356,7 @@ const maintenanceTimeoutMs = 25_000;
 const disconnectGraceMs = 4_000;
 const discoveryTimeoutMs = 8 * 60_000;
 const streamProbeTimeoutMs = 30_000;
+const loginProbeTimeoutMs = 15_000;
 const maxTimelineAttachmentBytes = 1_048_576;
 const maxTimelineInFlightAttachmentBytes = 8 * 1_048_576;
 const maxEventKeyframeBytes = 4 * 1_048_576;
@@ -3121,6 +3128,30 @@ export class ControlClient {
 				error: stream.error ?? null
 			})),
 			onvif_error: result.value.onvifError ?? null
+		};
+	}
+
+	async probeCameraLogin(sourceId: string): Promise<CameraLoginProbeResult> {
+		const command = create(CameraConfigurationCommandSchema, {
+			action: {
+				case: 'probeLogin',
+				value: create(ProbeCameraLoginSchema, { sourceId })
+			}
+		});
+		const result = await this.request(
+			{ case: 'cameraConfigurationCommand', value: command },
+			loginProbeTimeoutMs
+		);
+		if (result.case !== 'cameraLoginProbeResult') {
+			throw new Error('Server returned an unexpected camera login probe response.');
+		}
+		return {
+			source_id: result.value.sourceId,
+			ok: result.value.ok,
+			method: cameraLoginProbeMethodText(result.value.method),
+			failure_kind: cameraLoginProbeFailureKindText(result.value.ok, result.value.failureKind),
+			summary: result.value.summary,
+			elapsed_ms: Number(result.value.elapsedMs)
 		};
 	}
 
@@ -6885,4 +6916,40 @@ function recordingCoverageFromProto(
 		})),
 		next_page_token: result.nextPageToken ?? null
 	};
+}
+
+function cameraLoginProbeMethodText(method: CameraLoginProbeMethod): CameraLoginProbeMethodText {
+	switch (method) {
+		case CameraLoginProbeMethod.REOLINK:
+			return 'reolink';
+		case CameraLoginProbeMethod.ONVIF:
+			return 'onvif';
+		case CameraLoginProbeMethod.RTSP:
+			return 'rtsp';
+		default:
+			return 'unknown';
+	}
+}
+
+function cameraLoginProbeFailureKindText(
+	ok: boolean,
+	kind: CameraLoginProbeFailureKind
+): CameraLoginProbeFailureKindText | null {
+	if (ok) return null;
+	switch (kind) {
+		case CameraLoginProbeFailureKind.AUTH_FAILED:
+			return 'auth_failed';
+		case CameraLoginProbeFailureKind.LOCKOUT_OR_RATE_LIMITED:
+			return 'lockout_or_rate_limited';
+		case CameraLoginProbeFailureKind.TIMEOUT:
+			return 'timeout';
+		case CameraLoginProbeFailureKind.TLS_ERROR:
+			return 'tls_error';
+		case CameraLoginProbeFailureKind.UNREACHABLE:
+			return 'unreachable';
+		case CameraLoginProbeFailureKind.CREDENTIALS_MISSING:
+			return 'credentials_missing';
+		default:
+			return 'unknown';
+	}
 }

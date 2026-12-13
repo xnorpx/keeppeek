@@ -2175,6 +2175,13 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   `CameraAccessCommand` (tag `39`, `Ok.camera_access_result`), and `MqttIntegrationCommand` (tag
   `40`, `Ok.mqtt_integration_result`) provide typed commands instead of generic `StateStoreCommand`
   documents while enforcing Administrator role checks and returning conflict/validation errors.
+- **Saved-credential login probe (`CameraConfigurationCommand.probe_login`, tag `11`)**:
+  Administrator-only command (`ProbeCameraLogin` carrying only `source_id`) that tests an
+  already-configured camera's saved credentials server-side across Reolink, ONVIF, or RTSP under a
+  bounded request deadline and returns `Ok.camera_login_probe_result` (`CameraLoginProbeResult`,
+  tag `66`) with `ok`, `method`, `failure_kind`, a redacted `summary`, and `elapsed_ms`. The
+  request never accepts credentials, and responses and logs never expose saved passwords,
+  usernames, or URL userinfo.
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).

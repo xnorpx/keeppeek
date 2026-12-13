@@ -48,7 +48,7 @@ describe('Board 30 camera diagnosis story', () => {
 			.element(page.getByText('Camera transport is disconnected', { exact: true }))
 			.toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Retry now' })).toBeDisabled();
-		await expect.element(page.getByRole('button', { name: 'Probe unavailable' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Test login' })).toBeDisabled();
 		await expect.element(page.getByRole('link', { name: 'Review settings' })).toBeVisible();
 		expect(frame!.textContent).not.toContain('keeppeek.runtime-config.v1');
 		await expect.element(page.getByText('MISSING', { exact: true }).last()).toBeVisible();

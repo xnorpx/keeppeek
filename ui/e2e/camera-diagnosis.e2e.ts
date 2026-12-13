@@ -52,7 +52,7 @@ test('diagnoses a camera from server evidence without inventing outage history',
 		'href',
 		'http://192.0.2.83'
 	);
-	await expect(page.getByRole('button', { name: 'Probe unavailable' })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Test login' })).toBeEnabled();
 	await expect(page.getByRole('link', { name: 'Review settings' })).toBeVisible();
 	await expect(page.getByText('Test TCP', { exact: true })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'Open logs' })).toHaveAttribute(
@@ -137,7 +137,8 @@ test('renders Board 26 mobile issue evidence without gap or retry history', asyn
 	await expect(diagnosis).toContainText('Latest stream report');
 	await expect(diagnosis).toContainText('Recording progress');
 	await expect(diagnosis).toContainText('Unavailable');
-	await expect(diagnosis).toContainText('Credential probe unavailable');
+	await expect(diagnosis).toContainText('Test the configured login');
+	await expect(diagnosis.getByRole('button', { name: 'Test login' })).toBeEnabled();
 	await expect(diagnosis).toContainText('Retry unavailable');
 	await expect(diagnosis).not.toContainText('NO FOOTAGE SINCE');
 	await expect(diagnosis).not.toContainText('18s');
@@ -273,5 +274,43 @@ test('renders healthy camera mobile view without offline troubleshooting copy', 
 	await expect(diagnosis.getByRole('link', { name: 'Open camera page' })).toHaveAttribute(
 		'href',
 		'/camera?camera=front-gate'
+	);
+});
+
+test('runs saved-credential login probe in desktop and mobile diagnosis for administrators', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const controls = await mockControlPeer(page, {
+		health,
+		capabilityIds: ['keeppeek.runtime-config.v1'],
+		loginProbeResult: {
+			source_id: 'back-yard',
+			ok: false,
+			method: 'onvif',
+			failure_kind: 'auth_failed',
+			summary: 'Saved credentials were rejected by the ONVIF service.',
+			elapsed_ms: 31
+		}
+	});
+
+	await page.goto('/system-health/camera/back-yard');
+	const desktopButton = page.getByRole('button', { name: 'Test login' });
+	await expect(desktopButton).toBeEnabled();
+	await desktopButton.click();
+	await expect(page.locator('[data-login-probe-result="failed"]')).toContainText('auth_failed');
+	await expect(page.locator('[data-login-probe-result="failed"]')).toContainText(
+		'Saved credentials were rejected by the ONVIF service.'
+	);
+	expect(controls.loginProbes).toEqual(['back-yard']);
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/system-health/camera/back-yard');
+	const mobileDiagnosis = page.locator('[data-mobile-camera-diagnosis="issue"]');
+	const mobileButton = mobileDiagnosis.getByRole('button', { name: 'Test login' });
+	await expect(mobileButton).toBeEnabled();
+	await mobileButton.click();
+	await expect(mobileDiagnosis.locator('[data-login-probe-result="failed"]')).toContainText(
+		'Saved credentials were rejected by the ONVIF service.'
 	);
 });

@@ -20,7 +20,7 @@ Watch triaging prioritized fleet findings on **Health** (`/system-health`), open
 2. On `/system-health`, switch between the **Server** tab (fleet counts, camera/stream dimensions, host CPU/memory/disks, WebRTC sources including `live_audio`) and the **Client** tab (this browser's WebRTC session, ICE state, inbound tracks, receive bitrate, packet loss, jitter, RTT, and decoder implementation).
 3. Select a camera finding to open **Camera diagnosis** (`/system-health/camera/[cameraId]`), which presents server-observed **TRANSPORT**, **FRAMES**, **DECODABLE**, and **RECORDING** evidence, stream drop/error counters, **Pre-recording** buffer history/memory state, and an ordered checklist:
    1. **Open the camera on this network** (`http://<ip>`) to verify power and reachability.
-   2. Note that credentials are write-only (no authentication probe endpoint exists).
+   2. **Test login** (administrator-only): test the saved camera credentials on the server via `ProbeCameraLogin` without accepting, returning, or logging plaintext credentials.
    3. **Test TCP** (available when configured transport is UDP and `keeppeek.runtime-config.v1` is supported) to switch RTSP transport to TCP without changing other settings.
    4. **Open logs** (`/settings/logs`) for redacted server diagnostics.
 4. Compare transport, advancing frames, keyframes, and recording progress separately: a connected socket can carry stale/undecodable media, and a live browser picture never proves recording. Check **Recording integrity** (`/recordings`) for retained historical coverage.

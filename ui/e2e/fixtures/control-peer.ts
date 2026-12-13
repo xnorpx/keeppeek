@@ -61,6 +61,9 @@ import {
 	CameraCatalogSearchResultSchema,
 	CameraCatalogStreamHintsSchema,
 	CameraCatalogStreamSchema,
+	CameraLoginProbeFailureKind,
+	CameraLoginProbeMethod,
+	CameraLoginProbeResultSchema,
 	CameraStreamProbeResultSchema,
 	CameraStreamVerificationSchema,
 	CameraBackend as ProtoCameraBackend,
@@ -271,6 +274,7 @@ import type {
 	CameraCatalogInfo,
 	CameraStreamProbeResult,
 	CameraListItem,
+	CameraLoginProbeResult,
 	CameraOnboardingDefaults,
 	ConfigurationApplyResult,
 	ConfigurationPlan,
@@ -464,6 +468,7 @@ export type ControlRequests = {
 	maxConcurrentEventMedia: number;
 	exportJobs: ExportControlRequest[];
 	streamProbes: Array<{ ip: string; onvifPort: number | null }>;
+	loginProbes: string[];
 	notificationActions: string[];
 	cloudNotificationActions: string[];
 	mqttUpdates: MqttSettingsUpdate[];
@@ -505,6 +510,9 @@ export type MockControlPeerOptions = {
 	cameraCatalogSearchResults?: readonly CameraCatalogCamera[];
 	streamProbeResult?: Partial<CameraStreamProbeResult>;
 	streamProbeGate?: Promise<void>;
+	loginProbeResult?: Partial<CameraLoginProbeResult>;
+	loginProbeError?: string;
+	loginProbeGate?: Promise<void>;
 	onboardingDefaults?: CameraOnboardingDefaults;
 	discoveryGate?: Promise<void>;
 	cameraUpdateResult?: CameraSettingsUpdateResponse;
@@ -649,7 +657,11 @@ function encodedOk(requestId: bigint, result?: Ok['result']): number[] {
 	return Array.from(toBinary(ControlEnvelopeSchema, response));
 }
 
-function encodedError(requestId: bigint, message: string): number[] {
+function encodedError(
+	requestId: bigint,
+	message: string,
+	code: ErrorCode = ErrorCode.INVALID_REQUEST
+): number[] {
 	const response = create(ControlEnvelopeSchema, {
 		message: {
 			case: 'response',
@@ -657,7 +669,7 @@ function encodedError(requestId: bigint, message: string): number[] {
 				requestId,
 				result: {
 					case: 'error',
-					value: create(ErrorSchema, { code: ErrorCode.INVALID_REQUEST, message })
+					value: create(ErrorSchema, { code, message })
 				}
 			})
 		}
@@ -1246,6 +1258,7 @@ export async function mockControlPeer(
 		discoveryPolls: 0,
 		catalogSearches: [],
 		streamProbes: [],
+		loginProbes: [],
 		cameraUpdates: [],
 		removedCameraIps: [],
 		removedCameras: [],
@@ -3420,6 +3433,62 @@ export async function mockControlPeer(
 					cameras: (options.cameraCatalogSearchResults ?? []).map((camera) =>
 						protoCameraCatalogCamera(cameraCatalogCameraForSearch(camera, search.ip))
 					)
+				})
+			});
+		}
+		if (
+			request.command.case === 'cameraConfigurationCommand' &&
+			request.command.value.action.case === 'probeLogin'
+		) {
+			const sourceId = request.command.value.action.value.sourceId;
+			requests.loginProbes.push(sourceId);
+			await options.loginProbeGate;
+			if (options.accessRole === 'user') {
+				return encodedError(
+					request.requestId,
+					'camera login probe requires administrator access',
+					ErrorCode.REJECTED
+				);
+			}
+			if (options.loginProbeError) {
+				return encodedError(request.requestId, options.loginProbeError);
+			}
+			const override = options.loginProbeResult;
+			const ok = override?.ok ?? true;
+			const method =
+				override?.method === 'reolink'
+					? CameraLoginProbeMethod.REOLINK
+					: override?.method === 'rtsp'
+						? CameraLoginProbeMethod.RTSP
+						: override?.method === 'unknown'
+							? CameraLoginProbeMethod.UNSPECIFIED
+							: CameraLoginProbeMethod.ONVIF;
+			const failureKind = ok
+				? CameraLoginProbeFailureKind.UNSPECIFIED
+				: override?.failure_kind === 'auth_failed'
+					? CameraLoginProbeFailureKind.AUTH_FAILED
+					: override?.failure_kind === 'lockout_or_rate_limited'
+						? CameraLoginProbeFailureKind.LOCKOUT_OR_RATE_LIMITED
+						: override?.failure_kind === 'timeout'
+							? CameraLoginProbeFailureKind.TIMEOUT
+							: override?.failure_kind === 'tls_error'
+								? CameraLoginProbeFailureKind.TLS_ERROR
+								: override?.failure_kind === 'credentials_missing'
+									? CameraLoginProbeFailureKind.CREDENTIALS_MISSING
+									: CameraLoginProbeFailureKind.UNREACHABLE;
+			return encodedOk(request.requestId, {
+				case: 'cameraLoginProbeResult',
+				value: create(CameraLoginProbeResultSchema, {
+					sourceId: override?.source_id ?? sourceId,
+					ok,
+					method,
+					failureKind,
+					summary:
+						override?.summary ??
+						(ok
+							? 'Saved ONVIF credentials authenticated successfully.'
+							: 'Saved credentials were rejected by the camera.'),
+					elapsedMs: BigInt(override?.elapsed_ms ?? 45)
 				})
 			});
 		}
