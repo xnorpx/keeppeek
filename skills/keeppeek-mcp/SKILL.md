@@ -138,7 +138,7 @@ Follow this exact end-to-end sequence when adding or tuning cameras:
 
 For storage, templates, profiles, notifications, and logging changes:
 
-1. **Inspect current state:** Call `get_configuration`, `get_runtime_configuration`, `list_runtime_profiles`, `manage_notification_rule` (`action: "list"`), and `list_secret_keys`.
+1. **Inspect current state:** Call `get_configuration`, `get_runtime_configuration`, `list_runtime_profiles`, `get_homekit_status`, `manage_notification_rule` (`action: "list"`), and `list_secret_keys`.
 2. **Preview and confirm:** Call `plan_configuration_change` for camera/default/template changes, or show the exact payload for runtime, notification, profile, or log-filter updates. Show the operator the expected revision, validation results, redacted diff, and live-vs-restart impact.
 3. **Obtain explicit operator approval** before calling any write tool.
 4. **Apply the approved change** (requires `[mcp].allow_writes = true`, **Administrator** role, and no `--read-only`):
@@ -147,6 +147,7 @@ For storage, templates, profiles, notifications, and logging changes:
    - `update_runtime_configuration`: update runtime storage, retention, or listener settings (always supply `expected_configuration_revision`).
    - `manage_configuration_template`: save, duplicate, or delete reusable camera templates (`{secret:KEY}` references only).
    - `manage_notification_rule`: `list`, `save_draft`, `activate`, or `delete` notification rules (`push`, `webhook`, and `forwarder` destinations require `{secret:KEY}` or preserved `destination_configured: true` with `destination_ref`).
+   - `manage_homekit`: enable/configure Apple HomeKit export (`action: "configure"` with `expected_revision` from `get_homekit_status`, opting in cameras by `profile_identity`, `camera_id`, or `camera_name`) or reset pairings (`action: "reset_pairings"` with `confirm: true`). Setup codes and QR payloads are intentionally excluded from MCP responses; direct the Administrator to **Settings → Integrations → Apple HomeKit** in the local web UI to reveal and scan a camera's QR code.
    - `set_runtime_profile`: switch or update runtime profiles.
    - `set_logging_filter`: change the live diagnostic tracing filter.
 5. **Verify activation:** Call `get_server_health`, `get_configuration`, and `search_logs`. If a restart is required, tell the operator clearly rather than claiming live activation succeeded.
@@ -333,7 +334,7 @@ Use read-only diagnostic tools in order from broad health to specific evidence:
 3. Call `get_recording_coverage` to check recorded segments and gaps for authorized cameras over a bounded time window.
 4. Call `search_events` to query stored events with a bounded `limit` (default 25, max 100) across authorized cameras.
 5. Call `get_storage_status` (Administrator) to inspect storage paths, disk usage, named volumes, archive destinations, and recording maintenance status.
-6. Call `get_notification_status` and `manage_notification_rule` (`action: "list"`) (Administrator) to inspect notification rules, cloud push status, and MQTT delivery health without exposing secrets.
+6. Call `get_notification_status`, `get_homekit_status`, and `manage_notification_rule` (`action: "list"`) (Administrator) to inspect notification rules, cloud push status, MQTT delivery health, and Apple HomeKit Bonjour/accessory status without exposing secrets.
 7. Call `get_camera_device_settings` (Administrator) to verify on-camera encoder, imaging, lighting, motion, OSD, time, or PTZ configuration when stream quality or alerts look wrong.
 8. Call `get_camera_snapshot` only when visual verification is needed and `[mcp].allow_snapshots = true`:
    - Requires camera view permission and respects `snapshot_min_interval_seconds` per camera.

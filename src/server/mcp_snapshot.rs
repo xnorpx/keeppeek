@@ -964,16 +964,38 @@ pub(super) fn process_snapshot_jpeg(
     policy: &McpSnapshotPolicy,
 ) -> Result<ProcessedSnapshot, ControlCommandError> {
     validate_policy(policy)?;
+    process_snapshot_jpeg_for_bounds(
+        raw_jpeg,
+        policy.max_dimension,
+        policy.max_dimension,
+        policy.max_bytes,
+    )
+}
+
+/// Decodes a JPEG with strict limits, fits it inside `max_width` by `max_height`, and caps bytes.
+pub(super) fn process_snapshot_jpeg_for_bounds(
+    raw_jpeg: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_bytes: usize,
+) -> Result<ProcessedSnapshot, ControlCommandError> {
+    if max_width == 0 || max_height == 0 || max_bytes == 0 {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "snapshot dimensions and byte limit must be nonzero",
+        ));
+    }
     let image = decode_bounded_jpeg(raw_jpeg)?;
-    let image = downscale_if_needed(image, policy.max_dimension);
-    let jpeg_bytes = encode_within_budget(&image, policy.max_bytes)?;
+    let image = downscale_to_box_if_needed(image, max_width, max_height);
+    let jpeg_bytes = encode_within_budget(&image, max_bytes)?;
     assert!(
-        jpeg_bytes.len() <= policy.max_bytes,
+        jpeg_bytes.len() <= max_bytes,
         "encoded JPEG exceeded max_bytes budget"
     );
     assert!(
-        image.width() <= policy.max_dimension && image.height() <= policy.max_dimension,
-        "resized snapshot exceeded max_dimension"
+        image.width() <= max_width && image.height() <= max_height,
+        "resized snapshot exceeded requested bounds"
     );
     Ok(ProcessedSnapshot {
         width: image.width(),
@@ -1009,37 +1031,41 @@ fn decode_bounded_jpeg(raw_jpeg: &[u8]) -> Result<RgbImage, ControlCommandError>
     Ok(decoded.to_rgb8())
 }
 
-fn downscale_if_needed(image: RgbImage, max_dimension: u32) -> RgbImage {
+fn downscale_to_box_if_needed(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
     let (width, height) = image.dimensions();
-    if width <= max_dimension && height <= max_dimension {
+    if width <= max_width && height <= max_height {
         return image;
     }
-    let (target_w, target_h) = scaled_dimensions(width, height, max_dimension);
+    let (target_w, target_h) = scaled_dimensions_for_box(width, height, max_width, max_height);
     image::imageops::resize(&image, target_w, target_h, FilterType::Triangle)
 }
 
-fn scaled_dimensions(width: u32, height: u32, max_dimension: u32) -> (u32, u32) {
+fn scaled_dimensions_for_box(
+    width: u32,
+    height: u32,
+    max_width: u32,
+    max_height: u32,
+) -> (u32, u32) {
     assert!(
-        width > 0 && height > 0 && max_dimension > 0,
+        width > 0 && height > 0 && max_width > 0 && max_height > 0,
         "dimensions must be positive"
     );
-    if width >= height {
-        let scaled_h = (u64::from(height) * u64::from(max_dimension)) / u64::from(width);
+    if width <= max_width && height <= max_height {
+        return (width, height);
+    }
+    let width_limited =
+        u64::from(width) * u64::from(max_height) >= u64::from(height) * u64::from(max_width);
+    if width_limited {
+        let scaled_h = (u64::from(height) * u64::from(max_width)) / u64::from(width);
         (
-            max_dimension,
-            u32::try_from(scaled_h)
-                .unwrap_or(1)
-                .max(1)
-                .min(max_dimension),
+            max_width,
+            u32::try_from(scaled_h).unwrap_or(1).max(1).min(max_height),
         )
     } else {
-        let scaled_w = (u64::from(width) * u64::from(max_dimension)) / u64::from(height);
+        let scaled_w = (u64::from(width) * u64::from(max_height)) / u64::from(height);
         (
-            u32::try_from(scaled_w)
-                .unwrap_or(1)
-                .max(1)
-                .min(max_dimension),
-            max_dimension,
+            u32::try_from(scaled_w).unwrap_or(1).max(1).min(max_width),
+            max_height,
         )
     }
 }

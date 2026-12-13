@@ -317,7 +317,7 @@ pub(super) struct ToolError {
 }
 
 impl ToolError {
-    fn invalid_params(message: impl Into<String>) -> Self {
+    pub(super) fn invalid_params(message: impl Into<String>) -> Self {
         Self {
             code: ERROR_INVALID_PARAMS,
             message: message.into(),
@@ -325,7 +325,7 @@ impl ToolError {
         }
     }
 
-    fn forbidden(message: impl Into<String>) -> Self {
+    pub(super) fn forbidden(message: impl Into<String>) -> Self {
         Self {
             code: ERROR_FORBIDDEN,
             message: message.into(),
@@ -341,12 +341,17 @@ impl ToolError {
         }
     }
 
-    fn internal(message: impl Into<String>) -> Self {
+    pub(super) fn internal(message: impl Into<String>) -> Self {
         Self {
             code: ERROR_INTERNAL,
             message: message.into(),
             data: None,
         }
+    }
+
+    pub(super) fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
     }
 
     fn from_control(error: ControlCommandError) -> Self {
@@ -369,7 +374,7 @@ impl ToolError {
         }
     }
 
-    fn into_json_rpc(self) -> JsonRpcError {
+    pub(super) fn into_json_rpc(self) -> JsonRpcError {
         JsonRpcError {
             code: self.code,
             message: self.message,
@@ -942,6 +947,9 @@ fn dispatch_tool(
         "inspect_camera_pipeline" => tool_inspect_camera_pipeline(ctx, args).map(|r| (r, false)),
         "get_access_audit" => tool_get_access_audit(ctx, args).map(|r| (r, false)),
         "get_restore_status" => tool_get_restore_status(ctx, args).map(|r| (r, false)),
+        "get_homekit_status" => {
+            super::mcp_homekit::tool_get_homekit_status(ctx).map(|r| (r, false))
+        }
         _ => dispatch_onboarding_or_write_tool(ctx, name, args),
     }
 }
@@ -976,6 +984,7 @@ fn dispatch_onboarding_or_write_tool(
         }
         "manage_camera" => tool_manage_camera(ctx, args).map(|r| (r, false)),
         "restart_camera_ingress" => tool_restart_camera_ingress(ctx, args).map(|r| (r, false)),
+        "manage_homekit" => super::mcp_homekit::tool_manage_homekit(ctx, args).map(|r| (r, false)),
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
         "disable_mcp_access" => tool_disable_mcp_access(ctx, args).map(|r| (r, false)),
@@ -4678,7 +4687,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 38);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4705,6 +4714,7 @@ display_name = "Front Door"
             "inspect_camera_pipeline",
             "get_access_audit",
             "get_restore_status",
+            "get_homekit_status",
             "search_camera_catalog",
             "probe_camera_streams",
             "request_secret_entry",
@@ -4717,6 +4727,7 @@ display_name = "Front Door"
             "update_runtime_configuration",
             "manage_camera",
             "restart_camera_ingress",
+            "manage_homekit",
             "set_runtime_profile",
             "set_logging_filter",
             "disable_mcp_access",

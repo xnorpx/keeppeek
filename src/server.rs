@@ -31,6 +31,7 @@ use crate::{
         ServerHealthResponse, StorageHealth, StreamHealth, StreamHealthDimensions, SystemMonitor,
         project_camera_health,
     },
+    homekit::HomeKitHandle,
     keeppeek::{KeepPeekControl, StreamKind},
     logging::{LoggingService, LoggingSettings, TRACE_FILTER_MAX_BYTES},
     notifications::{
@@ -115,12 +116,14 @@ mod export_storage;
 mod export_storage_tests;
 mod guest_review;
 mod health_snapshot;
+mod homekit_integration;
 mod logging;
 mod mcp;
 mod mcp_camera_debug;
 mod mcp_catalog_probe;
 mod mcp_device_settings;
 mod mcp_diagnostics;
+mod mcp_homekit;
 mod mcp_schemas;
 mod mcp_secret_handoff;
 mod mcp_snapshot;
@@ -515,7 +518,22 @@ const fn required_access_role(command: Option<&control_request::Command>) -> Acc
             Some(server_command::Action::GetAccessSession(_)) => AccessRole::User,
             _ => AccessRole::Administrator,
         },
-        Some(control_request::Command::StateStoreCommand(_)) => AccessRole::User,
+        Some(control_request::Command::StateStoreCommand(command)) => {
+            let namespace = match &command.action {
+                Some(proto::state_store_command::Action::Get(request)) => &request.namespace,
+                Some(proto::state_store_command::Action::Put(request)) => &request.namespace,
+                Some(proto::state_store_command::Action::Delete(request)) => &request.namespace,
+                Some(proto::state_store_command::Action::Watch(request)) => &request.namespace,
+                Some(proto::state_store_command::Action::Unwatch(_))
+                | Some(proto::state_store_command::Action::WatchAck(_))
+                | None => "",
+            };
+            if namespace == "keeppeek.integrations.homekit" {
+                AccessRole::Administrator
+            } else {
+                AccessRole::User
+            }
+        }
         Some(
             control_request::Command::SubscribeMedia(_)
             | control_request::Command::SubscribeEvents(_)
@@ -881,9 +899,13 @@ impl ControlRequestHandler for ServerControlHandler {
                         runtime_configuration::dispatch(&self.state, command).map(Some)
                     }
                     Some(control_request::Command::StateStoreCommand(command)) => {
-                        if state_store::is_watch_lifecycle(&command)
-                            || (self.state.state_store_generic_enabled
-                                && state_store::handles(&command))
+                        if state_store::is_watch_lifecycle(&command) {
+                            state_store::dispatch(&self.state, session_id, &principal, command)
+                                .map(Some)
+                        } else if homekit_integration::handles(&command) {
+                            homekit_integration::dispatch(&self.state, command).map(Some)
+                        } else if self.state.state_store_generic_enabled
+                            && state_store::handles(&command)
                         {
                             state_store::dispatch(&self.state, session_id, &principal, command)
                                 .map(Some)
@@ -1607,6 +1629,9 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
     }
     if state.event_forwarder.is_some() {
         capability_ids.push("keeppeek.mqtt-forwarder.v1".to_owned());
+    }
+    if state.homekit.is_some() {
+        capability_ids.push(homekit_integration::CAPABILITY_ID.to_owned());
     }
     if state.camera_config_path.is_some() {
         capability_ids.push(sharing::CAPABILITY_ID.to_owned());
@@ -9709,6 +9734,7 @@ pub struct ServerState {
     cloud_notifications: Option<crate::notifications::cloud::CloudSignalRuntime>,
     event_forwarder: Option<EventForwarderHandle>,
     capabilities_revision: Arc<AtomicU64>,
+    homekit: Option<HomeKitHandle>,
     started_at: Instant,
 }
 
@@ -9973,6 +9999,7 @@ impl ServerState {
             cloud_notifications: None,
             event_forwarder: None,
             capabilities_revision: Arc::new(AtomicU64::new(2)),
+            homekit: None,
             started_at: Instant::now(),
         }
     }
@@ -10816,6 +10843,28 @@ impl ServerState {
     pub(crate) fn with_event_forwarder(mut self, event_forwarder: EventForwarderHandle) -> Self {
         self.event_forwarder = Some(event_forwarder);
         self
+    }
+
+    pub(crate) fn with_homekit(mut self, homekit: HomeKitHandle) -> Self {
+        self.homekit = Some(homekit);
+        self
+    }
+
+    pub(crate) fn capture_homekit_snapshot(
+        &self,
+        camera_id: &str,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<Vec<u8>, crate::homekit::connection::SnapshotError> {
+        camera_snapshot::capture_camera_jpeg_for_homekit(self, camera_id, max_width, max_height)
+            .map(|snapshot| snapshot.jpeg_bytes)
+            .map_err(|error| {
+                if error._http_status == 400 || error._http_status == 422 {
+                    crate::homekit::connection::SnapshotError::InvalidRequest
+                } else {
+                    crate::homekit::connection::SnapshotError::Unavailable
+                }
+            })
     }
 }
 
@@ -14830,6 +14879,7 @@ fn refresh_runtime_profile_camera_ids(
     let configuration = config::load_config(config_path)?;
     sharing::update_sources(state, &configuration)?;
     let identities = configuration.camera_profile_identities()?;
+    sync_homekit_camera_targets(state, &configuration, &identities);
     let profile_camera_ids = crate::keeppeek::CameraProfileIds::new(identities.clone())?;
     let next_privacy = profile_camera_ids.privacy_overrides(&configuration.runtime_profiles);
     let mut restrictive_privacy = state.privacy.profile_overrides_snapshot();
@@ -14856,6 +14906,73 @@ fn refresh_runtime_profile_camera_ids(
         ids: profile_camera_ids,
         applications,
     })
+}
+
+fn sync_homekit_camera_targets(
+    state: &ServerState,
+    configuration: &crate::config::Config,
+    identities: &std::collections::BTreeMap<IpAddr, String>,
+) {
+    let Some(homekit) = &state.homekit else {
+        return;
+    };
+    let live_entries = state
+        .cameras
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let configured_groups = configuration.camera_configurations().unwrap_or_default();
+    let mut configured_by_ip = std::collections::HashMap::new();
+    for group in configured_groups.values() {
+        for cam in group {
+            configured_by_ip.insert(cam.ip, cam);
+        }
+    }
+    let mut targets = Vec::with_capacity(identities.len());
+    for (ip, profile_identity) in identities {
+        let camera_id = ip.to_string();
+        let cfg_cam = configured_by_ip.get(ip).copied();
+        let entry = live_entries
+            .iter()
+            .find(|item| item.configuration.ip == *ip);
+        let camera_name = cfg_cam
+            .and_then(|cam| cam.name.as_deref())
+            .or_else(|| entry.and_then(|item| item.info.name.as_deref()))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| camera_id.clone(), ToOwned::to_owned);
+        let manufacturer = entry
+            .and_then(|item| {
+                item.info
+                    .manufacturer
+                    .as_deref()
+                    .or(item.reported_manufacturer.as_deref())
+            })
+            .or_else(|| cfg_cam.and_then(|cam| cam.manufacturer.as_deref()))
+            .unwrap_or("KeepPeek")
+            .to_owned();
+        let model = entry
+            .and_then(|item| item.info.model.as_deref())
+            .unwrap_or("IP Camera")
+            .to_owned();
+        let firmware_revision = entry
+            .and_then(|item| item.info.firmware_version.as_deref())
+            .unwrap_or("1.0.0")
+            .to_owned();
+        targets.push(crate::homekit::HomeKitCameraTarget {
+            profile_identity: profile_identity.clone(),
+            camera_id,
+            camera_ip: *ip,
+            camera_name,
+            manufacturer,
+            model,
+            serial_number: profile_identity.clone(),
+            firmware_revision,
+        });
+    }
+    if let Err(error) = homekit.apply_config(homekit.config(), Some(targets)) {
+        tracing::warn!(%error, "failed to sync HomeKit camera targets after camera update");
+    }
 }
 
 fn runtime_camera_groups(config_path: &Path, camera_ip: IpAddr) -> Option<Vec<String>> {

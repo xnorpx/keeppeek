@@ -64,6 +64,7 @@ import {
 	type ConfigurationPlan as ExternalAuthenticationPlan
 } from './proto/webrtc_pb';
 import type { MqttSettingsUpdate } from './integrations';
+import { HomeKitControlClient } from './control-client-homekit';
 import { MqttControlClient } from './control-client-mqtt';
 import { RecordingMaintenanceClient } from './control-client-maintenance';
 import { SharingControlClient } from './control-client-sharing';
@@ -859,6 +860,7 @@ export class ControlClient {
 	readonly recordingMaintenance = new RecordingMaintenanceClient((command) =>
 		this.request(command, maintenanceTimeoutMs)
 	);
+	readonly homekit = new HomeKitControlClient((command) => this.request(command));
 	#mqtt = new MqttControlClient((command) => this.request(command));
 	#peekLayouts = new PeekLayoutControlClient((command) => this.request(command));
 	#cameraAccess = new CameraAccessControlClient((command) => this.request(command));

@@ -35,6 +35,7 @@ describe('server capability contract', () => {
 			'keeppeek.rules.v1',
 			'keeppeek.cloud-notifications.v1',
 			'keeppeek.mqtt-forwarder.v1',
+			'keeppeek.homekit.v1',
 			'keeppeek.peek-layouts.v1',
 			'keeppeek.group-admin.v1',
 			'keeppeek.offsite-archive.v1',

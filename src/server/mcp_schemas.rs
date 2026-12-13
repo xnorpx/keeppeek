@@ -302,6 +302,12 @@ fn admin_diagnostics_tool_definitions() -> Vec<ToolDefinition> {
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ToolAnnotations::read_only(),
         ),
+        tool_def(
+            "get_homekit_status",
+            "Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera accessory status without exposing setup codes or keys.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ToolAnnotations::read_only(),
+        ),
     ]
 }
 
@@ -876,6 +882,12 @@ fn admin_management_write_tool_definitions() -> Vec<ToolDefinition> {
             ToolAnnotations::write(false, false),
         ),
         tool_def(
+            "manage_homekit",
+            "Configure Apple HomeKit camera export settings (with expected_revision) or reset pairings for a camera (with confirm = true). Setup codes and QR payloads are never returned over MCP.",
+            manage_homekit_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
             "set_runtime_profile",
             "Switch the active runtime camera profile or revert to the base profile using expected_revision.",
             json!({
@@ -1129,6 +1141,44 @@ fn manage_camera_schema() -> Value {
             "event_recording_duration_secs": { "type": "integer", "minimum": 1 },
             "event_pre_recording_duration_secs": { "type": "integer", "minimum": 0 },
             "event_recording_stream": { "type": "string", "enum": ["sub", "main"] }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_homekit_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["configure", "reset_pairings"] },
+            "expected_revision": { "type": "integer", "minimum": 0 },
+            "enabled": { "type": "boolean" },
+            "bind": { "type": "string", "minLength": 1 },
+            "port_start": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "port_end": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "profile": { "type": "string", "enum": ["legacy", "experimental_2026"] },
+            "replace_cameras": { "type": "boolean" },
+            "cameras": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "required": ["camera"],
+                    "properties": {
+                        "camera": { "type": "string", "minLength": 1 },
+                        "enabled": { "type": "boolean" },
+                        "name": { "type": ["string", "null"], "maxLength": 64 },
+                        "port": { "type": ["integer", "null"], "minimum": 1024, "maximum": 65535 },
+                        "stream_preference": { "type": "string", "enum": ["auto", "main", "sub"] },
+                        "audio_enabled": { "type": "boolean" },
+                        "motion_enabled": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "camera": { "type": "string", "minLength": 1 },
+            "confirm": { "type": "boolean" }
         },
         "additionalProperties": false
     })
