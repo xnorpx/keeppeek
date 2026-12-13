@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-881f14b8.js";
+            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-e6da535d.js"></script>
+        <script src="toc-8bcf2c80.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -216,7 +216,7 @@
 <tbody>
 <tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Persisted settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, Apple HomeKit opt-in settings, usage-reporting consent, and optional <code>[desktop]</code> keys.</td><td>Edit through validated saves or configuration ZIP apply; preserve across upgrades.</td></tr>
 <tr><td><strong>Reusable secrets</strong> (<code>secrets.toml</code>)</td><td>Companion store for named and URL-encoded secret references.</td><td>KeepPeek preserves references instead of writing resolved secrets into <code>config.toml</code>; protect ZIP exports and backups.</td></tr>
-<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, storage pressure, and file integrity determine what remains playable.</td></tr>
+<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, buffering profile (<a href="./storage.html">Storage</a>), storage pressure, and file integrity determine what remains playable.</td></tr>
 <tr><td><strong>Fourth-tier local archive</strong></td><td>Verified replica MP4s on an optional confined local destination.</td><td>Extends retention independently of ingest; recover catalog manifests and archive root together.</td></tr>
 <tr><td><strong>Recording and event catalog</strong> (<code>recordings.db</code>)</td><td>Indexed recording identity, playable coverage, events, bookmarks, activity rollups, and maintenance intent (<code>catalog-&lt;uuid&gt;.db</code> on named metadata volumes).</td><td>Back up and recover consistently with media files; see <a href="./recording-archive-recovery.html">Recording archive recovery</a>.</td></tr>
 <tr><td><strong>Export history and event images</strong></td><td>Metadata volume export history (<code>exports-&lt;uuid&gt;.json</code>), clip exports, timelapse MP4/manifest artifacts, and feature-owned event thumbnails under configured paths.</td><td>Playable recordings do not guarantee that thumbnails or expired export artifacts remain.</td></tr>

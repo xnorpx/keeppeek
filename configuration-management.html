@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-881f14b8.js";
+            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-e6da535d.js"></script>
+        <script src="toc-8bcf2c80.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -200,7 +200,7 @@
 <tr><td>Edit one camera’s connection, streams, or recording policy</td><td><code>/camera</code></td><td>No (restarts camera worker)</td><td>Uses <code>config.toml</code> revision compare-and-set.</td></tr>
 <tr><td>Change shared camera defaults, templates, or bulk policy</td><td><code>/cameras</code> (<strong>Configuration</strong> / <strong>Manage selected</strong>)</td><td>No (per-camera worker activation)</td><td>Requires <code>keeppeek.configuration.v1</code>.</td></tr>
 <tr><td>Switch or edit camera runtime profiles</td><td><code>/settings#runtime-profiles</code></td><td>No (async worker convergence)</td><td>Durable in <code>[runtime_profiles]</code>; WebRTC-only activation.</td></tr>
-<tr><td>Change server host/port, retention, or storage paths</td><td><code>/settings</code> (<strong>Server</strong>, <strong>Storage &amp; retention</strong>)</td><td>Yes</td><td>Drafts stage changes until <strong>Apply changes</strong> / restart.</td></tr>
+<tr><td>Change server host/port, retention, buffering profile, or storage paths</td><td><code>/settings</code> (<strong>Server</strong>, <strong>Storage &amp; retention</strong>)</td><td>Yes</td><td>Drafts stage changes until <strong>Apply changes</strong> / restart; see <a href="./storage.html">Storage, buffering, and disk tradeoffs</a>.</td></tr>
 <tr><td>Manage named storage volumes or metadata relocation</td><td><code>/settings#storage</code> (<strong>Named storage volumes</strong>)</td><td>Yes (except live drain/moves)</td><td>See <a href="./upgrades-and-migrations.html#move-storage-deliberately">Move storage deliberately</a>.</td></tr>
 <tr><td>Configure fourth-tier local archive</td><td><code>/settings#storage</code> (<strong>Local archive</strong>)</td><td>Yes</td><td>See <a href="./recording-maintenance.html">Recording maintenance</a>.</td></tr>
 <tr><td>Edit dashboards, audience, or kiosk wake lock</td><td><code>/settings#dashboards</code></td><td>No</td><td>See <a href="./live-wall.html">Live wall and kiosk display</a>.</td></tr>

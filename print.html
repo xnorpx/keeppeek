@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-881f14b8.js";
+            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-e6da535d.js"></script>
+        <script src="toc-8bcf2c80.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -2007,7 +2007,7 @@ smtp_wake_record_secs = 0
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="recording-and-evidence"><a class="header" href="#recording-and-evidence">Recording and evidence</a></h1>
 <p>Review recorded footage on exact UTC timelines, step through incidents frame by frame, compare up to four synchronized cameras, and export SHA-256 verified MP4 evidence clips directly from <strong>Keep</strong> (<code>/keep</code>). KeepPeek treats footage as evidence only when media is finalized, keyframe-indexed, and playable—a connected camera or MP4 filename alone never proves an interval can be reviewed later.</p>
-<p>For event search, boolean/semantic queries, triage, bookmarks, and <code>/activity</code> analytics, see <a href="#events-and-activity-analytics">Events and activity analytics</a>. For manual deletion, catalog reconciliation, and archive retention removal, see <a href="#recording-maintenance">Recording maintenance</a>; for live stream diagnostics, see <a href="#camera-and-stream-health">Camera and stream health</a>.</p>
+<p>For event search, boolean/semantic queries, triage, bookmarks, and <code>/activity</code> analytics, see <a href="#events-and-activity-analytics">Events and activity analytics</a>. For storage buffering profiles and RAM vs. disk-write tradeoffs, see <a href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a>. For manual deletion, catalog reconciliation, and archive retention removal, see <a href="#recording-maintenance">Recording maintenance</a>; for live stream diagnostics, see <a href="#camera-and-stream-health">Camera and stream health</a>.</p>
 <h2 id="four-tier-storage-and-archive-pipeline"><a class="header" href="#four-tier-storage-and-archive-pipeline">Four-tier storage and archive pipeline</a></h2>
 <p>KeepPeek moves encoded camera footage through four explicit storage tiers without re-encoding video:</p>
 <pre class="mermaid">flowchart LR
@@ -3399,7 +3399,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td>Edit one camera’s connection, streams, or recording policy</td><td><code>/camera</code></td><td>No (restarts camera worker)</td><td>Uses <code>config.toml</code> revision compare-and-set.</td></tr>
 <tr><td>Change shared camera defaults, templates, or bulk policy</td><td><code>/cameras</code> (<strong>Configuration</strong> / <strong>Manage selected</strong>)</td><td>No (per-camera worker activation)</td><td>Requires <code>keeppeek.configuration.v1</code>.</td></tr>
 <tr><td>Switch or edit camera runtime profiles</td><td><code>/settings#runtime-profiles</code></td><td>No (async worker convergence)</td><td>Durable in <code>[runtime_profiles]</code>; WebRTC-only activation.</td></tr>
-<tr><td>Change server host/port, retention, or storage paths</td><td><code>/settings</code> (<strong>Server</strong>, <strong>Storage &amp; retention</strong>)</td><td>Yes</td><td>Drafts stage changes until <strong>Apply changes</strong> / restart.</td></tr>
+<tr><td>Change server host/port, retention, buffering profile, or storage paths</td><td><code>/settings</code> (<strong>Server</strong>, <strong>Storage &amp; retention</strong>)</td><td>Yes</td><td>Drafts stage changes until <strong>Apply changes</strong> / restart; see <a href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a>.</td></tr>
 <tr><td>Manage named storage volumes or metadata relocation</td><td><code>/settings#storage</code> (<strong>Named storage volumes</strong>)</td><td>Yes (except live drain/moves)</td><td>See <a href="#move-storage-deliberately">Move storage deliberately</a>.</td></tr>
 <tr><td>Configure fourth-tier local archive</td><td><code>/settings#storage</code> (<strong>Local archive</strong>)</td><td>Yes</td><td>See <a href="#recording-maintenance">Recording maintenance</a>.</td></tr>
 <tr><td>Edit dashboards, audience, or kiosk wake lock</td><td><code>/settings#dashboards</code></td><td>No</td><td>See <a href="#live-wall-and-kiosk-display">Live wall and kiosk display</a>.</td></tr>
@@ -4092,23 +4092,25 @@ main_offset_ms = 0
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
 </thead>
 <tbody>
+<tr><td><code>profile</code></td><td>Optional <code>StorageProfile</code></td><td>Absent (<code>balanced</code> defaults)</td><td>Built-in buffering preset: <code>low-memory</code>, <code>balanced</code>, <code>low-disk-writes</code>, <code>high-durability</code>, or <code>custom</code>. Omitted writer fields inherit the profile (or <code>balanced</code> when omitted/<code>custom</code>); explicit keys override it. See <a href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a>.</td></tr>
 <tr><td><code>medium_term_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback medium-term recording directory.</td></tr>
 <tr><td><code>long_term_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback long-term recording directory.</td></tr>
 <tr><td><code>recording_catalog_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy catalog path; incompatible with <code>[storage.metadata]</code>.</td></tr>
 <tr><td><code>event_thumbnail_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback event-thumbnail directory.</td></tr>
 <tr><td><code>event_thumbnail_max_mb</code></td><td><code>u64</code></td><td><code>1024</code></td><td>Thumbnail quota in MiB (applies only to catalog-referenced files; unindexed/temp files are untouched; missing files keep catalog references).</td></tr>
-<tr><td><code>short_term_secs</code></td><td><code>u64</code></td><td><code>120</code></td><td>Short-term buffer retention, in seconds.</td></tr>
-<tr><td><code>medium_term_secs</code></td><td><code>u64</code></td><td><code>1800</code></td><td>Target segment duration in seconds; rotation waits for a video keyframe.</td></tr>
-<tr><td><code>flush_interval_secs</code></td><td><code>u64</code></td><td><code>60</code></td><td>Recording flush interval, in seconds.</td></tr>
-<tr><td><code>write_buffer_bytes</code></td><td><code>usize</code></td><td><code>8192</code></td><td>Recording write buffer size, in bytes.</td></tr>
+<tr><td><code>short_term_secs</code></td><td><code>u64</code></td><td><code>60</code> <em>(or profile)</em></td><td>Short-term RAM buffer retention before idle GOP batch draining, in seconds (<code>0</code> with <code>flush_interval_secs = 0</code> selects direct GOP writes).</td></tr>
+<tr><td><code>medium_term_secs</code></td><td><code>u64</code></td><td><code>1800</code> <em>(or profile)</em></td><td>Target segment duration in seconds; rotation waits for a video keyframe.</td></tr>
+<tr><td><code>flush_interval_secs</code></td><td><code>u64</code></td><td><code>30</code> <em>(or profile)</em></td><td>Minimum idle interval between GOP-aligned batch flushes, in seconds (<code>0</code> flushes each expired GOP immediately).</td></tr>
+<tr><td><code>write_buffer_bytes</code></td><td><code>usize</code></td><td><code>262144</code> <em>(or profile)</em></td><td>Per-writer <code>BufWriter</code> capacity in bytes (<code>256 KiB</code> default; <code>1..=67108864</code> in Settings UI).</td></tr>
+<tr><td><code>short_term_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (<code>256 MiB</code>)</td><td>Global RAM cap across all idle <code>ShortTermBuffer</code>s (<code>0</code> disables); exceeding it flushes the largest idle stream early without dropping frames.</td></tr>
 <tr><td><code>long_term_max_gb</code></td><td><code>u64</code></td><td><code>1024</code></td><td>Long-term storage budget, in GiB.</td></tr>
 <tr><td><code>minimum_free_gb</code></td><td><code>u64</code></td><td><code>10</code></td><td>Minimum free-space floor, in GiB.</td></tr>
 <tr><td><code>maximum_used_percent</code></td><td>Optional <code>u8</code></td><td>Absent</td><td>When set, <code>1..=99</code>; filesystem-used percentage ceiling.</td></tr>
 <tr><td><code>warning_free_gb</code></td><td><code>u64</code></td><td><code>20</code></td><td>Warning free-space threshold, in GiB.</td></tr>
 <tr><td><code>critical_free_gb</code></td><td><code>u64</code></td><td><code>10</code></td><td>Critical free-space threshold, in GiB.</td></tr>
 <tr><td><code>cleanup_hysteresis_gb</code></td><td><code>u64</code></td><td><code>5</code></td><td>Cleanup recovery margin, in GiB.</td></tr>
-<tr><td><code>pre_recording_stream_max_bytes</code></td><td><code>u64</code></td><td><code>67108864</code> (64 MiB)</td><td>Positive per-stream encoded pre-roll cap; must be <code>&lt;= pre_recording_global_max_bytes</code>.</td></tr>
-<tr><td><code>pre_recording_global_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (256 MiB)</td><td>Positive global encoded pre-roll cap across all streams (including pending replay); must fit <code>usize</code> and <code>i64</code>.</td></tr>
+<tr><td><code>pre_recording_stream_max_bytes</code></td><td><code>u64</code></td><td><code>67108864</code> (<code>64 MiB</code>)</td><td>Positive per-stream encoded pre-roll cap; must be <code>&lt;= pre_recording_global_max_bytes</code>.</td></tr>
+<tr><td><code>pre_recording_global_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (<code>256 MiB</code>)</td><td>Positive global encoded pre-roll cap across all streams (including pending replay); must fit <code>usize</code> and <code>i64</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5119,6 +5121,132 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </ol>
 <p><strong>Rollback boundary:</strong> Configuration ZIP automatic rollback covers only <code>config.toml</code> and <code>secrets.toml</code>—never application binaries, catalog schema upgrades, or storage moves. If an upgrade fails, stop KeepPeek, preserve the failed directory state, restore an isolated complete pre-upgrade copy (binary + config + catalog + media), and verify it before replacing the failed deployment. <strong>Never run an older binary against the sole copy of a potentially migrated catalog.</strong> Record results and gaps in the <a href="#promotion-record">qualification record</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="storage-buffering-and-disk-tradeoffs"><a class="header" href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a></h1>
+<p>This chapter explains how KeepPeek moves recorded video from RAM to disk, why <strong>1 GOP</strong> is the minimum disk write unit, how to choose a built-in storage profile (<code>low-memory</code>, <code>balanced</code>, <code>low-disk-writes</code>, <code>high-durability</code>, or <code>custom</code>), and how to size RAM against disk wear and crash-loss exposure.</p>
+<p>For exact TOML field schemas see <a href="#recording-storage">Configuration reference</a>; for manual deletion and reconciliation see <a href="#recording-maintenance">Recording maintenance</a>; for moving storage roots see <a href="#move-storage-deliberately">Move storage deliberately</a>.</p>
+<h2 id="four-storage-tiers"><a class="header" href="#four-storage-tiers">Four storage tiers</a></h2>
+<p>KeepPeek separates RAM buffering, active recording files, finalized archive media, and optional fourth-tier replicas:</p>
+<pre class="mermaid">flowchart LR
+    Ingest["Camera frames (64 MiB ingest queue)"] --&gt; T1["Tier 1: Short-term RAM buffer (short_term_secs)"]
+    T1 --&gt;|"Flush interval / RAM cap / viewer / event"| T2["Tier 2: Active MP4 writer (BufWriter + medium_term_secs)"]
+    T2 --&gt;|"Finalize (.active -&gt; .mp4)"| T3["Tier 3: Finalized archive + SQLite catalog"]
+    T3 --&gt;|"Optional verified copy"| T4["Tier 4: Local ARCHIVE"]
+</pre>
+
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Tier</th><th>Where it lives</th><th>What it holds</th><th>Key limits</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Tier 1 · Short-term buffer</strong></td><td>Process RAM (<code>ShortTermBuffer</code>)</td><td>Recent encoded frames waiting to batch into disk writes while idle</td><td><code>short_term_secs</code>, <code>flush_interval_secs</code>, and global <code>short_term_max_bytes</code></td></tr>
+<tr><td><strong>Tier 2 · Active MP4 writer</strong></td><td>Disk (<code>*.mp4.active</code>) + <code>BufWriter</code> in RAM</td><td>Fragmented ISO MP4 segments currently receiving complete GOP fragments</td><td><code>medium_term_secs</code>, <code>write_buffer_bytes</code>, and <code>16 MiB</code> pending-GOP ceiling per writer</td></tr>
+<tr><td><strong>Tier 3 · Finalized archive</strong></td><td>Disk (<code>*.mp4</code>) + SQLite catalog (<code>recordings.db</code>)</td><td>Immutable, keyframe-indexed recordings eligible for playback and retention</td><td><code>long_term_max_gb</code>, free-space safety thresholds, and optional <code>[storage.retention]</code></td></tr>
+<tr><td><strong>Tier 4 · Local archive</strong></td><td>Separate mounted local filesystem (<code>ARCHIVE</code>)</td><td>Independently verified replica MP4s and exported evidence clips</td><td>Optional <code>[storage.archive]</code>; see <a href="#recording-and-evidence">Recording and evidence</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Separately from Tier 1, cameras using <code>event-only</code> or <code>event-boost</code> with <code>event_pre_recording_duration_secs &gt; 0</code> keep up to <code>30 s</code> of pre-event history in a dedicated RAM ring buffer bounded by <code>pre_recording_stream_max_bytes</code> and <code>pre_recording_global_max_bytes</code>.</p>
+<h2 id="minimum-write-unit-1-gop"><a class="header" href="#minimum-write-unit-1-gop">Minimum write unit: 1 GOP</a></h2>
+<p>KeepPeek writes fragmented ISO MP4 files where every <code>moof</code>/<code>mdat</code> fragment begins with a video keyframe. <code>MediumTermWriter</code> holds the current in-progress GOP in memory (capped at <code>16 MiB</code> per active writer) and commits the fragment to disk and the SQLite catalog when the next video keyframe arrives.</p>
+<ul>
+<li><strong>Direct-write mode (<code>short_term_secs = 0</code> and <code>flush_interval_secs = 0</code>):</strong> Bypasses Tier 1 (<code>ShortTermBuffer</code>) completely and commits <strong>1 complete GOP</strong> at every keyframe (typically every <code>2–4 s</code>). This delivers the lowest RAM usage and smallest crash-loss window at the cost of the highest disk write and SQLite commit frequency.</li>
+<li><strong>Batched idle mode (<code>flush_interval_secs &gt; 0</code>):</strong> Accumulates multiple complete GOPs in Tier 1 while a stream is idle, then drains on <strong>video keyframe boundaries</strong> every <code>flush_interval_secs</code>. One idle flush writes a contiguous multi-GOP burst through <code>write_buffer_bytes</code> and records every fragment in <strong>one batched SQLite WAL transaction</strong> instead of one transaction per GOP.</li>
+<li><strong>Immediate flush on viewers, events, and shutdown:</strong> Opening live view or Keep playback (<code>RecordingDemand</code>), receiving an event (<code>EVENT_LIVE_FLUSH_WINDOW</code>), or stopping KeepPeek cleanly (<code>Shutdown</code>) flushes queued frames immediately. Buffering in RAM never delays live viewing or event clips.</li>
+</ul>
+<h2 id="built-in-storage-profiles"><a class="header" href="#built-in-storage-profiles">Built-in storage profiles</a></h2>
+<p>Configure <code>[storage].profile</code> in <code>config.toml</code> or select a preset in <strong>Settings → Storage &amp; retention → Change storage</strong>. Omitting <code>[storage].profile</code> uses the <code>balanced</code> defaults (<code>60 s</code> / <code>30 s</code> / <code>256 KiB</code> write buffer / <code>256 MiB</code> short-term cap). Any field written explicitly in <code>[storage]</code> overrides the selected profile for that field, and <code>profile = "custom"</code> (or the <strong>Custom</strong> card in the Settings UI) opens manual per-field tuning with <code>balanced</code> fallbacks for omitted fields.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Setting</th><th><code>low-memory</code></th><th><code>balanced</code></th><th><code>low-disk-writes</code></th><th><code>high-durability</code></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Primary goal</strong></td><td>Minimize RAM footprint</td><td>Balance RAM, wear, and safety</td><td>Minimize IOPS, flash wear, and HDD wakeups</td><td>Minimize crash-loss window with full pre-roll</td></tr>
+<tr><td><strong>Best hardware fit</strong></td><td>Raspberry Pi, SBC, tiny VPS</td><td>Home server, desktop, mini-PC</td><td>MicroSD card, consumer QLC SSD, USB flash, NAS/HDD</td><td>Security NVR without UPS on reliable SSD/NVMe</td></tr>
+<tr><td><code>short_term_secs</code></td><td><code>0</code> <em>(direct write)</em></td><td><code>60</code></td><td><code>300</code> <em>(5 min)</em></td><td><code>0</code> <em>(direct write)</em></td></tr>
+<tr><td><code>flush_interval_secs</code></td><td><code>0</code> <em>(direct write)</em></td><td><code>30</code></td><td><code>180</code> <em>(3 min bursts)</em></td><td><code>0</code> <em>(direct write)</em></td></tr>
+<tr><td><code>short_term_max_bytes</code></td><td><code>0</code> <em>(bypassed)</em></td><td><code>268435456</code> (<code>256 MiB</code>)</td><td><code>1073741824</code> (<code>1 GiB</code>)</td><td><code>0</code> <em>(bypassed)</em></td></tr>
+<tr><td><code>medium_term_secs</code></td><td><code>900</code> <em>(15 min)</em></td><td><code>1800</code> <em>(30 min)</em></td><td><code>3600</code> <em>(60 min)</em></td><td><code>600</code> <em>(10 min)</em></td></tr>
+<tr><td><code>write_buffer_bytes</code></td><td><code>65536</code> (<code>64 KiB</code>)</td><td><code>262144</code> (<code>256 KiB</code>)</td><td><code>1048576</code> (<code>1 MiB</code>)</td><td><code>262144</code> (<code>256 KiB</code>)</td></tr>
+<tr><td><code>pre_recording_stream_max_bytes</code></td><td><code>16777216</code> (<code>16 MiB</code>)</td><td><code>67108864</code> (<code>64 MiB</code>)</td><td><code>67108864</code> (<code>64 MiB</code>)</td><td><code>67108864</code> (<code>64 MiB</code>)</td></tr>
+<tr><td><code>pre_recording_global_max_bytes</code></td><td><code>67108864</code> (<code>64 MiB</code>)</td><td><code>268435456</code> (<code>256 MiB</code>)</td><td><code>268435456</code> (<code>256 MiB</code>)</td><td><code>268435456</code> (<code>256 MiB</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="tradeoff-comparison"><a class="header" href="#tradeoff-comparison">Tradeoff comparison</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Dimension</th><th><code>low-memory</code></th><th><code>balanced</code></th><th><code>low-disk-writes</code></th><th><code>high-durability</code></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Idle RAM buffer</strong></td><td><code>0 B</code> (<code>ShortTermBuffer</code> bypassed)</td><td>Up to <code>60–90 s</code> of streams (capped <code>256 MiB</code>)</td><td>Up to <code>5–8 min</code> of streams (capped <code>1 GiB</code>)</td><td><code>0 B</code> (<code>ShortTermBuffer</code> bypassed)</td></tr>
+<tr><td><strong>Idle disk bursts &amp; SQLite commits</strong></td><td>Every GOP (~15–30/min/stream)</td><td>Every <code>30 s</code> (~10–15x fewer commits)</td><td>Every <code>180 s</code> (~45–90x fewer commits)</td><td>Every GOP (~15–30/min/stream)</td></tr>
+<tr><td><strong>Uncommitted loss on sudden power cut</strong></td><td>~1 GOP (<code>2–4 s</code>)</td><td>Up to <code>60–90 s</code> of idle footage</td><td>Up to <code>5–8 min</code> of idle footage</td><td>~1 GOP (<code>2–4 s</code>)</td></tr>
+<tr><td><strong>Live-view &amp; event flush latency</strong></td><td>Immediate</td><td>Immediate</td><td>Immediate</td><td>Immediate</td></tr>
+<tr><td><strong>Segment rotation &amp; pruning chunk size</strong></td><td><code>15 min</code> files (finer pruning)</td><td><code>30 min</code> files</td><td><code>60 min</code> files (fewer renames, coarser prune)</td><td><code>10 min</code> files (fastest finalization)</td></tr>
+<tr><td><strong>Pre-recording RAM ceiling</strong></td><td>Tight (<code>16 MiB</code> / <code>64 MiB</code>)</td><td>Standard (<code>64 MiB</code> / <code>256 MiB</code>)</td><td>Standard (<code>64 MiB</code> / <code>256 MiB</code>)</td><td>Standard (<code>64 MiB</code> / <code>256 MiB</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="sizing-ram-and-disk-wear"><a class="header" href="#sizing-ram-and-disk-wear">Sizing RAM and disk wear</a></h2>
+<p>In steady-state batched mode, peak idle Tier 1 memory sits right before a scheduled flush at roughly <code>bitrate * (short_term_secs + flush_interval_secs)</code> across all recording streams, clamped by <code>short_term_max_bytes</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Stream bitrate</th><th><code>low-memory</code> / <code>high-durability</code></th><th><code>balanced</code> (<code>60 s + 30 s</code> peak)</th><th><code>low-disk-writes</code> (<code>300 s + 180 s</code> peak)</th></tr>
+</thead>
+<tbody>
+<tr><td>Substream (<code>512 kbps</code>)</td><td><code>0 MiB</code></td><td><code>~5.8 MiB</code> / stream</td><td><code>~31 MiB</code> / stream</td></tr>
+<tr><td>Main 1080p (<code>4 Mbps</code>)</td><td><code>0 MiB</code></td><td><code>~45 MiB</code> / stream</td><td><code>~240 MiB</code> / stream</td></tr>
+<tr><td>Main 4K (<code>8 Mbps</code>)</td><td><code>0 MiB</code></td><td><code>~90 MiB</code> / stream</td><td><code>~480 MiB</code> / stream <em>(clamped by cap)</em></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>How the global RAM cap behaves:</strong> When total Tier 1 memory across all idle streams exceeds <code>short_term_max_bytes</code>, KeepPeek flushes the largest idle stream’s completed GOPs early to disk. <strong>It never drops footage</strong> to stay under <code>short_term_max_bytes</code>—it simply trades longer flush batching for bounded memory. Setting <code>short_term_max_bytes = 0</code> disables the global cap.</p>
+<h3 id="fixed-process-memory-baselines"><a class="header" href="#fixed-process-memory-baselines">Fixed process memory baselines</a></h3>
+<p>Keep these fixed non-Tier-1 ceilings in mind when sizing a small host:</p>
+<ul>
+<li><strong>SQLite/Turso catalog page caches:</strong> Up to <code>56 MiB</code> total (<code>32 MiB</code> writer + <code>16 MiB</code> reader + <code>8 MiB</code> location reader).</li>
+<li><strong>Storage ingest command queue:</strong> Capped at <code>64 MiB</code> of queued encoded frames globally.</li>
+<li><strong>Active MP4 writer pending GOP:</strong> Capped at <code>16 MiB</code> per simultaneously open writer.</li>
+<li><strong>Event pre-recording buffer:</strong> Capped at <code>pre_recording_global_max_bytes</code> (only allocated when cameras configure <code>event_pre_recording_duration_secs &gt; 0</code>).</li>
+</ul>
+<h3 id="reducing-total-bytes-written-tbw"><a class="header" href="#reducing-total-bytes-written-tbw">Reducing total bytes written (TBW)</a></h3>
+<p><code>low-disk-writes</code> reduces <strong>write frequency, IOPS, and SQLite commit amplification</strong> for every stream you record, but continuous recording still writes the same total video bytes over a day. To reduce <strong>total gigabytes written per day</strong> on flash media, combine <code>low-disk-writes</code> with a camera recording policy (<code>event-boost</code> records only the low-bitrate substream until an event occurs; <code>event-only</code> writes nothing while idle). See <a href="#camera-recording-policies-and-pre-recording">Camera recording policies and pre-recording</a>.</p>
+<h2 id="example-configtoml-configurations"><a class="header" href="#example-configtoml-configurations">Example <code>config.toml</code> configurations</a></h2>
+<p>Minimal profile selection:</p>
+<pre><code class="language-toml">[storage]
+profile = "low-disk-writes"
+</code></pre>
+<p>Profile with an explicit override (for example, keeping <code>low-disk-writes</code> batching with a tighter <code>512 MiB</code> RAM cap and <code>30 min</code> segments):</p>
+<pre><code class="language-toml">[storage]
+profile = "low-disk-writes"
+short_term_max_bytes = 536870912
+medium_term_secs = 1800
+</code></pre>
+<p>Constrained single-board computer (Raspberry Pi / 1–2 GiB RAM):</p>
+<pre><code class="language-toml">[storage]
+profile = "low-memory"
+</code></pre>
+<p>Custom writer tuning (omitted fields fall back to <code>balanced</code>):</p>
+<pre><code class="language-toml">[storage]
+profile = "custom"
+short_term_secs = 90
+flush_interval_secs = 45
+write_buffer_bytes = 524288
+short_term_max_bytes = 536870912
+</code></pre>
+<h2 id="capacity-safety-retention-and-volumes"><a class="header" href="#capacity-safety-retention-and-volumes">Capacity safety, retention, and volumes</a></h2>
+<p>Buffering profiles govern how frames move from RAM into active MP4 segments; retention and disk-headroom policies operate separately on finalized recordings:</p>
+<ul>
+<li><strong>Headroom and archive caps:</strong> <code>long_term_max_gb</code>, <code>minimum_free_gb</code>, <code>maximum_used_percent</code>, <code>warning_free_gb</code>, <code>critical_free_gb</code>, and <code>cleanup_hysteresis_gb</code> protect the host filesystem by pruning oldest unprotected finalized files first, or pausing writes cleanly if no eligible file can be removed. See <a href="#recording-storage">Recording storage</a>.</li>
+<li><strong>Named storage volumes and metadata placement:</strong> Separate active media, archive media, thumbnails, and the SQLite catalog across disks using <code>[storage.named_volumes]</code>. See <a href="#named-storage-volumes">Named storage volumes</a> and <a href="#move-storage-deliberately">Move storage deliberately</a>.</li>
+<li><strong>Retention policies and manual maintenance:</strong> Time-based per-camera/event retention lives in <code>[storage.retention]</code>; explicit deletion, retention pins, and catalog reconciliation live in <a href="#recording-maintenance">Recording maintenance</a> and <a href="#recording-archive-recovery">Recording archive recovery</a>.</li>
+</ul>
+<p>Changes to <code>[storage]</code> buffering profiles and limits take effect after restarting KeepPeek. Verify active writer health and playable coverage in <strong>Settings → Storage &amp; retention</strong> and <strong>Recording integrity</strong> (<code>/recordings</code>).</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="recording-maintenance"><a class="header" href="#recording-maintenance">Recording maintenance</a></h1>
 <p>Prove that every camera is actually recording as configured on <code>/recordings</code>, permanently delete scoped recordings with typed confirmation on <code>/recordings/maintenance</code>, reconcile catalog drift, and manage fourth-tier local archive retention safely. Reading <code>/recordings</code> requires <strong>User</strong> access, while all deletion, reconciliation, and archive-retention mutations require <strong>Administrator</strong> access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.</p>
 <h2 id="video-walkthrough-14"><a class="header" href="#video-walkthrough-14">Video walkthrough</a></h2>
@@ -5392,7 +5520,7 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 <tbody>
 <tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Persisted settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, Apple HomeKit opt-in settings, usage-reporting consent, and optional <code>[desktop]</code> keys.</td><td>Edit through validated saves or configuration ZIP apply; preserve across upgrades.</td></tr>
 <tr><td><strong>Reusable secrets</strong> (<code>secrets.toml</code>)</td><td>Companion store for named and URL-encoded secret references.</td><td>KeepPeek preserves references instead of writing resolved secrets into <code>config.toml</code>; protect ZIP exports and backups.</td></tr>
-<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, storage pressure, and file integrity determine what remains playable.</td></tr>
+<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, buffering profile (<a href="#storage-buffering-and-disk-tradeoffs">Storage</a>), storage pressure, and file integrity determine what remains playable.</td></tr>
 <tr><td><strong>Fourth-tier local archive</strong></td><td>Verified replica MP4s on an optional confined local destination.</td><td>Extends retention independently of ingest; recover catalog manifests and archive root together.</td></tr>
 <tr><td><strong>Recording and event catalog</strong> (<code>recordings.db</code>)</td><td>Indexed recording identity, playable coverage, events, bookmarks, activity rollups, and maintenance intent (<code>catalog-&lt;uuid&gt;.db</code> on named metadata volumes).</td><td>Back up and recover consistently with media files; see <a href="#recording-archive-recovery">Recording archive recovery</a>.</td></tr>
 <tr><td><strong>Export history and event images</strong></td><td>Metadata volume export history (<code>exports-&lt;uuid&gt;.json</code>), clip exports, timelapse MP4/manifest artifacts, and feature-owned event thumbnails under configured paths.</td><td>Playable recordings do not guarantee that thumbnails or expired export artifacts remain.</td></tr>

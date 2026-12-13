@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-881f14b8.js";
+            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-e6da535d.js"></script>
+        <script src="toc-8bcf2c80.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -793,23 +793,25 @@ main_offset_ms = 0
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
 </thead>
 <tbody>
+<tr><td><code>profile</code></td><td>Optional <code>StorageProfile</code></td><td>Absent (<code>balanced</code> defaults)</td><td>Built-in buffering preset: <code>low-memory</code>, <code>balanced</code>, <code>low-disk-writes</code>, <code>high-durability</code>, or <code>custom</code>. Omitted writer fields inherit the profile (or <code>balanced</code> when omitted/<code>custom</code>); explicit keys override it. See <a href="./storage.html">Storage, buffering, and disk tradeoffs</a>.</td></tr>
 <tr><td><code>medium_term_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback medium-term recording directory.</td></tr>
 <tr><td><code>long_term_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback long-term recording directory.</td></tr>
 <tr><td><code>recording_catalog_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy catalog path; incompatible with <code>[storage.metadata]</code>.</td></tr>
 <tr><td><code>event_thumbnail_path</code></td><td>Optional <code>String</code></td><td>Runtime-selected</td><td>Legacy/fallback event-thumbnail directory.</td></tr>
 <tr><td><code>event_thumbnail_max_mb</code></td><td><code>u64</code></td><td><code>1024</code></td><td>Thumbnail quota in MiB (applies only to catalog-referenced files; unindexed/temp files are untouched; missing files keep catalog references).</td></tr>
-<tr><td><code>short_term_secs</code></td><td><code>u64</code></td><td><code>120</code></td><td>Short-term buffer retention, in seconds.</td></tr>
-<tr><td><code>medium_term_secs</code></td><td><code>u64</code></td><td><code>1800</code></td><td>Target segment duration in seconds; rotation waits for a video keyframe.</td></tr>
-<tr><td><code>flush_interval_secs</code></td><td><code>u64</code></td><td><code>60</code></td><td>Recording flush interval, in seconds.</td></tr>
-<tr><td><code>write_buffer_bytes</code></td><td><code>usize</code></td><td><code>8192</code></td><td>Recording write buffer size, in bytes.</td></tr>
+<tr><td><code>short_term_secs</code></td><td><code>u64</code></td><td><code>60</code> <em>(or profile)</em></td><td>Short-term RAM buffer retention before idle GOP batch draining, in seconds (<code>0</code> with <code>flush_interval_secs = 0</code> selects direct GOP writes).</td></tr>
+<tr><td><code>medium_term_secs</code></td><td><code>u64</code></td><td><code>1800</code> <em>(or profile)</em></td><td>Target segment duration in seconds; rotation waits for a video keyframe.</td></tr>
+<tr><td><code>flush_interval_secs</code></td><td><code>u64</code></td><td><code>30</code> <em>(or profile)</em></td><td>Minimum idle interval between GOP-aligned batch flushes, in seconds (<code>0</code> flushes each expired GOP immediately).</td></tr>
+<tr><td><code>write_buffer_bytes</code></td><td><code>usize</code></td><td><code>262144</code> <em>(or profile)</em></td><td>Per-writer <code>BufWriter</code> capacity in bytes (<code>256 KiB</code> default; <code>1..=67108864</code> in Settings UI).</td></tr>
+<tr><td><code>short_term_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (<code>256 MiB</code>)</td><td>Global RAM cap across all idle <code>ShortTermBuffer</code>s (<code>0</code> disables); exceeding it flushes the largest idle stream early without dropping frames.</td></tr>
 <tr><td><code>long_term_max_gb</code></td><td><code>u64</code></td><td><code>1024</code></td><td>Long-term storage budget, in GiB.</td></tr>
 <tr><td><code>minimum_free_gb</code></td><td><code>u64</code></td><td><code>10</code></td><td>Minimum free-space floor, in GiB.</td></tr>
 <tr><td><code>maximum_used_percent</code></td><td>Optional <code>u8</code></td><td>Absent</td><td>When set, <code>1..=99</code>; filesystem-used percentage ceiling.</td></tr>
 <tr><td><code>warning_free_gb</code></td><td><code>u64</code></td><td><code>20</code></td><td>Warning free-space threshold, in GiB.</td></tr>
 <tr><td><code>critical_free_gb</code></td><td><code>u64</code></td><td><code>10</code></td><td>Critical free-space threshold, in GiB.</td></tr>
 <tr><td><code>cleanup_hysteresis_gb</code></td><td><code>u64</code></td><td><code>5</code></td><td>Cleanup recovery margin, in GiB.</td></tr>
-<tr><td><code>pre_recording_stream_max_bytes</code></td><td><code>u64</code></td><td><code>67108864</code> (64 MiB)</td><td>Positive per-stream encoded pre-roll cap; must be <code>&lt;= pre_recording_global_max_bytes</code>.</td></tr>
-<tr><td><code>pre_recording_global_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (256 MiB)</td><td>Positive global encoded pre-roll cap across all streams (including pending replay); must fit <code>usize</code> and <code>i64</code>.</td></tr>
+<tr><td><code>pre_recording_stream_max_bytes</code></td><td><code>u64</code></td><td><code>67108864</code> (<code>64 MiB</code>)</td><td>Positive per-stream encoded pre-roll cap; must be <code>&lt;= pre_recording_global_max_bytes</code>.</td></tr>
+<tr><td><code>pre_recording_global_max_bytes</code></td><td><code>u64</code></td><td><code>268435456</code> (<code>256 MiB</code>)</td><td>Positive global encoded pre-roll cap across all streams (including pending replay); must fit <code>usize</code> and <code>i64</code>.</td></tr>
 </tbody>
 </table>
 </div>
