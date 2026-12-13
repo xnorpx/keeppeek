@@ -139,20 +139,27 @@ WebRTC is the downstream gateway protocol, not a requirement imposed on cameras.
 
 ### Fit into home automation instead of replacing it
 
-| Integration        | Connection boundary                                                                    | Status and role                                                                                                               |
-| ------------------ | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| **Home Assistant** | Lovelace card connects the browser directly to KeepPeek over WebRTC                    | **Shipped card** for live cameras without proxying video through Home Assistant; optional entity integration remains separate |
-| **MQTT**           | Built-in data-only MQTT 5 event forwarder configured in **Settings > Integrations**    | **Shipped**; publishes normalized events and optional snapshots to an existing broker without decoding video                  |
-| **Prometheus**     | Monitoring stack scrapes `GET /metrics`                                                | **Shipped**; exposes server, storage, camera, stream, recording, and WebRTC telemetry                                         |
-| **HomeKit (HAP)**  | Independent external bridge translating KeepPeek capabilities into HomeKit accessories | **Intended boundary (not in core)**; keeps HomeKit credentials and quirks outside the recorder                                |
+| Integration        | Connection boundary                                                                 | Status and role                                                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **Home Assistant** | Lovelace card connects the browser directly to KeepPeek over WebRTC                 | **Shipped card** for live cameras without proxying video through Home Assistant; optional entity integration remains separate  |
+| **MQTT**           | Built-in data-only MQTT 5 event forwarder configured in **Settings > Integrations** | **Shipped**; publishes normalized events and optional snapshots to an existing broker without decoding video                   |
+| **Prometheus**     | Monitoring stack scrapes `GET /metrics`                                             | **Shipped**; exposes server, storage, camera, stream, recording, and WebRTC telemetry                                          |
+| **HomeKit (HAP)**  | Built-in opt-in local HAP IP camera accessories in **Settings > Integrations**      | **Shipped**; pure-Rust `crates/hap-video` + zero-FFmpeg audio pipeline (`aac-lc`, `g711`, `opus-rs`, `rubato`); no cloud relay |
 
 ### Store recordings as standard MP4
 
 Recordings use fragmented ISO MP4 (`.mp4.active` while recording, finalized to `.mp4` without remuxing). Initialization metadata followed by keyframe-aligned fragments allows safe flushing, exact byte-range timeline seeks, and direct playback or inspection in VLC, FFmpeg, and `ffprobe` without KeepPeek installed. The SQLite catalog indexes metadata and fragments for fast lookup, while encoded footage stays in ordinary files on disk. MP4 is a container, not a codec: playing an H.265 `.mp4` still requires an H.265-capable player.
 
-### Keep video codecs out of the core service
+### Keep video transcoding out of core; use pure-Rust audio transcoding only where needed
 
-KeepPeek is codec-aware (parsing H.264/H.265 framing, configuration, and keyframes) without bundling video decoders or encoders. Excluding codec packs avoids jurisdiction-dependent patent/licensing entanglement, large native attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (`Chrome`/`Chromium` — required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC — plus macOS `WKWebView`) and selects a compatible stream; keep an H.264 substream for universal playback, or attach an independent transcoder that publishes a compatible variant through the gateway. Optional silent MP4 timelapse export is capability-gated on a host-installed external `ffmpeg` binary rather than bundled codecs.
+KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:
+
+- **Video (passthrough only):** KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (`Chrome`/`Chromium`—required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC—plus macOS `WKWebView`) and selects a compatible stream. Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service ([`docs/transcoding.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md)) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external `ffmpeg` binary outside the live/recording path.
+- **Recordings (never re-encoded):** Fragmented ISO MP4 recordings store the camera's original encoded video and audio tracks untouched.
+- **Audio (zero-FFmpeg pure-Rust pipeline):** Because Apple HomeKit requires **Opus** (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, `#![forbid(unsafe_code)]` pure-Rust audio pipeline (`crates/aac-lc`, `crates/g711`, `crates/opus-rs`, and `crates/audio-transcode`) with no FFmpeg or C codec dependencies:
+  - **G.711 (PCMU / PCMA) to WebRTC browsers:** Forwarded directly over RTP with zero transcoding.
+  - **AAC-LC / G.711 / PCM to Opus (for HomeKit and Opus consumers):** Decodes baseline **AAC-LC** (whose core patents have expired; pure-Rust `MPL-2.0` fork of Symphonia) and ITU-T **G.711** in-process, then encodes royalty-free **Opus** (`BSD-3-Clause` pure-Rust fork of `opus-rs`).
+  - **Sample-rate policy (`rubato` only when needed):** Opus natively supports `8`, `12`, `16`, `24`, and `48` kHz. When the camera's sample rate already matches the target Opus rate, resampling is bypassed completely (`PassThrough`). When a camera outputs a non-Opus rate (`11.025`, `22.05`, `32`, or `44.1` kHz) or a different target rate is negotiated (such as `8 kHz → 16/24 kHz` for HomeKit), KeepPeek resamples with `rubato` (`MIT OR Apache-2.0`, anti-aliased FFT/sinc).
 
 ### Core stack, footprint, and cross-platform packaging
 

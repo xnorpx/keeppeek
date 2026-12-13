@@ -332,11 +332,11 @@ http://127.0.0.1:<port>/mcp/secret-entry?token=<256-bit-single-use-token>
 - Form responses enforce `Cache-Control: no-store`, `Referrer-Policy: same-origin`,
   `X-Frame-Options: DENY`, and a strict Content Security Policy.
 
-## Available MCP tools (36 total) and resources
+## Available MCP tools (38 total) and resources
 
 KeepPeek also exposes three read-only MCP resources via `resources/list` and `resources/read` (`keeppeek://health`, `keeppeek://config/summary` for Administrators, and `keeppeek://logs/recent` for Administrators), all passed through `SecretRedactor`.
 
-### Read-only, dry-run, onboarding, and secret-handoff tools (24)
+### Read-only, dry-run, onboarding, and secret-handoff tools (25)
 
 These tools do not modify persisted KeepPeek configuration or on-camera hardware settings.
 `plan_configuration_change` always runs as a dry-run preview and remains available even when
@@ -354,6 +354,7 @@ These tools do not modify persisted KeepPeek configuration or on-camera hardware
 | `plan_configuration_change`  | Administrator | Validate a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                   |
 | `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                   |
 | `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                        |
+| `get_homekit_status`         | Administrator | Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).    |
 | `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                             |
 | `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.    |
 | `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5); returns refs only.      |
@@ -369,7 +370,7 @@ These tools do not modify persisted KeepPeek configuration or on-camera hardware
 | `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                 |
 | `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                            |
 
-### Opt-in KeepPeek configuration and device control write tools (7)
+### Opt-in KeepPeek configuration and device control write tools (8)
 
 Configuration and live camera control write tools require all three conditions:
 
@@ -377,15 +378,16 @@ Configuration and live camera control write tools require all three conditions:
 2. An **Administrator** credential (or trusted-local Administrator access).
 3. No `--read-only` flag and no `X-KeepPeek-MCP-Read-Only: true` header.
 
-| Tool                           | Minimum role  | Purpose                                                                                                                                     |
-| ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apply_configuration_plan`     | Administrator | Apply a previously reviewed `plan_configuration_change` plan with revision verification.                                                    |
-| `manage_camera`                | Administrator | Add, update, or remove a camera by IP address using `{secret:KEY}` or `{secret:KEY\|url}` references only.                                  |
-| `update_runtime_configuration` | Administrator | Update runtime storage, retention, or listener settings (always requires `expected_configuration_revision`).                                |
-| `set_runtime_profile`          | Administrator | Activate or update runtime profile selection.                                                                                               |
-| `set_logging_filter`           | Administrator | Update the live diagnostic log filter atomically (bounded to 512 bytes).                                                                    |
-| `control_camera_ptz`           | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive movement (`move`, `stop`, `goto_preset`) with non-blocking stop timer. |
-| `restart_camera_ingress`       | Administrator | Request an immediate restart of one camera's live ingest worker.                                                                            |
+| Tool                           | Minimum role  | Purpose                                                                                                                                           |
+| ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apply_configuration_plan`     | Administrator | Apply a previously reviewed `plan_configuration_change` plan with revision verification.                                                          |
+| `manage_camera`                | Administrator | Add, update, or remove a camera by IP address using `{secret:KEY}` or `{secret:KEY\|url}` references only.                                        |
+| `update_runtime_configuration` | Administrator | Update runtime storage, retention, or listener settings (always requires `expected_configuration_revision`).                                      |
+| `manage_homekit`               | Administrator | Configure Apple HomeKit export (`expected_revision`) or reset a camera's pairings (`confirm: true`) without returning setup codes or QR payloads. |
+| `set_runtime_profile`          | Administrator | Activate or update runtime profile selection.                                                                                                     |
+| `set_logging_filter`           | Administrator | Update the live diagnostic log filter atomically (bounded to 512 bytes).                                                                          |
+| `control_camera_ptz`           | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive movement (`move`, `stop`, `goto_preset`) with non-blocking stop timer.       |
+| `restart_camera_ingress`       | Administrator | Request an immediate restart of one camera's live ingest worker.                                                                                  |
 
 ### Opt-in on-camera hardware write tool (1)
 

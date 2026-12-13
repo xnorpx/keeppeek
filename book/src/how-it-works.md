@@ -14,7 +14,12 @@ flowchart TB
     MP4 -->|Playback via KeepPeek| Browser
 ```
 
-Cameras supply encoded video (H.264 or H.265) and supported audio. KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video in the core ingest path; browsers and external services perform their own decoding. (When optional silent MP4 timelapse export is enabled and a user-installed `ffmpeg` binary is present, KeepPeek runs that external encoder incrementally outside the recording ingest path.)
+Cameras supply encoded video (H.264 or H.265) and supported audio (AAC-LC, G.711 μ-law/A-law, or PCM). KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video in the core ingest path; browsers and external services perform their own video decoding.
+
+**Transcoding boundaries:**
+
+- **Video:** No in-process video transcoding and zero FFmpeg dependency in live viewing, HomeKit, or recording. Use an H.264 stream (or `Auto` stream selection) for clients that require H.264, or run an external transcoding service ([`docs/transcoding.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md)) over the WebRTC API. (Optional silent MP4 timelapse export is the only feature that can invoke a user-installed external `ffmpeg` binary, outside the recording and live paths.)
+- **Audio:** Recordings keep original camera audio untouched. WebRTC browsers receive G.711 (PCMU/PCMA) directly over RTP with zero transcoding. When a consumer requires **Opus** (such as Apple HomeKit HAP RTP), KeepPeek runs its pure-Rust, zero-FFmpeg pipeline (`crates/audio-transcode`, backed by `crates/aac-lc`, `crates/g711`, and `crates/opus-rs`), skipping resampling when the camera's sample rate already matches the target Opus rate (`8`, `12`, `16`, `24`, or `48` kHz) and resampling non-Opus rates (`11.025`, `22.05`, `32`, `44.1` kHz) with `rubato`.
 
 Camera control, native events, and media can use separate protocol connections, so health on one path does not prove the others are working. Native adapters (Reolink Baichuan, Hikvision/Annke ISAPI, ONVIF PullPoint, RTSP metadata) and optional external WebRTC analysis services publish events into a separate pipeline:
 
@@ -69,13 +74,15 @@ Start troubleshooting in [Camera and stream health](./camera-health.md) and [Rec
 
 External analysis services subscribe to WebRTC media and publish normalized events without receiving camera credentials or direct access to SQLite or recording directories. The Home Assistant card connects the browser directly to KeepPeek instead of proxying video through Home Assistant. Declared protocol types without server handlers—such as live [participant groups](./groups.md)—are unavailable until their runtime contract ships.
 
-| Entry point                                                                                       | Responsibility                                                                      |
-| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`src/app.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/app.rs)                           | Application startup, subsystem wiring, and lifecycle orchestration.                 |
-| [`src/server.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/server.rs)                     | HTTP routing, auth, config export/apply, backups, diagnostics, and `/metrics`.      |
-| [`src/webrtc.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/webrtc.rs)                     | WebRTC peer management, media forwarding, and protobuf control dispatch.            |
-| [`src/storage`](https://github.com/xnorpx/keeppeek/tree/main/src/storage)                         | Fragmented MP4 recording, SQLite catalog, volumes, archive, timelapse, and exports. |
-| [`src/tui`](https://github.com/xnorpx/keeppeek/tree/main/src/tui)                                 | Foreground terminal health dashboard.                                               |
-| [`crates/keeppeek-desktop`](https://github.com/xnorpx/keeppeek/tree/main/crates/keeppeek-desktop) | Optional Windows and macOS Tauri desktop client.                                    |
+| Entry point                                                                                       | Responsibility                                                                                                    |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [`src/app.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/app.rs)                           | Application startup, subsystem wiring, and lifecycle orchestration.                                               |
+| [`src/server.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/server.rs)                     | HTTP routing, auth, config export/apply, backups, diagnostics, and `/metrics`.                                    |
+| [`src/webrtc.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/webrtc.rs)                     | WebRTC peer management, media forwarding, and protobuf control dispatch.                                          |
+| [`src/storage`](https://github.com/xnorpx/keeppeek/tree/main/src/storage)                         | Fragmented MP4 recording, SQLite catalog, volumes, archive, timelapse, and exports.                               |
+| [`src/tui`](https://github.com/xnorpx/keeppeek/tree/main/src/tui)                                 | Foreground terminal health dashboard.                                                                             |
+| [`src/homekit`](https://github.com/xnorpx/keeppeek/tree/main/src/homekit)                         | Opt-in Apple HomeKit HAP IP camera export, mDNS advertisement, and `homekit.db` pairing store.                    |
+| [`crates/audio-transcode`](https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode)   | Pure-Rust, zero-FFmpeg audio transcoding pipeline (`aac-lc`, `g711`, `opus-rs`, and `rubato` for non-Opus rates). |
+| [`crates/keeppeek-desktop`](https://github.com/xnorpx/keeppeek/tree/main/crates/keeppeek-desktop) | Optional Windows and macOS Tauri desktop client.                                                                  |
 
 For build, test, and contribution rules, see [Contributing](./contributing.md).
