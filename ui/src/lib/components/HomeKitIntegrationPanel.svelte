@@ -589,7 +589,7 @@
 						onclick={() => void load(false)}
 						disabled={saving}
 					>
-						<RefreshCwIcon class="size-3.5" /> Refresh
+						<RefreshCwIcon class="size-3.5" /> Refresh HomeKit
 					</Button>
 				</div>
 			</div>
