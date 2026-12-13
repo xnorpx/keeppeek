@@ -21,7 +21,6 @@ import {
 	RtpDeliverySchema,
 	ServerCapabilitiesSchema,
 	SourceSessionSchema,
-	SourceSessionRemovedSchema,
 	SubscriptionResultSchema,
 	SubscriptionStreamStateSchema,
 	TalkbackDuplexMode,
@@ -1170,12 +1169,6 @@ describe('LivePeer', () => {
 		FakeDataChannel.rejectedSubscription = null;
 		await peer.configure([{ cameraId, quality: 'low', audio: true }]);
 		expect(channel.mediaSubscriptionIds.filter((id) => id === 'audio-0')).toHaveLength(3);
-		channel.onmessage?.(
-			notification({
-				case: 'sourceSessionRemoved',
-				value: create(SourceSessionRemovedSchema, { sourceSessionId: 'camera:front-door' })
-			})
-		);
 		advertise('replacement:front-door');
 		await peer.configure([{ cameraId, quality: 'high', audio: true }]);
 		expect(channel.mediaSubscriptionIds.filter((id) => id === 'audio-0')).toHaveLength(4);
@@ -1587,12 +1580,7 @@ describe('LivePeer', () => {
 				create(LiveQualityDiagnosticsSchema, { activeVariantId: 'main' })
 			)
 		);
-		channel.onmessage?.(
-			notification({
-				case: 'sourceSessionRemoved',
-				value: create(SourceSessionRemovedSchema, { sourceSessionId: 'camera:front-door' })
-			})
-		);
+		await peer.configure([{ cameraId: 'front-door', quality: 'high', active: false }]);
 		expect(peer.track('front-door')?.liveQuality).toBeUndefined();
 		await peer.close();
 	});

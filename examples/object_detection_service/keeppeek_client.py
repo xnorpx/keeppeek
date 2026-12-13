@@ -11,16 +11,24 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 import aiohttp
 from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import codecs as aiortc_codecs
+from aiortc.rtcrtpparameters import RTCRtpCodecParameters
+from aiortc.rtp import RtpPacket, unwrap_rtx
 from google.protobuf import duration_pb2, timestamp_pb2
 from google.protobuf.message import DecodeError as ProtobufDecodeError
 
-from detection_pipeline import CodecName, ServiceError
+from detection_pipeline import CodecName, EncodedFrame, ServiceError
 from generated import webrtc_pb2 as pb
+from rtp_video import (
+    DependencyDescriptor,
+    RtpVideoAssembler,
+    register_aiortc_video_extensions,
+)
 
 LOGGER = logging.getLogger(__name__)
 EVENT_PUBLICATION_CAPABILITY = "keeppeek.event-publication.v1"
@@ -55,78 +63,28 @@ class ActiveSubscription:
     source_id: str
     source_session_id: str
     stream_id: str
-    stream_binding_id: str
+    mid: str
     codec: CodecName
 
 
-@dataclass(frozen=True)
-class ActiveMediaConfiguration:
-    stream_binding_id: str
-    revision: int
-    codec: CodecName
-    width: int
-    height: int
-    decoder_config: bytes
+class _NoopDecodeJitterBuffer:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def add(self, *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        # Support aiortc 1.15 (frame|None) and 1.16+ (retransmitted=..., list[frame]).
+        pli_flag, encoded = self._inner.add(*args, **kwargs)
+        if isinstance(encoded, list):
+            return bool(pli_flag), []
+        if isinstance(encoded, tuple):
+            return bool(pli_flag), ()
+        return bool(pli_flag), None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
-class MediaConfigurationTracker:
-    def __init__(self) -> None:
-        self.current: ActiveMediaConfiguration | None = None
-
-    def initialize(self, delivery: pb.MediaDataDelivery) -> ActiveMediaConfiguration:
-        configuration = parse_media_configuration(delivery)
-        self.current = configuration
-        return configuration
-
-    def apply(self, update: pb.MediaDataConfiguration) -> ActiveMediaConfiguration:
-        current = self.current
-        if current is None:
-            raise ProtocolError("KeepPeek sent media configuration before subscription")
-        configuration = parse_media_configuration(update)
-        if configuration.stream_binding_id != current.stream_binding_id:
-            raise ProtocolError("KeepPeek changed the media configuration binding")
-        if configuration.revision <= current.revision:
-            raise ProtocolError("KeepPeek media configuration revision did not increase")
-        self.current = configuration
-        return configuration
-
-    def codec_for(self, frame: pb.VideoDataFrame) -> CodecName | None:
-        current = self.current
-        if (
-            current is None
-            or frame.stream_binding_id != current.stream_binding_id
-            or frame.configuration_revision != current.revision
-        ):
-            return None
-        return current.codec
-
-
-def parse_media_configuration(
-    value: pb.MediaDataDelivery | pb.MediaDataConfiguration,
-) -> ActiveMediaConfiguration:
-    if not value.stream_binding_id or value.configuration_revision < 1:
-        raise ProtocolError("KeepPeek returned invalid media configuration identity")
-    if not value.HasField("codec") or not value.HasField("format"):
-        raise ProtocolError("KeepPeek returned incomplete media configuration")
-    codec_name = value.codec.name.casefold()
-    if codec_name not in {"h264", "h265"}:
-        raise ProtocolError(f"KeepPeek selected unsupported codec {codec_name}")
-    if value.format.WhichOneof("format") != "video":
-        raise ProtocolError("KeepPeek returned a non-video media configuration")
-    video = value.format.video
-    if video.width < 1 or video.height < 1 or not video.decoder_config:
-        raise ProtocolError("KeepPeek returned a non-decodable video configuration")
-    return ActiveMediaConfiguration(
-        stream_binding_id=value.stream_binding_id,
-        revision=value.configuration_revision,
-        codec=cast(CodecName, codec_name),
-        width=video.width,
-        height=video.height,
-        decoder_config=bytes(video.decoder_config),
-    )
-
-
-FrameHandler = Callable[[pb.VideoDataFrame, CodecName, int], None]
+FrameHandler = Callable[[EncodedFrame], None]
 RequestSender = Callable[[pb.Request], Awaitable[pb.Response]]
 
 
@@ -512,7 +470,9 @@ class KeepPeekClient:
         self._stream = stream
         self._generation = generation
         self._frame_handler = frame_handler
+        register_aiortc_video_extensions()
         self._peer = RTCPeerConnection()
+        self._video_transceiver = self._peer.addTransceiver("video", direction="recvonly")
         # KeepPeek requires these exact pre-negotiated IDs and reliability modes.
         self._control = self._peer.createDataChannel(
             "control-channel", negotiated=True, id=0, ordered=True
@@ -537,7 +497,11 @@ class KeepPeekClient:
         self._capabilities: pb.ServerCapabilities | None = None
         self._subscription: ActiveSubscription | None = None
         self._live_events: LiveEventAssembler | None = None
-        self._media_configuration = MediaConfigurationTracker()
+        self._rtp_assembler = RtpVideoAssembler()
+        self._rtp_codec: CodecName | None = None
+        self._rtp_hook_installed = False
+        self._active_variant_id: str | None = None
+        self._awaiting_variant_keyframe = False
         self._event_publisher = AtomicEventPublisher(self._request, self._send_reliable_message)
         self._session_id: str | None = None
         self._closed = False
@@ -563,6 +527,8 @@ class KeepPeekClient:
         await self._peer.setLocalDescription(offer)
         answer = await self._create_session(self._peer.localDescription)
         await self._peer.setRemoteDescription(answer)
+        # Hook the video receiver before subscribing so initial keyframe packets are not missed.
+        self._install_rtp_receiver(self._video_transceiver.mid, None)
         await self._wait_for(self._control_open, "control data channel")
         await self._wait_for(self._reliable_open, "reliable data channel")
         await self._wait_for(self._unreliable_open, "unreliable data channel")
@@ -778,18 +744,16 @@ class KeepPeekClient:
         eligible = [
             variant
             for variant in source.video.variants
-            if pb.DELIVERY_TRANSPORT_RELIABLE_DATA in variant.delivery_transports
+            if pb.DELIVERY_TRANSPORT_RTP in variant.delivery_transports
             and variant.HasField("codec")
             and variant.codec.name.casefold() in {"h264", "h265"}
         ]
         if self._stream != "auto" and not any(
             variant.variant_id == self._stream for variant in eligible
         ):
-            raise ProtocolError(
-                f"configured stream {self._stream} has no reliable H.264/H.265 variant"
-            )
+            raise ProtocolError(f"configured stream {self._stream} has no RTP H.264/H.265 variant")
         if not eligible:
-            raise ProtocolError("configured source has no reliable H.264/H.265 variant")
+            raise ProtocolError("configured source has no RTP H.264/H.265 variant")
         return source
 
     async def _subscribe(self, source: pb.SourceSession) -> ActiveSubscription:
@@ -801,7 +765,7 @@ class KeepPeekClient:
                     subscription_id="object-detector-input",
                     source_session_id=source.source_session_id,
                     kind=pb.MEDIA_KIND_VIDEO,
-                    requested_delivery_transport=pb.DELIVERY_TRANSPORT_RELIABLE_DATA,
+                    requested_delivery_transport=pb.DELIVERY_TRANSPORT_RTP,
                     video_quality=quality,
                     variant_id=exact_variant,
                 )
@@ -810,19 +774,123 @@ class KeepPeekClient:
         if response.ok.WhichOneof("result") != "subscription_result":
             raise ProtocolError("KeepPeek subscription response omitted its media result")
         result = response.ok.subscription_result
-        if result.WhichOneof("delivery") != "media_data":
-            raise ProtocolError("KeepPeek did not accept reliable media delivery")
-        delivery = result.media_data
-        if delivery.channel != pb.DATA_CHANNEL_KIND_RELIABLE_DATA:
-            raise ProtocolError("KeepPeek returned the wrong media data channel")
-        configuration = self._media_configuration.initialize(delivery)
+        if result.WhichOneof("delivery") != "rtp" or not result.rtp.mid:
+            raise ProtocolError("KeepPeek did not accept RTP video delivery")
+        variant = next(
+            (
+                candidate
+                for candidate in source.video.variants
+                if candidate.variant_id == result.selected_variant_id
+            ),
+            None,
+        )
+        codec_name = variant.codec.name.casefold() if variant is not None else "h264"
+        if codec_name not in {"h264", "h265"}:
+            raise ProtocolError(f"KeepPeek selected unsupported codec {codec_name}")
+        codec = cast(CodecName, codec_name)
+        initial_variant = (
+            result.live_quality.active_variant_id
+            if result.HasField("live_quality")
+            else result.selected_variant_id
+        )
+        if self._active_variant_id is None:
+            self._active_variant_id = initial_variant
+        if self._stream != "auto" and self._active_variant_id != self._stream:
+            self._awaiting_variant_keyframe = True
+        self._install_rtp_receiver(result.rtp.mid, codec)
         return ActiveSubscription(
             source_id=source.source_id,
             source_session_id=source.source_session_id,
             stream_id=result.selected_variant_id,
-            stream_binding_id=delivery.stream_binding_id,
-            codec=configuration.codec,
+            mid=result.rtp.mid,
+            codec=codec,
         )
+
+    def _install_rtp_receiver(self, mid: str | None, codec: CodecName | None) -> None:
+        if codec is not None:
+            self._rtp_codec = codec
+        if self._rtp_hook_installed:
+            return
+        self._rtp_hook_installed = True
+        transceiver = next(
+            (
+                candidate
+                for candidate in self._peer.getTransceivers()
+                if mid is not None and candidate.mid == mid
+            ),
+            self._video_transceiver,
+        )
+        receiver = transceiver.receiver
+        jb_attr = "_RTCRtpReceiver__jitter_buffer"
+        jitter_buffer = getattr(receiver, jb_attr, None)
+        if jitter_buffer is not None:
+            setattr(receiver, jb_attr, _NoopDecodeJitterBuffer(jitter_buffer))
+
+        original_handle_rtp_packet = receiver._handle_rtp_packet
+
+        async def wrapped_handle_rtp_packet(packet: RtpPacket, arrival_time_ms: int) -> None:
+            if not getattr(receiver, "_enabled", True):
+                await original_handle_rtp_packet(packet, arrival_time_ms)
+                return
+            # Read __codecs and __rtx_ssrc per packet: aiortc 1.17+ replaces both dicts
+            # inside receive() (and on renegotiation) after setRemoteDescription.
+            codecs_map = cast(
+                dict[int, RTCRtpCodecParameters],
+                getattr(receiver, "_RTCRtpReceiver__codecs", {}),
+            )
+            rtx_ssrc_map = cast(
+                dict[int, int],
+                getattr(receiver, "_RTCRtpReceiver__rtx_ssrc", {}),
+            )
+            media_packet = packet
+            codec_params = codecs_map.get(packet.payload_type)
+            if codec_params is None:
+                await original_handle_rtp_packet(packet, arrival_time_ms)
+                return
+            if aiortc_codecs.is_rtx(codec_params):
+                orig_ssrc = rtx_ssrc_map.get(packet.ssrc)
+                apt = codec_params.parameters.get("apt")
+                if (
+                    orig_ssrc is None
+                    or not isinstance(apt, int)
+                    or apt not in codecs_map
+                    or len(packet.payload) < 2
+                ):
+                    await original_handle_rtp_packet(packet, arrival_time_ms)
+                    return
+                media_packet = unwrap_rtx(packet, payload_type=apt, ssrc=orig_ssrc)
+                codec_params = codecs_map[apt]
+            # Populated by the aiortc HeaderExtensionsMap DD monkey patch in rtp_video.
+            dd = cast(
+                DependencyDescriptor | None,
+                getattr(media_packet.extensions, "dependency_descriptor", None),
+            )
+            resolved_codec = self._rtp_codec
+            if codec_params.name.casefold() in {"h264", "h265"}:
+                resolved_codec = cast(CodecName, codec_params.name.casefold())
+            if resolved_codec is not None and media_packet.payload:
+                assembled = self._rtp_assembler.push(
+                    payload=media_packet.payload,
+                    sequence_number=media_packet.sequence_number,
+                    timestamp_90khz=media_packet.timestamp,
+                    marker=bool(media_packet.marker),
+                    dd=dd,
+                    codec=resolved_codec,
+                    received_at=datetime.now(UTC),
+                    generation=self._generation,
+                )
+                if assembled is not None:
+                    if self._stream != "auto" and self._active_variant_id != self._stream:
+                        pass
+                    elif self._awaiting_variant_keyframe:
+                        if assembled.key_frame:
+                            self._awaiting_variant_keyframe = False
+                            self._frame_handler(assembled)
+                    else:
+                        self._frame_handler(assembled)
+            await original_handle_rtp_packet(packet, arrival_time_ms)
+
+        cast(Any, receiver)._handle_rtp_packet = wrapped_handle_rtp_packet
 
     async def _request(self, request: pb.Request) -> pb.Response:
         if self._lost.is_set() or self._control.readyState != "open":
@@ -875,20 +943,14 @@ class KeepPeekClient:
                     for source in capabilities.source_sessions
                 ):
                     self._signal_lost("subscribed KeepPeek source session ended")
-            elif notification_kind == "media_data_configuration":
-                try:
-                    configuration = self._media_configuration.apply(
-                        envelope.notification.media_data_configuration
-                    )
-                except ProtocolError as error:
-                    self._signal_lost(str(error))
-                    return
-                LOGGER.info(
-                    "media configuration updated binding=%s revision=%d codec=%s",
-                    configuration.stream_binding_id,
-                    configuration.revision,
-                    configuration.codec,
-                )
+            elif notification_kind == "subscription_stream_state":
+                state = envelope.notification.subscription_stream_state
+                if state.subscription_id == "object-detector-input" and state.active_variant_id:
+                    previous = self._active_variant_id
+                    self._active_variant_id = state.active_variant_id
+                    if previous is not None and previous != state.active_variant_id:
+                        self._awaiting_variant_keyframe = True
+                        self._rtp_assembler.reset()
             elif notification_kind == "live_event" and self._live_events is not None:
                 self._live_events.receive_event(envelope.notification.live_event)
 
@@ -904,26 +966,9 @@ class KeepPeekClient:
         if (
             message.WhichOneof("message") == "event"
             and message.event.WhichOneof("message") == "attachment"
+            and self._live_events is not None
         ):
-            if self._live_events is not None:
-                self._live_events.receive_chunk(message.event.attachment)
-            return
-        subscription = self._subscription
-        codec = (
-            self._media_configuration.codec_for(message.video.frame)
-            if message.WhichOneof("message") == "video"
-            and message.video.WhichOneof("message") == "frame"
-            else None
-        )
-        if (
-            subscription is None
-            or codec is None
-            or message.WhichOneof("message") != "video"
-            or message.video.WhichOneof("message") != "frame"
-            or message.video.frame.stream_binding_id != subscription.stream_binding_id
-        ):
-            return
-        self._frame_handler(message.video.frame, codec, self._generation)
+            self._live_events.receive_chunk(message.event.attachment)
 
     def _on_connection_state_change(self) -> None:
         if self._peer.connectionState in {"closed", "failed", "disconnected"}:

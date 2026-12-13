@@ -1,16 +1,15 @@
 import { create } from '@bufbuild/protobuf';
 import type { CameraAccessSettings } from './access';
 import {
-	GetStateSchema,
-	PutStateSchema,
-	StateStoreCommandSchema,
+	CameraAccessCommandSchema,
+	GetCameraAccessSchema,
+	UpdateCameraAccessSchema,
+	type CameraAccessResult,
 	type Ok,
-	type Request,
-	type StateStoreCommand
+	type Request
 } from './proto/webrtc_pb';
 
 export const cameraAccessCapability = 'keeppeek.camera-access.v1';
-const namespace = 'keeppeek.camera-access';
 const encoder = new TextEncoder();
 type SendRequest = (command: Request['command']) => Promise<Ok['result']>;
 
@@ -19,10 +18,10 @@ export class CameraAccessControlClient {
 
 	async get(credentialId: string): Promise<CameraAccessSettings> {
 		validateIdentity(credentialId);
-		return this.entry(
+		return this.dispatch(
 			credentialId,
-			create(StateStoreCommandSchema, {
-				action: { case: 'get', value: create(GetStateSchema, { namespace, key: credentialId }) }
+			create(CameraAccessCommandSchema, {
+				action: { case: 'get', value: create(GetCameraAccessSchema, { credentialId }) }
 			})
 		);
 	}
@@ -31,67 +30,46 @@ export class CameraAccessControlClient {
 		validateIdentity(settings.credentialId);
 		parsePolicy(settings.allCameras, settings.groupIds, settings.cameraIds);
 		if (settings.revision <= 0n) throw new Error('Camera access revision is required.');
-		return this.entry(
+		return this.dispatch(
 			settings.credentialId,
-			create(StateStoreCommandSchema, {
+			create(CameraAccessCommandSchema, {
 				action: {
-					case: 'put',
-					value: create(PutStateSchema, {
-						namespace,
-						key: settings.credentialId,
-						schema: cameraAccessCapability,
+					case: 'update',
+					value: create(UpdateCameraAccessSchema, {
+						credentialId: settings.credentialId,
 						expectedRevision: settings.revision,
-						value: {
-							all_cameras: settings.allCameras,
-							group_ids: [...settings.groupIds],
-							camera_ids: [...settings.cameraIds]
-						}
+						allCameras: settings.allCameras,
+						groupIds: [...settings.groupIds],
+						cameraIds: [...settings.cameraIds]
 					})
 				}
 			})
 		);
 	}
 
-	private async entry(
+	private async dispatch(
 		credentialId: string,
-		command: StateStoreCommand
+		command: ReturnType<typeof create<typeof CameraAccessCommandSchema>>
 	): Promise<CameraAccessSettings> {
-		const result = await this.sendRequest({ case: 'stateStoreCommand', value: command });
-		if (result.case !== 'stateStoreResult' || result.value.result.case !== 'entry') {
+		const result = await this.sendRequest({ case: 'cameraAccessCommand', value: command });
+		if (result.case !== 'cameraAccessResult') {
 			throw new Error('Server returned an unexpected camera access response.');
 		}
-		const entry = result.value.result.value;
-		if (
-			entry.namespace !== namespace ||
-			entry.key !== credentialId ||
-			entry.ownerId !== credentialId ||
-			entry.schema !== cameraAccessCapability ||
-			entry.revision <= 0n
-		) {
-			throw new Error('Server returned unexpected camera access metadata.');
-		}
-		const value = entry.value;
-		if (
-			!value ||
-			Object.keys(value).some(
-				(key) => !['all_cameras', 'group_ids', 'camera_ids', 'available_group_ids'].includes(key)
-			)
-		)
-			throw new Error('Camera access policy is invalid.');
-		const policy = parsePolicy(
-			value.all_cameras,
-			value.group_ids === undefined ? [] : value.group_ids,
-			value.camera_ids
-		);
-		return {
-			credentialId,
-			...policy,
-			availableGroupIds: parseIds(
-				value.available_group_ids === undefined ? [] : value.available_group_ids
-			),
-			revision: entry.revision
-		};
+		return parseResult(credentialId, result.value);
 	}
+}
+
+function parseResult(credentialId: string, value: CameraAccessResult): CameraAccessSettings {
+	if (value.credentialId !== credentialId || value.revision <= 0n) {
+		throw new Error('Server returned unexpected camera access metadata.');
+	}
+	const policy = parsePolicy(value.allCameras, value.groupIds, value.cameraIds);
+	return {
+		credentialId,
+		...policy,
+		availableGroupIds: parseIds(value.availableGroupIds),
+		revision: value.revision
+	};
 }
 
 function validateIdentity(value: string): void {

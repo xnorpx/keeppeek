@@ -562,7 +562,7 @@ fn validate_rtsp_url_for_ip(
     Ok(Some(url_text))
 }
 
-fn has_credential_query_param(url: &Url) -> bool {
+pub(super) fn has_credential_query_param(url: &Url) -> bool {
     let query_hit = url.query_pairs().any(|(name, _)| {
         matches!(
             name.to_ascii_lowercase().as_str(),

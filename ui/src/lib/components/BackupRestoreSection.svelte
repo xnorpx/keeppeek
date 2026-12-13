@@ -6,7 +6,7 @@
 	import UploadIcon from '@lucide/svelte/icons/upload';
 	import { maximumConfigurationArchiveBytes } from '$lib/backup-http-client';
 	import type { ControlClient } from '$lib/control-client';
-	import type { RestoreRecord } from '$lib/proto/backup_pb';
+	import type { RestoreRecord } from '$lib/types';
 	import { Button } from './ui/button/index.js';
 	import ConfigurationRestoreReview from './ConfigurationRestoreReview.svelte';
 

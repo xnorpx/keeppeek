@@ -1652,10 +1652,8 @@ pub fn load() -> anyhow::Result<(Config, PathBuf)> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis(),
     )?;
-    let restore_applied =
-        crate::backup::recover_pending_restore(&path, now_unix_ms)?.is_some_and(|record| {
-            record.state == crate::api::backup_proto::RestoreState::Verifying as i32
-        });
+    let restore_applied = crate::backup::recover_pending_restore(&path, now_unix_ms)?
+        .is_some_and(|record| record.state == crate::backup::RestoreState::Verifying);
     match load_from_path(path.clone()) {
         Ok(config) => Ok(config),
         Err(error) if restore_applied => {

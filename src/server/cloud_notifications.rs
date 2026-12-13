@@ -202,6 +202,7 @@ fn update_settings(
                 format!("unable to apply cloud notification settings: {error}"),
             )
         })?;
+    state.bump_capabilities_revision();
     Ok(next)
 }
 

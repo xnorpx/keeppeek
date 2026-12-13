@@ -25,17 +25,13 @@ message Request {
   oneof command {
     SubscribeMedia subscribe_media = 2;
     SubscribeEvents subscribe_events = 3;
-    SubscribeData subscribe_data = 4;
     Unsubscribe unsubscribe = 5;
     PublishEvent publish_event = 6;
-    PublicationCommand publication_command = 7;
     StoredMediaCommand stored_media_command = 8;
     EventPublicationCommand event_publication_command = 9;
 
-    GroupCommand group_command = 11;
     StateStoreCommand state_store_command = 12;
     CameraControlCommand camera_control_command = 13;
-    PublicationReport publication_report = 14;
     CameraConfigurationCommand camera_configuration_command = 15;
     RuntimeConfigurationCommand runtime_configuration_command = 16;
     LoggingCommand logging_command = 17;
@@ -56,9 +52,14 @@ message Request {
     UsageReportingCommand usage_reporting_command = 33;
     CloudNotificationCommand cloud_notification_command = 34;
     McpAccessCommand mcp_access_command = 35;
+    RecordingCoverageCommand recording_coverage_command = 36;
+    ReportingCommand reporting_command = 37;
+    PeekLayoutCommand peek_layout_command = 38;
+    CameraAccessCommand camera_access_command = 39;
+    MqttIntegrationCommand mqtt_integration_command = 40;
   }
-  reserved 19, 20;
-  reserved "recording_command", "live_session_command";
+  reserved 4, 7, 10, 11, 14, 19, 20;
+  reserved "subscribe_data", "publication_command", "group_command", "publication_report", "recording_command", "live_session_command";
 }
 
 message Response {
@@ -75,20 +76,42 @@ message Notification {
     ConnectionUpdate connection_update = 2;
     Event live_event = 3;
     MediaDataConfiguration media_data_configuration = 4;
-    PublicationState publication_state = 5;
     StoredMediaState stored_media_state = 6;
     EventPublicationState event_publication_state = 7;
-    GroupState group_state = 8;
     StateStoreWatchUpdate state_store_watch_update = 9;
     StateStoreWatchClosed state_store_watch_closed = 10;
 
-    PublicationControl publication_control = 15;
     SubscriptionStreamState subscription_stream_state = 16;
     CameraUpdated camera_updated = 11;
-    SourceSessionAdded source_session_added = 12;
-    SourceSessionRemoved source_session_removed = 13;
-    GroupMemberChanged group_member_changed = 14;
     TalkbackState talkback_state = 17;
+    LogStreamEvent log_stream_event = 18;
+  }
+  reserved 5, 8, 12, 13, 14, 15;
+  reserved "publication_state", "group_state", "source_session_added", "source_session_removed", "group_member_changed", "publication_control";
+}
+
+message LogEntry {
+  uint64 sequence = 1;
+  uint64 timestamp_ms = 2;
+  string level = 3;
+  string target = 4;
+  string message = 5;
+  google.protobuf.Struct fields = 6;
+  optional string file = 7;
+  optional uint32 line = 8;
+}
+
+message LogStreamGap {
+  uint64 dropped = 1;
+}
+
+message LogStreamReplayTruncated {}
+
+message LogStreamEvent {
+  oneof event {
+    LogEntry entry = 1;
+    LogStreamGap gap = 2;
+    LogStreamReplayTruncated replay_truncated = 3;
   }
 }
 
@@ -153,7 +176,7 @@ message TalkbackState {
 message ServerCapabilities {
   uint64 revision = 1;
   // Configured cameras, including offline ones. Identity and device
-  // capability only; numeric health is on GET /metrics and HealthCommand.
+  // capability only; numeric health is on HealthCommand.
   repeated CameraInfo cameras = 2;
   // Complete source-session state visible to this connection.
   repeated SourceSession source_sessions = 3;
@@ -345,6 +368,7 @@ message SetChimeSettings {
 message GetCameraSnapshot {
   string source_id = 1;
   optional uint32 max_dimension = 2;
+  optional bool allow_data_channel_chunking = 3;
 }
 
 message PlayQuickReply {
@@ -1075,10 +1099,18 @@ message ProbeStorage {
 message HealthCommand {
   oneof action {
     GetHealth get = 1;
+    GetMetrics get_metrics = 2;
   }
 }
 
 message GetHealth {}
+
+message GetMetrics {}
+
+message MetricsSnapshotResult {
+  string prometheus_text = 1;
+  uint64 generated_at_ms = 2;
+}
 
 // Administrator-only maintenance. Clients must require keeppeek.recording-maintenance.v1.
 // A scope never contains host paths. Limits are 128 objects and 31 days; partial enumeration fails.
@@ -1839,6 +1871,9 @@ message LoggingCommand {
   oneof action {
     SetLoggingFilter set_filter = 1;
     GetLoggingSettings get_settings = 2;
+    GetLogSnapshot get_snapshot = 3;
+    SubscribeLogs subscribe_logs = 4;
+    UnsubscribeLogs unsubscribe_logs = 5;
   }
 }
 
@@ -1847,6 +1882,28 @@ message SetLoggingFilter {
 }
 
 message GetLoggingSettings {}
+
+message GetLogSnapshot {}
+
+message SubscribeLogs {
+  optional uint64 after_sequence = 1;
+  uint32 tail = 2;
+}
+
+message UnsubscribeLogs {}
+
+message LogSnapshotResult {
+  repeated LogEntry entries = 1;
+  optional uint64 oldest_sequence = 2;
+  optional uint64 newest_sequence = 3;
+  bool truncated = 4;
+  LogBufferStats stats = 5;
+  optional string generation = 6;
+}
+
+message SubscribeLogsResult {
+  bool replay_truncated = 1;
+}
 
 message ServerCommand {
   oneof action {
@@ -3215,12 +3272,9 @@ message Ok {
   oneof result {
     SubscriptionResult subscription_result = 1;
     StoredMediaQueryDelivery stored_media_query_delivery = 2;
-    GroupList group_list = 3;
     PtzResult ptz_result = 4;
-    PublicationState publication_state = 5;
     StoredMediaState stored_media_state = 6;
     EventPublicationState event_publication_state = 7;
-    GroupState group_state = 8;
     StateStoreResult state_store_result = 9;
     MotionDetectionResult motion_detection_result = 10;
     CameraManufacturerResult camera_manufacturer_result = 11;
@@ -3267,9 +3321,17 @@ message Ok {
     CameraSnapshotResult camera_snapshot_result = 54;
     DoorbellSettingsResult doorbell_settings_result = 55;
     ChimeSettingsResult chime_settings_result = 56;
+    RecordingCoverageResult recording_coverage_result = 57;
+    LogSnapshotResult log_snapshot_result = 58;
+    SubscribeLogsResult subscribe_logs_result = 59;
+    ReportingResult reporting_result = 60;
+    MetricsSnapshotResult metrics_snapshot_result = 61;
+    PeekLayoutResult peek_layout_result = 62;
+    CameraAccessResult camera_access_result = 63;
+    MqttIntegrationResult mqtt_integration_result = 64;
   }
-  reserved 17, 18;
-  reserved "recording_activity_result", "live_session_result";
+  reserved 3, 5, 8, 17, 18;
+  reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
 }
 
 message DoorbellSettingsResult {
@@ -3301,6 +3363,9 @@ message CameraSnapshotResult {
   uint32 height = 5;
   int64 captured_at_ms = 6;
   bool cached = 7;
+  optional string transfer_id = 8;
+  optional uint32 chunk_count = 9;
+  optional uint64 total_bytes = 10;
 }
 
 message MotionDetectionResult {
@@ -4207,7 +4272,6 @@ enum ErrorCode {
 message Message {
   oneof message {
     AudioMessage audio = 1;
-    VideoMessage video = 2;
     DataMessage data = 3;
     StoredMediaMessage stored_media = 4;
     StoredMediaQueryMessage stored_media_query = 5;
@@ -4215,7 +4279,23 @@ message Message {
     ExportMessage export = 7;
     EventSearchMessage event_search = 8;
     ActivityAnalyticsMessage activity_analytics = 9;
+    CameraSnapshotMessage camera_snapshot = 10;
   }
+  reserved 2;
+  reserved "video";
+}
+
+message CameraSnapshotMessage {
+  oneof message {
+    CameraSnapshotChunk chunk = 1;
+  }
+}
+
+message CameraSnapshotChunk {
+  string transfer_id = 1;
+  uint32 chunk_index = 2;
+  uint32 chunk_count = 3;
+  bytes payload = 4;
 }
 
 message ExportMessage {
@@ -4354,12 +4434,6 @@ message EventSearchError {
 message AudioMessage {
   oneof message {
     AudioDataFrame frame = 1;
-  }
-}
-
-message VideoMessage {
-  oneof message {
-    VideoDataFrame frame = 1;
   }
 }
 
@@ -5652,10 +5726,444 @@ message McpAccessState {
   // True when the current caller session is authorized to enable MCP and silence warnings
   // (false for Bearer-authenticated sessions).
   bool human_control_allowed = 11;
+  bool allow_camera_debugging = 12;
+  repeated string debug_camera_ids = 13;
 }
 
 message McpAccessResult {
   oneof result {
     McpAccessState state = 1;
+  }
+}
+
+message RecordingCoverageCommand {
+  oneof action {
+    GetRecordingCoverage get = 1;
+  }
+}
+
+message GetRecordingCoverage {
+  optional int64 start_ms = 1;
+  optional int64 end_ms = 2;
+  optional uint64 minimum_gap_ms = 3;
+  optional uint64 minimum_camera_gap_ms = 4;
+  optional uint32 page_size = 5;
+  optional string page_token = 6;
+  optional string search = 7;
+  optional string state = 8;
+  optional string stream = 9;
+  optional string group = 10;
+  optional string camera_id = 11;
+  optional uint32 max_segments = 12;
+  optional bool include_buckets = 13;
+}
+
+message CoverageWindow {
+  int64 start_ms = 1;
+  int64 end_ms = 2;
+  uint64 minimum_gap_ms = 3;
+}
+
+message RecordingCoverageTotals {
+  uint64 cameras = 1;
+  uint64 healthy = 2;
+  uint64 degraded = 3;
+  uint64 paused_by_policy = 4;
+  uint64 not_configured = 5;
+  uint64 unknown = 6;
+  uint64 recording_bytes = 7;
+  uint64 estimated_bytes_per_day = 8;
+}
+
+message RecordingCoverageStorage {
+  string pressure = 1;
+  string recording_state = 2;
+  optional uint64 available_bytes = 3;
+  optional uint64 effective_limit_bytes = 4;
+  uint64 recording_bytes = 5;
+  uint64 estimated_bytes_per_day = 6;
+  optional double projected_retention_days = 7;
+  string projection_assumption = 8;
+}
+
+message CoverageRange {
+  int64 start_ms = 1;
+  int64 end_ms = 2;
+}
+
+message CoverageBucket {
+  int64 start_ms = 1;
+  int64 end_ms = 2;
+  uint64 coverage_ms = 3;
+}
+
+message RecordingCoverageGap {
+  int64 start_ms = 1;
+  optional int64 end_ms = 2;
+  int64 observed_end_ms = 3;
+  uint64 duration_ms = 4;
+  string cause = 5;
+  string explanation = 6;
+  string evidence_source = 7;
+  optional string operational_event_id = 8;
+  optional string before_href = 9;
+  optional string after_href = 10;
+  string health_href = 11;
+  string logs_href = 12;
+}
+
+message StreamRecordingCoverage {
+  string stream_id = 1;
+  string recording_stream_id = 2;
+  bool recording_requested = 3;
+  string writer_state = 4;
+  optional uint64 last_frame_at_ms = 5;
+  optional uint64 last_write_at_ms = 6;
+  optional int64 last_finalize_at_ms = 7;
+  optional int64 last_catalog_commit_at_ms = 8;
+  optional int64 oldest_retained_at_ms = 9;
+  optional int64 newest_retained_at_ms = 10;
+  optional uint64 effective_retention_ms = 11;
+  uint64 recording_bytes = 12;
+  uint64 estimated_bytes_per_day = 13;
+  uint64 selected_coverage_ms = 14;
+  double coverage_percent = 15;
+  uint64 gap_count = 16;
+  uint64 largest_gap_ms = 17;
+  uint64 playable_fragments = 18;
+  repeated CoverageRange ranges = 19;
+  uint64 range_count = 20;
+  uint64 bucket_ms = 21;
+  repeated CoverageBucket buckets = 22;
+  bool detail_truncated = 23;
+  repeated RecordingCoverageGap gaps = 24;
+}
+
+message CameraRecordingCoverage {
+  string camera_id = 1;
+  string camera_name = 2;
+  repeated string groups = 3;
+  string state = 4;
+  bool recording_requested = 5;
+  string policy = 6;
+  repeated StreamRecordingCoverage streams = 7;
+  string health_href = 8;
+}
+
+message RecordingCoverageFinding {
+  string severity = 1;
+  string camera_id = 2;
+  string camera_name = 3;
+  optional string stream_id = 4;
+  string kind = 5;
+  string message = 6;
+  optional int64 started_at_ms = 7;
+  string health_href = 8;
+  optional string playback_href = 9;
+  string logs_href = 10;
+}
+
+message RecordingCoverageResult {
+  uint64 generated_at_ms = 1;
+  bool catalog_available = 2;
+  uint64 catalog_revision = 3;
+  optional int64 catalog_updated_at_ms = 4;
+  CoverageWindow window = 5;
+  RecordingCoverageTotals totals = 6;
+  RecordingCoverageStorage storage = 7;
+  repeated string groups = 8;
+  repeated CameraRecordingCoverage cameras = 9;
+  repeated RecordingCoverageFinding findings = 10;
+  optional string next_page_token = 11;
+}
+
+message ReportingCommand {
+  oneof action {
+    GetReportingStatus get_status = 1;
+    CreateReportingGrant create_grant = 2;
+    RecordReportingAudit record_audit = 3;
+  }
+}
+
+message GetReportingStatus {}
+
+message ReportingArtifactDescriptor {
+  string mime_type = 1;
+  uint64 bytes = 2;
+}
+
+message ReportingArtifacts {
+  ReportingArtifactDescriptor diagnostics = 1;
+  optional ReportingArtifactDescriptor screen = 2;
+}
+
+message ReportingManifest {
+  uint32 version = 1;
+  string title = 2;
+  string description = 3;
+  string reproduction = 4;
+  string expected = 5;
+  string actual = 6;
+  repeated string evidence_warnings = 7;
+  ReportingArtifacts artifacts = 8;
+}
+
+message CreateReportingGrant {
+  string idempotency_key = 1;
+  ReportingManifest manifest = 2;
+}
+
+enum ReportingAuditEventKind {
+  REPORTING_AUDIT_EVENT_KIND_UNSPECIFIED = 0;
+  REPORTING_AUDIT_EVENT_KIND_START = 1;
+  REPORTING_AUDIT_EVENT_KIND_CANCEL = 2;
+  REPORTING_AUDIT_EVENT_KIND_LOCAL_DOWNLOAD = 3;
+  REPORTING_AUDIT_EVENT_KIND_COMPLETE = 4;
+  REPORTING_AUDIT_EVENT_KIND_FAILED = 5;
+}
+
+enum ReportingAuditMode {
+  REPORTING_AUDIT_MODE_UNSPECIFIED = 0;
+  REPORTING_AUDIT_MODE_LOGS_ONLY = 1;
+  REPORTING_AUDIT_MODE_SCREEN = 2;
+}
+
+message RecordReportingAudit {
+  ReportingAuditEventKind event = 1;
+  ReportingAuditMode mode = 2;
+  optional string report_id = 3;
+}
+
+message ReportingStatusResult {
+  bool configured = 1;
+  optional string origin = 2;
+  optional uint32 retention_days = 3;
+}
+
+message ReportingGrantResult {
+  string id = 1;
+  string grant = 2;
+  int64 expires = 3;
+}
+
+message ReportingAuditResult {}
+
+message ReportingResult {
+  oneof result {
+    ReportingStatusResult status = 1;
+    ReportingGrantResult grant = 2;
+    ReportingAuditResult audit = 3;
+  }
+}
+
+message NotificationRuleConflictError {
+  uint64 active_revision = 1;
+  uint64 draft_revision = 2;
+}
+
+message PeekLayoutCommand {
+  oneof action {
+    GetPeekLayouts get = 1;
+    SavePeekLayouts save = 2;
+  }
+}
+
+message GetPeekLayouts {}
+
+message SavePeekLayouts {
+  uint64 expected_revision = 1;
+  PeekLayoutRegistry registry = 2;
+}
+
+enum PeekLayoutScope {
+  PEEK_LAYOUT_SCOPE_UNSPECIFIED = 0;
+  PEEK_LAYOUT_SCOPE_PRIVATE = 1;
+  PEEK_LAYOUT_SCOPE_SHARED = 2;
+}
+
+message PeekLayoutAudience {
+  bool everyone = 1;
+  repeated string credential_ids = 2;
+}
+
+enum PeekWallTileShape {
+  PEEK_WALL_TILE_SHAPE_UNSPECIFIED = 0;
+  PEEK_WALL_TILE_SHAPE_WIDESCREEN = 1;
+  PEEK_WALL_TILE_SHAPE_STANDARD = 2;
+  PEEK_WALL_TILE_SHAPE_NATIVE = 3;
+}
+
+enum PeekWallMediaFit {
+  PEEK_WALL_MEDIA_FIT_UNSPECIFIED = 0;
+  PEEK_WALL_MEDIA_FIT_CONTAIN = 1;
+  PEEK_WALL_MEDIA_FIT_COVER = 2;
+}
+
+enum PeekWallStreamingMode {
+  PEEK_WALL_STREAMING_MODE_UNSPECIFIED = 0;
+  PEEK_WALL_STREAMING_MODE_SMART = 1;
+  PEEK_WALL_STREAMING_MODE_CONTINUOUS = 2;
+}
+
+message PeekWallDisplay {
+  uint32 version = 1;
+  PeekWallTileShape tile_shape = 2;
+  PeekWallMediaFit media_fit = 3;
+  PeekWallStreamingMode streaming_mode = 4;
+  uint32 stream_limit = 5;
+  bool keep_awake = 6;
+  uint32 gap_px = 7;
+  uint32 corner_radius_px = 8;
+}
+
+message PeekLayoutTile {
+  string camera_id = 1;
+  uint32 column = 2;
+  uint32 row = 3;
+  uint32 column_span = 4;
+  uint32 row_span = 5;
+  bool pinned = 6;
+}
+
+message PeekLayout {
+  string id = 1;
+  string name = 2;
+  PeekLayoutScope scope = 3;
+  string owner_id = 4;
+  PeekLayoutAudience audience = 5;
+  bool activity_focus = 6;
+  optional PeekWallDisplay display = 7;
+  repeated PeekLayoutTile tiles = 8;
+}
+
+message PeekLayoutRegistry {
+  uint32 schema_version = 1;
+  string active_layout_id = 2;
+  repeated PeekLayout layouts = 3;
+}
+
+message PeekLayoutResult {
+  uint64 revision = 1;
+  PeekLayoutRegistry registry = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  string owner_id = 4;
+}
+
+message CameraAccessCommand {
+  oneof action {
+    GetCameraAccess get = 1;
+    UpdateCameraAccess update = 2;
+  }
+}
+
+message GetCameraAccess {
+  string credential_id = 1;
+}
+
+message UpdateCameraAccess {
+  string credential_id = 1;
+  uint64 expected_revision = 2;
+  bool all_cameras = 3;
+  repeated string group_ids = 4;
+  repeated string camera_ids = 5;
+}
+
+message CameraAccessResult {
+  string credential_id = 1;
+  uint64 revision = 2;
+  bool all_cameras = 3;
+  repeated string group_ids = 4;
+  repeated string camera_ids = 5;
+  repeated string available_group_ids = 6;
+}
+
+message MqttIntegrationCommand {
+  oneof action {
+    GetMqttSettings get = 1;
+    UpdateMqttSettings update = 2;
+    TestMqttSettings test = 3;
+  }
+}
+
+message GetMqttSettings {}
+
+message MqttSettingsInput {
+  bool enabled = 1;
+  string broker_url = 2;
+  string client_id = 3;
+  string instance_id = 4;
+  string forwarder_id = 5;
+  string topic_prefix = 6;
+  optional string username = 7;
+  optional string password = 8;
+  bool clear_password = 9;
+  optional string tls_ca_path = 10;
+  uint32 qos = 11;
+  bool retain_events = 12;
+  bool retain_health = 13;
+  uint64 outbox_max_mb = 14;
+  uint64 retry_min_ms = 15;
+  uint64 retry_max_ms = 16;
+}
+
+message UpdateMqttSettings {
+  optional uint64 expected_revision = 1;
+  MqttSettingsInput settings = 2;
+}
+
+message TestMqttSettings {
+  MqttSettingsInput settings = 1;
+}
+
+message MqttConfigurationView {
+  bool enabled = 1;
+  string broker_url = 2;
+  string client_id = 3;
+  string instance_id = 4;
+  string forwarder_id = 5;
+  string topic_prefix = 6;
+  optional string username = 7;
+  bool password_configured = 8;
+  optional string tls_ca_path = 9;
+  uint32 qos = 10;
+  bool retain_events = 11;
+  bool retain_health = 12;
+  uint64 outbox_max_mb = 13;
+  uint64 retry_min_ms = 14;
+  uint64 retry_max_ms = 15;
+}
+
+message MqttRuntimeStatus {
+  string state = 1;
+  bool enabled = 2;
+  string detail = 3;
+  optional int64 connected_at_ms = 4;
+  optional int64 last_received_at_ms = 5;
+  optional int64 last_delivered_at_ms = 6;
+  uint64 pending_items = 7;
+  uint64 pending_bytes = 8;
+  optional int64 oldest_unacknowledged_timestamp_ms = 9;
+  uint64 retry_count = 10;
+  uint64 duplicate_count = 11;
+  uint64 outbox_limit_bytes = 12;
+}
+
+message MqttSettingsSnapshot {
+  uint64 revision = 1;
+  MqttConfigurationView configuration = 2;
+  MqttRuntimeStatus status = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message MqttTestResult {
+  bool ok = 1;
+  optional string kind = 2;
+  string detail = 3;
+}
+
+message MqttIntegrationResult {
+  oneof result {
+    MqttSettingsSnapshot settings = 1;
+    MqttTestResult test_result = 2;
   }
 }

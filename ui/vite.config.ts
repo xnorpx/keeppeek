@@ -120,10 +120,8 @@ export default defineConfig({
 			'/create': apiTarget,
 			'/config/': apiTarget,
 			'/delete': apiTarget,
-			'/logs': apiTarget,
 			'/metrics': apiTarget,
-			'/recording-coverage': apiTarget,
-			'/reporting/': apiTarget,
+			'/mcp': apiTarget,
 			'/api': apiTarget
 		}
 	},

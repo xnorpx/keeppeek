@@ -38,25 +38,23 @@ All messages on the `control-channel` are binary protobuf `ControlEnvelope` mess
 heavy JSON serialization over the unthrottled WebRTC connection and allows native clients to use
 zero-copy abstractions. The envelope explicitly models the RPC lifecycle using `Request`, `Response`,
 and `Notification` (fire-and-forget). Each binary message on either data channel is one protobuf-encoded
-`Message`. Its first `oneof` selects `AudioMessage`, `VideoMessage`, `DataMessage`, `EventMessage`,
-`StoredMediaMessage`, `StoredMediaQueryMessage`, or `EventSearchMessage`; that message's nested
-`oneof` selects its frame, attachment, fragment, page, search result, or payload subtype. Binary
-payload bytes are not base64-expanded.
+`Message`. Its first `oneof` selects `AudioMessage`, `DataMessage`, `EventMessage`,
+`StoredMediaMessage`, `StoredMediaQueryMessage`, `EventSearchMessage`, `ExportFileMessage`, or
+`CameraSnapshotMessage`; that message's nested `oneof` selects its frame, attachment, fragment, page,
+search result, file chunk, or snapshot chunk subtype. Live video streams exclusively over RTP and
+carries its frame number in the AOM Dependency Descriptor (`dd`) RTP header extension rather than a
+DataChannel `VideoMessage`. Binary payload bytes are not base64-expanded.
 
-Every `Request` uses a `request_id`. `Response` messages immediately carry back the exact
-same `request_id` to correlate the result. `Notification` messages are server-originated, completely
-fire-and-forget state updates, and do not use a `request_id`.
+Every `Request` carries a `request_id`. `Response` carries back that exact `request_id` on `Ok` or
+`Error` to correlate the result. `Notification` messages are server-originated, fire-and-forget
+state updates with no `request_id`.
 
-`Response` carries `Ok` for a successful request or `Error` for a rejected request. `Ok` wraps the typed results.
-
-`Ok` acknowledges a successful request and can carry a typed result. `Error` reports a rejected
-request with a fixed `ErrorCode` and optional typed error detail. In both messages, the body `request_id` must equal the enclosing
-`ControlEnvelope.request_id`.
+`Response` carries `Ok` for a successful request or `Error` (with a fixed `ErrorCode` and optional
+typed `google.protobuf.Any` detail, such as `ConfigurationError` or `NotificationRuleConflictError`).
 
 `ServerCapabilities`, `ConnectionUpdate`, `Event`, `MediaDataConfiguration`,
 `PublicationControl`, and unsolicited `PublicationState`, `StoredMediaState`,
-`EventPublicationState`, or `GroupState` messages are
-server-originated control requests with newly allocated even request IDs.
+or `EventPublicationState` messages are sent over `control-channel`.
 `StateStoreWatchUpdate` and `StateStoreWatchClosed` are `Notification`
 messages instead; watch updates are acknowledged with a client-originated
 `WatchStateAck` request, described under Shared state store.
@@ -2099,13 +2097,16 @@ warning issue (`severity = "warning"`, `scope = "mcp"`). Non-admin `User` health
 
 Clients with `AccessRole::User` permission for a camera may request a bounded still image over the
 WebRTC control channel using `CameraControlCommand.get_snapshot` (tag `7`), addressed by stable
-`source_id` and optional `max_dimension` (`160..=1280`, default `640`). KeepPeek enforces
-camera-access authorization and fail-closed privacy checks before and after capture, returns
-`Ok.camera_snapshot_result` (tag `54`) with an encoded `image/jpeg` `payload` bounded to `<= 48 KiB`
-so the serialized `ControlEnvelope` fits comfortably inside the 64 KiB control-channel limit, and
-coalesces concurrent or repeated requests within a single-flight server cache (`605` seconds for
-battery-powered `sleep_when_idle` cameras and `10` seconds for wired cameras) so periodic
-dashboard polling wakes a sleeping camera at most once every ~10 minutes.
+`source_id` and optional `max_dimension` (`160..=1280`, default `640`) plus
+`allow_data_channel_chunking` (tag `3`, optional `bool`). KeepPeek enforces camera-access
+authorization and fail-closed privacy checks before and after capture, returns
+`Ok.camera_snapshot_result` (tag `54`) either inline (`payload <= 48 KiB`) or—when
+`allow_data_channel_chunking = true` and the encoded JPEG exceeds `48 KiB` (up to `512 KiB`)—with
+`chunked = true`, `chunk_transfer_id`, `chunk_count`, and `total_bytes`, streaming `CameraSnapshotChunk`
+messages (`Message.camera_snapshot.chunk`) over `reliable-data`. Requests are coalesced within a
+single-flight server cache (`605` seconds for battery-powered `sleep_when_idle` cameras and `10`
+seconds for wired cameras) so periodic dashboard polling wakes a sleeping camera at most once
+every ~10 minutes.
 
 ## Doorbell Talkback, Settings, and Chime Control
 
@@ -2149,3 +2150,31 @@ dashboard polling wakes a sleeping camera at most once every ~10 minutes.
 - `SetMotionDetection.detection_type` (tag `3`, `optional string`) targets a specific canonical
   detector when set; when omitted or `"motion"`, it toggles base motion detection. Unsupported
   detector toggles reject with `UNAVAILABLE`.
+
+## Live Video Dependency Descriptor RTP Extension
+
+Live RTP video streams carry the AOM Dependency Descriptor (`https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension`) negotiated in SDP (`extmap` URI
+`https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension`). KeepPeek
+writes `frame_number` alongside active/start/end frame flags on H.264 and H.265 RTP packets so
+analytics and browser consumers correlate decoded RTP frames without DataChannel video transport.
+
+## Consolidated Control Commands and Typed Errors
+
+- **Metrics snapshot (`HealthCommand.get_metrics`)**: Administrator-only request returning
+  `Ok.metrics_snapshot_result` with Prometheus exposition text and `generated_at_ms`.
+- **Logs (`LoggingCommand`)**: `get_snapshot` returns `Ok.log_snapshot_result`; `subscribe_logs`
+  and `unsubscribe_logs` stream `Notification.log_entry` notifications over `control-channel`
+  (replacing legacy HTTP `/logs` and `/logs/snapshot`).
+- **Recording coverage (`RecordingCoverageCommand`, tag `36`)**: Replaces HTTP `/recording-coverage`
+  and returns `Ok.recording_coverage_result`, enforcing per-camera `User` access and filtering
+  unknown requested `camera_id` filters cleanly.
+- **Bug reporting (`ReportingCommand`, tag `37`)**: Administrator-only status, upload-grant
+  issuance, and lifecycle audit actions returning `Ok.reporting_result` (replacing HTTP
+  `/reporting/*`).
+- **Graduated UI control commands**: `PeekLayoutCommand` (tag `38`, `Ok.peek_layout_result`),
+  `CameraAccessCommand` (tag `39`, `Ok.camera_access_result`), and `MqttIntegrationCommand` (tag
+  `40`, `Ok.mqtt_integration_result`) provide typed commands instead of generic `StateStoreCommand`
+  documents while enforcing Administrator role checks and returning conflict/validation errors.
+- **Typed error details**: `ConfigurationError` uses
+  `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
+  notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).

@@ -1,5 +1,6 @@
 use super::BackupSection;
-use crate::{api::backup_proto, config};
+use super::wire;
+use crate::config;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -67,7 +68,7 @@ struct PreparedSection {
 pub fn create_bundle<W: Write + Seek>(
     writer: W,
     options: CreateBundleOptions<'_>,
-) -> anyhow::Result<(W, backup_proto::BackupManifest)> {
+) -> anyhow::Result<(W, wire::BackupManifest)> {
     if options.created_at_unix_ms == 0 {
         anyhow::bail!("backup creation time must be nonzero");
     }
@@ -110,7 +111,7 @@ fn build_manifest(
     options: CreateBundleOptions<'_>,
     sections: &[PreparedSection],
     secrets: &[u8],
-) -> anyhow::Result<backup_proto::BackupManifest> {
+) -> anyhow::Result<wire::BackupManifest> {
     let config_directory = options
         .config_path
         .parent()
@@ -119,8 +120,8 @@ fn build_manifest(
     let section_descriptors = sections
         .iter()
         .map(|section| {
-            Ok(backup_proto::BackupSectionDescriptor {
-                section: section.kind.to_proto() as i32,
+            Ok(wire::BackupSectionDescriptor {
+                section: section.kind.to_wire(),
                 path: section.kind.current_path().to_owned(),
                 schema_version: SECTION_SCHEMA_VERSION,
                 bytes: u64::try_from(section.bytes.len())?,
@@ -130,25 +131,25 @@ fn build_manifest(
                     .kind
                     .required_dependencies()
                     .iter()
-                    .map(|dependency| dependency.to_proto() as i32)
+                    .map(|dependency| dependency.to_wire())
                     .collect(),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let source_paths = vec![backup_proto::BackupPath {
-        kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+    let source_paths = vec![wire::BackupPath {
+        kind: wire::BackupPathKind::ConfigDirectory,
         path: config_directory.to_string_lossy().into_owned(),
     }];
-    Ok(backup_proto::BackupManifest {
+    Ok(wire::BackupManifest {
         format_version: super::FORMAT_VERSION,
         created_at_unix_ms: options.created_at_unix_ms,
         keeppeek_version: env!("CARGO_PKG_VERSION").to_owned(),
-        source: Some(backup_proto::BackupSource {
+        source: Some(wire::BackupSource {
             operating_system: std::env::consts::OS.to_owned(),
             architecture: std::env::consts::ARCH.to_owned(),
         }),
         feature_capabilities: vec!["keeppeek.backup.v1".to_owned()],
-        secret_policy: backup_proto::BackupSecretPolicy::Unspecified as i32,
+        secret_policy: wire::BackupSecretPolicy::Unspecified,
         sections: section_descriptors,
         omitted_data: vec![
             "recording_media".to_owned(),

@@ -1,12 +1,29 @@
-import { create, type JsonObject } from '@bufbuild/protobuf';
-import { wallDisplayFromWire, wallDisplayToWire } from './peek-wall-preferences';
+import { create } from '@bufbuild/protobuf';
 import {
-	GetStateSchema,
-	PutStateSchema,
-	StateStoreCommandSchema,
+	maximumWallDecorationPx,
+	maximumWallStreams,
+	type PeekWallPreferences
+} from './peek-wall-preferences';
+import {
+	GetPeekLayoutsSchema,
+	PeekLayoutAudienceSchema,
+	PeekLayoutCommandSchema,
+	PeekLayoutRegistrySchema,
+	PeekLayoutSchema,
+	PeekLayoutScope as ProtoPeekLayoutScope,
+	PeekLayoutTileSchema,
+	PeekWallDisplaySchema,
+	PeekWallMediaFit,
+	PeekWallStreamingMode,
+	PeekWallTileShape,
+	SavePeekLayoutsSchema,
 	type Ok,
-	type Request,
-	type StateEntry
+	type PeekLayout as ProtoPeekLayout,
+	type PeekLayoutAudience as ProtoPeekLayoutAudience,
+	type PeekLayoutResult,
+	type PeekLayoutTile as ProtoPeekLayoutTile,
+	type PeekWallDisplay,
+	type Request
 } from './proto/webrtc_pb';
 import type {
 	PeekLayout,
@@ -16,97 +33,79 @@ import type {
 	PeekLayoutScope
 } from './peek-layout';
 
-const namespace = 'keeppeek.peek-layouts';
-const registryKey = 'registry';
-const registrySchema = 'keeppeek.peek-layout-registry.v1';
 const maxLayouts = 32;
 const maxTiles = 64;
 const maxViewers = 128;
 
 type SendRequest = (command: Request['command']) => Promise<Ok['result']>;
-type UnknownRecord = Record<string, unknown>;
 
 export class PeekLayoutControlClient {
 	constructor(private readonly sendRequest: SendRequest) {}
 
 	async get(): Promise<PeekLayoutRegistry> {
-		const command = create(StateStoreCommandSchema, {
-			action: {
-				case: 'get',
-				value: create(GetStateSchema, { namespace, key: registryKey })
-			}
+		const command = create(PeekLayoutCommandSchema, {
+			action: { case: 'get', value: create(GetPeekLayoutsSchema, {}) }
 		});
-		return registryFromEntry(await this.entry(command));
+		return registryFromResult(await this.dispatch(command));
 	}
 
 	async save(registry: PeekLayoutRegistry): Promise<PeekLayoutRegistry> {
-		const command = create(StateStoreCommandSchema, {
+		const command = create(PeekLayoutCommandSchema, {
 			action: {
-				case: 'put',
-				value: create(PutStateSchema, {
-					namespace,
-					key: registryKey,
-					schema: registrySchema,
-					value: registryValue(registry),
-					expectedRevision: BigInt(registry.revision)
+				case: 'save',
+				value: create(SavePeekLayoutsSchema, {
+					expectedRevision: BigInt(registry.revision),
+					registry: registryToProto(registry)
 				})
 			}
 		});
-		return registryFromEntry(await this.entry(command));
+		return registryFromResult(await this.dispatch(command));
 	}
 
-	private async entry(
-		command: ReturnType<typeof create<typeof StateStoreCommandSchema>>
-	): Promise<StateEntry> {
-		const result = await this.sendRequest({ case: 'stateStoreCommand', value: command });
-		if (result.case !== 'stateStoreResult' || result.value.result.case !== 'entry') {
-			throw new Error('Server returned an unexpected Peek layout state response.');
+	private async dispatch(
+		command: ReturnType<typeof create<typeof PeekLayoutCommandSchema>>
+	): Promise<PeekLayoutResult> {
+		const result = await this.sendRequest({ case: 'peekLayoutCommand', value: command });
+		if (result.case !== 'peekLayoutResult') {
+			throw new Error('Server returned an unexpected Peek layout response.');
 		}
-		const entry = result.value.result.value;
-		if (
-			entry.namespace !== namespace ||
-			entry.key !== registryKey ||
-			entry.schema !== registrySchema
-		) {
-			throw new Error('Server returned unexpected Peek layout state metadata.');
-		}
-		return entry;
+		return result.value;
 	}
 }
 
-function registryFromEntry(entry: StateEntry): PeekLayoutRegistry {
-	const value = record(entry.value, 'Peek layout registry');
-	const schemaVersion = wholeNumber(value.schema_version, 'Peek layout schema version');
-	if (schemaVersion !== 1) throw new Error('Server returned an unsupported Peek layout schema.');
-	const activeLayoutId = boundedText(value.active_layout_id, 'Active Peek layout ID', 128);
-	const wireLayouts = array(value.layouts, 'Peek layouts');
-	if (wireLayouts.length === 0 || wireLayouts.length > maxLayouts) {
+function registryFromResult(result: PeekLayoutResult): PeekLayoutRegistry {
+	const value = result.registry;
+	if (!value) throw new Error('Server returned an empty Peek layout registry.');
+	if (value.schemaVersion !== 1) {
+		throw new Error('Server returned an unsupported Peek layout schema.');
+	}
+	const activeLayoutId = boundedText(value.activeLayoutId, 'Active Peek layout ID', 128);
+	if (value.layouts.length === 0 || value.layouts.length > maxLayouts) {
 		throw new Error('Server returned an invalid Peek layout count.');
 	}
-	const layouts = wireLayouts.map(layoutFromWire);
+	const layouts = value.layouts.map(layoutFromProto);
 	const layoutIds = new Set(layouts.map((layout) => layout.id));
 	if (layoutIds.size !== layouts.length || !layoutIds.has(activeLayoutId)) {
 		throw new Error('Server returned invalid Peek layout identities.');
 	}
 	return {
 		schemaVersion: 1,
-		revision: entry.revision.toString(),
+		revision: result.revision.toString(),
 		activeLayoutId,
 		layouts
 	};
 }
 
-function layoutFromWire(value: unknown): PeekLayout {
-	const wire = record(value, 'Peek layout');
-	const id = boundedText(wire.id, 'Peek layout ID', 128);
-	const name = boundedText(wire.name, 'Peek layout name', 80);
-	const scope = layoutScope(wire.scope);
-	const ownerId = boundedText(wire.owner_id, 'Peek layout owner', 128);
-	const audience = layoutAudience(wire.audience, scope, ownerId);
-	const activityFocus = boolean(wire.activity_focus, 'Peek layout activity focus');
-	const wireTiles = array(wire.tiles, 'Peek layout tiles');
-	if (wireTiles.length > maxTiles) throw new Error('Server returned too many Peek layout tiles.');
-	const items = wireTiles.map(tileFromWire);
+function layoutFromProto(proto: ProtoPeekLayout): PeekLayout {
+	const id = boundedText(proto.id, 'Peek layout ID', 128);
+	const name = boundedText(proto.name, 'Peek layout name', 80);
+	const scope = layoutScopeFromProto(proto.scope);
+	const ownerId = boundedText(proto.ownerId, 'Peek layout owner', 128);
+	const audience = layoutAudienceFromProto(proto.audience, scope, ownerId);
+	if (proto.tiles.length > maxTiles) {
+		throw new Error('Server returned too many Peek layout tiles.');
+	}
+	const items = proto.tiles.map(tileFromProto);
 	const cameraIds = new Set(items.map((item) => item.cameraId));
 	if (cameraIds.size !== items.length) {
 		throw new Error('Server returned duplicate cameras in a Peek layout.');
@@ -122,21 +121,20 @@ function layoutFromWire(value: unknown): PeekLayout {
 		scope,
 		ownerId,
 		audience,
-		activityFocus,
+		activityFocus: proto.activityFocus,
 		items,
-		...(wire.display === undefined ? {} : { display: wallDisplayFromWire(wire.display) })
+		...(proto.display === undefined ? {} : { display: wallDisplayFromProto(proto.display) })
 	};
 }
 
-function tileFromWire(value: unknown): PeekLayoutItem {
-	const wire = record(value, 'Peek layout tile');
+function tileFromProto(proto: ProtoPeekLayoutTile): PeekLayoutItem {
 	const item = {
-		cameraId: boundedText(wire.camera_id, 'Peek layout camera ID', 256),
-		column: wholeNumber(wire.column, 'Peek layout column'),
-		row: wholeNumber(wire.row, 'Peek layout row'),
-		columnSpan: wholeNumber(wire.column_span, 'Peek layout column span'),
-		rowSpan: wholeNumber(wire.row_span, 'Peek layout row span'),
-		pinned: boolean(wire.pinned, 'Peek layout pin')
+		cameraId: boundedText(proto.cameraId, 'Peek layout camera ID', 256),
+		column: wholeNumber(proto.column, 'Peek layout column'),
+		row: wholeNumber(proto.row, 'Peek layout row'),
+		columnSpan: wholeNumber(proto.columnSpan, 'Peek layout column span'),
+		rowSpan: wholeNumber(proto.rowSpan, 'Peek layout row span'),
+		pinned: proto.pinned
 	};
 	if (
 		item.column < 1 ||
@@ -151,43 +149,103 @@ function tileFromWire(value: unknown): PeekLayoutItem {
 	return item;
 }
 
-function registryValue(registry: PeekLayoutRegistry): JsonObject {
+function wallDisplayFromProto(proto: PeekWallDisplay): PeekWallPreferences {
+	const tileShape =
+		proto.tileShape === PeekWallTileShape.WIDESCREEN
+			? '16:9'
+			: proto.tileShape === PeekWallTileShape.STANDARD
+				? '4:3'
+				: proto.tileShape === PeekWallTileShape.NATIVE
+					? 'native'
+					: null;
+	const mediaFit =
+		proto.mediaFit === PeekWallMediaFit.CONTAIN
+			? 'contain'
+			: proto.mediaFit === PeekWallMediaFit.COVER
+				? 'cover'
+				: null;
+	const streamingMode =
+		proto.streamingMode === PeekWallStreamingMode.SMART
+			? 'smart'
+			: proto.streamingMode === PeekWallStreamingMode.CONTINUOUS
+				? 'continuous'
+				: null;
+	if (
+		proto.version !== 1 ||
+		tileShape === null ||
+		mediaFit === null ||
+		streamingMode === null ||
+		proto.streamLimit < 1 ||
+		proto.streamLimit > maximumWallStreams ||
+		proto.gapPx > maximumWallDecorationPx ||
+		proto.cornerRadiusPx > maximumWallDecorationPx
+	) {
+		throw new Error('Dashboard display settings are invalid.');
+	}
 	return {
-		schema_version: registry.schemaVersion,
-		active_layout_id: registry.activeLayoutId,
-		layouts: registry.layouts.map((layout) => ({
-			id: layout.id,
-			name: layout.name,
-			scope: layout.scope,
-			owner_id: layout.ownerId,
-			audience: {
-				everyone: layout.audience.everyone,
-				credential_ids: [...layout.audience.credentialIds]
-			},
-			activity_focus: layout.activityFocus,
-			...(layout.display === undefined ? {} : { display: wallDisplayToWire(layout.display) }),
-			tiles: layout.items.map((item) => ({
-				camera_id: item.cameraId,
-				column: item.column,
-				row: item.row,
-				column_span: item.columnSpan,
-				row_span: item.rowSpan,
-				pinned: item.pinned
-			}))
-		}))
+		version: 1,
+		tileShape,
+		mediaFit,
+		streamingMode,
+		streamLimit: proto.streamLimit,
+		keepAwake: proto.keepAwake,
+		gapPx: proto.gapPx,
+		cornerRadiusPx: proto.cornerRadiusPx
 	};
 }
 
-function record(value: unknown, label: string): UnknownRecord {
-	if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-		throw new Error(`Server returned an invalid ${label}.`);
-	}
-	return value as UnknownRecord;
+function registryToProto(registry: PeekLayoutRegistry) {
+	return create(PeekLayoutRegistrySchema, {
+		schemaVersion: registry.schemaVersion,
+		activeLayoutId: registry.activeLayoutId,
+		layouts: registry.layouts.map((layout) =>
+			create(PeekLayoutSchema, {
+				id: layout.id,
+				name: layout.name,
+				scope:
+					layout.scope === 'shared' ? ProtoPeekLayoutScope.SHARED : ProtoPeekLayoutScope.PRIVATE,
+				ownerId: layout.ownerId,
+				audience: create(PeekLayoutAudienceSchema, {
+					everyone: layout.audience.everyone,
+					credentialIds: [...layout.audience.credentialIds]
+				}),
+				activityFocus: layout.activityFocus,
+				...(layout.display === undefined ? {} : { display: wallDisplayToProto(layout.display) }),
+				tiles: layout.items.map((item) =>
+					create(PeekLayoutTileSchema, {
+						cameraId: item.cameraId,
+						column: item.column,
+						row: item.row,
+						columnSpan: item.columnSpan,
+						rowSpan: item.rowSpan,
+						pinned: item.pinned
+					})
+				)
+			})
+		)
+	});
 }
 
-function array(value: unknown, label: string): unknown[] {
-	if (!Array.isArray(value)) throw new Error(`Server returned invalid ${label}.`);
-	return value;
+function wallDisplayToProto(preferences: PeekWallPreferences): PeekWallDisplay {
+	return create(PeekWallDisplaySchema, {
+		version: preferences.version,
+		tileShape:
+			preferences.tileShape === '16:9'
+				? PeekWallTileShape.WIDESCREEN
+				: preferences.tileShape === '4:3'
+					? PeekWallTileShape.STANDARD
+					: PeekWallTileShape.NATIVE,
+		mediaFit:
+			preferences.mediaFit === 'contain' ? PeekWallMediaFit.CONTAIN : PeekWallMediaFit.COVER,
+		streamingMode:
+			preferences.streamingMode === 'smart'
+				? PeekWallStreamingMode.SMART
+				: PeekWallStreamingMode.CONTINUOUS,
+		streamLimit: preferences.streamLimit,
+		keepAwake: preferences.keepAwake,
+		gapPx: preferences.gapPx,
+		cornerRadiusPx: preferences.cornerRadiusPx
+	});
 }
 
 function text(value: unknown, label: string): string {
@@ -203,11 +261,6 @@ function boundedText(value: unknown, label: string, maximum: number): string {
 	return result;
 }
 
-function boolean(value: unknown, label: string): boolean {
-	if (typeof value !== 'boolean') throw new Error(`Server returned an invalid ${label}.`);
-	return value;
-}
-
 function wholeNumber(value: unknown, label: string): number {
 	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
 		throw new Error(`Server returned an invalid ${label}.`);
@@ -215,36 +268,33 @@ function wholeNumber(value: unknown, label: string): number {
 	return value;
 }
 
-function layoutScope(value: unknown): PeekLayoutScope {
-	if (value !== 'private' && value !== 'shared') {
-		throw new Error('Server returned an invalid Peek layout scope.');
-	}
-	return value;
+function layoutScopeFromProto(scope: ProtoPeekLayoutScope): PeekLayoutScope {
+	if (scope === ProtoPeekLayoutScope.PRIVATE) return 'private';
+	if (scope === ProtoPeekLayoutScope.SHARED) return 'shared';
+	throw new Error('Server returned an invalid Peek layout scope.');
 }
 
-function layoutAudience(
-	value: unknown,
+function layoutAudienceFromProto(
+	value: ProtoPeekLayoutAudience | undefined,
 	scope: PeekLayoutScope,
 	ownerId: string
 ): PeekLayoutAudience {
-	if (value === undefined) {
+	if (!value) {
 		return scope === 'shared'
 			? { everyone: true, credentialIds: [] }
 			: { everyone: false, credentialIds: [ownerId] };
 	}
-	const wire = record(value, 'Peek layout audience');
-	const everyone = boolean(wire.everyone, 'Peek layout audience');
-	const credentialIds = array(wire.credential_ids, 'Peek layout viewer identities').map((id) =>
+	const credentialIds = value.credentialIds.map((id) =>
 		boundedText(id, 'Peek layout viewer identity', 128)
 	);
 	if (
 		credentialIds.length > maxViewers ||
-		(everyone && credentialIds.length > 0) ||
+		(value.everyone && credentialIds.length > 0) ||
 		new Set(credentialIds).size !== credentialIds.length
 	) {
 		throw new Error('Server returned an invalid Peek layout audience.');
 	}
-	return { everyone, credentialIds };
+	return { everyone: value.everyone, credentialIds };
 }
 
 function overlaps(left: PeekLayoutItem, right: PeekLayoutItem): boolean {

@@ -1,6 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
+import { create } from '@bufbuild/protobuf';
+import {
+	ReportingAuditEventKind,
+	ReportingAuditMode,
+	ReportingAuditResultSchema,
+	ReportingGrantResultSchema,
+	ReportingResultSchema,
+	ReportingStatusResultSchema,
+	type ReportingCommand
+} from '../src/lib/proto/webrtc_pb';
 import { mockControlPeer } from './fixtures/control-peer';
 import { reportingRequestHandler, reportingService } from './reporting-service';
 
@@ -40,103 +50,32 @@ const defaultRuntimeConfiguration = {
 	}
 };
 
-async function routeLogSnapshot(page: Page, generations: readonly string[]) {
-	let snapshotCalls = 0;
-	await page.route('**/logs/snapshot', async (route) => {
-		const call = snapshotCalls++;
-		const generation = generations[Math.min(call, generations.length - 1)];
-		const beforeEntry = {
-			sequence: 1,
-			timestamp_ms: Date.UTC(2026, 7, 12, 12, 0, 0),
-			level: 'info',
-			target: 'keeppeek::server',
-			message: 'server-before-window-marker',
-			fields: {}
-		};
-		const insideEntry = {
-			sequence: 2,
-			timestamp_ms: Date.UTC(2026, 7, 12, 12, 0, 1),
-			level: 'warn',
-			target: 'keeppeek::server',
-			message: 'server-inside-window-marker token=camera-secret 192.168.2.44',
-			fields: {}
-		};
-		const entries = call === 0 ? [beforeEntry] : [beforeEntry, insideEntry];
-		await route.fulfill({
-			contentType: 'application/json',
-			headers: { 'Cache-Control': 'no-store' },
-			body: JSON.stringify({
-				entries,
-				oldest_sequence: 1,
-				newest_sequence: entries.at(-1)?.sequence ?? 1,
-				truncated: false,
-				generation,
-				stats: {
-					entry_count: entries.length,
-					byte_count: 512,
-					evicted_entries: 0,
-					max_entries: 10_000,
-					max_bytes: 8_388_608,
-					active_streams: 0,
-					max_streams: 8
-				}
-			})
-		});
-	});
+function auditEventName(event: ReportingAuditEventKind): string {
+	switch (event) {
+		case ReportingAuditEventKind.START:
+			return 'start';
+		case ReportingAuditEventKind.CANCEL:
+			return 'cancel';
+		case ReportingAuditEventKind.LOCAL_DOWNLOAD:
+			return 'local_download';
+		case ReportingAuditEventKind.COMPLETE:
+			return 'complete';
+		case ReportingAuditEventKind.FAILED:
+			return 'failed';
+		default:
+			return 'unspecified';
+	}
 }
 
-async function routeRecorderReporting(
-	page: Page,
-	service: FixtureService,
-	options: MockOptions,
-	recorderReportingRequests: string[],
-	auditPayloads: Array<Record<string, unknown>>
-) {
-	await page.route('**/reporting/status', async (route) => {
-		recorderReportingRequests.push('GET /reporting/status');
-		await route.fulfill({
-			contentType: 'application/json',
-			headers: { 'Cache-Control': 'no-store' },
-			body: JSON.stringify(
-				options.configured
-					? { configured: true, origin: serviceOrigin, retention_days: 14 }
-					: { configured: false }
-			)
-		});
-	});
-
-	await page.route('**/reporting/grants', async (route) => {
-		recorderReportingRequests.push('POST /reporting/grants');
-		if (options.failGrantStatus) {
-			await route.fulfill({
-				status: options.failGrantStatus,
-				contentType: 'application/json',
-				body: JSON.stringify({ code: options.failGrantStatus, message: 'service unavailable' })
-			});
-			return;
-		}
-		const payload = route.request().postDataJSON() as {
-			idempotencyKey: string;
-			manifest: unknown;
-		};
-		const created = service.create(
-			service.recorderKey,
-			payload.idempotencyKey,
-			payload.manifest,
-			14
-		);
-		await route.fulfill({
-			contentType: 'application/json',
-			headers: { 'Cache-Control': 'no-store' },
-			body: JSON.stringify(created)
-		});
-	});
-
-	await page.route('**/reporting/audit', async (route) => {
-		recorderReportingRequests.push('POST /reporting/audit');
-		auditPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
-		await route.fulfill({ status: 204, headers: { 'Cache-Control': 'no-store' } });
-	});
+function auditModeName(mode: ReportingAuditMode): string | undefined {
+	switch (mode) {
+		case ReportingAuditMode.LOGS_ONLY:
+			return 'logs_only';
+		case ReportingAuditMode.SCREEN:
+			return 'screen';
+		default:
+			return undefined;
+	}
 }
 
 async function routeReportingService(
@@ -192,23 +131,110 @@ async function installReportingFixture(page: Page, options: MockOptions = {}) {
 	const serviceRequests: string[] = [];
 	const recorderReportingRequests: string[] = [];
 	const auditPayloads: Array<Record<string, unknown>> = [];
+	let snapshotCalls = 0;
 
-	await routeLogSnapshot(page, generations);
-	await page.route('**/metrics', (route) =>
-		route.fulfill({
-			contentType: 'text/plain',
-			body: 'keeppeek_server_info{host="keeppeek-private.local"} 1\n'
-		})
-	);
-	await page.route(
-		(url) => url.pathname === '/logs',
-		(route) => route.fulfill({ contentType: 'text/event-stream', body: '' })
-	);
-	await routeRecorderReporting(page, service, options, recorderReportingRequests, auditPayloads);
 	await routeReportingService(page, service, Boolean(options.dropFirstFinalize), serviceRequests);
 	await mockControlPeer(page, {
 		accessRole: 'administrator',
-		runtimeConfiguration: defaultRuntimeConfiguration
+		runtimeConfiguration: defaultRuntimeConfiguration,
+		metricsSnapshot: 'keeppeek_server_info{host="keeppeek-private.local"} 1\n',
+		logSnapshot: () => {
+			const call = snapshotCalls++;
+			const generation = generations[Math.min(call, generations.length - 1)];
+			const beforeEntry = {
+				sequence: 1n,
+				timestampMs: BigInt(Date.UTC(2026, 7, 12, 12, 0, 0)),
+				level: 'info',
+				target: 'keeppeek::server',
+				message: 'server-before-window-marker'
+			};
+			const insideEntry = {
+				sequence: 2n,
+				timestampMs: BigInt(Date.UTC(2026, 7, 12, 12, 0, 1)),
+				level: 'warn',
+				target: 'keeppeek::server',
+				message: 'server-inside-window-marker token=camera-secret 192.168.2.44'
+			};
+			const entries = call === 0 ? [beforeEntry] : [beforeEntry, insideEntry];
+			return {
+				entries,
+				oldestSequence: 1n,
+				newestSequence: entries.at(-1)?.sequence ?? 1n,
+				truncated: false,
+				generation,
+				activeStreams: 0n
+			};
+		},
+		onReportingCommand: (command: ReportingCommand) => {
+			if (command.action.case === 'getStatus') {
+				recorderReportingRequests.push('ReportingCommand.getStatus');
+				return create(ReportingResultSchema, {
+					result: {
+						case: 'status',
+						value: create(
+							ReportingStatusResultSchema,
+							options.configured
+								? { configured: true, origin: serviceOrigin, retentionDays: 14 }
+								: { configured: false }
+						)
+					}
+				});
+			}
+			if (command.action.case === 'createGrant') {
+				recorderReportingRequests.push('ReportingCommand.createGrant');
+				if (options.failGrantStatus) {
+					return { error: 'service unavailable' };
+				}
+				const req = command.action.value;
+				const diagnostics = req.manifest?.artifacts?.diagnostics;
+				const screen = req.manifest?.artifacts?.screen;
+				const created = service.create(
+					service.recorderKey,
+					req.idempotencyKey,
+					{
+						version: req.manifest?.version ?? 1,
+						title: req.manifest?.title ?? '',
+						description: req.manifest?.description ?? '',
+						reproduction: req.manifest?.reproduction ?? '',
+						expected: req.manifest?.expected ?? '',
+						actual: req.manifest?.actual ?? '',
+						evidenceWarnings: req.manifest?.evidenceWarnings ?? [],
+						artifacts: {
+							diagnostics: {
+								type: diagnostics?.mimeType ?? 'application/gzip',
+								bytes: Number(diagnostics?.bytes ?? 0n)
+							},
+							...(screen ? { screen: { type: screen.mimeType, bytes: Number(screen.bytes) } } : {})
+						}
+					},
+					14
+				);
+				return create(ReportingResultSchema, {
+					result: {
+						case: 'grant',
+						value: create(ReportingGrantResultSchema, {
+							id: created.id,
+							grant: created.grant,
+							expires: BigInt(created.expires)
+						})
+					}
+				});
+			}
+			if (command.action.case === 'recordAudit') {
+				recorderReportingRequests.push('ReportingCommand.recordAudit');
+				const audit = command.action.value;
+				const mode = auditModeName(audit.mode);
+				auditPayloads.push({
+					event: auditEventName(audit.event),
+					...(mode ? { mode } : {}),
+					...(audit.reportId !== undefined ? { report_id: audit.reportId } : {})
+				});
+				return create(ReportingResultSchema, {
+					result: { case: 'audit', value: create(ReportingAuditResultSchema) }
+				});
+			}
+			return { error: 'unexpected reporting action' };
+		}
 	});
 	return { service, serviceRequests, recorderReportingRequests, auditPayloads };
 }

@@ -7,8 +7,7 @@
 //! `secrets.toml` and reloaded live.
 
 use super::{
-    ApiPrincipal, ControlCommandError, ServerState, api_status, record_access_audit, service_error,
-    unix_time_ms,
+    ApiPrincipal, ControlCommandError, ServerState, api_status, record_access_audit, unix_time_ms,
 };
 use crate::{
     access::{AccessRole, ClientClassificationReason},
@@ -508,7 +507,7 @@ fn build_cli_commands(state: &ServerState, keys: &[RequestedSecretKey]) -> Vec<S
 /// Handles `GET /mcp/secret-entry` on loopback with strict security headers.
 pub(super) fn handle_get(request: &Request, state: &ServerState) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     if let Err(response) = validate_loopback_request(request, false) {
         return with_security_headers(response);
@@ -541,7 +540,7 @@ pub(super) fn handle_get(request: &Request, state: &ServerState) -> Response {
 /// Handles `POST /mcp/secret-entry` on loopback, storing secrets atomically without echoing values.
 pub(super) fn handle_post(request: &Request, state: &ServerState) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     if let Err(response) = validate_loopback_request(request, true) {
         return with_security_headers(response);
@@ -611,7 +610,7 @@ fn audit_secret_entry_outcome(
 /// Returns `404` when MCP is disabled or `405` for unsupported HTTP methods on `/mcp/secret-entry`.
 pub(super) fn handle_unsupported_method(state: &ServerState) -> Response {
     if !state.mcp_enabled() {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
     with_security_headers(
         api_status(405, "secret entry endpoint supports GET and POST only")

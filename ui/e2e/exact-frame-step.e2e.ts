@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
-import type { RecordingCoverageResponse } from '../src/lib/types';
 import { cardSourceIds, startHomeAssistantServer } from './fixtures/home-assistant-server';
+import { tryFetchLiveRecordingCoverage } from './fixtures/live-recording-coverage';
 import { recordedAudioBackendRoute } from './fixtures/recorded-audio-playback';
 
 function observePicture(element: Element, expected: number | null) {
@@ -147,7 +147,6 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 	test(`steps recorded ${fixture} RTSP pictures in display order in both directions`, async ({
 		page,
 		context,
-		request,
 		baseURL
 	}, testInfo) => {
 		test.setTimeout(120_000);
@@ -169,11 +168,11 @@ for (const fixture of ['cfr', 'vfr', 'duplicate-pts'] as const) {
 			await expect
 				.poll(
 					async () => {
-						const response = await request.get(`${recorder.url}/recording-coverage`, {
-							params: { search: source, stream: 'sub' }
+						const coverage = await tryFetchLiveRecordingCoverage(page, recorder.url, {
+							search: source,
+							stream: 'sub'
 						});
-						if (!response.ok()) return false;
-						const coverage: RecordingCoverageResponse = await response.json();
+						if (!coverage) return false;
 						const camera = coverage.cameras.find((row) => row.camera_id === source);
 						const video = camera?.streams.find((row) => row.stream_id === 'sub');
 						const range = video?.ranges.find((row) => row.end_ms - row.start_ms >= 4_000);

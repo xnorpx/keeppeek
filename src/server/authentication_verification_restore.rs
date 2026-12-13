@@ -467,7 +467,7 @@ pub(in crate::server) fn authorize_upload(
     state: &ServerState,
     principal: &ApiPrincipal,
     context: crate::backup::ConfigurationApply<'_>,
-) -> anyhow::Result<crate::api::backup_proto::RestoreRecord> {
+) -> anyhow::Result<crate::backup::RestoreRecord> {
     let before = config::load_config(context.config_path())?;
     if principal.credential_binding().is_some() {
         let after = &context.candidate.configuration;
@@ -629,7 +629,7 @@ fn stage_with_live_principal(
     before: &Config,
     context: crate::backup::ConfigurationApply<'_>,
     admitted: Option<&Config>,
-) -> anyhow::Result<crate::api::backup_proto::RestoreRecord> {
+) -> anyhow::Result<crate::backup::RestoreRecord> {
     // The configuration lock excludes credential changes; this lock excludes browser logout.
     let registry = state
         .authentication

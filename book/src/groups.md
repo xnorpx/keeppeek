@@ -4,12 +4,12 @@
 
 ## Current status
 
-| Surface / layer                                    | Current state                                                                                               |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Settings → Groups** (**Groups & two-way audio**) | Displays **Group directory unavailable**; management actions explain the missing runtime handler.           |
-| Generated protobuf contract (`api/`)               | Declares `GroupCommand` (`ListGroups`, `JoinGroup`, `LeaveGroup`), `GroupCapability`, and `GroupState`.     |
-| Running server & browser runtime                   | Does **not** handle `GroupCommand`; no group names, participant counts, join sessions, or recordings exist. |
-| `config.toml`                                      | No `[groups]` section exists. Do not invent one or infer runtime support from generated types.              |
+| Surface / layer                                    | Current state                                                                                                   |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Settings → Groups** (**Groups & two-way audio**) | Displays **Group directory unavailable**; management actions explain the missing runtime handler.               |
+| Protobuf wire contract (`api/webrtc.proto`)        | Reserves legacy `GroupCommand` tags (no active group command, capability, or state messages).                   |
+| Running server & browser runtime                   | Does **not** handle participant groups; no group names, participant counts, join sessions, or recordings exist. |
+| `config.toml`                                      | No `[groups]` section exists. Do not invent one or infer runtime support from generated types.                  |
 
 Consult the [configuration reference](./configuration-reference.md) for all supported `config.toml` sections.
 

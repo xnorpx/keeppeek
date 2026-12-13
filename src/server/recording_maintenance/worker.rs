@@ -172,9 +172,8 @@ pub(super) fn check_restore(state: &ServerState) -> anyhow::Result<()> {
         let restore = crate::backup::active_restore(config_path, super::super::unix_time_ms())?;
         anyhow::ensure!(
             restore.is_none_or(|record| matches!(
-                crate::api::backup_proto::RestoreState::try_from(record.state),
-                Ok(crate::api::backup_proto::RestoreState::Complete
-                    | crate::api::backup_proto::RestoreState::RolledBack)
+                record.state,
+                crate::backup::RestoreState::Complete | crate::backup::RestoreState::RolledBack
             )),
             "restore is active"
         );

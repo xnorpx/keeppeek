@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { fetchLiveRecordingCoverage } from './fixtures/live-recording-coverage';
 import {
 	cardAdminKey,
 	cardSourceIds,
@@ -6,7 +7,6 @@ import {
 	startHomeAssistantServer
 } from './fixtures/home-assistant-server';
 import { recordedAudioBackendRoute } from './fixtures/recorded-audio-playback';
-import type { RecordingCoverageResponse } from '../src/lib/types';
 
 async function comparison(
 	page: Page,
@@ -30,11 +30,12 @@ async function comparison(
 	}
 	try {
 		await context.route('**/*', redirect);
-		const response = await page.request.get(recorder.url + '/recording-coverage?stream=sub', {
-			headers: { Authorization: 'Bearer ' + cardAdminKey }
-		});
-		expect(response.ok()).toBe(true);
-		const coverage: RecordingCoverageResponse = await response.json();
+		const coverage = await fetchLiveRecordingCoverage(
+			page,
+			recorder.url,
+			{ stream: 'sub' },
+			cardAdminKey
+		);
 		const starts = ids.map(
 			(id) =>
 				coverage.cameras

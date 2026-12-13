@@ -10,9 +10,39 @@ struct VerifiedDownload {
     sha256: Option<String>,
 }
 
+#[cfg(test)]
 pub(in crate::server) fn download(
     state: &ServerState,
     requester: &str,
+    request: proto::DownloadExport,
+) -> Result<(proto::ExportDownloadResult, Vec<OutboundDataMessage>), ControlCommandError> {
+    download_with_principal(state, requester, None, request)
+}
+
+pub(in crate::server) fn download_for_principal(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    request: proto::DownloadExport,
+) -> Result<(proto::ExportDownloadResult, Vec<OutboundDataMessage>), ControlCommandError> {
+    download_with_principal(state, &principal.id(), Some(principal), request)
+}
+
+fn require_principal_camera(
+    state: &ServerState,
+    principal: Option<&ApiPrincipal>,
+    source_id: &str,
+) -> Result<(), ControlCommandError> {
+    if let Some(principal) = principal {
+        let access = super::super::camera_access::for_principal(state, principal)?;
+        super::super::camera_access::require_camera(&access, source_id)?;
+    }
+    Ok(())
+}
+
+fn download_with_principal(
+    state: &ServerState,
+    requester: &str,
+    principal: Option<&ApiPrincipal>,
     request: proto::DownloadExport,
 ) -> Result<(proto::ExportDownloadResult, Vec<OutboundDataMessage>), ControlCommandError> {
     let (target, channel) = data_channel_target(request.channel)?;
@@ -45,8 +75,10 @@ pub(in crate::server) fn download(
         file_name,
         sha256,
     } = match requested_artifact {
-        proto::ExportArtifactKind::Manifest => resolve_manifest(state, requester, &request.job_id)?,
-        _ => resolve(state, requester, &request.job_id)?,
+        proto::ExportArtifactKind::Manifest => {
+            resolve_manifest(state, requester, principal, &request.job_id)?
+        }
+        _ => resolve(state, requester, principal, &request.job_id)?,
     };
     if permit.deliver(|| ()).is_none() {
         return Err(ControlCommandError::new(
@@ -97,9 +129,11 @@ pub(in crate::server) fn download(
 fn resolve_manifest(
     state: &ServerState,
     requester: &str,
+    principal: Option<&ApiPrincipal>,
     job_id: &str,
 ) -> Result<VerifiedDownload, ControlCommandError> {
     let record = snapshot(state, requester, job_id)?;
+    require_principal_camera(state, principal, &record.job.source_id)?;
     let permit = derived_media_permit(state, &record.job.source_id, 409)?;
     let summary = record.job.timelapse.as_ref().ok_or_else(|| {
         ControlCommandError::new(
@@ -169,10 +203,12 @@ fn manifest_payload(
 fn resolve(
     state: &ServerState,
     requester: &str,
+    principal: Option<&ApiPrincipal>,
     job_id: &str,
 ) -> Result<VerifiedDownload, ControlCommandError> {
     let local_error = match snapshot(state, requester, job_id) {
         Ok(record) => {
+            require_principal_camera(state, principal, &record.job.source_id)?;
             let permit = derived_media_permit(state, &record.job.source_id, 409)?;
             match payload(state, &record) {
                 Ok(bytes)
@@ -203,6 +239,7 @@ fn resolve(
     let Some((record, archive)) = super::archive::snapshot(state, requester, job_id)? else {
         return Err(local_error);
     };
+    require_principal_camera(state, principal, &record.job.source_id)?;
     let permit = derived_media_permit(state, &record.job.source_id, 409)?;
     let bytes = super::archive::payload(state, &archive)?;
     if record.job.sha256.as_deref() != Some(&encode_lower_hex(Sha256::digest(&bytes))) {

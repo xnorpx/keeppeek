@@ -35,6 +35,12 @@ pub const ERROR_BUSY: i64 = -32002;
 pub const ERROR_TIMEOUT: i64 = -32003;
 /// Server error code returned when a serialized response exceeds `max_response_bytes`.
 pub const ERROR_RESPONSE_TOO_LARGE: i64 = -32004;
+/// Server error code returned when a referenced resource or record does not exist.
+pub const ERROR_NOT_FOUND: i64 = -32005;
+/// Server error code returned when state conflict or optimistic concurrency prevents an action.
+pub const ERROR_CONFLICT: i64 = -32006;
+/// Server error code returned when a required subsystem or camera endpoint is unavailable.
+pub const ERROR_UNAVAILABLE: i64 = -32007;
 
 /// Inbound JSON-RPC 2.0 request or notification envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -215,6 +221,10 @@ impl InitializeResult {
             protocol_version: PROTOCOL_VERSION.to_owned(),
             capabilities: json!({
                 "tools": {
+                    "listChanged": false
+                },
+                "resources": {
+                    "subscribe": false,
                     "listChanged": false
                 }
             }),

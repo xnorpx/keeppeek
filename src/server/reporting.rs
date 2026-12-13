@@ -1,12 +1,14 @@
 //! Optional HTTPS bug reporting grant issuance and non-sensitive audit endpoints.
 
-use super::{AuthenticatedApiRequest, ServerState, api_status, record_access_audit, unix_time_ms};
-use crate::config::{self, reporting::Settings};
-use rouille::{Request, Response};
+use super::{ApiPrincipal, ControlCommandError, ServerState, record_access_audit, unix_time_ms};
+use crate::{
+    access::ClientClassificationReason,
+    api::proto::{self, ok as control_ok, reporting_command, reporting_result},
+    config::{self, reporting::Settings},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::Read,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -15,8 +17,6 @@ use std::{
 };
 use url::Url;
 
-const MAX_GRANT_REQUEST_BYTES: usize = 128 * 1024;
-const MAX_AUDIT_REQUEST_BYTES: usize = 512;
 const MAX_GRANT_RESPONSE_BYTES: usize = 8 * 1024;
 const MAX_DIAGNOSTICS_BYTES: u64 = 29_360_128;
 const MAX_SCREEN_BYTES: u64 = 104_857_600;
@@ -190,15 +190,6 @@ impl Drop for InFlightGuard {
     }
 }
 
-#[derive(Serialize)]
-struct ReportingStatusResponse {
-    configured: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    origin: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retention_days: Option<u8>,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReportingArtifact {
@@ -229,10 +220,7 @@ struct ReportingManifest {
     artifacts: ReportingArtifacts,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ReportingGrantRequest {
-    #[serde(rename = "idempotencyKey")]
     idempotency_key: String,
     manifest: ReportingManifest,
 }
@@ -254,17 +242,22 @@ struct ReportingGrantResponse {
     expires: i64,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ReportingAuditKind {
-    Start,
-    Cancel,
-    LocalDownload,
-    Complete,
-    Failed,
-}
-
 impl ReportingAuditKind {
+    fn from_proto(value: i32) -> Result<Self, ControlCommandError> {
+        match proto::ReportingAuditEventKind::try_from(value) {
+            Ok(proto::ReportingAuditEventKind::Start) => Ok(Self::Start),
+            Ok(proto::ReportingAuditEventKind::Cancel) => Ok(Self::Cancel),
+            Ok(proto::ReportingAuditEventKind::LocalDownload) => Ok(Self::LocalDownload),
+            Ok(proto::ReportingAuditEventKind::Complete) => Ok(Self::Complete),
+            Ok(proto::ReportingAuditEventKind::Failed) => Ok(Self::Failed),
+            _ => Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "reporting audit event kind is invalid",
+            )),
+        }
+    }
+
     const fn action_name(self) -> &'static str {
         match self {
             Self::Start => "bug_report_start",
@@ -276,14 +269,35 @@ impl ReportingAuditKind {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
+enum ReportingAuditKind {
+    Start,
+    Cancel,
+    LocalDownload,
+    Complete,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
 enum ReportingAuditMode {
     LogsOnly,
     Screen,
 }
 
 impl ReportingAuditMode {
+    fn from_proto(value: i32) -> Result<Option<Self>, ControlCommandError> {
+        match proto::ReportingAuditMode::try_from(value) {
+            Ok(proto::ReportingAuditMode::Unspecified) => Ok(None),
+            Ok(proto::ReportingAuditMode::LogsOnly) => Ok(Some(Self::LogsOnly)),
+            Ok(proto::ReportingAuditMode::Screen) => Ok(Some(Self::Screen)),
+            Err(_) => Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "reporting audit mode is invalid",
+            )),
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::LogsOnly => "logs_only",
@@ -292,127 +306,233 @@ impl ReportingAuditMode {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReportingAuditRequest {
-    event: ReportingAuditKind,
-    #[serde(default)]
-    mode: Option<ReportingAuditMode>,
-    #[serde(default)]
-    report_id: Option<String>,
+pub(super) fn dispatch(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
+    command: proto::ReportingCommand,
+) -> Result<control_ok::Result, ControlCommandError> {
+    let result = match command.action {
+        Some(reporting_command::Action::GetStatus(_)) => {
+            reporting_result::Result::Status(status(state))
+        }
+        Some(reporting_command::Action::CreateGrant(request)) => reporting_result::Result::Grant(
+            create_grant(state, principal, classification, request)?,
+        ),
+        Some(reporting_command::Action::RecordAudit(request)) => {
+            record_audit(state, principal, classification, request)?;
+            reporting_result::Result::Audit(proto::ReportingAuditResult {})
+        }
+        None => {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "reporting command has no action",
+            ));
+        }
+    };
+    Ok(control_ok::Result::ReportingResult(
+        proto::ReportingResult {
+            result: Some(result),
+        },
+    ))
 }
 
-pub(super) fn status(state: &ServerState) -> Response {
-    let payload = state.reporting.settings.as_ref().map_or(
-        ReportingStatusResponse {
+fn status(state: &ServerState) -> proto::ReportingStatusResult {
+    state.reporting.settings.as_ref().map_or(
+        proto::ReportingStatusResult {
             configured: false,
             origin: None,
             retention_days: None,
         },
-        |settings| ReportingStatusResponse {
+        |settings| proto::ReportingStatusResult {
             configured: true,
             origin: Some(settings.origin.clone()),
-            retention_days: Some(settings.retention_days),
+            retention_days: Some(u32::from(settings.retention_days)),
         },
-    );
-    Response::json(&payload).with_additional_header("Cache-Control", "no-store")
+    )
 }
 
-pub(super) fn create_grant(
-    request: &Request,
+fn create_grant(
     state: &ServerState,
-    identity: &AuthenticatedApiRequest,
-) -> Response {
-    if !has_json_content_type(request) {
-        return no_store(api_status(415, "request body must use application/json"));
-    }
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
+    request: proto::CreateReportingGrant,
+) -> Result<proto::ReportingGrantResult, ControlCommandError> {
     let Some(settings) = state.reporting.settings.as_ref() else {
-        audit(state, identity, "bug_report_submit", None, "unconfigured");
-        return no_store(api_status(503, "remote bug reporting is not configured"));
-    };
-    let parsed: ReportingGrantRequest = match read_json_body(request, MAX_GRANT_REQUEST_BYTES) {
-        Ok(value) => value,
-        Err(response) => {
-            audit(
-                state,
-                identity,
-                "bug_report_submit",
-                None,
-                "invalid_request",
-            );
-            return response;
-        }
-    };
-    if let Err(message) = validate_grant_request(&parsed) {
         audit(
             state,
-            identity,
+            principal,
+            classification,
+            "bug_report_submit",
+            None,
+            "unconfigured",
+        );
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "remote bug reporting is not configured",
+        ));
+    };
+    let parsed = parse_grant_request(request).map_err(|message| {
+        audit(
+            state,
+            principal,
+            classification,
             "bug_report_submit",
             None,
             "invalid_request",
         );
-        return no_store(api_status(400, message));
+        ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, message)
+    })?;
+    if let Err(message) = validate_grant_request(&parsed) {
+        audit(
+            state,
+            principal,
+            classification,
+            "bug_report_submit",
+            None,
+            "invalid_request",
+        );
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            message,
+        ));
     }
     let bearer = match resolve_credential(state, settings) {
         Ok(secret) => secret,
         Err(()) => {
-            audit(state, identity, "bug_report_submit", None, "failed");
-            return no_store(api_status(503, "reporting credentials are unavailable"));
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "failed",
+            );
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                503,
+                "reporting credentials are unavailable",
+            ));
         }
     };
     let Some(_permit) = InFlightGuard::try_acquire(&state.reporting.in_flight) else {
-        audit(state, identity, "bug_report_submit", None, "rate_limited");
-        return no_store(api_status(
+        audit(
+            state,
+            principal,
+            classification,
+            "bug_report_submit",
+            None,
+            "rate_limited",
+        );
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
             429,
             "too many bug report submissions are in progress",
         ));
     };
-    forward_grant_request(state, identity, settings, bearer.as_deref(), &parsed)
+    forward_grant_request(
+        state,
+        principal,
+        classification,
+        settings,
+        bearer.as_deref(),
+        &parsed,
+    )
 }
 
-pub(super) fn record_audit(
-    request: &Request,
+fn parse_grant_request(
+    request: proto::CreateReportingGrant,
+) -> Result<ReportingGrantRequest, &'static str> {
+    let manifest = request.manifest.ok_or("report manifest is required")?;
+    let artifacts = manifest.artifacts.ok_or("report artifacts are required")?;
+    let diagnostics = artifacts
+        .diagnostics
+        .ok_or("diagnostics artifact descriptor is required")?;
+    let version =
+        u8::try_from(manifest.version).map_err(|_| "unsupported report manifest version")?;
+    Ok(ReportingGrantRequest {
+        idempotency_key: request.idempotency_key,
+        manifest: ReportingManifest {
+            version,
+            title: manifest.title,
+            description: manifest.description,
+            reproduction: manifest.reproduction,
+            expected: manifest.expected,
+            actual: manifest.actual,
+            evidence_warnings: manifest.evidence_warnings,
+            artifacts: ReportingArtifacts {
+                diagnostics: ReportingArtifact {
+                    mime_type: diagnostics.mime_type,
+                    bytes: diagnostics.bytes,
+                },
+                screen: artifacts.screen.map(|screen| ReportingArtifact {
+                    mime_type: screen.mime_type,
+                    bytes: screen.bytes,
+                }),
+            },
+        },
+    })
+}
+
+fn record_audit(
     state: &ServerState,
-    identity: &AuthenticatedApiRequest,
-) -> Response {
-    if !has_json_content_type(request) {
-        return no_store(api_status(415, "request body must use application/json"));
-    }
-    let parsed: ReportingAuditRequest = match read_json_body(request, MAX_AUDIT_REQUEST_BYTES) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    if let Some(report_id) = parsed.report_id.as_deref()
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
+    request: proto::RecordReportingAudit,
+) -> Result<(), ControlCommandError> {
+    let kind = ReportingAuditKind::from_proto(request.event)?;
+    let mode = ReportingAuditMode::from_proto(request.mode)?;
+    if let Some(report_id) = request.report_id.as_deref()
         && !is_valid_report_id(report_id)
     {
-        return no_store(api_status(400, "invalid report identifier"));
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "invalid report identifier",
+        ));
     }
-    let outcome = parsed.mode.map_or("recorded", ReportingAuditMode::as_str);
+    let outcome = mode.map_or("recorded", ReportingAuditMode::as_str);
     audit(
         state,
-        identity,
-        parsed.event.action_name(),
-        parsed.report_id.as_deref(),
+        principal,
+        classification,
+        kind.action_name(),
+        request.report_id.as_deref(),
         outcome,
     );
-    no_store(Response::empty_204())
+    Ok(())
 }
 
 fn forward_grant_request(
     state: &ServerState,
-    identity: &AuthenticatedApiRequest,
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
     settings: &Settings,
     bearer: Option<&str>,
     parsed: &ReportingGrantRequest,
-) -> Response {
+) -> Result<proto::ReportingGrantResult, ControlCommandError> {
     let payload = UpstreamGrantRequest {
         idempotency_key: &parsed.idempotency_key,
         manifest: &parsed.manifest,
         retention_days: settings.retention_days,
     };
     let Ok(body) = serde_json::to_vec(&payload) else {
-        audit(state, identity, "bug_report_submit", None, "failed");
-        return no_store(api_status(500, "unable to encode report grant request"));
+        audit(
+            state,
+            principal,
+            classification,
+            "bug_report_submit",
+            None,
+            "failed",
+        );
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "unable to encode report grant request",
+        ));
     };
     let response = match state
         .reporting
@@ -421,34 +541,73 @@ fn forward_grant_request(
     {
         Ok(response) => response,
         Err(TransportError::Timeout) => {
-            audit(state, identity, "bug_report_submit", None, "timeout");
-            return no_store(api_status(504, "reporting service timed out"));
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "timeout",
+            );
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Timeout,
+                504,
+                "reporting service timed out",
+            ));
         }
         Err(TransportError::Unavailable | TransportError::InvalidResponse) => {
-            audit(state, identity, "bug_report_submit", None, "upstream_error");
-            return no_store(api_status(502, "reporting service is unavailable"));
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "upstream_error",
+            );
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                "reporting service is unavailable",
+            ));
         }
     };
-    handle_upstream_response(state, identity, response)
+    handle_upstream_response(state, principal, classification, response)
 }
 
 fn handle_upstream_response(
     state: &ServerState,
-    identity: &AuthenticatedApiRequest,
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
     response: UpstreamResponse,
-) -> Response {
+) -> Result<proto::ReportingGrantResult, ControlCommandError> {
     match response.status {
         200 => {
             let Ok(grant) = serde_json::from_slice::<ReportingGrantResponse>(&response.body) else {
-                audit(state, identity, "bug_report_submit", None, "upstream_error");
-                return no_store(api_status(
+                audit(
+                    state,
+                    principal,
+                    classification,
+                    "bug_report_submit",
+                    None,
+                    "upstream_error",
+                );
+                return Err(ControlCommandError::new(
+                    proto::ErrorCode::Unavailable,
                     502,
                     "reporting service returned an invalid grant",
                 ));
             };
             if !validate_grant_response(&grant) {
-                audit(state, identity, "bug_report_submit", None, "upstream_error");
-                return no_store(api_status(
+                audit(
+                    state,
+                    principal,
+                    classification,
+                    "bug_report_submit",
+                    None,
+                    "upstream_error",
+                );
+                return Err(ControlCommandError::new(
+                    proto::ErrorCode::Unavailable,
                     502,
                     "reporting service returned an invalid grant",
                 ));
@@ -458,16 +617,29 @@ fn handle_upstream_response(
             }
             audit(
                 state,
-                identity,
+                principal,
+                classification,
                 "bug_report_submit",
                 Some(&grant.id),
                 "success",
             );
-            no_store(Response::json(&grant))
+            Ok(proto::ReportingGrantResult {
+                id: grant.id,
+                grant: grant.grant,
+                expires: grant.expires,
+            })
         }
         409 => {
-            audit(state, identity, "bug_report_submit", None, "conflict");
-            no_store(api_status(
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "conflict",
+            );
+            Err(ControlCommandError::new(
+                proto::ErrorCode::Rejected,
                 409,
                 "report submission conflicts with an existing report",
             ))
@@ -475,26 +647,47 @@ fn handle_upstream_response(
         400 | 413 | 415 | 422 => {
             audit(
                 state,
-                identity,
+                principal,
+                classification,
                 "bug_report_submit",
                 None,
                 "invalid_request",
             );
-            no_store(api_status(
+            Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
                 400,
                 "reporting service rejected the report manifest",
             ))
         }
         401 | 403 => {
-            audit(state, identity, "bug_report_submit", None, "upstream_error");
-            no_store(api_status(
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "upstream_error",
+            );
+            Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
                 502,
                 "reporting service rejected recorder authentication",
             ))
         }
         _ => {
-            audit(state, identity, "bug_report_submit", None, "upstream_error");
-            no_store(api_status(502, "reporting service is unavailable"))
+            audit(
+                state,
+                principal,
+                classification,
+                "bug_report_submit",
+                None,
+                "upstream_error",
+            );
+            Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                "reporting service is unavailable",
+            ))
         }
     }
 }
@@ -514,32 +707,6 @@ fn resolve_credential(state: &ServerState, settings: &Settings) -> Result<Option
         logging.redact_secret(&resolved);
     }
     Ok(Some(resolved))
-}
-
-fn read_json_body<T: for<'de> Deserialize<'de>>(
-    request: &Request,
-    max_bytes: usize,
-) -> Result<T, Response> {
-    if let Some(length) = request
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok())
-        && length > max_bytes as u64
-    {
-        return Err(no_store(api_status(413, "request body exceeds size limit")));
-    }
-    let Some(body) = request.data() else {
-        return Err(no_store(api_status(400, "request body is required")));
-    };
-    let mut bytes = Vec::new();
-    let read_result = body.take(max_bytes as u64 + 1).read_to_end(&mut bytes);
-    if read_result.is_err() {
-        return Err(no_store(api_status(400, "unable to read request body")));
-    }
-    if bytes.len() > max_bytes {
-        return Err(no_store(api_status(413, "request body exceeds size limit")));
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| no_store(api_status(400, "invalid JSON request body")))
 }
 
 fn validate_grant_request(request: &ReportingGrantRequest) -> Result<(), &'static str> {
@@ -639,17 +806,10 @@ fn is_valid_report_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn has_json_content_type(request: &Request) -> bool {
-    request
-        .header("Content-Type")
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"))
-}
-
 fn audit(
     state: &ServerState,
-    identity: &AuthenticatedApiRequest,
+    principal: &ApiPrincipal,
+    classification: ClientClassificationReason,
     action: &str,
     target_id: Option<&str>,
     result: &str,
@@ -657,17 +817,13 @@ fn audit(
     record_access_audit(
         state,
         i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
-        Some(&identity.principal.id()),
-        Some(identity.principal.role),
+        Some(&principal.id()),
+        Some(principal.role),
         action,
         target_id,
         result,
-        identity.classification.reason,
+        classification,
     );
-}
-
-fn no_store(response: Response) -> Response {
-    response.with_additional_header("Cache-Control", "no-store")
 }
 
 #[cfg(test)]

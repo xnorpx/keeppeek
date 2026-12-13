@@ -37,6 +37,7 @@ impl LogStreamReader {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_cancellation(mut self, cancellation: Arc<AtomicBool>) -> Self {
         self.cancellation = Some(cancellation);
         self

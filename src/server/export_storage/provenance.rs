@@ -5,6 +5,8 @@ pub(in crate::server) fn create_for_principal(
     principal: &ApiPrincipal,
     request: proto::CreateExportJob,
 ) -> Result<proto::ExportJob, ControlCommandError> {
+    let access = camera_access::for_principal(state, principal)?;
+    camera_access::require_camera(&access, &request.source_id)?;
     if request.guest_range_preparation == Some(true) {
         if principal.role != AccessRole::Administrator {
             return Err(ControlCommandError::new(
@@ -29,9 +31,13 @@ pub(in crate::server) fn retry_for_principal(
     principal: &ApiPrincipal,
     id: &str,
 ) -> Result<proto::ExportJob, ControlCommandError> {
+    let access = camera_access::for_principal(state, principal)?;
+    let requester = principal.id();
+    let job = super::archive::get(state, &requester, id)?;
+    camera_access::require_camera(&access, &job.source_id)?;
     super::creation::retry_with_owner(
         state,
-        &principal.id(),
+        &requester,
         Some(principal.sharing_issuer().creator_id()),
         id,
     )

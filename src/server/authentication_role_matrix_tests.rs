@@ -52,30 +52,29 @@ fn external_request(path: &str, cookie: &str, csrf: &str, proxy: bool) -> Reques
 }
 
 #[test]
-fn external_oidc_and_proxy_roles_enforce_http_logs_and_revoke() {
+fn external_oidc_and_proxy_roles_enforce_http_config_export_and_revoke() {
     for proxy in [false, true] {
         for role in [AccessRole::User, AccessRole::Administrator] {
             let (state, cookie, csrf) = external_state(proxy, role);
             let (_router, router_tx) = crate::runtime::Router::new().unwrap();
             for revoked in [false, true] {
-                for path in ["/logs", "/logs/snapshot", "/config/export"] {
-                    let response = super::super::handle_request(
-                        &external_request(path, &cookie, &csrf, proxy),
-                        &router_tx,
-                        &state,
-                    );
-                    let expected = if revoked {
-                        401
-                    } else if role == AccessRole::User {
-                        403
-                    } else {
-                        503
-                    };
-                    assert_eq!(
-                        response.status_code, expected,
-                        "proxy={proxy} {role:?} {path}"
-                    );
-                }
+                let path = "/config/export";
+                let response = super::super::handle_request(
+                    &external_request(path, &cookie, &csrf, proxy),
+                    &router_tx,
+                    &state,
+                );
+                let expected = if revoked {
+                    401
+                } else if role == AccessRole::User {
+                    403
+                } else {
+                    503
+                };
+                assert_eq!(
+                    response.status_code, expected,
+                    "proxy={proxy} {role:?} {path}"
+                );
                 let mut registry = state.authentication.lock().unwrap();
                 if let Some(browser) =
                     registry
@@ -203,6 +202,34 @@ fn control_commands() -> Vec<(&'static str, control_request::Command, AccessRole
             C::ExportCommand(proto::ExportCommand::default()),
             AccessRole::Administrator,
         ),
+        (
+            "logging_snapshot",
+            C::LoggingCommand(proto::LoggingCommand {
+                action: Some(crate::api::proto::logging_command::Action::GetSnapshot(
+                    proto::GetLogSnapshot {},
+                )),
+            }),
+            AccessRole::Administrator,
+        ),
+        (
+            "health_metrics",
+            C::HealthCommand(proto::HealthCommand {
+                action: Some(crate::api::proto::health_command::Action::GetMetrics(
+                    proto::GetMetrics {},
+                )),
+            }),
+            AccessRole::Administrator,
+        ),
+        (
+            "recording_coverage",
+            C::RecordingCoverageCommand(proto::RecordingCoverageCommand::default()),
+            AccessRole::User,
+        ),
+        (
+            "reporting",
+            C::ReportingCommand(proto::ReportingCommand::default()),
+            AccessRole::Administrator,
+        ),
     ];
     commands.extend(restricted_commands());
     commands
@@ -212,13 +239,17 @@ fn restricted_commands() -> Vec<(&'static str, control_request::Command, AccessR
     use control_request::Command as C;
     vec![
         (
-            "restricted_state",
-            C::StateStoreCommand(proto::StateStoreCommand {
-                action: Some(proto::state_store_command::Action::Get(proto::GetState {
-                    namespace: "keeppeek.integrations.mqtt".into(),
-                    key: "settings".into(),
-                })),
+            "mqtt_integration",
+            C::MqttIntegrationCommand(proto::MqttIntegrationCommand {
+                action: Some(proto::mqtt_integration_command::Action::Get(
+                    proto::GetMqttSettings {},
+                )),
             }),
+            AccessRole::Administrator,
+        ),
+        (
+            "camera_access",
+            C::CameraAccessCommand(proto::CameraAccessCommand::default()),
             AccessRole::Administrator,
         ),
         (

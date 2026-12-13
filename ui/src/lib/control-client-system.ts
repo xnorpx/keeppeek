@@ -5,6 +5,7 @@ import type {
 	Ok,
 	Request,
 	HealthProfileSummary,
+	LogBufferStats as ProtoLogBufferStats,
 	LoggingSettingsResult,
 	SanitizedRuntimeConfiguration,
 	ServerHealthSnapshot
@@ -273,6 +274,18 @@ export class SystemControlClient {
 	}
 }
 
+export function logBufferStats(buffer: ProtoLogBufferStats) {
+	return {
+		entry_count: numeric(buffer.entryCount),
+		byte_count: numeric(buffer.byteCount),
+		evicted_entries: numeric(buffer.evictedEntries),
+		max_entries: numeric(buffer.maxEntries),
+		max_bytes: numeric(buffer.maxBytes),
+		active_streams: numeric(buffer.activeStreams),
+		max_streams: numeric(buffer.maxStreams)
+	};
+}
+
 export function loggingSettings(result: LoggingSettingsResult): LoggingSettings {
 	const buffer = result.buffer;
 	if (!buffer) throw new Error('Server returned logging settings without buffer evidence.');
@@ -281,15 +294,7 @@ export function loggingSettings(result: LoggingSettingsResult): LoggingSettings 
 		default_filter: result.defaultFilter,
 		filter_error: result.filterError ?? null,
 		version: result.version,
-		buffer: {
-			entry_count: numeric(buffer.entryCount),
-			byte_count: numeric(buffer.byteCount),
-			evicted_entries: numeric(buffer.evictedEntries),
-			max_entries: numeric(buffer.maxEntries),
-			max_bytes: numeric(buffer.maxBytes),
-			active_streams: numeric(buffer.activeStreams),
-			max_streams: numeric(buffer.maxStreams)
-		}
+		buffer: logBufferStats(buffer)
 	};
 }
 

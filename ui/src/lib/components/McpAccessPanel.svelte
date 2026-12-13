@@ -443,6 +443,18 @@
 					<dt class="text-text-muted">Camera writes</dt>
 					<dd class="font-mono">{mcpState.allowCameraDeviceWrites ? 'allowed' : 'off'}</dd>
 				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-text-muted">Camera debugging</dt>
+					<dd class="font-mono">
+						{#if mcpState.allowCameraDebugging}
+							{mcpState.debugCameraIds.length > 0
+								? `allowed (${mcpState.debugCameraIds.length} scoped)`
+								: 'allowed (all cameras)'}
+						{:else}
+							off
+						{/if}
+					</dd>
+				</div>
 			</dl>
 			<p class="mt-2 text-[11px] leading-4 text-text-faint">
 				Policy flags and payload caps are configured in <code class="font-mono">config.toml</code>

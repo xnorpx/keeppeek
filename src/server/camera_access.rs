@@ -156,8 +156,13 @@ fn session_policy(
     state: &ServerState,
     session_id: SessionId,
 ) -> Result<CameraAccess, ControlCommandError> {
+    #[cfg(test)]
     if session_id.as_u64() == 0 {
         return Ok(CameraAccess::unrestricted());
+    }
+    #[cfg(not(test))]
+    if session_id.as_u64() == 0 {
+        return Err(denied());
     }
     let principal = {
         let owners = state.api_session_owners.lock().unwrap();

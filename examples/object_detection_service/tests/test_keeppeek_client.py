@@ -2,11 +2,21 @@
 
 import asyncio
 import gzip
+import struct
 from datetime import UTC, datetime
+from typing import Any, cast
 
 import pytest
+from aiortc import codecs as aiortc_codecs
+from aiortc.rtcrtpparameters import (
+    RTCRtpCodecParameters,
+    RTCRtpHeaderExtensionParameters,
+    RTCRtpParameters,
+)
+from aiortc.rtp import HeaderExtensions, HeaderExtensionsMap, RtpPacket, unwrap_rtx
 from google.protobuf import any_pb2, timestamp_pb2
 
+from detection_pipeline import EncodedFrame
 from generated import webrtc_pb2 as pb
 from keeppeek_client import (
     AtomicEventPublisher,
@@ -14,24 +24,19 @@ from keeppeek_client import (
     KeepPeekClient,
     LiveEventAssembler,
     LiveEventDelivery,
-    MediaConfigurationTracker,
     ProtocolError,
     RequestRejectedError,
+    _NoopDecodeJitterBuffer,
     decode_session_body,
     read_stream_limited,
 )
-
-
-def media_delivery(codec: str = "h264", revision: int = 1) -> pb.MediaDataDelivery:
-    return pb.MediaDataDelivery(
-        stream_binding_id="media:detector",
-        channel=pb.DATA_CHANNEL_KIND_RELIABLE_DATA,
-        codec=pb.CodecDescriptor(name=codec),
-        format=pb.MediaDataFormat(
-            video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"config")
-        ),
-        configuration_revision=revision,
-    )
+from rtp_video import (
+    DD_EXTENSION_ID,
+    DD_EXTENSION_URI,
+    DependencyDescriptor,
+    RtpVideoAssembler,
+    register_aiortc_video_extensions,
+)
 
 
 def test_session_response_reader_enforces_byte_limit() -> None:
@@ -69,62 +74,156 @@ def test_loopback_client_needs_no_secret_but_remote_clients_require_one() -> Non
         KeepPeekClient("https://keeppeek.example", "", "camera-1", "sub", 1, lambda *_: None)
 
 
-def test_media_configuration_tracker_applies_ordered_codec_updates() -> None:
-    tracker = MediaConfigurationTracker()
-    initial = tracker.initialize(media_delivery())
-    assert initial.codec == "h264"
-    assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=1)
+def test_client_offer_advertises_h265_and_dependency_descriptor_extmap() -> None:
+    async def scenario() -> None:
+        client = KeepPeekClient("http://127.0.0.1:8081", "", "camera-1", "sub", 1, lambda *_: None)
+        try:
+            offer = await client._peer.createOffer()
+            assert "H265/90000" in offer.sdp
+            assert DD_EXTENSION_URI in offer.sdp
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None:
+    register_aiortc_video_extensions()
+    register_aiortc_video_extensions()
+    ext_map = HeaderExtensionsMap()
+    ext_map.configure(
+        RTCRtpParameters(
+            headerExtensions=[
+                RTCRtpHeaderExtensionParameters(id=1, uri="urn:ietf:params:rtp-hdrext:sdes:mid"),
+                RTCRtpHeaderExtensionParameters(id=DD_EXTENSION_ID, uri=DD_EXTENSION_URI),
+            ]
         )
-        == "h264"
     )
 
-    updated = tracker.apply(
-        pb.MediaDataConfiguration(
-            stream_binding_id="media:detector",
-            codec=pb.CodecDescriptor(name="h265"),
-            format=pb.MediaDataFormat(
-                video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"hvcC")
-            ),
-            configuration_revision=2,
-        )
+    def make_rtp_with_dd(ext_id: int, dd_bytes: bytes, seq: int = 10, ts: int = 9000) -> bytes:
+        ext_len_padded = (len(dd_bytes) + 1 + 3) // 4 * 4
+        ext_hdr = bytes([(ext_id << 4) | (len(dd_bytes) - 1)]) + dd_bytes
+        ext_hdr = ext_hdr.ljust(ext_len_padded, b"\x00")
+        rtp_hdr = struct.pack("!BBHLL", 0x90, 96, seq, ts, 0x12345678)
+        ext_prefix = struct.pack("!HH", 0xBEDE, ext_len_padded // 4)
+        return rtp_hdr + ext_prefix + ext_hdr + b"\x65\x88"
+
+    key_dd_bytes = make_rtp_with_dd(
+        DD_EXTENSION_ID,
+        bytes([0x80, 0xFF, 0xFF, 0x80, 0x00, 0x3F, 0x40, 0x00]),
+    )
+    key_packet = RtpPacket.parse(key_dd_bytes, ext_map)
+    assert getattr(key_packet.extensions, "dependency_descriptor", None) == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=False,
+        is_keyframe=True,
+        frame_number=65_535,
     )
 
-    assert updated.codec == "h265"
-    assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=2)
-        )
-        == "h265"
+    end_dd_bytes = make_rtp_with_dd(DD_EXTENSION_ID, bytes([0x41, 0x00, 0x00]))
+    end_packet = RtpPacket.parse(end_dd_bytes, ext_map)
+    assert getattr(end_packet.extensions, "dependency_descriptor", None) == DependencyDescriptor(
+        start_of_frame=False,
+        end_of_frame=True,
+        is_keyframe=False,
+        frame_number=0,
     )
+
+    plain_packet = RtpPacket.parse(struct.pack("!BBHLL", 0x80, 96, 11, 9000, 0x12345678) + b"\x65")
+    assert plain_packet.extensions.dependency_descriptor is None
+
+    # Round-trip serialization and RTX unwrap keep dependency_descriptor with standard extensions.
+    outbound = RtpPacket(
+        payload_type=96, sequence_number=12, timestamp=9000, ssrc=1, payload=b"\x65"
+    )
+    outbound.extensions.mid = "0"
+    outbound.extensions.dependency_descriptor = DependencyDescriptor(
+        start_of_frame=True, end_of_frame=True, is_keyframe=True, frame_number=42
+    )
+    reparsed = RtpPacket.parse(outbound.serialize(ext_map), ext_map)
+    assert reparsed.extensions.mid == "0"
+    assert reparsed.extensions.dependency_descriptor == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=True,
+        is_keyframe=True,
+        frame_number=42,
+    )
+    rtx_wrapper = RtpPacket(
+        payload_type=97,
+        sequence_number=99,
+        timestamp=9000,
+        ssrc=2,
+        payload=struct.pack("!H", 12) + b"\x65",
+    )
+    rtx_wrapper.extensions = reparsed.extensions
+    unwrapped = unwrap_rtx(rtx_wrapper, payload_type=96, ssrc=1)
+    assert unwrapped.extensions.dependency_descriptor == DependencyDescriptor(
+        start_of_frame=True,
+        end_of_frame=True,
+        is_keyframe=True,
+        frame_number=42,
+    )
+    assert isinstance(HeaderExtensions(), HeaderExtensions)
+
+    h264 = RtpVideoAssembler()
+    t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
     assert (
-        tracker.codec_for(
-            pb.VideoDataFrame(stream_binding_id="media:detector", configuration_revision=1)
+        h264.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=1,
+            timestamp_90khz=0,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 0),
+            codec="h264",
+            received_at=t0,
+            generation=2,
         )
         is None
     )
+    f0 = h264.push(
+        payload=b"\x65\x88\x80",
+        sequence_number=2,
+        timestamp_90khz=0,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 0),
+        codec="h264",
+        received_at=t0,
+        generation=2,
+    )
+    assert f0 is not None
+    assert f0.key_frame is True
+    assert f0.frame_number == 0
+    assert f0.generation == 2
+    assert f0.payload == b"\x00\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x00\x01\x65\x88\x80"
 
-
-def test_media_configuration_tracker_rejects_incomplete_and_stale_updates() -> None:
-    tracker = MediaConfigurationTracker()
-    invalid = media_delivery()
-    invalid.format.video.decoder_config = b""
-    with pytest.raises(ProtocolError, match="non-decodable"):
-        tracker.initialize(invalid)
-
-    tracker.initialize(media_delivery())
-    with pytest.raises(ProtocolError, match="did not increase"):
-        tracker.apply(
-            pb.MediaDataConfiguration(
-                stream_binding_id="media:detector",
-                codec=pb.CodecDescriptor(name="h264"),
-                format=pb.MediaDataFormat(
-                    video=pb.VideoDataFormat(width=640, height=360, decoder_config=b"config")
-                ),
-                configuration_revision=1,
-            )
+    h265 = RtpVideoAssembler()
+    assert (
+        h265.push(
+            payload=bytes([(49 << 1), 0x01, 0x80 | 19, 0xAA]),
+            sequence_number=10,
+            timestamp_90khz=3000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 7),
+            codec="h265",
+            received_at=t0,
+            generation=1,
         )
+        is None
+    )
+    f1 = h265.push(
+        payload=bytes([(49 << 1), 0x01, 0x40 | 19, 0xBB]),
+        sequence_number=11,
+        timestamp_90khz=3000,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 7),
+        codec="h265",
+        received_at=t0,
+        generation=1,
+    )
+    assert f1 is not None
+    assert f1.key_frame is True
+    assert f1.frame_number == 7
+    assert f1.payload == bytes([0, 0, 0, 1, 19 << 1, 0x01, 0xAA, 0xBB])
 
 
 def test_atomic_event_publisher_chunks_once_and_retries_the_durable_commit() -> None:
@@ -364,3 +463,277 @@ def test_client_resets_live_event_assembler_after_delivery() -> None:
         await client.close()
 
     asyncio.run(scenario())
+
+
+def test_noop_decode_jitter_buffer_supports_aiortc_1_15_and_1_16_signatures() -> None:
+    class _Stub115:
+        def add(self, packet: object) -> tuple[bool, object]:
+            return True, packet
+
+    class _Stub116:
+        def __init__(self) -> None:
+            self.seen_retransmitted: bool | None = None
+
+        def add(self, packet: object, retransmitted: bool = False) -> tuple[bool, list[object]]:
+            self.seen_retransmitted = retransmitted
+            return False, [packet]
+
+        def remove(self) -> str:
+            return "delegated"
+
+    jb115 = _NoopDecodeJitterBuffer(_Stub115())
+    assert jb115.add(object()) == (True, None)
+
+    stub116 = _Stub116()
+    jb116 = _NoopDecodeJitterBuffer(stub116)
+    assert jb116.add(object(), retransmitted=True) == (False, [])
+    assert stub116.seen_retransmitted is True
+    assert jb116.remove() == "delegated"
+
+
+def test_rtp_video_assembler_ignores_late_packets_and_discards_truncated_fua() -> None:
+    t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    assembler = RtpVideoAssembler()
+
+    assert (
+        assembler.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=10,
+            timestamp_90khz=9000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 1),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    # Late/duplicate packet behind _last_seq=10 must not discard or rewind _last_seq.
+    assert (
+        assembler.push(
+            payload=b"\x65\x88",
+            sequence_number=9,
+            timestamp_90khz=6000,
+            marker=True,
+            dd=DependencyDescriptor(False, True, False, 0),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    completed = assembler.push(
+        payload=b"\x65\x88\x80",
+        sequence_number=11,
+        timestamp_90khz=9000,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 1),
+        codec="h264",
+        received_at=t0,
+        generation=1,
+    )
+    assert completed is not None
+    assert completed.frame_number == 1
+
+    # Start keyframe with SPS, then start an FU-A IDR fragment that never ends before end_of_frame.
+    assert (
+        assembler.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=12,
+            timestamp_90khz=12000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 2),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    assert (
+        assembler.push(
+            payload=bytes([0x60 | 28, 0x80 | 5, 0xAA]),
+            sequence_number=13,
+            timestamp_90khz=12000,
+            marker=True,
+            dd=DependencyDescriptor(False, True, True, 2),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    assert assembler.discarded > 0
+
+
+def test_install_rtp_receiver_observes_rebound_codec_and_rtx_maps() -> None:
+    async def scenario() -> None:
+        delivered: list[EncodedFrame] = []
+        client = KeepPeekClient(
+            base_url="http://127.0.0.1:8080",
+            source_id="127.0.0.1",
+            stream="sub",
+            access_key="test-access-key",
+            frame_handler=delivered.append,
+            generation=1,
+        )
+        try:
+            receiver = cast(Any, client._video_transceiver.receiver)
+            # Simulate aiortc < receive(): empty dicts before negotiation finishes.
+            receiver._RTCRtpReceiver__codecs = {}
+            receiver._RTCRtpReceiver__rtx_ssrc = {}
+
+            async def noop_handle(_packet: RtpPacket, _arrival_time_ms: int) -> None:
+                return
+
+            receiver._handle_rtp_packet = noop_handle
+            client._active_variant_id = "sub"
+            client._install_rtp_receiver(client._video_transceiver.mid, "h264")
+
+            # Simulate aiortc 1.17+ RTCRtpReceiver.receive() replacing __codecs and __rtx_ssrc.
+            h264_codec = RTCRtpCodecParameters(
+                mimeType="video/H264", clockRate=90000, payloadType=101
+            )
+            rtx_codec = RTCRtpCodecParameters(
+                mimeType="video/rtx",
+                clockRate=90000,
+                payloadType=102,
+                parameters={"apt": 101},
+            )
+            receiver._RTCRtpReceiver__codecs = {101: h264_codec, 102: rtx_codec}
+            receiver._RTCRtpReceiver__rtx_ssrc = {2222: 1111}
+
+            direct = RtpPacket(
+                payload_type=101,
+                sequence_number=1,
+                timestamp=90000,
+                ssrc=1111,
+                marker=1,
+                payload=b"\x65" + b"\x01" * 16,
+            )
+            direct.extensions = HeaderExtensions()
+            cast(Any, direct.extensions).dependency_descriptor = DependencyDescriptor(
+                start_of_frame=True,
+                end_of_frame=True,
+                is_keyframe=True,
+                frame_number=0,
+            )
+            await receiver._handle_rtp_packet(direct, 100)
+
+            retransmitted = RtpPacket(
+                payload_type=102,
+                sequence_number=50,
+                timestamp=180000,
+                ssrc=2222,
+                marker=1,
+                payload=struct.pack("!H", 2) + b"\x41" + b"\x02" * 16,
+            )
+            retransmitted.extensions = HeaderExtensions()
+            cast(Any, retransmitted.extensions).dependency_descriptor = DependencyDescriptor(
+                start_of_frame=True,
+                end_of_frame=True,
+                is_keyframe=False,
+                frame_number=1,
+            )
+            await receiver._handle_rtp_packet(retransmitted, 200)
+
+            assert len(delivered) == 2
+            assert delivered[0].key_frame is True
+            assert delivered[0].frame_number == 0
+            assert delivered[1].key_frame is False
+            assert delivered[1].frame_number == 1
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_exact_stream_waits_for_matching_active_variant_and_keyframe() -> None:
+    async def scenario() -> None:
+        delivered: list[EncodedFrame] = []
+        client = KeepPeekClient(
+            base_url="http://127.0.0.1:8080",
+            source_id="127.0.0.1",
+            stream="main",
+            access_key="test-access-key",
+            frame_handler=delivered.append,
+            generation=1,
+        )
+        try:
+            receiver = cast(Any, client._video_transceiver.receiver)
+
+            async def noop_handle(_packet: RtpPacket, _arrival_time_ms: int) -> None:
+                return
+
+            receiver._handle_rtp_packet = noop_handle
+            h264_codec = RTCRtpCodecParameters(
+                mimeType="video/H264", clockRate=90000, payloadType=101
+            )
+            receiver._RTCRtpReceiver__codecs = {101: h264_codec}
+            receiver._RTCRtpReceiver__rtx_ssrc = {}
+            client._active_variant_id = "sub"
+            client._awaiting_variant_keyframe = True
+            client._install_rtp_receiver(client._video_transceiver.mid, "h264")
+
+            def make_pkt(seq: int, ts: int, nalu: bytes, is_key: bool, fn: int) -> RtpPacket:
+                pkt = RtpPacket(
+                    payload_type=101,
+                    sequence_number=seq,
+                    timestamp=ts,
+                    ssrc=1111,
+                    marker=1,
+                    payload=nalu + b"\x01" * 16,
+                )
+                pkt.extensions = HeaderExtensions()
+                cast(Any, pkt.extensions).dependency_descriptor = DependencyDescriptor(
+                    start_of_frame=True,
+                    end_of_frame=True,
+                    is_keyframe=is_key,
+                    frame_number=fn,
+                )
+                return pkt
+
+            # Startup frame while active_variant_id == "sub" is dropped.
+            await receiver._handle_rtp_packet(make_pkt(1, 90000, b"\x65", True, 0), 100)
+            assert delivered == []
+
+            # Server promotes subscription to "main".
+            envelope = pb.ControlEnvelope(
+                notification=pb.Notification(
+                    subscription_stream_state=pb.SubscriptionStreamState(
+                        subscription_id="object-detector-input",
+                        active_variant_id="main",
+                    )
+                )
+            )
+            client._on_control_message(envelope.SerializeToString())
+            assert client._active_variant_id == "main"
+
+            # Trailing P-frame is dropped while awaiting the promoted variant's keyframe.
+            await receiver._handle_rtp_packet(make_pkt(2, 93000, b"\x41", False, 1), 133)
+            assert delivered == []
+
+            # First keyframe on "main" is delivered cleanly.
+            await receiver._handle_rtp_packet(make_pkt(3, 96000, b"\x65", True, 2), 166)
+            assert len(delivered) == 1
+            assert delivered[0].key_frame is True
+            assert delivered[0].frame_number == 2
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_register_aiortc_video_extensions_includes_h264_profiles_and_h265() -> None:
+    register_aiortc_video_extensions()
+    register_aiortc_video_extensions()
+    video_codecs = aiortc_codecs.CODECS["video"]
+    payload_types = [codec.payloadType for codec in video_codecs]
+    assert len(payload_types) == len(set(payload_types))
+    assert any(codec.mimeType.casefold() == "video/h265" for codec in video_codecs)
+    h264_profiles = {
+        str(codec.parameters.get("profile-level-id", ""))[:4].casefold()
+        for codec in video_codecs
+        if codec.mimeType.casefold() == "video/h264"
+    }
+    assert {"4200", "42e0", "6400", "640c", "4d00"}.issubset(h264_profiles)
+    assert any(ext.uri == DD_EXTENSION_URI for ext in aiortc_codecs.HEADER_EXTENSIONS["video"])

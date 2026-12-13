@@ -51,15 +51,8 @@ import { durationFromMs, timestampDate, timestampFromDate } from '@bufbuild/prot
 import {
 	ApiRequestError,
 	applyCookieConfigurationArchive,
-	createReportingGrant as createAuthenticatedReportingGrant,
 	createSession,
-	deleteSession,
-	fetchLogSnapshot as fetchAuthenticatedLogSnapshot,
-	fetchLogStream as fetchAuthenticatedLogStream,
-	fetchMetricsSnapshot as fetchAuthenticatedMetricsSnapshot,
-	fetchRecordingCoverage as fetchAuthenticatedRecordingCoverage,
-	fetchReportingStatus as fetchAuthenticatedReportingStatus,
-	recordReportingAudit as recordAuthenticatedReportingAudit
+	deleteSession
 } from './api';
 import type { HttpCredential } from './api';
 import { ExternalAuthentication, authenticationError } from './external-authentication.svelte';
@@ -100,7 +93,13 @@ import {
 	type CloudNotificationTestResult
 } from './control-client-cloud-notifications';
 import { removeKnownCamera, replaceKnownCamera } from './camera-inventory';
-import { SystemControlClient, healthProfile, numeric } from './control-client-system';
+import {
+	SystemControlClient,
+	healthProfile,
+	logBufferStats,
+	numeric
+} from './control-client-system';
+import type { LogStreamEvent, LogStreamHandle } from './server-log-stream';
 import { ConfigurationControlClient } from './control-client-configuration';
 import { ControlClientStateStore } from './control-client-state-store';
 import {
@@ -148,6 +147,7 @@ import {
 	ControlEnvelopeSchema,
 	CreateAccessCredentialSchema,
 	CreateExportJobSchema,
+	CreateReportingGrantSchema,
 	DataChannelKind,
 	DiscoverCamerasSchema,
 	DoorbellAutoReplySchema,
@@ -176,13 +176,20 @@ import {
 	GetChimeSettingsSchema,
 	GetDoorbellSettingsSchema,
 	GetExportJobSchema,
+	GetLogSnapshotSchema,
+	GetMetricsSchema,
 	GetMotionDetectionSchema,
+	GetRecordingCoverageSchema,
+	GetReportingStatusSchema,
 	HardwiredChimeType,
+	HealthCommandSchema,
 	ListAccessAuditSchema,
 	ListAccessCredentialsSchema,
 	ListAccessSessionsSchema,
 	ListExportJobsSchema,
+	LoggingCommandSchema,
 	MessageSchema,
+	NotificationRuleConflictErrorSchema,
 	OpenStoredMediaSchema,
 	OptionalStringUpdateSchema,
 	OptionalUint32UpdateSchema,
@@ -196,8 +203,16 @@ import {
 	QueryStoredMediaTimelineSchema,
 	RebuildActivityAnalyticsSchema,
 	RecordedAudioPreviewSchema,
+	RecordingCoverageCommandSchema,
+	RecordReportingAuditSchema,
 	RefillStoredMediaSchema,
 	RemoveCameraConfigurationSchema,
+	ReportingArtifactDescriptorSchema,
+	ReportingArtifactsSchema,
+	ReportingAuditEventKind,
+	ReportingAuditMode,
+	ReportingCommandSchema,
+	ReportingManifestSchema,
 	RequestSchema,
 	RetryExportJobSchema,
 	RevokeAccessCredentialSchema,
@@ -218,6 +233,7 @@ import {
 	StoredMediaObjectRepresentation,
 	StoredMediaStatus,
 	SubscribeEventsSchema,
+	SubscribeLogsSchema,
 	CancelTimelapseSamplesSchema,
 	ExportArtifactKind,
 	FetchTimelapseSamplesSchema,
@@ -225,6 +241,7 @@ import {
 	TimelapseExportOptionsSchema,
 	TimelapseGapReason as ProtoTimelapseGapReason,
 	TimelapseOutputPreviewSchema,
+	UnsubscribeLogsSchema,
 	UnsubscribeSchema,
 	UpdateCameraConfigurationSchema,
 	type AccessAuditEvent as ProtoAccessAuditEvent,
@@ -232,6 +249,7 @@ import {
 	type AccessSession as ProtoAccessSession,
 	type ActivityAnalyticsChunk,
 	type ActivityAnalyticsError,
+	type CameraSnapshotChunk,
 	type ChimeSettingsResult,
 	type DoorbellSettingsResult,
 	type Event as ProtoEvent,
@@ -239,8 +257,13 @@ import {
 	type EventSearchMediaObject as ProtoEventSearchMediaObject,
 	type EventSearchMediaChunk,
 	type ExportJob as ProtoExportJob,
+	type LogEntry as ProtoLogEntry,
+	type LogSnapshotResult as ProtoLogSnapshotResult,
+	type LogStreamEvent as ProtoLogStreamEvent,
 	type MotionDetectionResult,
 	type QueryEvents,
+	type RecordingCoverageResult as ProtoRecordingCoverageResult,
+	type ReportingManifest as ProtoReportingManifest,
 	type Request,
 	type Error as ControlError,
 	type Response as ControlResponse,
@@ -295,6 +318,8 @@ import type {
 	ConfigurationTemplateImportPreview,
 	DiscoveredCameraSettings,
 	EventImageAvailability as EventImageAvailabilityState,
+	LogLevel,
+	LogSnapshot,
 	LoggingSettings,
 	MotionDetection,
 	RecordingEvent,
@@ -302,11 +327,16 @@ import type {
 	RecordingEventsResponse,
 	RecordingCoverageQuery,
 	RecordingCoverageResponse,
+	RecordingCoverageState,
+	RecordingGapCause,
 	RecordingSegment,
+	RecordingWriterState,
 	RecordingsResponse,
 	ReportingAuditPayload,
+	ReportingStatus,
 	SanitizedConfig,
 	ServerHealthResponse,
+	ServerLogEntry,
 	SettingsConfigUpdate,
 	SettingsConfigUpdateResponse
 } from './types';
@@ -623,6 +653,31 @@ type TimelineAttachmentAccumulator = ChunkAccumulator & {
 	byteCount: number;
 };
 
+type SnapshotTransferPending = {
+	transferId: string;
+	contentType: string | null;
+	width: number;
+	height: number;
+	capturedAtMs: number;
+	cached: boolean;
+	totalBytes: number | null;
+	receivedBytes: number;
+	expectedChunks: number | null;
+	chunks: Array<Uint8Array | undefined>;
+	failedMessage: string | null;
+	resolve:
+		| ((snapshot: {
+				dataUrl: string;
+				width: number;
+				height: number;
+				capturedAtMs: number;
+				cached: boolean;
+		  }) => void)
+		| null;
+	reject: ((error: Error) => void) | null;
+	timeout: ReturnType<typeof setTimeout>;
+};
+
 type CapabilityWaiter = {
 	resolve: (capabilities: ServerCapabilities) => void;
 	reject: (error: Error) => void;
@@ -669,8 +724,13 @@ export class ControlClient {
 	#eventMediaPending = new Map<string, EventMediaPending>();
 	#playbacks = new Map<string, StoredMediaPlayback>();
 	#exportDownloads = new Map<string, ExportDownloadPending>();
+	#snapshotTransfers = new Map<string, SnapshotTransferPending>();
 	#timelapseTransfers = new Map<string, TimelapseTransferPending>();
 	#eventSubscriptions = new Map<string, EventSubscriptionEntry>();
+	#logStreamSubscription: {
+		onEvent: (event: LogStreamEvent) => void;
+		onInterrupted: () => void;
+	} | null = null;
 	#nextStoredId = 1;
 	#nextEventSubscriptionId = 1;
 	#serverCapabilities: ServerCapabilities | null = null;
@@ -807,9 +867,7 @@ export class ControlClient {
 		(command) => this.request(command),
 		() => this.eventWorkflowIdentity()
 	);
-	#backups = new BackupHttpClient(() =>
-		typeof this.#accessKey === 'string' ? this.#accessKey : null
-	);
+	#backups = new BackupHttpClient(() => this.#accessKey ?? null);
 	#system = new SystemControlClient(
 		(command, signal) => this.request(command, controlTimeoutMs, { signal }),
 		(event) => recordingEvent(event, new Map<string, ChunkAccumulator>(), () => {})
@@ -1048,49 +1106,106 @@ export class ControlClient {
 		return deleteSession(sessionId, this.#accessKey, options);
 	}
 
-	async getLogSnapshot(signal?: AbortSignal) {
-		return this.diagnosticsSnapshot(fetchAuthenticatedLogSnapshot, signal);
+	async getLogSnapshot(signal?: AbortSignal): Promise<LogSnapshot> {
+		const command = create(LoggingCommandSchema, {
+			action: { case: 'getSnapshot', value: create(GetLogSnapshotSchema) }
+		});
+		const result = await this.request(
+			{ case: 'loggingCommand', value: command },
+			controlTimeoutMs,
+			signal
+		);
+		if (result.case !== 'logSnapshotResult') {
+			throw new Error('Server returned an unexpected log snapshot response.');
+		}
+		return logSnapshotFromProto(result.value);
 	}
 
 	async getMetricsSnapshot(signal?: AbortSignal): Promise<string> {
-		return this.diagnosticsSnapshot(fetchAuthenticatedMetricsSnapshot, signal);
-	}
-
-	async getReportingStatus(signal?: AbortSignal) {
-		return this.diagnosticsSnapshot(fetchAuthenticatedReportingStatus, signal);
-	}
-
-	async createReportingGrant(idempotencyKey: string, manifest: unknown, signal?: AbortSignal) {
-		return this.diagnosticsSnapshot(
-			(credential, activeSignal) =>
-				createAuthenticatedReportingGrant(idempotencyKey, manifest, credential, activeSignal),
+		const command = create(HealthCommandSchema, {
+			action: { case: 'getMetrics', value: create(GetMetricsSchema) }
+		});
+		const result = await this.request(
+			{ case: 'healthCommand', value: command },
+			controlTimeoutMs,
 			signal
 		);
+		if (result.case !== 'metricsSnapshotResult') {
+			throw new Error('Server returned an unexpected metrics response.');
+		}
+		return result.value.prometheusText;
+	}
+
+	async getReportingStatus(signal?: AbortSignal): Promise<ReportingStatus> {
+		const command = create(ReportingCommandSchema, {
+			action: { case: 'getStatus', value: create(GetReportingStatusSchema) }
+		});
+		const result = await this.request(
+			{ case: 'reportingCommand', value: command },
+			controlTimeoutMs,
+			signal
+		);
+		if (result.case !== 'reportingResult' || result.value.result.case !== 'status') {
+			throw new Error('Server returned an unexpected reporting status.');
+		}
+		const status = result.value.result.value;
+		return status.configured
+			? {
+					configured: true,
+					...(status.origin !== undefined ? { origin: status.origin } : {}),
+					...(status.retentionDays !== undefined ? { retention_days: status.retentionDays } : {})
+				}
+			: { configured: false };
+	}
+
+	async createReportingGrant(
+		idempotencyKey: string,
+		manifest: unknown,
+		signal?: AbortSignal
+	): Promise<{ id: string; token: string }> {
+		const command = create(ReportingCommandSchema, {
+			action: {
+				case: 'createGrant',
+				value: create(CreateReportingGrantSchema, {
+					idempotencyKey,
+					manifest: protoReportingManifest(manifest)
+				})
+			}
+		});
+		const result = await this.request(
+			{ case: 'reportingCommand', value: command },
+			controlTimeoutMs,
+			signal
+		);
+		if (result.case !== 'reportingResult' || result.value.result.case !== 'grant') {
+			throw new Error('Server returned an unexpected reporting grant.');
+		}
+		return { id: result.value.result.value.id, token: result.value.result.value.grant };
 	}
 
 	async recordReportingAudit(payload: ReportingAuditPayload, signal?: AbortSignal): Promise<void> {
-		await recordAuthenticatedReportingAudit(payload, this.#accessKey, signal);
-	}
-
-	private async diagnosticsSnapshot<T>(
-		read: (credential: HttpCredential, signal?: AbortSignal) => Promise<T>,
-		signal?: AbortSignal
-	): Promise<T> {
-		const generation = this.#accessState.generation;
-		const credential = this.#accessKey;
-		try {
-			return await read(credential, signal);
-		} catch (error) {
-			if (
-				!signal?.aborted &&
-				generation === this.#accessState.generation &&
-				credential === this.#accessKey &&
-				error instanceof ApiRequestError &&
-				(error.status === 401 || error.status === 403)
-			) {
-				this.publishConnectionError(error);
+		const command = create(ReportingCommandSchema, {
+			action: {
+				case: 'recordAudit',
+				value: create(RecordReportingAuditSchema, {
+					event: protoReportingAuditEvent(payload.event),
+					mode:
+						payload.mode === 'screen'
+							? ReportingAuditMode.SCREEN
+							: payload.mode === 'logs_only'
+								? ReportingAuditMode.LOGS_ONLY
+								: ReportingAuditMode.UNSPECIFIED,
+					...(payload.report_id !== undefined ? { reportId: payload.report_id } : {})
+				})
 			}
-			throw error;
+		});
+		const result = await this.request(
+			{ case: 'reportingCommand', value: command },
+			controlTimeoutMs,
+			signal
+		);
+		if (result.case !== 'reportingResult' || result.value.result.case !== 'audit') {
+			throw new Error('Server returned an unexpected reporting audit response.');
 		}
 	}
 
@@ -1126,10 +1241,39 @@ export class ControlClient {
 		query: RecordingCoverageQuery = {},
 		signal?: AbortSignal
 	): Promise<RecordingCoverageResponse> {
-		return this.authenticatedHttp(
-			() => fetchAuthenticatedRecordingCoverage(query, this.#accessKey, signal),
-			[400, 409]
+		const requestPayload =
+			query.pageToken !== undefined
+				? create(GetRecordingCoverageSchema, { pageToken: query.pageToken })
+				: create(GetRecordingCoverageSchema, {
+						...(query.startMs !== undefined ? { startMs: BigInt(query.startMs) } : {}),
+						...(query.endMs !== undefined ? { endMs: BigInt(query.endMs) } : {}),
+						...(query.minimumGapMs !== undefined
+							? { minimumGapMs: BigInt(query.minimumGapMs) }
+							: {}),
+						...(query.minimumCameraGapMs !== undefined
+							? { minimumCameraGapMs: BigInt(query.minimumCameraGapMs) }
+							: {}),
+						...(query.pageSize !== undefined ? { pageSize: query.pageSize } : {}),
+						...(query.search ? { search: query.search } : {}),
+						...(query.state ? { state: query.state } : {}),
+						...(query.stream ? { stream: query.stream } : {}),
+						...(query.group ? { group: query.group } : {})
+					});
+		const command = create(RecordingCoverageCommandSchema, {
+			action: {
+				case: 'get',
+				value: requestPayload
+			}
+		});
+		const result = await this.request(
+			{ case: 'recordingCoverageCommand', value: command },
+			controlTimeoutMs,
+			signal
 		);
+		if (result.case !== 'recordingCoverageResult') {
+			throw new Error('Server returned an unexpected recording coverage response.');
+		}
+		return recordingCoverageFromProto(result.value);
 	}
 
 	async exportConfiguration(signal?: AbortSignal) {
@@ -1146,8 +1290,54 @@ export class ControlClient {
 		);
 	}
 
-	async openLogStream(url: string, signal: AbortSignal): Promise<Response> {
-		return this.authenticatedHttp(() => fetchAuthenticatedLogStream(url, this.#accessKey, signal));
+	async subscribeLogs(
+		options: { afterSequence?: number; tail?: number; signal?: AbortSignal },
+		onEvent: (event: LogStreamEvent) => void,
+		onInterrupted: () => void
+	): Promise<LogStreamHandle> {
+		const previous = this.#logStreamSubscription;
+		this.#logStreamSubscription = { onEvent, onInterrupted };
+		if (previous) previous.onInterrupted();
+		try {
+			const command = create(LoggingCommandSchema, {
+				action: {
+					case: 'subscribeLogs',
+					value: create(SubscribeLogsSchema, {
+						...(options.afterSequence !== undefined
+							? { afterSequence: BigInt(options.afterSequence) }
+							: {}),
+						tail: options.tail ?? 200
+					})
+				}
+			});
+			const result = await this.request(
+				{ case: 'loggingCommand', value: command },
+				controlTimeoutMs,
+				options.signal
+			);
+			if (result.case !== 'subscribeLogsResult') {
+				throw new Error('Server returned an unexpected log subscription response.');
+			}
+			const subscription = this.#logStreamSubscription;
+			return {
+				replayTruncated: result.value.replayTruncated,
+				unsubscribe: async () => {
+					if (this.#logStreamSubscription !== subscription) {
+						return;
+					}
+					this.#logStreamSubscription = null;
+					const unsub = create(LoggingCommandSchema, {
+						action: { case: 'unsubscribeLogs', value: create(UnsubscribeLogsSchema) }
+					});
+					await this.request({ case: 'loggingCommand', value: unsub }).catch(() => undefined);
+				}
+			};
+		} catch (error) {
+			if (this.#logStreamSubscription?.onEvent === onEvent) {
+				this.#logStreamSubscription = null;
+			}
+			throw error;
+		}
 	}
 
 	releaseObjectUrl(url: string): void {
@@ -2296,7 +2486,11 @@ export class ControlClient {
 		const command = create(CameraControlCommandSchema, {
 			action: {
 				case: 'getSnapshot',
-				value: create(GetCameraSnapshotSchema, { sourceId, maxDimension })
+				value: create(GetCameraSnapshotSchema, {
+					sourceId,
+					maxDimension,
+					allowDataChannelChunking: true
+				})
 			}
 		});
 		const result = await this.request({ case: 'cameraControlCommand', value: command });
@@ -2312,13 +2506,74 @@ export class ControlClient {
 		) {
 			throw new Error('Server returned an unsupported camera snapshot content type.');
 		}
-		return {
-			dataUrl: `data:${contentType};base64,${encodeBytesToBase64(result.value.payload)}`,
-			width: result.value.width,
-			height: result.value.height,
-			capturedAtMs: numeric(result.value.capturedAtMs),
-			cached: result.value.cached
-		};
+		const transferId = result.value.transferId?.trim();
+		if (!transferId) {
+			return {
+				dataUrl: `data:${contentType};base64,${encodeBytesToBase64(result.value.payload)}`,
+				width: result.value.width,
+				height: result.value.height,
+				capturedAtMs: numeric(result.value.capturedAtMs),
+				cached: result.value.cached
+			};
+		}
+		const chunkCount = result.value.chunkCount ?? 0;
+		const totalBytes =
+			result.value.totalBytes === undefined ? null : numeric(result.value.totalBytes);
+		if (chunkCount <= 0 || chunkCount > 256) {
+			this.failSnapshotTransfer(transferId, 'Camera snapshot chunk count was invalid.');
+			throw new Error('Camera snapshot chunk count was invalid.');
+		}
+		return await new Promise((resolve, reject) => {
+			let pending = this.#snapshotTransfers.get(transferId);
+			if (!pending) {
+				if (this.#snapshotTransfers.size >= 64) {
+					reject(new Error('Too many concurrent camera snapshot transfers.'));
+					return;
+				}
+				const timeout = setTimeout(() => {
+					this.failSnapshotTransfer(transferId, 'Camera snapshot transfer timed out.');
+				}, 30_000);
+				pending = {
+					transferId,
+					contentType,
+					width: result.value.width,
+					height: result.value.height,
+					capturedAtMs: numeric(result.value.capturedAtMs),
+					cached: result.value.cached,
+					totalBytes,
+					receivedBytes: 0,
+					expectedChunks: chunkCount,
+					chunks: Array.from<Uint8Array | undefined>({ length: chunkCount }),
+					failedMessage: null,
+					resolve,
+					reject,
+					timeout
+				};
+				this.#snapshotTransfers.set(transferId, pending);
+			} else if (pending.failedMessage !== null) {
+				const message = pending.failedMessage;
+				this.#snapshotTransfers.delete(transferId);
+				clearTimeout(pending.timeout);
+				reject(new Error(message));
+				return;
+			} else {
+				if (pending.expectedChunks !== null && pending.expectedChunks !== chunkCount) {
+					this.failSnapshotTransfer(transferId, 'Camera snapshot chunk count mismatched.');
+					reject(new Error('Camera snapshot chunk count mismatched.'));
+					return;
+				}
+				pending.contentType = contentType;
+				pending.width = result.value.width;
+				pending.height = result.value.height;
+				pending.capturedAtMs = numeric(result.value.capturedAtMs);
+				pending.cached = result.value.cached;
+				pending.totalBytes = totalBytes;
+				pending.expectedChunks = chunkCount;
+				pending.resolve = resolve;
+				pending.reject = reject;
+			}
+			this.tryFinishSnapshotTransfer(transferId);
+		});
 	}
 
 	async movePtz(
@@ -3618,6 +3873,13 @@ export class ControlClient {
 			if (envelope.message.value.event.case === 'stateStoreWatchClosed') {
 				void this.#stateStore.handleWatchClosed(envelope.message.value.event.value);
 			}
+			if (envelope.message.value.event.case === 'logStreamEvent') {
+				const subscription = this.#logStreamSubscription;
+				if (subscription) {
+					const mapped = mapProtoLogStreamEvent(envelope.message.value.event.value);
+					if (mapped) subscription.onEvent(mapped);
+				}
+			}
 			return;
 		}
 		if (envelope.message.case !== 'response') return;
@@ -3669,6 +3931,11 @@ export class ControlClient {
 		if (message.message.case === 'export') {
 			const exportMessage = message.message.value.message;
 			if (exportMessage.case === 'fileChunk') this.receiveExportChunk(exportMessage.value);
+			return;
+		}
+		if (message.message.case === 'cameraSnapshot') {
+			const snapshotMessage = message.message.value.message;
+			if (snapshotMessage.case === 'chunk') this.receiveSnapshotChunk(snapshotMessage.value);
 			return;
 		}
 		if (message.message.case !== 'storedMedia') return;
@@ -3852,6 +4119,105 @@ export class ControlClient {
 		if (!pending) return;
 		this.#exportDownloads.delete(jobId);
 		clearTimeout(pending.timeout);
+		pending.reject(new Error(message));
+	}
+
+	private receiveSnapshotChunk(chunk: CameraSnapshotChunk): void {
+		if (
+			!chunk.transferId ||
+			chunk.chunkCount === 0 ||
+			chunk.chunkCount > 256 ||
+			chunk.chunkIndex >= chunk.chunkCount
+		) {
+			return;
+		}
+		let pending = this.#snapshotTransfers.get(chunk.transferId);
+		if (!pending) {
+			if (this.#snapshotTransfers.size >= 64) return;
+			const timeout = setTimeout(() => {
+				this.failSnapshotTransfer(chunk.transferId, 'Camera snapshot transfer timed out.');
+			}, 30_000);
+			pending = {
+				transferId: chunk.transferId,
+				contentType: null,
+				width: 0,
+				height: 0,
+				capturedAtMs: 0,
+				cached: false,
+				totalBytes: null,
+				receivedBytes: 0,
+				expectedChunks: chunk.chunkCount,
+				chunks: Array.from<Uint8Array | undefined>({ length: chunk.chunkCount }),
+				failedMessage: null,
+				resolve: null,
+				reject: null,
+				timeout
+			};
+			this.#snapshotTransfers.set(chunk.transferId, pending);
+		} else if (pending.failedMessage !== null) {
+			return;
+		} else if (pending.expectedChunks !== null && pending.expectedChunks !== chunk.chunkCount) {
+			this.failSnapshotTransfer(chunk.transferId, 'Camera snapshot chunks were inconsistent.');
+			return;
+		}
+		const prevLen = pending.chunks[chunk.chunkIndex]?.byteLength ?? 0;
+		const nextBytes = pending.receivedBytes - prevLen + chunk.payload.byteLength;
+		if (nextBytes > 1_048_576) {
+			this.failSnapshotTransfer(
+				chunk.transferId,
+				'Camera snapshot transfer exceeded the 1 MiB chunk budget.'
+			);
+			return;
+		}
+		pending.receivedBytes = nextBytes;
+		pending.chunks[chunk.chunkIndex] = new Uint8Array(chunk.payload);
+		this.tryFinishSnapshotTransfer(chunk.transferId);
+	}
+
+	private tryFinishSnapshotTransfer(transferId: string): void {
+		const pending = this.#snapshotTransfers.get(transferId);
+		if (
+			!pending?.resolve ||
+			!pending.contentType ||
+			pending.expectedChunks === null ||
+			pending.chunks.length !== pending.expectedChunks ||
+			!pending.chunks.every((part) => part !== undefined)
+		) {
+			return;
+		}
+		const payload = concatenateChunks(pending.chunks);
+		if (pending.totalBytes !== null && payload.byteLength !== pending.totalBytes) {
+			this.failSnapshotTransfer(transferId, 'Camera snapshot size did not match header.');
+			return;
+		}
+		this.#snapshotTransfers.delete(transferId);
+		clearTimeout(pending.timeout);
+		pending.resolve({
+			dataUrl: `data:${pending.contentType};base64,${encodeBytesToBase64(payload)}`,
+			width: pending.width,
+			height: pending.height,
+			capturedAtMs: pending.capturedAtMs,
+			cached: pending.cached
+		});
+	}
+
+	private failSnapshotTransfer(transferId: string, message: string): void {
+		const pending = this.#snapshotTransfers.get(transferId);
+		if (!pending) return;
+		clearTimeout(pending.timeout);
+		if (!pending.reject) {
+			// Retain a short-lived failure tombstone so late response binding rejects immediately.
+			pending.failedMessage = message;
+			pending.chunks = [];
+			pending.receivedBytes = 0;
+			pending.timeout = setTimeout(() => {
+				if (this.#snapshotTransfers.get(transferId) === pending) {
+					this.#snapshotTransfers.delete(transferId);
+				}
+			}, 5_000);
+			return;
+		}
+		this.#snapshotTransfers.delete(transferId);
 		pending.reject(new Error(message));
 	}
 
@@ -4142,6 +4508,8 @@ export class ControlClient {
 		}
 		this.#timelapseTransfers.clear();
 		for (const [jobId] of this.#exportDownloads) this.failExportDownload(jobId, message);
+		for (const [transferId] of this.#snapshotTransfers)
+			this.failSnapshotTransfer(transferId, message);
 		for (const playback of this.#playbacks.values()) playback.fail(message);
 	}
 
@@ -4270,6 +4638,9 @@ export class ControlClient {
 		}
 		this.#capabilityWaiters = [];
 		this.failData('WebRTC control connection closed.');
+		const logStreamSub = this.#logStreamSubscription;
+		this.#logStreamSubscription = null;
+		if (logStreamSub) logStreamSub.onInterrupted();
 		for (const playback of this.#playbacks.values()) playback.dispose();
 		this.#playbacks.clear();
 		if (revokeObjectUrls) {
@@ -5457,6 +5828,10 @@ function waitForEventSearchSlot(delayMs: number, signal?: AbortSignal): Promise<
 
 function controlResponseError(command: Request['command'], error: ControlError): Error {
 	// The existing recorder uses REJECTED for both an occupied search slot and a duplicate ID.
+	if (command.case === 'recordingCoverageCommand' && error.code === ErrorCode.REJECTED) {
+		const status = /token|expired|stale|changed|revision/i.test(error.message) ? 409 : 403;
+		return new ApiRequestError(status, error.message);
+	}
 	if (
 		command.case === 'eventSearchCommand' &&
 		command.value.action.case === 'query' &&
@@ -5472,23 +5847,17 @@ function controlResponseError(command: Request['command'], error: ControlError):
 	const workflowError = decodeEventWorkflowError(error);
 	if (workflowError) return workflowError;
 	const conflict = error.details.find(
-		(detail) => detail.typeUrl === 'type.keeppeek.dev/notification-rule-conflict.v1'
+		(detail) =>
+			detail.typeUrl === 'type.googleapis.com/keeppeek.webrtc.v1.NotificationRuleConflictError'
 	);
 	if (conflict) {
 		try {
-			const detail: unknown = JSON.parse(new TextDecoder().decode(conflict.value));
-			if (
-				detail &&
-				typeof detail === 'object' &&
-				'active_revision' in detail &&
-				'draft_revision' in detail
-			) {
-				return new NotificationConflictError(
-					error.message,
-					BigInt(String(detail.active_revision)),
-					BigInt(String(detail.draft_revision))
-				);
-			}
+			const detail = fromBinary(NotificationRuleConflictErrorSchema, conflict.value);
+			return new NotificationConflictError(
+				error.message,
+				detail.activeRevision,
+				detail.draftRevision
+			);
 		} catch {
 			// A malformed optional detail falls back to the recorder's error message.
 		}
@@ -6277,5 +6646,235 @@ function liveEventFromProto(event: ProtoEvent): LiveEventNotification | null {
 			Boolean(event.canonicalAttachmentId) ||
 			event.attachments.some((attachment) => attachment.contentType.startsWith('image/')),
 		subscriptionId
+	};
+}
+
+function logEntryFromProto(entry: ProtoLogEntry): ServerLogEntry {
+	return {
+		sequence: numeric(entry.sequence),
+		timestamp_ms: numeric(entry.timestampMs),
+		level: (entry.level as LogLevel) || 'info',
+		target: entry.target,
+		message: entry.message,
+		fields: (entry.fields as Record<string, unknown> | undefined) ?? {},
+		...(entry.file !== undefined ? { file: entry.file } : {}),
+		...(entry.line !== undefined ? { line: entry.line } : {})
+	};
+}
+
+function logSnapshotFromProto(snapshot: ProtoLogSnapshotResult): LogSnapshot {
+	if (!snapshot.stats) {
+		throw new Error('Server returned a log snapshot without buffer statistics.');
+	}
+	return {
+		entries: snapshot.entries.map(logEntryFromProto),
+		oldest_sequence:
+			snapshot.oldestSequence === undefined ? null : numeric(snapshot.oldestSequence),
+		newest_sequence:
+			snapshot.newestSequence === undefined ? null : numeric(snapshot.newestSequence),
+		truncated: snapshot.truncated,
+		stats: logBufferStats(snapshot.stats),
+		...(snapshot.generation !== undefined ? { generation: snapshot.generation } : {})
+	};
+}
+
+function mapProtoLogStreamEvent(event: ProtoLogStreamEvent): LogStreamEvent | null {
+	switch (event.event.case) {
+		case 'entry':
+			return { type: 'entry', entry: logEntryFromProto(event.event.value) };
+		case 'gap':
+			return { type: 'gap', dropped: numeric(event.event.value.dropped) };
+		case 'replayTruncated':
+			return { type: 'replay-truncated' };
+		default:
+			return null;
+	}
+}
+
+function protoReportingAuditEvent(event: ReportingAuditPayload['event']): ReportingAuditEventKind {
+	switch (event) {
+		case 'start':
+			return ReportingAuditEventKind.START;
+		case 'cancel':
+			return ReportingAuditEventKind.CANCEL;
+		case 'local_download':
+			return ReportingAuditEventKind.LOCAL_DOWNLOAD;
+		case 'complete':
+			return ReportingAuditEventKind.COMPLETE;
+		case 'failed':
+			return ReportingAuditEventKind.FAILED;
+	}
+}
+
+function protoReportingManifest(raw: unknown): ProtoReportingManifest {
+	if (!raw || typeof raw !== 'object') {
+		throw new Error('Reporting manifest must be an object.');
+	}
+	const manifest = raw as {
+		version?: number;
+		title?: string;
+		description?: string;
+		reproduction?: string;
+		expected?: string;
+		actual?: string;
+		evidenceWarnings?: string[];
+		artifacts?: {
+			diagnostics?: { type?: string; bytes?: number };
+			screen?: { type?: string; bytes?: number };
+		};
+	};
+	const diagnostics = manifest.artifacts?.diagnostics;
+	if (
+		!diagnostics ||
+		typeof diagnostics.type !== 'string' ||
+		typeof diagnostics.bytes !== 'number'
+	) {
+		throw new Error('Reporting manifest diagnostics descriptor is required.');
+	}
+	return create(ReportingManifestSchema, {
+		version: manifest.version ?? 1,
+		title: manifest.title ?? '',
+		description: manifest.description ?? '',
+		reproduction: manifest.reproduction ?? '',
+		expected: manifest.expected ?? '',
+		actual: manifest.actual ?? '',
+		evidenceWarnings: Array.isArray(manifest.evidenceWarnings) ? manifest.evidenceWarnings : [],
+		artifacts: create(ReportingArtifactsSchema, {
+			diagnostics: create(ReportingArtifactDescriptorSchema, {
+				mimeType: diagnostics.type,
+				bytes: BigInt(diagnostics.bytes)
+			}),
+			...(manifest.artifacts?.screen &&
+			typeof manifest.artifacts.screen.type === 'string' &&
+			typeof manifest.artifacts.screen.bytes === 'number'
+				? {
+						screen: create(ReportingArtifactDescriptorSchema, {
+							mimeType: manifest.artifacts.screen.type,
+							bytes: BigInt(manifest.artifacts.screen.bytes)
+						})
+					}
+				: {})
+		})
+	});
+}
+
+function recordingCoverageFromProto(
+	result: ProtoRecordingCoverageResult
+): RecordingCoverageResponse {
+	if (!result.window || !result.totals || !result.storage) {
+		throw new Error('Server returned an incomplete recording coverage snapshot.');
+	}
+	return {
+		generated_at_ms: numeric(result.generatedAtMs),
+		catalog_available: result.catalogAvailable,
+		catalog_revision: numeric(result.catalogRevision),
+		catalog_updated_at_ms:
+			result.catalogUpdatedAtMs === undefined ? null : Number(result.catalogUpdatedAtMs),
+		window: {
+			start_ms: Number(result.window.startMs),
+			end_ms: Number(result.window.endMs),
+			minimum_gap_ms: numeric(result.window.minimumGapMs)
+		},
+		totals: {
+			cameras: numeric(result.totals.cameras),
+			healthy: numeric(result.totals.healthy),
+			degraded: numeric(result.totals.degraded),
+			paused_by_policy: numeric(result.totals.pausedByPolicy),
+			not_configured: numeric(result.totals.notConfigured),
+			unknown: numeric(result.totals.unknown),
+			recording_bytes: numeric(result.totals.recordingBytes),
+			estimated_bytes_per_day: numeric(result.totals.estimatedBytesPerDay)
+		},
+		storage: {
+			pressure: result.storage.pressure,
+			recording_state: result.storage.recordingState,
+			available_bytes:
+				result.storage.availableBytes === undefined ? null : numeric(result.storage.availableBytes),
+			effective_limit_bytes:
+				result.storage.effectiveLimitBytes === undefined
+					? null
+					: numeric(result.storage.effectiveLimitBytes),
+			recording_bytes: numeric(result.storage.recordingBytes),
+			estimated_bytes_per_day: numeric(result.storage.estimatedBytesPerDay),
+			projected_retention_days:
+				result.storage.projectedRetentionDays === undefined
+					? null
+					: result.storage.projectedRetentionDays,
+			projection_assumption: result.storage.projectionAssumption
+		},
+		groups: [...result.groups],
+		cameras: result.cameras.map((camera) => ({
+			camera_id: camera.cameraId,
+			camera_name: camera.cameraName,
+			groups: [...camera.groups],
+			state: camera.state as RecordingCoverageState,
+			recording_requested: camera.recordingRequested,
+			policy: camera.policy,
+			health_href: camera.healthHref,
+			streams: camera.streams.map((stream) => ({
+				stream_id: stream.streamId,
+				recording_stream_id: stream.recordingStreamId,
+				recording_requested: stream.recordingRequested,
+				writer_state: stream.writerState as RecordingWriterState,
+				last_frame_at_ms: stream.lastFrameAtMs === undefined ? null : numeric(stream.lastFrameAtMs),
+				last_write_at_ms: stream.lastWriteAtMs === undefined ? null : numeric(stream.lastWriteAtMs),
+				last_finalize_at_ms:
+					stream.lastFinalizeAtMs === undefined ? null : Number(stream.lastFinalizeAtMs),
+				last_catalog_commit_at_ms:
+					stream.lastCatalogCommitAtMs === undefined ? null : Number(stream.lastCatalogCommitAtMs),
+				oldest_retained_at_ms:
+					stream.oldestRetainedAtMs === undefined ? null : Number(stream.oldestRetainedAtMs),
+				newest_retained_at_ms:
+					stream.newestRetainedAtMs === undefined ? null : Number(stream.newestRetainedAtMs),
+				effective_retention_ms:
+					stream.effectiveRetentionMs === undefined ? null : numeric(stream.effectiveRetentionMs),
+				recording_bytes: numeric(stream.recordingBytes),
+				estimated_bytes_per_day: numeric(stream.estimatedBytesPerDay),
+				selected_coverage_ms: numeric(stream.selectedCoverageMs),
+				coverage_percent: stream.coveragePercent,
+				gap_count: numeric(stream.gapCount),
+				largest_gap_ms: numeric(stream.largestGapMs),
+				playable_fragments: numeric(stream.playableFragments),
+				ranges: stream.ranges.map((range) => ({
+					start_ms: Number(range.startMs),
+					end_ms: Number(range.endMs)
+				})),
+				range_count: numeric(stream.rangeCount),
+				bucket_ms: numeric(stream.bucketMs),
+				buckets: stream.buckets.map((bucket) => ({
+					start_ms: Number(bucket.startMs),
+					end_ms: Number(bucket.endMs),
+					coverage_ms: numeric(bucket.coverageMs)
+				})),
+				detail_truncated: stream.detailTruncated,
+				gaps: stream.gaps.map((gap) => ({
+					start_ms: Number(gap.startMs),
+					end_ms: gap.endMs === undefined ? null : Number(gap.endMs),
+					observed_end_ms: Number(gap.observedEndMs),
+					duration_ms: numeric(gap.durationMs),
+					cause: gap.cause as RecordingGapCause,
+					explanation: gap.explanation,
+					evidence_source: gap.evidenceSource,
+					operational_event_id: gap.operationalEventId ?? null,
+					before_href: gap.beforeHref ?? null,
+					after_href: gap.afterHref ?? null,
+					health_href: gap.healthHref,
+					logs_href: gap.logsHref
+				}))
+			}))
+		})),
+		findings: result.findings.map((finding) => ({
+			severity: finding.severity,
+			camera_id: finding.cameraId,
+			camera_name: finding.cameraName,
+			stream_id: finding.streamId ?? null,
+			kind: finding.kind,
+			message: finding.message,
+			started_at_ms: finding.startedAtMs === undefined ? null : Number(finding.startedAtMs),
+			health_href: finding.healthHref,
+			playback_href: finding.playbackHref ?? null,
+			logs_href: finding.logsHref
+		})),
+		next_page_token: result.nextPageToken ?? null
 	};
 }

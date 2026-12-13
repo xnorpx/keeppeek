@@ -8,7 +8,7 @@ import {
 	ExternalAuthenticationSettingsSchema,
 	ExternalAuthenticationProviderSchema
 } from '$lib/proto/webrtc_pb';
-import { RestoreRecordSchema, RestoreState } from '$lib/proto/backup_pb';
+import type { RestoreRecord } from '$lib/types';
 import type { AccessConnectionState } from '$lib/access';
 import ConfigurationRestoreReview from './ConfigurationRestoreReview.svelte';
 import BackupRestoreSection from './BackupRestoreSection.svelte';
@@ -56,7 +56,7 @@ function fixture(requiresProof = true, backupLocal?: boolean) {
 		verified: true,
 		expiresAtMs: preparation.expiresAtMs
 	});
-	const record = create(RestoreRecordSchema, { state: RestoreState.AWAITING_RESTART });
+	const record: RestoreRecord = { state: 'RESTORE_STATE_AWAITING_RESTART' };
 	const controller: ComponentProps<typeof BackupRestoreSection>['controller'] = {
 		onCapabilities: (listener) => {
 			listener(['keeppeek.backup.v1']);

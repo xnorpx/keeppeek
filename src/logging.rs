@@ -527,6 +527,14 @@ impl LoggingService {
         self.hub.subscribe_live()
     }
 
+    pub fn subscribe_raw(
+        &self,
+        after: Option<u64>,
+        tail: usize,
+    ) -> Result<LogSubscription, LogStreamError> {
+        self.hub.subscribe(after, tail)
+    }
+
     pub fn stream(
         &self,
         after: Option<u64>,

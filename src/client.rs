@@ -5,7 +5,7 @@ use ureq::Agent;
 #[derive(Parser, Debug)]
 pub struct ClientCli {
     /// Server base URL
-    #[arg(short, long, default_value = "http://localhost:3000")]
+    #[arg(short, long, default_value = "http://localhost:8081")]
     pub server: String,
 }
 

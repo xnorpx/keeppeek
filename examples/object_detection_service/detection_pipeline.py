@@ -11,9 +11,9 @@ import subprocess
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -97,6 +97,7 @@ class EncodedFrame:
     payload: bytes
     key_frame: bool
     generation: int
+    frame_number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -186,99 +187,6 @@ def normalize_bounding_box(
     right = min(max(x2 / width, left), 1.0)
     bottom = min(max(y2 / height, top), 1.0)
     return left, top, right - left, bottom - top
-
-
-@dataclass
-class _FragmentedFrame:
-    stream_binding_id: str
-    frame_id: int
-    generation: int
-    fragment_count: int
-    key_frame: bool
-    configuration_revision: int
-    timestamp: datetime
-    fragments: list[bytes | None]
-    byte_size: int = 0
-
-
-class FrameAssembler:
-    """Reassembles one ordered, bounded protobuf video frame at a time."""
-
-    def __init__(self, max_frame_bytes: int = 8 * 1024 * 1024, max_fragments: int = 256) -> None:
-        self._max_frame_bytes = max_frame_bytes
-        self._max_fragments = max_fragments
-        self._current: _FragmentedFrame | None = None
-        self.discarded = 0
-
-    def reset(self) -> None:
-        self._current = None
-
-    def push(
-        self, frame: pb.VideoDataFrame, codec: CodecName, generation: int
-    ) -> EncodedFrame | None:
-        if (
-            frame.fragment_count < 1
-            or frame.fragment_count > self._max_fragments
-            or frame.fragment_index >= frame.fragment_count
-            or not frame.HasField("timestamp")
-        ):
-            self._discard()
-            return None
-        try:
-            timestamp = frame.timestamp.ToDatetime(tzinfo=UTC)
-        except (OSError, OverflowError, ValueError):
-            self._discard()
-            return None
-        if (
-            self._current is None
-            or self._current.frame_id != frame.frame_id
-            or self._current.generation != generation
-        ):
-            if self._current is not None:
-                self.discarded += 1
-            self._current = _FragmentedFrame(
-                stream_binding_id=frame.stream_binding_id,
-                frame_id=frame.frame_id,
-                generation=generation,
-                fragment_count=frame.fragment_count,
-                key_frame=frame.key_frame,
-                configuration_revision=frame.configuration_revision,
-                timestamp=timestamp,
-                fragments=[None] * frame.fragment_count,
-            )
-        current = self._current
-        if (
-            current.stream_binding_id != frame.stream_binding_id
-            or current.generation != generation
-            or current.fragment_count != frame.fragment_count
-            or current.key_frame != frame.key_frame
-            or current.configuration_revision != frame.configuration_revision
-            or current.timestamp != timestamp
-            or current.fragments[frame.fragment_index] is not None
-        ):
-            self._discard()
-            return None
-        current.fragments[frame.fragment_index] = bytes(frame.payload)
-        current.byte_size += len(frame.payload)
-        if current.byte_size > self._max_frame_bytes:
-            self._discard()
-            return None
-        if any(fragment is None for fragment in current.fragments):
-            return None
-        payload = b"".join(cast(bytes, fragment) for fragment in current.fragments)
-        assembled = EncodedFrame(
-            codec=codec,
-            timestamp=current.timestamp,
-            payload=payload,
-            key_frame=current.key_frame,
-            generation=current.generation,
-        )
-        self._current = None
-        return assembled
-
-    def _discard(self) -> None:
-        self._current = None
-        self.discarded += 1
 
 
 def avcc_to_annex_b(payload: bytes) -> bytes:
@@ -377,7 +285,9 @@ async def _communicate_limited(
 
 
 async def decode_access_unit(ffmpeg: Path, frame: EncodedFrame) -> DecodedFrame:
-    annex_b = avcc_to_annex_b(frame.payload)
+    if not frame.payload.startswith((b"\x00\x00\x00\x01", b"\x00\x00\x01")):
+        raise DecodeError("encoded access unit must be Annex-B")
+    annex_b = frame.payload
     input_format = "h264" if frame.codec == "h264" else "hevc"
     process = await asyncio.create_subprocess_exec(
         str(ffmpeg),
@@ -566,7 +476,6 @@ class DetectionPipeline:
         self._inference_interval = inference_interval
         self._cooldown = cooldown
         self._confidence_threshold = confidence_threshold
-        self._assembler = FrameAssembler(max_frame_bytes=ENCODED_QUEUE_BYTES)
         self.encoded_queue = BoundedLatestQueue[EncodedFrame](
             ENCODED_QUEUE_ITEMS, ENCODED_QUEUE_BYTES, lambda frame: len(frame.payload)
         )
@@ -620,26 +529,24 @@ class DetectionPipeline:
         self._stream_id = ""
         self._last_submitted = None
         # A source-session replacement invalidates partial frames and every queued result.
-        self._assembler.reset()
         self._last_published.clear()
         self.encoded_queue.clear()
         self.inference_queue.clear()
         self.publication_queue.clear()
 
-    def submit_fragment(self, frame: pb.VideoDataFrame, codec: CodecName, generation: int) -> None:
-        if generation != self._generation or generation == 0:
+    def submit_frame(self, frame: EncodedFrame) -> None:
+        if frame.generation != self._generation or self._generation == 0:
             return
-        assembled = self._assembler.push(frame, codec, generation)
-        if assembled is None or not assembled.key_frame:
+        if not frame.key_frame:
             return
         # A fresh one-shot FFmpeg process needs a random-access unit with parameter sets.
         if (
             self._last_submitted is not None
-            and assembled.timestamp - self._last_submitted < self._inference_interval
+            and frame.timestamp - self._last_submitted < self._inference_interval
         ):
             return
-        self._last_submitted = assembled.timestamp
-        self.encoded_queue.put_latest(assembled)
+        self._last_submitted = frame.timestamp
+        self.encoded_queue.put_latest(frame)
 
     async def _decode_loop(self) -> None:
         while True:

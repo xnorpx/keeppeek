@@ -1,7 +1,7 @@
 use super::{ApiPrincipal, ControlCommandError, ServerState};
 use crate::{
     access::AccessRole,
-    api::proto::{self, ok as control_ok, state_store_command, state_store_result},
+    api::proto::{self, ok as control_ok, peek_layout_command},
 };
 use prost::Message as _;
 use prost_types::{ListValue, Struct, Timestamp, Value, value::Kind};
@@ -17,9 +17,8 @@ mod display;
 use display::DisplaySettings;
 
 pub(super) const CAPABILITY_ID: &str = "keeppeek.peek-layouts.v1";
-pub(super) const NAMESPACE: &str = "keeppeek.peek-layouts";
+const NAMESPACE: &str = "keeppeek.peek-layouts";
 const REGISTRY_KEY: &str = "registry";
-const REGISTRY_SCHEMA: &str = "keeppeek.peek-layout-registry.v1";
 const CONFIG_SECTION: &str = "peek_layouts";
 const LEGACY_FILE_NAME: &str = "peek-layouts.json";
 const SCHEMA_VERSION: u32 = 1;
@@ -203,87 +202,45 @@ where
 pub(super) fn dispatch(
     state: &ServerState,
     principal: &ApiPrincipal,
-    command: proto::StateStoreCommand,
+    command: proto::PeekLayoutCommand,
 ) -> Result<control_ok::Result, ControlCommandError> {
     let result = match command.action {
-        Some(state_store_command::Action::Get(request)) => get(state, principal, request)?,
-        Some(state_store_command::Action::Put(request)) => put(state, principal, request)?,
-        Some(
-            state_store_command::Action::Delete(_)
-            | state_store_command::Action::Watch(_)
-            | state_store_command::Action::Unwatch(_)
-            | state_store_command::Action::WatchAck(_),
-        ) => {
-            return Err(ControlCommandError::new(
-                proto::ErrorCode::UnsupportedRequest,
-                501,
-                "this Peek layout StateStore operation is not implemented",
-            ));
-        }
+        Some(peek_layout_command::Action::Get(_)) => get(state, principal)?,
+        Some(peek_layout_command::Action::Save(request)) => save(state, principal, request)?,
         None => {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "state store command has no action",
+                "peek layout command has no action",
             ));
         }
     };
-    Ok(control_ok::Result::StateStoreResult(result))
-}
-
-pub(super) fn handles(command: &proto::StateStoreCommand) -> bool {
-    match &command.action {
-        Some(state_store_command::Action::Get(request)) => request.namespace == NAMESPACE,
-        Some(state_store_command::Action::Put(request)) => request.namespace == NAMESPACE,
-        Some(state_store_command::Action::Delete(request)) => request.namespace == NAMESPACE,
-        Some(state_store_command::Action::Watch(request)) => request.namespace == NAMESPACE,
-        Some(state_store_command::Action::Unwatch(_))
-        | Some(state_store_command::Action::WatchAck(_))
-        | None => false,
-    }
+    Ok(control_ok::Result::PeekLayoutResult(result))
 }
 
 fn get(
     state: &ServerState,
     principal: &ApiPrincipal,
-    request: proto::GetState,
-) -> Result<proto::StateStoreResult, ControlCommandError> {
-    require_target(&request.namespace, &request.key)?;
+) -> Result<proto::PeekLayoutResult, ControlCommandError> {
     let access = super::camera_access::for_principal(state, principal)?;
     let _update = state
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let store = open_store(state)?;
-    state_entry(&store, principal, &access)
+    Ok(proto_result(&store, principal, &access))
 }
 
-fn put(
+fn save(
     state: &ServerState,
     principal: &ApiPrincipal,
-    request: proto::PutState,
-) -> Result<proto::StateStoreResult, ControlCommandError> {
-    require_target(&request.namespace, &request.key)?;
-    if request.schema != REGISTRY_SCHEMA {
-        return Err(invalid("Peek layout registry schema is invalid"));
-    }
-    if request.ttl.is_some() {
-        return Err(invalid("Peek layout registries do not support a TTL"));
-    }
-    let expected_revision = request
-        .expected_revision
-        .ok_or_else(|| invalid("Peek layout registry revision is required"))?;
-    let value = request
-        .value
+    request: proto::SavePeekLayouts,
+) -> Result<proto::PeekLayoutResult, ControlCommandError> {
+    let raw_registry = request
+        .registry
         .ok_or_else(|| invalid("Peek layout registry value is required"))?;
-    let json = struct_to_json(value);
-    let encoded =
-        serde_json::to_vec(&json).map_err(|_| invalid("Peek layout registry value is invalid"))?;
-    if encoded.len() > MAX_REGISTRY_BYTES {
-        return Err(invalid("Peek layout registry value is too large"));
-    }
-    let candidate: LayoutRegistry = serde_json::from_value(json)
-        .map_err(|_| invalid("Peek layout registry value is invalid"))?;
+    let candidate =
+        registry_from_proto(raw_registry).map_err(|error| invalid(&error.to_string()))?;
     let known_credential_ids = state
         .access_manager
         .list_credentials()
@@ -293,7 +250,7 @@ fn put(
         .collect();
     candidate
         .validate_viewer_identities(&known_credential_ids)
-        .map_err(|error| registry_command_error(error, &request.namespace, &request.key))?;
+        .map_err(registry_command_error)?;
     let principal_id = principal.id();
     let access = super::camera_access::for_principal(state, principal)?;
     let _update = state
@@ -301,18 +258,23 @@ fn put(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut store = open_store(state)?;
-    let candidate =
-        canonical_candidate(&store, principal, &access, expected_revision, candidate)
-            .map_err(|error| registry_command_error(error, &request.namespace, &request.key))?;
+    let candidate = canonical_candidate(
+        &store,
+        principal,
+        &access,
+        request.expected_revision,
+        candidate,
+    )
+    .map_err(registry_command_error)?;
     store
         .replace_for(
             &principal_id,
             principal.role == AccessRole::Administrator,
-            expected_revision,
+            request.expected_revision,
             candidate,
         )
-        .map_err(|error| registry_command_error(error, &request.namespace, &request.key))?;
-    state_entry(&store, principal, &access)
+        .map_err(registry_command_error)?;
+    Ok(proto_result(&store, principal, &access))
 }
 
 fn projected_registry(
@@ -383,41 +345,122 @@ fn open_store(state: &ServerState) -> Result<RegistryStore, ControlCommandError>
     })
 }
 
-fn state_entry(
+fn proto_result(
     store: &RegistryStore,
     principal: &ApiPrincipal,
     access: &crate::access::CameraAccess,
-) -> Result<proto::StateStoreResult, ControlCommandError> {
-    let principal_id = principal.id();
-    let value = serde_json::to_value(projected_registry(store, principal, access))
-        .map_err(|_| internal("Peek layout registry could not be encoded"))?;
-    let value =
-        json_to_struct(value).map_err(|_| internal("Peek layout registry could not be encoded"))?;
-    Ok(proto::StateStoreResult {
-        result: Some(state_store_result::Result::Entry(proto::StateEntry {
-            namespace: NAMESPACE.to_owned(),
-            key: REGISTRY_KEY.to_owned(),
-            schema: REGISTRY_SCHEMA.to_owned(),
-            value: Some(value),
-            revision: store.revision(),
-            updated_at: Some(now_timestamp()),
-            expires_at: None,
-            owner_id: principal_id,
-        })),
+) -> proto::PeekLayoutResult {
+    proto::PeekLayoutResult {
+        revision: store.revision(),
+        registry: Some(registry_to_proto(projected_registry(
+            store, principal, access,
+        ))),
+        updated_at: Some(now_timestamp()),
+        owner_id: principal.id(),
+    }
+}
+
+fn registry_to_proto(registry: LayoutRegistry) -> proto::PeekLayoutRegistry {
+    proto::PeekLayoutRegistry {
+        schema_version: registry.schema_version,
+        active_layout_id: registry.active_layout_id,
+        layouts: registry.layouts.into_iter().map(layout_to_proto).collect(),
+    }
+}
+
+fn layout_to_proto(layout: Layout) -> proto::PeekLayout {
+    proto::PeekLayout {
+        id: layout.id,
+        name: layout.name,
+        scope: match layout.scope {
+            LayoutScope::Private => proto::PeekLayoutScope::Private,
+            LayoutScope::Shared => proto::PeekLayoutScope::Shared,
+        } as i32,
+        owner_id: layout.owner_id,
+        audience: Some(proto::PeekLayoutAudience {
+            everyone: layout.audience.everyone,
+            credential_ids: layout.audience.credential_ids,
+        }),
+        activity_focus: layout.activity_focus,
+        display: layout.display.as_ref().map(DisplaySettings::to_proto),
+        tiles: layout
+            .tiles
+            .into_iter()
+            .map(|tile| proto::PeekLayoutTile {
+                camera_id: tile.camera_id,
+                column: tile.column,
+                row: tile.row,
+                column_span: tile.column_span,
+                row_span: tile.row_span,
+                pinned: tile.pinned,
+            })
+            .collect(),
+    }
+}
+
+fn registry_from_proto(
+    registry: proto::PeekLayoutRegistry,
+) -> Result<LayoutRegistry, RegistryError> {
+    if registry.layouts.len() > MAX_LAYOUTS {
+        return Err(RegistryError::new("too many layouts"));
+    }
+    Ok(LayoutRegistry {
+        schema_version: registry.schema_version,
+        active_layout_id: registry.active_layout_id,
+        layouts: registry
+            .layouts
+            .into_iter()
+            .map(layout_from_proto)
+            .collect::<Result<Vec<_>, _>>()?,
     })
 }
 
-fn require_target(namespace: &str, key: &str) -> Result<(), ControlCommandError> {
-    if namespace != NAMESPACE {
-        return Err(invalid("Peek layout namespace is invalid"));
+fn layout_from_proto(layout: proto::PeekLayout) -> Result<Layout, RegistryError> {
+    let scope = match proto::PeekLayoutScope::try_from(layout.scope) {
+        Ok(proto::PeekLayoutScope::Private) => LayoutScope::Private,
+        Ok(proto::PeekLayoutScope::Shared) => LayoutScope::Shared,
+        Ok(proto::PeekLayoutScope::Unspecified) | Err(_) => {
+            return Err(RegistryError::new("layout scope is invalid"));
+        }
+    };
+    if layout.tiles.len() > MAX_TILES {
+        return Err(RegistryError::new("layout has too many tiles"));
     }
-    if key != REGISTRY_KEY {
-        return Err(invalid("Peek layout registry key is invalid"));
-    }
-    Ok(())
+    let audience = match layout.audience {
+        Some(audience) => LayoutAudience {
+            everyone: audience.everyone,
+            credential_ids: audience.credential_ids,
+        },
+        None => LayoutAudience::default(),
+    };
+    let display = layout
+        .display
+        .map(DisplaySettings::from_proto)
+        .transpose()?;
+    Ok(Layout {
+        id: layout.id,
+        name: layout.name,
+        scope,
+        owner_id: layout.owner_id,
+        audience,
+        activity_focus: layout.activity_focus,
+        display,
+        tiles: layout
+            .tiles
+            .into_iter()
+            .map(|tile| LayoutTile {
+                camera_id: tile.camera_id,
+                column: tile.column,
+                row: tile.row,
+                column_span: tile.column_span,
+                row_span: tile.row_span,
+                pinned: tile.pinned,
+            })
+            .collect(),
+    })
 }
 
-fn registry_command_error(error: RegistryError, namespace: &str, key: &str) -> ControlCommandError {
+fn registry_command_error(error: RegistryError) -> ControlCommandError {
     match error {
         RegistryError::Conflict { current_revision } => ControlCommandError::new(
             proto::ErrorCode::Rejected,
@@ -427,8 +470,8 @@ fn registry_command_error(error: RegistryError, namespace: &str, key: &str) -> C
         .with_detail(prost_types::Any {
             type_url: "type.googleapis.com/keeppeek.webrtc.v1.StateStoreError".to_owned(),
             value: proto::StateStoreError {
-                namespace: namespace.to_owned(),
-                key: key.to_owned(),
+                namespace: NAMESPACE.to_owned(),
+                key: REGISTRY_KEY.to_owned(),
                 code: proto::StateStoreErrorCode::Conflict as i32,
                 current_revision: Some(current_revision),
             }
@@ -442,8 +485,8 @@ fn registry_command_error(error: RegistryError, namespace: &str, key: &str) -> C
         .with_detail(prost_types::Any {
             type_url: "type.googleapis.com/keeppeek.webrtc.v1.StateStoreError".to_owned(),
             value: proto::StateStoreError {
-                namespace: namespace.to_owned(),
-                key: key.to_owned(),
+                namespace: NAMESPACE.to_owned(),
+                key: REGISTRY_KEY.to_owned(),
                 code: proto::StateStoreErrorCode::NotAuthorized as i32,
                 current_revision: Some(current_revision),
             }
@@ -1720,26 +1763,18 @@ mod tests {
         let config_path = directory.join("config.toml");
         let state = ServerState::empty().with_camera_config_path(config_path);
         let principal = ApiPrincipal::local(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let command = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Get(proto::GetState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-            })),
+        let command = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Get(proto::GetPeekLayouts {})),
         };
 
-        let control_ok::Result::StateStoreResult(result) =
+        let control_ok::Result::PeekLayoutResult(result) =
             dispatch(&state, &principal, command).unwrap()
         else {
-            panic!("Peek layout GetState must return a StateStoreResult");
+            panic!("Peek layout GetPeekLayouts must return a PeekLayoutResult");
         };
-        let Some(state_store_result::Result::Entry(entry)) = result.result else {
-            panic!("Peek layout GetState must return a StateEntry");
-        };
-        assert_eq!(entry.namespace, NAMESPACE);
-        assert_eq!(entry.key, REGISTRY_KEY);
-        assert_eq!(entry.schema, REGISTRY_SCHEMA);
-        assert_eq!(entry.revision, 1);
-        assert_eq!(entry.owner_id, "local-administrator");
+        assert_eq!(result.revision, 1);
+        assert_eq!(result.owner_id, "local-administrator");
+        assert!(result.registry.is_some());
         let root = crate::config::load_configuration_table(&directory.join("config.toml")).unwrap();
         assert!(root.contains_key(CONFIG_SECTION));
         assert!(!directory.join(LEGACY_FILE_NAME).exists());
@@ -1765,31 +1800,20 @@ mod tests {
             revision: issued.metadata.revision,
             expires_at_ms: None,
         });
-        let get = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Get(proto::GetState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-            })),
+        let get = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Get(proto::GetPeekLayouts {})),
         };
-        let control_ok::Result::StateStoreResult(result) =
+        let control_ok::Result::PeekLayoutResult(result) =
             dispatch(&state, &principal, get).unwrap()
         else {
-            panic!("Peek layout GetState must return a StateStoreResult");
+            panic!("Peek layout GetPeekLayouts must return a PeekLayoutResult");
         };
-        let Some(state_store_result::Result::Entry(entry)) = result.result else {
-            panic!("Peek layout GetState must return a StateEntry");
-        };
-        let mut registry: LayoutRegistry =
-            serde_json::from_value(struct_to_json(entry.value.unwrap())).unwrap();
+        let mut registry = result.registry.unwrap();
         registry.layouts[0].name = "Changed by viewer".to_owned();
-        let put = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Put(proto::PutState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-                schema: REGISTRY_SCHEMA.to_owned(),
-                value: Some(json_to_struct(serde_json::to_value(registry).unwrap()).unwrap()),
-                expected_revision: Some(entry.revision),
-                ttl: None,
+        let put = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Save(proto::SavePeekLayouts {
+                expected_revision: result.revision,
+                registry: Some(registry),
             })),
         };
 
@@ -1839,14 +1863,10 @@ mod tests {
         let error = dispatch(
             &state,
             &principal,
-            proto::StateStoreCommand {
-                action: Some(state_store_command::Action::Put(proto::PutState {
-                    namespace: NAMESPACE.to_owned(),
-                    key: REGISTRY_KEY.to_owned(),
-                    schema: REGISTRY_SCHEMA.to_owned(),
-                    value: Some(json_to_struct(serde_json::to_value(stale).unwrap()).unwrap()),
-                    expected_revision: Some(1),
-                    ttl: None,
+            proto::PeekLayoutCommand {
+                action: Some(peek_layout_command::Action::Save(proto::SavePeekLayouts {
+                    expected_revision: 1,
+                    registry: Some(registry_to_proto(stale)),
                 })),
             },
         )
@@ -1865,39 +1885,28 @@ mod tests {
         ));
         let state = ServerState::empty().with_camera_config_path(directory.join("config.toml"));
         let principal = ApiPrincipal::local(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let get = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Get(proto::GetState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-            })),
+        let get = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Get(proto::GetPeekLayouts {})),
         };
-        let control_ok::Result::StateStoreResult(result) =
+        let control_ok::Result::PeekLayoutResult(result) =
             dispatch(&state, &principal, get).unwrap()
         else {
-            panic!("Peek layout GetState must return a StateStoreResult");
+            panic!("Peek layout GetPeekLayouts must return a PeekLayoutResult");
         };
-        let Some(state_store_result::Result::Entry(entry)) = result.result else {
-            panic!("Peek layout GetState must return a StateEntry");
-        };
-        let mut registry: LayoutRegistry =
-            serde_json::from_value(struct_to_json(entry.value.unwrap())).unwrap();
+        let mut registry = result.registry.unwrap();
         let mut restricted = registry.layouts[0].clone();
         restricted.id = "restricted".to_owned();
         restricted.name = "Restricted".to_owned();
-        restricted.audience = LayoutAudience {
+        restricted.audience = Some(proto::PeekLayoutAudience {
             everyone: false,
             credential_ids: vec![uuid::Uuid::new_v4().to_string()],
-        };
+        });
         registry.layouts.push(restricted);
         registry.active_layout_id = "restricted".to_owned();
-        let put = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Put(proto::PutState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-                schema: REGISTRY_SCHEMA.to_owned(),
-                value: Some(json_to_struct(serde_json::to_value(registry).unwrap()).unwrap()),
-                expected_revision: Some(entry.revision),
-                ttl: None,
+        let put = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Save(proto::SavePeekLayouts {
+                expected_revision: result.revision,
+                registry: Some(registry),
             })),
         };
 
@@ -1914,57 +1923,39 @@ mod tests {
             std::env::temp_dir().join(format!("keeppeek-peek-layout-put-{}", uuid::Uuid::new_v4()));
         let state = ServerState::empty().with_camera_config_path(directory.join("config.toml"));
         let principal = ApiPrincipal::local(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let get = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Get(proto::GetState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-            })),
+        let get = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Get(proto::GetPeekLayouts {})),
         };
-        let control_ok::Result::StateStoreResult(result) =
+        let control_ok::Result::PeekLayoutResult(result) =
             dispatch(&state, &principal, get.clone()).unwrap()
         else {
-            panic!("Peek layout GetState must return a StateStoreResult");
+            panic!("Peek layout GetPeekLayouts must return a PeekLayoutResult");
         };
-        let Some(state_store_result::Result::Entry(entry)) = result.result else {
-            panic!("Peek layout GetState must return a StateEntry");
-        };
-        let mut registry: LayoutRegistry =
-            serde_json::from_value(struct_to_json(entry.value.unwrap())).unwrap();
+        let mut registry = result.registry.unwrap();
         let mut dashboard = registry.layouts[0].clone();
         dashboard.id = "front-entry".to_owned();
         dashboard.name = "Front entry".to_owned();
         registry.layouts.push(dashboard);
         registry.active_layout_id = "front-entry".to_owned();
-        let put = proto::StateStoreCommand {
-            action: Some(state_store_command::Action::Put(proto::PutState {
-                namespace: NAMESPACE.to_owned(),
-                key: REGISTRY_KEY.to_owned(),
-                schema: REGISTRY_SCHEMA.to_owned(),
-                value: Some(json_to_struct(serde_json::to_value(registry).unwrap()).unwrap()),
-                expected_revision: Some(1),
-                ttl: None,
+        let put = proto::PeekLayoutCommand {
+            action: Some(peek_layout_command::Action::Save(proto::SavePeekLayouts {
+                expected_revision: 1,
+                registry: Some(registry),
             })),
         };
 
-        let control_ok::Result::StateStoreResult(saved) =
+        let control_ok::Result::PeekLayoutResult(saved) =
             dispatch(&state, &principal, put.clone()).unwrap()
         else {
-            panic!("Peek layout PutState must return a StateStoreResult");
-        };
-        let Some(state_store_result::Result::Entry(saved)) = saved.result else {
-            panic!("Peek layout PutState must return a StateEntry");
+            panic!("Peek layout SavePeekLayouts must return a PeekLayoutResult");
         };
         assert_eq!(saved.revision, 2);
-        let control_ok::Result::StateStoreResult(reloaded) =
+        let control_ok::Result::PeekLayoutResult(reloaded) =
             dispatch(&state, &principal, get).unwrap()
         else {
-            panic!("Peek layout GetState must return a StateStoreResult");
+            panic!("Peek layout GetPeekLayouts must return a PeekLayoutResult");
         };
-        let Some(state_store_result::Result::Entry(reloaded)) = reloaded.result else {
-            panic!("Peek layout GetState must return a StateEntry");
-        };
-        let reloaded: LayoutRegistry =
-            serde_json::from_value(struct_to_json(reloaded.value.unwrap())).unwrap();
+        let reloaded = reloaded.registry.unwrap();
         assert_eq!(reloaded.active_layout_id, "front-entry");
         assert_eq!(reloaded.layouts[1].name, "Front entry");
 

@@ -1115,6 +1115,54 @@ fn clear_browser_cookies(response: Response) -> Response {
 }
 
 #[cfg(test)]
+pub(super) fn test_external_admin_principal(
+    state: &ServerState,
+    id: uuid::Uuid,
+    subject: &str,
+) -> ApiPrincipal {
+    let mut auth = state.authentication.lock().unwrap();
+    let provisioned = auth
+        .directory
+        .provision(crate::access::identities::IdentityInput {
+            provider_id: "company",
+            namespace: "https://identity.example",
+            subject,
+            display_name: "Export Owner",
+            grant: crate::access::external::Grant {
+                role: crate::access::AccessRole::Administrator,
+                camera_access: crate::access::CameraAccess::unrestricted(),
+            },
+            now_ms: 1,
+        })
+        .unwrap();
+    let revision = provisioned.revision;
+    auth.directory.records.last_mut().unwrap().id = id;
+    let issued = auth
+        .sessions
+        .issue(
+            Some(crate::access::browser_sessions::Binding {
+                identity_id: id,
+                revision,
+            }),
+            "https://keeppeek.example",
+            "127.0.0.1".parse().unwrap(),
+            Instant::now(),
+            1,
+        )
+        .unwrap();
+    ApiPrincipal {
+        identity: ApiPrincipalIdentity::External {
+            id,
+            revision,
+            browser: issued.session_id,
+        },
+        display_name: "Export Owner".into(),
+        role: crate::access::AccessRole::Administrator,
+        credential_expires_at_ms: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::access::{AccessRole, external::Grant};

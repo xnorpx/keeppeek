@@ -17,9 +17,11 @@ python_version = "3.12"
 strict = true
 mypy_path = "typings"
 files = [
+  "conformance_client.py",
   "object_detection_service.py",
   "keeppeek_client.py",
   "detection_pipeline.py",
+  "rtp_video.py",
   "generate_protos.py",
   "tests",
 ]

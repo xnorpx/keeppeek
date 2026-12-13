@@ -208,8 +208,8 @@ async function waitForFixture(server: ChildProcess, url: string): Promise<void> 
 			);
 		}
 		try {
-			// The authenticated log snapshot is available as soon as the listener is serving.
-			const response = await fetch(`${url}/logs/snapshot`, {
+			// Prometheus metrics are available once the authenticated HTTP listener is serving.
+			const response = await fetch(`${url}/metrics`, {
 				headers: { Authorization: `Bearer ${cardAdminKey}` },
 				signal: AbortSignal.timeout(1_000)
 			});

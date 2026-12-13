@@ -712,7 +712,9 @@ fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
     peer_b.delete();
 
     // No mic audio or camera credentials may appear in server logs or recordings directory.
-    let logs = mcp.get_logs_snapshot().unwrap();
+    let logs = mcp
+        .call_tool("search_logs", serde_json::json!({ "limit": 200 }))
+        .unwrap();
     let rendered = format!("{logs:?}");
     assert!(!rendered.contains(CAMERA_SECRET));
     assert!(!rendered.contains(ACCESS_KEY));

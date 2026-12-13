@@ -6,7 +6,7 @@ import {
 	type Error as ControlError
 } from './proto/webrtc_pb';
 
-const configurationErrorTypeUrl = 'type.keeppeek.dev/configuration-error.v1';
+const configurationErrorTypeUrl = 'type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError';
 
 export type ConfigurationFieldIssue = {
 	cameraId: string | null;

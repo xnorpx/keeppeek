@@ -14,7 +14,7 @@ Watch Administrator recording deletion preview, typed `DELETE N` confirmation, d
 
 ## Recording integrity and coverage (`/recordings`)
 
-**Recording integrity** (`/recordings`, backed by `GET /recording-coverage`) joins effective camera policy, live writer telemetry, keyframe-indexed finalized fragments, and the deletion ledger to prove whether requested streams are actually recording. It auto-refreshes every 30 seconds while visible and links Administrators directly to **Maintenance** (`/recordings/maintenance`) and **Open Keep** (`/keep`).
+**Recording integrity** (`/recordings`, backed by WebRTC `RecordingCoverageCommand`) joins effective camera policy, live writer telemetry, keyframe-indexed finalized fragments, and the deletion ledger to prove whether requested streams are actually recording. It auto-refreshes every 30 seconds while visible and links Administrators directly to **Maintenance** (`/recordings/maintenance`) and **Open Keep** (`/keep`).
 
 | Element                        | Current contract & bounds                                                                                                                                                                                                                                                            |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

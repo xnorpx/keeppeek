@@ -15,9 +15,9 @@
 mod harness;
 
 use harness::TestHarness;
-use keeppeek::api::backup_proto;
 use keeppeek::backup::{
-    BackupSecretPolicy, BackupSection, CreateBundleOptions, RestorePlanOptions, create_bundle,
+    BackupPathKind, BackupSecretPolicy, BackupSection, CreateBundleOptions,
+    CreateRestorePlanRequest, RestorePathMapping, RestorePlanOptions, create_bundle,
     inspect_bundle, plan_restore, target_revision,
 };
 use keeppeek::test_support::TestCameraCatalog;
@@ -91,13 +91,13 @@ fn plan_request(
     source_path: &str,
     target_dir: &Path,
     target_config: &Path,
-) -> backup_proto::CreateRestorePlanRequest {
-    backup_proto::CreateRestorePlanRequest {
+) -> CreateRestorePlanRequest {
+    CreateRestorePlanRequest {
         client_request_id: "contract-request".to_owned(),
         backup_id: "contract-backup".to_owned(),
         sections: Vec::new(),
-        path_mappings: vec![backup_proto::RestorePathMapping {
-            kind: backup_proto::BackupPathKind::ConfigDirectory as i32,
+        path_mappings: vec![RestorePathMapping {
+            kind: BackupPathKind::ConfigDirectory,
             source_path: source_path.to_owned(),
             target_path: target_dir.to_string_lossy().into_owned(),
         }],

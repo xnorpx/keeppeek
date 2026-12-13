@@ -93,6 +93,7 @@ pub(super) fn close(state: &ServerState, id: SessionId) -> Option<ApiSessionReco
         .close_session(id);
     stored_media::close_session(state, id);
     camera_control::close_session(state, id);
+    logging::close_session(state, id);
     state
         .api_session_owners
         .lock()

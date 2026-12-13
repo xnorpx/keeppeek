@@ -4,7 +4,6 @@
 //! sizes, paths, and checksums satisfy this format version. Section-specific schema validation
 //! remains the responsibility of a later restore plan.
 
-use crate::api::backup_proto;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,6 +17,12 @@ pub(crate) mod database;
 mod http_client;
 mod manager;
 mod restore;
+pub mod wire;
+
+pub use wire::{
+    BackupPathKind, CreateRestorePlanRequest, RestorePathMapping, RestorePlan, RestoreRecord,
+    RestoreState,
+};
 
 pub use create::{CreateBundleOptions, create_bundle};
 pub(crate) use http_client::create_private_file;
@@ -50,101 +55,52 @@ impl std::fmt::Debug for NativeConfigurationCandidate {
 #[derive(Debug)]
 pub(crate) struct ServiceError {
     status: u16,
-    code: backup_proto::BackupErrorCode,
     message: &'static str,
-    field: &'static str,
-    retryable: bool,
 }
 
 impl ServiceError {
-    pub(crate) const fn invalid(field: &'static str, message: &'static str) -> Self {
+    pub(crate) const fn invalid(_field: &'static str, message: &'static str) -> Self {
         Self {
             status: 400,
-            code: backup_proto::BackupErrorCode::InvalidRequest,
             message,
-            field,
-            retryable: false,
-        }
-    }
-
-    pub(crate) const fn not_found(message: &'static str) -> Self {
-        Self {
-            status: 404,
-            code: backup_proto::BackupErrorCode::NotFound,
-            message,
-            field: "",
-            retryable: false,
         }
     }
 
     pub(crate) const fn forbidden(message: &'static str) -> Self {
         Self {
             status: 403,
-            code: backup_proto::BackupErrorCode::Permission,
             message,
-            field: "",
-            retryable: false,
         }
     }
 
     pub(crate) const fn conflict(message: &'static str) -> Self {
         Self {
             status: 409,
-            code: backup_proto::BackupErrorCode::Conflict,
             message,
-            field: "",
-            retryable: true,
-        }
-    }
-
-    pub(crate) const fn expired(message: &'static str) -> Self {
-        Self {
-            status: 410,
-            code: backup_proto::BackupErrorCode::Expired,
-            message,
-            field: "",
-            retryable: false,
         }
     }
 
     pub(crate) const fn capacity(message: &'static str) -> Self {
         Self {
             status: 413,
-            code: backup_proto::BackupErrorCode::Capacity,
             message,
-            field: "",
-            retryable: false,
-        }
-    }
-
-    pub(crate) const fn checksum(message: &'static str) -> Self {
-        Self {
-            status: 422,
-            code: backup_proto::BackupErrorCode::ChecksumMismatch,
-            message,
-            field: "",
-            retryable: false,
         }
     }
 
     pub(crate) const fn busy(message: &'static str) -> Self {
         Self {
             status: 503,
-            code: backup_proto::BackupErrorCode::Busy,
             message,
-            field: "",
-            retryable: true,
         }
     }
 
-    pub(crate) fn response(&self) -> (u16, backup_proto::BackupError) {
+    pub(crate) fn response(&self) -> (u16, crate::api::Status) {
         (
             self.status,
-            backup_proto::BackupError {
-                code: self.code as i32,
+            crate::api::Status {
+                code: i32::from(self.status),
                 message: self.message.to_owned(),
-                field: self.field.to_owned(),
-                retryable: self.retryable,
+                details: Vec::new(),
             },
         )
     }
@@ -238,41 +194,39 @@ impl BackupSection {
         }
     }
 
-    const fn to_proto(self) -> backup_proto::BackupSection {
+    pub(crate) const fn to_wire(self) -> wire::BackupSection {
         match self {
-            Self::RuntimeConfig => backup_proto::BackupSection::RuntimeConfig,
-            Self::CameraDatabase => backup_proto::BackupSection::CameraDatabase,
-            Self::RecordingCatalog => backup_proto::BackupSection::RecordingCatalog,
-            Self::EventMetadata => backup_proto::BackupSection::EventMetadata,
-            Self::EventThumbnails => backup_proto::BackupSection::EventThumbnails,
-            Self::Groups => backup_proto::BackupSection::Groups,
-            Self::Layouts => backup_proto::BackupSection::Layouts,
-            Self::Integrations => backup_proto::BackupSection::Integrations,
-            Self::Access => backup_proto::BackupSection::Access,
-            Self::StateStore => backup_proto::BackupSection::StateStore,
-            Self::ConfigurationTemplates => backup_proto::BackupSection::ConfigurationTemplates,
+            Self::RuntimeConfig => wire::BackupSection::RuntimeConfig,
+            Self::CameraDatabase => wire::BackupSection::CameraDatabase,
+            Self::RecordingCatalog => wire::BackupSection::RecordingCatalog,
+            Self::EventMetadata => wire::BackupSection::EventMetadata,
+            Self::EventThumbnails => wire::BackupSection::EventThumbnails,
+            Self::Groups => wire::BackupSection::Groups,
+            Self::Layouts => wire::BackupSection::Layouts,
+            Self::Integrations => wire::BackupSection::Integrations,
+            Self::Access => wire::BackupSection::Access,
+            Self::StateStore => wire::BackupSection::StateStore,
+            Self::ConfigurationTemplates => wire::BackupSection::ConfigurationTemplates,
         }
     }
 
-    fn from_proto(value: i32) -> anyhow::Result<Self> {
-        match backup_proto::BackupSection::try_from(value) {
-            Ok(backup_proto::BackupSection::RuntimeConfig) => Ok(Self::RuntimeConfig),
-            Ok(backup_proto::BackupSection::CameraDatabase) => Ok(Self::CameraDatabase),
-            Ok(backup_proto::BackupSection::RecordingCatalog) => Ok(Self::RecordingCatalog),
-            Ok(backup_proto::BackupSection::EventMetadata) => Ok(Self::EventMetadata),
-            Ok(backup_proto::BackupSection::EventThumbnails) => Ok(Self::EventThumbnails),
-            Ok(backup_proto::BackupSection::Groups) => Ok(Self::Groups),
-            Ok(backup_proto::BackupSection::Layouts) => Ok(Self::Layouts),
-            Ok(backup_proto::BackupSection::Notifications) => {
+    pub(crate) fn from_wire(value: wire::BackupSection) -> anyhow::Result<Self> {
+        match value {
+            wire::BackupSection::RuntimeConfig => Ok(Self::RuntimeConfig),
+            wire::BackupSection::CameraDatabase => Ok(Self::CameraDatabase),
+            wire::BackupSection::RecordingCatalog => Ok(Self::RecordingCatalog),
+            wire::BackupSection::EventMetadata => Ok(Self::EventMetadata),
+            wire::BackupSection::EventThumbnails => Ok(Self::EventThumbnails),
+            wire::BackupSection::Groups => Ok(Self::Groups),
+            wire::BackupSection::Layouts => Ok(Self::Layouts),
+            wire::BackupSection::Notifications => {
                 anyhow::bail!("notification settings are part of runtime configuration")
             }
-            Ok(backup_proto::BackupSection::Integrations) => Ok(Self::Integrations),
-            Ok(backup_proto::BackupSection::Access) => Ok(Self::Access),
-            Ok(backup_proto::BackupSection::StateStore) => Ok(Self::StateStore),
-            Ok(backup_proto::BackupSection::ConfigurationTemplates) => {
-                Ok(Self::ConfigurationTemplates)
-            }
-            Ok(backup_proto::BackupSection::Unspecified) | Err(_) => {
+            wire::BackupSection::Integrations => Ok(Self::Integrations),
+            wire::BackupSection::Access => Ok(Self::Access),
+            wire::BackupSection::StateStore => Ok(Self::StateStore),
+            wire::BackupSection::ConfigurationTemplates => Ok(Self::ConfigurationTemplates),
+            wire::BackupSection::Unspecified => {
                 anyhow::bail!("backup manifest contains an unspecified section")
             }
         }
@@ -352,38 +306,19 @@ pub struct BackupSource {
     arch: String,
 }
 
-/// A logical host path recorded for explicit restore mapping.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BackupPathKind {
-    ConfigDirectory,
-    RecordingCatalog,
-    LongTermMedia,
-    EventThumbnails,
-}
-
-impl BackupPathKind {
-    fn from_proto(value: i32) -> anyhow::Result<Self> {
-        match backup_proto::BackupPathKind::try_from(value) {
-            Ok(backup_proto::BackupPathKind::ConfigDirectory) => Ok(Self::ConfigDirectory),
-            Ok(backup_proto::BackupPathKind::RecordingCatalog) => Ok(Self::RecordingCatalog),
-            Ok(backup_proto::BackupPathKind::LongTermMedia) => Ok(Self::LongTermMedia),
-            Ok(backup_proto::BackupPathKind::EventThumbnails) => Ok(Self::EventThumbnails),
-            Ok(backup_proto::BackupPathKind::NotificationDatabase) => {
-                anyhow::bail!("notification settings use the configuration directory")
-            }
-            Ok(backup_proto::BackupPathKind::Unspecified) | Err(_) => {
-                anyhow::bail!("backup manifest contains an unspecified source path")
-            }
+fn validate_supported_path_kind(
+    kind: wire::BackupPathKind,
+) -> anyhow::Result<wire::BackupPathKind> {
+    match kind {
+        wire::BackupPathKind::ConfigDirectory
+        | wire::BackupPathKind::RecordingCatalog
+        | wire::BackupPathKind::LongTermMedia
+        | wire::BackupPathKind::EventThumbnails => Ok(kind),
+        wire::BackupPathKind::NotificationDatabase => {
+            anyhow::bail!("notification settings use the configuration directory")
         }
-    }
-
-    const fn to_proto(self) -> backup_proto::BackupPathKind {
-        match self {
-            Self::ConfigDirectory => backup_proto::BackupPathKind::ConfigDirectory,
-            Self::RecordingCatalog => backup_proto::BackupPathKind::RecordingCatalog,
-            Self::LongTermMedia => backup_proto::BackupPathKind::LongTermMedia,
-            Self::EventThumbnails => backup_proto::BackupPathKind::EventThumbnails,
+        wire::BackupPathKind::Unspecified => {
+            anyhow::bail!("backup manifest contains an unspecified source path")
         }
     }
 }
@@ -563,21 +498,16 @@ impl From<UnvalidatedBackupManifest> for BackupManifest {
     }
 }
 
-impl TryFrom<backup_proto::BackupManifest> for BackupManifest {
+impl TryFrom<wire::BackupManifest> for BackupManifest {
     type Error = anyhow::Error;
 
-    fn try_from(manifest: backup_proto::BackupManifest) -> Result<Self, Self::Error> {
+    fn try_from(manifest: wire::BackupManifest) -> Result<Self, Self::Error> {
         let source = manifest
             .source
             .ok_or_else(|| anyhow::anyhow!("backup manifest source is required"))?;
-        let secret_policy = match backup_proto::BackupSecretPolicy::try_from(manifest.secret_policy)
-        {
-            Ok(backup_proto::BackupSecretPolicy::ReferencesOnly) => {
-                BackupSecretPolicy::ReferencesOnly
-            }
-            Ok(backup_proto::BackupSecretPolicy::Unspecified)
-                if manifest.format_version == FORMAT_VERSION =>
-            {
+        let secret_policy = match manifest.secret_policy {
+            wire::BackupSecretPolicy::ReferencesOnly => BackupSecretPolicy::ReferencesOnly,
+            wire::BackupSecretPolicy::Unspecified if manifest.format_version == FORMAT_VERSION => {
                 BackupSecretPolicy::Included
             }
             _ => anyhow::bail!("backup manifest secret policy is unsupported"),
@@ -589,10 +519,10 @@ impl TryFrom<backup_proto::BackupManifest> for BackupManifest {
                 let dependencies = section
                     .dependencies
                     .into_iter()
-                    .map(BackupSection::from_proto)
+                    .map(BackupSection::from_wire)
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 Ok(BackupManifestSection {
-                    kind: BackupSection::from_proto(section.section)?,
+                    kind: BackupSection::from_wire(section.section)?,
                     path: section.path,
                     schema_version: section.schema_version,
                     bytes: section.bytes,
@@ -607,7 +537,7 @@ impl TryFrom<backup_proto::BackupManifest> for BackupManifest {
             .into_iter()
             .map(|path| {
                 Ok(BackupPath {
-                    kind: BackupPathKind::from_proto(path.kind)?,
+                    kind: validate_supported_path_kind(path.kind)?,
                     path: path.path,
                 })
             })
@@ -698,31 +628,27 @@ impl BackupManifest {
         &self.snapshot_revision
     }
 
-    /// Returns the generated message used by the HTTP ProtoJSON API.
+    /// Returns the serialized manifest representation used inside backup archives.
     #[must_use]
-    pub fn to_proto(&self) -> backup_proto::BackupManifest {
-        backup_proto::BackupManifest {
+    pub fn to_wire(&self) -> wire::BackupManifest {
+        wire::BackupManifest {
             format_version: self.format_version,
             created_at_unix_ms: self.created_at_ms,
             keeppeek_version: self.keeppeek_version.clone(),
-            source: Some(backup_proto::BackupSource {
+            source: Some(wire::BackupSource {
                 operating_system: self.source.os.clone(),
                 architecture: self.source.arch.clone(),
             }),
             feature_capabilities: self.feature_capabilities.clone(),
             secret_policy: match self.secret_policy {
-                BackupSecretPolicy::ReferencesOnly => {
-                    backup_proto::BackupSecretPolicy::ReferencesOnly as i32
-                }
-                BackupSecretPolicy::Included => {
-                    backup_proto::BackupSecretPolicy::Unspecified as i32
-                }
+                BackupSecretPolicy::ReferencesOnly => wire::BackupSecretPolicy::ReferencesOnly,
+                BackupSecretPolicy::Included => wire::BackupSecretPolicy::Unspecified,
             },
             sections: self
                 .sections
                 .iter()
-                .map(|section| backup_proto::BackupSectionDescriptor {
-                    section: section.kind.to_proto() as i32,
+                .map(|section| wire::BackupSectionDescriptor {
+                    section: section.kind.to_wire(),
                     path: section.path.clone(),
                     schema_version: section.schema_version,
                     bytes: section.bytes,
@@ -731,7 +657,7 @@ impl BackupManifest {
                     dependencies: section
                         .dependencies
                         .iter()
-                        .map(|dependency| dependency.to_proto() as i32)
+                        .map(|dependency| dependency.to_wire())
                         .collect(),
                 })
                 .collect(),
@@ -740,8 +666,8 @@ impl BackupManifest {
             source_paths: self
                 .source_paths
                 .iter()
-                .map(|path| backup_proto::BackupPath {
-                    kind: path.kind.to_proto() as i32,
+                .map(|path| wire::BackupPath {
+                    kind: path.kind,
                     path: path.path.clone(),
                 })
                 .collect(),
@@ -914,7 +840,7 @@ fn decode_manifest(bytes: &[u8]) -> anyhow::Result<BackupManifest> {
             .map(BackupManifest::from)
             .map_err(|error| anyhow::anyhow!("invalid KeepPeek backup manifest: {error}")),
         SECTIONED_FORMAT_VERSION | FORMAT_VERSION => {
-            serde_json::from_slice::<backup_proto::BackupManifest>(bytes)
+            serde_json::from_slice::<wire::BackupManifest>(bytes)
                 .map_err(|error| anyhow::anyhow!("invalid KeepPeek backup manifest: {error}"))?
                 .try_into()
         }
@@ -1536,7 +1462,7 @@ mod tests {
         );
         assert_eq!(manifest.source_paths()[0].path(), "/var/lib/keeppeek");
         assert_eq!(manifest.snapshot_revision(), "snapshot-1");
-        let http_manifest = manifest.to_proto();
+        let http_manifest = manifest.to_wire();
         assert_eq!(http_manifest.format_version, 2);
         assert_eq!(http_manifest.sections[0].revision, "revision-1");
         assert_eq!(http_manifest.omitted_data, ["recording_media"]);
@@ -1593,13 +1519,13 @@ mod tests {
         let groups = br#"{"schemaVersion":1,"groups":[]}"#;
         let manifest = current_manifest(vec![
             current_section(
-                crate::api::backup_proto::BackupSection::CameraDatabase,
+                wire::BackupSection::CameraDatabase,
                 "config/cameras.json",
                 cameras,
                 Vec::new(),
             ),
             current_section(
-                crate::api::backup_proto::BackupSection::Groups,
+                wire::BackupSection::Groups,
                 "config/groups.json",
                 groups,
                 Vec::new(),
@@ -1622,7 +1548,7 @@ mod tests {
     fn rejects_a_json_section_without_its_schema_marker() {
         let contents = br#"{"cameras":[]}"#;
         let manifest = current_manifest(vec![current_section(
-            crate::api::backup_proto::BackupSection::CameraDatabase,
+            wire::BackupSection::CameraDatabase,
             "config/cameras.json",
             contents,
             Vec::new(),
@@ -1677,7 +1603,7 @@ mod tests {
     fn rejects_a_current_database_section_with_an_invalid_sqlite_header() {
         let contents = b"not a SQLite database";
         let manifest = current_manifest(vec![current_section(
-            crate::api::backup_proto::BackupSection::RecordingCatalog,
+            wire::BackupSection::RecordingCatalog,
             "catalog/recordings.db",
             contents,
             Vec::new(),
@@ -1694,7 +1620,7 @@ mod tests {
         let mut contents = vec![0_u8; 4_096];
         contents[..16].copy_from_slice(b"SQLite format 3\0");
         let manifest = current_manifest(vec![current_section(
-            crate::api::backup_proto::BackupSection::RecordingCatalog,
+            wire::BackupSection::RecordingCatalog,
             "catalog/recordings.db",
             &contents,
             Vec::new(),
@@ -2100,31 +2026,29 @@ mod tests {
 
     fn current_manifest_with(path: &str, contents: &[u8]) -> Vec<u8> {
         current_manifest(vec![current_section(
-            crate::api::backup_proto::BackupSection::RuntimeConfig,
+            wire::BackupSection::RuntimeConfig,
             path,
             contents,
             Vec::new(),
         )])
     }
 
-    fn current_manifest(
-        sections: Vec<crate::api::backup_proto::BackupSectionDescriptor>,
-    ) -> Vec<u8> {
-        serde_json::to_vec(&crate::api::backup_proto::BackupManifest {
+    fn current_manifest(sections: Vec<wire::BackupSectionDescriptor>) -> Vec<u8> {
+        serde_json::to_vec(&wire::BackupManifest {
             format_version: 2,
             created_at_unix_ms: 1_788_000_000_000,
             keeppeek_version: "0.1.0".to_owned(),
-            source: Some(crate::api::backup_proto::BackupSource {
+            source: Some(wire::BackupSource {
                 operating_system: "linux".to_owned(),
                 architecture: "x86_64".to_owned(),
             }),
             feature_capabilities: vec!["keeppeek.backup.v1".to_owned()],
-            secret_policy: crate::api::backup_proto::BackupSecretPolicy::ReferencesOnly as i32,
+            secret_policy: wire::BackupSecretPolicy::ReferencesOnly,
             sections,
             omitted_data: vec!["recording_media".to_owned()],
             required_secret_references: vec!["{secret:CAMERA_PASSWORD}".to_owned()],
-            source_paths: vec![crate::api::backup_proto::BackupPath {
-                kind: crate::api::backup_proto::BackupPathKind::ConfigDirectory as i32,
+            source_paths: vec![wire::BackupPath {
+                kind: wire::BackupPathKind::ConfigDirectory,
                 path: "/var/lib/keeppeek".to_owned(),
             }],
             snapshot_revision: "snapshot-1".to_owned(),
@@ -2133,22 +2057,19 @@ mod tests {
     }
 
     fn current_section(
-        section: crate::api::backup_proto::BackupSection,
+        section: wire::BackupSection,
         path: &str,
         contents: &[u8],
-        dependencies: Vec<crate::api::backup_proto::BackupSection>,
-    ) -> crate::api::backup_proto::BackupSectionDescriptor {
-        crate::api::backup_proto::BackupSectionDescriptor {
-            section: section as i32,
+        dependencies: Vec<wire::BackupSection>,
+    ) -> wire::BackupSectionDescriptor {
+        wire::BackupSectionDescriptor {
+            section,
             path: path.to_owned(),
             schema_version: 1,
             bytes: u64::try_from(contents.len()).unwrap(),
             sha256: sha256(contents),
             revision: "revision-1".to_owned(),
-            dependencies: dependencies
-                .into_iter()
-                .map(|dependency| dependency as i32)
-                .collect(),
+            dependencies,
         }
     }
 

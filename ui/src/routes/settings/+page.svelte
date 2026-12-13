@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount, tick } from 'svelte';
-	import { waitForMetricsAt } from '$lib/api';
+	import { probeServerOrigin } from '$lib/api';
 	import { browserLogStore } from '$lib/browser-logs';
 	import { downloadDiagnosticsBundle } from '$lib/diagnostics-bundle';
 	import type {
@@ -380,7 +380,7 @@
 		await delay(500);
 		for (let attempt = 0; attempt < 40; attempt += 1) {
 			try {
-				await waitForMetricsAt(targetOrigin);
+				await probeServerOrigin(targetOrigin);
 				if (targetOrigin === window.location.origin) {
 					window.location.reload();
 				} else {

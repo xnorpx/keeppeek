@@ -6,7 +6,7 @@ use std::{fmt, path::PathBuf};
 #[derive(Args)]
 #[command(name = "keeppeek config")]
 pub struct BackupArgs {
-    #[arg(long, default_value = "http://localhost:3000")]
+    #[arg(long, default_value = "http://localhost:8081")]
     server: String,
     #[command(subcommand)]
     command: BackupCommand,

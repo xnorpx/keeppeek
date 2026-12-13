@@ -1,25 +1,24 @@
-import { create, type JsonObject } from '@bufbuild/protobuf';
+import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { describe, expect, it, vi } from 'vitest';
 import { CameraAccessControlClient } from './control-client-camera-access';
-import { StateEntrySchema, StateStoreResultSchema, type Ok, type Request } from './proto/webrtc_pb';
+import { CameraAccessResultSchema, type Ok, type Request } from './proto/webrtc_pb';
 
 const credentialId = '11111111-1111-4111-8111-111111111111';
 
-function response(value: JsonObject, revision = 4n): Ok['result'] {
+function response(
+	overrides: Partial<MessageInitShape<typeof CameraAccessResultSchema>>,
+	revision = 4n
+): Ok['result'] {
 	return {
-		case: 'stateStoreResult',
-		value: create(StateStoreResultSchema, {
-			result: {
-				case: 'entry',
-				value: create(StateEntrySchema, {
-					namespace: 'keeppeek.camera-access',
-					key: credentialId,
-					schema: 'keeppeek.camera-access.v1',
-					ownerId: credentialId,
-					value,
-					revision
-				})
-			}
+		case: 'cameraAccessResult',
+		value: create(CameraAccessResultSchema, {
+			credentialId,
+			revision,
+			allCameras: true,
+			groupIds: [],
+			cameraIds: [],
+			availableGroupIds: [],
+			...overrides
 		})
 	};
 }
@@ -29,17 +28,17 @@ describe('Camera access control client', () => {
 		const sent: Request['command'][] = [];
 		const values = [
 			response({
-				all_cameras: true,
-				group_ids: [],
-				camera_ids: [],
-				available_group_ids: ['outdoor', 'indoor']
+				allCameras: true,
+				groupIds: [],
+				cameraIds: [],
+				availableGroupIds: ['outdoor', 'indoor']
 			}),
 			response(
 				{
-					all_cameras: false,
-					group_ids: ['outdoor'],
-					camera_ids: ['192.0.2.10'],
-					available_group_ids: ['outdoor', 'indoor']
+					allCameras: false,
+					groupIds: ['outdoor'],
+					cameraIds: ['192.0.2.10'],
+					availableGroupIds: ['outdoor', 'indoor']
 				},
 				5n
 			)
@@ -59,20 +58,22 @@ describe('Camera access control client', () => {
 		});
 		expect(saved.groupIds).toEqual(['outdoor']);
 		const command = sent[1];
-		if (command.case !== 'stateStoreCommand' || command.value.action.case !== 'put')
+		if (command.case !== 'cameraAccessCommand' || command.value.action.case !== 'update')
 			throw new Error('Expected a user-access update');
-		expect(command.value.action.value.value).toEqual({
-			all_cameras: false,
-			group_ids: ['outdoor'],
-			camera_ids: ['192.0.2.10']
+		expect(command.value.action.value).toMatchObject({
+			credentialId,
+			expectedRevision: 4n,
+			allCameras: false,
+			groupIds: ['outdoor'],
+			cameraIds: ['192.0.2.10']
 		});
 	});
 
 	it('reads an empty grant set and saves explicit cameras with the credential revision', async () => {
 		const sent: Request['command'][] = [];
 		const responses = [
-			response({ all_cameras: false, camera_ids: [] }),
-			response({ all_cameras: false, camera_ids: ['192.0.2.10'] }, 5n)
+			response({ allCameras: false, cameraIds: [] }),
+			response({ allCameras: false, cameraIds: ['192.0.2.10'] }, 5n)
 		];
 		const client = new CameraAccessControlClient(async (command) => {
 			sent.push(command);
@@ -91,29 +92,26 @@ describe('Camera access control client', () => {
 		expect(saved.revision).toBe(5n);
 		expect(saved.cameraIds).toEqual(['192.0.2.10']);
 		const command = sent[1];
-		if (command.case !== 'stateStoreCommand' || command.value.action.case !== 'put') {
-			throw new Error('Expected a StateStore permission update');
+		if (command.case !== 'cameraAccessCommand' || command.value.action.case !== 'update') {
+			throw new Error('Expected a CameraAccess update');
 		}
 		expect(command.value.action.value).toMatchObject({
-			namespace: 'keeppeek.camera-access',
-			key: credentialId,
-			schema: 'keeppeek.camera-access.v1',
+			credentialId,
 			expectedRevision: 4n,
-			value: { all_cameras: false, camera_ids: ['192.0.2.10'] }
+			allCameras: false,
+			cameraIds: ['192.0.2.10']
 		});
 	});
 
-	it.each<JsonObject>([
-		{ all_cameras: 'true', camera_ids: [] },
-		{ all_cameras: true, camera_ids: ['192.0.2.10'] },
-		{ all_cameras: false, camera_ids: ['192.0.2.10', '192.0.2.10'] },
-		{ all_cameras: false, camera_ids: [''] },
-		{ all_cameras: false, camera_ids: ['bad\nidentity'] },
-		{ all_cameras: true, group_ids: ['outdoor'], camera_ids: [] },
-		{ all_cameras: false, group_ids: ['outdoor', 'outdoor'], camera_ids: [] },
-		{ all_cameras: false, group_ids: null, camera_ids: [] },
-		{ all_cameras: false, group_ids: ['bad\nname'], camera_ids: [] },
-		{ all_cameras: false, camera_ids: Array.from({ length: 129 }, (_, index) => `camera-${index}`) }
+	it.each<Partial<MessageInitShape<typeof CameraAccessResultSchema>>>([
+		{ allCameras: true, cameraIds: ['192.0.2.10'] },
+		{ allCameras: false, cameraIds: ['192.0.2.10', '192.0.2.10'] },
+		{ allCameras: false, cameraIds: [''] },
+		{ allCameras: false, cameraIds: ['bad\nidentity'] },
+		{ allCameras: true, groupIds: ['outdoor'], cameraIds: [] },
+		{ allCameras: false, groupIds: ['outdoor', 'outdoor'], cameraIds: [] },
+		{ allCameras: false, groupIds: ['bad\nname'], cameraIds: [] },
+		{ allCameras: false, cameraIds: Array.from({ length: 129 }, (_, index) => `camera-${index}`) }
 	])('rejects invalid permission data without treating it as a grant', async (value) => {
 		const client = new CameraAccessControlClient(async () => response(value));
 		await expect(client.get(credentialId)).rejects.toThrow();
@@ -121,7 +119,7 @@ describe('Camera access control client', () => {
 
 	it('rejects a response for another credential', async () => {
 		const client = new CameraAccessControlClient(async () =>
-			response({ all_cameras: true, camera_ids: [] })
+			response({ allCameras: true, cameraIds: [] })
 		);
 		await expect(client.get('22222222-2222-4222-8222-222222222222')).rejects.toThrow();
 	});

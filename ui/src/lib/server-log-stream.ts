@@ -9,18 +9,27 @@ export interface LogStreamCallbacks {
 	onreplaytruncated: () => void;
 }
 
-export type LogStreamOpener = (url: string, signal: AbortSignal) => Promise<Response>;
+export type LogStreamEvent =
+	| { type: 'entry'; entry: ServerLogEntry }
+	| { type: 'gap'; dropped: number }
+	| { type: 'replay-truncated' };
 
-type SseEvent = {
-	event: string;
-	data: string;
-	id: string | null;
+export type LogStreamHandle = {
+	unsubscribe: () => Promise<void>;
+	replayTruncated: boolean;
 };
+
+export type LogStreamSubscriber = (
+	options: { afterSequence?: number; tail?: number; signal: AbortSignal },
+	onEvent: (event: LogStreamEvent) => void,
+	onInterrupted: () => void
+) => Promise<LogStreamHandle>;
 
 const reconnectDelayMs = 1_000;
 
 export class ServerLogStream {
 	private controller: AbortController | null = null;
+	private activeHandle: LogStreamHandle | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private generation = 0;
 	private running = false;
@@ -29,7 +38,7 @@ export class ServerLogStream {
 
 	constructor(
 		private readonly callbacks: LogStreamCallbacks,
-		private readonly openStream: LogStreamOpener = openLocalLogStream
+		private readonly subscribeStream: LogStreamSubscriber
 	) {}
 
 	start(after?: number, tail = 200): void {
@@ -46,55 +55,53 @@ export class ServerLogStream {
 		this.generation += 1;
 		this.controller?.abort();
 		this.controller = null;
+		const handle = this.activeHandle;
+		this.activeHandle = null;
+		if (handle) void handle.unsubscribe().catch(() => undefined);
 		if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = null;
 		if (reportState) this.callbacks.onstate('closed');
 	}
 
 	private async connect(generation: number): Promise<void> {
-		const params = new URLSearchParams({ tail: String(this.tail) });
-		if (this.after !== undefined) params.set('after', String(this.after));
 		const controller = new AbortController();
 		this.controller = controller;
 		try {
-			const response = await this.openStream(`/logs?${params.toString()}`, controller.signal);
-			if (!this.current(generation)) return;
-			if (!response.ok) throw new Error(`Server log stream failed with HTTP ${response.status}.`);
-			if (!response.body) throw new Error('Server log stream has no response body.');
+			const handle = await this.subscribeStream(
+				{ afterSequence: this.after, tail: this.tail, signal: controller.signal },
+				(event) => {
+					if (!this.current(generation)) return;
+					this.dispatch(event);
+				},
+				() => {
+					if (this.current(generation)) {
+						this.activeHandle = null;
+						this.reconnect(generation);
+					}
+				}
+			);
+			if (!this.current(generation)) {
+				void handle.unsubscribe().catch(() => undefined);
+				return;
+			}
+			this.activeHandle = handle;
 			this.callbacks.onstate('connected');
-			await consumeSse(response.body, controller.signal, (event) => this.dispatch(event));
-			if (this.current(generation)) this.reconnect(generation);
 		} catch (error) {
 			if (this.current(generation) && !isAbortError(error)) this.reconnect(generation);
 		}
 	}
 
-	private dispatch(event: SseEvent): void {
-		if (event.id !== null) {
-			const sequence = Number(event.id);
-			if (Number.isSafeInteger(sequence) && sequence >= 0) this.after = sequence;
-		}
-		if (event.event === 'log') {
-			const entry = parseServerLogEntry(event.data);
-			if (entry) this.callbacks.onentry(entry);
+	private dispatch(event: LogStreamEvent): void {
+		if (event.type === 'entry') {
+			this.after = event.entry.sequence;
+			this.callbacks.onentry(event.entry);
 			return;
 		}
-		if (event.event === 'gap') {
-			try {
-				const data: unknown = JSON.parse(event.data);
-				if (
-					data &&
-					typeof data === 'object' &&
-					typeof (data as { dropped?: unknown }).dropped === 'number'
-				) {
-					this.callbacks.ongap((data as { dropped: number }).dropped);
-				}
-			} catch {
-				return;
-			}
+		if (event.type === 'gap') {
+			this.callbacks.ongap(event.dropped);
 			return;
 		}
-		if (event.event === 'replay-truncated') this.callbacks.onreplaytruncated();
+		this.callbacks.onreplaytruncated();
 	}
 
 	private reconnect(generation: number): void {
@@ -107,85 +114,6 @@ export class ServerLogStream {
 
 	private current(generation: number): boolean {
 		return this.running && this.generation === generation;
-	}
-}
-
-async function openLocalLogStream(url: string, signal: AbortSignal): Promise<Response> {
-	return fetch(url, {
-		headers: { Accept: 'text/event-stream' },
-		cache: 'no-store',
-		signal
-	});
-}
-
-async function consumeSse(
-	body: ReadableStream<Uint8Array>,
-	signal: AbortSignal,
-	onEvent: (event: SseEvent) => void
-): Promise<void> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
-	let pending = '';
-	try {
-		while (!signal.aborted) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			pending += decoder.decode(value, { stream: true });
-			let boundary = eventBoundary(pending);
-			while (boundary) {
-				const frame = pending.slice(0, boundary.index);
-				pending = pending.slice(boundary.index + boundary.length);
-				const event = parseSseEvent(frame);
-				if (event) onEvent(event);
-				boundary = eventBoundary(pending);
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
-}
-
-function eventBoundary(value: string): { index: number; length: number } | null {
-	const match = /\r?\n\r?\n/.exec(value);
-	return match ? { index: match.index, length: match[0].length } : null;
-}
-
-function parseSseEvent(frame: string): SseEvent | null {
-	let event = 'message';
-	let id: string | null = null;
-	const data: string[] = [];
-	for (const line of frame.split(/\r?\n/)) {
-		if (line.startsWith(':')) continue;
-		const separator = line.indexOf(':');
-		const field = separator === -1 ? line : line.slice(0, separator);
-		const value = separator === -1 ? '' : line.slice(separator + 1).replace(/^ /, '');
-		if (field === 'event') event = value;
-		else if (field === 'data') data.push(value);
-		else if (field === 'id' && !value.includes('\0')) id = value;
-	}
-	if (data.length === 0) return null;
-	return { event, data: data.join('\n'), id };
-}
-
-function parseServerLogEntry(data: string): ServerLogEntry | null {
-	try {
-		const entry: unknown = JSON.parse(data);
-		if (!entry || typeof entry !== 'object') return null;
-		const candidate = entry as Partial<ServerLogEntry>;
-		if (
-			typeof candidate.sequence !== 'number' ||
-			typeof candidate.timestamp_ms !== 'number' ||
-			typeof candidate.level !== 'string' ||
-			typeof candidate.target !== 'string' ||
-			typeof candidate.message !== 'string' ||
-			!candidate.fields ||
-			typeof candidate.fields !== 'object'
-		) {
-			return null;
-		}
-		return candidate as ServerLogEntry;
-	} catch {
-		return null;
 	}
 }
 

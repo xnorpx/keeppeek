@@ -30,6 +30,18 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// Returns the canonical lowercase log level name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
     /// Returns the numeric severity rank (`Trace = 0` .. `Error = 4`).
     #[must_use]
     pub const fn rank(self) -> u8 {
@@ -446,7 +458,7 @@ impl LogHub {
         self.register_subscriber(&mut state, VecDeque::new(), false)
     }
 
-    pub(super) fn subscribe(
+    pub(crate) fn subscribe(
         &self,
         after: Option<u64>,
         tail: usize,
@@ -549,11 +561,11 @@ impl LogSubscription {
         &self.receiver
     }
 
-    pub(super) fn pop_replay(&mut self) -> Option<LogEntry> {
+    pub(crate) fn pop_replay(&mut self) -> Option<LogEntry> {
         self.replay.pop_front()
     }
 
-    pub(super) fn take_replay_truncated(&mut self) -> bool {
+    pub(crate) fn take_replay_truncated(&mut self) -> bool {
         std::mem::take(&mut self.replay_truncated)
     }
 
@@ -561,7 +573,7 @@ impl LogSubscription {
         self.receiver.try_recv()
     }
 
-    pub(super) fn next_timeout(
+    pub(crate) fn next_timeout(
         &self,
         timeout: Duration,
     ) -> Result<LogEntry, crossbeam_channel::RecvTimeoutError> {

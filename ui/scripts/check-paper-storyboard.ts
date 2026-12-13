@@ -599,7 +599,7 @@ if (
 ) {
 	throw new Error('Board 01 stored-event limitations are missing');
 }
-const expectedHttpPaths = ['/create', '/delete', '/logs', '/logs/snapshot', '/metrics'];
+const expectedHttpPaths = ['/create', '/delete', '/metrics'];
 const expectedAuthenticationHttpPaths = [
 	'/auth/session',
 	'/auth/login',
@@ -607,8 +607,8 @@ const expectedAuthenticationHttpPaths = [
 	'/auth/logout'
 ];
 const expectedBackupHttpPaths = ['/config/export', '/config/apply'];
-const expectedInternalHttpPaths = ['/recording-coverage'];
-const expectedReportingHttpPaths = ['/reporting/status', '/reporting/grants', '/reporting/audit'];
+const expectedInternalHttpPaths: string[] = [];
+const expectedReportingHttpPaths: string[] = [];
 const expectedMcpHttpPaths = ['/mcp', '/mcp/secret-entry'];
 if (positioningContract.httpPaths.join('|') !== expectedHttpPaths.join('|')) {
 	throw new Error('Board 01 HTTP boundary changed');

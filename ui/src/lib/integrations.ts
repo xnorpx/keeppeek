@@ -56,7 +56,7 @@ export type IntegrationsEvidence = {
 	integrations: readonly IntegrationEvidence[];
 	connectedCount: null;
 	configuredCount: null;
-	availableOperationalEvidence: readonly ['HealthCommand', '/logs', '/metrics'];
+	availableOperationalEvidence: readonly ['HealthCommand', 'LoggingCommand', '/metrics'];
 	thirdPartyMediaRelay: false;
 };
 
@@ -65,7 +65,7 @@ export function integrationsEvidence(): IntegrationsEvidence {
 		integrations,
 		connectedCount: null,
 		configuredCount: null,
-		availableOperationalEvidence: ['HealthCommand', '/logs', '/metrics'],
+		availableOperationalEvidence: ['HealthCommand', 'LoggingCommand', '/metrics'],
 		thirdPartyMediaRelay: false
 	};
 }

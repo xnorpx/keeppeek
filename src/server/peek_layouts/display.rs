@@ -1,4 +1,5 @@
 use super::{RegistryError, deserialize_whole_u32};
+use crate::api::proto;
 use serde::{Deserialize, Serialize};
 
 const DISPLAY_VERSION: u32 = 1;
@@ -128,6 +129,66 @@ impl DisplaySettings {
             ));
         }
         Ok(())
+    }
+
+    pub(super) const fn to_proto(&self) -> proto::PeekWallDisplay {
+        proto::PeekWallDisplay {
+            version: self.version,
+            tile_shape: match self.tile_shape {
+                TileShape::Widescreen => proto::PeekWallTileShape::Widescreen,
+                TileShape::Standard => proto::PeekWallTileShape::Standard,
+                TileShape::Native => proto::PeekWallTileShape::Native,
+            } as i32,
+            media_fit: match self.media_fit {
+                MediaFit::Contain => proto::PeekWallMediaFit::Contain,
+                MediaFit::Cover => proto::PeekWallMediaFit::Cover,
+            } as i32,
+            streaming_mode: match self.streaming_mode {
+                StreamingMode::Smart => proto::PeekWallStreamingMode::Smart,
+                StreamingMode::Continuous => proto::PeekWallStreamingMode::Continuous,
+            } as i32,
+            stream_limit: self.stream_limit,
+            keep_awake: self.keep_awake,
+            gap_px: self.gap_px,
+            corner_radius_px: self.corner_radius_px,
+        }
+    }
+
+    pub(super) fn from_proto(value: proto::PeekWallDisplay) -> Result<Self, RegistryError> {
+        let tile_shape = match proto::PeekWallTileShape::try_from(value.tile_shape) {
+            Ok(proto::PeekWallTileShape::Widescreen) => TileShape::Widescreen,
+            Ok(proto::PeekWallTileShape::Standard) => TileShape::Standard,
+            Ok(proto::PeekWallTileShape::Native) => TileShape::Native,
+            Ok(proto::PeekWallTileShape::Unspecified) | Err(_) => {
+                return Err(RegistryError::new("dashboard tile shape is invalid"));
+            }
+        };
+        let media_fit = match proto::PeekWallMediaFit::try_from(value.media_fit) {
+            Ok(proto::PeekWallMediaFit::Contain) => MediaFit::Contain,
+            Ok(proto::PeekWallMediaFit::Cover) => MediaFit::Cover,
+            Ok(proto::PeekWallMediaFit::Unspecified) | Err(_) => {
+                return Err(RegistryError::new("dashboard media fit is invalid"));
+            }
+        };
+        let streaming_mode = match proto::PeekWallStreamingMode::try_from(value.streaming_mode) {
+            Ok(proto::PeekWallStreamingMode::Smart) => StreamingMode::Smart,
+            Ok(proto::PeekWallStreamingMode::Continuous) => StreamingMode::Continuous,
+            Ok(proto::PeekWallStreamingMode::Unspecified) | Err(_) => {
+                return Err(RegistryError::new("dashboard streaming mode is invalid"));
+            }
+        };
+        let settings = Self {
+            version: value.version,
+            tile_shape,
+            media_fit,
+            streaming_mode,
+            stream_limit: value.stream_limit,
+            keep_awake: value.keep_awake,
+            gap_px: value.gap_px,
+            corner_radius_px: value.corner_radius_px,
+        };
+        settings.validate()?;
+        Ok(settings)
     }
 }
 

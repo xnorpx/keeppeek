@@ -1,4 +1,4 @@
-use super::{UI_ASSETS, service_error};
+use super::{UI_ASSETS, api_status};
 use include_dir::Dir;
 use rouille::{
     Request, Response, ResponseBody,
@@ -77,7 +77,7 @@ static UI_ASSET_INDEX: OnceLock<HashMap<String, CachedUiAsset>> = OnceLock::new(
 
 pub(super) fn serve(request: &Request) -> Response {
     if request.method() != "GET" {
-        return service_error(404, "not found");
+        return api_status(404, "not found");
     }
 
     let path = request.url();
@@ -94,6 +94,14 @@ pub(super) fn serve(request: &Request) -> Response {
 
     if key.starts_with("_app/") {
         return Response::empty_404().with_no_cache();
+    }
+    if matches!(
+        key,
+        "api" | "logs" | "logs/snapshot" | "recording-coverage" | "reporting"
+    ) || key.starts_with("api/")
+        || key.starts_with("reporting/")
+    {
+        return api_status(404, "not found");
     }
 
     let document = index

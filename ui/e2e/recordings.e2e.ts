@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mockControlPeer } from './fixtures/control-peer';
-import { mockRecordingCoverage } from './fixtures/recording-coverage';
+import { createRecordingCoverageMock } from './fixtures/recording-coverage';
 
 test('shows fleet recording state, camera evidence, filters, and gap playback links', async ({
 	page
@@ -11,8 +11,7 @@ test('shows fleet recording state, camera evidence, filters, and gap playback li
 		if (message.type() === 'error') browserErrors.push(message.text());
 	});
 	page.on('pageerror', (error) => browserErrors.push(error.message));
-	await mockRecordingCoverage(page);
-	await mockControlPeer(page);
+	await mockControlPeer(page, { recordingCoverage: createRecordingCoverageMock() });
 
 	await page.goto('/recordings');
 
@@ -70,8 +69,7 @@ test('shows fleet recording state, camera evidence, filters, and gap playback li
 
 test('keeps recording coverage inside a short desktop shell', async ({ page }) => {
 	await page.setViewportSize({ width: 1188, height: 624 });
-	await mockRecordingCoverage(page);
-	await mockControlPeer(page);
+	await mockControlPeer(page, { recordingCoverage: createRecordingCoverageMock() });
 	await page.goto('/recordings');
 
 	await expect(page.locator('[data-recording-camera-detail]')).toBeVisible();
@@ -93,8 +91,7 @@ test('keeps recording coverage inside a short desktop shell', async ({ page }) =
 
 test('pages a 127-camera fleet without growing the recording dashboard DOM', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await mockRecordingCoverage(page, 127);
-	await mockControlPeer(page);
+	await mockControlPeer(page, { recordingCoverage: createRecordingCoverageMock(127) });
 
 	await page.goto('/recordings');
 
@@ -118,8 +115,7 @@ test('pages a 127-camera fleet without growing the recording dashboard DOM', asy
 
 test('keeps labeled recording evidence and gap actions usable on mobile', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
-	await mockRecordingCoverage(page);
-	await mockControlPeer(page);
+	await mockControlPeer(page, { recordingCoverage: createRecordingCoverageMock() });
 
 	await page.goto('/recordings');
 

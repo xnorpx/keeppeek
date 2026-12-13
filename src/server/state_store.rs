@@ -704,7 +704,7 @@ pub(super) fn dispatch(
     Ok(control_ok::Result::StateStoreResult(result))
 }
 
-fn command_namespace(command: &proto::StateStoreCommand) -> Option<&str> {
+pub(super) fn command_namespace(command: &proto::StateStoreCommand) -> Option<&str> {
     match &command.action {
         Some(state_store_command::Action::Get(request)) => Some(&request.namespace),
         Some(state_store_command::Action::Put(request)) => Some(&request.namespace),

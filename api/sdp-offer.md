@@ -138,40 +138,23 @@ additional video sources.
 
 ## Offer rejection
 
-Offer-related failures return a JSON `OfferValidationProblem`:
-
-`error` is always a nonempty human-readable string that says what was wrong with the submitted
-offer. It must identify the failed input requirement rather than return a generic rejection.
-`reason` is the stable machine-readable code for clients that need programmatic handling.
-
-When KeepPeek cannot accept an otherwise decoded SDP offer after topology checks, it returns
-HTTP `400` with reason `sdp_offer_rejected`. `error` explains that rejection in human-readable
-form. It may include SDP-stack text and is not a stable programmatic string.
+Offer-related failures return a JSON `Status` object (`{ code, message, details? }`) with a human-readable error message:
 
 ```json
 {
-  "error": "MID camera-video uses sendrecv; only sendonly or recvonly is allowed",
-  "reason": "media_direction_invalid",
-  "mid": "camera-video"
+  "code": 400,
+  "message": "unable to accept SDP offer: MID camera-video uses sendrecv; only sendonly or recvonly is allowed"
 }
 ```
 
-| HTTP status | Reason                                 | Condition                                                                                    |
-| ----------- | -------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `415`       | `offer_not_gzip_encoded`               | `Content-Encoding` is missing or is not exactly `gzip`                                       |
-| `400`       | `offer_gzip_invalid`                   | The request body cannot be decompressed as gzip                                              |
-| `400`       | `offer_json_invalid`                   | The decompressed body is not a valid `CreateRequest`                                         |
-| `400`       | `offer_sdp_invalid`                    | The request does not contain a valid SDP offer                                               |
-| `400`       | `sdp_offer_rejected`                   | KeepPeek rejects the decoded SDP offer after topology checks; `error` explains the rejection |
-| `422`       | `application_transport_missing`        | No SCTP-capable application section is present                                               |
-| `422`       | `application_transport_invalid`        | The application section is not valid for WebRTC data channels                                |
-| `422`       | `media_mid_duplicate`                  | An SDP MID appears in more than one media or application section                             |
-| `422`       | `media_mid_count_exceeded`             | More than 256 RTP media MIDs are offered                                                     |
-| `422`       | `media_kind_invalid`                   | An RTP section is not audio or video                                                         |
-| `422`       | `media_direction_invalid`              | An RTP section is not exactly `sendonly` or `recvonly`                                       |
-| `422`       | `media_send_media_kind_limit_exceeded` | More than one sendonly section is offered for one media kind                                 |
-| `422`       | `video_simulcast_invalid`              | The sendonly video section has an invalid simulcast declaration                              |
-| `422`       | `video_simulcast_layer_limit_exceeded` | The sendonly video section declares more than four send layers                               |
+| HTTP status | Condition                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `415`       | `Content-Encoding` is missing or is not exactly `gzip`                                                                      |
+| `400`       | Missing body, invalid gzip, decompressed body > 4 MiB, invalid JSON, empty SDP offer, or rejected SDP offer / media m-lines |
+| `401`       | Unauthenticated remote request                                                                                              |
+| `403`       | Role, Origin, or CSRF policy rejects the request                                                                            |
+| `409`       | Requested `X-KeepPeek-Previous-Session` continuity cannot be resumed                                                        |
+| `500`       | Internal error while encoding or compressing the `CreateResponse`                                                           |
 
 ## MID interoperability acceptance
 
