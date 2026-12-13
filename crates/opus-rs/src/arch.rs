@@ -18,12 +18,12 @@ pub enum Arch {
 
 impl Arch {
     /// The level codec states take: this CPU's ([`Arch::native`]).
-    pub const fn select() -> Self {
+    pub fn select() -> Self {
         Self::native()
     }
 
     /// This CPU's level.
-    pub const fn native() -> Self {
+    pub fn native() -> Self {
         detect()
     }
 
@@ -32,7 +32,7 @@ impl Arch {
     #[inline]
     pub fn avx2(self) -> Option<fearless_simd::Avx2> {
         match self {
-            Arch::Avx2 => cpu_avx2(),
+            Self::Avx2 => cpu_avx2(),
             _ => None,
         }
     }
@@ -54,7 +54,14 @@ impl Arch {
 ///   where libopus takes arch 4.
 /// - Without `std` the level is the target's baseline: on a CPU above it,
 ///   libopus detects a higher level.
-const fn detect() -> Arch {
+#[cfg_attr(
+    not(any(target_arch = "x86", target_arch = "x86_64")),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "x86/x86_64 performs runtime CPUID feature detection"
+    )
+)]
+fn detect() -> Arch {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         let level = cpu_level();

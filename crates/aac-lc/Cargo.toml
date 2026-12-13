@@ -1,7 +1,10 @@
 [package]
 name = "aac-lc"
 version = "0.1.0"
-authors = ["Philip Deljanov <philip.deljanov@gmail.com>", "Kostya Shishkov <kostya.shiskov@gmail.com>"]
+authors = [
+  "Philip Deljanov <philip.deljanov@gmail.com>",
+  "Kostya Shishkov <kostya.shiskov@gmail.com>",
+]
 edition = "2024"
 license = "MPL-2.0"
 description = "Zero-dependency pure-Rust AAC-LC audio decoder forked from Symphonia for KeepPeek"

@@ -28,7 +28,7 @@ fn hsum(v: [f32; 4]) -> f32 {
 
 /// `_mm_cvttps_epi32`: truncation, 0x80000000 out of range.
 fn cvtt(v: f32) -> i32 {
-    if v >= -2147483648.0 && v < 2147483648.0 {
+    if (-2147483648.0..2147483648.0).contains(&v) {
         v as i32
     } else {
         i32::MIN
@@ -51,8 +51,8 @@ pub fn op_pvq_search_sse2(x: &[f32], iy: &mut [i32], k: i32) {
                     let s = -((v < 0.0) as i32);
                     *i = (p + s) ^ s;
                 }
-            })
-        })
+            });
+        });
     });
 }
 
@@ -87,8 +87,8 @@ fn search(simd: Sse2, x: &[f32], xs: &mut [f32], y: &mut [f32], iy: &mut [i32], 
                 pulses = pulses.wrapping_add(i);
                 iy[j] = i;
                 let y4 = i as f32;
-                xy4[l] += xs[j] * y4;
-                yy4[l] += y4 * y4;
+                xy4[l] = xs[j].mul_add(y4, xy4[l]);
+                yy4[l] = y4.mul_add(y4, yy4[l]);
                 y[j] = y4 + y4;
             }
         }
@@ -106,8 +106,8 @@ fn search(simd: Sse2, x: &[f32], xs: &mut [f32], y: &mut [f32], iy: &mut [i32], 
     // we fill the first bin with pulses.
     if pulses_left > n as i32 + 3 {
         let tmp = pulses_left as f32;
-        yy += tmp * tmp;
-        yy += tmp * y[0];
+        yy = tmp.mul_add(tmp, yy);
+        yy = tmp.mul_add(y[0], yy);
         iy[0] += pulses_left;
         pulses_left = 0;
     }

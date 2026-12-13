@@ -141,7 +141,7 @@ fn inner_product_fma(data1: &[f32], data2: &[f32]) -> f64 {
     let s: [f64; 4] = core::array::from_fn(|k| acc1[k] + acc2[k]);
     let mut result = (s[0] + s[2]) + (s[1] + s[3]);
     for (&x, &y) in data1[i..].iter().zip(&data2[i..]) {
-        result += f64::from(x) * f64::from(y);
+        result = f64::mul_add(f64::from(x), f64::from(y), result);
     }
     result
 }
