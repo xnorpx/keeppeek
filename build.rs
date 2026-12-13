@@ -242,13 +242,12 @@ fn validate_camera_database_archive(bytes: &[u8]) -> io::Result<()> {
 }
 
 fn emit_rerun_if_changed(path: &Path, required: bool) -> io::Result<()> {
-    println!("cargo:rerun-if-changed={}", path.display());
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                println!("cargo:rerun-if-changed={}", parent.display());
-            }
+            // ponytail: Skip missing optional paths and their ui/ parent because Cargo treats
+            // missing rerun-if-changed paths as dirty and bun mutates ui/.cargo-ui and
+            // ui/.svelte-kit during the build script.
             return Ok(());
         }
         Err(error) => {
@@ -261,6 +260,7 @@ fn emit_rerun_if_changed(path: &Path, required: bool) -> io::Result<()> {
             ));
         }
     };
+    println!("cargo:rerun-if-changed={}", path.display());
     if !metadata.is_dir() {
         return Ok(());
     }
