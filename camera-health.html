@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-1b1e4104.js";
+            window.path_to_searchindex_js = "searchindex-5440fabd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b8c573bb.js"></script>
@@ -191,7 +191,7 @@
 <li>Select a camera finding to open <strong>Camera diagnosis</strong> (<code>/system-health/camera/[cameraId]</code>), which presents server-observed <strong>TRANSPORT</strong>, <strong>FRAMES</strong>, <strong>DECODABLE</strong>, and <strong>RECORDING</strong> evidence, stream drop/error counters, <strong>Pre-recording</strong> buffer history/memory state, and an ordered checklist:
 <ol>
 <li><strong>Open the camera on this network</strong> (<code>http://&lt;ip&gt;</code>) to verify power and reachability.</li>
-<li>Note that credentials are write-only (no authentication probe endpoint exists).</li>
+<li><strong>Test login</strong> (administrator-only): test the saved camera credentials on the server via <code>ProbeCameraLogin</code> without accepting, returning, or logging plaintext credentials.</li>
 <li><strong>Test TCP</strong> (available when configured transport is UDP and <code>keeppeek.runtime-config.v1</code> is supported) to switch RTSP transport to TCP without changing other settings.</li>
 <li><strong>Open logs</strong> (<code>/settings/logs</code>) for redacted server diagnostics.</li>
 </ol>
