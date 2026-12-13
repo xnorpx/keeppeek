@@ -35,17 +35,17 @@ export type PronunciationLexiconEntry = {
 
 export const KEEPPEEK_PRONUNCIATION_LEXICON: readonly PronunciationLexiconEntry[] = [
 	{ term: 'KeepPeek', alias: 'Keep Peek' },
-	{ term: 'RTSP', alias: 'R T S P' },
-	{ term: 'WebRTC', alias: 'Web R T C' },
+	{ term: 'RTSP', alias: 'R-T-S-P' },
+	{ term: 'WebRTC', alias: 'Web R-T-C' },
 	{ term: 'ONVIF', alias: 'On-vif' },
-	{ term: 'PTZ', alias: 'P T Z' },
-	{ term: 'SHA-256', alias: 'shaw two fifty six' },
-	{ term: 'MQTT', alias: 'M Q T T' },
+	{ term: 'PTZ', alias: 'P-T-Z' },
+	{ term: 'SHA-256', alias: 'shah two-fifty-six' },
+	{ term: 'MQTT', alias: 'M-Q-T-T' },
 	{ term: 'Tapo', alias: 'Tah-po' },
 	{ term: 'Reolink', alias: 'Ree-oh-link' },
-	{ term: 'HAP', alias: 'H A P' },
-	{ term: 'SQLite', alias: 'sequel lite' },
-	{ term: 'TOML', alias: 'tom-ul' }
+	{ term: 'HAP', alias: 'H-A-P' },
+	{ term: 'SQLite', alias: 'S-Q-Lite' },
+	{ term: 'TOML', alias: 'Tommel' }
 ] as const;
 
 export type CompiledBeatAnchor = {
@@ -132,13 +132,12 @@ type CachedNarrationMetadata = {
 
 type AzureSpeechEnvironment = Readonly<Record<string, string | undefined>>;
 
-function escapeXml(value: string): string {
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&apos;');
+function escapeXmlText(value: string): string {
+	return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function escapeXmlAttr(value: string): string {
+	return escapeXmlText(value).replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 }
 
 function escapeRegExp(value: string): string {
@@ -287,7 +286,7 @@ function buildSsmlBody(
 	const appendEscapedSlice = (start: number, end: number) => {
 		for (let index = start; index < end; index += 1) {
 			plainToSsmlOffset[index] = bodyStartOffset + ssmlBody.length;
-			ssmlBody += escapeXml(plainText[index]!);
+			ssmlBody += escapeXmlText(plainText[index]!);
 		}
 	};
 
@@ -299,11 +298,12 @@ function buildSsmlBody(
 			if (alias === undefined) continue;
 			appendEscapedSlice(cursor, matchStart);
 			const ssmlStart = bodyStartOffset + ssmlBody.length;
-			const tag = `<sub alias="${escapeXml(alias)}">${escapeXml(term)}</sub>`;
+			// DragonHD voices reject SSML <sub> tags with textOffset -1; emit plain spoken text and map spans back for captions.
+			const spokenText = escapeXmlText(alias);
 			for (let offset = matchStart; offset < matchStart + term.length; offset += 1) {
 				plainToSsmlOffset[offset] = ssmlStart;
 			}
-			ssmlBody += tag;
+			ssmlBody += spokenText;
 			const ssmlEnd = bodyStartOffset + ssmlBody.length;
 			lexiconSpans.push({
 				plainStart: matchStart,
@@ -339,7 +339,7 @@ export function compileNarrationScript(options: {
 
 	const { plainText, rawBeats } = stripScriptBeatMarkers(options.script);
 	const useProsody = options.speed !== undefined && options.speed !== 1;
-	const voicePrefix = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><voice name="${escapeXml(voice)}">`;
+	const voicePrefix = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><voice name="${escapeXmlAttr(voice)}">`;
 	const prosodyPrefix = useProsody ? `<prosody rate="${formatProsodyRate(options.speed!)}">` : '';
 	const prefix = `${voicePrefix}${prosodyPrefix}`;
 	const suffix = `${useProsody ? '</prosody>' : ''}</voice></speak>`;
@@ -394,15 +394,22 @@ function normalizeBoundariesForCaptions(
 
 		if (spanIndex !== -1) {
 			const span = compiled.lexiconSpans[spanIndex]!;
+			const possessiveMatch = boundary.text.match(/(['’]s)$/u);
 			if (spanIndex === activeSpanIndex && normalized.length > 0) {
 				const previous = normalized[normalized.length - 1]!;
 				const mergedEndMs = Math.max(previous.startMs + previous.durationMs, startMs + durationMs);
 				previous.durationMs = Math.max(1, mergedEndMs - previous.startMs);
+				if (possessiveMatch && !previous.text.endsWith(possessiveMatch[1]!)) {
+					previous.text += possessiveMatch[1]!;
+				}
 				continue;
 			}
 			activeSpanIndex = spanIndex;
 			normalized.push({
-				text: span.displayText,
+				text:
+					possessiveMatch && !span.displayText.endsWith(possessiveMatch[1]!)
+						? `${span.displayText}${possessiveMatch[1]!}`
+						: span.displayText,
 				startMs,
 				durationMs: Math.max(1, durationMs),
 				textOffset: span.plainStart,
@@ -430,7 +437,7 @@ export function resolveBeatTimestamps(
 	totalAudioDurationMs: number
 ): { beats: Record<string, number>; wordBoundaries: ResolvedWordBoundary[] } {
 	const spokenBoundaries = rawBoundaries
-		.filter((boundary) => boundary.boundaryType === 'word')
+		.filter((boundary) => boundary.boundaryType === 'word' && boundary.textOffset >= 0)
 		.toSorted((left, right) => left.audioOffsetTicks - right.audioOffsetTicks);
 	const usesSsmlOffsets =
 		spokenBoundaries.length > 0 &&

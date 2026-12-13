@@ -94,10 +94,11 @@ describe('Azure Speech DragonHD TTS', () => {
 		);
 		expect(compiled.ssml).not.toContain('[[beat:');
 		expect(compiled.ssml).not.toContain('<bookmark');
+		expect(compiled.ssml).not.toContain('<sub ');
 		expect(compiled.ssml).toContain('<prosody rate="+5%">');
 		expect(compiled.ssml).toContain('&amp;');
 		for (const entry of KEEPPEEK_PRONUNCIATION_LEXICON) {
-			expect(compiled.ssml).toContain(`<sub alias="${entry.alias}">${entry.term}</sub>`);
+			expect(compiled.ssml).toContain(entry.alias);
 		}
 		// Whole-word matching prevents HAP from rewriting "happens".
 		expect(compiled.ssml).toContain('what happens next?');
@@ -110,11 +111,12 @@ describe('Azure Speech DragonHD TTS', () => {
 
 	it('maps WordBoundary ticks to exact beat timestamps and restores lexicon caption spelling', () => {
 		const compiled = compileNarrationScript({
-			script: 'Meet KeepPeek. [[beat:stream-live]] Direct RTSP video. [[beat:done]]'
+			script: "Meet KeepPeek's wall. [[beat:stream-live]] Direct RTSP video. [[beat:done]]"
 		});
 		const keepPeekSpan = compiled.lexiconSpans.find((span) => span.displayText === 'KeepPeek')!;
 		const rtspSpan = compiled.lexiconSpans.find((span) => span.displayText === 'RTSP')!;
 		const meetOffset = compiled.ssml.indexOf('Meet', compiled.ssmlBodyStartOffset);
+		const wallOffset = compiled.ssml.indexOf('wall', compiled.ssmlBodyStartOffset);
 		const directOffset = compiled.ssml.indexOf('Direct', compiled.ssmlBodyStartOffset);
 		const videoOffset = compiled.ssml.indexOf('video', compiled.ssmlBodyStartOffset);
 
@@ -128,16 +130,23 @@ describe('Azure Speech DragonHD TTS', () => {
 			},
 			{
 				text: 'Keep',
-				textOffset: keepPeekSpan.ssmlStart + 12,
+				textOffset: keepPeekSpan.ssmlStart,
 				audioOffsetTicks: 320 * AZURE_SPEECH_TICKS_PER_MS,
 				durationTicks: 180 * AZURE_SPEECH_TICKS_PER_MS,
 				boundaryType: 'word'
 			},
 			{
-				text: 'Peek',
-				textOffset: keepPeekSpan.ssmlStart + 17,
+				text: "Peek's",
+				textOffset: keepPeekSpan.ssmlStart + 5,
 				audioOffsetTicks: 500 * AZURE_SPEECH_TICKS_PER_MS,
 				durationTicks: 220 * AZURE_SPEECH_TICKS_PER_MS,
+				boundaryType: 'word'
+			},
+			{
+				text: 'wall',
+				textOffset: wallOffset,
+				audioOffsetTicks: 760 * AZURE_SPEECH_TICKS_PER_MS,
+				durationTicks: 200 * AZURE_SPEECH_TICKS_PER_MS,
 				boundaryType: 'word'
 			},
 			{
@@ -149,14 +158,14 @@ describe('Azure Speech DragonHD TTS', () => {
 			},
 			{
 				text: 'R',
-				textOffset: rtspSpan.ssmlStart + 12,
+				textOffset: rtspSpan.ssmlStart,
 				audioOffsetTicks: 1_500 * AZURE_SPEECH_TICKS_PER_MS,
 				durationTicks: 100 * AZURE_SPEECH_TICKS_PER_MS,
 				boundaryType: 'word'
 			},
 			{
 				text: 'TSP',
-				textOffset: rtspSpan.ssmlStart + 15,
+				textOffset: rtspSpan.ssmlStart + 2,
 				audioOffsetTicks: 1_600 * AZURE_SPEECH_TICKS_PER_MS,
 				durationTicks: 250 * AZURE_SPEECH_TICKS_PER_MS,
 				boundaryType: 'word'
@@ -179,7 +188,8 @@ describe('Azure Speech DragonHD TTS', () => {
 			resolved.wordBoundaries.map((word) => [word.text, word.startMs, word.durationMs])
 		).toEqual([
 			['Meet', 100, 200],
-			['KeepPeek', 320, 400],
+			["KeepPeek's", 320, 400],
+			['wall', 760, 200],
 			['Direct', 1_150, 300],
 			['RTSP', 1_500, 350],
 			['video', 1_900, 350]

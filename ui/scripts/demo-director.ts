@@ -190,6 +190,7 @@ export function resolveActionSchedule(
 ): ResolvedDemoAction[] {
 	const resolved: ResolvedDemoAction[] = [];
 	let previousAtMs = 0;
+	let previousBeatMs = 0;
 
 	for (const [index, action] of actions.entries()) {
 		let resolvedAtMs = action.atMs;
@@ -200,9 +201,15 @@ export function resolveActionSchedule(
 					`Action ${index} (${action.kind}) references missing narration beat "${action.beat}"`
 				);
 			}
-			resolvedAtMs = Math.max(0, Math.round(beatTimestampMs + (action.offsetMs ?? 0)));
-		}
-		if (index > 0 && resolvedAtMs < previousAtMs) {
+			if (index > 0 && beatTimestampMs < previousBeatMs) {
+				throw new Error(
+					`Resolved action ${index} (${beatTimestampMs}ms) occurs before action ${index - 1} (${previousBeatMs}ms)`
+				);
+			}
+			previousBeatMs = beatTimestampMs;
+			// Natural TTS cadence can place two ordered beats closer than a previous action's offsetMs tail.
+			resolvedAtMs = Math.max(previousAtMs, Math.round(beatTimestampMs + (action.offsetMs ?? 0)));
+		} else if (index > 0 && resolvedAtMs < previousAtMs) {
 			throw new Error(
 				`Resolved action ${index} (${resolvedAtMs}ms) occurs before action ${index - 1} (${previousAtMs}ms)`
 			);

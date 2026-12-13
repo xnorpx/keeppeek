@@ -132,6 +132,17 @@ describe('demo marketing director pure math and scheduling', () => {
 			resolveActionSchedule(actions, { 'open-wall': 4_000, 'open-keep': 2_000 })
 		).toThrow('occurs before action');
 
+		// Ordered beats spoken faster than a prior action's offsetMs clamp forward cleanly.
+		const fastCadenceActions: DemoAction[] = [
+			{ kind: 'click', atMs: 1_000, beat: 'open-wall', offsetMs: 850, selector: '[data-wall]' },
+			{ kind: 'click', atMs: 2_000, beat: 'open-keep', offsetMs: 0, selector: '[data-keep]' }
+		];
+		expect(
+			resolveActionSchedule(fastCadenceActions, { 'open-wall': 5_990, 'open-keep': 6_710 }).map(
+				(entry) => entry.resolvedAtMs
+			)
+		).toEqual([6_840, 6_840]);
+
 		const demo: DemoMetadata = {
 			title: 'Hero',
 			purpose: 'Voice-led test',
