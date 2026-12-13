@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	createDemoWebVtt,
+	DEFAULT_AZURE_SPEECH_VOICE,
 	demoAssetId,
+	extractScriptBeatIds,
 	type StoryScenarioMetadata,
 	validateStoryScenarioMetadata
 } from './demo';
@@ -164,5 +166,156 @@ Navigate recorded time in Keep.
 				captions: [{ atMs: 0, text: 'Stories & <calendar> check' }]
 			})
 		).toContain('Stories &amp; &lt;calendar> check');
+	});
+
+	it('accepts voice-led beat scripts, marketing director actions, and editorial cuts', () => {
+		const voiceLedScenario: StoryScenarioMetadata = {
+			...validScenario,
+			demo: {
+				...validScenario.demo!,
+				posterAtMs: 4_200,
+				introCard: { title: 'KeepPeek', subtitle: 'Local-first NVR', durationMs: 1_200 },
+				outroCard: { title: 'Try KeepPeek today', durationMs: 1_500 },
+				cuts: [
+					{ startMs: 0, endMs: 4_000 },
+					{
+						startMs: 4_500,
+						endMs: 9_000,
+						transition: 'xfade',
+						transitionDurationMs: 200,
+						audioLeadInMs: 250
+					}
+				],
+				narration: {
+					provider: 'azure-speech',
+					voice: DEFAULT_AZURE_SPEECH_VOICE,
+					script:
+						'Meet KeepPeek. [[beat:focus-wall]] Search any camera. [[beat:open-history]] Export verified video.'
+				},
+				actions: [
+					{
+						kind: 'lower-third',
+						atMs: 200,
+						beat: 'focus-wall',
+						offsetMs: -150,
+						badge: 'DIRECT WEBRTC',
+						headline: '9 Live Feeds',
+						durationMs: 2_400
+					},
+					{
+						kind: 'focus-camera',
+						atMs: 500,
+						beat: 'focus-wall',
+						selector: '[data-peek-history]',
+						scale: 1.45,
+						durationMs: 600
+					},
+					{
+						kind: 'type',
+						atMs: 1_500,
+						beat: 'focus-wall',
+						offsetMs: 400,
+						selector: '[data-demo-input]',
+						value: 'front-door',
+						charDelayMs: 45
+					},
+					{
+						kind: 'scroll',
+						atMs: 2_500,
+						beat: 'open-history',
+						selector: '[data-peek-history]',
+						behavior: 'smooth'
+					},
+					{
+						kind: 'wait-beat',
+						atMs: 3_500,
+						beat: 'open-history',
+						offsetMs: 500
+					},
+					{
+						kind: 'focus-camera',
+						atMs: 4_000,
+						scale: 1,
+						durationMs: 500
+					}
+				]
+			}
+		};
+
+		expect(validateStoryScenarioMetadata(voiceLedScenario)).toEqual([]);
+		expect(extractScriptBeatIds(voiceLedScenario.demo!.narration!.script!)).toEqual({
+			beatIds: ['focus-wall', 'open-history'],
+			invalidMarkers: [],
+			duplicateBeatIds: []
+		});
+	});
+
+	it('rejects malformed script beats, unknown action beats, and invalid marketing actions', () => {
+		const issues = validateStoryScenarioMetadata({
+			...validScenario,
+			demo: {
+				...validScenario.demo!,
+				posterAtMs: 9_000,
+				introCard: { title: ' ', durationMs: 20_000 },
+				cuts: [
+					{ startMs: 0, endMs: 5_000 },
+					{
+						startMs: 4_000,
+						endMs: 9_500,
+						transition: 'xfade',
+						transitionDurationMs: 10,
+						audioLeadInMs: 5_000
+					}
+				],
+				narration: {
+					provider: 'azure-speech',
+					voice: DEFAULT_AZURE_SPEECH_VOICE,
+					script: '[[beat:Bad_ID]] Repeat [[beat:ok-beat]] and [[beat:ok-beat]]'
+				},
+				actions: [
+					{
+						kind: 'type',
+						atMs: 100,
+						beat: 'missing-beat',
+						selector: '',
+						value: 'x',
+						charDelayMs: 0
+					},
+					{ kind: 'focus-camera', atMs: 200, scale: 5, durationMs: 9_000 },
+					{ kind: 'lower-third', atMs: 300, badge: '', durationMs: 0 },
+					{ kind: 'scroll', atMs: 400, selector: ' ' },
+					{ kind: 'wait-beat', atMs: 500, beat: 'BAD' }
+				]
+			}
+		});
+
+		expect(issues).toEqual(
+			expect.arrayContaining([
+				{ path: 'demo.posterAtMs', message: 'must occur within the demo duration' },
+				{ path: 'demo.introCard.title', message: 'must not be empty' },
+				{ path: 'demo.introCard.durationMs', message: 'must be at most 10000' },
+				{ path: 'demo.cuts[1].startMs', message: 'must not overlap the previous cut' },
+				{ path: 'demo.cuts[1].endMs', message: 'must end after the cut starts' },
+				{ path: 'demo.cuts[1].transitionDurationMs', message: 'must be between 50 and 2000' },
+				{ path: 'demo.cuts[1].audioLeadInMs', message: 'must be between 0 and 2000' },
+				{
+					path: 'demo.narration.script',
+					message: 'contains invalid beat marker(s): [[beat:Bad_ID]]'
+				},
+				{ path: 'demo.narration.script', message: 'contains duplicate beat ID(s): ok-beat' },
+				{
+					path: 'demo.actions[0].beat',
+					message: 'references unknown script beat "missing-beat"'
+				},
+				{ path: 'demo.actions[0].selector', message: 'must not be empty' },
+				{ path: 'demo.actions[0].charDelayMs', message: 'must be a positive integer' },
+				{ path: 'demo.actions[1].scale', message: 'must be between 1 and 4' },
+				{ path: 'demo.actions[1].durationMs', message: 'must be at most 5000' },
+				{ path: 'demo.actions[2].badge', message: 'must not be empty' },
+				{ path: 'demo.actions[2].durationMs', message: 'must be a positive integer' },
+				{ path: 'demo.actions[3].selector', message: 'must not be empty' },
+				{ path: 'demo.actions[4].beat', message: 'must be a lowercase kebab-case beat ID' }
+			])
+		);
 	});
 });

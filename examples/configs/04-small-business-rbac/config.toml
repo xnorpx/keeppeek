@@ -1,0 +1,143 @@
+# KeepPeek small-business configuration with hardened remote access, privacy schedules,
+# time-based retention, MQTT 5 forwarding, Apple HomeKit opt-in, and guest review sharing.
+# Replace RFC 5737 documentation IPs, .example domains, and placeholder secrets before use.
+
+# Bind to loopback only when a local reverse proxy terminates HTTPS on the same host.
+host = "127.0.0.1"
+port = 8081
+
+# Restrict trusted-local Administrator access to loopback and the management subnet.
+# Every address outside local_networks must sign in with a named credential or external auth.
+[access]
+local_networks = ["127.0.0.0/8", "::1/128", "192.0.2.0/24"]
+# Trust X-Forwarded-For only from the local HTTPS reverse proxy.
+trusted_proxies = ["127.0.0.1/32"]
+# Reject unencrypted remote HTTP requests with HTTP 426.
+require_secure_remote = true
+failed_authentication_limit = 5
+failed_authentication_window_secs = 60
+session_idle_timeout_secs = 1800
+session_absolute_timeout_secs = 43200
+max_sessions_per_principal = 16
+max_sessions_per_address = 64
+
+# Allow the direct Home Assistant Lovelace card from one exact HTTPS origin.
+[direct_card]
+allowed_origins = ["https://ha.office.example"]
+
+# Enable isolated guest review links behind your public HTTPS reverse proxy origin.
+[sharing]
+enabled = true
+public_origin = "https://review.office.example"
+revision = 1
+
+# Configure civil-time defaults for Activity analytics rollups.
+[analytics]
+enabled = true
+timezone = "America/New_York"
+week_start = "monday"
+max_rollup_rows = 500000
+
+[camera_defaults]
+username = "{secret:OFFICE_CAMERA_USERNAME}"
+password = "{secret:OFFICE_CAMERA_PASSWORD}"
+backend = "auto"
+transport = "tcp"
+recording_mode = "event-boost"
+event_pre_recording_duration_secs = 5
+event_recording_duration_secs = 60
+event_recording_stream = "main"
+
+# Configure storage safety thresholds and time-based retention rules.
+[storage]
+long_term_max_gb = 1000
+event_thumbnail_max_mb = 2048
+minimum_free_gb = 25
+warning_free_gb = 50
+critical_free_gb = 25
+cleanup_hysteresis_gb = 15
+maximum_used_percent = 90
+
+# Retain continuous recordings for 3 days, motion events for 14 days, and person/vehicle events for 30 days.
+[storage.retention.default]
+continuous_days = 3.0
+motion_days = 14.0
+
+[storage.retention.default.events]
+person = 30.0
+vehicle = 30.0
+
+# Disable continuous retention on the interior break-room camera while inheriting event retention.
+[storage.retention.cameras."203.0.113.20"]
+continuous_days = 0.0
+
+# Block live media and recording on the break-room camera during weekday business hours.
+[privacy.cameras."203.0.113.20"]
+enabled = true
+timezone = "America/New_York"
+keep_camera_connected = true
+
+[[privacy.cameras."203.0.113.20".windows]]
+weekdays = [1, 2, 3, 4, 5]
+start = "08:00"
+end = "18:00"
+
+# Forward normalized events and health status to an MQTT 5 broker over TLS.
+[event_forwarder.mqtt]
+revision = 1
+enabled = true
+broker_url = "mqtts://mqtt.office.example:8883"
+client_id = "keeppeek-office"
+instance_id = "office-nvr"
+forwarder_id = "mqtt"
+topic_prefix = "keeppeek"
+username = "{secret:MQTT_USERNAME}"
+password = "{secret:MQTT_PASSWORD}"
+qos = 1
+retain_events = false
+retain_health = true
+outbox_max_mb = 64
+retry_min_ms = 250
+retry_max_ms = 30000
+
+# Enable Apple HomeKit HAP export globally while opting in only the Front Lobby camera.
+[homekit]
+enabled = true
+bind = "0.0.0.0"
+port_start = 32000
+port_end = 32063
+profile = "legacy"
+revision = 1
+
+# Key each opted-in HomeKit entry by the camera profile_identity UUID.
+[homekit.cameras."11111111-1111-4111-8111-111111111111"]
+enabled = true
+name = "Front Lobby"
+stream_preference = "auto"
+audio_enabled = true
+motion_enabled = true
+
+# Group cameras into namespaces ("entrances" and "interior") for RBAC group grants in Settings -> Access.
+# KeepPeek assigns a unique UUID v4 profile_identity at startup if you omit it on a new camera.
+[entrances.front_lobby]
+ip = "203.0.113.10"
+profile_identity = "11111111-1111-4111-8111-111111111111"
+display_name = "Front Lobby"
+onvif_port = 8000
+http_port = 80
+
+[entrances.loading_dock]
+ip = "203.0.113.11"
+profile_identity = "22222222-2222-4222-8222-222222222222"
+display_name = "Loading Dock"
+onvif_port = 8000
+http_port = 80
+password = "{secret:LOADING_DOCK_CAMERA_PASSWORD}"
+
+[interior.break_room]
+ip = "203.0.113.20"
+profile_identity = "33333333-3333-4333-8333-333333333333"
+display_name = "Break Room"
+onvif_port = 8000
+http_port = 80
+recording_mode = "event-only"

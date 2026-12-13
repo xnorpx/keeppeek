@@ -12,8 +12,8 @@ import {
 } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { buildWiki, validateWikiFiles } from './build-wiki';
-import { bookPages, limits, wikiName } from './wiki-manifest';
-import { localTarget, parseMarkdown } from './wiki-markdown';
+import { bookPages, bookSections, limits, selectedDocs, wikiName } from './wiki-manifest';
+import { localTarget, parseMarkdown, rewriteMarkdown } from './wiki-markdown';
 import { publishWiki } from './publish-wiki';
 
 const scratchRoot = resolve(import.meta.dirname, '../../target/wiki-tests');
@@ -54,6 +54,42 @@ describe('Wiki manifest', () => {
 
 	it('includes reference-style SUMMARY chapters', () => {
 		expect(bookPages('- [Start][start]\n\n[start]: start.md\n')).toEqual(['book/src/start.md']);
+	});
+
+	it('parses SUMMARY part headings while skipping the initial Summary title and empty sections', () => {
+		const summary = [
+			'# Summary',
+			'',
+			'- [Intro](intro.md)',
+			'',
+			'# Getting started',
+			'',
+			'- [Start](start.md)',
+			'  - [Next](nested/next.md)',
+			'',
+			'# Empty part',
+			'',
+			'# Cameras',
+			'',
+			'- [Controls](cameras.md)'
+		].join('\n');
+		expect(bookSections(summary)).toEqual([
+			{ pages: ['book/src/intro.md'] },
+			{ title: 'Getting started', pages: ['book/src/start.md', 'book/src/nested/next.md'] },
+			{ title: 'Cameras', pages: ['book/src/cameras.md'] }
+		]);
+		expect(bookPages(summary)).toEqual([
+			'book/src/intro.md',
+			'book/src/start.md',
+			'book/src/nested/next.md',
+			'book/src/cameras.md'
+		]);
+	});
+
+	it('preserves a leading non-Summary heading as a section', () => {
+		expect(bookSections('# Getting started\n\n- [Start](start.md)\n')).toEqual([
+			{ title: 'Getting started', pages: ['book/src/start.md'] }
+		]);
 	});
 
 	it.each([
@@ -363,6 +399,148 @@ describe('Wiki generation', () => {
 		]);
 	});
 
+	it('groups Home and _Sidebar by SUMMARY sections and separates Engineering docs at the bottom', async () => {
+		const root = await fixture('# Intro\n');
+		await writeFile(
+			resolve(root, 'book/src/SUMMARY.md'),
+			[
+				'# Summary',
+				'',
+				'- [Intro](start.md)',
+				'',
+				'# Getting started',
+				'',
+				'- [Next](nested/next.md)',
+				'',
+				'# Cameras',
+				'',
+				'- [Controls](controls.md)'
+			].join('\n')
+		);
+		await writeFile(resolve(root, 'book/src/controls.md'), '# Camera controls\n');
+		await writeFile(resolve(root, 'docs/second.md'), '# Second engineering note\n');
+		const output = resolve(root, 'target/wiki');
+		await buildWiki({
+			root,
+			output,
+			sourceCommit: commit,
+			docs: ['docs/guide.md', 'docs/second.md']
+		});
+		const home = await readFile(resolve(output, 'Home.md'), 'utf8');
+		const sidebar = await readFile(resolve(output, '_Sidebar.md'), 'utf8');
+		const expectedNavigation = [
+			'- [Intro](https://github.com/xnorpx/keeppeek/wiki/start)',
+			'',
+			'## Getting started',
+			'',
+			'- [Hello world](https://github.com/xnorpx/keeppeek/wiki/next)',
+			'',
+			'## Cameras',
+			'',
+			'- [Camera controls](https://github.com/xnorpx/keeppeek/wiki/controls)',
+			'',
+			'## Engineering docs',
+			'',
+			'- [Guide](https://github.com/xnorpx/keeppeek/wiki/Engineering-guide)',
+			'- [Second engineering note](https://github.com/xnorpx/keeppeek/wiki/Engineering-second)'
+		].join('\n');
+		expect(home).toBe(
+			`# KeepPeek documentation\n\nEdit the [repository Markdown](https://github.com/xnorpx/keeppeek/tree/${commit}/book/src), not this generated Wiki.\n\n${expectedNavigation}\n`
+		);
+		expect(sidebar).toBe(
+			`[KeepPeek documentation](https://github.com/xnorpx/keeppeek/wiki/Home)\n\n${expectedNavigation}\n`
+		);
+		expect(home).not.toContain('## Summary');
+		expect(sidebar).not.toContain('## Summary');
+
+		await buildWiki({ root, output, sourceCommit: commit, docs: [] });
+		expect(await readFile(resolve(output, 'Home.md'), 'utf8')).not.toContain('## Engineering docs');
+		expect(await readFile(resolve(output, '_Sidebar.md'), 'utf8')).not.toContain(
+			'## Engineering docs'
+		);
+	});
+
+	it('transforms HTML video blocks with and without poster and track into Wiki-safe Markdown', async () => {
+		const codeBlock =
+			'```html\n<video controls><source src="https://example.org/literal.mp4"></video>\n```';
+		const chapter = [
+			'# Demos',
+			'',
+			'<video controls poster="https://example.org/tour.jpg">',
+			'  <source src="https://example.org/tour.mp4" type="video/mp4">',
+			'  <track src="https://example.org/tour.vtt" kind="captions" srclang="en" label="English">',
+			'  <a href="https://example.org/tour.mp4">Download the KeepPeek tour</a>.',
+			'</video>',
+			'',
+			'<video controls poster="https://example.org/silent.jpg" aria-label="Live wall overview">',
+			'  <source src="https://example.org/silent.mp4" type="video/mp4">',
+			'</video>',
+			'',
+			'<video controls crossorigin="anonymous">',
+			'  <source src="https://example.org/setup.mp4" type="video/mp4">',
+			'  <track src="https://example.org/setup.vtt" kind="captions" srclang="en" label="English">',
+			'  <a href="https://example.org/setup.mp4">Download the setup demo</a>.',
+			'</video>',
+			'',
+			'<video controls><source src="https://example.org/minimal.mp4"></video>',
+			'',
+			'<video controls poster="images/a%20b.svg"><source src="images/clip.mp4"><track src="images/clip.vtt"></video>',
+			'',
+			codeBlock,
+			'',
+			'Inline `<video>` stays literal.'
+		].join('\n');
+		const root = await fixture(chapter);
+		await writeFile(resolve(root, 'book/src/images/clip.mp4'), 'mp4-bytes');
+		await writeFile(resolve(root, 'book/src/images/clip.vtt'), 'WEBVTT\n');
+		const output = resolve(root, 'target/wiki');
+		const manifest = await buildWiki({ root, output, sourceCommit: commit, docs: [] });
+		const rendered = await readFile(resolve(output, 'start.md'), 'utf8');
+		expect(rendered).toContain(
+			'[![Watch: KeepPeek tour](https://example.org/tour.jpg)](https://example.org/tour.mp4)\n\n' +
+				'[Watch narrated video (MP4)](https://example.org/tour.mp4) · [English captions (VTT)](https://example.org/tour.vtt)'
+		);
+		expect(rendered).toContain(
+			'[![Watch: Live wall overview](https://example.org/silent.jpg)](https://example.org/silent.mp4)\n\n' +
+				'[Watch narrated video (MP4)](https://example.org/silent.mp4)'
+		);
+		expect(rendered).not.toContain('silent.mp4) ·');
+		expect(rendered).toContain(
+			'> **Video walkthrough:** [Watch narrated video (MP4)](https://example.org/setup.mp4) · [English captions (VTT)](https://example.org/setup.vtt)'
+		);
+		expect(rendered).toContain(
+			'> **Video walkthrough:** [Watch narrated video (MP4)](https://example.org/minimal.mp4)'
+		);
+		expect(rendered).toContain(
+			'[![Watch: clip](https://raw.githubusercontent.com/wiki/xnorpx/keeppeek/assets/book/src/images/a%20b.svg)](https://raw.githubusercontent.com/wiki/xnorpx/keeppeek/assets/book/src/images/clip.mp4)\n\n' +
+				'[Watch narrated video (MP4)](https://raw.githubusercontent.com/wiki/xnorpx/keeppeek/assets/book/src/images/clip.mp4) · [English captions (VTT)](https://raw.githubusercontent.com/wiki/xnorpx/keeppeek/assets/book/src/images/clip.vtt)'
+		);
+		expect(rendered).toContain(codeBlock);
+		expect(rendered).toContain('Inline `<video>` stays literal.');
+		expect(manifest.files['assets/book/src/images/clip.mp4']).toMatch(/^[a-f0-9]{64}$/);
+		expect(manifest.files['assets/book/src/images/clip.vtt']).toMatch(/^[a-f0-9]{64}$/);
+		expect(await readFile(resolve(root, 'book/src/start.md'), 'utf8')).toBe(chapter);
+	});
+
+	it.each([
+		'<video controls></video>',
+		'<video controls><source src="https://example.org/a.mp4">',
+		'<video controls><video controls><source src="https://example.org/a.mp4"></video></video>',
+		'</video>',
+		'<video controls poster=""><source src="https://example.org/a.mp4"></video>'
+	])('rejects malformed HTML video block: %s', (markdown) => {
+		expect(() => rewriteMarkdown(parseMarkdown(markdown), new Map())).toThrow();
+	});
+
+	it('fails closed when a video block references a missing local poster or media asset', async () => {
+		const root = await fixture(
+			'<video controls poster="images/missing.jpg"><source src="https://example.org/a.mp4"></video>\n'
+		);
+		await expect(
+			buildWiki({ root, output: resolve(root, 'target/wiki'), sourceCommit: commit, docs: [] })
+		).rejects.toThrow(/missing\.jpg/);
+	});
+
 	it('covers every real SUMMARY chapter and selected engineering page', async () => {
 		await mkdir(scratchRoot, { recursive: true });
 		const output = await mkdtemp(`${scratchRoot}/real-`);
@@ -371,7 +549,22 @@ describe('Wiki generation', () => {
 		const manifest = await buildWiki({ root, output, sourceCommit: commit });
 		const chapters = bookPages(await readFile(resolve(root, 'book/src/SUMMARY.md'), 'utf8'));
 		expect(chapters.every((path) => manifest.pages[path])).toBe(true);
+		expect(selectedDocs.every((path) => manifest.pages[path])).toBe(true);
 		expect(Object.keys(manifest.files).length).toBeGreaterThan(chapters.length + 2);
+		const home = await readFile(resolve(output, 'Home.md'), 'utf8');
+		const sidebar = await readFile(resolve(output, '_Sidebar.md'), 'utf8');
+		for (const nav of [home, sidebar]) {
+			expect(nav).toContain('## Getting started');
+			expect(nav).toContain('## Engineering docs');
+			const engineeringIndex = nav.indexOf('## Engineering docs');
+			expect(nav.slice(0, engineeringIndex)).not.toContain('/wiki/Engineering-');
+			expect(nav.slice(engineeringIndex)).toContain('/wiki/Engineering-activity-analytics');
+			expect(nav.slice(engineeringIndex)).toContain('/wiki/Engineering-usage-reporting');
+		}
+		const demoVideos = await readFile(resolve(output, 'demo-videos.md'), 'utf8');
+		expect(demoVideos).not.toContain('<video');
+		expect(demoVideos).toContain('[Watch narrated video (MP4)](');
+		expect(demoVideos).toContain('[English captions (VTT)](');
 		const wiki = await mkdtemp(`${scratchRoot}/checkout-`);
 		scratch.push(wiki);
 		const git = (...args: string[]) =>

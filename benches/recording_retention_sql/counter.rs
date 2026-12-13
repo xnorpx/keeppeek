@@ -108,11 +108,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use tracing_subscriber::prelude::*;
-
     #[test]
     fn native_counter_counts_internal_schema_work_reused_statements_and_excludes_other_scopes() {
+        use super::*;
+        use tracing_subscriber::prelude::*;
         let counter = Counter::default();
         let subscriber = tracing_subscriber::registry().with(counter.layer());
         tracing::subscriber::with_default(subscriber, || {

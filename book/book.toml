@@ -12,4 +12,7 @@ command = "mdbook-mermaid"
 [output]
 
 [output.html]
+git-repository-url = "https://github.com/xnorpx/keeppeek"
+edit-url-template = "https://github.com/xnorpx/keeppeek/edit/main/book/{path}"
+additional-css = ["custom.css"]
 additional-js = ["mermaid.min.js", "mermaid-init.js"]

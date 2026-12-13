@@ -15,6 +15,7 @@
 	} from '$lib/timelapse-review';
 	import type { CameraListItem, RecordingEvent, RecordingSegment } from '$lib/types';
 	import PlayIcon from '@lucide/svelte/icons/play';
+	import { DEMO_MEDIA_FRAMES, drawDemoFrameCover, loadDemoFrameImage } from '../demo-media';
 
 	type KeepMode = 'timeline' | 'stories' | 'swimlanes' | 'export' | 'timelapse';
 
@@ -23,18 +24,13 @@
 	const nowMs = Date.parse(`${baseDate}T06:51:44Z`);
 	const at = (time: string) => Date.parse(`${baseDate}T${time}Z`);
 
-	function svgDataUri(label: string, accent: string, timeLabel: string): string {
-		const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
-			<rect width="320" height="180" fill="#151b26"/>
-			<rect y="112" width="320" height="68" fill="#1f2735"/>
-			<rect x="28" y="34" width="124" height="86" rx="4" fill="#273244" stroke="#3c4b64" stroke-width="2"/>
-			<rect x="190" y="76" width="98" height="48" rx="8" fill="${accent}" fill-opacity="0.28" stroke="${accent}" stroke-width="2"/>
-			<rect x="12" y="12" width="136" height="22" rx="3" fill="#090c12" fill-opacity="0.8"/>
-			<text x="20" y="27" fill="#e2e8f0" font-family="monospace" font-size="11">${timeLabel} UTC</text>
-			<text x="239" y="105" text-anchor="middle" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="700">${label}</text>
-		</svg>`;
-		return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-	}
+	const timelapseStillUrls = [
+		DEMO_MEDIA_FRAMES.frontDoorPerson,
+		DEMO_MEDIA_FRAMES.hallwayEntry,
+		DEMO_MEDIA_FRAMES.sideGateEvening,
+		DEMO_MEDIA_FRAMES.drivewayCar,
+		DEMO_MEDIA_FRAMES.backyardCyclist
+	] as const;
 
 	async function encodeTimelapsePreviewFrame(
 		sample: TimelapsePlanSample,
@@ -44,20 +40,15 @@
 		const width = 320;
 		const height = 180;
 		const timeText = new Date(sample.actualTimeMs).toISOString().slice(11, 19);
+		const stillUrl = timelapseStillUrls[sample.index % timelapseStillUrls.length]!;
+		const stillImage = await loadDemoFrameImage(stillUrl);
+		signal?.throwIfAborted();
 		const canvas = document.createElement('canvas');
 		canvas.width = width;
 		canvas.height = height;
 		const ctx = canvas.getContext('2d');
 		if (ctx) {
-			const skyShift = (sample.index % 6) * 8;
-			ctx.fillStyle = `rgb(${22 + skyShift}, ${32 + skyShift}, ${48 + skyShift})`;
-			ctx.fillRect(0, 0, width, 108);
-			ctx.fillStyle = '#1f2633';
-			ctx.fillRect(0, 108, width, 72);
-			ctx.fillStyle = '#334155';
-			ctx.fillRect(28, 36, 110, 74);
-			ctx.fillStyle = '#3b82f6';
-			ctx.fillRect(150 + sample.index * 16, 86, 68, 34);
+			drawDemoFrameCover(ctx, stillImage, width, height);
 			ctx.fillStyle = 'rgba(9, 12, 18, 0.8)';
 			ctx.fillRect(10, 10, 168, 22);
 			ctx.fillStyle = '#f8fafc';
@@ -345,7 +336,7 @@
 			confidence: 0.91,
 			bbox: null,
 			zone: 'porch',
-			thumbnail_url: svgDataUri('PERSON', '#3b82f6', '06:37:23')
+			thumbnail_url: DEMO_MEDIA_FRAMES.frontDoorPerson
 		},
 		{
 			id: 'delivery',
@@ -356,7 +347,7 @@
 			confidence: 0.84,
 			bbox: null,
 			zone: 'driveway',
-			thumbnail_url: svgDataUri('VEHICLE', '#22c55e', '05:45:04')
+			thumbnail_url: DEMO_MEDIA_FRAMES.drivewayCar
 		},
 		{
 			id: 'motion',
@@ -378,7 +369,7 @@
 			confidence: null,
 			bbox: null,
 			zone: 'porch',
-			thumbnail_url: svgDataUri('STORY', '#a855f7', '04:05:40')
+			thumbnail_url: DEMO_MEDIA_FRAMES.backyardCyclist
 		}
 	];
 
@@ -583,108 +574,40 @@
 								</span>
 							</div>
 
-							<svg
-								viewBox="0 0 960 440"
-								class="mx-auto max-h-[420px] w-full"
-								role="img"
-								aria-label={`Recorded Front Door frame at ${formattedPlayhead} UTC`}
+							<div
+								class="relative mx-auto aspect-video max-h-[540px] w-full overflow-hidden rounded-sm border border-white/10 bg-black"
 							>
-								<rect width="960" height="250" fill="#182232" />
-								<rect y="250" width="960" height="190" fill="#1e2530" />
-								<polygon points="270,250 740,250 920,440 80,440" fill="#27303f" />
-								<rect
-									x="60"
-									y="90"
-									width="270"
-									height="170"
-									rx="4"
-									fill="#2a3444"
-									stroke="#475569"
-									stroke-width="2"
-								/>
-								<rect
-									x="170"
-									y="140"
-									width="64"
-									height="120"
-									rx="2"
-									fill="#3c2f2a"
-									stroke="#64748b"
+								<img
+									src={timelineEventSelected
+										? DEMO_MEDIA_FRAMES.drivewayCar
+										: DEMO_MEDIA_FRAMES.frontDoorPerson}
+									alt={`Recorded Front Door frame at ${formattedPlayhead} UTC`}
+									class="block size-full object-cover"
 								/>
 								{#if timelineEventSelected}
-									<g transform="translate(500, 210)">
-										<rect
-											width="230"
-											height="118"
-											rx="14"
-											fill="#dbeafe"
-											stroke="#22c55e"
-											stroke-width="3"
-										/>
-										<rect x="24" y="18" width="182" height="44" rx="6" fill="#1e293b" />
-										<rect x="78" y="80" width="74" height="22" rx="3" fill="#ffffff" />
-										<text
-											x="115"
-											y="95"
-											text-anchor="middle"
-											fill="#0f172a"
-											font-family="monospace"
-											font-size="12"
-											font-weight="700"
+									<div
+										class="pointer-events-none absolute border-2 border-dashed border-emerald-400"
+										style="left: 40.5%; top: 32%; width: 23.5%; height: 66%;"
+									>
+										<span
+											class="absolute -top-6 left-0 rounded-xs bg-emerald-500 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-950"
 										>
-											KP-4829
-										</text>
-									</g>
-									<rect
-										x="492"
-										y="202"
-										width="246"
-										height="134"
-										fill="none"
-										stroke="#22c55e"
-										stroke-width="2"
-										stroke-dasharray="6 4"
-									/>
-									<rect x="492" y="180" width="128" height="22" rx="3" fill="#22c55e" />
-									<text
-										x="556"
-										y="195"
-										text-anchor="middle"
-										fill="#052e16"
-										font-family="monospace"
-										font-size="11"
-										font-weight="700"
-									>
-										vehicle 0.84
-									</text>
+											vehicle 0.84
+										</span>
+									</div>
 								{:else}
-									<g transform="translate(360, 200)">
-										<circle cx="48" cy="24" r="16" fill="#93c5fd" />
-										<rect x="28" y="44" width="40" height="72" rx="10" fill="#3b82f6" />
-									</g>
-									<rect
-										x="348"
-										y="192"
-										width="120"
-										height="142"
-										fill="none"
-										stroke="#3b82f6"
-										stroke-width="2"
-									/>
-									<rect x="348" y="170" width="108" height="22" rx="3" fill="#3b82f6" />
-									<text
-										x="402"
-										y="185"
-										text-anchor="middle"
-										fill="#ffffff"
-										font-family="monospace"
-										font-size="11"
-										font-weight="700"
+									<div
+										class="pointer-events-none absolute border-2 border-blue-500"
+										style="left: 19.5%; top: 21%; width: 15.5%; height: 57%;"
 									>
-										person 0.91
-									</text>
+										<span
+											class="absolute -top-6 left-0 rounded-xs bg-blue-500 px-2 py-0.5 font-mono text-[11px] font-bold text-white"
+										>
+											person 0.91
+										</span>
+									</div>
 								{/if}
-							</svg>
+							</div>
 
 							<div
 								class="flex h-10 items-center gap-3 rounded-sm bg-black/75 px-3 font-mono text-2xs text-white/80"

@@ -341,7 +341,7 @@ disabled nonmatching rules expire the other file. It checks physical removal,
 unchanged selected bytes, exact retained intervals and distinct catalog identities
 without capacity pressure. This fixture does not add a production clock override.
 
-`examples/recording_retention_runtime.rs` defines a metadata-only scale harness:
+`benches/recording_retention_runtime.rs` defines a metadata-only scale harness:
 127 sources, two streams, 30 days of 30-minute files, one canonical event per hour,
 and the first segment of each day protected. It measures initial activation,
 30 commitment evaluations and 30 late-event reconciliations after five warmups,
@@ -357,7 +357,7 @@ production clock cannot expire synthetic rows. Actual recording counts and backl
 are reported; this is an accelerated workload with synthetic historical metadata.
 Physical deletion and live pacing remain separate qualification workloads. No numeric acceptance budget is implied.
 
-`examples/recording_retention_ingest.rs` separately measures accelerated real H.264
+`benches/recording_retention_ingest.rs` separately measures accelerated real H.264
 input and engine shutdown flush into fresh catalogs. The existing frame generator
 supplies a 15-frame GOP repeated sixteen times. Each of five warmups and thirty
 measured runs must retain all 240 MP4 samples. Runtime builds verify policy
@@ -712,11 +712,11 @@ entries. Index maintenance does not change canonical event revisions. An incompl
 fences all new commitments while leaving prior decisions readable. Index initialization does
 not walk the archive or build an index over its existing canonical rows.
 
-`examples/recording_retention_query.rs` measures metadata-only debug lookup latency with five
+`benches/recording_retention_query.rs` measures metadata-only debug lookup latency with five
 warmup decisions and 30 samples. It uses a 2 MiB thread stack, matching Rust test threads; the
 Windows main-thread stack overflows during debug catalog startup before seeding. Synthetic bulk
 seeding and bounded index preparation are outside the timed decisions. Run with Rust 1.99.0,
-incremental compilation disabled, and `cargo run --example recording_retention_query -- 50000`.
+incremental compilation disabled, and `cargo bench --bench recording_retention_query -- 50000`.
 The unchanged query at `cd870b2` measured median 966,655 µs and p95 1,183,743 µs over 50,000
 historical events. Its native query plan used the camera/start-time index and an order-by sorter.
 The indexed query measured median 19,279 µs and p95 22,031 µs on the same archive workload,

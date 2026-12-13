@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { cameraLifecycleStory } from '../demo/camera-lifecycle.story';
+import { overviewKeepPeekTourMovie } from '../demo/movies/overview-keeppeek-tour.movie';
 import { nineCameraLiveStory } from '../demo/nine-camera-live.story';
+import { publicDemoWizardStory } from '../demo/public-demo-wizard.story';
+import { pythonAiDetectionStory } from '../demo/python-ai-detection.story';
 import { demoAssetId, validateStoryScenarioMetadata } from '../src/lib/storybook/demo';
 import { demoScenarios } from '../visual-harness/demo-scenarios';
 
@@ -14,12 +17,20 @@ const manifest = JSON.parse(
 	await readFile(resolve('design/paper/keeppeek-nvr-v34/scenarios.json'), 'utf8')
 ) as ScenarioManifest;
 const scenariosById = new Map(manifest.scenarios.map((scenario) => [scenario.id, scenario]));
-const storyIds = new Set<string>([cameraLifecycleStory.storyId, nineCameraLiveStory.storyId]);
+const storyIds = new Set<string>([
+	cameraLifecycleStory.storyId,
+	nineCameraLiveStory.storyId,
+	publicDemoWizardStory.storyId,
+	pythonAiDetectionStory.storyId,
+	overviewKeepPeekTourMovie.metadata.storyId
+]);
 const realServerAssetIds = new Set<string>([
 	demoAssetId(cameraLifecycleStory),
-	demoAssetId(nineCameraLiveStory)
+	demoAssetId(nineCameraLiveStory),
+	demoAssetId(publicDemoWizardStory),
+	demoAssetId(pythonAiDetectionStory)
 ]);
-const assetIds = new Set<string>(realServerAssetIds);
+const assetIds = new Set<string>([...realServerAssetIds, overviewKeepPeekTourMovie.assetId]);
 const storybookAssetIds = new Set<string>();
 
 for (const definition of demoScenarios) {
@@ -156,6 +167,78 @@ if (
 	throw new Error('Committed 4K Big Buck Bunny source must match its reviewed fixture');
 }
 
+for (const flagship of [
+	{
+		label: 'Public demo wizard',
+		story: publicDemoWizardStory,
+		sources: [
+			'demo/public-demo-wizard.story.ts',
+			'demo/public-demo-wizard.demo.ts',
+			'playwright.public-demo-wizard.config.ts'
+		],
+		playwrightConfig: 'playwright.public-demo-wizard.config.ts',
+		testMatch: "testMatch: '**/public-demo-wizard.demo.ts'"
+	},
+	{
+		label: 'Python AI detection',
+		story: pythonAiDetectionStory,
+		sources: [
+			'demo/python-ai-detection.story.ts',
+			'demo/python-ai-detection.demo.ts',
+			'playwright.python-ai-detection.config.ts'
+		],
+		playwrightConfig: 'playwright.python-ai-detection.config.ts',
+		testMatch: "testMatch: '**/python-ai-detection.demo.ts'"
+	}
+]) {
+	const flagshipIssues = validateStoryScenarioMetadata(flagship.story);
+	if (flagshipIssues.length > 0) {
+		throw new Error(
+			`${flagship.story.storyId}: ${flagshipIssues.map((issue) => `${issue.path} ${issue.message}`).join('; ')}`
+		);
+	}
+	if (!scenariosById.has(flagship.story.paper.scenarioId)) {
+		throw new Error(
+			`${flagship.label} story has no Paper scenario: ${flagship.story.paper.scenarioId}`
+		);
+	}
+	if (flagship.story.demo.viewport.width % 2 || flagship.story.demo.viewport.height % 2) {
+		throw new Error(`${flagship.label} viewport must use even H.264 dimensions`);
+	}
+	for (const source of flagship.sources) {
+		await readFile(resolve(source));
+	}
+	const configSource = await readFile(resolve(flagship.playwrightConfig), 'utf8');
+	if (!configSource.includes(flagship.testMatch)) {
+		throw new Error(`${flagship.label} Playwright config must select only its own recorder`);
+	}
+}
+
+const overviewIssues = validateStoryScenarioMetadata(overviewKeepPeekTourMovie.metadata);
+if (overviewIssues.length > 0) {
+	throw new Error(
+		`${overviewKeepPeekTourMovie.metadata.storyId}: ${overviewIssues.map((issue) => `${issue.path} ${issue.message}`).join('; ')}`
+	);
+}
+if (
+	overviewKeepPeekTourMovie.metadata.demo!.viewport.width % 2 ||
+	overviewKeepPeekTourMovie.metadata.demo!.viewport.height % 2
+) {
+	throw new Error('Overview tour viewport must use even H.264 dimensions');
+}
+for (const scene of overviewKeepPeekTourMovie.scenes) {
+	if (!assetIds.has(scene.sourceAssetId)) {
+		throw new Error(`Overview tour references unregistered source asset: ${scene.sourceAssetId}`);
+	}
+}
+for (const source of [
+	'demo/movies/overview-keeppeek-tour.movie.ts',
+	'scripts/render-flagship-movies.ts',
+	'scripts/flagship-movies.spec.ts'
+]) {
+	await readFile(resolve(source));
+}
+
 const previewSource = await readFile(resolve('visual-harness/local-preview.ts'), 'utf8');
 for (const assetId of storybookAssetIds) {
 	if (!previewSource.includes(`'${assetId}':`)) {
@@ -174,7 +257,7 @@ const packageManifest = JSON.parse(await readFile(resolve('package.json'), 'utf8
 };
 if (
 	packageManifest.scripts['demo:render'] !==
-	'bun run demo:render:storybook && bun run demo:render:camera-lifecycle && bun run demo:render:nine-camera'
+	'bun run demo:render:storybook && bun run demo:render:camera-lifecycle && bun run demo:render:nine-camera && bun run demo:render:public-demo-wizard && bun run demo:render:python-ai-detection'
 ) {
 	throw new Error('demo:render must invoke every canonical recorder');
 }
@@ -199,6 +282,21 @@ if (
 	);
 }
 if (
+	packageManifest.scripts['demo:render:public-demo-wizard'] !==
+	'bun run test:e2e:prepare && playwright test --config playwright.public-demo-wizard.config.ts'
+) {
+	throw new Error('Public demo wizard must use its real-server Playwright configuration');
+}
+if (
+	packageManifest.scripts['demo:render:python-ai-detection'] !==
+	'bun run test:e2e:prepare && playwright test --config playwright.python-ai-detection.config.ts'
+) {
+	throw new Error('Python AI detection demo must use its real-server Playwright configuration');
+}
+if (packageManifest.scripts['demo:render:flagship'] !== 'bun scripts/render-flagship-movies.ts') {
+	throw new Error('Flagship movie assembler script must stay wired in package.json');
+}
+if (
 	packageManifest.scripts['demo:render:narrated'] !==
 	'bun run demo:render && bun run demo:narrate:all'
 ) {
@@ -212,10 +310,17 @@ for (const requiredText of [
 	'name: Generate Demo Videos',
 	'bun run demo:render',
 	'bun run demo:narrate:all',
-	'AZURE_OPENAI_AUTH_TOKEN',
-	'gpt-4o-mini-tts',
-	'src/lib/server/storybook/azure-openai-tts.spec.ts',
+	'client-id: ${{ secrets.AZURE_CLIENT_ID }}',
+	'AZURE_SPEECH_REGION',
+	'AZURE_SPEECH_RESOURCE_ID: ${{ secrets.AZURE_SPEECH_RESOURCE_ID }}',
+	'AZURE_SPEECH_AUTH_TOKEN',
+	'en-US-Andrew:DragonHDLatestNeural',
+	'src/lib/server/storybook/azure-speech-tts.spec.ts',
 	'src/lib/server/storybook/demo-narration.spec.ts',
+	'scripts/demo-director.spec.ts',
+	'scripts/flagship-movies.spec.ts',
+	'sample_rate == "48000"',
+	'.freezeDurationMs <= 200',
 	'bun run demo:publish:prepare',
 	"find test-results/demo-videos -name '*.webm'",
 	'stream=codec_name,codec_type,pix_fmt',
@@ -233,7 +338,7 @@ for (const requiredText of [
 	'workflows: [Generate Demo Videos]',
 	'name: keeppeek-demo-videos',
 	'path: demo-videos',
-	'client-id: ${{ vars.AZURE_CLIENT_ID }}',
+	'client-id: ${{ secrets.AZURE_CLIENT_ID }}',
 	'AZURE_DEMO_BASE_URL'
 ]) {
 	if (!publishingWorkflow.includes(requiredText)) {
@@ -250,5 +355,5 @@ for (const assetId of assetIds) {
 }
 
 console.log(
-	`Demo registry verified: ${demoScenarios.length} interactive Storybook scenario(s), 2 real-server Playwright stories`
+	`Demo registry verified: ${demoScenarios.length} interactive Storybook scenario(s), ${realServerAssetIds.size} real-server Playwright stories, 1 multi-scene flagship movie (${assetIds.size} total)`
 );

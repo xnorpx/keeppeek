@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "keeppeek": {
+      "command": "keeppeek",
+      "args": [
+        "mcp",
+        "--server",
+        "https://keeppeek.home.example",
+        "--credential-file",
+        "/path/to/keeppeek-mcp.key",
+        "--read-only"
+      ]
+    }
+  }
+}

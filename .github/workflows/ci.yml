@@ -20,6 +20,11 @@ concurrency:
 jobs:
   changes:
     name: Detect Changes
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -73,7 +78,7 @@ jobs:
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
           rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build\.rs|build_support/|godzilla\.py|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
-          ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/ci\.yml)')"
+          ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|\.github/workflows/ci\.yml)')"
           container="$(has_match '^(Dockerfile|\.dockerignore)')"
@@ -95,6 +100,11 @@ jobs:
 
   fmt:
     name: Format
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -212,6 +222,11 @@ jobs:
 
   godzilla:
     name: Godzilla (No Tokio / Async)
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -704,7 +719,12 @@ jobs:
 
   rust-compatibility-gate:
     name: Build & Test (${{ matrix.os }})
-    if: ${{ !cancelled() }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
     needs: [changes, rust-build, rust-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -730,7 +750,12 @@ jobs:
 
   windows-release-build:
     name: Windows Release Build (${{ matrix.platform }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -775,7 +800,12 @@ jobs:
   windows-signing:
     name: Windows Signing (${{ matrix.platform }})
     needs: [windows-release-build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx'
     runs-on: windows-latest
     timeout-minutes: 25
     environment: artifact-signing
@@ -814,15 +844,15 @@ jobs:
           AZURE_LOGIN_PRE_CLEANUP: true
           AZURE_LOGIN_POST_CLEANUP: true
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Sign Windows binaries
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
           files: |
             ${{ github.workspace }}\target\release\keeppeek.exe
             ${{ github.workspace }}\target\release\keeppeek-service.exe
@@ -890,9 +920,9 @@ jobs:
       - name: Sign Windows uninstaller
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
           files: |
             ${{ steps.windows-uninstaller.outputs.uninstaller }}
           file-digest: SHA256
@@ -944,9 +974,9 @@ jobs:
       - name: Sign Windows installer
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
           files: |
             ${{ steps.windows-installer.outputs.installer }}
           file-digest: SHA256
@@ -1164,7 +1194,15 @@ jobs:
 
   ui-e2e:
     name: UI E2E (${{ matrix.shard }}/4)
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success' && needs.ui-authentication-e2e-build.result == 'success' }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
+      (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
+      needs.ui-e2e-build.result == 'success' &&
+      needs.ui-authentication-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build, ui-authentication-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1219,7 +1257,14 @@ jobs:
 
   ui-playback-performance:
     name: UI Playback Performance
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') && needs.ui-e2e-build.result == 'success' }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
+      (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
+      needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1258,7 +1303,14 @@ jobs:
 
   home-assistant-container:
     name: Home Assistant Container
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') && needs.ui-e2e-build.result == 'success' }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
+      (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') &&
+      needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1312,7 +1364,14 @@ jobs:
 
   external-analysis-conformance:
     name: External Analysis Conformance
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.python == 'true') && needs.ui-e2e-build.result == 'success' }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
+      (github.event_name == 'push' || needs.changes.outputs.python == 'true') &&
+      needs.ui-e2e-build.result == 'success' }}
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1389,7 +1448,12 @@ jobs:
 
   ui-gate:
     name: UI (windows-latest)
-    if: ${{ !cancelled() }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
     needs:
       [
         changes,
@@ -1602,7 +1666,12 @@ jobs:
 
   main-release-gate:
     name: Main Release Gate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx'
     needs:
       [
         fmt,
@@ -1629,7 +1698,13 @@ jobs:
 
   quality-report:
     name: Quality Report
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      github.event_name == 'pull_request' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek' }}
     needs:
       [
         fmt,

@@ -1,0 +1,53 @@
+# KeepPeek home starter configuration for two wired H.264/RTSP cameras.
+# Copy this file to your KeepPeek configuration directory as config.toml.
+# Copy secrets.toml.example to secrets.toml beside config.toml and set real values.
+# KeepPeek generates the initial Administrator access key in secrets.toml on first startup.
+
+# Listen on all local network interfaces on the default HTTP port.
+host = "0.0.0.0"
+port = 8081
+
+# Set shared camera credentials and recording defaults for all cameras in this file.
+# Reference private values from secrets.toml instead of writing passwords in config.toml.
+[camera_defaults]
+username = "{secret:CAMERA_USERNAME}"
+password = "{secret:CAMERA_PASSWORD}"
+backend = "auto"
+transport = "tcp"
+# Record the low-bitrate sub stream continuously and promote to the main stream during events.
+recording_mode = "event-boost"
+# Keep five seconds of encoded pre-roll frames in memory before an event trigger.
+event_pre_recording_duration_secs = 5
+# Record the main stream for 60 seconds after an event trigger.
+event_recording_duration_secs = 60
+event_recording_stream = "main"
+
+# Set bounded storage limits and free-space safety margins.
+# Omit storage paths to use the default operating-system recordings directory.
+[storage]
+long_term_max_gb = 250
+event_thumbnail_max_mb = 512
+minimum_free_gb = 10
+warning_free_gb = 20
+critical_free_gb = 10
+cleanup_hysteresis_gb = 5
+maximum_used_percent = 90
+# Cap encoded pre-roll memory at 64 MiB per stream and 256 MiB across all streams.
+pre_recording_stream_max_bytes = 67108864
+pre_recording_global_max_bytes = 268435456
+
+# Configure wired cameras under the conventional "cameras" namespace.
+# Replace these RFC 5737 documentation IP addresses with your real camera addresses.
+[cameras.front_door]
+ip = "192.0.2.10"
+display_name = "Front Door"
+onvif_port = 8000
+http_port = 80
+
+[cameras.driveway]
+ip = "192.0.2.11"
+display_name = "Driveway"
+onvif_port = 8000
+http_port = 80
+# Override the shared password for one camera by using a dedicated secret key.
+password = "{secret:DRIVEWAY_CAMERA_PASSWORD}"

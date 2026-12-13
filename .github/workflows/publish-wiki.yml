@@ -26,6 +26,8 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -57,6 +59,8 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment: wiki
     runs-on: ubuntu-latest

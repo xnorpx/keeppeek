@@ -10,7 +10,7 @@
 		},
 		{
 			"source": "README.md",
-			"contains": "KeepPeek is in Alpha qualification and is not yet production-ready."
+			"contains": "KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes"
 		},
 		{
 			"source": "ui/PRODUCT.md",

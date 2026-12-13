@@ -16,6 +16,11 @@ concurrency:
 jobs:
   cleanup:
     name: Clean up container images
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx'))
     runs-on: ubuntu-latest
     steps:
       - name: Check stable master tag

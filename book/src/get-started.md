@@ -1,22 +1,22 @@
 # Get started
 
-This chapter covers installing KeepPeek on Linux (Docker or binary), macOS, or Windows, monitoring a foreground server in the terminal dashboard, completing `/setup`, backing up configuration, and verifying your first camera. First-run setup requires Administrator access (granted automatically from trusted local networks by default).
+Install KeepPeek on Linux, macOS, or Windows, verify your local recording storage, and light up a live camera wall in minutes. You can connect your own local IP cameras right away—or try five built-in free public demo cameras in 60 seconds with zero camera hardware. First-run setup requires **Administrator** access (granted automatically from trusted local networks by default).
 
-> **Alpha status:** KeepPeek is in Alpha qualification and is not yet production-ready. Track promotion evidence in the [Alpha gate](https://github.com/xnorpx/keeppeek/issues/145).
+> **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. Review [Release readiness and known limitations](./release-readiness.md) before deploying.
 
 ## Choose an installation path
 
 Select a host with enough disk capacity for your camera bitrates and retention policy. KeepPeek records and streams camera media without transcoding, so viewing browsers must support the camera's codec. Download builds and checksums from the [releases page](https://github.com/xnorpx/keeppeek/releases) and record the version and `.sha256` digest.
 
-| Platform | Package / artifact                                                   | Architectures        | Runtime / service                           | Default config & secrets directory            |
-| -------- | -------------------------------------------------------------------- | -------------------- | ------------------------------------------- | --------------------------------------------- |
-| Docker   | `ghcr.io/xnorpx/keeppeek:<tag>`                                      | `amd64`, `arm64`     | Non-root UID `65532`, port `8081`           | `/config/keeppeek/`                           |
-| Linux    | `keeppeek-<version>-linux-<arch>.tar.gz`                             | `x86_64`, `aarch64`  | Foreground `keeppeek` binary                | `${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/` |
-| macOS    | `keeppeek-<version>-macos-aarch64.dmg`                               | `aarch64`            | `KeepPeek.app` + `com.keeppeek` LaunchAgent | `~/Library/Application Support/keeppeek/`     |
-| Windows  | `keeppeek-<version>-windows-<arch>-installer.exe`, standalone `.exe` | `x86_64`, `aarch64`  | `keeppeek.exe` or `KeepPeekService` (SCM)   | `%APPDATA%\keeppeek\`                         |
-| Desktop  | Windows unified installer / `.exe`; macOS desktop `.dmg`             | Win x64/arm64, macOS | Native Tauri client only (no server)        | Reads/writes `[desktop]` in `config.toml`     |
+| Platform | Package / artifact                                                   | Architectures        | Runtime / service                                                          | Default config & secrets directory            |
+| -------- | -------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------- | --------------------------------------------- |
+| Docker   | `ghcr.io/xnorpx/keeppeek:<tag>`                                      | `amd64`, `arm64`     | Non-root UID `65532`, port `8081`                                          | `/config/keeppeek/`                           |
+| Linux    | `keeppeek-<version>-linux-<arch>.tar.gz`                             | `x86_64`, `aarch64`  | Foreground `keeppeek` binary                                               | `${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/` |
+| macOS    | `keeppeek-<version>-macos-aarch64.dmg`                               | `aarch64`            | `KeepPeek.app` + `com.keeppeek` LaunchAgent                                | `~/Library/Application Support/keeppeek/`     |
+| Windows  | `keeppeek-<version>-windows-<arch>-installer.exe`, standalone `.exe` | `x86_64`, `aarch64`  | `keeppeek.exe` or `KeepPeekService` (SCM)                                  | `%APPDATA%\keeppeek\`                         |
+| Desktop  | Windows unified installer / `.exe`; macOS desktop `.dmg`             | Win x64/arm64, macOS | Native Tauri client (connect-only default; opt-in `--manage-local-server`) | Reads/writes `[desktop]` in `config.toml`     |
 
-On Windows and macOS, you can optionally install [KeepPeek Desktop](./desktop-app.md) to open an existing local or remote KeepPeek server in a dedicated window.
+On Windows and macOS, you can optionally install [KeepPeek Desktop](./desktop-app.md) to open an existing local or remote KeepPeek server in a dedicated window, or opt into managed local server supervision.
 
 > **Security default:** Clients on private and local networks receive **Administrator** access without signing in. Review [Authentication and access control](./authentication.md) before exposing port `8081` beyond trusted devices.
 
@@ -43,6 +43,8 @@ docker run --rm --name keeppeek -p 8081:8081 \
 
 Use an explicit release tag or digest instead of `latest` for reproducible deployments, and add a restart policy (such as `--restart unless-stopped`) for unattended operation. If the container cannot write configuration or recordings, verify host mount permissions for UID `65532`. For native Linux hosts without Docker, extract `keeppeek-<version>-linux-<arch>.tar.gz`, verify its `.sha256` file, and run `./keeppeek`.
 
+For ready-to-adapt Docker Compose (`examples/deploy/docker-compose.yml`, including the `hostnet` profile for Apple HomeKit mDNS and battery push ingest) and hardened `systemd` units (`examples/deploy/systemd/keeppeek.service`), see the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
+
 ## macOS
 
 macOS releases target Apple Silicon (`arm64`) only.
@@ -56,7 +58,7 @@ shasum -a 256 -c keeppeek-<version>-macos-aarch64.dmg.sha256
 2. Open the DMG, drag `KeepPeek.app` to `/Applications`, and launch it once. It installs and starts the per-user `com.keeppeek` `launchd` agent, which starts at user login.
 3. Open `http://localhost:8081`.
 
-Code signing and notarization depend on the release workflow's configured credentials; verify the downloaded artifact rather than assuming both are present. See the [macOS installation guide](https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md) for service logs and [Upgrades and migrations](./upgrades-and-migrations.md#macos) before replacing an existing app.
+Official macOS DMGs are signed with Developer ID and notarized when the release workflow's Apple signing and notarization secrets are configured (otherwise unsigned); verify the downloaded artifact's `.sha256` checksum and signature rather than assuming both are present. See the [macOS installation guide](https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md) for service logs and [Upgrades and migrations](./upgrades-and-migrations.md#macos) before replacing an existing app.
 
 ## Windows
 
@@ -103,17 +105,45 @@ Open `http://localhost:8081/setup` from a trusted-local browser to complete the 
 
 This walkthrough verifies first-run storage proof, browser time zone, and the one-time **Initial Administrator** key claim on `/setup`:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.mp4">Download the first-run setup demo</a>.
+</video>
+
+## Try KeepPeek in 60 seconds (Free public demo cameras)
+
+![KeepPeek Add Camera wizard and Free public demo cameras](./images/screens/06-camera-wizard-catalog.png)
+
+Want to test live WebRTC playback, multi-camera walls, and digital zoom before pointing KeepPeek at physical IP cameras? **Add camera** (`/cameras/new`) includes five curated, unauthenticated public H.264 RTSP demo streams:
+
+| Demo camera           | Region       | Transport & recording preset                                                 |
+| --------------------- | ------------ | ---------------------------------------------------------------------------- |
+| **Strbske Pleso**     | Slovakia     | Retina RTSP over TCP, `main` + `sub` populated, `event-only` (disk-friendly) |
+| **UC San Diego**      | USA          | Retina RTSP over TCP, `main` + `sub` populated, `event-only` (disk-friendly) |
+| **Western Cape**      | South Africa | Retina RTSP over TCP, `main` + `sub` populated, `event-only` (disk-friendly) |
+| **Vaison-La-Romaine** | France       | Retina RTSP over TCP, `main` + `sub` populated, `event-only` (disk-friendly) |
+| **Wowza Demo**        | Cloud        | Retina RTSP over TCP, `main` + `sub` populated, `event-only` (disk-friendly) |
+
+1. Open **Cameras → Add camera** (`/cameras/new`).
+2. Select **Add 5 free demo cameras** in the header bar—or scroll to **Free public demo cameras**, toggle individual streams (**Select all** / **Clear**), and choose **Add selected (N)**.
+3. KeepPeek saves each selected stream with `recording_mode = "event-only"` and `record_generic_motion_events = false` (skipping any already configured), then opens `/cameras`. Switch to **Dashboard** (`/`) to watch the live multi-camera WebRTC wall immediately.
+
+> **Public stream caveat:** External internet RTSP feeds can occasionally go offline or throttle clients. Remove demo cameras from `/cameras` once you are ready to onboard your own hardware.
+
+Watch the 60-second **Free public demo cameras** and manual camera wizard walkthrough:
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the free public demo cameras walkthrough</a>.
 </video>
 
 ## Configuration, secrets, and recovery backup
 
 First startup creates `config.toml` and owner-only companion `secrets.toml` in the installation's default directory. Passing `-c <path>` / `--config <path>` selects a custom `config.toml` and looks for `secrets.toml` beside it; omitted storage paths still fall back to the OS default KeepPeek directory.
 
-Never commit `secrets.toml` to source control or attach it to logs, screenshots, or support bundles. See [Passwords and secret references](./configuration-reference.md#passwords-and-secret-references) for `{secret:KEY}` syntax, precedence, and full configuration schemas.
+Never commit `secrets.toml` to source control or attach it to logs, screenshots, or support bundles. See [Passwords and secret references](./configuration-reference.md#passwords-and-secret-references) for `{secret:KEY}` syntax, precedence, and full configuration schemas, and explore the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples) for starter configuration packs (`examples/configs/01-home-starter/`, `examples/configs/02-mixed-vendor-fleet/`, `examples/configs/03-battery-push-ingest/`, and `examples/configs/04-small-business-rbac/`).
 
 Before relying on the recorder:
 
@@ -126,16 +156,16 @@ Before relying on the recorder:
 
 With zero cameras configured, select **Add camera** from the Dashboard's **No cameras yet** prompt, or open **Cameras → Add camera** (`/cameras/new`).
 
-1. Run subnet discovery, enter an IPv4 or `rtsp://` address manually, or match your model in the embedded **CCTV Database** catalog.
+1. Run subnet discovery, enter an IPv4 or `rtsp://` address manually, match your model in the embedded **CCTV Database** catalog, or try **Free public demo cameras** above.
 2. Provide camera credentials (or use server defaults) and run **Verify streams**—KeepPeek requires authenticated video and a keyframe on every stream needed by the selected recording policy before saving.
 3. Choose a recording policy that fits your workload (the default is `event-boost`, not continuous dual-stream recording) and save.
 4. Edit per-camera settings on its **Camera** page (`/camera`); reserve **Settings** (`/settings`) for server-wide configuration.
 
-See [Camera controls](./camera-controls.md) for the full wizard and control details, and [Cameras, brands, and protocols](./users-and-design-choices.md#cameras-brands-and-protocols) for vendor paths and compatibility boundaries.
+See [Camera controls](./camera-controls.md) for the full wizard and control details, [MCP server and LLM configuration](./mcp.md) if you want an AI assistant (Claude, Codex, Cursor, or Gemini) to discover and set up cameras safely over MCP with zero passwords in chat, and [Cameras, brands, and protocols](./users-and-design-choices.md#cameras-brands-and-protocols) for vendor paths and compatibility boundaries.
 
-This walkthrough shows adding and verifying a camera through the production UI:
+This walkthrough shows adding and verifying a local camera through the production UI:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4">Download the add-camera wizard demo</a>.
@@ -150,4 +180,4 @@ Before trusting an installation, verify all four checks:
 3. **Events and integrations:** If you enabled native events, external analysis, notifications, or MQTT, trigger one controlled event and verify end-to-end delivery.
 4. **Restart durability:** Restart KeepPeek once and confirm recording resumes, durable settings persist, and remote users can sign in again. Pending notification and MQTT deliveries do not survive a restart.
 
-Next steps: [Camera and stream health](./camera-health.md), [Recording and evidence](./recording-and-evidence.md), and [Release readiness and known limitations](./release-readiness.md).
+Next steps: [Camera and stream health](./camera-health.md), [Recording and evidence](./recording-and-evidence.md), [Events and activity analytics](./events-and-activity.md), and [Release readiness and known limitations](./release-readiness.md).

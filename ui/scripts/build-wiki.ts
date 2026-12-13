@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { bookPages, limits, pageNames, selectedDocs, sourcePath } from './wiki-manifest';
+import { bookSections, limits, pageNames, selectedDocs, sourcePath } from './wiki-manifest';
 import {
 	encodePath,
 	localTarget,
@@ -60,7 +60,10 @@ async function loadPages(root: string, docs: readonly string[]) {
 	const summary = (await sourceFile(root, 'book/src/SUMMARY.md', limits.sourceBytes)).toString(
 		'utf8'
 	);
-	const pages = pageNames([...bookPages(summary), ...docs]);
+	const sections = bookSections(summary);
+	const bookPaths = sections.flatMap((section) => section.pages);
+	const engineeringDocs = docs.map((path) => sourcePath(path));
+	const pages = pageNames([...bookPaths, ...engineeringDocs]);
 	const markdown = new Map<string, Markdown>();
 	let total = 0;
 	for (const path of Object.keys(pages)) {
@@ -76,7 +79,7 @@ async function loadPages(root: string, docs: readonly string[]) {
 			throw new Error(`${path}: ${(error as Error).message}`, { cause: error });
 		}
 	}
-	return { pages, markdown, total };
+	return { sections, engineeringDocs, pages, markdown, total };
 }
 
 type Context = Awaited<ReturnType<typeof loadPages>> & {
@@ -138,6 +141,37 @@ async function resolveDestination(
 	return `${repositoryUrl}/${stat.isDirectory() ? 'tree' : 'blob'}/${context.sourceCommit}/${encodePath(target.path)}${target.suffix}`;
 }
 
+function renderNavigationSection(
+	context: Context,
+	title: string | undefined,
+	paths: readonly string[]
+): string {
+	const items = paths.map((source) => {
+		const name = context.pages[source];
+		const label = context.markdown.get(source)!.title.replace(/[[\]\\]/g, '\\$&') || name;
+		return `- [${label}](${wikiUrl}/${encodeURIComponent(name)})`;
+	});
+	return title ? `## ${title}\n\n${items.join('\n')}` : items.join('\n');
+}
+
+function renderNavigation(context: Context): string {
+	const groups: string[] = [];
+	let rendered = 0;
+	for (const section of context.sections) {
+		if (section.pages.length === 0) continue;
+		groups.push(renderNavigationSection(context, section.title, section.pages));
+		rendered += section.pages.length;
+	}
+	if (context.engineeringDocs.length > 0) {
+		groups.push(renderNavigationSection(context, 'Engineering docs', context.engineeringDocs));
+		rendered += context.engineeringDocs.length;
+	}
+	if (rendered !== Object.keys(context.pages).length) {
+		throw new Error('Navigation page count does not match manifest pages');
+	}
+	return groups.join('\n\n');
+}
+
 async function render(context: Context): Promise<Map<string, Buffer>> {
 	const files = new Map<string, Buffer>();
 	for (const [source, markdown] of context.markdown) {
@@ -152,18 +186,20 @@ async function render(context: Context): Promise<Map<string, Buffer>> {
 				});
 			}
 		}
-		files.set(`${context.pages[source]}.md`, Buffer.from(rewriteMarkdown(markdown, replacements)));
+		try {
+			files.set(
+				`${context.pages[source]}.md`,
+				Buffer.from(rewriteMarkdown(markdown, replacements))
+			);
+		} catch (error) {
+			throw new Error(`${source}: ${(error as Error).message}`, { cause: error });
+		}
 	}
-	const navigation = Object.entries(context.pages)
-		.map(([source, name]) => {
-			const label = context.markdown.get(source)!.title.replace(/[[\]\\]/g, '\\$&') || name;
-			return `- [${label}](${wikiUrl}/${encodeURIComponent(name)})`;
-		})
-		.join('\n');
+	const navigation = renderNavigation(context);
 	files.set(
 		'Home.md',
 		Buffer.from(
-			`# KeepPeek documentation\n\nEdit the [repository Markdown](${repositoryUrl}/tree/${context.sourceCommit}/book/src), not this generated Wiki.\n\n## Documentation\n\n${navigation}\n`
+			`# KeepPeek documentation\n\nEdit the [repository Markdown](${repositoryUrl}/tree/${context.sourceCommit}/book/src), not this generated Wiki.\n\n${navigation}\n`
 		)
 	);
 	files.set(

@@ -17,12 +17,17 @@ type Node = {
 };
 
 export type Destination = { start: number; end: number; url: string; asset: boolean };
+export type VideoBlock = { start: number; end: number };
 export type Markdown = {
 	source: string;
 	destinations: Destination[];
+	videos: VideoBlock[];
 	anchors: Set<string>;
 	title: string;
 };
+
+const htmlTagPattern = /<!--[\s\S]*?-->|<\/?[a-z][a-z0-9:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+const htmlAttributePattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 
 export function encodePath(path: string): string {
 	return path
@@ -99,18 +104,16 @@ function closingLabel(raw: string): number {
 function htmlDestinations(raw: string, offset: number): Destination[] {
 	const destinations: Destination[] = [];
 	// ponytail: Tokenize attributes only inside parser-identified HTML; reject multi-target assets.
-	for (const tag of raw.matchAll(
-		/<!--[\s\S]*?-->|<[a-z][a-z0-9:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi
-	)) {
-		if (tag[0].startsWith('<!--')) continue;
-		for (const attribute of tag[0].matchAll(
-			/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
-		)) {
+	for (const tag of raw.matchAll(htmlTagPattern)) {
+		if (tag[0].startsWith('<!--') || tag[0].startsWith('</')) continue;
+		for (const attribute of tag[0].matchAll(htmlAttributePattern)) {
 			const name = attribute[1].toLowerCase();
 			if (name === 'srcset') throw new Error('Unsupported HTML srcset asset');
 			if (!['href', 'src', 'poster'].includes(name)) continue;
 			const url = attribute[2] ?? attribute[3] ?? attribute[4];
-			if (url === undefined) throw new Error(`Missing HTML ${name} target`);
+			if (url === undefined || (name !== 'href' && url.trim() === '')) {
+				throw new Error(`Missing HTML ${name} target`);
+			}
 			const prefix = /^[^=]+=\s*["']?/.exec(attribute[0])!;
 			const start = offset + tag.index! + attribute.index! + prefix[0].length;
 			destinations.push({
@@ -124,6 +127,110 @@ function htmlDestinations(raw: string, offset: number): Destination[] {
 	return destinations;
 }
 
+function collectHtmlVideos(
+	raw: string,
+	offset: number,
+	openStart: number | undefined,
+	videos: VideoBlock[]
+): number | undefined {
+	for (const tag of raw.matchAll(htmlTagPattern)) {
+		const text = tag[0];
+		if (text.startsWith('<!--')) continue;
+		if (/^<video(?=[\s/>])/i.test(text)) {
+			if (openStart !== undefined) throw new Error('Nested HTML video block is unsupported');
+			if (text.endsWith('/>')) {
+				videos.push({ start: offset + tag.index!, end: offset + tag.index! + text.length });
+			} else {
+				openStart = offset + tag.index!;
+			}
+		} else if (/^<\/video\s*>$/i.test(text)) {
+			if (openStart === undefined) throw new Error('Unexpected closing HTML video tag');
+			videos.push({ start: openStart, end: offset + tag.index! + text.length });
+			openStart = undefined;
+		}
+	}
+	return openStart;
+}
+
+function tagAttributes(tag: string): Map<string, string> {
+	const attributes = new Map<string, string>();
+	const body = tag.replace(/^<[a-z][a-z0-9:-]*/i, '').replace(/\/?\s*>$/, '');
+	for (const attribute of body.matchAll(htmlAttributePattern)) {
+		const value = attribute[2] ?? attribute[3] ?? attribute[4];
+		if (value !== undefined) attributes.set(attribute[1].toLowerCase(), value);
+	}
+	return attributes;
+}
+
+function markdownDestination(url: string): string {
+	return /[\s()]/.test(url) ? `<${url}>` : url;
+}
+
+function videoLabel(
+	html: string,
+	openingAttributes: ReadonlyMap<string, string>,
+	mp4: string
+): string {
+	const explicit = (openingAttributes.get('aria-label') ?? openingAttributes.get('title') ?? '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (explicit) return explicit;
+	const fallback = html
+		.replace(/<!--[\s\S]*?-->/g, ' ')
+		.replace(/<[^>]+>/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/^(?:download|watch)(?:\s+the)?\s+/i, '')
+		.replace(/\.+$/, '')
+		.trim();
+	if (fallback) return fallback;
+	const path = mp4.split(/[?#]/, 1)[0];
+	const stem = posix.basename(path).replace(/\.[^.]+$/, '');
+	return stem || 'video walkthrough';
+}
+
+function renderVideoMarkdown(html: string): string {
+	let openingAttributes = new Map<string, string>();
+	let videoSrc = '';
+	let firstSource = '';
+	let mp4Source = '';
+	let vtt = '';
+	for (const tag of html.matchAll(htmlTagPattern)) {
+		const text = tag[0];
+		if (text.startsWith('<!--') || text.startsWith('</')) continue;
+		const nameMatch = /^<([a-z][a-z0-9:-]*)/i.exec(text);
+		if (!nameMatch) continue;
+		const name = nameMatch[1].toLowerCase();
+		const attributes = tagAttributes(text);
+		if (name === 'video') {
+			openingAttributes = attributes;
+			videoSrc = attributes.get('src')?.trim() ?? '';
+		} else if (name === 'source') {
+			const src = attributes.get('src')?.trim() ?? '';
+			if (!src) continue;
+			firstSource ||= src;
+			const type = attributes.get('type')?.toLowerCase() ?? '';
+			if (!mp4Source && (type.includes('mp4') || /\.mp4(?:[?#]|$)/i.test(src))) {
+				mp4Source = src;
+			}
+		} else if (name === 'track' && !vtt) {
+			vtt = attributes.get('src')?.trim() ?? '';
+		}
+	}
+	const mp4 = mp4Source || firstSource || videoSrc;
+	if (!mp4) throw new Error('Missing HTML video source target');
+	const mp4Destination = markdownDestination(mp4);
+	const links = vtt
+		? `[Watch narrated video (MP4)](${mp4Destination}) · [English captions (VTT)](${markdownDestination(vtt)})`
+		: `[Watch narrated video (MP4)](${mp4Destination})`;
+	const poster = openingAttributes.get('poster')?.trim() ?? '';
+	if (poster) {
+		const label = videoLabel(html, openingAttributes, mp4).replace(/[[\]\\]/g, '\\$&');
+		return `[![Watch: ${label}](${markdownDestination(poster)})](${mp4Destination})\n\n${links}`;
+	}
+	return `> **Video walkthrough:** ${links}`;
+}
+
 export function parseMarkdown(source: string): Markdown {
 	if (Buffer.byteLength(source) > limits.sourceBytes)
 		throw new Error('Markdown source size exceeds limit');
@@ -132,9 +239,11 @@ export function parseMarkdown(source: string): Markdown {
 		nodes.filter((node) => node.type === 'imageReference').map((node) => node.identifier)
 	);
 	const destinations: Destination[] = [];
+	const videos: VideoBlock[] = [];
 	const anchors = new Set<string>();
 	const slugs = new Set<string>();
 	const slugCounts = new Map<string, number>();
+	let openVideoStart: number | undefined;
 	let title = '';
 	for (const node of nodes) {
 		const start = node.position?.start.offset ?? 0;
@@ -160,6 +269,7 @@ export function parseMarkdown(source: string): Markdown {
 		if (node.type === 'html') {
 			if (/\{\{#/.test(raw)) throw new Error('Unsupported mdBook directive');
 			destinations.push(...htmlDestinations(raw, start));
+			openVideoStart = collectHtmlVideos(raw, start, openVideoStart, videos);
 			for (const id of raw.matchAll(/\b(?:id|name)=["']([^"']+)["']/g)) anchors.add(id[1]);
 		}
 		if (node.url !== undefined && ['link', 'image', 'definition'].includes(node.type)) {
@@ -175,7 +285,8 @@ export function parseMarkdown(source: string): Markdown {
 			});
 		}
 	}
-	return { source, destinations, anchors, title };
+	if (openVideoStart !== undefined) throw new Error('Unclosed HTML video block');
+	return { source, destinations, videos, anchors, title };
 }
 
 export function localTarget(
@@ -203,19 +314,56 @@ export function localTarget(
 	};
 }
 
+type Edit = { start: number; end: number; text: string };
+
+function applyEdits(source: string, rangeStart: number, rangeEnd: number, edits: Edit[]): string {
+	const slices: string[] = [];
+	let previous = rangeEnd;
+	for (const edit of edits.toSorted((a, b) => b.start - a.start || b.end - a.end)) {
+		if (edit.start < rangeStart || edit.end > previous) {
+			throw new Error('Overlapping Markdown destinations');
+		}
+		slices.push(source.slice(edit.end, previous));
+		slices.push(edit.text);
+		previous = edit.start;
+	}
+	slices.push(source.slice(rangeStart, previous));
+	return slices.reverse().join('');
+}
+
 export function rewriteMarkdown(
 	markdown: Markdown,
 	replacements: ReadonlyMap<Destination, string>
 ): string {
-	const slices: string[] = [];
-	let previous = markdown.source.length;
-	for (const destination of markdown.destinations.toSorted((a, b) => b.start - a.start)) {
-		if (destination.end > previous) throw new Error('Overlapping Markdown destinations');
-		const replacement = replacements.get(destination);
-		slices.push(markdown.source.slice(destination.end, previous));
-		slices.push(replacement ?? markdown.source.slice(destination.start, destination.end));
-		previous = destination.start;
+	const videos = markdown.videos.toSorted((a, b) => a.start - b.start);
+	const destinations = markdown.destinations.toSorted((a, b) => a.start - b.start);
+	const innerEdits = videos.map((): Edit[] => []);
+	const outerEdits: Edit[] = [];
+	let videoIndex = 0;
+	for (const destination of destinations) {
+		while (videoIndex < videos.length && videos[videoIndex].end <= destination.start) {
+			videoIndex++;
+		}
+		const text =
+			replacements.get(destination) ?? markdown.source.slice(destination.start, destination.end);
+		const video = videos[videoIndex];
+		if (video && destination.end > video.start) {
+			if (destination.start < video.start || destination.end > video.end) {
+				throw new Error('Overlapping Markdown video and destination');
+			}
+			innerEdits[videoIndex].push({ start: destination.start, end: destination.end, text });
+		} else {
+			outerEdits.push({ start: destination.start, end: destination.end, text });
+		}
 	}
-	slices.push(markdown.source.slice(0, previous));
-	return slices.reverse().join('');
+	for (let index = 0; index < videos.length; index++) {
+		const video = videos[index];
+		const resolvedHtml = applyEdits(markdown.source, video.start, video.end, innerEdits[index]);
+		outerEdits.push({
+			start: video.start,
+			end: video.end,
+			text: renderVideoMarkdown(resolvedHtml)
+		});
+	}
+	return applyEdits(markdown.source, 0, markdown.source.length, outerEdits);
 }

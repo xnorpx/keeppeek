@@ -2,35 +2,40 @@
 	<img src="assets/readme_logo.jpeg" alt="KeepPeek logo" width="480">
 </div>
 
-> **Status:** KeepPeek is in Alpha qualification and is not yet production-ready.
-> The active [Alpha gate](https://github.com/xnorpx/keeppeek/issues/145) tracks the remaining
-> early-adopter, recovery, and feature-freeze evidence.
+[![KeepPeek — Own Your Cameras](book/src/images/screens/01-live-wall-dark.png)](https://xnorpx.github.io/keeppeek/)
 
-KeepPeek is a local-first network video recorder (NVR) and Media Gateway for IP cameras. The
-focused Rust service records camera streams as MP4, serves the Svelte browser interface, and lets
-independent viewers, inference services, and integrations consume or publish media and events.
+**[Watch the Hero Tour on GitHub Pages →](https://xnorpx.github.io/keeppeek/)** ·
+[Direct MP4](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4)
+·
+[Captions (VTT)](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.vtt)
+· [All 25 walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
 
-When running the server in a terminal, use the read-only dashboard to inspect stream statistics and
-server health. Press **q** to return to logs while recording continues. The
-[getting started guide](book/src/get-started.md#monitor-a-foreground-server) covers startup modes and controls.
+> **Status:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes
+> in minor releases.
 
-## Documentation
+KeepPeek is a local-first network video recorder (NVR) and Media Gateway for IP cameras. Written in
+Rust, it streams live video over WebRTC and records camera-native H.264/H.265 directly to standard
+MP4 files with zero video transcoding.
 
-Read the [KeepPeek Wiki](https://github.com/xnorpx/keeppeek/wiki) or the
-[mdBook site](https://xnorpx.github.io/keeppeek/). Both are generated from repository Markdown:
-`book/src/` and the engineering pages selected from `docs/`. Edit those sources through a pull
-request, not the generated Wiki or Pages site. The mdBook site remains available while the Wiki's
-[initial publication and live verification](docs/wiki-publishing.md) are pending.
-The public protocol is
-documented separately in the [`api/` directory](api/README.md).
-The [evidence export lifecycle](docs/evidence-exports.md) documents durable history, duplicate
-handling, deadlines, retention, authorization, and download integrity.
-The [recording integrity guide](docs/recording-integrity.md) documents coverage, retention,
-gap evidence, pagination, metrics, and alert inputs.
-The [backup and restore guide](docs/backup-and-restore.md) documents sensitive two-TOML bundles,
-`GET /config/export`, `POST /config/apply`, and crash-safe activation on restart.
-The [Home Assistant card guide](docs/home-assistant.md) covers the direct live-camera Lovelace
-card, HACS/manual installation, visual editor, CORS, and credential security.
+- **Unlimited cameras:** Add as many cameras as your hardware and disk support — no per-camera fees,
+  no artificial limits, no subscriptions.
+- **You own it all:** Footage, metadata, and configuration stay on your own machine in standard MP4
+  files, SQLite, and `config.toml` / `secrets.toml` — zero cloud lock-in.
+- **Open API for your own services:** The public protocol under [`api/`](api/README.md) is
+  MIT-licensed, so anyone can build supplemental services — AI detectors, custom analytics, PTZ
+  controllers, viewers, or automation bridges — under any license they choose.
+
+## Documentation & Resources
+
+- **[The KeepPeek Book](https://xnorpx.github.io/keeppeek/)** — Installation (Linux, Docker, macOS,
+  Windows, Desktop), 60-second public demo tryout, live wall, Keep timelines, Apple HomeKit (HAP),
+  Home Assistant, MCP agent setup, external AI, and full configuration reference.
+- **[KeepPeek Wiki](https://github.com/xnorpx/keeppeek/wiki)** — Mirrored book and engineering
+  guides.
+- **[Examples & Starter Configs](examples/README.md)** — Ready-to-run `config.toml` packs, Docker
+  Compose, `systemd`, reverse proxies, integrations, and the reference Python AI detector.
+- **[Public API (`api/`)](api/README.md)** — MIT-licensed WebRTC, protobuf, and HTTP contracts.
+- **[Releases](https://github.com/xnorpx/keeppeek/releases)** — Prebuilt binaries and checksums.
 
 ## License
 
@@ -40,8 +45,8 @@ KeepPeek is licensed under the [GNU Affero General Public License version 3](LIC
 (`AGPL-3.0-only`).
 
 The KeepPeek server, first-party viewer, and other original KeepPeek code use this license. Public
-API definitions and documentation under [`api/`](api/README.md), plus bindings generated solely
-from them, are licensed under the [MIT License](api/LICENSE). Forked crates under
-[`crates/`](crates/README.md) retain their original upstream licenses. See the book's
-[open-source and licensing chapter](https://github.com/xnorpx/keeppeek/wiki/open-source-and-licensing)
-for details.
+API definitions and documentation under [`api/`](api/README.md), plus bindings generated solely from
+them, are licensed under the [MIT License](api/LICENSE). Forked crates under
+[`crates/`](crates/README.md) retain their original upstream licenses. See the
+[licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full
+details.

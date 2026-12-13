@@ -79,7 +79,7 @@ export function publishWiki(
 		'commit',
 		'--only',
 		'-m',
-		`Publish wiki from ${incoming.sourceCommit}\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`,
+		`Publish wiki from ${incoming.sourceCommit}`,
 		'--',
 		...owned
 	]);

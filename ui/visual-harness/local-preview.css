@@ -55,3 +55,21 @@ html[data-demo='true']:not([data-demo-asset='peek.desktop.history-keep']) #app {
 	margin: 0;
 	overflow: hidden;
 }
+
+html[data-demo='true'] [data-paper-scenario] {
+	transform-origin: 0 0;
+	backface-visibility: hidden;
+}
+
+html[data-demo='true'] [data-keeppeek-director-overlay] {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	z-index: 2147483640;
+	overflow: hidden;
+}
+
+html[data-demo='true'] [data-keeppeek-director-lower-third] {
+	font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+	-webkit-font-smoothing: antialiased;
+}

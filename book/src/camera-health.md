@@ -1,14 +1,16 @@
 # Camera and stream health
 
-This page covers KeepPeek's server-authoritative health model (contract version `1`), fleet and client health diagnostics on `/system-health`, single-camera diagnosis on `/system-health/camera/[cameraId]`, the foreground terminal dashboard (`--tui`), durable operational outage intervals, `HealthCommand`, and Prometheus `GET /metrics`. For historical footage coverage see [Recording and evidence](./recording-and-evidence.md); for alert delivery see [Notifications and integrations](./notifications-and-integrations.md).
+Spot offline cameras, stalled frames, missing keyframes, and storage pressure from one server-authoritative view in the web UI (`/system-health`), foreground terminal dashboard (`--tui`), or Prometheus metrics (`GET /metrics`). Drill into any single camera on `/system-health/camera/[cameraId]` to run login checks, switch UDP streams to TCP, and jump straight to scrubbed logs. For historical footage coverage see [Recording and evidence](./recording-and-evidence.md); for alert delivery see [Notifications and integrations](./notifications-and-integrations.md).
 
-KeepPeek computes camera and stream health once on the server. Peek, Cameras, Health, camera diagnosis, fleet counts, the foreground TUI, the control API, and `/metrics` all project that same state. Clients never infer health from display text, local video decode, or alert severity, and must map unknown future states or reason codes to `unknown`—never `healthy`.
+KeepPeek computes camera and stream health once on the server (contract version `1`). Peek, Cameras, Health, camera diagnosis, fleet counts, the foreground TUI, the control API, and `/metrics` all project that same state. Clients never infer health from display text, local video decode, or alert severity, and must map unknown future states or reason codes to `unknown`—never `healthy`.
+
+![KeepPeek Camera and stream health triage and per-camera diagnosis](./images/screens/08-system-health-diagnosis.png)
 
 ## Video walkthrough
 
 Watch triaging prioritized fleet findings on **Health** (`/system-health`), opening single-camera diagnosis (`/system-health/camera/[cameraId]`), and switching an affected camera to TCP transport:
 
-<video controls crossorigin="anonymous" preload="metadata" playsinline style="width: 100%; height: auto">
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.mp4">Download the camera health triage and diagnosis demo</a>.
@@ -73,6 +75,22 @@ Running KeepPeek in the foreground supports a read-only, non-blocking terminal d
 ### Precedence order
 
 The server evaluates rules in strict order; the first match supplies canonical `state` and primary `reason`:
+
+```mermaid
+flowchart TD
+    E["Evaluate stream evidence"] --> Q1{"Expected and running?"}
+    Q1 -->|"No or battery sleeping"| ST["stopped"]
+    Q1 -->|"Yes"| Q2{"Startup grace (< 20s) and incomplete?"}
+    Q2 -->|"Yes"| SG["starting"]
+    Q2 -->|"No"| Q3{"Transport reconnecting?"}
+    Q3 -->|"Report <= 90s"| RC["reconnecting"]
+    Q3 -->|"Report > 90s"| OF["offline"]
+    Q3 -->|"Connected"| Q4{"Report or frames stale?"}
+    Q4 -->|"Yes"| SL["stale"]
+    Q4 -->|"No"| Q5{"Keyframes, recording, FPS, or errors degraded?"}
+    Q5 -->|"Yes"| DG["degraded"]
+    Q5 -->|"No (all current)"| HL["healthy"]
+```
 
 1. Not expected, shutting down, or stopped → `stopped` (`not_expected`).
 2. Fresh battery registration with no connected transport and no pending wake → `stopped` (`battery_sleeping`). An accepted wake stays pending until connected media clears it, so wake failures become `reconnecting` or `offline`.
@@ -141,3 +159,5 @@ Candidate intervals begin immediately on evidence loss and use monotonic elapsed
 | `keeppeek_camera_info`                                                                        | Per-camera info gauge carrying canonical `state` label.                            |
 | `keeppeek_camera_health_dimension` / `_known` (+ per-stream equivalents)                      | Explicit dimension values paired with availability (`_known`) gauges.              |
 | `keeppeek_operational_event_active`                                                           | Active operational outage intervals labeled by camera, stream, kind, and severity. |
+
+For a ready-to-adapt Prometheus scrape and alert rules template (`examples/deploy/monitoring/prometheus-alerts.yml`), see the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).

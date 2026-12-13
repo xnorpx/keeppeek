@@ -8,6 +8,16 @@ KeepPeek supports **push ingest** (`[camera_ingest]`) paired with **sleep-when-i
 - When motion/PIR wakes the camera, the camera pushes a snapshot, MP4 clip, or email alert to KeepPeek's local FTP or SMTP listener before returning to sleep.
 - When you open live view in KeepPeek, KeepPeek wakes the camera on demand and cleanly disconnects once you leave.
 
+```mermaid
+flowchart LR
+    S["Sleeping camera (battery_sleeping)"] -->|"PIR motion"| M["Camera wakes briefly"]
+    M -->|"FTP 2121 or SMTP 2525"| I["KeepPeek local ingest"]
+    I -->|"Store clip, JPEG, event"| C["Catalog and dashboard tile"]
+    M -->|"Upload done"| S
+    V["Operator opens live view"] -->|"BCUDP or battery_wake"| W["On-demand live stream"]
+    W -->|"Viewer leaves"| S
+```
+
 ## Choosing Option 1 (FTP), Option 2 (SMTP), or both
 
 You can enable FTP, SMTP, or both simultaneously in `config.toml` and assign `protocols = ["ftp"]`, `["smtp"]`, or `["ftp", "smtp"]` per camera:
@@ -256,7 +266,7 @@ smtp_wake_snapshot = true
 smtp_wake_record_secs = 0
 ```
 
-Restart KeepPeek after updating `config.toml` and `secrets.toml`.
+Restart KeepPeek after updating `config.toml` and `secrets.toml`. A complete validated battery-camera starter pack (`examples/configs/03-battery-push-ingest/`) is available in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
 
 ### 3. Configure the Reolink app
 

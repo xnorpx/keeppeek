@@ -20,6 +20,11 @@ concurrency:
 
 jobs:
   render:
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx'
     runs-on: ubuntu-latest
     environment: demo-videos
     defaults:
@@ -39,6 +44,18 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install --yes ffmpeg unzip
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version-file: examples/object_detection_service/.python-version
+          cache: pip
+          cache-dependency-path: examples/object_detection_service/requirements.txt
+
+      - name: Install Python example dependencies
+        working-directory: examples/object_detection_service
+        run: |
+          python -m pip install --upgrade -r requirements.txt
+          python generate_protos.py
+
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
 
@@ -52,12 +69,14 @@ jobs:
         run: |
           bun run demo:typecheck
           bun run demo:check
-          bun run test:unit -- \
+          bun run test:unit:run -- \
             src/lib/storybook/demo.spec.ts \
+            src/lib/server/storybook/azure-speech-tts.spec.ts \
             src/lib/server/storybook/azure-openai-tts.spec.ts \
             src/lib/server/storybook/demo-narration.spec.ts \
             src/lib/server/storybook/demo-video.spec.ts \
             src/lib/server/storybook/video-publish.spec.ts
+          bun test scripts/demo-director.spec.ts scripts/flagship-movies.spec.ts scripts/workflow-security.spec.ts
 
       - name: Record story demos
         run: bun run demo:render
@@ -65,26 +84,35 @@ jobs:
       - name: Sign in to Azure
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Generate audio-paced narration
+      - name: Generate voice-led narration (Azure Speech DragonHD)
         env:
-          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
-          AZURE_OPENAI_TTS_DEPLOYMENT: ${{ vars.AZURE_OPENAI_TTS_DEPLOYMENT }}
+          AZURE_SPEECH_REGION: ${{ vars.AZURE_SPEECH_REGION }}
+          AZURE_SPEECH_RESOURCE_ID: ${{ secrets.AZURE_SPEECH_RESOURCE_ID }}
+          DEMO_NARRATION_CACHE_DIR: .cache/narration
         run: |
-          test -n "$AZURE_OPENAI_ENDPOINT"
-          test -n "$AZURE_OPENAI_TTS_DEPLOYMENT"
-          test "$AZURE_OPENAI_TTS_DEPLOYMENT" = "keeppeek-demo-tts-gpt-4o-mini-tts"
-          AZURE_OPENAI_AUTH_TOKEN="$(az account get-access-token \
+          set +x
+          AZURE_SPEECH_REGION="$(printf '%s' "$AZURE_SPEECH_REGION" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          AZURE_SPEECH_RESOURCE_ID="$(printf '%s' "$AZURE_SPEECH_RESOURCE_ID" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          test -n "$AZURE_SPEECH_REGION"
+          test -n "$AZURE_SPEECH_RESOURCE_ID"
+          case "$AZURE_SPEECH_REGION" in
+            eastus|westeurope|southeastasia) ;;
+            *) echo "Unsupported DragonHD Speech region: $AZURE_SPEECH_REGION" >&2; exit 1 ;;
+          esac
+          AZURE_SPEECH_AUTH_TOKEN="$(az account get-access-token \
             --resource https://cognitiveservices.azure.com \
             --query accessToken \
-            --output tsv)"
-          echo "::add-mask::$AZURE_OPENAI_AUTH_TOKEN"
-          export AZURE_OPENAI_AUTH_TOKEN
+            --output tsv | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          test -n "$AZURE_SPEECH_AUTH_TOKEN"
+          echo "::add-mask::$AZURE_SPEECH_AUTH_TOKEN"
+          echo "::add-mask::aad#${AZURE_SPEECH_RESOURCE_ID}#${AZURE_SPEECH_AUTH_TOKEN}"
+          export AZURE_SPEECH_REGION AZURE_SPEECH_RESOURCE_ID AZURE_SPEECH_AUTH_TOKEN
           bun run demo:narrate:all
-          unset AZURE_OPENAI_AUTH_TOKEN
+          unset AZURE_SPEECH_AUTH_TOKEN
 
       - name: Prepare hosted manifest
         env:
@@ -100,6 +128,8 @@ jobs:
         run: |
           test -f test-results/demo-videos/manifest.json
           test "$(find test-results/demo-videos/assets -maxdepth 1 -name '*.mp4' | wc -l)" -gt 0
+          test "$(find test-results/demo-videos/assets -maxdepth 1 -name '*.jpg' | wc -l)" \
+            -eq "$(find test-results/demo-videos/assets -maxdepth 1 -name '*.mp4' | wc -l)"
           expected_wavs=$(jq -s '[.[].cues | length] | add' \
             test-results/demo-videos/narration/*/manifest.json)
           actual_wavs=$(find test-results/demo-videos/narration -name '*.wav' | wc -l)
@@ -120,7 +150,7 @@ jobs:
                 jq -e '.streams | length == 1 and
                   .[0].codec_name == "pcm_s16le" and
                   .[0].codec_type == "audio" and
-                  .[0].sample_rate == "24000" and
+                  .[0].sample_rate == "48000" and
                   .[0].channels == 1' >/dev/null
             done < <(jq -r '.cues[] | [.fileName, (.bytes | tostring), .sha256] | @tsv' \
               "$narration_manifest")
@@ -148,12 +178,15 @@ jobs:
           while IFS= read -r metadata; do
             jq -e '.recording.audioCodec == "aac" and
               .recording.streamCount == 2 and
+              .recording.frameRate == 30 and
+              (.recording.posterFileName | endswith(".jpg")) and
+              (.recording.narration.voice == "en-US-Andrew:DragonHDLatestNeural" or (.recording.narration.voice | endswith("Neural"))) and
               (.recording.narration.cues | length > 0) and
               all(.recording.narration.cues[]; .freezeDurationMs >= 0 and .durationMs > 0)' "$metadata" >/dev/null
           done < <(find test-results/demo-videos/assets -maxdepth 1 -name '*.json' -print)
-          jq -s -e 'any(.[]; any(.recording.narration.cues[]; .freezeDurationMs > 0))' \
+          jq -s -e 'all(.[]; if .recording.narration.mode == "continuous" then all(.recording.narration.cues[]; .freezeDurationMs <= 200) else true end)' \
             test-results/demo-videos/assets/*.json >/dev/null
-          jq -e '.schemaVersion == 1 and (.videos | length > 0)' \
+          jq -e '.schemaVersion == 1 and (.videos | length > 0) and all(.videos[]; .poster.url | endswith(".jpg"))' \
             test-results/demo-videos/manifest.json >/dev/null
 
       - name: Upload demo videos
@@ -167,5 +200,5 @@ jobs:
       - name: Publish summary
         run: |
           count=$(jq '.videos | length' test-results/demo-videos/manifest.json)
-          cues=$(find test-results/demo-videos/narration -name '*.wav' | wc -l)
-          echo "Generated $count audio-paced story demo video(s) from $cues Azure OpenAI WAV cue(s)." >> "$GITHUB_STEP_SUMMARY"
+          wavs=$(find test-results/demo-videos/narration -name '*.wav' | wc -l)
+          echo "Generated $count 30fps mastered demo video(s) + posters from $wavs Azure Speech DragonHD (en-US-Andrew:DragonHDLatestNeural) WAV file(s)." >> "$GITHUB_STEP_SUMMARY"

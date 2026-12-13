@@ -16,17 +16,18 @@
 	import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
 	import PencilIcon from '@lucide/svelte/icons/pencil';
 	import UsersIcon from '@lucide/svelte/icons/users';
+	import { demoFrameForCamera } from '../demo-media';
 
 	setLivePeer();
 
 	const cameraDefs = [
-		['front-door', 'Front Door', '#1e3a52'],
-		['driveway', 'Driveway', '#243447'],
-		['back-yard', 'Back Yard', '#1f3b32'],
-		['side-gate', 'Side Gate', '#2d3145'],
-		['garage', 'Garage', '#2e2b3f'],
-		['workshop', 'Workshop', '#3a2428'],
-		['yard-ptz', 'Yard PTZ', '#1b3847']
+		['front-door', 'Front Door'],
+		['driveway', 'Driveway'],
+		['back-yard', 'Back Yard'],
+		['side-gate', 'Side Gate'],
+		['garage', 'Garage'],
+		['workshop', 'Workshop'],
+		['yard-ptz', 'Yard PTZ']
 	] as const;
 
 	const cameras: CameraListItem[] = cameraDefs.map(([id, name], index) => ({
@@ -39,10 +40,6 @@
 		is_reolink: true,
 		profiles: []
 	}));
-
-	const accentByCameraId = new Map<string, string>(
-		cameraDefs.map(([id, _name, accent]) => [id, accent])
-	);
 
 	const healthById = new Map<string, CameraHealth>(
 		cameras.map(
@@ -268,7 +265,6 @@
 						{@const health = healthById.get(item.cameraId)}
 						{@const offline = health?.state === 'offline'}
 						{@const overBudget = !offline && index >= effectiveBudget}
-						{@const accent = accentByCameraId.get(item.cameraId) ?? '#1f2d3d'}
 						<article
 							class="relative min-h-0 min-w-0 overflow-hidden bg-video {wallPreferences.cornerRadiusPx ===
 							0
@@ -282,48 +278,13 @@
 								: undefined}
 							style:outline-offset={wallPreferences.cornerRadiusPx === 0 ? '-1px' : undefined}
 						>
-							<svg
-								viewBox="0 0 320 180"
-								preserveAspectRatio={wallPreferences.mediaFit === 'cover'
-									? 'xMidYMid slice'
-									: 'xMidYMid meet'}
-								class="size-full"
-								aria-hidden="true"
-							>
-								<rect width="320" height="180" fill="#0b1017" />
-								<rect
-									x="0"
-									y="0"
-									width="320"
-									height="100"
-									fill={accent}
-									opacity={offline ? 0.25 : 0.72}
-								/>
-								<polygon
-									points="90,100 230,100 290,180 30,180"
-									fill="#182230"
-									opacity={offline ? 0.35 : 0.9}
-								/>
-								<line x1="160" y1="100" x2="160" y2="180" stroke="#304358" stroke-width="2" />
-								<rect
-									x="24"
-									y="42"
-									width="76"
-									height="58"
-									fill="#131c27"
-									stroke="#384c63"
-									stroke-width="1.5"
-								/>
-								<rect
-									x="220"
-									y="54"
-									width="76"
-									height="46"
-									fill="#131c27"
-									stroke="#384c63"
-									stroke-width="1.5"
-								/>
-							</svg>
+							<img
+								src={demoFrameForCamera(item.cameraId)}
+								alt=""
+								class="block size-full {wallPreferences.mediaFit === 'cover'
+									? 'object-cover'
+									: 'object-contain'} {offline ? 'opacity-25 grayscale' : ''}"
+							/>
 
 							<div
 								class="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-2 p-2"

@@ -1,0 +1,130 @@
+# Prometheus alerting rules for KeepPeek.
+# Every metric name and label below matches src/metrics.rs in this repository.
+#
+# Example Prometheus scrape_configs entry (add to prometheus.yml):
+#   scrape_configs:
+#     - job_name: keeppeek
+#       scrape_interval: 30s
+#       metrics_path: /metrics
+#       # GET /metrics requires Administrator access. Scrape from a trusted local_networks
+#       # address, or use HTTPS with a dedicated Administrator Bearer key file:
+#       scheme: https
+#       authorization:
+#         type: Bearer
+#         credentials_file: /etc/prometheus/keeppeek-metrics.key
+#       static_configs:
+#         - targets: ["keeppeek.home.example:443"]
+
+groups:
+  - name: keeppeek.alerts
+    rules:
+      - alert: KeepPeekDown
+        expr: up{job="keeppeek"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KeepPeek server is unreachable"
+          description: "Prometheus cannot scrape KeepPeek /metrics on {{ $labels.instance }} for 2 minutes."
+
+      - alert: KeepPeekCameraOffline
+        expr: keeppeek_camera_info{state="offline"} == 1
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Camera {{ $labels.camera_name }} ({{ $labels.camera_id }}) is offline"
+          description: "KeepPeek reports camera {{ $labels.camera_name }} in state=offline for 3 minutes."
+
+      - alert: KeepPeekCameraDegradedOrStale
+        expr: keeppeek_camera_info{state=~"degraded|stale|reconnecting"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Camera {{ $labels.camera_name }} ({{ $labels.camera_id }}) is {{ $labels.state }}"
+          description: "KeepPeek reports camera {{ $labels.camera_name }} in state={{ $labels.state }} for 5 minutes."
+
+      - alert: KeepPeekOperationalOutageActive
+        expr: keeppeek_operational_event_active{severity="critical"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Active KeepPeek {{ $labels.kind }} outage on {{ $labels.camera_id }} ({{ $labels.stream }})"
+          description: "KeepPeek recorded a critical {{ $labels.kind }} operational event on camera {{ $labels.camera_id }} stream {{ $labels.stream }}."
+
+      - alert: KeepPeekStorageRecordingPaused
+        expr: keeppeek_storage_recording_paused == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KeepPeek paused recording due to storage pressure"
+          description: "The storage safety policy paused recording on {{ $labels.instance }}. Free disk space or adjust [storage] limits."
+
+      - alert: KeepPeekStoragePressureCritical
+        expr: keeppeek_storage_pressure_state >= 2
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KeepPeek storage pressure is critical"
+          description: "keeppeek_storage_pressure_state is {{ $value }} (2 = critical) on {{ $labels.instance }}."
+
+      - alert: KeepPeekStoragePressureWarning
+        expr: keeppeek_storage_pressure_state == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KeepPeek storage pressure is in warning state"
+          description: "keeppeek_storage_pressure_state remained in warning state (1) for 15 minutes on {{ $labels.instance }}."
+
+      - alert: KeepPeekRecordingCoverageUnavailable
+        expr: keeppeek_recording_coverage_snapshot_available == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KeepPeek recording coverage snapshot is unavailable"
+          description: "KeepPeek could not produce a canonical recording coverage snapshot on {{ $labels.instance }}."
+
+      - alert: KeepPeekMqttForwarderDisconnected
+        expr: keeppeek_mqtt_forwarder_enabled == 1 and keeppeek_mqtt_forwarder_connected == 0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KeepPeek MQTT 5 forwarder is disconnected"
+          description: "MQTT 5 forwarding is enabled on {{ $labels.instance }} but disconnected from the broker for 3 minutes."
+
+      - alert: KeepPeekMqttOutboxNearCapacity
+        expr: |
+          keeppeek_mqtt_forwarder_enabled == 1
+          and keeppeek_mqtt_forwarder_outbox_limit_bytes > 0
+          and (keeppeek_mqtt_forwarder_outbox_bytes / keeppeek_mqtt_forwarder_outbox_limit_bytes) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KeepPeek MQTT outbox exceeds 80% of its memory budget"
+          description: "The in-memory MQTT outbox on {{ $labels.instance }} is above 80% capacity and may drop events if broker delivery stays stalled."
+
+      - alert: KeepPeekCriticalHealthIssue
+        expr: keeppeek_health_issues{severity="critical"} > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KeepPeek reports {{ $value }} critical health issue(s)"
+          description: "Inspect the Health page in KeepPeek on {{ $labels.instance }} for server-authoritative diagnostics."
+
+      - alert: KeepPeekAuthFailureSpike
+        expr: increase(keeppeek_access_authentication_failures_total[5m]) >= 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated remote authentication failures on KeepPeek"
+          description: "KeepPeek recorded {{ $value }} failed remote authentication attempts in the last 5 minutes on {{ $labels.instance }}."
