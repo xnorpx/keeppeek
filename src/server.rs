@@ -9652,7 +9652,7 @@ pub struct ServerState {
     allowed_origins: Arc<HashSet<String>>,
     api_session_owners: Arc<Mutex<HashMap<SessionId, ApiSessionRecord>>>,
     session_recovery: Arc<session_recovery::Directory>,
-    log_streams: Arc<Mutex<HashMap<SessionId, Arc<AtomicBool>>>>,
+    log_streams: Arc<Mutex<HashMap<SessionId, logging::ActiveLogStream>>>,
     stored_media_cursors: Arc<Mutex<HashMap<(SessionId, String), StoredMediaCursor>>>,
     stored_keyframe_formats: Arc<Mutex<StoredKeyframeFormatCache>>,
     recorded_audio_workers: Arc<AtomicUsize>,
@@ -9660,6 +9660,7 @@ pub struct ServerState {
     timelapse: Arc<timelapse::Registry>,
     stored_media_cursor_reservations: Arc<Mutex<HashMap<(SessionId, String), uuid::Uuid>>>,
     ptz_owners: Arc<Mutex<HashMap<String, camera_control::Owner>>>,
+    ptz_timers: Arc<Mutex<HashMap<String, camera_control::PtzTimerSlot>>>,
     export_jobs: Arc<Mutex<HashMap<String, ExportJobRecord>>>,
     maintenance_active: Arc<AtomicBool>,
     maintenance_reconciliation: Arc<recording_maintenance::reconciliation::Registry>,
@@ -9921,6 +9922,7 @@ impl ServerState {
             timelapse: Arc::new(timelapse::Registry::default()),
             stored_media_cursor_reservations: Arc::new(Mutex::new(HashMap::new())),
             ptz_owners: Arc::new(Mutex::new(HashMap::new())),
+            ptz_timers: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(export_jobs)),
             maintenance_active: Arc::new(AtomicBool::new(false)),
             maintenance_reconciliation: Arc::new(
@@ -11931,8 +11933,16 @@ fn local_host_matches(request: &Request) -> bool {
         return false;
     };
     match parsed.host() {
-        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain.to_ascii_lowercase().ends_with(".local")
+        }
         None => false,
     }
 }
@@ -15958,6 +15968,42 @@ mod tests {
         state.require_secure_remote = false;
         state.allowed_origins = Arc::new(HashSet::from(["https://home.example.net".to_owned()]));
         state
+    }
+
+    #[test]
+    fn api_request_origin_allows_local_and_mdns_same_origin_but_rejects_unlisted_public_ip() {
+        let state = secured_test_state();
+        for (host, origin, secure, allowed) in [
+            ("127.0.0.1:8081", "http://127.0.0.1:8081", false, true),
+            ("192.168.1.25:8081", "http://192.168.1.25:8081", false, true),
+            ("localhost:8081", "http://localhost:8081", false, true),
+            ("keeppeek.local", "https://keeppeek.local", true, true),
+            (
+                "198.51.100.4:8081",
+                "http://198.51.100.4:8081",
+                false,
+                false,
+            ),
+            ("evil.example", "https://evil.example", true, false),
+        ] {
+            let headers = vec![
+                ("Host".into(), host.into()),
+                ("Origin".into(), origin.into()),
+            ];
+            let req = if secure {
+                Request::fake_https_from(
+                    "127.0.0.1:50000".parse().unwrap(),
+                    "POST",
+                    "/create",
+                    headers,
+                    vec![],
+                )
+            } else {
+                Request::fake_http("POST", "/create", headers, vec![])
+            };
+            let res = api_request_origin(&req, &state);
+            assert_eq!(res.is_ok(), allowed, "host={host} origin={origin}");
+        }
     }
 
     pub(super) fn test_session_record(

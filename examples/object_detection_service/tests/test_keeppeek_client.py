@@ -19,6 +19,7 @@ from keeppeek_client import (
     LiveEventDelivery,
     ProtocolError,
     RequestRejectedError,
+    _NoopDecodeJitterBuffer,
     decode_session_body,
     read_stream_limited,
 )
@@ -455,3 +456,103 @@ def test_client_resets_live_event_assembler_after_delivery() -> None:
         await client.close()
 
     asyncio.run(scenario())
+
+
+def test_noop_decode_jitter_buffer_supports_aiortc_1_15_and_1_16_signatures() -> None:
+    class _Stub115:
+        def add(self, packet: object) -> tuple[bool, object]:
+            return True, packet
+
+    class _Stub116:
+        def __init__(self) -> None:
+            self.seen_retransmitted: bool | None = None
+
+        def add(self, packet: object, retransmitted: bool = False) -> tuple[bool, list[object]]:
+            self.seen_retransmitted = retransmitted
+            return False, [packet]
+
+        def remove(self) -> str:
+            return "delegated"
+
+    jb115 = _NoopDecodeJitterBuffer(_Stub115())
+    assert jb115.add(object()) == (True, None)
+
+    stub116 = _Stub116()
+    jb116 = _NoopDecodeJitterBuffer(stub116)
+    assert jb116.add(object(), retransmitted=True) == (False, [])
+    assert stub116.seen_retransmitted is True
+    assert jb116.remove() == "delegated"
+
+
+def test_rtp_video_assembler_ignores_late_packets_and_discards_truncated_fua() -> None:
+    t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    assembler = RtpVideoAssembler()
+
+    assert (
+        assembler.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=10,
+            timestamp_90khz=9000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 1),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    # Late/duplicate packet behind _last_seq=10 must not discard or rewind _last_seq.
+    assert (
+        assembler.push(
+            payload=b"\x65\x88",
+            sequence_number=9,
+            timestamp_90khz=6000,
+            marker=True,
+            dd=DependencyDescriptor(False, True, False, 0),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    completed = assembler.push(
+        payload=b"\x65\x88\x80",
+        sequence_number=11,
+        timestamp_90khz=9000,
+        marker=True,
+        dd=DependencyDescriptor(False, True, True, 1),
+        codec="h264",
+        received_at=t0,
+        generation=1,
+    )
+    assert completed is not None
+    assert completed.frame_number == 1
+
+    # Start keyframe with SPS, then start an FU-A IDR fragment that never ends before end_of_frame.
+    assert (
+        assembler.push(
+            payload=b"\x67\x42\x00\x1f",
+            sequence_number=12,
+            timestamp_90khz=12000,
+            marker=False,
+            dd=DependencyDescriptor(True, False, True, 2),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    assert (
+        assembler.push(
+            payload=bytes([0x60 | 28, 0x80 | 5, 0xAA]),
+            sequence_number=13,
+            timestamp_90khz=12000,
+            marker=True,
+            dd=DependencyDescriptor(False, True, True, 2),
+            codec="h264",
+            received_at=t0,
+            generation=1,
+        )
+        is None
+    )
+    assert assembler.discarded > 0

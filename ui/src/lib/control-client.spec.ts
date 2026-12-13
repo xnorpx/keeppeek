@@ -5408,4 +5408,128 @@ describe('ControlClient reliable-data rejection safety', () => {
 		});
 		expect(unhandled).toEqual([]);
 	});
+
+	it('rejects oversized or pre-response inconsistent snapshot chunks without hanging and separates 403/409 coverage errors', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'edge-cases-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		await client.getCameraSnapshot('192.0.2.142', 640);
+		const controlChannel = FakePeerConnection.latest!.channels.find(
+			(c) => c.label === 'control-channel'
+		)!;
+		const dataChannel = FakePeerConnection.latest!.channels.find(
+			(c) => c.label === 'reliable-data'
+		)!;
+		const emitSnapshotChunk = (
+			transferId: string,
+			chunkIndex: number,
+			chunkCount: number,
+			payload: Uint8Array
+		) => {
+			const msg = create(MessageSchema, {
+				message: {
+					case: 'cameraSnapshot',
+					value: create(CameraSnapshotMessageSchema, {
+						message: {
+							case: 'chunk',
+							value: create(CameraSnapshotChunkSchema, {
+								transferId,
+								chunkIndex,
+								chunkCount,
+								payload
+							})
+						}
+					})
+				}
+			});
+			dataChannel.onmessage?.({ data: toBinary(MessageSchema, msg).buffer } as MessageEvent);
+		};
+
+		const origSend = controlChannel.send.bind(controlChannel);
+		controlChannel.send = (data: ArrayBuffer) => {
+			const env = fromBinary(ControlEnvelopeSchema, new Uint8Array(data));
+			if (env.message.case !== 'request') {
+				origSend(data);
+				return;
+			}
+			const req = env.message.value;
+			if (req.command.case === 'cameraControlCommand') {
+				const transferId = 'pre-fail-transfer';
+				emitSnapshotChunk(transferId, 0, 2, new Uint8Array([0xff, 0xd8]));
+				emitSnapshotChunk(transferId, 1, 3, new Uint8Array([0xff, 0xd9]));
+				const resp = create(ControlEnvelopeSchema, {
+					message: {
+						case: 'response',
+						value: create(ResponseSchema, {
+							requestId: req.requestId,
+							result: {
+								case: 'ok',
+								value: create(OkSchema, {
+									result: {
+										case: 'cameraSnapshotResult',
+										value: create(CameraSnapshotResultSchema, {
+											sourceId: '192.0.2.142',
+											contentType: 'image/jpeg',
+											payload: new Uint8Array(),
+											width: 640,
+											height: 360,
+											capturedAtMs: 1_796_400_000_005n,
+											cached: false,
+											transferId,
+											chunkCount: 2,
+											totalBytes: 4n
+										})
+									}
+								})
+							}
+						})
+					}
+				});
+				queueMicrotask(() =>
+					controlChannel.onmessage?.({
+						data: toBinary(ControlEnvelopeSchema, resp).buffer
+					} as MessageEvent)
+				);
+				return;
+			}
+			if (req.command.case === 'recordingCoverageCommand') {
+				const isToken =
+					req.command.value.action.case === 'get' && req.command.value.action.value.pageToken;
+				const resp = create(ControlEnvelopeSchema, {
+					message: {
+						case: 'response',
+						value: create(ResponseSchema, {
+							requestId: req.requestId,
+							result: {
+								case: 'error',
+								value: create(ErrorSchema, {
+									code: ErrorCode.REJECTED,
+									message: isToken
+										? 'recording coverage page token expired'
+										: 'camera access is not permitted'
+								})
+							}
+						})
+					}
+				});
+				queueMicrotask(() =>
+					controlChannel.onmessage?.({
+						data: toBinary(ControlEnvelopeSchema, resp).buffer
+					} as MessageEvent)
+				);
+				return;
+			}
+			origSend(data);
+		};
+
+		await expect(client.getCameraSnapshot('192.0.2.142', 640)).rejects.toThrow(/inconsistent/i);
+		await expect(client.getRecordingCoverage({})).rejects.toMatchObject({ status: 403 });
+		await expect(client.getRecordingCoverage({ pageToken: 'old' })).rejects.toMatchObject({
+			status: 409
+		});
+		await client.close();
+	});
 });

@@ -71,9 +71,17 @@ class _NoopDecodeJitterBuffer:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
 
-    def add(self, packet: RtpPacket) -> tuple[bool, None]:
-        pli_flag, _ = self._inner.add(packet)
+    def add(self, *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        # Support aiortc 1.15 (frame|None) and 1.16+ (retransmitted=..., list[frame]).
+        pli_flag, encoded = self._inner.add(*args, **kwargs)
+        if isinstance(encoded, list):
+            return bool(pli_flag), []
+        if isinstance(encoded, tuple):
+            return bool(pli_flag), ()
         return bool(pli_flag), None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 FrameHandler = Callable[[EncodedFrame], None]
@@ -517,6 +525,8 @@ class KeepPeekClient:
         await self._peer.setLocalDescription(offer)
         answer = await self._create_session(self._peer.localDescription)
         await self._peer.setRemoteDescription(answer)
+        # Hook the video receiver before subscribing so initial keyframe packets are not missed.
+        self._install_rtp_receiver(self._video_transceiver.mid, None)
         await self._wait_for(self._control_open, "control data channel")
         await self._wait_for(self._reliable_open, "reliable data channel")
         await self._wait_for(self._unreliable_open, "unreliable data channel")
@@ -785,13 +795,18 @@ class KeepPeekClient:
             codec=codec,
         )
 
-    def _install_rtp_receiver(self, mid: str, codec: CodecName) -> None:
-        self._rtp_codec = codec
+    def _install_rtp_receiver(self, mid: str | None, codec: CodecName | None) -> None:
+        if codec is not None:
+            self._rtp_codec = codec
         if self._rtp_hook_installed:
             return
         self._rtp_hook_installed = True
         transceiver = next(
-            (candidate for candidate in self._peer.getTransceivers() if candidate.mid == mid),
+            (
+                candidate
+                for candidate in self._peer.getTransceivers()
+                if mid is not None and candidate.mid == mid
+            ),
             self._video_transceiver,
         )
         receiver = transceiver.receiver
@@ -808,26 +823,34 @@ class KeepPeekClient:
         rtx_ssrc_map = cast(dict[int, int], getattr(receiver, "_RTCRtpReceiver__rtx_ssrc", {}))
 
         async def wrapped_handle_rtp_packet(packet: RtpPacket, arrival_time_ms: int) -> None:
+            if not getattr(receiver, "_enabled", True):
+                await original_handle_rtp_packet(packet, arrival_time_ms)
+                return
             media_packet = packet
             codec_params = codecs_map.get(packet.payload_type)
-            if codec_params is not None and aiortc_codecs.is_rtx(codec_params):
+            if codec_params is None:
+                await original_handle_rtp_packet(packet, arrival_time_ms)
+                return
+            if aiortc_codecs.is_rtx(codec_params):
                 orig_ssrc = rtx_ssrc_map.get(packet.ssrc)
                 apt = codec_params.parameters.get("apt")
                 if (
-                    orig_ssrc is not None
-                    and isinstance(apt, int)
-                    and apt in codecs_map
-                    and len(packet.payload) >= 2
+                    orig_ssrc is None
+                    or not isinstance(apt, int)
+                    or apt not in codecs_map
+                    or len(packet.payload) < 2
                 ):
-                    media_packet = unwrap_rtx(packet, payload_type=apt, ssrc=orig_ssrc)
-                    codec_params = codecs_map[apt]
+                    await original_handle_rtp_packet(packet, arrival_time_ms)
+                    return
+                media_packet = unwrap_rtx(packet, payload_type=apt, ssrc=orig_ssrc)
+                codec_params = codecs_map[apt]
             # Populated by the aiortc HeaderExtensionsMap DD monkey patch in rtp_video.
             dd = cast(
                 DependencyDescriptor | None,
                 getattr(media_packet.extensions, "dependency_descriptor", None),
             )
             resolved_codec = self._rtp_codec
-            if codec_params is not None and codec_params.name.casefold() in {"h264", "h265"}:
+            if codec_params.name.casefold() in {"h264", "h265"}:
                 resolved_codec = cast(CodecName, codec_params.name.casefold())
             if resolved_codec is not None and media_packet.payload:
                 assembled = self._rtp_assembler.push(

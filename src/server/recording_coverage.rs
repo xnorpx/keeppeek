@@ -436,6 +436,12 @@ fn parse_params(
     let start_ms = params.start_ms.unwrap_or_else(|| {
         end_ms.saturating_sub(i64::try_from(DEFAULT_WINDOW_MS).unwrap_or(i64::MAX))
     });
+    if start_ms < 0 || end_ms < 0 {
+        return Err((
+            400,
+            "recording coverage timestamps must be non-negative".to_owned(),
+        ));
+    }
     if start_ms >= end_ms {
         return Err((400, "recording coverage start must precede end".to_owned()));
     }
@@ -2817,5 +2823,31 @@ mod tests {
         assert!(!degraded.recording_requested);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_params_rejects_negative_timestamps() {
+        let now_ms = 1_700_000_000_000_u64;
+        let err = parse_params(
+            CoverageQueryParams {
+                start_ms: Some(-1_000),
+                end_ms: Some(1_000),
+                minimum_gap_ms: None,
+                minimum_camera_gap_ms: None,
+                page_size: None,
+                page_token: None,
+                search: None,
+                state: None,
+                stream: None,
+                group: None,
+                camera_id: None,
+                max_segments: None,
+                include_buckets: None,
+            },
+            now_ms,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("non-negative"));
     }
 }

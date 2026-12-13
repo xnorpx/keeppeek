@@ -22,7 +22,7 @@ from aiortc.rtp import (
 from detection_pipeline import CodecName, EncodedFrame
 
 DD_EXTENSION_URI = (
-    "https://aomediacodec.github.io/av1-rtp-spec/" "#dependency-descriptor-rtp-header-extension"
+    "https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension"
 )
 DD_EXTENSION_ID = 12
 H265_PAYLOAD_TYPE = 103
@@ -232,8 +232,13 @@ class RtpVideoAssembler:
         if not payload:
             return None
 
-        if self._last_seq is not None and sequence_number != ((self._last_seq + 1) & 0xFFFF):
-            self._discard_current()
+        if self._last_seq is not None:
+            delta = (sequence_number - self._last_seq) & 0xFFFF
+            # Ignore late RTX or duplicate packets behind the active stream without rewinding seq.
+            if delta == 0 or delta >= 0x8000:
+                return None
+            if delta != 1:
+                self._discard_current()
         self._last_seq = sequence_number
 
         if self._current is not None and (
@@ -282,7 +287,7 @@ class RtpVideoAssembler:
         if not is_end:
             return None
 
-        if not current.nals:
+        if self._fu_buffer is not None or not current.nals:
             self._discard_current()
             return None
 
@@ -313,10 +318,12 @@ class RtpVideoAssembler:
     def _depacketize_h264(self, payload: bytes) -> list[bytes] | None:
         nal_type = payload[0] & 0x1F
         if 1 <= nal_type <= 23:
-            self._fu_buffer = None
+            if self._fu_buffer is not None:
+                return None
             return [payload]
         if nal_type == 24:
-            self._fu_buffer = None
+            if self._fu_buffer is not None:
+                return None
             return _unpack_aggregated_nals(payload, 1)
         if nal_type == 28:
             if len(payload) < 2:
@@ -326,6 +333,8 @@ class RtpVideoAssembler:
             end = (fu_header & 0x40) != 0
             orig_header = (payload[0] & 0xE0) | (fu_header & 0x1F)
             if start:
+                if self._fu_buffer is not None:
+                    return None
                 buf = bytearray([orig_header])
                 buf.extend(payload[2:])
                 if len(buf) > self._max_frame_bytes:
@@ -349,7 +358,8 @@ class RtpVideoAssembler:
             return None
         nal_type = (payload[0] >> 1) & 0x3F
         if nal_type == 48:
-            self._fu_buffer = None
+            if self._fu_buffer is not None:
+                return None
             return _unpack_aggregated_nals(payload, 2)
         if nal_type == 49:
             if len(payload) < 3:
@@ -361,6 +371,8 @@ class RtpVideoAssembler:
             hdr0 = (payload[0] & 0x81) | (orig_type << 1)
             hdr1 = payload[1]
             if start:
+                if self._fu_buffer is not None:
+                    return None
                 buf = bytearray([hdr0, hdr1])
                 buf.extend(payload[3:])
                 if len(buf) > self._max_frame_bytes:
@@ -377,7 +389,8 @@ class RtpVideoAssembler:
                 self._fu_buffer = None
                 return [completed]
             return []
-        self._fu_buffer = None
+        if self._fu_buffer is not None:
+            return None
         return [payload]
 
     def _record_nal(self, current: _CurrentFrame, nal: bytes) -> None:

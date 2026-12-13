@@ -1342,18 +1342,41 @@ fn ptz_move_response(
         },
     )
     .map_err(ToolError::from_control)?;
+    let (generation, cancel_signal) =
+        camera_control::mcp_schedule_stop_generation(ctx.state, camera_id);
     let timer_state = ctx.state.clone();
     let stop_camera_id = camera_id.to_owned();
     let shutdown = ctx.state.shutdown_token().cloned();
     if let Err(error) = std::thread::Builder::new()
         .name("mcp-ptz-stop".to_owned())
         .spawn(move || {
-            if let Some(token) = shutdown {
-                let _ = token.wait_timeout(Duration::from_millis(duration_ms));
-            } else {
-                std::thread::sleep(Duration::from_millis(duration_ms));
+            let deadline = Instant::now() + Duration::from_millis(duration_ms);
+            let (lock, cvar) = &*cancel_signal;
+            let mut cancelled = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*cancelled {
+                if let Some(ref token) = shutdown
+                    && token.is_cancelled()
+                {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    drop(cancelled);
+                    let _ = camera_control::mcp_force_stop_if_generation(
+                        &timer_state,
+                        &stop_camera_id,
+                        generation,
+                    );
+                    return;
+                }
+                let wait = remaining.min(Duration::from_millis(100));
+                let (next, _) = cvar
+                    .wait_timeout(cancelled, wait)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cancelled = next;
             }
-            let _ = camera_control::mcp_force_stop(&timer_state, &stop_camera_id);
         })
     {
         let _ = camera_control::mcp_force_stop(ctx.state, camera_id);
@@ -1603,35 +1626,51 @@ fn tool_get_privacy_status(ctx: &McpContext<'_>, args: Value) -> Result<ToolCall
                 && camera_filter.is_none_or(|id| entry.info.id == id || entry.info.ip == id)
         })
         .map(|entry| {
-            let (active, epoch, error) = match ctx.state.privacy.decision(&entry.info.id, now) {
+            let id_decision = ctx.state.privacy.decision(&entry.info.id, now);
+            let ip_decision = if entry.info.ip != entry.info.id {
+                Some(ctx.state.privacy.decision(&entry.info.ip, now))
+            } else {
+                None
+            };
+            let (id_active, id_epoch, id_err) = match id_decision {
                 Ok((active, epoch)) => (active, epoch, None),
                 Err(error) => (true, u64::MAX, Some(error.to_string())),
             };
-            let source = ctx
+            let (ip_active, ip_epoch, ip_err) = match ip_decision {
+                Some(Ok((active, epoch))) => (active, epoch, None),
+                Some(Err(error)) => (true, u64::MAX, Some(error.to_string())),
+                None => (false, 0, None),
+            };
+            let active = id_active || ip_active;
+            let epoch = id_epoch.max(ip_epoch);
+            let error = id_err.or(ip_err);
+            let sources = ctx
                 .state
                 .privacy_sources
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let source = sources
                 .get(&entry.info.id)
+                .or_else(|| sources.get(&entry.info.ip))
                 .copied();
-            let status = privacy_status(
-                ctx.state.privacy.schedule(&entry.info.id).as_ref(),
-                active,
-                epoch,
-                source,
-                error,
-            );
+            drop(sources);
+            let schedule = ctx
+                .state
+                .privacy
+                .schedule(&entry.info.id)
+                .or_else(|| ctx.state.privacy.schedule(&entry.info.ip));
+            let status = privacy_status(schedule.as_ref(), active, epoch, source, error.clone());
             json!({
                 "camera_id": entry.info.id,
                 "name": entry.info.name,
                 "configured": status.configured,
-                "active": status.active,
+                "active": active || status.active,
                 "enabled": status.enabled,
                 "timezone": status.timezone,
                 "next_transition_at_ms": status.next_transition_at_ms,
                 "override_expires_at_ms": status.override_expires_at_ms,
                 "override_actor": status.override_actor,
-                "error": status.error,
+                "error": status.error.or(error),
             })
         })
         .collect();
@@ -7872,5 +7911,119 @@ display_name = "Front Door"
         assert_eq!(cmds[0].action, "start");
         assert_eq!(cmds[1].action, "stop");
         assert_eq!(cmds[2].code, "GotoPreset");
+    }
+
+    #[test]
+    fn mcp_ptz_stale_timer_does_not_abort_subsequent_move_and_privacy_status_checks_ip() {
+        let fake = test_dahua::FakeDahua::builder()
+            .profile(test_dahua::DeviceProfile::ptz())
+            .credentials("test", "test")
+            .start()
+            .unwrap();
+        let port = Url::parse(&fake.origin()).unwrap().port().unwrap();
+        let (dir, state, router_tx) = temp_config_fixture(
+            McpConfig {
+                enabled: true,
+                allow_writes: true,
+                ..McpConfig::default()
+            },
+            "PTZ-STALE-TIMER-SENTINEL",
+        );
+        let ptz_cfg = crate::cameras::CameraConfig {
+            ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            name: Some("front-gate".to_owned()),
+            display_name: None,
+            manufacturer: Some("Dahua".to_owned()),
+            username: "test".to_owned(),
+            password: "test".to_owned(),
+            onvif_port: None,
+            http_port: Some(port),
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Auto,
+            transport: CameraTransport::Tcp,
+            events: Default::default(),
+            record_generic_motion_events: false,
+            recording_mode: CameraRecordingMode::Sub,
+            event_recording_duration_secs: 60,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: EventRecordingStream::Sub,
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: None,
+        };
+        state.upsert_camera(super::super::camera_entry(&ptz_cfg, None));
+        state.probe_dahua_capabilities(ptz_cfg.ip);
+
+        // IP-keyed privacy override must surface on get_privacy_status even when camera id != ip.
+        let mut aliased = super::super::camera_entry(&ptz_cfg, None);
+        aliased.info.id = "front-gate".to_owned();
+        aliased.info.ip = "192.0.2.55".to_owned();
+        state.upsert_camera(aliased);
+        state
+            .privacy
+            .replace_profile_overrides(BTreeMap::from([("192.0.2.55".to_owned(), true)]))
+            .unwrap();
+        let call = |name: &str, args: Value| {
+            read_response_json(super::super::handle_request(
+                &mcp_post_request(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": { "name": name, "arguments": args }
+                    }),
+                    Vec::new(),
+                    "127.0.0.1:50000",
+                ),
+                &router_tx,
+                &state,
+            ))
+        };
+        let privacy = call("get_privacy_status", json!({ "camera_id": "front-gate" }));
+        assert_eq!(
+            privacy["result"]["structuredContent"]["cameras"][0]["active"],
+            true
+        );
+        state
+            .privacy
+            .replace_profile_overrides(BTreeMap::new())
+            .unwrap();
+
+        // Issue a short MCP move, then immediately supersede it with a human session PTZ move.
+        let _ = call(
+            "control_camera_ptz",
+            json!({ "camera_id": "127.0.0.1", "action": "move", "pan": 0.5, "duration_ms": 250 }),
+        );
+        camera_control::mcp_force_stop(&state, "127.0.0.1").unwrap();
+        let human_session = SessionId::from_u64(9001);
+        camera_control::handle_ptz_authorized(
+            &state,
+            human_session,
+            proto::PtzCommand {
+                source_id: "127.0.0.1".to_owned(),
+                action: Some(proto::ptz_command::Action::Continuous(
+                    proto::PtzContinuous {
+                        pan: -0.5,
+                        tilt: 0.0,
+                        zoom: 0.0,
+                    },
+                )),
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        // The superseded MCP timer must NOT clear the human session's active PTZ ownership.
+        assert_eq!(
+            state
+                .ptz_owners
+                .lock()
+                .unwrap()
+                .get("127.0.0.1")
+                .map(|o| o.session_id),
+            Some(human_session)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

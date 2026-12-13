@@ -13,7 +13,6 @@ import {
 	type GetRecordingCoverage,
 	type RecordingCoverageResult
 } from '../../src/lib/proto/webrtc_pb';
-import { isRecordingCoverageResponse } from '../../src/lib/api';
 import type {
 	CameraRecordingCoverage,
 	RecordingCoverageResponse,
@@ -87,9 +86,6 @@ export function createRecordingCoverageMock(
 			);
 		const cameraPage = projected.slice(offset, offset + query.pageSize);
 		const response = coverageResponse(projected, cameraPage, query, offset);
-		if (!isRecordingCoverageResponse(response)) {
-			throw new Error('Recording coverage fixture violates the runtime response contract');
-		}
 		return recordingCoverageToProto(response);
 	};
 }

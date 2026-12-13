@@ -23,6 +23,26 @@ fn external(id: Uuid, revision: u64) -> ApiPrincipal {
     })
 }
 
+fn registered_credential(state: &ServerState) -> ApiPrincipal {
+    let created = state
+        .access_manager
+        .create_credential("export owner", None, AccessRole::Administrator, None, 1)
+        .unwrap();
+    ApiPrincipal {
+        identity: ApiPrincipalIdentity::Credential {
+            id: created.metadata.id,
+            revision: created.metadata.revision,
+        },
+        display_name: created.metadata.name,
+        role: created.metadata.role,
+        credential_expires_at_ms: created.metadata.expires_at_ms,
+    }
+}
+
+fn registered_external_with_id(state: &ServerState, id: Uuid, subject: &str) -> ApiPrincipal {
+    super::authentication::test_external_admin_principal(state, id, subject)
+}
+
 #[test]
 fn export_owner_namespace_separates_equal_uuids_and_ignores_revision_and_browser() {
     let id = Uuid::new_v4();
@@ -55,7 +75,7 @@ fn export_owner_capture_survives_durable_history_without_changing_normal_request
     let source = Uuid::new_v4();
     configured_source(&mut state, &root, source);
     state.export_history_path = Some(Arc::new(root.join("export-history.json")));
-    let principal = credential(Uuid::new_v4(), 3);
+    let principal = registered_credential(&state);
     let owner = principal.sharing_issuer().creator_id();
     export_storage::provenance::create_for_principal(&state, &principal, request).unwrap();
     assert_eq!(
@@ -82,9 +102,11 @@ fn export_owner_capture_survives_durable_history_without_changing_normal_request
 fn deduplicated_running_export_never_adopts_another_or_legacy_owner_proof() {
     let (root, catalog, manager, mut state, request) = setup(16 * 1024 * 1024);
     configured_source(&mut state, &root, Uuid::new_v4());
-    let id = Uuid::new_v4();
-    let first = credential(id, 1);
-    let next = external(id, 1);
+    let first = registered_credential(&state);
+    let ApiPrincipalIdentity::Credential { id, .. } = first.identity else {
+        panic!("expected credential identity");
+    };
+    let next = registered_external_with_id(&state, id, "dedup-owner");
     export_storage::provenance::create_for_principal(&state, &first, request.clone()).unwrap();
     assert_eq!(
         completed(&state, &first).status,
@@ -116,9 +138,11 @@ fn deduplicated_running_export_never_adopts_another_or_legacy_owner_proof() {
 fn export_owner_retry_captures_new_principal_only_for_new_artifact_generation() {
     let (root, catalog, manager, mut state, request) = setup(16 * 1024 * 1024);
     configured_source(&mut state, &root, Uuid::new_v4());
-    let id = Uuid::new_v4();
-    let first = credential(id, 1);
-    let next = external(id, 1);
+    let first = registered_credential(&state);
+    let ApiPrincipalIdentity::Credential { id, .. } = first.identity else {
+        panic!("expected credential identity");
+    };
+    let next = registered_external_with_id(&state, id, "retry-owner");
     export_storage::provenance::create_for_principal(&state, &first, request).unwrap();
     assert_eq!(
         completed(&state, &first).status,
@@ -158,4 +182,17 @@ fn completed(state: &ServerState, principal: &ApiPrincipal) -> proto::ExportJob 
         assert!(Instant::now() < deadline, "owned export did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn unregistered_principal_cannot_create_or_retry_owned_export() {
+    let (_root, catalog, manager, state, request) = setup(16 * 1024 * 1024);
+    let unregistered = credential(Uuid::new_v4(), 1);
+    let err = export_storage::provenance::create_for_principal(&state, &unregistered, request)
+        .unwrap_err();
+    assert_eq!(err._http_status, 403);
+    assert_eq!(err.code, proto::ErrorCode::Rejected);
+    drop(state);
+    drop(manager);
+    catalog.shutdown();
 }

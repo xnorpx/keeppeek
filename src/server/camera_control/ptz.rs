@@ -143,6 +143,49 @@ pub(in crate::server) fn handle_ptz(
     handle_ptz_authorized(state, session_id, command)
 }
 
+pub(in crate::server) struct PtzTimerSlot {
+    generation: u64,
+    cancel: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+fn bump_ptz_generation(
+    state: &ServerState,
+    source_id: &str,
+) -> (u64, Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) {
+    let mut timers = state
+        .ptz_timers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let next_generation = timers
+        .get(source_id)
+        .map_or(1, |slot| slot.generation.wrapping_add(1));
+    if let Some(prev) = timers.get(source_id) {
+        let mut cancelled = prev
+            .cancel
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cancelled = true;
+        prev.cancel.1.notify_all();
+    }
+    let cancel = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    timers.insert(
+        source_id.to_owned(),
+        PtzTimerSlot {
+            generation: next_generation,
+            cancel: Arc::clone(&cancel),
+        },
+    );
+    (next_generation, cancel)
+}
+
+pub(in crate::server) fn mcp_schedule_stop_generation(
+    state: &ServerState,
+    source_id: &str,
+) -> (u64, Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) {
+    bump_ptz_generation(state, source_id)
+}
+
 pub(in crate::server) fn handle_ptz_authorized(
     state: &ServerState,
     session_id: SessionId,
@@ -182,6 +225,7 @@ pub(in crate::server) fn handle_ptz_authorized(
     if !super::available(&camera) {
         return Err(unavailable("PTZ transport is unavailable"));
     }
+    let _ = bump_ptz_generation(state, &command.source_id);
     let presets = execute(&mut owners, &camera, session_id, action)?;
     Ok(control_ok::Result::PtzResult(proto::PtzResult {
         source_id: command.source_id,
@@ -432,6 +476,7 @@ pub(in crate::server) fn close_session(state: &ServerState, session_id: SessionI
         if owner.session_id != session_id {
             return true;
         }
+        let _ = bump_ptz_generation(state, source_id);
         if let Some(mut hold) = owner.tapo_hold.take() {
             hold.cancel_and_join();
         }
@@ -451,6 +496,7 @@ pub(in crate::server) fn stop_for_privacy(state: &ServerState, source_id: &str) 
     let Some(mut owner) = owners.remove(source_id) else {
         return true;
     };
+    let _ = bump_ptz_generation(state, source_id);
     if let Some(mut hold) = owner.tapo_hold.take() {
         hold.cancel_and_join();
     }
@@ -471,6 +517,42 @@ pub(in crate::server) fn mcp_force_stop(
         .ptz_owners
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = bump_ptz_generation(state, source_id);
+    let camera = owners
+        .get(source_id)
+        .map(|owner| owner.camera.clone())
+        .or_else(|| state.camera(source_id))
+        .ok_or_else(|| {
+            ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
+        })?;
+    if !super::available(&camera) {
+        return Err(unavailable("PTZ transport is unavailable"));
+    }
+    stop_action(&mut owners, &camera)
+}
+
+/// Stops PTZ motion only if no newer PTZ action has superseded `expected_generation`.
+pub(in crate::server) fn mcp_force_stop_if_generation(
+    state: &ServerState,
+    source_id: &str,
+    expected_generation: u64,
+) -> Result<(), ControlCommandError> {
+    let mut owners = state
+        .ptz_owners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let timers = state
+            .ptz_timers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if timers
+            .get(source_id)
+            .is_none_or(|slot| slot.generation != expected_generation)
+        {
+            return Ok(());
+        }
+    }
     let camera = owners
         .get(source_id)
         .map(|owner| owner.camera.clone())

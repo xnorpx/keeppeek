@@ -661,8 +661,10 @@ type SnapshotTransferPending = {
 	capturedAtMs: number;
 	cached: boolean;
 	totalBytes: number | null;
+	receivedBytes: number;
 	expectedChunks: number | null;
 	chunks: Array<Uint8Array | undefined>;
+	failedMessage: string | null;
 	resolve:
 		| ((snapshot: {
 				dataUrl: string;
@@ -1320,9 +1322,10 @@ export class ControlClient {
 			return {
 				replayTruncated: result.value.replayTruncated,
 				unsubscribe: async () => {
-					if (this.#logStreamSubscription === subscription) {
-						this.#logStreamSubscription = null;
+					if (this.#logStreamSubscription !== subscription) {
+						return;
 					}
+					this.#logStreamSubscription = null;
 					const unsub = create(LoggingCommandSchema, {
 						action: { case: 'unsubscribeLogs', value: create(UnsubscribeLogsSchema) }
 					});
@@ -2538,13 +2541,21 @@ export class ControlClient {
 					capturedAtMs: numeric(result.value.capturedAtMs),
 					cached: result.value.cached,
 					totalBytes,
+					receivedBytes: 0,
 					expectedChunks: chunkCount,
 					chunks: Array.from<Uint8Array | undefined>({ length: chunkCount }),
+					failedMessage: null,
 					resolve,
 					reject,
 					timeout
 				};
 				this.#snapshotTransfers.set(transferId, pending);
+			} else if (pending.failedMessage !== null) {
+				const message = pending.failedMessage;
+				this.#snapshotTransfers.delete(transferId);
+				clearTimeout(pending.timeout);
+				reject(new Error(message));
+				return;
 			} else {
 				if (pending.expectedChunks !== null && pending.expectedChunks !== chunkCount) {
 					this.failSnapshotTransfer(transferId, 'Camera snapshot chunk count mismatched.');
@@ -4134,17 +4145,31 @@ export class ControlClient {
 				capturedAtMs: 0,
 				cached: false,
 				totalBytes: null,
+				receivedBytes: 0,
 				expectedChunks: chunk.chunkCount,
 				chunks: Array.from<Uint8Array | undefined>({ length: chunk.chunkCount }),
+				failedMessage: null,
 				resolve: null,
 				reject: null,
 				timeout
 			};
 			this.#snapshotTransfers.set(chunk.transferId, pending);
+		} else if (pending.failedMessage !== null) {
+			return;
 		} else if (pending.expectedChunks !== null && pending.expectedChunks !== chunk.chunkCount) {
 			this.failSnapshotTransfer(chunk.transferId, 'Camera snapshot chunks were inconsistent.');
 			return;
 		}
+		const prevLen = pending.chunks[chunk.chunkIndex]?.byteLength ?? 0;
+		const nextBytes = pending.receivedBytes - prevLen + chunk.payload.byteLength;
+		if (nextBytes > 1_048_576) {
+			this.failSnapshotTransfer(
+				chunk.transferId,
+				'Camera snapshot transfer exceeded the 1 MiB chunk budget.'
+			);
+			return;
+		}
+		pending.receivedBytes = nextBytes;
 		pending.chunks[chunk.chunkIndex] = new Uint8Array(chunk.payload);
 		this.tryFinishSnapshotTransfer(chunk.transferId);
 	}
@@ -4179,9 +4204,21 @@ export class ControlClient {
 	private failSnapshotTransfer(transferId: string, message: string): void {
 		const pending = this.#snapshotTransfers.get(transferId);
 		if (!pending) return;
-		this.#snapshotTransfers.delete(transferId);
 		clearTimeout(pending.timeout);
-		pending.reject?.(new Error(message));
+		if (!pending.reject) {
+			// Retain a short-lived failure tombstone so late response binding rejects immediately.
+			pending.failedMessage = message;
+			pending.chunks = [];
+			pending.receivedBytes = 0;
+			pending.timeout = setTimeout(() => {
+				if (this.#snapshotTransfers.get(transferId) === pending) {
+					this.#snapshotTransfers.delete(transferId);
+				}
+			}, 5_000);
+			return;
+		}
+		this.#snapshotTransfers.delete(transferId);
+		pending.reject(new Error(message));
 	}
 
 	private receiveEventSearchResult(result: import('./proto/webrtc_pb').EventSearchResult): void {
@@ -5792,7 +5829,8 @@ function waitForEventSearchSlot(delayMs: number, signal?: AbortSignal): Promise<
 function controlResponseError(command: Request['command'], error: ControlError): Error {
 	// The existing recorder uses REJECTED for both an occupied search slot and a duplicate ID.
 	if (command.case === 'recordingCoverageCommand' && error.code === ErrorCode.REJECTED) {
-		return new ApiRequestError(409, error.message);
+		const status = /token|expired|stale|changed|revision/i.test(error.message) ? 409 : 403;
+		return new ApiRequestError(status, error.message);
 	}
 	if (
 		command.case === 'eventSearchCommand' &&

@@ -77,6 +77,7 @@ pub struct SecretRedactor {
 enum RedactionPath {
     Root,
     ResultObject,
+    ResultStructuredContent,
     ResultContentArray,
     ResultContentItem,
     Other,
@@ -241,9 +242,10 @@ impl SecretRedactor {
             Value::Object(entries) => {
                 let is_top_level_image_content = path == RedactionPath::ResultContentItem
                     && entries.get("type").and_then(Value::as_str) == Some("image");
-                let is_pcapng_binary_chunk = entries.get("action").and_then(Value::as_str)
-                    == Some("read_artifact")
+                let is_pcapng_binary_chunk = path == RedactionPath::ResultStructuredContent
+                    && entries.get("action").and_then(Value::as_str) == Some("read_artifact")
                     && entries.get("encoding").and_then(Value::as_str) == Some("base64")
+                    && entries.get("include_raw_auth").and_then(Value::as_bool) == Some(false)
                     && entries
                         .get("artifact")
                         .and_then(Value::as_str)
@@ -258,6 +260,9 @@ impl SecretRedactor {
                     }
                     let next_path = match (path, key.as_str()) {
                         (RedactionPath::Root, "result") => RedactionPath::ResultObject,
+                        (RedactionPath::ResultObject, "structuredContent") => {
+                            RedactionPath::ResultStructuredContent
+                        }
                         (RedactionPath::ResultObject, "content") => {
                             RedactionPath::ResultContentArray
                         }
@@ -1001,5 +1006,67 @@ mod tests {
         });
         exact_redactor.redact_value(&mut exact_cap_payload);
         assert_eq!(exact_cap_payload["capability_id"], "[REDACTED]");
+    }
+
+    #[test]
+    fn pcapng_binary_chunk_exemption_is_scoped_to_sanitized_structured_content() {
+        let secrets = Secrets::from_map(BTreeMap::from([(
+            "CAMERA_PASS".to_owned(),
+            "MyPcapSecret99".to_owned(),
+        )]));
+        let redactor = SecretRedactor::new(&secrets, Vec::new(), None);
+
+        let mut spoofed_nested = json!({
+            "result": {
+                "structuredContent": {
+                    "logs": [{
+                        "action": "read_artifact",
+                        "encoding": "base64",
+                        "include_raw_auth": false,
+                        "artifact": "capture.pcapng",
+                        "data": "MyPcapSecret99"
+                    }]
+                }
+            }
+        });
+        redactor.redact_value(&mut spoofed_nested);
+        assert_eq!(
+            spoofed_nested["result"]["structuredContent"]["logs"][0]["data"],
+            "[REDACTED]"
+        );
+
+        let mut raw_auth_pcap = json!({
+            "result": {
+                "structuredContent": {
+                    "action": "read_artifact",
+                    "encoding": "base64",
+                    "include_raw_auth": true,
+                    "artifact": "capture.pcapng",
+                    "data": "MyPcapSecret99"
+                }
+            }
+        });
+        redactor.redact_value(&mut raw_auth_pcap);
+        assert_eq!(
+            raw_auth_pcap["result"]["structuredContent"]["data"],
+            "[REDACTED]"
+        );
+
+        let mut clean_pcap = json!({
+            "result": {
+                "structuredContent": {
+                    "action": "read_artifact",
+                    "encoding": "base64",
+                    "include_raw_auth": false,
+                    "artifact": "capture.pcapng",
+                    "data": "MyPcapSecret99"
+                }
+            }
+        });
+        redactor.redact_value(&mut clean_pcap);
+        assert_eq!(
+            clean_pcap["result"]["structuredContent"]["data"],
+            "MyPcapSecret99"
+        );
     }
 }

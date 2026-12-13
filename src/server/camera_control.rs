@@ -35,7 +35,8 @@ pub(super) use doorbell::{
     handle_set_doorbell_settings,
 };
 pub(super) use ptz::{
-    Owner, close_session, handle_ptz, handle_ptz_authorized, mcp_force_stop, stop_for_privacy,
+    Owner, PtzTimerSlot, close_session, handle_ptz, handle_ptz_authorized, mcp_force_stop,
+    mcp_force_stop_if_generation, mcp_schedule_stop_generation, stop_for_privacy,
 };
 
 pub(super) enum VendorControl {

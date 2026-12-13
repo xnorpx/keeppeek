@@ -5447,6 +5447,14 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
                 )
             )
         }
+        Some(crate::api::proto::request::Command::ReportingCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(crate::api::proto::reporting_command::Action::CreateGrant(_))
+        ),
+        Some(crate::api::proto::request::Command::MqttIntegrationCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(crate::api::proto::mqtt_integration_command::Action::Test(_))
+        ),
         _ => false,
     }
 }
@@ -6239,7 +6247,6 @@ fn control_error(request_id: u64, code: ErrorCode, message: &str) -> EnvelopeDis
     }
 }
 
-#[derive(Default)]
 struct MediaClock {
     first_timestamp: Option<Duration>,
     first_received_at: Option<Instant>,
@@ -6248,6 +6255,21 @@ struct MediaClock {
     h264_profile_level_id: Option<u32>,
     next_seq_no: u64,
     next_frame_number: u16,
+}
+
+impl Default for MediaClock {
+    fn default() -> Self {
+        Self {
+            first_timestamp: None,
+            first_received_at: None,
+            source_base_media_time: 0,
+            last_media_time: None,
+            h264_profile_level_id: None,
+            // RFC 3550 s5.1: start with an unpredictable sequence number, keeping top bit clear so initial ROC=0.
+            next_seq_no: u64::from(rand::random::<u16>() & 0x7FFF),
+            next_frame_number: 0,
+        }
+    }
 }
 
 impl MediaClock {

@@ -1,10 +1,9 @@
 <script lang="ts">
 	import { onDestroy, type ComponentProps } from 'svelte';
-	import { create } from '@bufbuild/protobuf';
 	import type { AccessConnectionState } from '$lib/access';
 	import BackupRestoreSection from '$lib/components/BackupRestoreSection.svelte';
 	import DesktopPaperRail from '$lib/components/DesktopPaperRail.svelte';
-	import { RestoreRecordSchema, RestoreState, type RestoreRecord } from '$lib/proto/backup_pb';
+	import type { RestoreRecord } from '$lib/types';
 	import CheckCircle2Icon from '@lucide/svelte/icons/circle-check-big';
 	import FileArchiveIcon from '@lucide/svelte/icons/file-archive';
 	import ShieldAlertIcon from '@lucide/svelte/icons/shield-alert';
@@ -79,16 +78,16 @@
 					'HTTP 400: Manifest checksum mismatch. Use an unmodified format-3 export; live files remain untouched.'
 				);
 			}
-			return create(RestoreRecordSchema, {
+			return {
 				restoreId: 'rst-20260818-01',
 				planId: 'plan-config-zip-01',
 				backupId: 'bkp-config-zip-01',
-				state: RestoreState.AWAITING_RESTART,
-				createdAtUnixMs: BigInt(Date.parse('2026-08-18T06:37:00Z')),
-				updatedAtUnixMs: BigInt(Date.parse('2026-08-18T06:37:00Z')),
+				state: 'RESTORE_STATE_AWAITING_RESTART',
+				createdAtUnixMs: Date.parse('2026-08-18T06:37:00Z'),
+				updatedAtUnixMs: Date.parse('2026-08-18T06:37:00Z'),
 				targetRevision: 'rev-8f42c19b7a01',
 				restartRequired: true
-			});
+			};
 		},
 		prepareConfigurationRestoreVerification: unsupportedRemoteVerification,
 		getConfigurationRestoreVerification: unsupportedRemoteVerification,
