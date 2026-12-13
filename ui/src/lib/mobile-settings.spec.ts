@@ -56,6 +56,16 @@ describe('mobile settings navigation', () => {
 		expect(mobileSettingsFocus('#backups', false)).toBeNull();
 	});
 
+	it('excludes pruned event-sources and groups stubs when includeUnbuiltStubs is false and drops webhooks keyword', () => {
+		const liveIds = filterMobileSettingsSections('', true, false).map((section) => section.id);
+		expect(liveIds).toHaveLength(11);
+		expect(liveIds).not.toContain('event-sources');
+		expect(liveIds).not.toContain('groups');
+		expect(filterMobileSettingsSections('webhooks')).toEqual([]);
+		expect(mobileSettingsFocus('#event-sources', true, false)).toBeNull();
+		expect(mobileSettingsFocus('#groups', true, false)).toBeNull();
+	});
+
 	it('maps system and server settings to focused render targets and keeps logs on its route', () => {
 		expect(mobileSettingsFocus('#system')).toMatchObject({
 			label: 'System & updates',

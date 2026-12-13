@@ -79,7 +79,7 @@
 	let restartTargetOrigin = $state<string | null>(null);
 	let administrator = $state(false);
 	let backupAvailable = $derived(administrator && capabilities.supports('keeppeek.backup.v1'));
-	let mobileFocus = $derived(mobileSettingsFocus(page.url.hash, backupAvailable));
+	let mobileFocus = $derived(mobileSettingsFocus(page.url.hash, backupAvailable, false));
 	let activeSection = $state('dashboards');
 	let settingsAnchorSections = $derived.by(() => {
 		const sections: Array<{ id: string; label: string }> = [
@@ -254,7 +254,7 @@
 			return;
 		if (
 			window.matchMedia('(max-width: 767px)').matches &&
-			mobileSettingsFocus(targetId, backupAvailable)
+			mobileSettingsFocus(targetId, backupAvailable, false)
 		) {
 			document.querySelector('[data-mobile-settings-focus]')?.scrollIntoView({ block: 'start' });
 			return;
@@ -537,7 +537,7 @@
 						</div>
 					{:else}
 						<div class="max-md:pb-6">
-							<MobileSettingsIndex {config} {backupAvailable} />
+							<MobileSettingsIndex {config} {backupAvailable} includeUnbuiltStubs={false} />
 						</div>
 					{/if}
 				</div>

@@ -67,3 +67,30 @@ test('prunes the unimplemented Event sources stub from live Settings', async ({ 
 		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 		.toBe(true);
 });
+
+test('excludes Event sources from live mobile Settings index and focused routes', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await mockControlPeer(page, {
+		runtimeConfiguration: config,
+		health: {
+			system: { disks: [] },
+			storage: {
+				long_term_max_bytes: 2_199_023_255_552,
+				catalog_bytes: 8_388_608,
+				catalog: null
+			}
+		}
+	});
+
+	await page.goto('/settings#event-sources');
+
+	await expect(page.locator('[data-mobile-settings-index]')).toBeVisible();
+	await expect(page.locator('[data-mobile-settings-focus]')).toHaveCount(0);
+	await expect(
+		page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', {
+			name: /Event sources/
+		})
+	).toHaveCount(0);
+});

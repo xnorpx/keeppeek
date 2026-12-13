@@ -7,11 +7,14 @@
 	type Props = {
 		config: SanitizedConfig;
 		backupAvailable?: boolean;
+		includeUnbuiltStubs?: boolean;
 	};
 
-	let { config, backupAvailable = false }: Props = $props();
+	let { config, backupAvailable = false, includeUnbuiltStubs = true }: Props = $props();
 	let query = $state('');
-	let filtered = $derived(filterMobileSettingsSections(query, backupAvailable));
+	let filtered = $derived(
+		filterMobileSettingsSections(query, backupAvailable, includeUnbuiltStubs)
+	);
 	let administration = $derived(filtered.filter((section) => section.group === 'administration'));
 	let system = $derived(filtered.filter((section) => section.group === 'system'));
 

@@ -61,3 +61,24 @@ test('prunes the unimplemented Groups stub from live Settings', async ({ page })
 		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 		.toBe(true);
 });
+
+test('excludes Groups from live mobile Settings index and focused routes', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await mockControlPeer(page, {
+		runtimeConfiguration: config,
+		health: {
+			system: { disks: [] },
+			storage: { long_term_max_bytes: 2_199_023_255_552, catalog: null }
+		}
+	});
+
+	await page.goto('/settings#groups');
+
+	await expect(page.locator('[data-mobile-settings-index]')).toBeVisible();
+	await expect(page.locator('[data-mobile-settings-focus]')).toHaveCount(0);
+	await expect(
+		page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', {
+			name: /Groups/
+		})
+	).toHaveCount(0);
+});
