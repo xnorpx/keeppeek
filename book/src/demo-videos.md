@@ -86,6 +86,7 @@ jump from `/events` straight into `/keep` at the exact UTC moment, and stop the 
 | [Configure the direct Home Assistant Lovelace card](#configure-the-direct-home-assistant-lovelace-card)                               | [Home Assistant card](./home-assistant.md)                                                            | Storybook interactive     | `home-assistant.desktop.card`          |
 | [Apple HomeKit (HAP) in 3 simple steps](#apple-homekit-hap-in-3-simple-steps)                                                         | [Apple HomeKit camera export](./homekit.md)                                                           | Storybook interactive     | `integrations.desktop.homekit`         |
 | [Enable and manage the MCP server](#enable-and-manage-the-mcp-server)                                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.mcp`             |
+| [Set up KeepPeek with an AI agent and MCP](#set-up-keeppeek-with-an-ai-agent-and-mcp)                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.agent-mcp-setup` |
 | [Inspect appearance, live logs, diagnostics, and bug reports](#inspect-appearance-live-logs-diagnostics-and-bug-reports)              | [Reporting bugs](./reporting-bugs.md)                                                                 | Storybook interactive     | `settings.desktop.logs-diagnostics`    |
 
 Pure reference, policy, architecture, hardware-specific protocol, and native-installer chapters
@@ -318,6 +319,20 @@ review the 7-day enabled safety notice, and disable access cleanly without resta
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4">Download the MCP server management demo</a>.
+</video>
+
+## Set up KeepPeek with an AI agent and MCP
+
+Set up KeepPeek end to end using Claude, Codex, Cursor, or Gemini over KeepPeek MCP: export the
+bundled `keeppeek-mcp` skill, connect the local `keeppeek mcp` stdio bridge, prompt your agent to
+discover and catalog-match a camera, enter the camera password over the single-use loopback
+`/mcp/secret-entry` handoff (zero passwords in chat), approve the redacted diff, and verify live
+recording. See [MCP server and LLM configuration](./mcp.md).
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup demo</a>.
 </video>
 
 ## Inspect appearance, live logs, diagnostics, and bug reports

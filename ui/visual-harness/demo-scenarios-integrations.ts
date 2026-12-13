@@ -858,10 +858,183 @@ export const logsDiagnosticsDemo = {
 	]
 } as const satisfies DemoScenarioDefinition;
 
+export const agentMcpSetupDemo = {
+	metadata: {
+		storyId: 'demos-agent-mcp-setup--setup-with-agent-and-mcp',
+		paper: {
+			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
+			tokenHash: 'cf3b1cd7',
+			boardId: '2UB-0',
+			frameId: '2UL-0',
+			scenarioId: 'settings.desktop.integrations'
+		},
+		demo: {
+			assetId: 'integrations.desktop.agent-mcp-setup',
+			title: 'Set up KeepPeek with an AI agent and MCP',
+			purpose:
+				'Show setting up KeepPeek end to end using an AI assistant (Claude, Codex, Cursor, or Gemini) over KeepPeek MCP: exporting the bundled skill, connecting the local stdio bridge, discovering and catalog-matching a camera, entering credentials over single-use loopback secret handoff with zero passwords in chat, approving the redacted config diff, and verifying live recording.',
+			narration: {
+				provider: 'azure-speech',
+				voice: DEFAULT_AZURE_SPEECH_VOICE,
+				script:
+					"[[beat:intro]] Want an AI assistant like Claude, Codex, Cursor, or Gemini to set up KeepPeek for you—without ever pasting a camera password into chat? [[beat:connect-mcp]] Step one: export KeepPeek's built-in MCP skill, add the four-line local stdio bridge, and connect your agent. [[beat:type-prompt]] Step two: just tell your assistant what you want—find my Reolink camera on 192.0.2.50, set up event-boost recording, and verify live video. [[beat:send-prompt]] Watch it discover the camera, match the built-in catalog, and notice the camera password isn't stored yet. Instead of asking you in chat, it opens a one-time loopback link straight to KeepPeek. [[beat:type-secret]] Step three: type the password locally in your browser [[beat:save-secret]] and save it to secrets.toml. The link burns immediately—zero secret bytes ever touch the model—and KeepPeek probes both H.264 streams using secret references. [[beat:review-diff]] Step four: review the redacted config diff showing secret references and live stream proof, [[beat:approve-plan]] then click Approve. [[beat:live-payoff]] Your camera goes live and starts recording immediately—set up end to end by your agent, with your credentials staying completely yours."
+			},
+			durationMs: 31_000,
+			viewport: { width: 1280, height: 720 },
+			posterAtMs: 28_600,
+			captions: [
+				{ atMs: 0, text: 'Set up KeepPeek with Claude, Codex, Cursor, or Gemini via MCP.' },
+				{ atMs: 3_200, text: 'Step 1: Export the bundled skill and connect keeppeek mcp.' },
+				{ atMs: 8_200, text: 'Step 2: Prompt your agent to discover and match your camera.' },
+				{ atMs: 14_800, text: 'Step 3: Enter passwords locally on loopback—zero bytes in chat.' },
+				{ atMs: 21_600, text: 'Step 4: Approve the redacted diff and verify live recording.' }
+			],
+			actions: [
+				{
+					kind: 'lower-third',
+					atMs: 500,
+					beat: 'intro',
+					offsetMs: 0,
+					badge: 'AGENT + MCP SETUP',
+					headline: 'Claude · Codex · Cursor · Gemini · Zero passwords in chat',
+					durationMs: 3_800
+				},
+				{
+					kind: 'lower-third',
+					atMs: 3_200,
+					beat: 'connect-mcp',
+					offsetMs: 0,
+					badge: 'STEP 1 OF 4 · CONNECT MCP',
+					headline: 'Export bundled skill + local keeppeek mcp stdio bridge',
+					durationMs: 4_000
+				},
+				{
+					kind: 'click',
+					atMs: 4_800,
+					beat: 'connect-mcp',
+					offsetMs: 1_500,
+					selector: '[data-demo-action="connect-mcp-agent"]'
+				},
+				{
+					kind: 'lower-third',
+					atMs: 8_200,
+					beat: 'type-prompt',
+					offsetMs: 0,
+					badge: 'STEP 2 OF 4 · DISCOVER & MATCH',
+					headline: 'discover_cameras + search_camera_catalog + list_secret_keys',
+					durationMs: 4_800
+				},
+				{
+					kind: 'type',
+					atMs: 8_800,
+					beat: 'type-prompt',
+					offsetMs: 550,
+					selector: '[data-demo-action="agent-prompt-input"]',
+					value: 'Set up my Reolink camera on 192.0.2.50 with event-boost recording.',
+					charDelayMs: 34
+				},
+				{
+					kind: 'click',
+					atMs: 12_200,
+					beat: 'send-prompt',
+					offsetMs: 0,
+					selector: '[data-demo-action="send-agent-prompt"]'
+				},
+				{
+					kind: 'lower-third',
+					atMs: 14_800,
+					beat: 'type-secret',
+					offsetMs: 0,
+					badge: 'STEP 3 OF 4 · LOOPBACK SECRET HANDOFF',
+					headline: 'Single-use 127.0.0.1 link · 0 secret bytes in AI chat',
+					durationMs: 4_600
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 15_200,
+					beat: 'type-secret',
+					offsetMs: 350,
+					selector: '[data-agent-secret-form]',
+					scale: 1.32,
+					durationMs: 460
+				},
+				{
+					kind: 'type',
+					atMs: 16_000,
+					beat: 'type-secret',
+					offsetMs: 1_100,
+					selector: '[data-demo-action="agent-secret-input"]',
+					value: 'reolink-front-94!',
+					charDelayMs: 40
+				},
+				{
+					kind: 'click',
+					atMs: 18_200,
+					beat: 'save-secret',
+					offsetMs: 0,
+					selector: '[data-demo-action="agent-save-secret"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 21_200,
+					beat: 'review-diff',
+					offsetMs: 0,
+					selector: '[data-agent-diff-panel]',
+					scale: 1.3,
+					durationMs: 460
+				},
+				{
+					kind: 'lower-third',
+					atMs: 21_600,
+					beat: 'review-diff',
+					offsetMs: 350,
+					badge: 'STEP 4 OF 4 · APPROVE & GO LIVE',
+					headline: 'Verified H.264 keyframes + {secret:...} redacted diff',
+					durationMs: 4_800
+				},
+				{
+					kind: 'click',
+					atMs: 24_600,
+					beat: 'approve-plan',
+					offsetMs: 0,
+					selector: '[data-demo-action="agent-approve-apply"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 26_600,
+					beat: 'live-payoff',
+					offsetMs: 0,
+					selector: '[data-agent-live-card]',
+					scale: 1.3,
+					durationMs: 480
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 28_400,
+					beat: 'live-payoff',
+					offsetMs: 1_800,
+					scale: 1,
+					durationMs: 460
+				}
+			],
+			completionSignal: { selector: '[data-demo-agent-setup-complete="true"]', state: 'visible' }
+		}
+	},
+	previewScenarioId: 'settings.desktop.integrations',
+	storySource: 'visual-harness/stories/DemoAgentMcpSetup.stories.ts',
+	fixtureSources: [
+		'visual-harness/stories/DemoAgentMcpSetupStory.svelte',
+		'visual-harness/stories/DemoAgentMcpSetup.stories.ts',
+		'visual-harness/demo-media.ts',
+		'src/lib/components/DesktopPaperRail.svelte'
+	]
+} as const satisfies DemoScenarioDefinition;
+
 export const integrationsDemoScenarios: readonly DemoScenarioDefinition[] = [
 	notificationsMqttDemo,
 	homeAssistantCardDemo,
 	homeKitExportDemo,
 	mcpServerDemo,
+	agentMcpSetupDemo,
 	logsDiagnosticsDemo
 ];

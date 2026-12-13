@@ -24,6 +24,14 @@ Watch enabling the human-gated MCP server in **Settings → Integrations → MCP
 
 ## Use the bundled agent skills
 
+Watch setting up KeepPeek end to end using an AI assistant (Claude, Codex, Cursor, or Gemini) and KeepPeek MCP—exporting the bundled skill, discovering and catalog-matching a camera, entering credentials over single-use loopback handoff with zero passwords in chat, approving the redacted diff, and verifying live recording:
+
+<video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.jpg" style="width: 100%; height: auto">
+  <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4" type="video/mp4">
+  <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.vtt" kind="captions" srclang="en" label="English">
+  <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup walkthrough</a>.
+</video>
+
 KeepPeek ships two canonical agent skills:
 
 - `skills/keeppeek-mcp/SKILL.md` teaches LLM assistants how to locate `config.toml` and `secrets.toml`, collect missing secrets out-of-band via `request_secret_entry` or `keeppeek secret`, probe cameras with `{secret:KEY}` references, run `plan_configuration_change` or dry-run hardware previews before requesting writes, and respect privacy and role boundaries.

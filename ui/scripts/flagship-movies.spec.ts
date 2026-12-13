@@ -424,10 +424,11 @@ describe('book/src/demo-videos.md showcase gallery integrity', () => {
 		'home-assistant.desktop.card',
 		'integrations.desktop.homekit',
 		'integrations.desktop.mcp',
+		'integrations.desktop.agent-mcp-setup',
 		'settings.desktop.logs-diagnostics'
 	] as const;
 
-	it('publishes all 24 showcase videos with poster, MP4, VTT, 8.0x digital zoom text, and CC attributions', async () => {
+	it('publishes all 25 showcase videos with poster, MP4, VTT, 8.0x digital zoom text, and CC attributions', async () => {
 		const gallery = await readFile(resolve(repoRoot, 'book/src/demo-videos.md'), 'utf8');
 		const baseUrl = 'https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets';
 

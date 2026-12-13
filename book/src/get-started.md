@@ -161,7 +161,7 @@ With zero cameras configured, select **Add camera** from the Dashboard's **No ca
 3. Choose a recording policy that fits your workload (the default is `event-boost`, not continuous dual-stream recording) and save.
 4. Edit per-camera settings on its **Camera** page (`/camera`); reserve **Settings** (`/settings`) for server-wide configuration.
 
-See [Camera controls](./camera-controls.md) for the full wizard and control details, and [Cameras, brands, and protocols](./users-and-design-choices.md#cameras-brands-and-protocols) for vendor paths and compatibility boundaries.
+See [Camera controls](./camera-controls.md) for the full wizard and control details, [MCP server and LLM configuration](./mcp.md) if you want an AI assistant (Claude, Codex, Cursor, or Gemini) to discover and set up cameras safely over MCP with zero passwords in chat, and [Cameras, brands, and protocols](./users-and-design-choices.md#cameras-brands-and-protocols) for vendor paths and compatibility boundaries.
 
 This walkthrough shows adding and verifying a local camera through the production UI:
 
