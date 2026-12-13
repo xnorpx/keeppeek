@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 734" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">Zero Recording Impact: How External AI Stays Isolated from KeepPeek</title>
+<desc id="diagram-desc">Architecture diagram showing KeepPeek recording and live view isolated on a zero-decode critical path while external Python AI consumes encoded WebRTC video out of process.</desc>
+<defs>
+<marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#22c55e"/></marker>
+<marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#38bdf8"/></marker>
+<marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#f59e0b"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#a855f7"/></marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#ef4444"/></marker>
+</defs>
+<rect width="1120" height="734" rx="16" fill="#0b0f17"/>
+<rect x="0.5" y="0.5" width="1119" height="733" rx="15.5" fill="none" stroke="#243047" stroke-width="1"/>
+<rect x="32" y="22" width="234" height="22" rx="11" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="149" y="36.675" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">ARCHITECTURE &amp; FAULT ISOLATION</text>
+<circle cx="712" cy="33" r="4.5" fill="#22c55e"/>
+<text x="723" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Critical recording</text>
+<circle cx="844" cy="33" r="4.5" fill="#38bdf8"/>
+<text x="855" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">WebRTC AI</text>
+<circle cx="942" cy="33" r="4.5" fill="#f59e0b"/>
+<text x="953" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Inference</text>
+<circle cx="1024" cy="33" r="4.5" fill="#a855f7"/>
+<text x="1035" y="37" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Events</text>
+<text x="32" y="75" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="-0.3">Zero Recording Impact: How External AI Stays Isolated from KeepPeek</text>
+<text x="32" y="99" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="400">Two decoupled paths leave KeepPeek Rust core: critical recording and live view never wait on external inference.</text>
+<rect x="32" y="218" width="160" height="196" rx="12" fill="#131926" stroke="#33415c" stroke-width="1.2"/>
+<rect x="46" y="218" width="132" height="3" rx="1.5" fill="#22c55e"/>
+<rect x="50" y="238" width="32" height="22" rx="4" fill="#0d261a" stroke="#22c55e" stroke-width="1.4"/>
+<circle cx="66" cy="249" r="5.5" fill="none" stroke="#4ade80" stroke-width="1.6"/>
+<path d="M82 245 L92 240 L92 258 L82 253 Z" fill="#0d261a" stroke="#22c55e" stroke-width="1.3"/>
+<text x="50" y="284" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">IP Camera</text>
+<text x="50" y="306" fill="#cbd5e1" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="500">H.264 / H.265</text>
+<line x1="50" y1="322" x2="174" y2="322" stroke="#243047" stroke-width="1"/>
+<text x="50" y="344" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Main + Sub streams</text>
+<text x="50" y="366" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">RTSP / Reolink</text>
+<text x="50" y="388" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">Encoded packets in</text>
+<path d="M192 316 L220 316" fill="none" stroke="#22c55e" stroke-width="2.5" marker-end="url(#arrow-green)"/>
+<rect x="226" y="160" width="224" height="312" rx="12" fill="#131926" stroke="#1e6b3f" stroke-width="1.5"/>
+<rect x="240" y="160" width="196" height="3" rx="1.5" fill="#22c55e"/>
+<rect x="244" y="178" width="188" height="22" rx="11" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="338" y="192.675" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">KEEPPEEK CORE (RUST)</text>
+<text x="244" y="223" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700">Zero-Copy Media Router</text>
+<text x="244" y="245" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Forwards raw camera packets</text>
+<text x="244" y="263" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">without touching pixel buffers.</text>
+<rect x="244" y="284" width="188" height="44" rx="8" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="258" y="303" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">0% video decode</text>
+<text x="258" y="320" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">No FFmpeg inside server</text>
+<rect x="244" y="338" width="188" height="44" rx="8" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="258" y="357" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">0% re-encode</text>
+<text x="258" y="374" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Original GOP &amp; timestamps</text>
+<line x1="244" y1="402" x2="432" y2="402" stroke="#243047" stroke-width="1"/>
+<text x="244" y="422" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Independent output queues:</text>
+<text x="244" y="442" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">Top: Critical recording</text>
+<text x="244" y="460" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">Bottom: Optional AI fanout</text>
+<path d="M450 210 L492 210" fill="none" stroke="#22c55e" stroke-width="2.8" marker-end="url(#arrow-green)"/>
+<path d="M450 416 L492 416" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrow-blue)"/>
+<rect x="498" y="120" width="590" height="176" rx="12" fill="#0d1e17" stroke="#22c55e" stroke-width="1.5"/>
+<rect x="516" y="134" width="244" height="22" rx="11" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="638" y="148.675" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">CRITICAL PATH — ALWAYS ISOLATED</text>
+<text x="1070" y="149" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="end">ENCODED PASSTHROUGH</text>
+<rect x="516" y="168" width="270" height="66" rx="10" fill="#131926" stroke="#1e6b3f" stroke-width="1.2"/>
+<ellipse cx="762" cy="184" rx="9" ry="3.5" fill="#0d261a" stroke="#22c55e" stroke-width="1.3"/>
+<path d="M753 184 V195 A9 3.5 0 0 0 771 195 V184" fill="none" stroke="#22c55e" stroke-width="1.3"/>
+<path d="M753 189.5 A9 3.5 0 0 0 771 189.5" fill="none" stroke="#22c55e" stroke-width="1.1"/>
+<text x="532" y="192" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Fragmented MP4 Storage</text>
+<text x="532" y="212" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Direct-to-disk fMP4 segments</text>
+<text x="532" y="227" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">Original camera stream intact</text>
+<rect x="802" y="168" width="268" height="66" rx="10" fill="#131926" stroke="#1e6b3f" stroke-width="1.2"/>
+<rect x="1036" y="181" width="8" height="7" rx="1.5" fill="#0d261a" stroke="#22c55e" stroke-width="1.2"/>
+<rect x="1047" y="181" width="8" height="7" rx="1.5" fill="#0d261a" stroke="#22c55e" stroke-width="1.2"/>
+<rect x="1036" y="191" width="8" height="7" rx="1.5" fill="#0d261a" stroke="#22c55e" stroke-width="1.2"/>
+<rect x="1047" y="191" width="8" height="7" rx="1.5" fill="#0d261a" stroke="#22c55e" stroke-width="1.2"/>
+<text x="818" y="192" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Live WebRTC Wall</text>
+<text x="818" y="212" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Low-latency browser &amp; HA view</text>
+<text x="818" y="227" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">Zero transcoding overhead</text>
+<rect x="516" y="246" width="554" height="36" rx="8" fill="#0d261a" stroke="#22c55e" stroke-width="1.4"/>
+<circle cx="564" cy="264" r="7" fill="#0d261a" stroke="#4ade80" stroke-width="1.3"/>
+<path d="M560.7 264.2 L563.2 266.7 L567.5 261.7" fill="none" stroke="#4ade80" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="582" y="269" fill="#4ade80" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">+0 ms added to recording or live view — even if AI is slow or crashes</text>
+<line x1="498" y1="312" x2="1088" y2="312" stroke="#33415c" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="630" y="300" width="326" height="24" rx="12" fill="#0b0f17" stroke="#33415c" stroke-width="1"/>
+<text x="793" y="315.675" fill="#cbd5e1" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">PROCESS &amp; FAULT ISOLATION BOUNDARY</text>
+<rect x="498" y="330" width="590" height="200" rx="12" fill="#131926" stroke="#33415c" stroke-width="1.2"/>
+<rect x="516" y="344" width="242" height="22" rx="11" fill="#0e2438" stroke="#1f5e8a" stroke-width="1"/>
+<text x="637" y="358.675" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600" text-anchor="middle" letter-spacing="0.4">OPTIONAL PATH — EXTERNAL AI</text>
+<text x="1070" y="359" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" text-anchor="end">examples/object_detection_service</text>
+<rect x="516" y="378" width="172" height="104" rx="10" fill="#182133" stroke="#1f5e8a" stroke-width="1.2"/>
+<rect x="530" y="378" width="144" height="3" rx="1.5" fill="#38bdf8"/>
+<text x="530" y="402" fill="#7dd3fc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600">1. WEBRTC STREAM</text>
+<text x="530" y="423" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Encoded Sub-Stream</text>
+<text x="530" y="443" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">H.264 / H.265 video</text>
+<text x="530" y="461" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">640×360 RTP / data</text>
+<path d="M688 430 L706 430" fill="none" stroke="#f59e0b" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+<rect x="712" y="378" width="178" height="104" rx="10" fill="#182133" stroke="#855312" stroke-width="1.2"/>
+<rect x="726" y="378" width="150" height="3" rx="1.5" fill="#f59e0b"/>
+<text x="726" y="402" fill="#fbbf24" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600">2. PYTHON AI SERVICE</text>
+<text x="726" y="423" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Decode + YOLO</text>
+<text x="726" y="443" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Keyframes via ffmpeg</text>
+<text x="726" y="461" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">yolo11n.pt on CPU/GPU</text>
+<path d="M890 430 L908 430" fill="none" stroke="#a855f7" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+<rect x="914" y="378" width="156" height="104" rx="10" fill="#182133" stroke="#6834a6" stroke-width="1.2"/>
+<rect x="928" y="378" width="128" height="3" rx="1.5" fill="#a855f7"/>
+<text x="928" y="402" fill="#d8b4fe" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600">3. ATOMIC PUBLISH</text>
+<text x="928" y="423" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Protobuf API v1</text>
+<text x="928" y="443" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">SQLite Events</text>
+<text x="928" y="461" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">Live UI + MQTT fanout</text>
+<rect x="516" y="492" width="554" height="26" rx="6" fill="#101624" stroke="#243047" stroke-width="1"/>
+<text x="793" y="509" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle">AI crash or lag never touches KeepPeek: staged uploads expire cleanly and reconnect resumes.</text>
+<rect x="32" y="548" width="516" height="122" rx="12" fill="#131926" stroke="#8c2a30" stroke-width="1.2"/>
+<rect x="32" y="562" width="3.5" height="94" rx="1.75" fill="#ef4444"/>
+<rect x="52" y="562" width="170" height="22" rx="11" fill="#2a1216" stroke="#8c2a30" stroke-width="1"/>
+<text x="137" y="576.5" fill="#fca5a5" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="600" text-anchor="middle" letter-spacing="0.4">AVOIDED ARCHITECTURE</text>
+<text x="234" y="578" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Snapshot Polling (Avoided)</text>
+<circle cx="59" cy="606" r="7" fill="#2a1216" stroke="#fca5a5" stroke-width="1.3"/>
+<path d="M56.3 603.3 L61.7 608.7 M61.7 603.3 L56.3 608.7" fill="none" stroke="#fca5a5" stroke-width="1.5" stroke-linecap="round"/>
+<text x="75" y="610" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Forces NVR to decode video or hammer camera HTTP endpoints for JPEGs.</text>
+<circle cx="59" cy="632" r="7" fill="#2a1216" stroke="#fca5a5" stroke-width="1.3"/>
+<path d="M56.3 629.3 L61.7 634.7 M61.7 629.3 L56.3 634.7" fill="none" stroke="#fca5a5" stroke-width="1.5" stroke-linecap="round"/>
+<text x="75" y="636" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Spikes server CPU/RAM and competes directly with recording disk I/O.</text>
+<text x="52" y="658" fill="#a6b6cc" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">Tightly coupled failure mode</text>
+<rect x="572" y="548" width="516" height="122" rx="12" fill="#131926" stroke="#1e6b3f" stroke-width="1.2"/>
+<rect x="572" y="562" width="3.5" height="94" rx="1.75" fill="#22c55e"/>
+<rect x="592" y="562" width="144" height="22" rx="11" fill="#0d261a" stroke="#1e6b3f" stroke-width="1"/>
+<text x="664" y="576.5" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="600" text-anchor="middle" letter-spacing="0.4">KEEPPEEK DESIGN</text>
+<text x="748" y="578" fill="#f8fafc" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">KeepPeek Encoded Forwarding</text>
+<circle cx="599" cy="606" r="7" fill="#0d261a" stroke="#4ade80" stroke-width="1.3"/>
+<path d="M595.7 606.2 L598.2 608.7 L602.5 603.7" fill="none" stroke="#4ade80" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="615" y="610" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Forwards raw H.264/H.265 sub-stream over WebRTC with zero server decode.</text>
+<circle cx="599" cy="632" r="7" fill="#0d261a" stroke="#4ade80" stroke-width="1.3"/>
+<path d="M595.7 632.2 L598.2 634.7 L602.5 629.7" fill="none" stroke="#4ade80" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="615" y="636" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">Run AI locally or on a dedicated GPU host without touching KeepPeek core.</text>
+<text x="592" y="658" fill="#4ade80" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">Decoupled compute, storage, and alerts</text>
+<rect x="32" y="684" width="1056" height="34" rx="8" fill="#101624" stroke="#243047" stroke-width="1"/>
+<text x="48" y="705" fill="#cbd5e1" font-family="'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5"><tspan fill="#f8fafc" font-weight="700">Licensing: </tspan>Python detector is reference example code only (AGPL-3.0-only); Ultralytics YOLO carries upstream AGPL-3.0 / Enterprise licensing; KeepPeek&apos;s public API (api/) is MIT-licensed.</text>
+</svg>

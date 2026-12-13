@@ -1,0 +1,69 @@
+/* KeepPeek Book visual polish for tables, video players, diagrams, and screenshot grids. */
+
+.content main table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    margin: 1.25rem 0;
+    -webkit-overflow-scrolling: touch;
+}
+
+.content main table th,
+.content main table td {
+    padding: 0.55rem 0.75rem;
+    vertical-align: top;
+}
+
+.content main video {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    margin: 1.25rem 0;
+    border-radius: 8px;
+    border: 1px solid var(--table-border-color);
+    background-color: #0b0d12;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.content main .mermaid {
+    display: flex;
+    justify-content: center;
+    overflow-x: auto;
+    margin: 1.25rem 0;
+    padding: 0.5rem 0;
+}
+
+.content main .mermaid svg {
+    max-width: 100%;
+    height: auto;
+}
+
+.content main .screenshot-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 1rem;
+    margin: 1.25rem 0;
+}
+
+.content main .screenshot-card {
+    margin: 0;
+    border: 1px solid var(--table-border-color);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--quote-bg);
+}
+
+.content main .screenshot-card img {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: #0b0d12;
+}
+
+.content main .screenshot-card figcaption {
+    padding: 0.6rem 0.75rem;
+    font-size: 0.9rem;
+    line-height: 1.4;
+}
