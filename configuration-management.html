@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-30e492fc.js";
+            window.path_to_searchindex_js = "searchindex-1b1e4104.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b8c573bb.js"></script>
@@ -220,8 +220,8 @@
 </table>
 </div>
 <h3 id="browser-local-appearance-and-read-only-system-evidence"><a class="header" href="#browser-local-appearance-and-read-only-system-evidence">Browser-local appearance and read-only system evidence</a></h3>
-<p>Under <code>/settings#appearance</code>, <strong>Appearance &amp; time</strong> persists only your local browser theme (<strong>Dark</strong>, <strong>Light</strong>, or <strong>Match system</strong>). <strong>Language</strong> is fixed to English, <strong>Browser reduced motion</strong> reflects your OS/browser preference, and <strong>Server time zone</strong>, <strong>Clock preference</strong>, and <strong>Week starts</strong> are unavailable rather than cosmetic overrides—timeline and export timestamps stay unambiguous UTC.</p>
-<p>Under <strong>System &amp; updates</strong>, server version, host, OS, process, uptime, and camera-catalog metadata are read-only health evidence. <strong>Update channel</strong>, <strong>Update check</strong>, and <strong>Erase all recordings</strong> are intentionally disabled; use <strong>Restart</strong> to bounce the recorder cleanly, <strong>Open logs</strong> (<code>/settings/logs</code>) or <strong>Download diagnostics</strong> for scrubbed troubleshooting bundles, and <a href="./upgrades-and-migrations.html">Upgrades and migrations</a> for version updates.</p>
+<p>Under <code>/settings#appearance</code>, <strong>Appearance &amp; time</strong> persists only your local browser theme (<strong>Dark</strong>, <strong>Light</strong>, or <strong>Match system</strong>). <strong>Language</strong> is fixed to English, <strong>Browser reduced motion</strong> reflects your OS/browser preference, and <strong>Server time zone</strong> shows the recorder host’s reported timezone and UTC offset from health evidence while timeline and export timestamps remain UTC.</p>
+<p>Under <strong>System &amp; updates</strong>, server version, host, OS, process, uptime, sanitized <code>config.toml</code> path, and camera-catalog metadata are read-only health evidence. When supervised by <code>keeppeek-supervisor</code>, <strong>Update channel</strong> shows the active channel (<code>release</code>, <code>main</code>, or <code>local</code>) and mode (<code>notify</code> or <code>automatic</code>), and Administrators can run a bounded <strong>Check for updates</strong> query; standalone deployments report unsupervised manual-upgrade mode honestly. Use <strong>Restart</strong> to bounce the recorder cleanly, <strong>Recording maintenance</strong> (<code>/recordings/maintenance</code>, when supported) for scoped recording deletions, <strong>Open logs</strong> (<code>/settings/logs</code>) or <strong>Download diagnostics</strong> for scrubbed troubleshooting bundles, and <a href="./upgrades-and-migrations.html">Upgrades and migrations</a> for version updates.</p>
 <h2 id="camera-fleet-configuration-cameras"><a class="header" href="#camera-fleet-configuration-cameras">Camera fleet configuration (<code>/cameras</code>)</a></h2>
 <p>Open <strong>Cameras</strong> and select <strong>Configuration</strong> (or select cameras and choose <strong>Manage selected</strong>) to manage shared defaults, templates, and bulk updates. This surface requires the <code>keeppeek.configuration.v1</code> capability; if unavailable, the camera fleet stays readable while write controls remain disabled.</p>
 <h3 id="inheritance-and-secret-references"><a class="header" href="#inheritance-and-secret-references">Inheritance and secret references</a></h3>
