@@ -26,20 +26,20 @@ previous manifest and all of its referenced assets intact.
 
 ## GitHub Configuration
 
-Create a `demo-videos` GitHub environment with these variables:
+Create a `demo-videos` GitHub environment (restricted to protected branch `main`) with these **Environment Secrets** (never plain-text variables, so GitHub Actions masks all Azure and Service Principal identifiers as `***` across all logs and step headers):
 
 - `AZURE_CLIENT_ID`
 - `AZURE_TENANT_ID`
 - `AZURE_SUBSCRIPTION_ID`
+- `AZURE_SPEECH_RESOURCE_ID` — ARM resource ID for the dedicated Azure AI Speech account (`/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/<name>`)
 
-Add these environment variables:
+Add these non-sensitive environment variables (`vars.*`):
 
 - `AZURE_STORAGE_ACCOUNT` — `keeppeekdemos`
 - `AZURE_DEMO_CONTAINER` — `demo-videos`
 - `AZURE_DEMO_PREFIX` — `demos`
 - `AZURE_DEMO_BASE_URL` — `https://keeppeekdemos.blob.core.windows.net/demo-videos/demos`
 - `AZURE_SPEECH_REGION` — `eastus`, `westeurope`, or `southeastasia` (regions where DragonHD voices are GA)
-- `AZURE_SPEECH_RESOURCE_ID` — ARM resource ID for the dedicated Azure AI Speech account (`/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/<name>`)
 
 Narration uses **Azure AI Speech DragonHD — Andrew (`en-US-Andrew:DragonHDLatestNeural`)** via
 `microsoft-cognitiveservices-speech-sdk` on consumption (`S0`) pricing with local API-key

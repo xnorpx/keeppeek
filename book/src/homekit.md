@@ -18,7 +18,7 @@ Only the pairing/viewing device needs to be an Apple device (iPhone, iPad, Mac, 
 
 ## Setup walkthrough
 
-Watch enabling Apple HomeKit export, opting in cameras individually, and revealing a local QR pairing code in **Settings → Integrations → Apple HomeKit**:
+Watch setting up pure-Rust Apple HomeKit (**HAP**) in three simple steps—enable HAP and opt in specific cameras, reveal the 60-second setup QR and 8-digit PIN, and scan in Apple Home for direct LAN H.264/Opus live view with zero FFmpeg:
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4" type="video/mp4">

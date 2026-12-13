@@ -84,7 +84,7 @@ jump from `/events` straight into `/keep` at the exact UTC moment, and stop the 
 | [Preview recording deletion and reconcile catalog drift](#preview-recording-deletion-and-reconcile-catalog-drift)                     | [Recording maintenance](./recording-maintenance.md)                                                   | Storybook interactive     | `recordings.desktop.maintenance`       |
 | [Configure notification rules, mobile push, and MQTT 5](#configure-notification-rules-mobile-push-and-mqtt-5)                         | [Notifications and integrations](./notifications-and-integrations.md)                                 | Storybook interactive     | `settings.desktop.notifications-mqtt`  |
 | [Configure the direct Home Assistant Lovelace card](#configure-the-direct-home-assistant-lovelace-card)                               | [Home Assistant card](./home-assistant.md)                                                            | Storybook interactive     | `home-assistant.desktop.card`          |
-| [Export cameras to Apple HomeKit](#export-cameras-to-apple-homekit)                                                                   | [Apple HomeKit camera export](./homekit.md)                                                           | Storybook interactive     | `integrations.desktop.homekit`         |
+| [Apple HomeKit (HAP) in 3 simple steps](#apple-homekit-hap-in-3-simple-steps)                                                         | [Apple HomeKit camera export](./homekit.md)                                                           | Storybook interactive     | `integrations.desktop.homekit`         |
 | [Enable and manage the MCP server](#enable-and-manage-the-mcp-server)                                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.mcp`             |
 | [Inspect appearance, live logs, diagnostics, and bug reports](#inspect-appearance-live-logs-diagnostics-and-bug-reports)              | [Reporting bugs](./reporting-bugs.md)                                                                 | Storybook interactive     | `settings.desktop.logs-diagnostics`    |
 
@@ -295,11 +295,12 @@ layout, and focus and unfocus a live tile.
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4">Download the Home Assistant card demo</a>.
 </video>
 
-## Export cameras to Apple HomeKit
+## Apple HomeKit (HAP) in 3 simple steps
 
-Enable pure-Rust Apple HomeKit export in **Settings → Integrations → Apple HomeKit**, opt in
-selected cameras, reveal the one-time setup code and QR code for Apple Home pairing, and inspect
-pairing reset boundaries—with zero FFmpeg and zero cloud relay.
+Set up pure-Rust Apple HomeKit (HAP) camera export in three simple steps in **Settings →
+Integrations → Apple HomeKit**: enable HAP and opt in only the cameras you choose, reveal the
+60-second setup QR and 8-digit PIN, and scan in Apple Home for direct LAN H.264 + Opus live view—
+with zero FFmpeg and zero cloud relay. See [Apple HomeKit camera export](./homekit.md).
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4" type="video/mp4">

@@ -310,8 +310,9 @@ for (const requiredText of [
 	'name: Generate Demo Videos',
 	'bun run demo:render',
 	'bun run demo:narrate:all',
+	'client-id: ${{ secrets.AZURE_CLIENT_ID }}',
 	'AZURE_SPEECH_REGION',
-	'AZURE_SPEECH_RESOURCE_ID',
+	'AZURE_SPEECH_RESOURCE_ID: ${{ secrets.AZURE_SPEECH_RESOURCE_ID }}',
 	'AZURE_SPEECH_AUTH_TOKEN',
 	'en-US-Andrew:DragonHDLatestNeural',
 	'src/lib/server/storybook/azure-speech-tts.spec.ts',
@@ -337,7 +338,7 @@ for (const requiredText of [
 	'workflows: [Generate Demo Videos]',
 	'name: keeppeek-demo-videos',
 	'path: demo-videos',
-	'client-id: ${{ vars.AZURE_CLIENT_ID }}',
+	'client-id: ${{ secrets.AZURE_CLIENT_ID }}',
 	'AZURE_DEMO_BASE_URL'
 ]) {
 	if (!publishingWorkflow.includes(requiredText)) {

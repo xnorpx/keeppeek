@@ -420,6 +420,7 @@ describe('Wiki publication workflow trust boundary', () => {
 		expect(workflow.on.push).toMatchObject({ branches: ['main'] });
 		const guard =
 			"github.repository == 'xnorpx/keeppeek' && github.ref == 'refs/heads/main' && " +
+			"github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' && " +
 			"(github.event_name == 'push' || github.event_name == 'workflow_dispatch')";
 		for (const job of Object.values(workflow.jobs)) {
 			expect(job.if.trim().replace(/\s+/g, ' ')).toBe(guard);

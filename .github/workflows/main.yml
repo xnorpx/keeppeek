@@ -20,7 +20,11 @@ env:
 jobs:
   slow-rust:
     name: Slow Rust Tests
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -48,7 +52,11 @@ jobs:
 
   rust-coverage:
     name: Rust Coverage
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -88,7 +96,11 @@ jobs:
 
   platform-rust:
     name: Main Platform (${{ matrix.os }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 75 || 45 }}
     strategy:
@@ -314,7 +326,11 @@ jobs:
 
   platform-ui-e2e-build:
     name: Main UI E2E Build (${{ matrix.os }})
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     # ponytail: Keep a single build job with a 55-minute limit for cold macOS and Windows fixture builds.
     # Split fixture builds into separate jobs if either runner approaches 55 minutes.
@@ -390,7 +406,11 @@ jobs:
 
   platform-ui-e2e:
     name: Main UI E2E (${{ matrix.os }} ${{ matrix.shard }}/2)
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     needs: [platform-ui-e2e-build]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -447,7 +467,12 @@ jobs:
 
   main-gate:
     name: Main Extended Gate
-    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     needs:
       [
         slow-rust,

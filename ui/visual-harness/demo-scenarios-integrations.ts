@@ -305,23 +305,24 @@ export const homeKitExportDemo = {
 		},
 		demo: {
 			assetId: 'integrations.desktop.homekit',
-			title: 'Export cameras natively to Apple HomeKit',
+			title: 'Apple HomeKit (HAP) in 3 simple steps',
 			purpose:
-				'Show enabling pure-Rust Apple HomeKit export, opting in Front Door and Driveway cameras while leaving others private, saving settings, and revealing the 60-second setup QR and 8-digit pairing code.',
+				'Show pure-Rust Apple HomeKit (HAP) camera export in three simple steps: enable HAP and opt in specific cameras, reveal the 60-second setup QR and 8-digit PIN, and pair directly into Apple Home for live LAN H.264/Opus streaming with zero FFmpeg.',
 			narration: {
 				provider: 'azure-speech',
 				voice: DEFAULT_AZURE_SPEECH_VOICE,
 				script:
-					"[[beat:intro]] Want your cameras right inside Apple Home—without cloud relays, Homebridge plugins, or FFmpeg? KeepPeek's HomeKit stack is pure Rust, so it runs locally on Linux, macOS, and Windows. [[beat:open-editor]] First, open the HomeKit settings editor so we can pick what to share. [[beat:enable-homekit]] Turn on Apple HomeKit export—that starts local mDNS without exposing any camera yet—[[beat:pick-cameras]] then opt in just Front Door and Driveway so every other camera stays private. [[beat:save-homekit]] Hit Save, and KeepPeek advertises those accessories straight over local mDNS with zero video transcoding and pure-Rust Opus audio. [[beat:reveal-qr]] Now click Reveal Setup Code and QR on Front Door. [[beat:zoom-qr]] Scan this code in the Apple Home app—or type the eight-digit pin—and it auto-hides after sixty seconds. [[beat:finish-homekit]] Local Apple Home live view, built right into the binary."
+					'[[beat:intro]] Getting your cameras into Apple Home usually means Homebridge, FFmpeg, and fragile config files. With KeepPeek, HomeKit HAP is built straight into the Rust binary—so it runs locally on Linux, macOS, and Windows in three simple steps. [[beat:open-editor]] Step one: open HomeKit settings, [[beat:enable-homekit]] turn on Apple HomeKit export, [[beat:pick-cameras]] and check only the cameras you want to share—Front Door and Driveway—so every other camera stays private. [[beat:save-homekit]] Hit Save, and KeepPeek advertises them right over local mDNS with zero video transcoding. [[beat:reveal-qr]] Step two: click Reveal Setup Code and QR on Front Door [[beat:zoom-qr]] to show a local pairing QR and eight-digit PIN that auto-hides after sixty seconds. [[beat:pair-apple-home]] Step three: open Apple Home on your iPhone or Mac, tap Add Accessory, and scan the code. [[beat:finish-homekit]] Instant live video over direct LAN SRTP—native H.264 passthrough, pure-Rust Opus audio, no cloud relay, and no FFmpeg.'
 			},
-			durationMs: 24_000,
+			durationMs: 26_000,
 			viewport: { width: 1280, height: 720 },
-			posterAtMs: 21_400,
+			posterAtMs: 23_500,
 			captions: [
-				{ atMs: 0, text: 'Pure-Rust Apple HomeKit export runs on Linux, macOS, and Windows.' },
-				{ atMs: 3_200, text: 'Enable HomeKit export and opt in only the cameras you choose.' },
-				{ atMs: 10_600, text: 'Save to start local HAP/Opus and mDNS with zero FFmpeg.' },
-				{ atMs: 14_400, text: 'Reveal the 60-second setup QR and 8-digit pairing PIN.' }
+				{ atMs: 0, text: 'Apple HomeKit (HAP) is built straight into KeepPeek—no FFmpeg.' },
+				{ atMs: 3_200, text: 'Step 1: Enable HAP export and opt in only the cameras you choose.' },
+				{ atMs: 11_000, text: 'Save to advertise cameras over local mDNS with zero transcoding.' },
+				{ atMs: 14_200, text: 'Step 2: Reveal the 60-second setup QR and 8-digit pairing PIN.' },
+				{ atMs: 19_200, text: 'Step 3: Scan in Apple Home for direct LAN H.264 + Opus live view.' }
 			],
 			actions: [
 				{
@@ -329,39 +330,49 @@ export const homeKitExportDemo = {
 					atMs: 500,
 					beat: 'intro',
 					offsetMs: 0,
-					badge: 'PURE RUST · ZERO FFMPEG',
-					headline: 'Local HAP/Opus on Linux, macOS & Windows',
-					durationMs: 4_000
+					badge: 'HAP IN 3 SIMPLE STEPS',
+					headline: 'Pure-Rust Apple HomeKit · Zero FFmpeg · Direct LAN',
+					durationMs: 3_800
+				},
+				{
+					kind: 'lower-third',
+					atMs: 3_000,
+					beat: 'open-editor',
+					offsetMs: 0,
+					badge: 'STEP 1 OF 3 · ENABLE HAP',
+					headline: 'Opt in specific cameras while keeping others private',
+					durationMs: 4_500
 				},
 				{
 					kind: 'click',
-					atMs: 3_200,
+					atMs: 3_400,
 					beat: 'open-editor',
+					offsetMs: 350,
 					selector: '[data-homekit-integration] button:has-text("Edit HomeKit settings")'
 				},
 				{
 					kind: 'scroll',
-					atMs: 3_900,
+					atMs: 4_100,
 					beat: 'open-editor',
-					offsetMs: 650,
+					offsetMs: 850,
 					selector:
 						'[data-homekit-editor] label:has-text("Enable Apple HomeKit export") input[type="checkbox"]',
 					behavior: 'smooth'
 				},
 				{
 					kind: 'focus-camera',
-					atMs: 4_800,
+					atMs: 5_000,
 					beat: 'enable-homekit',
 					offsetMs: 0,
 					selector: '[data-homekit-editor] label:has-text("Enable Apple HomeKit export")',
-					scale: 1.35,
+					scale: 1.32,
 					durationMs: 460
 				},
 				{
 					kind: 'click',
-					atMs: 5_500,
+					atMs: 5_600,
 					beat: 'enable-homekit',
-					offsetMs: 600,
+					offsetMs: 550,
 					selector:
 						'[data-homekit-editor] label:has-text("Enable Apple HomeKit export") input[type="checkbox"]'
 				},
@@ -405,16 +416,25 @@ export const homeKitExportDemo = {
 				},
 				{
 					kind: 'click',
-					atMs: 11_300,
+					atMs: 11_200,
 					beat: 'save-homekit',
-					offsetMs: 600,
+					offsetMs: 550,
 					selector: '[data-homekit-editor] button[type="submit"]'
+				},
+				{
+					kind: 'lower-third',
+					atMs: 13_800,
+					beat: 'reveal-qr',
+					offsetMs: 0,
+					badge: 'STEP 2 OF 3 · REVEAL QR & PIN',
+					headline: '60-second setup code auto-hides automatically',
+					durationMs: 4_200
 				},
 				{
 					kind: 'scroll',
 					atMs: 14_200,
 					beat: 'reveal-qr',
-					offsetMs: 0,
+					offsetMs: 350,
 					selector: '[data-homekit-camera="front-door-main"]',
 					behavior: 'smooth'
 				},
@@ -422,26 +442,59 @@ export const homeKitExportDemo = {
 					kind: 'click',
 					atMs: 14_800,
 					beat: 'reveal-qr',
-					offsetMs: 550,
+					offsetMs: 850,
 					selector:
 						'[data-homekit-camera="front-door-main"] button:has-text("Reveal Setup Code & QR")'
 				},
 				{
 					kind: 'focus-camera',
-					atMs: 16_400,
+					atMs: 16_200,
 					beat: 'zoom-qr',
 					offsetMs: 0,
 					selector: '[data-homekit-setup-reveal="front-door-main"]',
-					scale: 1.4,
+					scale: 1.32,
+					durationMs: 460
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 18_800,
+					beat: 'pair-apple-home',
+					offsetMs: 0,
+					scale: 1,
+					durationMs: 420
+				},
+				{
+					kind: 'lower-third',
+					atMs: 19_100,
+					beat: 'pair-apple-home',
+					offsetMs: 250,
+					badge: 'STEP 3 OF 3 · SCAN IN APPLE HOME',
+					headline: 'Direct LAN SRTP · H.264 passthrough + pure-Rust Opus',
+					durationMs: 4_800
+				},
+				{
+					kind: 'click',
+					atMs: 19_800,
+					beat: 'pair-apple-home',
+					offsetMs: 850,
+					selector: '[data-demo-action="simulate-apple-home-scan"]'
+				},
+				{
+					kind: 'focus-camera',
+					atMs: 21_200,
+					beat: 'finish-homekit',
+					offsetMs: 0,
+					selector: '[data-homekit-apple-preview]',
+					scale: 1.35,
 					durationMs: 480
 				},
 				{
 					kind: 'focus-camera',
-					atMs: 20_600,
+					atMs: 23_200,
 					beat: 'finish-homekit',
-					offsetMs: 0,
+					offsetMs: 2_000,
 					scale: 1,
-					durationMs: 440
+					durationMs: 460
 				}
 			],
 			completionSignal: { selector: '[data-demo-homekit-complete="true"]', state: 'visible' }
