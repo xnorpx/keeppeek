@@ -10,7 +10,8 @@
 		ConfigurationSnapshot,
 		SanitizedConfig,
 		ServerHealthResponse,
-		SettingsConfigUpdate
+		SettingsConfigUpdate,
+		UpdateCheckResult
 	} from '$lib/types';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import AccessSection from '$lib/components/AccessSection.svelte';
@@ -22,8 +23,6 @@
 	import MobileSettingsActionBar from '$lib/components/MobileSettingsActionBar.svelte';
 	import MobileSettingsHeader from '$lib/components/MobileSettingsHeader.svelte';
 	import AppearanceSystemSection from '$lib/components/AppearanceSystemSection.svelte';
-	import EventSourcesSection from '$lib/components/EventSourcesSection.svelte';
-	import GroupsSection from '$lib/components/GroupsSection.svelte';
 	import IntegrationsSection from '$lib/components/IntegrationsSection.svelte';
 	import MobileSettingsIndex from '$lib/components/MobileSettingsIndex.svelte';
 	import NotificationsSection from '$lib/components/NotificationsSection.svelte';
@@ -80,20 +79,18 @@
 	let restartTargetOrigin = $state<string | null>(null);
 	let administrator = $state(false);
 	let backupAvailable = $derived(administrator && capabilities.supports('keeppeek.backup.v1'));
-	let mobileFocus = $derived(mobileSettingsFocus(page.url.hash, backupAvailable));
+	let mobileFocus = $derived(mobileSettingsFocus(page.url.hash, backupAvailable, false));
 	let activeSection = $state('dashboards');
 	let settingsAnchorSections = $derived.by(() => {
 		const sections: Array<{ id: string; label: string }> = [
 			{ id: 'dashboards', label: 'Dashboards' },
 			{ id: 'runtime-profiles', label: 'Runtime profiles' },
-			{ id: 'storage', label: 'Storage & retention' },
-			{ id: 'event-sources', label: 'Event sources' }
+			{ id: 'storage', label: 'Storage & retention' }
 		];
 		if (backupAvailable) {
 			sections.push({ id: 'backups', label: 'Backup & restore' });
 		}
 		sections.push(
-			{ id: 'groups', label: 'Groups' },
 			{ id: 'access', label: 'Access' },
 			{ id: 'integrations', label: 'Integrations' },
 			{ id: 'notifications', label: 'Notifications' },
@@ -208,6 +205,20 @@
 		}
 	}
 
+	async function checkForUpdates(): Promise<UpdateCheckResult> {
+		const result = await controlClient.checkForUpdates();
+		if (result.supervisor && serverHealth) {
+			serverHealth = {
+				...serverHealth,
+				system: {
+					...serverHealth.system,
+					supervisor: result.supervisor
+				}
+			};
+		}
+		return result;
+	}
+
 	async function exportDiagnostics(): Promise<void> {
 		if (downloadingDiagnostics) return;
 		downloadingDiagnostics = true;
@@ -230,8 +241,6 @@
 				'dashboards',
 				'backups',
 				'storage',
-				'event-sources',
-				'groups',
 				'access',
 				'integrations',
 				'notifications',
@@ -245,7 +254,7 @@
 			return;
 		if (
 			window.matchMedia('(max-width: 767px)').matches &&
-			mobileSettingsFocus(targetId, backupAvailable)
+			mobileSettingsFocus(targetId, backupAvailable, false)
 		) {
 			document.querySelector('[data-mobile-settings-focus]')?.scrollIntoView({ block: 'start' });
 			return;
@@ -440,7 +449,7 @@
 	}
 
 	function mobileFocusTrailing(target: MobileSettingsRenderTarget): string | undefined {
-		if (target === 'access') return 'Target · identity v1';
+		if (target === 'access') return 'Enforced · identity v1';
 		return undefined;
 	}
 </script>
@@ -528,7 +537,7 @@
 						</div>
 					{:else}
 						<div class="max-md:pb-6">
-							<MobileSettingsIndex {config} {backupAvailable} />
+							<MobileSettingsIndex {config} {backupAvailable} includeUnbuiltStubs={false} />
 						</div>
 					{/if}
 				</div>
@@ -631,16 +640,8 @@
 					{/if}
 				</div>
 
-				<div class={mobileSectionClass('event-sources')}>
-					<EventSourcesSection health={serverHealth} healthError={serverHealthError} />
-				</div>
-
 				<div class={mobileSectionClass('backups')}>
 					<BackupRestoreSection controller={controlClient} onrestart={restartRecorder} />
-				</div>
-
-				<div class={mobileSectionClass('groups')}>
-					<GroupsSection />
 				</div>
 
 				<div
@@ -682,8 +683,12 @@
 						{restarting}
 						{downloadingDiagnostics}
 						{diagnosticsError}
+						recordingMaintenanceSupported={capabilities.supports(
+							'keeppeek.recording-maintenance.v1'
+						)}
 						onrestart={() => void restartRecorder()}
 						ondownloaddiagnostics={exportDiagnostics}
+						oncheckupdates={checkForUpdates}
 					/>
 					{#if administrator && capabilities.supports(usageReportingCapability)}
 						<div class="mt-6">

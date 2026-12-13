@@ -97,7 +97,6 @@ export const mobileSettingsSections = Object.freeze<MobileSettingsSection[]>([
 			'model context protocol',
 			'home assistant',
 			'mqtt',
-			'webhooks',
 			'prometheus'
 		]
 	},
@@ -135,13 +134,19 @@ export const mobileSettingsSections = Object.freeze<MobileSettingsSection[]>([
 	}
 ]);
 
+function isUnbuiltStubSection(id: MobileSettingsSection['id']): boolean {
+	return id === 'event-sources' || id === 'groups';
+}
+
 export function filterMobileSettingsSections(
 	query: string,
-	backupAvailable = true
+	backupAvailable = true,
+	includeUnbuiltStubs = true
 ): MobileSettingsSection[] {
 	const normalized = query.trim().toLocaleLowerCase();
 	return mobileSettingsSections.filter(
 		(section) =>
+			(includeUnbuiltStubs || !isUnbuiltStubSection(section.id)) &&
 			(section.id !== 'backups' || backupAvailable) &&
 			(!normalized ||
 				[section.label, ...section.keywords].some((value) =>
@@ -152,7 +157,8 @@ export function filterMobileSettingsSections(
 
 export function mobileSettingsFocus(
 	hash: string,
-	backupAvailable = true
+	backupAvailable = true,
+	includeUnbuiltStubs = true
 ): MobileSettingsSection | null {
 	const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
 	const id =
@@ -164,7 +170,10 @@ export function mobileSettingsFocus(
 	return (
 		mobileSettingsSections.find(
 			(section) =>
-				section.id === id && section.renderTarget && (section.id !== 'backups' || backupAvailable)
+				section.id === id &&
+				section.renderTarget &&
+				(includeUnbuiltStubs || !isUnbuiltStubSection(section.id)) &&
+				(section.id !== 'backups' || backupAvailable)
 		) ?? null
 	);
 }

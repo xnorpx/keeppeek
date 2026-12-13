@@ -99,5 +99,13 @@ describe('server capability contract', () => {
 			delivery: 'ships',
 			unlocks: 'Recorded audio timing and explicit unadjusted preview recovery'
 		});
+		for (const shippedCapability of [
+			'keeppeek.guest-review.v1',
+			'keeppeek.guest-range.v1',
+			'keeppeek.identity.v1',
+			'keeppeek.rules.v1'
+		] as const) {
+			expect(serverCapabilityCatalog[shippedCapability].delivery).toBe('ships');
+		}
 	});
 });

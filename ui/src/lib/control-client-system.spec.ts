@@ -17,6 +17,9 @@ import {
 	ServerHealthSnapshotSchema,
 	StorageHealthSnapshotSchema,
 	StorageSafetyHealthSnapshotSchema,
+	SupervisorStatusSnapshotSchema,
+	SupervisorUpdateChannel,
+	SupervisorUpdateMode,
 	SystemHealthSnapshotSchema,
 	WebRtcHealthSnapshotSchema,
 	WebRtcSessionQueueHealthSnapshotSchema
@@ -354,5 +357,135 @@ describe('control client system mapping', () => {
 			})
 		});
 		await expect(second).resolves.toMatchObject({ status: 'healthy' });
+	});
+
+	it('maps server timezone, config path, and supervisor update status and runs checkForUpdates', async () => {
+		const seenTimeouts: Array<number | undefined> = [];
+		const client = new SystemControlClient(async (command, _signal, timeoutMs) => {
+			seenTimeouts.push(timeoutMs);
+			if (command.case === 'healthCommand') {
+				return {
+					case: 'healthResult',
+					value: create(ServerHealthSnapshotSchema, {
+						healthContractVersion: 1,
+						status: 'healthy',
+						totals: create(HealthTotalsSnapshotSchema),
+						system: create(SystemHealthSnapshotSchema, {
+							load: create(LoadHealthSnapshotSchema),
+							memory: create(MemoryHealthSnapshotSchema),
+							process: create(ProcessHealthSnapshotSchema),
+							timezoneName: 'Europe/Stockholm',
+							timezoneOffsetSeconds: 3600,
+							configFilePath: '/etc/keeppeek/config.toml',
+							supervisor: create(SupervisorStatusSnapshotSchema, {
+								supervised: true,
+								activeChannel: SupervisorUpdateChannel.MAIN,
+								configuredChannel: SupervisorUpdateChannel.MAIN,
+								updateMode: SupervisorUpdateMode.NOTIFY,
+								updateCheckSupported: true,
+								runningVersion: '0.1.0',
+								lastCheckedUnixMs: 1_750_000_000_000n
+							})
+						}),
+						storage: create(StorageHealthSnapshotSchema, {
+							demand: create(RecordingDemandHealthSnapshotSchema)
+						}),
+						webrtc: create(WebRtcHealthSnapshotSchema)
+					})
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'checkForUpdates') {
+				return {
+					case: 'checkForUpdatesResult',
+					value: {
+						$typeName: 'keeppeek.webrtc.v1.CheckForUpdatesResult',
+						channel: SupervisorUpdateChannel.RELEASE,
+						currentVersion: '0.1.0',
+						notModified: false,
+						compatibleTag: '0.1.2',
+						compatibleVersion: '0.1.2',
+						signedManifestAvailable: true,
+						standaloneBinaryAvailable: true,
+						newerMajorVersion: '1.0.0',
+						requiresFreshInstall: true,
+						checkedAtUnixMs: 1_750_000_050_000n,
+						updateAvailable: true,
+						supervisor: create(SupervisorStatusSnapshotSchema, {
+							supervised: true,
+							activeChannel: SupervisorUpdateChannel.RELEASE,
+							configuredChannel: SupervisorUpdateChannel.RELEASE,
+							updateMode: SupervisorUpdateMode.NOTIFY,
+							updateCheckSupported: true,
+							runningVersion: '0.1.0',
+							lastCheckedUnixMs: 1_750_000_050_000n
+						})
+					}
+				};
+			}
+			throw new Error(`unexpected command ${command.case}`);
+		}, unusedEventMapper);
+
+		const health = await client.getHealth();
+		expect(health.system.timezone_name).toBe('Europe/Stockholm');
+		expect(health.system.timezone_offset_seconds).toBe(3600);
+		expect(health.system.config_file_path).toBe('/etc/keeppeek/config.toml');
+		expect(health.system.supervisor).toMatchObject({
+			supervised: true,
+			active_channel: 'main',
+			update_check_supported: true,
+			last_checked_unix_ms: 1_750_000_000_000
+		});
+
+		const check = await client.checkForUpdates('release');
+		expect(check).toMatchObject({
+			channel: 'release',
+			current_version: '0.1.0',
+			compatible_version: '0.1.2',
+			newer_major_version: '1.0.0',
+			requires_fresh_install: true,
+			update_available: true,
+			checked_at_unix_ms: 1_750_000_050_000
+		});
+		expect(check.supervisor?.last_checked_unix_ms).toBe(1_750_000_050_000);
+		expect(seenTimeouts.at(-1)).toBe(35_000);
+	});
+
+	it('keeps restart and access key server commands on the default control timeout', async () => {
+		const seenTimeouts: Array<number | undefined> = [];
+		const client = new SystemControlClient(async (command, _signal, timeoutMs) => {
+			seenTimeouts.push(timeoutMs);
+			if (command.case === 'serverCommand' && command.value.action.case === 'restart') {
+				return {
+					case: 'restartResult',
+					value: { $typeName: 'keeppeek.webrtc.v1.RestartResult', restarting: true }
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'getAccessKey') {
+				return {
+					case: 'accessKeyResult',
+					value: {
+						$typeName: 'keeppeek.webrtc.v1.AccessKeyResult',
+						accessKey: 'key-1',
+						rotated: false
+					}
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'rotateAccessKey') {
+				return {
+					case: 'accessKeyResult',
+					value: {
+						$typeName: 'keeppeek.webrtc.v1.AccessKeyResult',
+						accessKey: 'key-2',
+						rotated: true
+					}
+				};
+			}
+			throw new Error(`unexpected command ${command.case}`);
+		}, unusedEventMapper);
+
+		await client.restartServer();
+		await expect(client.revealAccessKey()).resolves.toBe('key-1');
+		await expect(client.rotateAccessKey()).resolves.toBe('key-2');
+		expect(seenTimeouts).toEqual([undefined, undefined, undefined]);
 	});
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
+	import type { CameraLoginProbeResult } from '$lib/types';
 	import { cameraUiHref, isBatterySleeping } from '$lib/peek-camera';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
@@ -16,18 +17,28 @@
 		evidence: CameraDiagnosisEvidence;
 		runtimeConfigSupported?: boolean;
 		updatingTransport?: boolean;
+		probingLogin?: boolean;
+		loginProbeResult?: CameraLoginProbeResult | null;
+		loginProbeError?: string | null;
+		loginProbeAllowed?: boolean;
 		statusMessage?: string | null;
 		errorMessage?: string | null;
 		onswitchtotcp?: () => void | Promise<void>;
+		ontestlogin?: () => void | Promise<void>;
 	};
 
 	let {
 		evidence,
 		runtimeConfigSupported = false,
 		updatingTransport = false,
+		probingLogin = false,
+		loginProbeResult = null,
+		loginProbeError = null,
+		loginProbeAllowed = true,
 		statusMessage = null,
 		errorMessage = null,
-		onswitchtotcp
+		onswitchtotcp,
+		ontestlogin
 	}: Props = $props();
 
 	let primaryMessage = $derived(
@@ -227,7 +238,7 @@
 			</section>
 
 			<section
-				class="overflow-hidden rounded-lg border border-hairline bg-surface xl:h-[457px]"
+				class="overflow-hidden rounded-lg border border-hairline bg-surface xl:min-h-[457px]"
 				aria-labelledby="steps-heading"
 			>
 				<header
@@ -278,18 +289,46 @@
 							class="grid size-6 place-items-center rounded-full border border-hairline-strong bg-raised font-mono text-2xs"
 							>2</span
 						>
-						<div>
+						<div class="min-w-0">
 							<h3 class="text-lg leading-5 font-semibold">Test the configured login</h3>
 							<p class="mt-1 text-sm leading-[19px] text-text-muted">
-								Credentials are write-only and no candidate authentication probe endpoint exists.
+								{loginProbeAllowed
+									? 'Checks saved camera credentials on the server without exposing secrets.'
+									: 'Administrator role required to run a saved-credential login check.'}
 							</p>
+							{#if loginProbeError}
+								<p
+									class="mt-2 rounded-sm border border-live/40 bg-live/5 px-2.5 py-1.5 text-xs text-live-text"
+									role="alert"
+									data-login-probe-result="error"
+								>
+									{loginProbeError}
+								</p>
+							{:else if loginProbeResult}
+								<p
+									class="mt-2 rounded-sm border px-2.5 py-1.5 text-xs {loginProbeResult.ok
+										? 'border-healthy/40 bg-healthy/10 text-healthy'
+										: 'border-live/40 bg-live/5 text-live-text'}"
+									role={loginProbeResult.ok ? 'status' : 'alert'}
+									data-login-probe-result={loginProbeResult.ok ? 'ok' : 'failed'}
+								>
+									<span class="font-mono uppercase">
+										{loginProbeResult.ok
+											? `${loginProbeResult.method} OK`
+											: (loginProbeResult.failure_kind ?? 'failed')}
+									</span>
+									· {loginProbeResult.summary}
+								</p>
+							{/if}
 						</div>
 						<button
 							type="button"
-							class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed"
-							disabled
+							class="inline-flex h-8 items-center gap-2 rounded-sm border border-transparent bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
+							disabled={probingLogin || !loginProbeAllowed || ontestlogin === undefined}
+							onclick={() => void ontestlogin?.()}
 						>
-							<KeyRoundIcon class="size-3.5" /> Probe unavailable
+							<KeyRoundIcon class="size-3.5" />
+							{probingLogin ? 'Testing login' : loginProbeAllowed ? 'Test login' : 'Admin required'}
 						</button>
 					</li>
 					<li

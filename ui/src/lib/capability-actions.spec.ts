@@ -3,13 +3,17 @@ import { capabilityActions } from '$lib/capability-actions';
 import { serverCapabilityCatalog, serverCapabilityIds } from '$lib/capabilities';
 
 describe('capability action ownership', () => {
-	it('uses every exact Board 28 target capability version', () => {
-		const used = new Set(Object.values(capabilityActions).map((action) => action.capability));
+	it('covers every non-shipped Board 28 target capability version', () => {
+		const used = new Set<string>(
+			Object.values(capabilityActions).map((action) => action.capability)
+		);
 		const targetCapabilities = serverCapabilityIds.filter(
 			(capability) => serverCapabilityCatalog[capability].delivery !== 'ships'
 		);
 
-		expect([...used].toSorted()).toEqual(targetCapabilities.toSorted());
+		for (const capability of targetCapabilities) {
+			expect(used.has(capability)).toBe(true);
+		}
 		expect([...used].every((capability) => capability.endsWith('.v1'))).toBe(true);
 	});
 

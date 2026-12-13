@@ -5740,6 +5740,7 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
                 Some(
                     crate::api::proto::camera_configuration_command::Action::Discover(_)
                         | crate::api::proto::camera_configuration_command::Action::ProbeStreams(_)
+                        | crate::api::proto::camera_configuration_command::Action::ProbeLogin(_)
                 )
             )
         }
@@ -5796,6 +5797,12 @@ const fn is_background_control_request(request: &crate::api::proto::Request) -> 
         Some(crate::api::proto::request::Command::MqttIntegrationCommand(command)) => matches!(
             command.action.as_ref(),
             Some(crate::api::proto::mqtt_integration_command::Action::Test(_))
+        ),
+        Some(crate::api::proto::request::Command::ServerCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(crate::api::proto::server_command::Action::CheckForUpdates(
+                _
+            ))
         ),
         _ => false,
     }
@@ -9005,12 +9012,13 @@ mod tests {
     fn camera_probe_and_event_commit_remain_background() {
         use crate::api::proto::{
             CameraConfigurationCommand, CommitEventPublication, DiscoverCameras,
-            EventPublicationCommand, ProbeCameraStreams, Request, camera_configuration_command,
-            event_publication_command, request,
+            EventPublicationCommand, ProbeCameraLogin, ProbeCameraStreams, Request,
+            camera_configuration_command, event_publication_command, request,
         };
         for action in [
             camera_configuration_command::Action::Discover(DiscoverCameras::default()),
             camera_configuration_command::Action::ProbeStreams(ProbeCameraStreams::default()),
+            camera_configuration_command::Action::ProbeLogin(ProbeCameraLogin::default()),
         ] {
             assert!(is_background_control_request(&Request {
                 request_id: 1,
@@ -9060,6 +9068,19 @@ mod tests {
                 )),
             }));
         }
+    }
+
+    #[test]
+    fn server_check_for_updates_runs_as_background_control_request() {
+        use crate::api::proto::{
+            CheckForUpdates, Request, ServerCommand, request, server_command::Action,
+        };
+        assert!(is_background_control_request(&Request {
+            request_id: 31,
+            command: Some(request::Command::ServerCommand(ServerCommand {
+                action: Some(Action::CheckForUpdates(CheckForUpdates::default())),
+            })),
+        }));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { useControlClient } from '$lib/control-context';
@@ -6,7 +7,7 @@
 	import DesktopCameraDiagnosis from '$lib/components/DesktopCameraDiagnosis.svelte';
 	import MobileCameraDiagnosis from '$lib/components/MobileCameraDiagnosis.svelte';
 	import { cameraDiagnosisEvidence } from '$lib/health-presentation';
-	import type { ServerHealthResponse } from '$lib/types';
+	import type { CameraLoginProbeResult, ServerHealthResponse } from '$lib/types';
 	import CameraIcon from '@lucide/svelte/icons/camera';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
@@ -16,11 +17,23 @@
 	let health = $state.raw<ServerHealthResponse | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+	let administrator = $state(false);
 	let updatingTransport = $state(false);
 	let updateError = $state<string | null>(null);
 	let updateResult = $state<string | null>(null);
+	let probingLogin = $state(false);
+	let loginProbeResult = $state<CameraLoginProbeResult | null>(null);
+	let loginProbeError = $state<string | null>(null);
+	let loginProbeSequence = 0;
 	let cameraId = $derived(page.params.cameraId ?? '');
 	let evidence = $derived(health ? cameraDiagnosisEvidence(health, cameraId) : null);
+
+	onMount(() => {
+		if (typeof controlClient.onAccessState !== 'function') return;
+		return controlClient.onAccessState((state) => {
+			administrator = state.session?.role === 'administrator';
+		});
+	});
 
 	$effect(() => {
 		const requestedCameraId = cameraId;
@@ -28,6 +41,10 @@
 		health = null;
 		loading = true;
 		error = null;
+		probingLogin = false;
+		loginProbeResult = null;
+		loginProbeError = null;
+		loginProbeSequence += 1;
 		void loadHealth(requestedCameraId, controller.signal);
 		return () => controller.abort();
 	});
@@ -43,6 +60,28 @@
 			error = cause instanceof Error ? cause.message : 'Camera diagnosis is unavailable.';
 		} finally {
 			if (!signal?.aborted && requestedCameraId === cameraId) loading = false;
+		}
+	}
+
+	async function testLogin(): Promise<void> {
+		if (!evidence || probingLogin || !administrator) return;
+		const requestedCameraId = evidence.camera.id;
+		const sequence = ++loginProbeSequence;
+		probingLogin = true;
+		loginProbeResult = null;
+		loginProbeError = null;
+		try {
+			const result = await controlClient.probeCameraLogin(requestedCameraId);
+			if (sequence !== loginProbeSequence || requestedCameraId !== cameraId) return;
+			loginProbeResult = result;
+		} catch (cause) {
+			if (sequence !== loginProbeSequence || requestedCameraId !== cameraId) return;
+			loginProbeError =
+				cause instanceof Error ? cause.message : 'Saved-credential login check failed.';
+		} finally {
+			if (sequence === loginProbeSequence && requestedCameraId === cameraId) {
+				probingLogin = false;
+			}
 		}
 	}
 
@@ -119,9 +158,14 @@
 				{evidence}
 				generatedAtMs={health?.generated_at_ms ?? Date.now()}
 				{updatingTransport}
+				{probingLogin}
+				{loginProbeResult}
+				{loginProbeError}
+				loginProbeAllowed={administrator}
 				statusMessage={updateResult}
 				errorMessage={updateError}
 				onswitchtotcp={switchToTcp}
+				ontestlogin={testLogin}
 			/>
 		</div>
 		<div class="hidden md:block">
@@ -129,9 +173,14 @@
 				{evidence}
 				runtimeConfigSupported={capabilities.supports('keeppeek.runtime-config.v1')}
 				{updatingTransport}
+				{probingLogin}
+				{loginProbeResult}
+				{loginProbeError}
+				loginProbeAllowed={administrator}
 				statusMessage={updateResult}
 				errorMessage={updateError}
 				onswitchtotcp={switchToTcp}
+				ontestlogin={testLogin}
 			/>
 		</div>
 		{#if evidence.camera.pre_recording}

@@ -462,6 +462,7 @@ message CameraConfigurationCommand {
     GetCameraOnboardingDefaults get_onboarding_defaults = 8;
     GetCameraDiscovery get_discovery = 9;
     CancelCameraDiscovery cancel_discovery = 10;
+    ProbeCameraLogin probe_login = 11;
   }
 }
 
@@ -486,6 +487,11 @@ message ProbeCameraStreams {
   optional string sub_rtsp_url = 6;
   optional CameraTransport transport = 7;
   optional bool query_onvif = 8;
+}
+
+// Tests saved credentials for an already-configured camera without accepting or returning secrets.
+message ProbeCameraLogin {
+  string source_id = 1;
 }
 
 message DiscoverCameras {
@@ -1920,10 +1926,59 @@ message ServerCommand {
     RevokeAccessSession revoke_access_session = 11;
     ListAccessAudit list_access_audit = 12;
     ExternalAuthenticationCommand external_authentication = 13;
+    CheckForUpdates check_for_updates = 14;
   }
 }
 
 message RestartServer {}
+
+enum SupervisorUpdateChannel {
+  SUPERVISOR_UPDATE_CHANNEL_UNSPECIFIED = 0;
+  SUPERVISOR_UPDATE_CHANNEL_RELEASE = 1;
+  SUPERVISOR_UPDATE_CHANNEL_MAIN = 2;
+  SUPERVISOR_UPDATE_CHANNEL_LOCAL = 3;
+}
+
+enum SupervisorUpdateMode {
+  SUPERVISOR_UPDATE_MODE_UNSPECIFIED = 0;
+  SUPERVISOR_UPDATE_MODE_NOTIFY = 1;
+  SUPERVISOR_UPDATE_MODE_AUTO = 2;
+}
+
+message CheckForUpdates {
+  SupervisorUpdateChannel channel = 1;
+}
+
+message SupervisorStatusSnapshot {
+  bool supervised = 1;
+  SupervisorUpdateChannel active_channel = 2;
+  SupervisorUpdateChannel configured_channel = 3;
+  SupervisorUpdateMode update_mode = 4;
+  bool update_check_supported = 5;
+  optional string update_check_unavailable_reason = 6;
+  optional string running_slot = 7;
+  optional string running_version = 8;
+  optional string pending_slot = 9;
+  optional string pending_version = 10;
+  optional uint64 last_checked_unix_ms = 11;
+  bool allow_local = 12;
+  optional string status_detail = 13;
+}
+
+message CheckForUpdatesResult {
+  SupervisorUpdateChannel channel = 1;
+  string current_version = 2;
+  bool not_modified = 3;
+  optional string compatible_tag = 4;
+  optional string compatible_version = 5;
+  bool signed_manifest_available = 6;
+  bool standalone_binary_available = 7;
+  optional string newer_major_version = 8;
+  bool requires_fresh_install = 9;
+  uint64 checked_at_unix_ms = 10;
+  bool update_available = 11;
+  SupervisorStatusSnapshot supervisor = 12;
+}
 
 message ExternalAuthenticationCommand {
   oneof action {
@@ -3329,6 +3384,8 @@ message Ok {
     PeekLayoutResult peek_layout_result = 62;
     CameraAccessResult camera_access_result = 63;
     MqttIntegrationResult mqtt_integration_result = 64;
+    CheckForUpdatesResult check_for_updates_result = 65;
+    CameraLoginProbeResult camera_login_probe_result = 66;
   }
   reserved 3, 5, 8, 17, 18;
   reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
@@ -3485,6 +3542,32 @@ message CameraStreamVerification {
   bool keyframe_received = 7;
   uint64 elapsed_ms = 8;
   optional string error = 9;
+}
+
+enum CameraLoginProbeMethod {
+  CAMERA_LOGIN_PROBE_METHOD_UNSPECIFIED = 0;
+  CAMERA_LOGIN_PROBE_METHOD_REOLINK = 1;
+  CAMERA_LOGIN_PROBE_METHOD_ONVIF = 2;
+  CAMERA_LOGIN_PROBE_METHOD_RTSP = 3;
+}
+
+enum CameraLoginProbeFailureKind {
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_UNSPECIFIED = 0;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_AUTH_FAILED = 1;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_LOCKOUT_OR_RATE_LIMITED = 2;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_TIMEOUT = 3;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_TLS_ERROR = 4;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_UNREACHABLE = 5;
+  CAMERA_LOGIN_PROBE_FAILURE_KIND_CREDENTIALS_MISSING = 6;
+}
+
+message CameraLoginProbeResult {
+  string source_id = 1;
+  bool ok = 2;
+  CameraLoginProbeMethod method = 3;
+  CameraLoginProbeFailureKind failure_kind = 4;
+  string summary = 5;
+  uint64 elapsed_ms = 6;
 }
 
 message CameraOnboardingDefaults {
@@ -3765,6 +3848,10 @@ message SystemHealthSnapshot {
   repeated NetworkHealthSnapshot networks = 17;
   repeated DiskHealthSnapshot disks = 18;
   repeated TemperatureHealthSnapshot temperatures = 19;
+  optional string timezone_name = 20;
+  optional int32 timezone_offset_seconds = 21;
+  optional string config_file_path = 22;
+  optional SupervisorStatusSnapshot supervisor = 23;
 }
 
 message ProcessHealthSnapshot {

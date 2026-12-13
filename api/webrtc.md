@@ -2175,6 +2175,24 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   `CameraAccessCommand` (tag `39`, `Ok.camera_access_result`), and `MqttIntegrationCommand` (tag
   `40`, `Ok.mqtt_integration_result`) provide typed commands instead of generic `StateStoreCommand`
   documents while enforcing Administrator role checks and returning conflict/validation errors.
+- **Saved-credential login probe (`CameraConfigurationCommand.probe_login`, tag `11`)**:
+  Administrator-only command (`ProbeCameraLogin` carrying only `source_id`) that tests an
+  already-configured camera's saved credentials server-side across Reolink, ONVIF, or RTSP under a
+  bounded request deadline and returns `Ok.camera_login_probe_result` (`CameraLoginProbeResult`,
+  tag `66`) with `ok`, `method`, `failure_kind`, a redacted `summary`, and `elapsed_ms`. The
+  request never accepts credentials, and responses and logs never expose saved passwords,
+  usernames, or URL userinfo.
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).
+- **System metadata & supervisor updates (`SystemHealthSnapshot` tags `20..23`, `ServerCommand.check_for_updates` tag `14`)**:
+  - `SystemHealthSnapshot` includes additive server metadata: `timezone_name` (host IANA zone when
+    known), `timezone_offset_seconds` (current UTC offset in seconds), `config_file_path`
+    (sanitized active `config.toml` path), and `supervisor` (`SupervisorStatusSnapshot` reporting
+    supervised vs standalone mode, active/configured channel, `[updates].mode`, running/pending
+    slot versions, last check timestamp, and update-check availability). Non-admin MCP
+    `get_server_health` omits `system` as before.
+  - `ServerCommand.check_for_updates` requires `AccessRole::Administrator`, validates a remote
+    channel (`release` or `main`), fails closed (`UNAVAILABLE`) when running standalone or on a
+    `local` developer slot without a remote channel, runs a bounded GitHub Releases check through
+    `keeppeek-supervisor`, and returns `Ok.check_for_updates_result` (tag `65`).

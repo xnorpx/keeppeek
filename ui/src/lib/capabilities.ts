@@ -137,7 +137,7 @@ export const serverCapabilityCatalog = {
 		failureGuarantee: 'Failed jobs remain retryable and expose no corrupt partial download'
 	},
 	'keeppeek.guest-review.v1': {
-		delivery: 'target',
+		delivery: 'ships',
 		serverOwns:
 			'Immutable evidence previews, expiring grants, one-time disclosure, bounded guest sessions and revisioned revocation',
 		unlocks: 'Administrator guest links for completed exports and guest sharing policy',
@@ -146,7 +146,7 @@ export const serverCapabilityCatalog = {
 			'Unconfirmed creation never re-discloses a secret; stale mutations require a fresh grant list'
 	},
 	'keeppeek.guest-range.v1': {
-		delivery: 'target',
+		delivery: 'ships',
 		serverOwns:
 			'Verification of the source and the media envelope against the selected recording interval',
 		unlocks: 'Guest links from selected recording ranges, events and bookmarks',
@@ -181,7 +181,7 @@ export const serverCapabilityCatalog = {
 		failureGuarantee: 'Generation checks prevent an older preview from replacing the current target'
 	},
 	'keeppeek.identity.v1': {
-		delivery: 'target',
+		delivery: 'ships',
 		serverOwns: 'Remote sign-in, sessions, two roles, invitations, and access-token CRUD',
 		unlocks: 'Access screens and remote sign-in',
 		whenMissing: 'Existing access evidence remains visible; people and roles stay read-only',
@@ -197,7 +197,7 @@ export const serverCapabilityCatalog = {
 			'Failed or stale saves preserve the draft and stored policy; grid sharing never grants camera access'
 	},
 	'keeppeek.rules.v1': {
-		delivery: 'target',
+		delivery: 'ships',
 		serverOwns:
 			'Rule and action CRUD, quiet hours, cooldown, test delivery, retries, and delivery history',
 		unlocks: 'Notifications and automation actions',

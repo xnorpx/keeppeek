@@ -454,6 +454,10 @@ pub(super) fn test_server_health(
             networks: Vec::new(),
             disks: Vec::new(),
             temperatures: Vec::new(),
+            timezone_name: None,
+            timezone_offset_seconds: None,
+            config_file_path: None,
+            supervisor: None,
         },
         storage: StorageHealth {
             medium_term_path: String::new(),

@@ -61,6 +61,9 @@ import {
 	CameraCatalogSearchResultSchema,
 	CameraCatalogStreamHintsSchema,
 	CameraCatalogStreamSchema,
+	CameraLoginProbeFailureKind,
+	CameraLoginProbeMethod,
+	CameraLoginProbeResultSchema,
 	CameraStreamProbeResultSchema,
 	CameraStreamVerificationSchema,
 	CameraBackend as ProtoCameraBackend,
@@ -82,6 +85,7 @@ import {
 	AccessSessionResultSchema,
 	AccessSessionSchema,
 	CatalogHealthSnapshotSchema,
+	CheckForUpdatesResultSchema,
 	StorageVolumeResultSchema,
 	CameraTransport as ProtoCameraTransport,
 	CameraDefaultValuesSchema,
@@ -243,6 +247,9 @@ import {
 	StateStoreResultSchema,
 	StreamHealthSnapshotSchema,
 	StreamHealthDimensionsSnapshotSchema,
+	SupervisorStatusSnapshotSchema,
+	SupervisorUpdateChannel as ProtoSupervisorUpdateChannel,
+	SupervisorUpdateMode as ProtoSupervisorUpdateMode,
 	SystemHealthSnapshotSchema,
 	TemperatureHealthSnapshotSchema,
 	CpuHealthSnapshotSchema,
@@ -267,6 +274,7 @@ import type {
 	CameraCatalogInfo,
 	CameraStreamProbeResult,
 	CameraListItem,
+	CameraLoginProbeResult,
 	CameraOnboardingDefaults,
 	ConfigurationApplyResult,
 	ConfigurationPlan,
@@ -279,7 +287,11 @@ import type {
 	SanitizedConfig,
 	ServerHealthResponse,
 	SettingsConfigUpdate,
-	SettingsConfigUpdateResponse
+	SettingsConfigUpdateResponse,
+	SupervisorUpdateChannel,
+	SupervisorUpdateMode,
+	SupervisorUpdateStatus,
+	UpdateCheckResult
 } from '../../src/lib/types';
 import type {
 	NotificationHistoryGroup,
@@ -422,6 +434,7 @@ export type ControlRequests = {
 	manufacturer: ManufacturerControlRequest[];
 	loggingFilters: string[];
 	restarts: number;
+	updateChecks: Array<'release' | 'main' | 'default'>;
 	accessKeyReveals: number;
 	accessKeyRotations: number;
 	accessCredentialCreates: number;
@@ -455,6 +468,7 @@ export type ControlRequests = {
 	maxConcurrentEventMedia: number;
 	exportJobs: ExportControlRequest[];
 	streamProbes: Array<{ ip: string; onvifPort: number | null }>;
+	loginProbes: string[];
 	notificationActions: string[];
 	cloudNotificationActions: string[];
 	mqttUpdates: MqttSettingsUpdate[];
@@ -496,6 +510,9 @@ export type MockControlPeerOptions = {
 	cameraCatalogSearchResults?: readonly CameraCatalogCamera[];
 	streamProbeResult?: Partial<CameraStreamProbeResult>;
 	streamProbeGate?: Promise<void>;
+	loginProbeResult?: Partial<CameraLoginProbeResult>;
+	loginProbeError?: string;
+	loginProbeGate?: Promise<void>;
 	onboardingDefaults?: CameraOnboardingDefaults;
 	discoveryGate?: Promise<void>;
 	cameraUpdateResult?: CameraSettingsUpdateResponse;
@@ -519,6 +536,7 @@ export type MockControlPeerOptions = {
 	runtimeUpdateResult?: SettingsConfigUpdateResponse;
 	runtimeUpdateError?: string;
 	runtimeUpdateGate?: Promise<void>;
+	updateCheckResult?: Partial<UpdateCheckResult>;
 	mqttIntegration?: MqttIntegration;
 	mqttIntegrationSequence?: readonly MqttIntegration[];
 	mqttUpdateResult?: MqttIntegration;
@@ -639,7 +657,11 @@ function encodedOk(requestId: bigint, result?: Ok['result']): number[] {
 	return Array.from(toBinary(ControlEnvelopeSchema, response));
 }
 
-function encodedError(requestId: bigint, message: string): number[] {
+function encodedError(
+	requestId: bigint,
+	message: string,
+	code: ErrorCode = ErrorCode.INVALID_REQUEST
+): number[] {
 	const response = create(ControlEnvelopeSchema, {
 		message: {
 			case: 'response',
@@ -647,7 +669,7 @@ function encodedError(requestId: bigint, message: string): number[] {
 				requestId,
 				result: {
 					case: 'error',
-					value: create(ErrorSchema, { code: ErrorCode.INVALID_REQUEST, message })
+					value: create(ErrorSchema, { code, message })
 				}
 			})
 		}
@@ -1223,6 +1245,7 @@ export async function mockControlPeer(
 		manufacturer: [],
 		loggingFilters: [],
 		restarts: 0,
+		updateChecks: [],
 		accessKeyReveals: 0,
 		accessKeyRotations: 0,
 		accessCredentialCreates: 0,
@@ -1235,6 +1258,7 @@ export async function mockControlPeer(
 		discoveryPolls: 0,
 		catalogSearches: [],
 		streamProbes: [],
+		loginProbes: [],
 		cameraUpdates: [],
 		removedCameraIps: [],
 		removedCameras: [],
@@ -3244,6 +3268,42 @@ export async function mockControlPeer(
 		}
 		if (
 			request.command.case === 'serverCommand' &&
+			request.command.value.action.case === 'checkForUpdates'
+		) {
+			const requestedChannel = request.command.value.action.value.channel;
+			requests.updateChecks.push(
+				requestedChannel === ProtoSupervisorUpdateChannel.RELEASE
+					? 'release'
+					: requestedChannel === ProtoSupervisorUpdateChannel.MAIN
+						? 'main'
+						: 'default'
+			);
+			const result = options.updateCheckResult;
+			const channel =
+				result?.channel === 'main' || requestedChannel === ProtoSupervisorUpdateChannel.MAIN
+					? ProtoSupervisorUpdateChannel.MAIN
+					: ProtoSupervisorUpdateChannel.RELEASE;
+			const supervisor = result?.supervisor ?? options.health?.system?.supervisor ?? undefined;
+			return encodedOk(request.requestId, {
+				case: 'checkForUpdatesResult',
+				value: create(CheckForUpdatesResultSchema, {
+					channel,
+					currentVersion: result?.current_version ?? options.health?.version ?? '0.4.1-test',
+					notModified: result?.not_modified ?? false,
+					compatibleTag: result?.compatible_tag ?? undefined,
+					compatibleVersion: result?.compatible_version ?? undefined,
+					signedManifestAvailable: result?.signed_manifest_available ?? true,
+					standaloneBinaryAvailable: result?.standalone_binary_available ?? true,
+					newerMajorVersion: result?.newer_major_version ?? undefined,
+					requiresFreshInstall: result?.requires_fresh_install ?? false,
+					checkedAtUnixMs: fixtureBigInt(result?.checked_at_unix_ms ?? 1_750_000_000_000),
+					updateAvailable: result?.update_available ?? false,
+					supervisor: supervisor ? protoSupervisorStatus(supervisor) : undefined
+				})
+			});
+		}
+		if (
+			request.command.case === 'serverCommand' &&
 			request.command.value.action.case === 'getAccessKey'
 		) {
 			requests.accessKeyReveals += 1;
@@ -3373,6 +3433,62 @@ export async function mockControlPeer(
 					cameras: (options.cameraCatalogSearchResults ?? []).map((camera) =>
 						protoCameraCatalogCamera(cameraCatalogCameraForSearch(camera, search.ip))
 					)
+				})
+			});
+		}
+		if (
+			request.command.case === 'cameraConfigurationCommand' &&
+			request.command.value.action.case === 'probeLogin'
+		) {
+			const sourceId = request.command.value.action.value.sourceId;
+			requests.loginProbes.push(sourceId);
+			await options.loginProbeGate;
+			if (options.accessRole === 'user') {
+				return encodedError(
+					request.requestId,
+					'camera login probe requires administrator access',
+					ErrorCode.REJECTED
+				);
+			}
+			if (options.loginProbeError) {
+				return encodedError(request.requestId, options.loginProbeError);
+			}
+			const override = options.loginProbeResult;
+			const ok = override?.ok ?? true;
+			const method =
+				override?.method === 'reolink'
+					? CameraLoginProbeMethod.REOLINK
+					: override?.method === 'rtsp'
+						? CameraLoginProbeMethod.RTSP
+						: override?.method === 'unknown'
+							? CameraLoginProbeMethod.UNSPECIFIED
+							: CameraLoginProbeMethod.ONVIF;
+			const failureKind = ok
+				? CameraLoginProbeFailureKind.UNSPECIFIED
+				: override?.failure_kind === 'auth_failed'
+					? CameraLoginProbeFailureKind.AUTH_FAILED
+					: override?.failure_kind === 'lockout_or_rate_limited'
+						? CameraLoginProbeFailureKind.LOCKOUT_OR_RATE_LIMITED
+						: override?.failure_kind === 'timeout'
+							? CameraLoginProbeFailureKind.TIMEOUT
+							: override?.failure_kind === 'tls_error'
+								? CameraLoginProbeFailureKind.TLS_ERROR
+								: override?.failure_kind === 'credentials_missing'
+									? CameraLoginProbeFailureKind.CREDENTIALS_MISSING
+									: CameraLoginProbeFailureKind.UNREACHABLE;
+			return encodedOk(request.requestId, {
+				case: 'cameraLoginProbeResult',
+				value: create(CameraLoginProbeResultSchema, {
+					sourceId: override?.source_id ?? sourceId,
+					ok,
+					method,
+					failureKind,
+					summary:
+						override?.summary ??
+						(ok
+							? 'Saved ONVIF credentials authenticated successfully.'
+							: 'Saved credentials were rejected by the camera.'),
+					elapsedMs: BigInt(override?.elapsed_ms ?? 45)
 				})
 			});
 		}
@@ -4345,7 +4461,11 @@ function protoHealthSnapshot(health: HealthFixture) {
 					maxCelsius: temperature.max_celsius ?? undefined,
 					criticalCelsius: temperature.critical_celsius ?? undefined
 				})
-			)
+			),
+			timezoneName: system.timezone_name ?? undefined,
+			timezoneOffsetSeconds: system.timezone_offset_seconds ?? undefined,
+			configFilePath: system.config_file_path ?? undefined,
+			supervisor: system.supervisor ? protoSupervisorStatus(system.supervisor) : undefined
 		}),
 		storage: create(StorageHealthSnapshotSchema, {
 			mediumTermPath: storage.medium_term_path ?? '',
@@ -4663,6 +4783,43 @@ function protoHealthSnapshot(health: HealthFixture) {
 				message: issue.message ?? ''
 			})
 		)
+	});
+}
+
+function protoSupervisorChannel(
+	channel: SupervisorUpdateChannel | null | undefined
+): ProtoSupervisorUpdateChannel {
+	switch (channel) {
+		case 'release':
+			return ProtoSupervisorUpdateChannel.RELEASE;
+		case 'main':
+			return ProtoSupervisorUpdateChannel.MAIN;
+		case 'local':
+			return ProtoSupervisorUpdateChannel.LOCAL;
+		default:
+			return ProtoSupervisorUpdateChannel.UNSPECIFIED;
+	}
+}
+
+function protoSupervisorMode(mode: SupervisorUpdateMode | undefined): ProtoSupervisorUpdateMode {
+	return mode === 'auto' ? ProtoSupervisorUpdateMode.AUTO : ProtoSupervisorUpdateMode.NOTIFY;
+}
+
+function protoSupervisorStatus(status: DeepPartial<SupervisorUpdateStatus>) {
+	return create(SupervisorStatusSnapshotSchema, {
+		supervised: status.supervised ?? false,
+		activeChannel: protoSupervisorChannel(status.active_channel),
+		configuredChannel: protoSupervisorChannel(status.configured_channel),
+		updateMode: protoSupervisorMode(status.update_mode),
+		updateCheckSupported: status.update_check_supported ?? false,
+		updateCheckUnavailableReason: status.update_check_unavailable_reason ?? undefined,
+		runningSlot: status.running_slot ?? undefined,
+		runningVersion: status.running_version ?? undefined,
+		pendingSlot: status.pending_slot ?? undefined,
+		pendingVersion: status.pending_version ?? undefined,
+		lastCheckedUnixMs: optionalFixtureBigInt(status.last_checked_unix_ms),
+		allowLocal: status.allow_local ?? false,
+		statusDetail: status.status_detail ?? undefined
 	});
 }
 

@@ -4,8 +4,10 @@
 	import { useCapabilityState } from '$lib/capability-context';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
 	import type { CameraDiagnosisEvidence } from '$lib/health-presentation';
+	import type { CameraLoginProbeResult } from '$lib/types';
 	import { isBatterySleeping } from '$lib/peek-camera';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
+	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import SunIcon from '@lucide/svelte/icons/sun';
 
@@ -13,20 +15,30 @@
 		evidence: CameraDiagnosisEvidence;
 		generatedAtMs: number;
 		updatingTransport?: boolean;
+		probingLogin?: boolean;
+		loginProbeResult?: CameraLoginProbeResult | null;
+		loginProbeError?: string | null;
+		loginProbeAllowed?: boolean;
 		statusMessage?: string | null;
 		errorMessage?: string | null;
 		actionFixed?: boolean;
 		onswitchtotcp?: () => void | Promise<void>;
+		ontestlogin?: () => void | Promise<void>;
 	};
 
 	let {
 		evidence,
 		generatedAtMs,
 		updatingTransport = false,
+		probingLogin = false,
+		loginProbeResult = null,
+		loginProbeError = null,
+		loginProbeAllowed = true,
 		statusMessage = null,
 		errorMessage = null,
 		actionFixed = true,
-		onswitchtotcp
+		onswitchtotcp,
+		ontestlogin
 	}: Props = $props();
 	const capabilities = useCapabilityState();
 
@@ -270,7 +282,7 @@
 			</div>
 		</div>
 	{:else}
-		<div class="flex h-[660px] shrink-0 flex-col gap-[14px] p-4">
+		<div class="flex min-h-[660px] shrink-0 flex-col gap-[14px] p-4">
 			<div class="flex h-[88px] shrink-0 flex-col gap-1.5">
 				<p
 					class="font-mono text-2xs leading-3 tracking-[0.08em] {sleepingMode
@@ -325,17 +337,54 @@
 						</p>
 					</div>
 				</li>
-				<li class="flex h-[74px] shrink-0 gap-3 rounded-sm bg-surface p-3">
-					<span
-						class="grid size-6 shrink-0 place-items-center rounded-full bg-primary font-mono text-xs leading-[14px] text-on-primary"
-						>2</span
-					>
-					<div class="flex flex-col gap-0.5">
-						<h3 class="text-sm leading-4 font-semibold">Test the configured login</h3>
-						<p class="text-xs-plus leading-4 text-text-muted">
-							Credential probe unavailable; secrets remain write-only.
-						</p>
+				<li class="flex min-h-[74px] shrink-0 flex-col gap-2 rounded-sm bg-surface p-3">
+					<div class="flex items-start gap-3">
+						<span
+							class="grid size-6 shrink-0 place-items-center rounded-full bg-primary font-mono text-xs leading-[14px] text-on-primary"
+							>2</span
+						>
+						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+							<h3 class="text-sm leading-4 font-semibold">Test the configured login</h3>
+							<p class="text-xs-plus leading-4 text-text-muted">
+								{loginProbeAllowed
+									? 'Checks saved credentials without exposing secrets.'
+									: 'Administrator role required to test saved credentials.'}
+							</p>
+						</div>
+						<button
+							type="button"
+							class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-transparent bg-primary px-2.5 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:border-hairline-strong disabled:bg-raised disabled:text-text-faint disabled:opacity-100"
+							disabled={probingLogin || !loginProbeAllowed || ontestlogin === undefined}
+							onclick={() => void ontestlogin?.()}
+						>
+							<KeyRoundIcon class="size-3.5" />
+							{probingLogin ? 'Testing' : loginProbeAllowed ? 'Test login' : 'Admin required'}
+						</button>
 					</div>
+					{#if loginProbeError}
+						<p
+							class="rounded-sm border border-live/40 bg-live/5 px-2.5 py-1.5 text-xs text-live-text"
+							role="alert"
+							data-login-probe-result="error"
+						>
+							{loginProbeError}
+						</p>
+					{:else if loginProbeResult}
+						<p
+							class="rounded-sm border px-2.5 py-1.5 text-xs {loginProbeResult.ok
+								? 'border-healthy/40 bg-healthy/10 text-healthy'
+								: 'border-live/40 bg-live/5 text-live-text'}"
+							role={loginProbeResult.ok ? 'status' : 'alert'}
+							data-login-probe-result={loginProbeResult.ok ? 'ok' : 'failed'}
+						>
+							<span class="font-mono uppercase">
+								{loginProbeResult.ok
+									? `${loginProbeResult.method} OK`
+									: (loginProbeResult.failure_kind ?? 'failed')}
+							</span>
+							· {loginProbeResult.summary}
+						</p>
+					{/if}
 				</li>
 				<li class="flex h-[58px] shrink-0 gap-3 rounded-sm bg-surface p-3">
 					<span

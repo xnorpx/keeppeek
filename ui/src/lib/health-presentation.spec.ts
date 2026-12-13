@@ -101,7 +101,7 @@ describe('health presentation', () => {
 			errors: 1,
 			recordingGapStartMs: null,
 			retryEvidence: null,
-			credentialProbeAvailable: false,
+			credentialProbeAvailable: true,
 			canSuggestTcp: true,
 			reportingNormally: 1,
 			otherUnhealthyCameras: 1

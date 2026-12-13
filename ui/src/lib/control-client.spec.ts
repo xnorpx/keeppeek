@@ -16,6 +16,9 @@ import {
 	CameraCatalogSearchResultSchema,
 	CameraCatalogStreamHintsSchema,
 	CameraCatalogStreamSchema,
+	CameraLoginProbeFailureKind,
+	CameraLoginProbeMethod,
+	CameraLoginProbeResultSchema,
 	CameraStreamProbeResultSchema,
 	CameraStreamVerificationSchema,
 	CameraDeviceCapabilitiesSchema,
@@ -1455,125 +1458,139 @@ class FakeDataChannel {
 																				})
 																			}
 																		: command.case === 'cameraConfigurationCommand' &&
-																			  command.value.action.case === 'update'
-																			? (() => {
-																					const update = command.value.action.value;
-																					if (
-																						update.username !== undefined ||
-																						update.password !== undefined
-																					) {
-																						throw new Error(
-																							'omitted credentials must remain absent'
-																						);
-																					}
-																					if (update.mainRtspUrl?.value.case !== 'clear') {
-																						throw new Error('null RTSP URL must encode as clear');
-																					}
-																					if (
-																						update.expectedConfigurationRevision !==
-																						'camera-revision-7'
-																					) {
-																						throw new Error(
-																							'camera update must include the current revision'
-																						);
-																					}
-																					return {
-																						case: 'cameraConfigurationResult' as const,
-																						value: create(CameraConfigurationResultSchema, {
-																							camera: create(CameraSettingsSchema, {
-																								id: update.ip,
-																								ip: update.ip,
-																								displayName:
-																									update.displayName?.value.case === 'set'
-																										? update.displayName.value.value
-																										: undefined,
-																								usernameConfigured: true,
-																								passwordConfigured: true,
-																								backend: update.backend,
-																								transport: update.transport
-																							}),
-																							restartRequired: true,
-																							configurationRevision: 'camera-revision-8'
-																						})
-																					};
-																				})()
+																			  command.value.action.case === 'probeLogin'
+																			? {
+																					case: 'cameraLoginProbeResult' as const,
+																					value: create(CameraLoginProbeResultSchema, {
+																						sourceId: command.value.action.value.sourceId,
+																						ok: false,
+																						method: CameraLoginProbeMethod.REOLINK,
+																						failureKind: CameraLoginProbeFailureKind.AUTH_FAILED,
+																						summary:
+																							'Saved credentials were rejected by the Reolink camera.',
+																						elapsedMs: 37n
+																					})
+																				}
 																			: command.case === 'cameraConfigurationCommand' &&
-																				  command.value.action.case === 'remove'
+																				  command.value.action.case === 'update'
 																				? (() => {
+																						const update = command.value.action.value;
 																						if (
-																							command.value.action.value
-																								.expectedConfigurationRevision !==
+																							update.username !== undefined ||
+																							update.password !== undefined
+																						) {
+																							throw new Error(
+																								'omitted credentials must remain absent'
+																							);
+																						}
+																						if (update.mainRtspUrl?.value.case !== 'clear') {
+																							throw new Error('null RTSP URL must encode as clear');
+																						}
+																						if (
+																							update.expectedConfigurationRevision !==
 																							'camera-revision-7'
 																						) {
 																							throw new Error(
-																								'camera removal must include the current revision'
+																								'camera update must include the current revision'
 																							);
 																						}
 																						return {
 																							case: 'cameraConfigurationResult' as const,
 																							value: create(CameraConfigurationResultSchema, {
-																								removed: true,
+																								camera: create(CameraSettingsSchema, {
+																									id: update.ip,
+																									ip: update.ip,
+																									displayName:
+																										update.displayName?.value.case === 'set'
+																											? update.displayName.value.value
+																											: undefined,
+																									usernameConfigured: true,
+																									passwordConfigured: true,
+																									backend: update.backend,
+																									transport: update.transport
+																								}),
+																								restartRequired: true,
 																								configurationRevision: 'camera-revision-8'
 																							})
 																						};
 																					})()
-																				: command.case === 'runtimeConfigurationCommand' &&
-																					  command.value.action.case === 'get'
-																					? {
-																							case: 'runtimeConfigurationResult' as const,
-																							value: create(RuntimeConfigurationResultSchema, {
-																								config: create(
-																									SanitizedRuntimeConfigurationSchema,
-																									{
-																										host: '0.0.0.0',
-																										port: 3000,
-																										storage: create(
-																											RuntimeStorageConfigurationSchema,
-																											{
-																												mediumTermPath: '/recordings/medium',
-																												longTermPath: '/recordings/long',
-																												recordingCatalogPath:
-																													'/metadata/recordings.db',
-																												eventThumbnailPath: '/metadata/thumbnails'
-																											}
-																										),
-																										cameraCount: 1n,
-																										recordingEstimate: create(
-																											RecordingCapacityEstimateSchema
-																										)
-																									}
-																								)
-																							})
-																						}
+																				: command.case === 'cameraConfigurationCommand' &&
+																					  command.value.action.case === 'remove'
+																					? (() => {
+																							if (
+																								command.value.action.value
+																									.expectedConfigurationRevision !==
+																								'camera-revision-7'
+																							) {
+																								throw new Error(
+																									'camera removal must include the current revision'
+																								);
+																							}
+																							return {
+																								case: 'cameraConfigurationResult' as const,
+																								value: create(CameraConfigurationResultSchema, {
+																									removed: true,
+																									configurationRevision: 'camera-revision-8'
+																								})
+																							};
+																						})()
 																					: command.case === 'runtimeConfigurationCommand' &&
-																						  command.value.action.case === 'update'
+																						  command.value.action.case === 'get'
 																						? {
 																								case: 'runtimeConfigurationResult' as const,
 																								value: create(RuntimeConfigurationResultSchema, {
 																									config: create(
 																										SanitizedRuntimeConfigurationSchema,
 																										{
-																											host: command.value.action.value.host,
-																											port: command.value.action.value.port,
-																											storage: command.value.action.value.storage,
-																											cameraCount: 2n,
-																											recordingEstimate: create(
-																												RecordingCapacityEstimateSchema,
+																											host: '0.0.0.0',
+																											port: 3000,
+																											storage: create(
+																												RuntimeStorageConfigurationSchema,
 																												{
-																													estimatedBitrateBps: 8_000_000n,
-																													bytesPerDay: 86_400_000_000n,
-																													knownStreams: 2n,
-																													estimatedRetentionDays: 2.5
+																													mediumTermPath: '/recordings/medium',
+																													longTermPath: '/recordings/long',
+																													recordingCatalogPath:
+																														'/metadata/recordings.db',
+																													eventThumbnailPath: '/metadata/thumbnails'
 																												}
+																											),
+																											cameraCount: 1n,
+																											recordingEstimate: create(
+																												RecordingCapacityEstimateSchema
 																											)
 																										}
-																									),
-																									restartRequired: true
+																									)
 																								})
 																							}
-																						: (() => {
-																								throw new Error('unexpected control command');
-																							})();
+																						: command.case === 'runtimeConfigurationCommand' &&
+																							  command.value.action.case === 'update'
+																							? {
+																									case: 'runtimeConfigurationResult' as const,
+																									value: create(RuntimeConfigurationResultSchema, {
+																										config: create(
+																											SanitizedRuntimeConfigurationSchema,
+																											{
+																												host: command.value.action.value.host,
+																												port: command.value.action.value.port,
+																												storage: command.value.action.value.storage,
+																												cameraCount: 2n,
+																												recordingEstimate: create(
+																													RecordingCapacityEstimateSchema,
+																													{
+																														estimatedBitrateBps: 8_000_000n,
+																														bytesPerDay: 86_400_000_000n,
+																														knownStreams: 2n,
+																														estimatedRetentionDays: 2.5
+																													}
+																												)
+																											}
+																										),
+																										restartRequired: true
+																									})
+																								}
+																							: (() => {
+																									throw new Error('unexpected control command');
+																								})();
 		const response = create(ControlEnvelopeSchema, {
 			message: {
 				case: 'response',
@@ -3398,6 +3415,14 @@ describe('ControlClient', () => {
 				}
 			],
 			onvif_error: null
+		});
+		await expect(client.probeCameraLogin('front-door')).resolves.toEqual({
+			source_id: 'front-door',
+			ok: false,
+			method: 'reolink',
+			failure_kind: 'auth_failed',
+			summary: 'Saved credentials were rejected by the Reolink camera.',
+			elapsed_ms: 37
 		});
 		await expect(client.getCameraSettings()).resolves.toEqual([
 			{

@@ -286,13 +286,34 @@ fn parse_dev_info(body: &str) -> (Option<String>, Option<String>) {
     (None, None)
 }
 
-const fn classify_ureq_error(error: &ureq::Error) -> &'static str {
+fn classify_ureq_error(error: &ureq::Error) -> &'static str {
     match error {
         ureq::Error::Timeout(_) => "timeout",
         ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => "connection_failed",
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) | ureq::Error::TlsRequired => "tls",
         ureq::Error::StatusCode(_) => "http_status",
         ureq::Error::RedirectFailed | ureq::Error::TooManyRedirects => "redirect",
         ureq::Error::Protocol(_) => "protocol",
+        ureq::Error::Io(io_err) if io_err.kind() == std::io::ErrorKind::TimedOut => "timeout",
+        ureq::Error::Io(io_err) => {
+            let msg = io_err.to_string().to_ascii_lowercase();
+            if msg.contains("tls")
+                || msg.contains("ssl")
+                || msg.contains("certificate")
+                || msg.contains("handshake")
+                || msg.contains("schannel")
+                || msg.contains("sec_e_")
+                || msg.contains("token supplied to the function is invalid")
+                || msg.contains("wrong version number")
+                || msg.contains("record layer")
+                || msg.contains("unknown protocol")
+                || msg.contains("bad record")
+            {
+                "tls"
+            } else {
+                "transport"
+            }
+        }
         _ => "transport",
     }
 }
@@ -845,13 +866,16 @@ impl ReolinkClient {
             .header("Content-Type", "application/json")
             .send(body.to_string())
             .map_err(|error| {
+                let reason = classify_ureq_error(&error);
                 tracing::debug!(
                     ip = %self.ip,
                     cmd,
-                    reason = classify_ureq_error(&error),
+                    reason,
                     "Reolink HTTP API transport failed"
                 );
-                ReolinkHttpError::Transport(anyhow::anyhow!("{cmd} camera request failed"))
+                ReolinkHttpError::Transport(anyhow::anyhow!(
+                    "{cmd} camera request failed: {reason}"
+                ))
             })?;
         let status = response.status();
         if !status.is_success() {

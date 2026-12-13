@@ -1,16 +1,21 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { mcpAccessCapability } from '$lib/control-client-mcp-access';
 	import { useControlClient } from '$lib/control-context';
-	import { integrationsEvidence } from '$lib/integrations';
+	import {
+		homeAssistantCardYaml,
+		integrationsEvidence,
+		prometheusScrapeConfigYaml
+	} from '$lib/integrations';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
-	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
+	import CheckIcon from '@lucide/svelte/icons/check';
+	import CopyIcon from '@lucide/svelte/icons/copy';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import HomeIcon from '@lucide/svelte/icons/house';
-	import RadioTowerIcon from '@lucide/svelte/icons/radio-tower';
-	import WebhookIcon from '@lucide/svelte/icons/webhook';
 	import HomeKitIntegrationPanel from './HomeKitIntegrationPanel.svelte';
+	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 	import McpAccessPanel from './McpAccessPanel.svelte';
 	import MqttIntegrationPanel from './MqttIntegrationPanel.svelte';
 
@@ -21,12 +26,49 @@
 	let mcpAccessAvailable = $derived(administrator && capabilities.supports(mcpAccessCapability));
 	const evidence = integrationsEvidence();
 	const metricsEndpoint = '/metrics';
-	const icons = {
-		'home-assistant': HomeIcon,
-		'mqtt-forwarder': RadioTowerIcon,
-		webhooks: WebhookIcon,
-		prometheus: ActivityIcon
-	} as const;
+	const visibleIntegrations = evidence.integrations.filter(
+		(integration) => integration.id !== 'webhooks'
+	);
+	const homeAssistant = evidence.integrations.find(
+		(integration) => integration.id === 'home-assistant'
+	)!;
+	const prometheus = evidence.integrations.find((integration) => integration.id === 'prometheus')!;
+
+	let cardOrigin = $state('https://keeppeek.example.net');
+	let scrapeHost = $state('localhost:3000');
+	let scrapeScheme = $state<'http' | 'https'>('http');
+	let copiedSnippet = $state<'home-assistant' | 'prometheus' | null>(null);
+	let copyError = $state<string | null>(null);
+	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+	let homeAssistantYaml = $derived(homeAssistantCardYaml(cardOrigin));
+	let prometheusYaml = $derived(prometheusScrapeConfigYaml(scrapeHost, scrapeScheme));
+
+	onMount(() => {
+		cardOrigin = window.location.origin;
+		scrapeHost = window.location.host;
+		scrapeScheme = window.location.protocol === 'https:' ? 'https' : 'http';
+		return () => {
+			if (copyResetTimer !== null) {
+				clearTimeout(copyResetTimer);
+			}
+		};
+	});
+
+	async function copySnippet(kind: 'home-assistant' | 'prometheus', text: string): Promise<void> {
+		copyError = null;
+		try {
+			await navigator.clipboard.writeText(text);
+			copiedSnippet = kind;
+			if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+			copyResetTimer = setTimeout(() => {
+				copiedSnippet = null;
+				copyResetTimer = null;
+			}, 2_000);
+		} catch {
+			copyError = 'Clipboard access is unavailable.';
+		}
+	}
 </script>
 
 <section
@@ -41,8 +83,8 @@
 				Everything has an explicit egress boundary
 			</h2>
 			<p class="mt-1 text-sm leading-6 text-text-muted">
-				MQTT forwarding has a durable runtime and explicit broker health. Other integration states
-				remain unavailable until their own contracts are implemented.
+				Home Assistant connects directly from the browser, MQTT 5 forwards committed events, and
+				Prometheus scrapes <code class="font-mono text-xs">/metrics</code>.
 			</p>
 		</div>
 		<span
@@ -57,72 +99,181 @@
 			<McpAccessPanel controller={controlClient.mcpAccess} />
 		{/if}
 		<HomeKitIntegrationPanel {administrator} />
-		{#each evidence.integrations as integration (integration.id)}
+		{#each visibleIntegrations as integration (integration.id)}
 			{#if integration.id === 'mqtt-forwarder'}
 				<MqttIntegrationPanel />
-			{:else}
-				{@const Icon = icons[integration.id]}
-				<article class="grid gap-4 p-5 lg:grid-cols-[17rem_minmax(0,1fr)_17rem] lg:items-start">
-					<div>
+			{:else if integration.id === 'home-assistant'}
+				<article
+					data-integration-panel="home-assistant"
+					class="grid gap-5 p-5 lg:grid-cols-[17rem_minmax(0,1fr)_22rem] lg:items-start"
+				>
+					<div class="min-w-0">
 						<div class="flex items-center gap-2">
 							<span
-								class="grid size-8 place-items-center rounded-sm border border-hairline bg-raised text-primary-soft"
+								class="grid size-8 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-primary-soft"
 							>
-								<Icon class="size-4" />
+								<HomeIcon class="size-4" />
 							</span>
-							<div>
-								<h3 class="text-base font-semibold">{integration.label}</h3>
-								<p class="font-mono text-2xs tracking-caps text-text-faint">
-									RUNTIME UNAVAILABLE
+							<div class="min-w-0">
+								<h3 class="text-base font-semibold">{homeAssistant.label}</h3>
+								<p class="flex items-center gap-1.5 font-mono text-2xs tracking-caps text-healthy">
+									<span class="size-1.5 rounded-full bg-healthy"></span> CARD PACKAGE SHIPPED
 								</p>
 							</div>
 						</div>
-						<button
-							type="button"
-							class="mt-3 h-8 rounded-sm border border-hairline bg-raised px-3 text-xs text-text-muted disabled:cursor-not-allowed"
-							disabled
+						<p class="mt-3 text-xs leading-5 text-text-muted">
+							Direct browser-to-KeepPeek Lovelace card (<code class="font-mono text-foreground"
+								>custom:keeppeek-card</code
+							>). No server-side Home Assistant card registry is stored.
+						</p>
+						<div class="mt-3 flex flex-wrap gap-2">
+							<button
+								type="button"
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium text-foreground hover:bg-surface md:h-8 md:min-h-0"
+								onclick={() => void copySnippet('home-assistant', homeAssistantYaml)}
+							>
+								{#if copiedSnippet === 'home-assistant'}
+									<CheckIcon class="size-3.5 text-healthy" /> Copied card YAML
+								{:else}
+									<CopyIcon class="size-3.5" /> Copy card YAML
+								{/if}
+							</button>
+							<a
+								href="#access"
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-surface px-3 text-xs font-medium text-foreground hover:bg-raised md:h-8 md:min-h-0"
+							>
+								<KeyRoundIcon class="size-3.5" /> Access credentials
+							</a>
+						</div>
+					</div>
+
+					<div class="min-w-0 space-y-3">
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint">ARCHITECTURE & EGRESS</p>
+							<p class="mt-1 text-sm text-foreground">{homeAssistant.architecture}</p>
+							<p class="mt-1 text-xs leading-5 text-text-muted">{homeAssistant.egress}</p>
+						</div>
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint">
+								LOVELACE RESOURCE SETUP
+							</p>
+							<p class="mt-1 text-xs leading-5 text-text-muted">
+								Install via HACS (<code class="font-mono text-foreground"
+									>/hacsfiles/keeppeek/keeppeek.js</code
+								>) or copy <code class="font-mono text-foreground">keeppeek.js</code> into Home
+								Assistant <code class="font-mono text-foreground">www/</code> and register
+								<code class="font-mono text-foreground">/local/keeppeek.js</code> as a
+								<strong>JavaScript module</strong> resource (manifest:
+								<code class="font-mono text-foreground">keeppeek-card.json</code>).
+							</p>
+						</div>
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint"> SERVER PREREQUISITES </p>
+							<ul class="mt-1 space-y-1 text-xs leading-5 text-text-muted">
+								{#each homeAssistant.prerequisites as prerequisite (prerequisite)}
+									<li class="flex gap-2">
+										<span aria-hidden="true">·</span><span>{prerequisite}</span>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					</div>
+
+					<div class="min-w-0 space-y-2 rounded-sm border border-hairline bg-raised p-3">
+						<p class="font-mono text-2xs tracking-caps text-text-faint">DASHBOARD CARD YAML</p>
+						<pre
+							class="overflow-x-auto rounded-xs border border-hairline bg-background p-2.5 font-mono text-xs leading-5 text-foreground"
+							><code>{homeAssistantYaml}</code></pre
 						>
-							Configuration unavailable
-						</button>
+						<p class="text-2xs leading-4 text-text-faint">
+							Keep a dedicated User token in Home Assistant <code>secrets.yaml</code>.
+						</p>
 					</div>
-
-					<div class="space-y-3">
-						<div>
-							<p class="font-mono text-2xs tracking-caps text-text-faint">ARCHITECTURE</p>
-							<p class="mt-1 text-sm text-foreground">{integration.architecture}</p>
-						</div>
-						<div>
-							<p class="font-mono text-2xs tracking-caps text-text-faint">WHAT WOULD LEAVE</p>
-							<p class="mt-1 text-xs leading-5 text-text-muted">{integration.egress}</p>
-						</div>
-						{#if integration.implementedEndpoint}
-							<div>
-								<p class="font-mono text-2xs tracking-caps text-text-faint">
-									IMPLEMENTED ENDPOINT
-								</p>
-								<p class="mt-1 font-mono text-xs text-foreground">
-									{integration.implementedEndpoint}
+				</article>
+			{:else if integration.id === 'prometheus'}
+				<article
+					data-integration-panel="prometheus"
+					class="grid gap-5 p-5 lg:grid-cols-[17rem_minmax(0,1fr)_22rem] lg:items-start"
+				>
+					<div class="min-w-0">
+						<div class="flex items-center gap-2">
+							<span
+								class="grid size-8 shrink-0 place-items-center rounded-sm border border-hairline bg-raised text-primary-soft"
+							>
+								<ActivityIcon class="size-4" />
+							</span>
+							<div class="min-w-0">
+								<h3 class="text-base font-semibold">{prometheus.label}</h3>
+								<p class="flex items-center gap-1.5 font-mono text-2xs tracking-caps text-healthy">
+									<span class="size-1.5 rounded-full bg-healthy"></span> AVAILABLE
 								</p>
 							</div>
-						{/if}
+						</div>
+						<p class="mt-3 text-xs leading-5 text-text-muted">
+							Live Prometheus text exposition on
+							<code class="font-mono text-foreground">{metricsEndpoint}</code>.
+						</p>
+						<div class="mt-3 flex flex-wrap gap-2">
+							<button
+								type="button"
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium text-foreground hover:bg-surface md:h-8 md:min-h-0"
+								onclick={() => void copySnippet('prometheus', prometheusYaml)}
+							>
+								{#if copiedSnippet === 'prometheus'}
+									<CheckIcon class="size-3.5 text-healthy" /> Copied scrape config
+								{:else}
+									<CopyIcon class="size-3.5" /> Copy scrape config
+								{/if}
+							</button>
+							<a
+								href={metricsEndpoint}
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-surface px-3 text-xs font-medium text-foreground hover:bg-raised md:h-8 md:min-h-0"
+							>
+								<ExternalLinkIcon class="size-3.5" /> Open /metrics
+							</a>
+						</div>
 					</div>
 
-					<div class="rounded-sm border border-activity/45 bg-activity/5 px-3 py-3">
-						<div class="flex items-center gap-2 font-mono text-2xs tracking-caps text-activity">
-							<CircleAlertIcon class="size-3.5" /> MISSING CONTRACTS
+					<div class="min-w-0 space-y-3">
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint">ARCHITECTURE & EGRESS</p>
+							<p class="mt-1 text-sm text-foreground">{prometheus.architecture}</p>
+							<p class="mt-1 text-xs leading-5 text-text-muted">{prometheus.egress}</p>
 						</div>
-						<ul class="mt-2 space-y-1 text-xs text-text-muted">
-							{#each integration.prerequisites as prerequisite (prerequisite)}
-								<li class="flex gap-2">
-									<span aria-hidden="true">·</span><span>{prerequisite}</span>
-								</li>
-							{/each}
-						</ul>
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint">AUTHENTICATION</p>
+							<p class="mt-1 text-xs leading-5 text-text-muted">
+								<code class="font-mono text-foreground">GET /metrics</code> requires
+								<strong>Administrator</strong> access (trusted local network or
+								<code class="font-mono text-foreground">Authorization: Bearer &lt;token&gt;</code>).
+							</p>
+						</div>
+						<div>
+							<p class="font-mono text-2xs tracking-caps text-text-faint">ENDPOINT</p>
+							<p class="mt-1 font-mono text-xs text-foreground">{metricsEndpoint}</p>
+						</div>
+					</div>
+
+					<div class="min-w-0 space-y-2 rounded-sm border border-hairline bg-raised p-3">
+						<p class="font-mono text-2xs tracking-caps text-text-faint">SCRAPE_CONFIGS YAML</p>
+						<pre
+							class="overflow-x-auto rounded-xs border border-hairline bg-background p-2.5 font-mono text-xs leading-5 text-foreground"
+							><code>{prometheusYaml}</code></pre
+						>
+						<p class="text-2xs leading-4 text-text-faint">
+							Omit <code>authorization</code> when Prometheus scrapes from a trusted local network.
+						</p>
 					</div>
 				</article>
 			{/if}
 		{/each}
 	</div>
+
+	{#if copyError}
+		<p class="border-t border-hairline px-5 py-2.5 text-xs text-destructive" role="alert">
+			{copyError}
+		</p>
+	{/if}
 
 	<footer
 		class="grid gap-4 border-t border-hairline bg-raised/40 px-5 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
@@ -132,8 +283,8 @@
 				AVAILABLE OPERATIONAL EVIDENCE
 			</p>
 			<p class="mt-1 text-xs leading-5 text-text-muted">
-				Server health, metrics, and redacted logs are implemented KeepPeek surfaces. They do not
-				prove that an external collector, broker, card, or webhook is configured.
+				Server health, Prometheus metrics, and redacted logs are live KeepPeek surfaces. They do not
+				prove that an external collector, broker, or dashboard card is configured.
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-2">

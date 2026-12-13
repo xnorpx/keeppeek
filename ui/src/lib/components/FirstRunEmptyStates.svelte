@@ -107,39 +107,34 @@
 			</a>
 		</section>
 
-		<section
-			data-empty-state="events"
-			class="flex flex-col rounded-md border border-hairline bg-surface sm:flex-row sm:items-center {paperFrame
-				? 'h-[116px] w-[708px] shrink-0 gap-5 p-[22px]'
-				: 'gap-4 p-5 sm:justify-between'}"
-		>
-			<div class={paperFrame ? 'flex w-[430px] shrink-0 flex-col gap-1.5' : 'max-w-sm'}>
-				<h2
-					class="flex items-center gap-2 font-semibold {paperFrame
-						? 'text-lg leading-[22px]'
-						: 'text-base'}"
-				>
-					{#if !paperFrame}<ScanLineIcon class="size-4" />{/if} Event source registry unavailable
-				</h2>
-				<p
-					class="text-text-muted {paperFrame ? 'text-[13px] leading-5' : 'mt-1 text-xs leading-5'}"
-				>
-					No event-source configuration API is available, so this is not presented as “no results.”
-				</p>
-			</div>
-			<div class="flex w-[212px] shrink-0 flex-col gap-2">
-				<span class="font-mono text-2xs leading-[14px] tracking-[0.1em] text-text-faint">
-					EVENT SOURCE REGISTRY UNAVAILABLE
-				</span>
-				<button
-					type="button"
-					class="h-8 self-start rounded-sm border border-hairline-strong bg-raised px-3 text-xs text-text-muted"
-					disabled
-					title="Event-source configuration is unavailable"
-				>
-					Registry unavailable
-				</button>
-			</div>
-		</section>
+		{#if paperFrame}
+			<section
+				data-empty-state="events"
+				class="flex h-[116px] w-[708px] shrink-0 flex-col gap-5 rounded-md border border-hairline bg-surface p-[22px] sm:flex-row sm:items-center"
+			>
+				<div class="flex w-[430px] shrink-0 flex-col gap-1.5">
+					<h2 class="flex items-center gap-2 text-lg leading-[22px] font-semibold">
+						Event source registry unavailable
+					</h2>
+					<p class="text-[13px] leading-5 text-text-muted">
+						No event-source configuration API is available, so this is not presented as “no
+						results.”
+					</p>
+				</div>
+				<div class="flex w-[212px] shrink-0 flex-col gap-2">
+					<span class="font-mono text-2xs leading-[14px] tracking-[0.1em] text-text-faint">
+						EVENT SOURCE REGISTRY UNAVAILABLE
+					</span>
+					<button
+						type="button"
+						class="h-8 self-start rounded-sm border border-hairline-strong bg-raised px-3 text-xs text-text-muted"
+						disabled
+						title="Event-source configuration is unavailable"
+					>
+						Registry unavailable
+					</button>
+				</div>
+			</section>
+		{/if}
 	{/if}
 </aside>
