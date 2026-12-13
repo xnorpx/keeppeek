@@ -52,8 +52,6 @@
 		...[
 			['Dashboards', 'dashboards'],
 			['Storage & retention', 'storage'],
-			['Event sources', 'event-sources'],
-			['Groups', 'groups'],
 			['Access & roles', 'access'],
 			['Integrations', 'integrations'],
 			['Notifications', 'notifications'],

@@ -38,7 +38,7 @@ test('redirects the retired Camera defaults bookmark to the Cameras fleet', asyn
 	await expect(page.getByText('No cameras configured.')).toBeVisible();
 });
 
-test('uses a searchable thirteen-section mobile administration index with focused owners', async ({
+test('uses a searchable eleven-section mobile administration index with focused owners', async ({
 	page
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -73,14 +73,12 @@ test('uses a searchable thirteen-section mobile administration index with focuse
 	await expect(
 		page.locator('[data-mobile-settings-header]').getByRole('heading', { name: 'More' })
 	).toBeVisible();
-	await expect(navigation.getByRole('link')).toHaveCount(13);
+	await expect(navigation.getByRole('link')).toHaveCount(11);
 	for (const label of [
 		'Dashboards',
 		'Runtime profiles',
 		'Storage & retention',
 		'Backup & restore',
-		'Event sources',
-		'Groups',
 		'Notifications',
 		'Access',
 		'Integrations',
@@ -91,6 +89,8 @@ test('uses a searchable thirteen-section mobile administration index with focuse
 	]) {
 		await expect(navigation.getByRole('link', { name: new RegExp(label) })).toBeVisible();
 	}
+	await expect(navigation.getByRole('link', { name: /Event sources/ })).toHaveCount(0);
+	await expect(navigation.getByRole('link', { name: /Groups/ })).toHaveCount(0);
 	await expect(index).toContainText('25 days');
 	await expect(index).toContainText(':3000');
 	await expect(index.getByText('—')).toHaveCount(0);
@@ -564,7 +564,8 @@ test('Board 13 shows measured storage evidence without presenting projected rete
 	await expect(section).toContainText('Actual oldest footage');
 	await expect(section.locator('time')).toHaveAttribute('datetime', '2026-08-01T00:00:00.000Z');
 	await expect(section).toContainText('23.5 days of indexed footage observed');
-	await expect(section).toContainText('Unavailable on this server version');
+	await expect(section).not.toContainText('Add offsite archive');
+	await expect(section).not.toContainText('Unavailable on this server version');
 	await expect(section.getByText('11 days', { exact: true })).toHaveCount(0);
 	await expect(section.getByText('OLDEST FOOTAGE ON DISK', { exact: true })).toHaveCount(0);
 

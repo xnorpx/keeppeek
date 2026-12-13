@@ -85,15 +85,18 @@ test('Board 21 verifies storage, names empty states, and opens camera onboarding
 	await expect(startRecorder).toBeEnabled();
 	await expect(startRecorder).toBeInViewport();
 	await expect(page.getByRole('heading', { name: 'No cameras yet' })).toBeVisible();
-	await expect(page.locator('[data-first-run-empty-states] [data-empty-state]')).toHaveCount(3);
+	await expect(page.locator('[data-first-run-empty-states] [data-empty-state]')).toHaveCount(2);
 	await expect(page.getByText('NO FOOTAGE YET')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Registry unavailable' })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Registry unavailable' })).toHaveCount(0);
 	expect(controls.storageProbePaths).toEqual(['/mnt/keeppeek']);
 	await expect(page.locator('[data-first-run-panel]')).not.toContainText(
 		'DETECTED FROM THIS MACHINE'
 	);
 	await expect(page.locator('[data-first-run-empty-states]')).not.toContainText(
 		'0 EVENT SOURCES REGISTERED'
+	);
+	await expect(page.locator('[data-first-run-empty-states]')).not.toContainText(
+		'Event source registry unavailable'
 	);
 	expect(writes).toEqual([]);
 

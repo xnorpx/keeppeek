@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { integrationsEvidence } from '$lib/integrations';
+import {
+	homeAssistantCardYaml,
+	integrationsEvidence,
+	prometheusScrapeConfigYaml
+} from '$lib/integrations';
 
 describe('integration evidence', () => {
-	it('exposes only the implemented MQTT configuration and health runtime', () => {
+	it('reports shipped runtimes for MQTT, Home Assistant direct card, and Prometheus /metrics', () => {
 		const evidence = integrationsEvidence();
 
 		expect(evidence.connectedCount).toBeNull();
@@ -13,17 +17,30 @@ describe('integration evidence', () => {
 		).toMatchObject({
 			configurationRuntime: 'available',
 			healthRuntime: 'available',
-			implementedEndpoint: '/integrations/mqtt'
+			implementedEndpoint: '/integrations/mqtt',
+			prerequisites: []
 		});
 		expect(
-			evidence.integrations
-				.filter((integration) => !['mqtt-forwarder', 'prometheus'].includes(integration.id))
-				.every(
-					(integration) =>
-						integration.configurationRuntime === 'unavailable' &&
-						integration.healthRuntime === 'unavailable'
-				)
-		).toBe(true);
+			evidence.integrations.find((integration) => integration.id === 'home-assistant')
+		).toMatchObject({
+			configurationRuntime: 'available',
+			healthRuntime: 'unavailable',
+			implementedEndpoint: '/create'
+		});
+		expect(
+			evidence.integrations.find((integration) => integration.id === 'prometheus')
+		).toMatchObject({
+			configurationRuntime: 'available',
+			healthRuntime: 'available',
+			implementedEndpoint: '/metrics',
+			prerequisites: []
+		});
+		expect(
+			evidence.integrations.find((integration) => integration.id === 'webhooks')
+		).toMatchObject({
+			configurationRuntime: 'unavailable',
+			healthRuntime: 'unavailable'
+		});
 	});
 
 	it('preserves direct-card and pull-metrics egress boundaries', () => {
@@ -33,10 +50,23 @@ describe('integration evidence', () => {
 			architecture: 'Direct browser card; Home Assistant is not a media proxy.'
 		});
 		expect(integrations.find((integration) => integration.id === 'prometheus')).toMatchObject({
-			egress: 'No push. A remote collector would read metrics from KeepPeek.',
+			egress: 'No push. Remote collectors read metrics from GET /metrics.',
 			implementedEndpoint: '/metrics'
 		});
 		expect(integrationsEvidence().thirdPartyMediaRelay).toBe(false);
+	});
+
+	it('formats Home Assistant Lovelace YAML and Prometheus scrape configuration', () => {
+		expect(homeAssistantCardYaml('https://nvr.example.com')).toContain(
+			'type: custom:keeppeek-card\nendpoint: https://nvr.example.com'
+		);
+		expect(homeAssistantCardYaml('   ')).toContain('endpoint: https://keeppeek.example.net');
+		expect(prometheusScrapeConfigYaml('nvr.example.com:8443', 'https')).toContain(
+			'metrics_path: /metrics\n    scheme: https'
+		);
+		expect(prometheusScrapeConfigYaml('nvr.example.com:8443', 'https')).toContain(
+			'targets: ["nvr.example.com:8443"]'
+		);
 	});
 
 	it('names only implemented operational evidence as available', () => {
