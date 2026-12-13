@@ -1,0 +1,16 @@
+[package]
+name = "audio-transcode"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Pure-Rust, zero-FFmpeg streaming audio transcoding pipeline (AAC-LC, G.711, PCM, Opus) for KeepPeek"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[dependencies]
+aac-lc = { path = "../aac-lc" }
+g711 = { path = "../g711" }
+opus-rs = { path = "../opus-rs" }
+rubato = "5.1.1"
+
+[lints]
+workspace = true

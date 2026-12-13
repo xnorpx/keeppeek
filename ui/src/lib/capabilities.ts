@@ -226,6 +226,17 @@ export const serverCapabilityCatalog = {
 		failureGuarantee:
 			'Camera ingest remains independent; pending delivery stays visible and bounded until restart'
 	},
+	'keeppeek.homekit.v1': {
+		delivery: 'ships',
+		serverOwns:
+			'Per-camera HAP IP accessories, mDNS advertisement, durable homekit.db pairing identities, on-demand Administrator setup reveal, and pairing reset',
+		unlocks:
+			'Apple HomeKit camera export settings, live accessory status, explicit setup QR/PIN reveal, and pairing reset',
+		whenMissing:
+			'Apple HomeKit controls remain unavailable and no accessory or pairing state is inferred from generated types',
+		failureGuarantee:
+			'Global enable never exports opted-out cameras; setup codes stay hidden until explicitly revealed and revision conflicts preserve unsaved drafts'
+	},
 	'keeppeek.peek-layouts.v1': {
 		delivery: 'ships',
 		serverOwns:

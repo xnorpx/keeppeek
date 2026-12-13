@@ -10,6 +10,7 @@
 	import HomeIcon from '@lucide/svelte/icons/house';
 	import RadioTowerIcon from '@lucide/svelte/icons/radio-tower';
 	import WebhookIcon from '@lucide/svelte/icons/webhook';
+	import HomeKitIntegrationPanel from './HomeKitIntegrationPanel.svelte';
 	import McpAccessPanel from './McpAccessPanel.svelte';
 	import MqttIntegrationPanel from './MqttIntegrationPanel.svelte';
 
@@ -55,6 +56,7 @@
 		{#if mcpAccessAvailable}
 			<McpAccessPanel controller={controlClient.mcpAccess} />
 		{/if}
+		<HomeKitIntegrationPanel {administrator} />
 		{#each evidence.integrations as integration (integration.id)}
 			{#if integration.id === 'mqtt-forwarder'}
 				<MqttIntegrationPanel />

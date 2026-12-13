@@ -12,6 +12,7 @@ This chapter covers server-owned notification rules (browser alerts, Pushover, w
 | **Webhook**                 | **Settings > Notifications** (**Webhook**)                                              | `keeppeek.rules.v1`               | Available                               | 5s timeout, no redirects, no custom headers, no URL credentials; second delivery on enrichment opt-in.  |
 | **Forwarder (rule action)** | **Settings > Notifications** (**Forwarder**)                                            | `keeppeek.rules.v1`               | **Unavailable (`channel_unavailable`)** | Exposed in the rule editor but fails visibly as `channel_unavailable`. **Not** the MQTT forwarder.      |
 | **MQTT 5 event forwarder**  | **Settings > Integrations**                                                             | `keeppeek.mqtt-forwarder.v1`      | Available                               | Separate MQTT 5 runtime (no 3.1/3.1.1 fallback); JSON snapshots (`schema_version = 1`), metadata only.  |
+| **Apple HomeKit export**    | **Settings > Integrations**                                                             | `keeppeek.homekit.v1`             | Available                               | Pure-Rust local HAP IP camera accessories on macOS, Linux, and Windows; zero FFmpeg, explicit opt-in.   |
 
 ## Video walkthrough
 

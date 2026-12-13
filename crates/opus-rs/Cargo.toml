@@ -1,0 +1,24 @@
+[package]
+name = "opus-rs"
+version = "0.1.42"
+authors = ["jinti <shenjindi@fourz.cn>"]
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Pure-Rust Opus audio encoder and decoder forked from restsend/opus-rs for KeepPeek"
+repository = "https://github.com/restsend/opus-rs"
+keywords = ["audio", "codec", "opus", "encoder", "decoder"]
+categories = ["multimedia", "multimedia::audio"]
+
+[features]
+default = ["std", "heap"]
+std = ["fearless_simd/std"]
+heap = ["std"]
+silk-fixed = []
+
+[dependencies]
+
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))'.dependencies]
+fearless_simd = { version = "1.2", default-features = false }
+
+[lints]
+workspace = true

@@ -32,8 +32,14 @@ const CLIENT_REQUEST_REFRESH_WINDOW: Duration = Duration::from_secs(720);
 const BACKGROUND_FAILURE_COOLDOWN_BASE: Duration = Duration::from_secs(15);
 const BACKGROUND_FAILURE_COOLDOWN_MAX: Duration = Duration::from_secs(300);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
+const HOMEKIT_CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 const IN_FLIGHT_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 const REFRESHER_POLL_INTERVAL: Duration = Duration::from_secs(1);
+pub(super) const HOMEKIT_SNAPSHOT_MIN_WIDTH: u32 = 64;
+pub(super) const HOMEKIT_SNAPSHOT_MAX_WIDTH: u32 = 1_920;
+pub(super) const HOMEKIT_SNAPSHOT_MIN_HEIGHT: u32 = 64;
+pub(super) const HOMEKIT_SNAPSHOT_MAX_HEIGHT: u32 = 1_080;
+pub(super) const MAX_HOMEKIT_SNAPSHOT_BYTES: usize = 512 * 1_024;
 
 const _: () = {
     assert!(MAX_CACHED_CAMERAS > 0);
@@ -44,6 +50,9 @@ const _: () = {
     assert!(DATA_MESSAGE_CHUNK_BYTES <= crate::webrtc::MAX_CONTROL_MESSAGE_BYTES);
     assert!(MIN_DASHBOARD_MAX_DIMENSION <= DEFAULT_DASHBOARD_MAX_DIMENSION);
     assert!(DEFAULT_DASHBOARD_MAX_DIMENSION <= MAX_DASHBOARD_MAX_DIMENSION);
+    assert!(HOMEKIT_SNAPSHOT_MIN_WIDTH <= HOMEKIT_SNAPSHOT_MAX_WIDTH);
+    assert!(HOMEKIT_SNAPSHOT_MIN_HEIGHT <= HOMEKIT_SNAPSHOT_MAX_HEIGHT);
+    assert!(MAX_HOMEKIT_SNAPSHOT_BYTES > 0);
     assert!(BACKGROUND_REFRESH_INTERVAL.as_secs() < BATTERY_RPC_CACHE_FRESH_WINDOW.as_secs());
     assert!(CLIENT_REQUEST_REFRESH_WINDOW.as_secs() > BATTERY_RPC_CACHE_FRESH_WINDOW.as_secs());
     assert!(WIRED_RPC_CACHE_FRESH_WINDOW.as_secs() <= 15);
@@ -51,6 +60,27 @@ const _: () = {
         BACKGROUND_FAILURE_COOLDOWN_BASE.as_secs() <= BACKGROUND_FAILURE_COOLDOWN_MAX.as_secs()
     );
 };
+
+/// Bounded JPEG snapshot captured and resized for a HomeKit accessory resource response.
+#[derive(Debug, Clone)]
+pub(super) struct HomeKitSnapshot {
+    pub(super) jpeg_bytes: Vec<u8>,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used in HomeKit snapshot tests")
+    )]
+    pub(super) width: u32,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used in HomeKit snapshot tests")
+    )]
+    pub(super) height: u32,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used in HomeKit snapshot tests")
+    )]
+    pub(super) cached: bool,
+}
 
 #[derive(Clone)]
 struct CachedSnapshot {
@@ -412,6 +442,98 @@ pub(super) fn handle_get_camera_snapshot(
     let (result, messages) =
         encode_snapshot_delivery(&camera.info.id, snapshot, cached, permit, allow_chunking)?;
     Ok((control_ok::Result::CameraSnapshotResult(result), messages))
+}
+
+/// Clamps requested HomeKit snapshot dimensions to safe bounded limits.
+pub(super) const fn clamp_homekit_snapshot_dimensions(
+    max_width: u32,
+    max_height: u32,
+) -> (u32, u32) {
+    let width = if max_width < HOMEKIT_SNAPSHOT_MIN_WIDTH {
+        HOMEKIT_SNAPSHOT_MIN_WIDTH
+    } else if max_width > HOMEKIT_SNAPSHOT_MAX_WIDTH {
+        HOMEKIT_SNAPSHOT_MAX_WIDTH
+    } else {
+        max_width
+    };
+    let height = if max_height < HOMEKIT_SNAPSHOT_MIN_HEIGHT {
+        HOMEKIT_SNAPSHOT_MIN_HEIGHT
+    } else if max_height > HOMEKIT_SNAPSHOT_MAX_HEIGHT {
+        HOMEKIT_SNAPSHOT_MAX_HEIGHT
+    } else {
+        max_height
+    };
+    (width, height)
+}
+
+/// Captures a bounded, privacy-checked JPEG snapshot resized for HomeKit `/resource`.
+pub(super) fn capture_camera_jpeg_for_homekit(
+    state: &ServerState,
+    camera_id: &str,
+    max_width: u32,
+    max_height: u32,
+) -> Result<HomeKitSnapshot, ControlCommandError> {
+    let camera_id = validate_source_id(camera_id)?;
+    let camera = state.camera(camera_id).ok_or_else(|| {
+        ControlCommandError::new(proto::ErrorCode::NotFound, 404, "camera not found")
+    })?;
+    let (target_width, target_height) = clamp_homekit_snapshot_dimensions(max_width, max_height);
+    let permit = verify_privacy_or_evict(state, &camera)?;
+    let now = Instant::now();
+    let battery = is_battery_camera(&camera);
+    let fresh_window = rpc_cache_fresh_window(&camera);
+    let requested_dim = target_width.max(target_height);
+
+    if let Some(cached) =
+        state
+            .camera_snapshots
+            .get_fresh(&camera.info.id, requested_dim, now, fresh_window, battery)
+    {
+        if permit.deliver(|| ()).is_none() {
+            state.camera_snapshots.evict(&camera.info.id);
+            return Err(privacy_active_error());
+        }
+        let processed = mcp_snapshot::process_snapshot_jpeg_for_bounds(
+            &cached.payload,
+            target_width,
+            target_height,
+            MAX_HOMEKIT_SNAPSHOT_BYTES,
+        )?;
+        return Ok(HomeKitSnapshot {
+            jpeg_bytes: processed.jpeg_bytes,
+            width: processed.width,
+            height: processed.height,
+            cached: true,
+        });
+    }
+
+    let deadline = now + HOMEKIT_CAPTURE_TIMEOUT;
+    let strategy = if battery {
+        CaptureStrategy::EventThenLive
+    } else {
+        CaptureStrategy::LiveThenEvent
+    };
+    let frame =
+        capture_frame_with_strategy(state, &camera, deadline, strategy, state.shutdown_token())?;
+    if permit.deliver(|| ()).is_none() {
+        state.camera_snapshots.evict(&camera.info.id);
+        return Err(privacy_active_error());
+    }
+    state
+        .camera_snapshots
+        .seed_from_jpeg(&camera.info.id, &frame.jpeg_bytes);
+    let processed = mcp_snapshot::process_snapshot_jpeg_for_bounds(
+        &frame.jpeg_bytes,
+        target_width,
+        target_height,
+        MAX_HOMEKIT_SNAPSHOT_BYTES,
+    )?;
+    Ok(HomeKitSnapshot {
+        jpeg_bytes: processed.jpeg_bytes,
+        width: processed.width,
+        height: processed.height,
+        cached: false,
+    })
 }
 
 pub(super) fn spawn_battery_snapshot_refresher(
@@ -1707,5 +1829,62 @@ mod tests {
         drop(state);
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn homekit_snapshot_clamps_bounds_preserves_aspect_ratio_and_denies_privacy() {
+        assert_eq!(
+            clamp_homekit_snapshot_dimensions(16, 12),
+            (HOMEKIT_SNAPSHOT_MIN_WIDTH, HOMEKIT_SNAPSHOT_MIN_HEIGHT)
+        );
+        assert_eq!(
+            clamp_homekit_snapshot_dimensions(4_096, 2_160),
+            (HOMEKIT_SNAPSHOT_MAX_WIDTH, HOMEKIT_SNAPSHOT_MAX_HEIGHT)
+        );
+        assert_eq!(clamp_homekit_snapshot_dimensions(640, 360), (640, 360));
+
+        let wide_jpeg = sample_jpeg(1_920, 1_080);
+        let resized = mcp_snapshot::process_snapshot_jpeg_for_bounds(
+            &wide_jpeg,
+            640,
+            480,
+            MAX_HOMEKIT_SNAPSHOT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(resized.width, 640);
+        assert_eq!(resized.height, 360);
+        assert!(resized.jpeg_bytes.len() <= MAX_HOMEKIT_SNAPSHOT_BYTES);
+
+        let tall_jpeg = sample_jpeg(600, 1_200);
+        let resized_tall = mcp_snapshot::process_snapshot_jpeg_for_bounds(
+            &tall_jpeg,
+            640,
+            300,
+            MAX_HOMEKIT_SNAPSHOT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(resized_tall.width, 150);
+        assert_eq!(resized_tall.height, 300);
+
+        let state = super::super::tests::media_test_state();
+        let camera = state.camera_entries().remove(0);
+        state
+            .camera_snapshots
+            .seed_from_jpeg(&camera.info.id, &wide_jpeg);
+
+        let snapshot = capture_camera_jpeg_for_homekit(&state, &camera.info.id, 320, 240).unwrap();
+        assert!(snapshot.cached);
+        assert_eq!(snapshot.width, 320);
+        assert_eq!(snapshot.height, 180);
+        assert!(snapshot.jpeg_bytes.len() <= MAX_HOMEKIT_SNAPSHOT_BYTES);
+
+        state
+            .privacy
+            .replace_profile_overrides([(camera.info.id.clone(), true)].into())
+            .unwrap();
+        let denied = capture_camera_jpeg_for_homekit(&state, &camera.info.id, 320, 240)
+            .expect_err("active privacy must deny HomeKit snapshot");
+        assert_eq!(denied._http_status, 403);
+        assert!(!state.camera_snapshots.has_cached_entry(&camera.info.id));
     }
 }

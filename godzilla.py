@@ -124,6 +124,7 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "src/backup/database.rs",
         "src/backup/restore.rs",
         "src/config.rs",
+        "src/homekit/state.rs",
         "src/notifications/cloud_state.rs",
         "src/notifications/store.rs",
         "src/server/state_store_durable.rs",

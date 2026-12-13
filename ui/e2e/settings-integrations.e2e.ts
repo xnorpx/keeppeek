@@ -101,10 +101,16 @@ test('Board 17 configures and observes the MQTT 5 event forwarder', async ({ pag
 		await section.evaluate((element) => element.getBoundingClientRect().width)
 	).toBeGreaterThan(1200);
 	await expect(section).toContainText('NO THIRD-PARTY MEDIA RELAY');
-	await expect(section.getByText('RUNTIME UNAVAILABLE')).toHaveCount(3);
-	await expect(section.getByRole('button', { name: 'Configuration unavailable' })).toHaveCount(3);
+	await expect(section.getByText('RUNTIME UNAVAILABLE')).toHaveCount(4);
+	await expect(section.getByRole('button', { name: 'Configuration unavailable' })).toHaveCount(4);
 
-	for (const integration of ['Home Assistant', 'MQTT 5', 'Webhooks', 'Prometheus']) {
+	for (const integration of [
+		'Home Assistant',
+		'MQTT 5',
+		'Apple HomeKit',
+		'Webhooks',
+		'Prometheus'
+	]) {
 		await expect(section.getByText(integration, { exact: true })).toBeVisible();
 	}
 	await expect(section).toContainText('Committed event revisions and camera health transitions');

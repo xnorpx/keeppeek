@@ -4,6 +4,11 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
+	import {
+		PUBLIC_DEMO_CAMERAS,
+		addPublicDemoCameras,
+		formatPublicDemoSummary
+	} from '$lib/public-demo-cameras';
 	import { useControlClient } from '$lib/control-context';
 	import {
 		applyCatalogCameraDefaults,
@@ -79,6 +84,18 @@
 	let streamProbeRevision = $state(0);
 	let lastStreamProbeRevision = $state(-1);
 	let saving = $state(false);
+	let addingDemoCameras = $state(false);
+	let demoProgressLabel = $state<string | null>(null);
+	let configuredDemoIps = $state.raw<ReadonlySet<string>>(new Set());
+	let selectedDemoIps = $state.raw<ReadonlySet<string>>(
+		new Set(PUBLIC_DEMO_CAMERAS.map((camera) => camera.ip))
+	);
+	let remainingDemoCameras = $derived(
+		PUBLIC_DEMO_CAMERAS.filter((camera) => !configuredDemoIps.has(camera.ip))
+	);
+	let selectedDemoCameras = $derived(
+		remainingDemoCameras.filter((camera) => selectedDemoIps.has(camera.ip))
+	);
 	let error = $state<string | null>(null);
 	let saved = $state.raw<CameraSettingsUpdateResponse | null>(null);
 	let mobileViewport = $state(false);
@@ -152,7 +169,23 @@
 
 	async function loadOnboardingDefaults(): Promise<void> {
 		try {
-			const defaults = await controlClient.getCameraOnboardingDefaults();
+			const [defaults, existingCameras, existingSettings] = await Promise.all([
+				controlClient.getCameraOnboardingDefaults(),
+				controlClient.getCameras().catch(() => []),
+				typeof controlClient.getCameraSettings === 'function'
+					? controlClient.getCameraSettings().catch(() => [])
+					: Promise.resolve([])
+			]);
+			const configured = new Set([
+				...existingCameras.map((camera) => camera.ip),
+				...existingSettings.map((camera) => camera.ip)
+			]);
+			configuredDemoIps = configured;
+			selectedDemoIps = new Set(
+				PUBLIC_DEMO_CAMERAS.filter((camera) => !configured.has(camera.ip)).map(
+					(camera) => camera.ip
+				)
+			);
 			discoveryNetworks = defaults.networks;
 			draft = {
 				...draft,
@@ -632,6 +665,69 @@
 		void goto(resolve('/cameras'));
 	}
 
+	function toggleDemoCamera(ip: string): void {
+		if (configuredDemoIps.has(ip)) return;
+		const next = new Set(selectedDemoIps);
+		if (next.has(ip)) next.delete(ip);
+		else next.add(ip);
+		selectedDemoIps = next;
+	}
+
+	function selectAllDemoCameras(): void {
+		selectedDemoIps = new Set(remainingDemoCameras.map((camera) => camera.ip));
+	}
+
+	function clearDemoCameras(): void {
+		selectedDemoIps = new Set();
+	}
+
+	async function addFreeDemoCameras(
+		targetCameras: readonly (typeof PUBLIC_DEMO_CAMERAS)[number][] = PUBLIC_DEMO_CAMERAS
+	): Promise<void> {
+		if (addingDemoCameras || saving || targetCameras.length === 0) return;
+		addingDemoCameras = true;
+		error = null;
+		demoProgressLabel = `Adding 0 / ${targetCameras.length}…`;
+		try {
+			const [existing, existingSettings] = await Promise.all([
+				controlClient.getCameras().catch(() => []),
+				typeof controlClient.getCameraSettings === 'function'
+					? controlClient.getCameraSettings().catch(() => [])
+					: Promise.resolve([])
+			]);
+			const existingIps = new Set([
+				...existing.map((camera) => camera.ip),
+				...existingSettings.map((camera) => camera.ip)
+			]);
+			const result = await addPublicDemoCameras(
+				existingIps,
+				(ip, update) => controlClient.updateCamera(ip, update),
+				(progress) => {
+					demoProgressLabel =
+						progress.completed < progress.total
+							? `Adding ${progress.completed + 1} / ${progress.total}…`
+							: 'Opening fleet…';
+				},
+				targetCameras
+			);
+			if (result.failed.length > 0 && result.added.length === 0) {
+				error = `${formatPublicDemoSummary(result)} ${result.failed
+					.map((entry) => `${entry.name}: ${entry.error}`)
+					.join(' · ')}`;
+				return;
+			}
+			if (result.added.length > 0 && typeof controlClient.close === 'function') {
+				await controlClient.close().catch(() => undefined);
+			}
+			await goto(resolve('/cameras'));
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : 'Unable to add free demo cameras.';
+		} finally {
+			addingDemoCameras = false;
+			demoProgressLabel = null;
+		}
+	}
+
 	function handleKeydown(event: KeyboardEvent): void {
 		if (event.key !== 'Escape' || event.defaultPrevented || saved !== null || saving) return;
 		if (event.target instanceof Element && event.target.closest('dialog, [role="dialog"]')) return;
@@ -691,6 +787,19 @@
 			<h1 class="text-xl font-semibold">Add camera</h1>
 			<p class="font-mono text-2xs tracking-caps text-text-faint">NOTHING SAVED UNTIL STEP 5</p>
 		</div>
+		<div class="flex-1"></div>
+		<button
+			type="button"
+			class="inline-flex h-8 items-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium text-foreground hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
+			disabled={addingDemoCameras || saving}
+			onclick={() => void addFreeDemoCameras()}
+		>
+			{#if addingDemoCameras}
+				{demoProgressLabel ?? 'Adding demo cameras…'}
+			{:else}
+				Add {PUBLIC_DEMO_CAMERAS.length} free demo cameras
+			{/if}
+		</button>
 	</header>
 
 	{#if saved}
@@ -1076,6 +1185,96 @@
 											<span class="font-medium text-foreground">Selected {draft.ip}</span><br
 											/>{draft.discoveryEvidence}
 										</p>{/if}
+								</div>
+							</div>
+							<div id="free-demo-cameras" class="mt-6 space-y-3 border-t border-hairline pt-5">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div>
+										<h3 class="text-sm font-semibold">Free public demo cameras</h3>
+										<p class="text-xs leading-5 text-text-muted">
+											Pick any verified public H.264 RTSP stream to try KeepPeek without a local
+											camera.
+										</p>
+									</div>
+									{#if remainingDemoCameras.length > 0}
+										<div class="flex items-center gap-2">
+											<button
+												type="button"
+												class="text-xs font-medium text-primary-soft hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+												disabled={addingDemoCameras || saving}
+												onclick={selectAllDemoCameras}
+											>
+												Select all
+											</button>
+											<span class="text-text-faint" aria-hidden="true">·</span>
+											<button
+												type="button"
+												class="text-xs font-medium text-text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+												disabled={addingDemoCameras || saving}
+												onclick={clearDemoCameras}
+											>
+												Clear
+											</button>
+											<button
+												type="button"
+												class="ml-1 inline-flex h-8 items-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+												disabled={addingDemoCameras || saving || selectedDemoCameras.length === 0}
+												onclick={() => void addFreeDemoCameras(selectedDemoCameras)}
+											>
+												{#if addingDemoCameras}
+													{demoProgressLabel ?? 'Adding demo cameras…'}
+												{:else if selectedDemoCameras.length === PUBLIC_DEMO_CAMERAS.length}
+													Add all {PUBLIC_DEMO_CAMERAS.length} free demo cameras
+												{:else}
+													Add selected ({selectedDemoCameras.length})
+												{/if}
+											</button>
+										</div>
+									{:else}
+										<span class="font-mono text-2xs tracking-caps text-healthy">
+											ALL {PUBLIC_DEMO_CAMERAS.length} ALREADY ADDED
+										</span>
+									{/if}
+								</div>
+								<div
+									class="grid gap-2 lg:grid-cols-5 sm:grid-cols-2"
+									role="group"
+									aria-label="Free public demo cameras"
+								>
+									{#each PUBLIC_DEMO_CAMERAS as camera (camera.ip)}
+										{@const alreadyAdded = configuredDemoIps.has(camera.ip)}
+										{@const selected = !alreadyAdded && selectedDemoIps.has(camera.ip)}
+										<button
+											type="button"
+											class="flex min-h-14 items-center gap-2.5 rounded-sm border px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55 {selected
+												? 'border-primary bg-primary/10'
+												: 'border-hairline bg-raised hover:border-hairline-strong'}"
+											disabled={alreadyAdded || addingDemoCameras || saving}
+											aria-pressed={selected}
+											onclick={() => toggleDemoCamera(camera.ip)}
+										>
+											<span
+												class="grid size-4 shrink-0 place-items-center rounded-xs border {alreadyAdded
+													? 'border-healthy/40 bg-healthy/15 text-healthy'
+													: selected
+														? 'border-primary bg-primary text-on-primary'
+														: 'border-hairline-strong bg-surface'}"
+												aria-hidden="true"
+											>
+												{#if alreadyAdded || selected}
+													<CheckIcon class="size-3" />
+												{/if}
+											</span>
+											<span class="min-w-0 flex-1">
+												<span class="block truncate text-xs font-medium text-foreground"
+													>{camera.name}</span
+												>
+												<span class="block truncate font-mono text-2xs text-text-faint">
+													{alreadyAdded ? 'ALREADY ADDED' : `${camera.location} · ${camera.ip}`}
+												</span>
+											</span>
+										</button>
+									{/each}
 								</div>
 							</div>
 						{:else if currentStep === 'connect'}

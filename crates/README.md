@@ -13,6 +13,12 @@ These are some of the crates KeepPeek depends on. A few are forks, usually becau
 - [str0m](https://github.com/algesten/str0m) is the upstream WebRTC implementation used by KeepPeek.
   Its Sans I/O design, explicit inputs, RTP and frame APIs, and data-channel support make it an
   exceptional fit for a focused Rust media service.
+- [Project Symphonia](https://github.com/pdeljanov/Symphonia) built a clean, pure-Rust AAC-LC
+  decoder (`symphonia-codec-aac`). KeepPeek carries a minimal zero-dependency fork in
+  [aac-lc](aac-lc/UPSTREAM.md) so camera audio decoding needs no C libraries or FFmpeg.
+- [opus-rs](https://github.com/restsend/opus-rs) is a safe, pure-Rust RFC 6716 / `libopus`
+  implementation. KeepPeek carries a modernized fork in [opus-rs](opus-rs/UPSTREAM.md) without
+  C/FFI wrappers or neural-weight blobs.
 
 Thank you to the original authors, maintainers, and everyone who contributed to these projects. The
 local forks retain their upstream authorship and licenses.
@@ -46,3 +52,16 @@ camera used by integration tests. It is independent of KeepPeek and the ISAPI
 client, verifies Digest authentication, supports configurable event streams and
 callbacks, and binds only to loopback with ephemeral ports. The existing
 `test_camera hikvision` command exposes it for local protocol testing.
+
+## Audio Codecs and Transcoding
+
+KeepPeek keeps its real-time audio path 100% pure Rust (`#![forbid(unsafe_code)]`, zero FFmpeg
+runtime dependencies) across four workspace crates:
+
+- [aac-lc](aac-lc/UPSTREAM.md): zero-dependency AAC-LC decoder forked from Project Symphonia
+  (MPL-2.0).
+- [opus-rs](opus-rs/UPSTREAM.md): safe pure-Rust Opus encoder and decoder forked from
+  `restsend/opus-rs` (BSD-3-Clause).
+- [g711](g711/): zero-dependency ITU-T G.711 μ-law (PCMU) and A-law (PCMA) codec.
+- [audio-transcode](audio-transcode/): streaming transcoding pipeline combining `aac-lc`, `g711`,
+  `opus-rs`, and `rubato` for sample-rate conversion when camera rates are not native Opus rates.

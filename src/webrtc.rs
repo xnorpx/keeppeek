@@ -68,6 +68,13 @@ const fn audio_codec_name(codec: WebRtcAudioCodec) -> &'static str {
 }
 
 const FRAME_QUEUE_CAPACITY: usize = 1_000;
+const RAW_VIDEO_SUBSCRIPTION_CAPACITY: usize = 64;
+const RAW_AUDIO_SUBSCRIPTION_CAPACITY: usize = 64;
+
+const _: () = {
+    assert!(RAW_VIDEO_SUBSCRIPTION_CAPACITY > 0);
+    assert!(RAW_AUDIO_SUBSCRIPTION_CAPACITY > 0);
+};
 const API_SESSION_THREAD_STACK_BYTES: usize = 4 * 1024 * 1024;
 const API_DATA_QUEUE_CAPACITY: usize = 64;
 const API_BACKGROUND_OUTBOUND_MAX_BYTES: usize = 8 * 1_024 * 1_024;
@@ -1667,8 +1674,165 @@ impl SessionSender {
     }
 }
 
+struct RawVideoSubscriber {
+    id: u64,
+    sender: Sender<LiveVideoFrame>,
+}
+
+struct RawAudioSubscriber {
+    id: u64,
+    source: Source,
+    sender: Sender<WebRtcAudioFrame>,
+}
+
+/// Encoded video frame delivered to an internal raw-media subscriber.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveVideoFrame {
+    pub(crate) codec: VideoCodec,
+    pub(crate) is_keyframe: bool,
+    pub(crate) timestamp: Option<Duration>,
+    pub(crate) received_at: Instant,
+    pub(crate) avcc: Bytes,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Observed by raw-subscription tests")
+    )]
+    pub(crate) epoch: u64,
+    data: plurality::Arc<MediaFrameData>,
+}
+
+impl LiveVideoFrame {
+    fn from_media_frame(frame: &MediaFrame, epoch: u64) -> Self {
+        Self {
+            codec: frame.codec,
+            is_keyframe: frame.is_keyframe,
+            timestamp: frame.timestamp,
+            received_at: frame.received_at,
+            avcc: frame.data.avcc.clone(),
+            epoch,
+            data: plurality::Arc::clone(&frame.data),
+        }
+    }
+
+    /// Returns Annex-B NAL units lazily converted from AVCC and shared across subscribers.
+    #[cfg(test)]
+    pub(crate) fn annexb(&self) -> &[u8] {
+        self.data.annexb()
+    }
+
+    /// Returns the H.264 `profile-level-id` parsed from SPS when present.
+    #[cfg(test)]
+    pub(crate) fn h264_profile_level_id(&self) -> Option<u32> {
+        self.data.h264_profile_level_id()
+    }
+
+    /// Returns `true` when the captured privacy permit still allows local delivery.
+    pub(crate) fn is_permitted(&self) -> bool {
+        self.data
+            .permit
+            .as_ref()
+            .is_none_or(|permit| permit.deliver(|| ()).is_some())
+    }
+}
+
+/// Bounded encoded video subscription registered on a `Publisher` source.
+pub(crate) struct VideoSubscription {
+    id: u64,
+    source: Source,
+    epoch: u64,
+    pub(crate) initial_keyframe: Option<LiveVideoFrame>,
+    pub(crate) rx: Receiver<LiveVideoFrame>,
+    inner: Arc<Inner>,
+}
+
+impl VideoSubscription {
+    /// Returns and clears the cached keyframe captured when the subscription opened.
+    pub(crate) const fn take_initial_keyframe(&mut self) -> Option<LiveVideoFrame> {
+        self.initial_keyframe.take()
+    }
+
+    /// Returns the source attached to this subscription.
+    #[cfg(test)]
+    pub(crate) const fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Returns the camera reset epoch captured when the subscription opened.
+    #[cfg(test)]
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Returns `true` while the camera epoch is unchanged and privacy permits delivery.
+    pub(crate) fn is_current(&self) -> bool {
+        let publisher = Publisher {
+            inner: Arc::clone(&self.inner),
+        };
+        publisher.camera_epoch(self.source.camera_ip) == self.epoch
+            && publisher.is_camera_privacy_allowed(self.source.camera_ip)
+    }
+}
+
+impl Drop for VideoSubscription {
+    fn drop(&mut self) {
+        let mut sources = self
+            .inner
+            .sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = sources.get_mut(&self.source) {
+            state
+                .raw_subscribers
+                .retain(|subscriber| subscriber.id != self.id);
+        }
+    }
+}
+
+/// Bounded encoded audio subscription registered on a `Publisher` source.
+pub(crate) struct AudioSubscription {
+    id: u64,
+    source: Source,
+    epoch: u64,
+    pub(crate) rx: Receiver<WebRtcAudioFrame>,
+    inner: Arc<Inner>,
+}
+
+impl AudioSubscription {
+    /// Returns the source attached to this subscription.
+    #[cfg(test)]
+    pub(crate) const fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Returns the camera reset epoch captured when the subscription opened.
+    #[cfg(test)]
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Returns `true` while the camera epoch is unchanged and privacy permits delivery.
+    pub(crate) fn is_current(&self) -> bool {
+        let publisher = Publisher {
+            inner: Arc::clone(&self.inner),
+        };
+        publisher.camera_epoch(self.source.camera_ip) == self.epoch
+            && publisher.is_camera_privacy_allowed(self.source.camera_ip)
+    }
+}
+
+impl Drop for AudioSubscription {
+    fn drop(&mut self) {
+        self.inner
+            .raw_audio_subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|subscriber| subscriber.id != self.id);
+    }
+}
+
 struct SourceState {
     subscribers: Vec<SessionSender>,
+    raw_subscribers: Vec<RawVideoSubscriber>,
     keyframe: Option<MediaFrame>,
     next_sequence: u64,
     bitrate: SourceBitrate,
@@ -1683,6 +1847,7 @@ impl Default for SourceState {
     fn default() -> Self {
         Self {
             subscribers: Vec::new(),
+            raw_subscribers: Vec::new(),
             keyframe: None,
             next_sequence: 0,
             bitrate: SourceBitrate::new(),
@@ -1769,6 +1934,8 @@ struct Inner {
     sources: Mutex<HashMap<Source, SourceState>>,
     audio_capabilities: Mutex<HashMap<Source, LiveAudioSourceCapability>>,
     audio_subscribers: Mutex<Vec<AudioSubscriber>>,
+    raw_audio_subscribers: Mutex<Vec<RawAudioSubscriber>>,
+    next_raw_subscriber_id: AtomicU64,
     talkback_sinks: Mutex<HashMap<String, TalkbackSink>>,
     camera_generations: Mutex<HashMap<IpAddr, u64>>,
     live_timing: Mutex<HashMap<IpAddr, Arc<live_timing::CameraTiming>>>,
@@ -2576,7 +2743,7 @@ impl AudioTrackRuntime {
         let rx = Publisher {
             inner: session.inner.clone(),
         }
-        .subscribe_audio(
+        .subscribe_session_audio(
             session.session_id,
             track_id.clone(),
             source,
@@ -2802,15 +2969,31 @@ impl Publisher {
                     source,
                     &GuardedMedia {
                         timing: None,
-                        value: frame,
+                        value: frame.clone(),
                         permit: None,
                     },
                 );
+                drop(subscribers);
+                let mut raw_subscribers = self
+                    .inner
+                    .raw_audio_subscribers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Self::send_audio_to_raw_subscribers(&mut raw_subscribers, source, &frame);
                 return;
             }
-            subscribers
+            let has_session_audio = subscribers
                 .iter()
-                .any(|subscriber| subscriber.source == source)
+                .any(|subscriber| subscriber.source == source);
+            drop(subscribers);
+            has_session_audio
+                || self
+                    .inner
+                    .raw_audio_subscribers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|subscriber| subscriber.source == source)
         };
         // ponytail: Skip camera_ip.to_string() + media_permit when no listener subscribes to source.
         if !has_subscribers {
@@ -2826,13 +3009,20 @@ impl Publisher {
             value: frame,
             permit: Some(permit),
         };
-        guarded.deliver(|_| {
+        guarded.deliver(|delivered_frame| {
             let mut subscribers = self
                 .inner
                 .audio_subscribers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self::send_audio_to_subscribers(&mut subscribers, source, &guarded);
+            drop(subscribers);
+            let mut raw_subscribers = self
+                .inner
+                .raw_audio_subscribers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::send_audio_to_raw_subscribers(&mut raw_subscribers, source, delivered_frame);
         });
     }
 
@@ -2895,7 +3085,125 @@ impl Publisher {
         });
     }
 
-    fn subscribe_audio(
+    fn send_audio_to_raw_subscribers(
+        subscribers: &mut Vec<RawAudioSubscriber>,
+        source: Source,
+        frame: &WebRtcAudioFrame,
+    ) {
+        subscribers.retain(|subscriber| {
+            if subscriber.source != source {
+                return true;
+            }
+            !matches!(
+                subscriber.sender.try_send(frame.clone()),
+                Err(TrySendError::Disconnected(_))
+            )
+        });
+    }
+
+    /// Returns the current camera reset epoch incremented by `reset_camera`.
+    pub(crate) fn camera_epoch(&self, camera_ip: IpAddr) -> u64 {
+        self.inner
+            .camera_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&camera_ip)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn is_camera_privacy_allowed(&self, camera_ip: IpAddr) -> bool {
+        let registry = self
+            .inner
+            .privacy
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(registry) = registry else {
+            return true;
+        };
+        if !matches!(
+            registry.decision_for_ip(camera_ip, chrono::Utc::now()),
+            Ok((false, _))
+        ) {
+            return false;
+        }
+        registry
+            .media_permit(camera_ip.to_string().into())
+            .is_some()
+    }
+
+    /// Subscribes an internal consumer to encoded video frames from `source`.
+    ///
+    /// Returns `None` when camera privacy is active or cannot be verified.
+    pub(crate) fn subscribe_video(&self, source: Source) -> Option<VideoSubscription> {
+        if !self.is_camera_privacy_allowed(source.camera_ip) {
+            return None;
+        }
+        let epoch = self.camera_epoch(source.camera_ip);
+        let id = self
+            .inner
+            .next_raw_subscriber_id
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let (sender, rx) = bounded(RAW_VIDEO_SUBSCRIPTION_CAPACITY);
+        let initial_keyframe = {
+            let mut sources = self
+                .inner
+                .sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = sources.entry(source).or_default();
+            state
+                .raw_subscribers
+                .push(RawVideoSubscriber { id, sender });
+            state
+                .keyframe
+                .as_ref()
+                .map(|frame| LiveVideoFrame::from_media_frame(frame, epoch))
+                .filter(LiveVideoFrame::is_permitted)
+        };
+        let subscription = VideoSubscription {
+            id,
+            source,
+            epoch,
+            initial_keyframe,
+            rx,
+            inner: Arc::clone(&self.inner),
+        };
+        subscription.is_current().then_some(subscription)
+    }
+
+    /// Subscribes an internal consumer to encoded audio frames from `source`.
+    ///
+    /// Returns `None` when camera privacy is active or cannot be verified.
+    pub(crate) fn subscribe_audio(&self, source: Source) -> Option<AudioSubscription> {
+        if !self.is_camera_privacy_allowed(source.camera_ip) {
+            return None;
+        }
+        let epoch = self.camera_epoch(source.camera_ip);
+        let id = self
+            .inner
+            .next_raw_subscriber_id
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let (sender, rx) = bounded(RAW_AUDIO_SUBSCRIPTION_CAPACITY);
+        self.inner
+            .raw_audio_subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(RawAudioSubscriber { id, source, sender });
+        let subscription = AudioSubscription {
+            id,
+            source,
+            epoch,
+            rx,
+            inner: Arc::clone(&self.inner),
+        };
+        subscription.is_current().then_some(subscription)
+    }
+
+    fn subscribe_session_audio(
         &self,
         session_id: SessionId,
         track_id: TrackId,
@@ -2998,6 +3306,23 @@ impl Publisher {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&camera_ip);
         self.invalidate_source_streams(|candidate| candidate.camera_ip == camera_ip, true);
+        {
+            let mut sources = self
+                .inner
+                .sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (source, state) in sources.iter_mut() {
+                if source.camera_ip == camera_ip {
+                    state.raw_subscribers.clear();
+                }
+            }
+        }
+        self.inner
+            .raw_audio_subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|subscriber| subscriber.source.camera_ip != camera_ip);
         for control in self.inner.sessions.api_controls() {
             let affected = control
                 .media_camera_ips
@@ -3054,6 +3379,7 @@ impl Publisher {
             }
         }
         let frame_bytes = avcc.len();
+        let epoch = self.camera_epoch(source.camera_ip);
         self.inner.published_frames.fetch_add(1, Ordering::Relaxed);
         self.inner
             .published_bytes
@@ -3067,7 +3393,7 @@ impl Publisher {
             let state = sources.entry(source).or_default();
             state.bitrate.observe(received_at, frame_bytes);
             // ponytail: Short-circuit Arc<MediaFrameData> and media_permit allocations on idle non-keyframes.
-            if state.subscribers.is_empty() && !is_keyframe {
+            if state.subscribers.is_empty() && state.raw_subscribers.is_empty() && !is_keyframe {
                 return;
             }
             if privacy.is_none() && !(is_keyframe && source.stream == StreamKind::Sub) {
@@ -3078,7 +3404,7 @@ impl Publisher {
                     timestamp,
                     data: self.inner.frame_pool.alloc(MediaFrameData::new(avcc)),
                 };
-                self.deliver_video_frame(source, state, frame);
+                self.deliver_video_frame(source, state, frame, epoch);
                 return;
             }
         }
@@ -3118,15 +3444,31 @@ impl Publisher {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = sources.entry(source).or_default();
-        self.deliver_video_frame(source, state, frame);
+        self.deliver_video_frame(source, state, frame, epoch);
     }
 
-    fn deliver_video_frame(&self, source: Source, state: &mut SourceState, frame: MediaFrame) {
+    fn deliver_video_frame(
+        &self,
+        source: Source,
+        state: &mut SourceState,
+        frame: MediaFrame,
+        epoch: u64,
+    ) {
         if frame.is_keyframe {
             state.keyframe = Some(frame.clone());
         }
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
+
+        if !state.raw_subscribers.is_empty() {
+            let live_frame = LiveVideoFrame::from_media_frame(&frame, epoch);
+            state.raw_subscribers.retain(|subscriber| {
+                !matches!(
+                    subscriber.sender.try_send(live_frame.clone()),
+                    Err(TrySendError::Disconnected(_))
+                )
+            });
+        }
 
         state.subscribers.retain(|subscriber| {
             match subscriber.try_send(sequence, source, frame.clone()) {
@@ -10272,7 +10614,7 @@ mod tests {
                 stream: StreamKind::Main,
             };
             registry.set_alias(source.camera_ip.to_string(), "front".into());
-            let rx = publisher.subscribe_audio(
+            let rx = publisher.subscribe_session_audio(
                 SessionId::from_u64(1),
                 TrackId::parse("audio-front".into()).unwrap(),
                 source,
@@ -10467,13 +10809,13 @@ mod tests {
             camera_ip: "127.0.0.1".parse().unwrap(),
             stream: StreamKind::Main,
         };
-        let first = publisher.subscribe_audio(
+        let first = publisher.subscribe_session_audio(
             SessionId::from_u64(1),
             TrackId::parse("audio-first".to_owned()).unwrap(),
             source,
             None,
         );
-        let second = publisher.subscribe_audio(
+        let second = publisher.subscribe_session_audio(
             SessionId::from_u64(2),
             TrackId::parse("audio-second".to_owned()).unwrap(),
             source,
@@ -11712,7 +12054,7 @@ mod tests {
                 .contains_key(&source)
         );
 
-        let rx = publisher.subscribe_audio(
+        let rx = publisher.subscribe_session_audio(
             SessionId::from_u64(99),
             TrackId::parse("audio-porch".into()).unwrap(),
             source,
@@ -11721,5 +12063,212 @@ mod tests {
         publisher.publish_audio(source, frame);
         let received = rx.try_recv().unwrap();
         assert!(received.permit.is_some());
+    }
+
+    #[test]
+    fn raw_video_subscription_delivers_cached_keyframe_and_fans_out_single_ingest() {
+        let publisher = Publisher::default();
+        let source = Source {
+            camera_ip: "192.0.2.60".parse().unwrap(),
+            stream: StreamKind::Main,
+        };
+        let keyframe_avcc = Bytes::from_static(&[0, 0, 0, 2, 0x65, 0x88]);
+        let delta_avcc = Bytes::from_static(&[0, 0, 0, 2, 0x41, 0x9a]);
+        let t0 = Instant::now();
+
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            t0,
+            Some(Duration::from_millis(33)),
+            keyframe_avcc.clone(),
+        );
+
+        let mut first = publisher.subscribe_video(source).unwrap();
+        let second = publisher.subscribe_video(source).unwrap();
+        let cached = first
+            .take_initial_keyframe()
+            .expect("cached keyframe must be delivered on subscribe");
+        assert!(cached.is_keyframe);
+        assert_eq!(cached.codec, VideoCodec::H264);
+        assert_eq!(cached.timestamp, Some(Duration::from_millis(33)));
+        assert_eq!(cached.received_at, t0);
+        assert_eq!(cached.avcc, keyframe_avcc);
+        assert_eq!(cached.annexb(), &[0, 0, 0, 1, 0x65, 0x88]);
+        assert!(cached.h264_profile_level_id().is_none());
+        assert_eq!(cached.epoch, 0);
+        assert_eq!(first.source(), source);
+        assert!(first.take_initial_keyframe().is_none());
+        assert!(second.initial_keyframe.is_some());
+
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            t0 + Duration::from_millis(33),
+            Some(Duration::from_millis(66)),
+            delta_avcc.clone(),
+        );
+        let first_delta = first.rx.try_recv().unwrap();
+        let second_delta = second.rx.try_recv().unwrap();
+        assert!(!first_delta.is_keyframe);
+        assert_eq!(first_delta.avcc, delta_avcc);
+        assert_eq!(second_delta.avcc, delta_avcc);
+        assert_eq!(first_delta.epoch, 0);
+    }
+
+    #[test]
+    fn raw_video_slow_consumer_does_not_block_ingest_or_other_subscribers() {
+        let publisher = Publisher::default();
+        let source = Source {
+            camera_ip: "192.0.2.61".parse().unwrap(),
+            stream: StreamKind::Main,
+        };
+        let slow = publisher.subscribe_video(source).unwrap();
+        let fast = publisher.subscribe_video(source).unwrap();
+        let now = Instant::now();
+
+        for index in 0..(RAW_VIDEO_SUBSCRIPTION_CAPACITY + 16) {
+            let payload = Bytes::from(vec![0, 0, 0, 2, 0x41, (index & 0xff) as u8]);
+            publisher.publish(source, VideoCodec::H264, false, now, None, payload);
+            assert!(
+                fast.rx.try_recv().is_ok(),
+                "fast consumer must receive every frame despite slow sibling"
+            );
+        }
+        assert_eq!(slow.rx.len(), RAW_VIDEO_SUBSCRIPTION_CAPACITY);
+    }
+
+    #[test]
+    fn raw_subscriptions_fail_closed_on_privacy_and_invalidate_epoch_on_reset() {
+        let publisher = Publisher::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.62".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "yard".into());
+        publisher.set_privacy_registry(registry.clone());
+        let source = Source {
+            camera_ip,
+            stream: StreamKind::Main,
+        };
+
+        let video_sub = publisher.subscribe_video(source).unwrap();
+        let audio_sub = publisher.subscribe_audio(source).unwrap();
+        assert_eq!(video_sub.source(), source);
+        assert_eq!(audio_sub.source(), source);
+        assert_eq!(video_sub.epoch(), 0);
+        assert_eq!(audio_sub.epoch(), 0);
+        assert!(video_sub.is_current());
+        assert!(audio_sub.is_current());
+
+        registry
+            .replace_profile_overrides([("yard".into(), true)].into())
+            .unwrap();
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            Bytes::from_static(&[0, 0, 0, 2, 0x65, 0x88]),
+        );
+
+        assert!(!video_sub.is_current());
+        assert!(!audio_sub.is_current());
+        assert!(matches!(
+            video_sub.rx.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        assert!(matches!(
+            audio_sub.rx.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        assert!(publisher.subscribe_video(source).is_none());
+        assert!(publisher.subscribe_audio(source).is_none());
+
+        registry
+            .replace_profile_overrides(Default::default())
+            .unwrap();
+        let reopened_video = publisher.subscribe_video(source).unwrap();
+        let reopened_audio = publisher.subscribe_audio(source).unwrap();
+        assert_eq!(reopened_video.epoch(), 1);
+        assert_eq!(reopened_audio.epoch(), 1);
+        assert!(reopened_video.initial_keyframe.is_none());
+
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            Bytes::from_static(&[0, 0, 0, 2, 0x65, 0x99]),
+        );
+        let delivered = reopened_video.rx.try_recv().unwrap();
+        assert_eq!(delivered.epoch, 1);
+        assert!(delivered.is_permitted());
+
+        publisher.publish_audio(
+            source,
+            WebRtcAudioFrame {
+                codec: audio::AudioCodec::G711Alaw,
+                sample_rate_hz: 8_000,
+                channel_count: 1,
+                timestamp: None,
+                duration: Some(Duration::from_millis(20)),
+                received_at: Instant::now(),
+                data: Bytes::from_static(&[0xd5; 80]),
+            },
+        );
+        let audio = reopened_audio.rx.try_recv().unwrap();
+        assert_eq!(audio.sample_rate_hz, 8_000);
+    }
+
+    #[test]
+    fn raw_subscriptions_unregister_cleanly_on_drop() {
+        let publisher = Publisher::default();
+        let source = Source {
+            camera_ip: "192.0.2.63".parse().unwrap(),
+            stream: StreamKind::Main,
+        };
+        let video_sub = publisher.subscribe_video(source).unwrap();
+        let audio_sub = publisher.subscribe_audio(source).unwrap();
+        assert_eq!(
+            publisher
+                .inner
+                .sources
+                .lock()
+                .unwrap()
+                .get(&source)
+                .unwrap()
+                .raw_subscribers
+                .len(),
+            1
+        );
+        assert_eq!(
+            publisher.inner.raw_audio_subscribers.lock().unwrap().len(),
+            1
+        );
+
+        drop(video_sub);
+        drop(audio_sub);
+        assert!(
+            publisher
+                .inner
+                .sources
+                .lock()
+                .unwrap()
+                .get(&source)
+                .unwrap()
+                .raw_subscribers
+                .is_empty()
+        );
+        assert!(
+            publisher
+                .inner
+                .raw_audio_subscribers
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

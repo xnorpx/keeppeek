@@ -16,6 +16,7 @@ use crate::{
         default_event_recording_duration_secs,
     },
     event_forwarder::config::{EventForwarderConfig, MQTT_PASSWORD_SECRET, MqttForwarderConfig},
+    homekit::config::HomeKitConfig,
 };
 use ipnet::IpNet;
 pub use metadata::MetadataBinding;
@@ -164,6 +165,9 @@ pub struct Config {
 
     #[serde(default, skip_serializing_if = "mcp::McpConfig::is_default")]
     pub mcp: mcp::McpConfig,
+
+    #[serde(default, skip_serializing_if = "HomeKitConfig::is_default")]
+    pub homekit: HomeKitConfig,
 
     #[serde(default)]
     pub storage: StorageToml,
@@ -1284,6 +1288,7 @@ impl Default for Config {
             desktop: DesktopConfig::default(),
             updates: UpdatesConfig::default(),
             mcp: mcp::McpConfig::default(),
+            homekit: HomeKitConfig::default(),
             storage: StorageToml::default(),
             battery_wake: BatteryWakeConfig::default(),
             logging: LoggingConfig::default(),
@@ -1725,6 +1730,7 @@ fn load_from_path(path: PathBuf) -> anyhow::Result<(Config, PathBuf)> {
     cfg.analytics.validate()?;
     cfg.privacy.validate()?;
     cfg.event_forwarder.mqtt.validate()?;
+    cfg.homekit.validate()?;
 
     let initializing_metadata = cfg.storage.metadata.is_none();
     let storage_base = std::path::absolute(
@@ -1792,6 +1798,97 @@ pub(crate) enum MqttPasswordUpdate {
     Preserve,
     Set(String),
     Clear,
+}
+
+/// Error returned when persisting `[homekit]` configuration fails.
+#[derive(Debug)]
+pub enum UpdateHomeKitError {
+    /// Stored `[homekit].revision` did not match the caller's `expected_revision`.
+    RevisionConflict { expected: u64, current: u64 },
+    /// Validation, parsing, or atomic file write failed.
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for UpdateHomeKitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RevisionConflict { expected, current } => write!(
+                formatter,
+                "HomeKit configuration revision conflict: expected {expected}, current is {current}"
+            ),
+            Self::Other(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for UpdateHomeKitError {}
+
+impl From<anyhow::Error> for UpdateHomeKitError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<std::io::Error> for UpdateHomeKitError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<toml::de::Error> for UpdateHomeKitError {
+    fn from(error: toml::de::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<toml::ser::Error> for UpdateHomeKitError {
+    fn from(error: toml::ser::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+/// Validates and atomically updates `[homekit]` in `config.toml` while preserving all other sections.
+///
+/// # Errors
+/// Returns [`UpdateHomeKitError::RevisionConflict`] when `expected_revision` does not match
+/// the persisted revision, or [`UpdateHomeKitError::Other`] on validation or I/O failure.
+pub fn update_homekit(
+    path: &Path,
+    mut settings: HomeKitConfig,
+    expected_revision: Option<u64>,
+) -> Result<Config, UpdateHomeKitError> {
+    let text = std::fs::read_to_string(path)?;
+    let mut root: toml::Table = toml::from_str(&text)?;
+    let secrets = load_secrets(path)?;
+    let current = config_from_table(&root, &secrets)?;
+    if let Some(expected) = expected_revision
+        && expected != current.homekit.revision
+    {
+        return Err(UpdateHomeKitError::RevisionConflict {
+            expected,
+            current: current.homekit.revision,
+        });
+    }
+    settings.revision = current
+        .homekit
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("HomeKit configuration revision is exhausted"))?;
+    settings.validate()?;
+
+    if let Some(existing) = root.get("homekit")
+        && !existing.is_table()
+    {
+        return Err(UpdateHomeKitError::Other(anyhow::anyhow!(
+            "homekit is not a configuration table"
+        )));
+    }
+    root.insert("homekit".to_owned(), toml::Value::try_from(&settings)?);
+
+    let updated = config_from_table(&root, &secrets)?;
+    let serialized = toml::to_string_pretty(&root)?;
+    write_private_file_atomically(path, serialized.as_bytes())?;
+    Ok(updated)
 }
 
 pub(crate) fn update_mqtt_forwarder(
@@ -2178,6 +2275,7 @@ fn validated_configuration_table_with_secrets(
     config.direct_card.validate()?;
     config.desktop.validate()?;
     config.mcp.validate()?;
+    config.homekit.validate()?;
     config.battery_wake.validate()?;
     config.operational_events.validate()?;
     config.analytics.validate()?;
@@ -2249,6 +2347,7 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     config.reporting = reporting;
     config.usage_reporting.validate()?;
     config.mcp.validate()?;
+    config.homekit.validate()?;
     config.cloud_notifications = cloud_notifications;
     config.runtime_profiles.validate()?;
     config.sharing.validate()?;
@@ -6056,5 +6155,116 @@ mode = "notify"
         let cleared = load_cameras(&path).unwrap();
         assert!(cleared["cameras"][0].tapo.is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn update_homekit_preserves_unknown_sections_secrets_checks_revision_and_survives_update_settings()
+     {
+        use crate::homekit::config::{
+            CameraHomeKitConfig, HomeKitConfig, HomeKitProfile, HomeKitStreamPreference,
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-homekit-update-{}", rand::random::<u64>()));
+        let path = dir.join("config.toml");
+        write_private_file(
+            &path,
+            br#"
+                host = "0.0.0.0"
+                port = 8081
+
+                [custom_unknown]
+                keep = "preserved"
+
+                [cameras.front]
+                ip = "192.0.2.10"
+                username = "{secret:CAM_USER}"
+                password = "{secret:CAM_PASS}"
+            "#,
+        )
+        .unwrap();
+        write_private_file(
+            &secrets_path(&path),
+            br#"
+                CAM_USER = "operator"
+                CAM_PASS = "super-secret"
+            "#,
+        )
+        .unwrap();
+
+        let initial = load_config(&path).unwrap();
+        assert_eq!(initial.homekit, HomeKitConfig::default());
+
+        let mut next = HomeKitConfig {
+            enabled: true,
+            bind: "192.168.1.20".to_owned(),
+            port_start: 32_100,
+            port_end: 32_131,
+            profile: HomeKitProfile::Legacy,
+            revision: 0,
+            cameras: BTreeMap::new(),
+        };
+        next.cameras.insert(
+            "cam-front-uuid".to_owned(),
+            CameraHomeKitConfig {
+                enabled: true,
+                name: Some("Front Porch".to_owned()),
+                port: Some(32_200),
+                stream_preference: HomeKitStreamPreference::Main,
+                audio_enabled: true,
+                motion_enabled: false,
+            },
+        );
+        next.cameras
+            .insert("cam-back-uuid".to_owned(), CameraHomeKitConfig::default());
+
+        let saved = update_homekit(&path, next.clone(), Some(0)).unwrap();
+        assert_eq!(saved.homekit.revision, 1);
+        assert!(saved.homekit.is_camera_exported("cam-front-uuid"));
+        assert!(!saved.homekit.is_camera_exported("cam-back-uuid"));
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("[custom_unknown]"));
+        assert!(raw.contains("keep = \"preserved\""));
+        assert!(raw.contains("{secret:CAM_USER}"));
+        assert!(raw.contains("{secret:CAM_PASS}"));
+        assert!(!raw.contains("super-secret"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Stale expected_revision must fail with RevisionConflict and leave disk untouched.
+        let before_conflict = std::fs::read(&path).unwrap();
+        let conflict = match update_homekit(&path, next.clone(), Some(0)) {
+            Err(error) => error,
+            Ok(_) => panic!("stale expected_revision must fail"),
+        };
+        assert!(matches!(
+            conflict,
+            UpdateHomeKitError::RevisionConflict {
+                expected: 0,
+                current: 1
+            }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before_conflict);
+
+        // Invalid candidate must fail without modifying disk.
+        let mut invalid = next.clone();
+        invalid.bind = "not-an-ip".to_owned();
+        assert!(update_homekit(&path, invalid, Some(1)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before_conflict);
+
+        // Runtime settings update must preserve [homekit] intact.
+        let mut runtime_cfg = load_config(&path).unwrap();
+        runtime_cfg.port = 8089;
+        let after_settings = update_settings(&path, &runtime_cfg).unwrap();
+        assert_eq!(after_settings.port, 8089);
+        assert_eq!(after_settings.homekit, saved.homekit);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

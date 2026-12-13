@@ -48,7 +48,8 @@ Use [visual configuration](./configuration-management.md) for routine UI adminis
 | `[state_store]`                             | `server::state_store_settings`           | Settings-backed `StateStore` adapter namespaces    | Server-managed                           | Live (API)                                       | [Settings-backed state store](#settings-backed-state-store)                     |
 | `[storage_migration]`                       | `StorageMigration`                       | Staged legacy storage-path move journal            | Server-managed                           | Startup migration                                | [Pending storage migration](#pending-storage-migration)                         |
 | `[updates]`                                 | `UpdatesConfig`                          | Host-operator supervisor update channel and mode   | Host operator                            | Supervisor launch / check                        | [Supervisor update policy](#supervisor-update-policy)                           |
-| `[homekit]`                                 | None (reserved)                          | Reserved placeholder; not an implemented schema    | Reserved (unimplemented)                 | N/A                                              | —                                                                               |
+| `[homekit]`                                 | `homekit::config::HomeKitConfig`         | Global Apple HomeKit HAP camera export settings    | Operator (server revision)               | Live (UI/API) / Restart (file)                   | [Apple HomeKit export](#apple-homekit-export)                                   |
+| `[homekit.cameras."<profile_identity>"]`    | `homekit::config::CameraHomeKitConfig`   | Per-camera HomeKit opt-in, display name, media     | Operator                                 | Live (UI/API) / Restart (file)                   | [Apple HomeKit export](#apple-homekit-export)                                   |
 
 **Namespace and parsing rules:**
 
@@ -782,6 +783,41 @@ Controls site defaults and derived rollup bounds for bounded event activity summ
 | `retry_max_ms`  | `u64`              | `30000`                   | `<= 3600000` ms (1 hour).                                                                                    |
 
 Outbox and deduplication state live in memory and reset on restart; the retired `mqtt-forwarder.db` is deleted at startup without replay. See [Notifications and integrations](./notifications-and-integrations.md).
+
+## Apple HomeKit export
+
+**Type:** `homekit::config::HomeKitConfig` & `homekit::config::CameraHomeKitConfig` | **Sections:** `[homekit]` & `[homekit.cameras."<profile_identity>"]` | **Ownership:** Operator (server-owned `revision`) | **Apply:** Live (UI/API) / Restart (file) | **Sources:** [src/homekit/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/homekit/config.rs), [src/homekit/state.rs](https://github.com/xnorpx/keeppeek/blob/main/src/homekit/state.rs), [docs/homekit-implementation.md](https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md)
+
+Exports explicitly opted-in KeepPeek cameras directly to Apple Home over local HAP IP (`_hap._tcp.local` Bonjour mDNS) without a cloud relay. Enabling `[homekit].enabled = true` never exports cameras whose per-camera `enabled` flag is `false` or absent. The canonical writer omits `[homekit]` when all fields match their defaults.
+
+**Global `[homekit]` fields (`HomeKitConfig`):**
+
+| Field        | Type                                    | Default     | Limits and notes                                                                                                                                       |
+| ------------ | --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`    | `bool`                                  | `false`     | Enables the local HomeKit HAP/mDNS subsystem. Cameras still require per-camera `enabled = true`.                                                       |
+| `bind`       | `String`                                | `"0.0.0.0"` | Valid IPv4 or IPv6 address literal on which HAP camera accessories bind and advertise.                                                                 |
+| `port_start` | `u16`                                   | `32000`     | First unprivileged TCP port (`>= 1024`) in the automatic accessory port allocation pool.                                                               |
+| `port_end`   | `u16`                                   | `32063`     | Last inclusive TCP port in the pool (`>= port_start`; inclusive span `port_end - port_start + 1 <= 256`).                                              |
+| `profile`    | `HomeKitProfile`                        | `"legacy"`  | `"legacy"` (recommended H.264/Opus RTP/SRTP live view) or `"experimental_2026"` (accepts alias `"experimental-2026"`, opt-in preview gate; not HKSV).  |
+| `revision`   | `u64`                                   | `0`         | Server-owned monotonic optimistic-concurrency revision (`0..=i64::MAX`), incremented on every saved update; stale writes return a revision conflict.   |
+| `cameras`    | `BTreeMap<String, CameraHomeKitConfig>` | `{}`        | Omitted when empty. Max `256` entries keyed by stable camera `profile_identity` (`1..=128` printable UTF-8 bytes, no surrounding whitespace/controls). |
+
+**Per-camera `[homekit.cameras."<profile_identity>"]` fields (`CameraHomeKitConfig`):**
+
+| Field               | Type                      | Default  | Limits and notes                                                                                                                             |
+| ------------------- | ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `bool`                    | `false`  | Explicit per-camera opt-in. Exported only when both `[homekit].enabled = true` and this flag is `true`.                                      |
+| `name`              | Optional `String`         | Absent   | Custom accessory display name shown in Apple Home (`1..=64` printable characters after trimming, no control chars). Defaults to camera name. |
+| `port`              | Optional `u16`            | Absent   | Optional pinned unprivileged TCP port (`>= 1024`, unique across all configured HomeKit cameras). Auto-allocated from the pool when omitted.  |
+| `stream_preference` | `HomeKitStreamPreference` | `"auto"` | `"auto"` (selects the best compatible stream, preferring native H.264), `"main"`, or `"sub"`.                                                |
+| `audio_enabled`     | `bool`                    | `true`   | Advertises camera microphone audio streaming (Opus RTP/SRTP) when `true`.                                                                    |
+| `motion_enabled`    | `bool`                    | `true`   | Advertises a HomeKit Motion Sensor service driven by KeepPeek motion events when `true`.                                                     |
+
+**Durable pairing state and security boundaries:**
+
+- Per-camera HAP accessory identities, Ed25519 long-term keys, setup PIN codes, setup IDs, allocated TCP ports, configuration numbers (`c#`), lockout counters, and paired controller public keys (up to `16` controllers per accessory, `256` accessories total) are stored in a dedicated `0600` Turso SQLite database (`homekit.db`) under `storage.long_term_path`, never in `config.toml` or `secrets.toml`. The store fails closed on symlinked paths, unsupported schema versions, or corrupt files.
+- Setup PIN codes and QR payloads are never returned by ordinary configuration reads or logged. Administrators reveal them explicitly on demand through the authenticated WebRTC control channel (`keeppeek.integrations.homekit` / `reveal-setup`, capability `keeppeek.homekit.v1`) and can factory-reset a camera's pairings via `reset-pairings`.
+- Changing `bind`, pinned `port`, or the host's network identity can disconnect paired Apple Home controllers and require restarting KeepPeek or re-pairing affected cameras. See [Apple HomeKit camera export](./homekit.md) and [docs/homekit-implementation.md](https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md) for cross-platform host support (macOS, Linux, Windows, Docker), zero-FFmpeg codec boundaries, networking, and Apple Home pairing details.
 
 ## MCP server
 
