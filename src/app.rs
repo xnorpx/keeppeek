@@ -11,6 +11,7 @@ use crate::{
     cameras,
     config::{self, Config},
     event_forwarder::Runtime as EventForwarderRuntime,
+    homekit::{HomeKitCameraTarget, HomeKitService, state::HOMEKIT_STATE_DB_FILENAME},
     keeppeek::KeepPeekLoop,
     logging::LoggingService,
     notifications::{HealthMonitor as NotificationHealthMonitor, Runtime as NotificationRuntime},
@@ -324,6 +325,34 @@ pub fn run_with_dashboard(
     if let Some(cloud_runtime) = cloud_notifications {
         server_state = server_state.with_cloud_notifications(cloud_runtime);
     }
+    let homekit_targets = homekit_camera_targets(&cameras, &profile_camera_ids);
+    let snapshot_state = server_state.clone();
+    let homekit_service = match HomeKitService::start(
+        &storage_config
+            .long_term_path
+            .join(HOMEKIT_STATE_DB_FILENAME),
+        cfg.homekit.clone(),
+        homekit_targets,
+        webrtc.clone(),
+        server_state.privacy_registry(),
+        Arc::new(move |camera_id, width, height| {
+            snapshot_state.capture_homekit_snapshot(camera_id, width, height)
+        }),
+        shutdown.clone(),
+    ) {
+        Ok(service) => Some(service),
+        Err(error) => {
+            tracing::warn!(
+                event = "homekit_service_unavailable",
+                %error,
+                "HomeKit service unavailable; capability remains disabled"
+            );
+            None
+        }
+    };
+    if let Some(service) = &homekit_service {
+        server_state = server_state.with_homekit(service.handle());
+    }
 
     let (mut router, router_tx) = Router::new()?;
     for camera in cameras.values() {
@@ -357,6 +386,9 @@ pub fn run_with_dashboard(
     keeppeek.set_runtime_profiles(cfg.runtime_profiles.clone());
     keeppeek.seed_profile_observations(camera_configs.values().flatten());
     keeppeek.set_event_forwarder(event_forwarder_handle.clone());
+    if let Some(service) = &homekit_service {
+        keeppeek.set_homekit(service.handle());
+    }
     if let Some(battery_wake) = &battery_wake {
         keeppeek.set_battery_wake(battery_wake.handle());
     }
@@ -495,6 +527,9 @@ pub fn run_with_dashboard(
     shutdown.cancel();
     // Restore terminal modes and console logs before recording finalization or process restart.
     drop(dashboard);
+    if let Some(service) = homekit_service {
+        service.shutdown();
+    }
     webrtc.shutdown();
 
     match server_handle.join() {
@@ -571,6 +606,57 @@ fn rollback_pending_restore(config_path: &Path) -> anyhow::Result<()> {
     )?;
     backup::recover_pending_restore(config_path, now_unix_ms)?;
     Ok(())
+}
+
+fn homekit_camera_targets(
+    cameras: &std::collections::HashMap<std::net::IpAddr, cameras::Camera>,
+    profile_camera_ids: &std::collections::BTreeMap<std::net::IpAddr, String>,
+) -> Vec<HomeKitCameraTarget> {
+    let mut targets = Vec::new();
+    for (ip, profile_identity) in profile_camera_ids {
+        let Some(camera) = cameras.get(ip) else {
+            continue;
+        };
+        let camera_id = ip.to_string();
+        let camera_name = camera
+            .config
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| camera_id.clone());
+        let manufacturer = camera
+            .device
+            .manufacturer
+            .clone()
+            .or_else(|| camera.reported_manufacturer.clone())
+            .unwrap_or_else(|| "KeepPeek".to_owned());
+        let model = camera
+            .device
+            .model
+            .clone()
+            .unwrap_or_else(|| "IP Camera".to_owned());
+        let serial_number = camera
+            .device
+            .serial_number
+            .clone()
+            .unwrap_or_else(|| profile_identity.clone());
+        let firmware_revision = camera
+            .device
+            .firmware_version
+            .clone()
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        targets.push(HomeKitCameraTarget {
+            profile_identity: profile_identity.clone(),
+            camera_id,
+            camera_ip: *ip,
+            camera_name,
+            manufacturer,
+            model,
+            serial_number,
+            firmware_revision,
+        });
+    }
+    targets
 }
 
 fn with_camera_events(state: ServerState, keeppeek: &mut KeepPeekLoop) -> ServerState {

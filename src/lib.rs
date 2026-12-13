@@ -16,6 +16,7 @@ pub mod config;
 pub mod dahua;
 mod event_forwarder;
 pub mod health;
+pub mod homekit;
 mod isapi;
 pub mod keeppeek;
 pub mod logging;

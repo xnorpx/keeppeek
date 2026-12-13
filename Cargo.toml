@@ -1,8 +1,12 @@
 [workspace]
 members = [
   ".",
+  "crates/aac-lc",
+  "crates/audio-transcode",
   "crates/chunked-transfer",
   "crates/dahua",
+  "crates/g711",
+  "crates/hap-video",
   "crates/isapi",
   "crates/keeppeek-desktop",
   "crates/keeppeek-supervisor",
@@ -17,6 +21,7 @@ members = [
   "crates/onvif/xsd-parser",
   "crates/onvif/xsd-types",
   "crates/onvif/xsd_rs/*",
+  "crates/opus-rs",
   "crates/reo-proto",
   "crates/retina",
   "crates/rouille",
@@ -49,7 +54,9 @@ test-tapo = { path = "crates/test-tapo", version = "0.1.0" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
   "std",
 ] }
+audio-transcode = { path = "crates/audio-transcode", version = "0.1.0" }
 dahua = { path = "crates/dahua", version = "0.1.0" }
+hap-video = { path = "crates/hap-video", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
 tapo = { path = "crates/tapo", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
@@ -209,8 +216,10 @@ hdrhistogram = { version = "7.6.0", default-features = false }
 hmac = "0.13.0"
 image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
 include_dir = "0.7.4"
+audio-transcode = { workspace = true }
 dahua = { workspace = true }
 digest_auth = { workspace = true }
+hap-video = { workspace = true }
 isapi = { workspace = true }
 keeppeek-supervisor = { workspace = true }
 rallocator = { workspace = true }
@@ -237,7 +246,7 @@ retina = { path = "crates/retina" }
 tapo = { workspace = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157" }
-socket2 = { version = "0.6" }
+socket2 = { version = "0.6", features = ["all"] }
 time = { version = "0.3", features = ["macros"] }
 sha1 = { version = "0.11.0" }
 # TODO: Switch str0m, str0m-apple-crypto, and str0m-aws-lc-rs back to crates.io once a release > 0.26.0 ships Rtc::recycle (algesten/str0m#1173).

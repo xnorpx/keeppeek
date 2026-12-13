@@ -3,6 +3,7 @@ use crate::{
     battery_wake::BatteryWakeHandle,
     cameras::{AudioEncoding, Camera, CameraBackend, CameraTransport, VideoEncoding},
     event_forwarder::{Handle as EventForwarderHandle, model::EventTransition},
+    homekit::HomeKitHandle,
     notifications::{
         Handle as NotificationHandle, Lifecycle as NotificationLifecycle,
         Stage as NotificationStage,
@@ -654,6 +655,7 @@ pub struct KeepPeekLoop {
     battery_wake: Option<BatteryWakeHandle>,
     notifications: Option<NotificationHandle>,
     event_forwarder: Option<EventForwarderHandle>,
+    homekit: Option<HomeKitHandle>,
     privacy: Option<std::sync::Arc<PrivacyRegistry>>,
     camera_names: HashMap<String, String>,
     runtime_profiles: crate::profiles::ProfileRegistry,
@@ -712,6 +714,7 @@ impl KeepPeekLoop {
             battery_wake: None,
             notifications: None,
             event_forwarder: None,
+            homekit: None,
             privacy: None,
             camera_names: HashMap::new(),
             runtime_profiles: crate::profiles::ProfileRegistry::default(),
@@ -907,6 +910,10 @@ impl KeepPeekLoop {
 
     pub(crate) fn set_event_forwarder(&mut self, event_forwarder: EventForwarderHandle) {
         self.event_forwarder = Some(event_forwarder);
+    }
+
+    pub(crate) fn set_homekit(&mut self, homekit: HomeKitHandle) {
+        self.homekit = Some(homekit);
     }
 
     fn expect_stream(&mut self, camera_ip: IpAddr, camera_name: Option<&str>, stream: StreamKind) {
@@ -2608,6 +2615,13 @@ impl KeepPeekLoop {
                 );
             }
         }
+        if let Some(homekit) = &self.homekit
+            && is_homekit_motion_kind(&event.kind)
+            && let Ok(camera_ip) = event.camera_id.parse::<IpAddr>()
+        {
+            let active = trigger != Trigger::EventEnded && event.end_time_ms.is_none();
+            homekit.handle_motion_event(camera_ip, active);
+        }
         let Some(notifications) = &self.notifications else {
             return;
         };
@@ -2765,6 +2779,23 @@ impl KeepPeekLoop {
             }
         }
     }
+}
+
+fn is_homekit_motion_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "motion"
+            | "person"
+            | "vehicle"
+            | "animal"
+            | "pet"
+            | "package"
+            | "face"
+            | "line_crossing"
+            | "intrusion"
+            | "tamper"
+            | "doorbell_press"
+    )
 }
 
 fn event_deep_link(camera_id: &str, event_id: &str) -> String {

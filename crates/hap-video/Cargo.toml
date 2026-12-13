@@ -1,0 +1,20 @@
+[package]
+name = "hap-video"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Sans-I/O HomeKit Accessory Protocol (HAP) and camera RTP/SRTP core for KeepPeek"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[dependencies]
+aws-lc-rs = { workspace = true }
+base64 = "0.23.1"
+httparse = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.11"
+subtle = { workspace = true }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true
