@@ -1,0 +1,12 @@
+[package]
+name = "g711"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Pure-Rust ITU-T G.711 u-law (PCMU) and A-law (PCMA) audio codec for KeepPeek"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[dependencies]
+
+[lints]
+workspace = true
