@@ -286,6 +286,7 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:KEY_V1}".to_owned()),
+        relay_token: None,
     };
 
     // Trigger HTTP 401/403 credential rejection -> latches Unavailable in cloud-notifications.db.
@@ -326,6 +327,7 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(2),
         signing_key: Some("{secret:KEY_V2}".to_owned()),
+        relay_token: None,
     };
     let repaired = CloudSignalRuntime::open_with_transport(
         config_path,

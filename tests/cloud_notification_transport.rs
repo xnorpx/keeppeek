@@ -245,6 +245,7 @@ fn setup_scripted_runtime(
         nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
+        relay_token: None,
     };
     let transport = Arc::new(ScriptedTransport {
         outcomes: Mutex::new(VecDeque::from(outcomes)),
@@ -701,4 +702,102 @@ fn hostile_client_simulator_enforces_endpoint_account_rotation_replay_and_lease_
     }
     assert_eq!(fcm_leases, 8); // 8 FCM reserved remain protected despite APNs saturation!
     assert_eq!(INTENT_TTL_MS, 300_000);
+}
+
+#[test]
+fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_http() {
+    let dir = std::env::temp_dir().join(format!(
+        "keeppeek-bearer-relay-http-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let token_value = "eyJhbGciOiJFUzI1NiJ9.payload.signature";
+    std::fs::write(
+        dir.join("secrets.toml"),
+        format!("PUSH_RELAY_TOKEN = \"{token_value}\"\n"),
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received_body = Arc::new(Mutex::new(Vec::new()));
+    let received_headers = Arc::new(Mutex::new(String::new()));
+    let body_slot = Arc::clone(&received_body);
+    let headers_slot = Arc::clone(&received_headers);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0_u8; 4_096];
+        let count = stream.read(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf[..count]).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            *headers_slot.lock().unwrap() = head.to_owned();
+            *body_slot.lock().unwrap() = body.as_bytes().to_vec();
+        }
+        stream
+            .write_all(
+                b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"status\":\"accepted\"}",
+            )
+            .unwrap();
+    });
+
+    let transport = Arc::new(HttpsSignalTransport::with_timeout(
+        Duration::from_secs(3),
+        true,
+    ));
+    let settings = Settings {
+        revision: 1,
+        enabled: true,
+        image_previews_enabled: false,
+        service_origin: Some("https://relay.example".to_owned()),
+        nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
+        signing_key_version: None,
+        signing_key: None,
+        relay_token: Some("{secret:PUSH_RELAY_TOKEN}".to_owned()),
+    };
+    let runtime = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &dir.join("cloud-notifications.db"),
+        settings,
+        transport.clone(),
+        1_756_728_000_000,
+    )
+    .unwrap();
+    let _ = runtime
+        .enqueue_logical_event(
+            "logical-1",
+            "rule-1",
+            "evt-1",
+            "cam-1",
+            1,
+            1_756_728_000_000,
+        )
+        .unwrap();
+
+    // Exercise the live loopback transport directly with the encoded media-free JSON payload.
+    let encoded = keeppeek::notifications::cloud_protocol::encode_json_relay_signal(
+        TEST_NVR_ID,
+        [0x22_u8; 16],
+        1_756_728_000,
+    )
+    .unwrap();
+    let outcome =
+        transport.send_bearer_json_signal(&format!("http://{addr}"), token_value, &encoded);
+    assert_eq!(outcome, SignalDeliveryOutcome::Accepted);
+    server.join().unwrap();
+
+    let raw_headers = received_headers.lock().unwrap().to_ascii_lowercase();
+    assert!(raw_headers.contains("post /api/v1/nvr/events http/1.1"));
+    assert!(raw_headers.contains("content-type: application/json"));
+    assert!(raw_headers.contains(&format!(
+        "authorization: bearer {}",
+        token_value.to_ascii_lowercase()
+    )));
+    let parsed: serde_json::Value = serde_json::from_slice(&received_body.lock().unwrap()).unwrap();
+    assert_eq!(parsed["v"], 1);
+    assert_eq!(parsed["nvr_id"], TEST_NVR_ID_STR);
+    assert_eq!(parsed["issued_at"], 1_756_728_000);
+    assert_eq!(parsed.as_object().unwrap().len(), 4);
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

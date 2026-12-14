@@ -71,6 +71,7 @@ fn setup_server(
             nvr_id: Some(NVR_A.to_owned()),
             signing_key_version: Some(1),
             signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
+            relay_token: None,
         }
     } else {
         Settings::default()

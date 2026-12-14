@@ -17,12 +17,15 @@ use uuid::Uuid;
 
 use crate::config::{
     self,
-    cloud_notifications::{PairingReference, Settings, SigningSeed, validate_service_origin},
+    cloud_notifications::{
+        PairingAuth, PairingReference, RelayBearerToken, Settings, SigningSeed,
+        validate_service_origin,
+    },
 };
 
 use super::{
     cloud_limits::{CloudFailureCode, PaceDecision, parse_retry_after_ms},
-    cloud_protocol::{CANONICAL_BODY_BYTES, SignalEnvelope, sign_signal},
+    cloud_protocol::{CANONICAL_BODY_BYTES, SignalEnvelope, encode_json_relay_signal, sign_signal},
     cloud_state::{
         CloudEventAlias, CloudStateStore, CloudStatusSnapshot, EnqueueOutcome, PairingIdentity,
         SignalDeliveryOutcome, SigningMaterial,
@@ -48,6 +51,16 @@ pub trait SignalTransport: Send + Sync {
         service_origin: &str,
         body: &[u8; CANONICAL_BODY_BYTES],
     ) -> SignalDeliveryOutcome;
+
+    /// Sends one bearer-authenticated `<= 256`-byte media-free JSON wake signal.
+    fn send_bearer_json_signal(
+        &self,
+        _service_origin: &str,
+        _bearer_token: &str,
+        _body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        SignalDeliveryOutcome::BadRequest
+    }
 }
 
 /// Production HTTPS transport using `ureq` with zero redirects and strict timeout/response caps.
@@ -98,6 +111,25 @@ impl SignalTransport for HttpsSignalTransport {
             .post(&endpoint)
             .header("Content-Type", "application/octet-stream")
             .send(body.as_slice());
+        classify_http_result(response)
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        service_origin: &str,
+        bearer_token: &str,
+        body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        if !self.allow_insecure_test_origin && validate_service_origin(service_origin).is_err() {
+            return SignalDeliveryOutcome::BadRequest;
+        }
+        let endpoint = format!("{service_origin}{SIGNAL_ENDPOINT_PATH}");
+        let response = self
+            .agent
+            .post(&endpoint)
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {bearer_token}"))
+            .send(body);
         classify_http_result(response)
     }
 }
@@ -437,43 +469,77 @@ impl CloudSignalRuntime {
         let Some(pairing) = current.pairing_reference()? else {
             return Ok(false);
         };
-        let seed = match self.resolve_signing_seed(&pairing) {
-            Ok(seed) => seed,
-            Err(_) => {
-                let _ = self
-                    .state
-                    .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
-                return Ok(false);
+        let (claimed, bearer_token) = match &pairing.auth {
+            PairingAuth::Ed25519 {
+                signing_key_version,
+                signing_key_reference,
+            } => {
+                let Ok(seed) = self.resolve_signing_seed(signing_key_reference) else {
+                    let _ = self
+                        .state
+                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
+                    return Ok(false);
+                };
+                let Some(claimed) = self.state.claim_next_attempt(
+                    true,
+                    Some(SigningMaterial {
+                        nvr_id: pairing.nvr_id,
+                        signing_key_version: *signing_key_version,
+                        seed: seed.as_bytes(),
+                    }),
+                    raw_now_ms,
+                )?
+                else {
+                    return Ok(false);
+                };
+                (claimed, None)
+            }
+            PairingAuth::BearerToken { token_reference } => {
+                let Ok(token) = self.resolve_bearer_token(token_reference) else {
+                    let _ = self
+                        .state
+                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
+                    return Ok(false);
+                };
+                let Some(claimed) =
+                    self.state
+                        .claim_next_bearer_attempt(true, pairing.nvr_id, raw_now_ms)?
+                else {
+                    return Ok(false);
+                };
+                (claimed, Some(token))
             }
         };
-        let Some(claimed) = self.state.claim_next_attempt(
-            true,
-            Some(SigningMaterial {
-                nvr_id: pairing.nvr_id,
-                signing_key_version: pairing.signing_key_version,
-                seed: seed.as_bytes(),
-            }),
+        self.deliver_claimed_attempt(
+            claimed,
+            &pairing,
+            bearer_token.as_ref(),
             raw_now_ms,
-        )?
-        else {
-            return Ok(false);
-        };
-        self.deliver_claimed_attempt(claimed, &pairing, raw_now_ms, jitter_unit_sample)
+            jitter_unit_sample,
+        )
     }
 
     fn deliver_claimed_attempt(
         &self,
         claimed: super::cloud_state::ClaimedAttempt,
         pairing: &PairingReference,
+        bearer_token: Option<&RelayBearerToken>,
         raw_now_ms: i64,
         jitter_unit_sample: f64,
     ) -> anyhow::Result<bool> {
         self.metrics
             .signals_attempted
             .fetch_add(1, Ordering::Relaxed);
-        let outcome = self
-            .transport
-            .send_signal(&pairing.service_origin, &claimed.canonical_body);
+        let outcome = match (bearer_token, claimed.json_body.as_deref()) {
+            (Some(token), Some(json_body)) => self.transport.send_bearer_json_signal(
+                &pairing.service_origin,
+                token.as_str(),
+                json_body,
+            ),
+            _ => self
+                .transport
+                .send_signal(&pairing.service_origin, &claimed.canonical_body),
+        };
         let after = self.settings();
         let still_enabled = after.enabled
             && after.is_paired()
@@ -547,31 +613,63 @@ impl CloudSignalRuntime {
         pairing: &PairingReference,
         effective_now_ms: i64,
     ) -> anyhow::Result<TestSignalOutcome> {
-        let Ok(seed) = self.resolve_signing_seed(pairing) else {
-            let failure = self
-                .state
-                .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, effective_now_ms)?;
-            return Ok(TestSignalOutcome {
-                accepted: false,
-                next_eligible_at_ms: None,
-                failure,
-            });
-        };
         let issued_at_secs = u64::try_from(effective_now_ms.max(0) / 1_000)
             .expect("non-negative Unix seconds must fit in u64");
-        let body = sign_signal(
-            SignalEnvelope {
-                nvr_id: pairing.nvr_id,
-                cloud_event_id: *Uuid::new_v4().as_bytes(),
-                issued_at_secs,
-                signing_key_version: pairing.signing_key_version,
-            },
-            seed.as_bytes(),
-        )?;
-        self.metrics
-            .signals_attempted
-            .fetch_add(1, Ordering::Relaxed);
-        let outcome = self.transport.send_signal(&pairing.service_origin, &body);
+        let cloud_event_id = *Uuid::new_v4().as_bytes();
+        let outcome = match &pairing.auth {
+            PairingAuth::Ed25519 {
+                signing_key_version,
+                signing_key_reference,
+            } => {
+                let Ok(seed) = self.resolve_signing_seed(signing_key_reference) else {
+                    let failure = self.state.record_test_outcome(
+                        SignalDeliveryOutcome::CredentialRejected,
+                        effective_now_ms,
+                    )?;
+                    return Ok(TestSignalOutcome {
+                        accepted: false,
+                        next_eligible_at_ms: None,
+                        failure,
+                    });
+                };
+                let body = sign_signal(
+                    SignalEnvelope {
+                        nvr_id: pairing.nvr_id,
+                        cloud_event_id,
+                        issued_at_secs,
+                        signing_key_version: *signing_key_version,
+                    },
+                    seed.as_bytes(),
+                )?;
+                self.metrics
+                    .signals_attempted
+                    .fetch_add(1, Ordering::Relaxed);
+                self.transport.send_signal(&pairing.service_origin, &body)
+            }
+            PairingAuth::BearerToken { token_reference } => {
+                let Ok(token) = self.resolve_bearer_token(token_reference) else {
+                    let failure = self.state.record_test_outcome(
+                        SignalDeliveryOutcome::CredentialRejected,
+                        effective_now_ms,
+                    )?;
+                    return Ok(TestSignalOutcome {
+                        accepted: false,
+                        next_eligible_at_ms: None,
+                        failure,
+                    });
+                };
+                let body =
+                    encode_json_relay_signal(pairing.nvr_id, cloud_event_id, issued_at_secs)?;
+                self.metrics
+                    .signals_attempted
+                    .fetch_add(1, Ordering::Relaxed);
+                self.transport.send_bearer_json_signal(
+                    &pairing.service_origin,
+                    token.as_str(),
+                    &body,
+                )
+            }
+        };
         let failure = self.state.record_test_outcome(outcome, effective_now_ms)?;
         let accepted = outcome == SignalDeliveryOutcome::Accepted;
         if accepted {
@@ -634,10 +732,14 @@ impl CloudSignalRuntime {
         &self.state
     }
 
-    fn resolve_signing_seed(&self, pairing: &PairingReference) -> anyhow::Result<SigningSeed> {
-        let resolved =
-            config::resolve_secret_references(&self.config_path, &pairing.signing_key_reference)?;
+    fn resolve_signing_seed(&self, signing_key_reference: &str) -> anyhow::Result<SigningSeed> {
+        let resolved = config::resolve_secret_references(&self.config_path, signing_key_reference)?;
         SigningSeed::parse(&resolved)
+    }
+
+    fn resolve_bearer_token(&self, token_reference: &str) -> anyhow::Result<RelayBearerToken> {
+        let resolved = config::resolve_secret_references(&self.config_path, token_reference)?;
+        RelayBearerToken::parse(&resolved)
     }
 }
 
@@ -700,14 +802,22 @@ impl Drop for CloudSignalWorker {
 }
 
 fn pairing_identity(settings: &Settings) -> anyhow::Result<Option<PairingIdentity>> {
-    Ok(settings
-        .pairing_reference()?
-        .map(|pairing| PairingIdentity {
+    Ok(settings.pairing_reference()?.map(|pairing| {
+        let signing_key_version = match &pairing.auth {
+            PairingAuth::Ed25519 {
+                signing_key_version,
+                ..
+            } => *signing_key_version,
+            PairingAuth::BearerToken { .. } => 0,
+        };
+        PairingIdentity {
             service_origin: pairing.service_origin,
             nvr_id: pairing.nvr_id,
-            signing_key_version: pairing.signing_key_version,
+            signing_key_version,
             signing_key_ref: settings.signing_key.clone(),
-        }))
+            relay_token_ref: settings.relay_token.clone(),
+        }
+    }))
 }
 
 fn unix_time_ms() -> i64 {

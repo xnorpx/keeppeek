@@ -21,7 +21,7 @@ use super::{
         CloudFailureCode, CloudState, INTENT_TTL_MS, LocalPacingState, MAX_ATTEMPTS_PER_INTENT,
         NVR_DAILY_LIMIT, PaceDecision, compute_next_retry_at_ms,
     },
-    cloud_protocol::{CANONICAL_BODY_BYTES, SignalEnvelope, sign_signal},
+    cloud_protocol::{CANONICAL_BODY_BYTES, SignalEnvelope, encode_json_relay_signal, sign_signal},
 };
 
 /// Durable schema version stored in the singleton runtime state row.
@@ -90,6 +90,8 @@ pub struct ClaimedCloudIntent {
     pub revision: u64,
     #[serde(with = "canonical_body_serde")]
     pub canonical_body: [u8; CANONICAL_BODY_BYTES],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_body: Option<Vec<u8>>,
     pub signing_key_version: u32,
     pub nvr_id: [u8; 16],
     pub attempt_count: u32,
@@ -109,6 +111,7 @@ pub struct ClaimedAttempt {
     pub revision: u64,
     pub attempt_ordinal: u32,
     pub canonical_body: [u8; CANONICAL_BODY_BYTES],
+    pub json_body: Option<Vec<u8>>,
     pub expires_at_ms: i64,
 }
 
@@ -173,6 +176,8 @@ pub struct PairingIdentity {
     pub signing_key_version: u32,
     #[serde(default)]
     pub signing_key_ref: Option<String>,
+    #[serde(default)]
+    pub relay_token_ref: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +340,25 @@ impl CloudStateStore {
         let Some(signing) = signing else {
             return Ok(None);
         };
+        self.claim_next_with_mode(enabled, ClaimMode::Ed25519(signing), raw_now_ms)
+    }
+
+    /// Claims the next pending or retryable intent encoded as a `<= 256`-byte JSON relay signal.
+    pub fn claim_next_bearer_attempt(
+        &self,
+        enabled: bool,
+        nvr_id: [u8; 16],
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<ClaimedAttempt>> {
+        self.claim_next_with_mode(enabled, ClaimMode::BearerJson { nvr_id }, raw_now_ms)
+    }
+
+    fn claim_next_with_mode(
+        &self,
+        enabled: bool,
+        mode: ClaimMode<'_>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<ClaimedAttempt>> {
         if !enabled {
             return Ok(None);
         }
@@ -344,7 +368,7 @@ impl CloudStateStore {
         if candidate.pacing.credential_rejected {
             return Ok(None);
         }
-        let claimed = claim_existing_or_pending(&mut candidate, signing, now_ms)?;
+        let claimed = claim_existing_or_pending(&mut candidate, mode, now_ms)?;
         if candidate != guard.runtime {
             pollster::block_on(save_runtime_tx(
                 &guard.connection,
@@ -643,9 +667,14 @@ fn recover_in_flight_on_startup(runtime: &mut PersistedCloudRuntime, now_ms: i64
     }
 }
 
+enum ClaimMode<'a> {
+    Ed25519(SigningMaterial<'a>),
+    BearerJson { nvr_id: [u8; 16] },
+}
+
 fn claim_existing_or_pending(
     runtime: &mut PersistedCloudRuntime,
-    signing: SigningMaterial<'_>,
+    mode: ClaimMode<'_>,
     now_ms: i64,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
     if let Some(attempt) = try_claim_existing(runtime, now_ms) {
@@ -654,7 +683,7 @@ fn claim_existing_or_pending(
     if runtime.claimed.is_some() {
         return Ok(None);
     }
-    try_claim_pending(runtime, signing, now_ms)
+    try_claim_pending(runtime, mode, now_ms)
 }
 
 fn try_claim_existing(runtime: &mut PersistedCloudRuntime, now_ms: i64) -> Option<ClaimedAttempt> {
@@ -709,13 +738,14 @@ fn try_claim_existing(runtime: &mut PersistedCloudRuntime, now_ms: i64) -> Optio
         revision: claimed.revision,
         attempt_ordinal: claimed.attempt_count,
         canonical_body: claimed.canonical_body,
+        json_body: claimed.json_body.clone(),
         expires_at_ms: claimed.expires_at_ms,
     })
 }
 
 fn try_claim_pending(
     runtime: &mut PersistedCloudRuntime,
-    signing: SigningMaterial<'_>,
+    mode: ClaimMode<'_>,
     now_ms: i64,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
     let Some(pending) = runtime.pending.as_ref() else {
@@ -736,15 +766,24 @@ fn try_claim_pending(
         .expect("pending intent must exist after check");
     let issued_at_secs =
         u64::try_from((now_ms.max(0)) / 1_000).expect("non-negative Unix seconds must fit in u64");
-    let canonical_body = sign_signal(
-        SignalEnvelope {
-            nvr_id: signing.nvr_id,
-            cloud_event_id: pending.cloud_event_id,
-            issued_at_secs,
-            signing_key_version: signing.signing_key_version,
-        },
-        signing.seed,
-    )?;
+    let (canonical_body, json_body, signing_key_version, nvr_id) = match mode {
+        ClaimMode::Ed25519(signing) => {
+            let body = sign_signal(
+                SignalEnvelope {
+                    nvr_id: signing.nvr_id,
+                    cloud_event_id: pending.cloud_event_id,
+                    issued_at_secs,
+                    signing_key_version: signing.signing_key_version,
+                },
+                signing.seed,
+            )?;
+            (body, None, signing.signing_key_version, signing.nvr_id)
+        }
+        ClaimMode::BearerJson { nvr_id } => {
+            let json = encode_json_relay_signal(nvr_id, pending.cloud_event_id, issued_at_secs)?;
+            ([0_u8; CANONICAL_BODY_BYTES], Some(json), 0, nvr_id)
+        }
+    };
     runtime.pacing.consume_gcra_attempt(now_ms);
     let claimed = ClaimedCloudIntent {
         cloud_event_id: pending.cloud_event_id,
@@ -752,8 +791,9 @@ fn try_claim_pending(
         rule_id: pending.rule_id.clone(),
         revision: pending.revision,
         canonical_body,
-        signing_key_version: signing.signing_key_version,
-        nvr_id: signing.nvr_id,
+        json_body: json_body.clone(),
+        signing_key_version,
+        nvr_id,
         attempt_count: 1,
         created_at_ms: now_ms,
         expires_at_ms: pending.expires_at_ms,
@@ -768,6 +808,7 @@ fn try_claim_pending(
         revision: claimed.revision,
         attempt_ordinal: 1,
         canonical_body,
+        json_body,
         expires_at_ms: claimed.expires_at_ms,
     };
     runtime.claimed = Some(claimed);
