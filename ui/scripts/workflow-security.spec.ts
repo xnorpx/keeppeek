@@ -38,6 +38,81 @@ const forbiddenPlaintextVars = [
 	'vars.ARTIFACT_SIGNING_PROFILE'
 ] as const;
 
+const dependabotPullRequestJobs = new Set([
+	'check-public-demo-cameras.yml:check-sources',
+	'ci.yml:changes',
+	'ci.yml:fmt',
+	'ci.yml:godzilla',
+	'ci.yml:rust-compatibility-gate',
+	'ci.yml:ui-e2e',
+	'ci.yml:ui-playback-performance',
+	'ci.yml:home-assistant-container',
+	'ci.yml:external-analysis-conformance',
+	'ci.yml:ui-gate',
+	'ci.yml:quality-report',
+	'codeql.yml:analyze',
+	'security.yml:dependency-review',
+	'visual-regression.yml:storybook'
+]);
+
+function assertDependabotPullRequestGate(jobKey: string, condition: string) {
+	expect(condition, `${jobKey} must limit dependabot to pull_request events`).toContain(
+		"github.event_name == 'pull_request'"
+	);
+	expect(condition, `${jobKey} must allow dependabot[bot] as actor`).toContain(
+		"github.actor == 'dependabot[bot]'"
+	);
+	expect(
+		condition,
+		`${jobKey} must limit dependabot triggering_actor to dependabot[bot] or xnorpx`
+	).toContain(
+		"(github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx')"
+	);
+	expect(condition, `${jobKey} must require dependabot[bot] as pull request author`).toContain(
+		"github.event.pull_request.user.login == 'dependabot[bot]'"
+	);
+	expect(condition, `${jobKey} must block fork pull requests`).toContain(
+		"github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek'"
+	);
+}
+
+function assertEntryOrOverrideGate(
+	jobKey: string,
+	condition: string,
+	options: {
+		allowsDependabot: boolean;
+		hasPullRequestTrigger: boolean;
+		hasScheduleTrigger: boolean;
+	}
+) {
+	expect(condition, `${jobKey} must pin repository`).toContain(
+		"github.repository == 'xnorpx/keeppeek'"
+	);
+	expect(condition, `${jobKey} must pin actor`).toContain("github.actor == 'xnorpx'");
+	expect(condition, `${jobKey} must pin triggering_actor`).toContain(
+		"github.triggering_actor == 'xnorpx'"
+	);
+	const allowedActors = options.allowsDependabot ? ['xnorpx', 'dependabot[bot]'] : ['xnorpx'];
+	for (const [, actor] of condition.matchAll(/github\.(?:triggering_)?actor\s*==\s*'([^']+)'/g)) {
+		expect(allowedActors, `${jobKey} must not grant access to ${actor}`).toContain(actor);
+	}
+	if (options.hasScheduleTrigger && condition.includes("github.event_name == 'schedule'")) {
+		expect(condition, `${jobKey} must restrict schedule runs to refs/heads/main`).toContain(
+			"github.ref == 'refs/heads/main'"
+		);
+	}
+	if (
+		options.hasPullRequestTrigger &&
+		!condition.includes("github.event_name == 'push'") &&
+		!condition.includes("github.event_name == 'schedule' ||") &&
+		!(condition.includes("github.event_name == 'schedule'") && !condition.includes('pull_request'))
+	) {
+		expect(condition, `${jobKey} must block fork pull requests`).toContain(
+			"github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek'"
+		);
+	}
+}
+
 describe('GitHub Actions security and secret masking boundaries', () => {
 	it('never reads Azure Service Principal, Tenant, Subscription, or Signing IDs from unmasked vars.*', () => {
 		expect(workflowFiles.length).toBeGreaterThanOrEqual(12);
@@ -84,7 +159,9 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		expect(azureLoginCount).toBe(4);
 	});
 
-	it('restricts every workflow entry job and override gate job to xnorpx on xnorpx/keeppeek', () => {
+	it('restricts every workflow entry job and override gate job to xnorpx or same-repo dependabot PRs', () => {
+		const seenDependabotJobs = new Set<string>();
+
 		for (const fileName of workflowFiles) {
 			const source = readFileSync(resolve(workflowsDir, fileName), 'utf8');
 			const doc = Bun.YAML.parse(source) as WorkflowDocument;
@@ -94,6 +171,7 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 			const hasWorkflowRunTrigger = 'workflow_run' in triggers;
 
 			for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
+				const jobKey = `${fileName}:${jobId}`;
 				const condition = String(job.if ?? '');
 				const isEntryJob = !job.needs;
 				const overridesNeeds =
@@ -103,36 +181,31 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 				const touchesAzure = (job.steps ?? []).some((step) =>
 					step.uses?.startsWith('azure/login@')
 				);
+				const allowsDependabot = dependabotPullRequestJobs.has(jobKey);
+
+				if (allowsDependabot) {
+					seenDependabotJobs.add(jobKey);
+					expect(hasPullRequestTrigger, `${jobKey} must belong to a pull_request workflow`).toBe(
+						true
+					);
+					expect(
+						job.environment,
+						`${jobKey} must never use a protected environment`
+					).toBeUndefined();
+					expect(touchesAzure, `${jobKey} must never log in to Azure`).toBe(false);
+					assertDependabotPullRequestGate(jobKey, condition);
+				} else {
+					expect(condition, `${jobKey} must not grant dependabot[bot] access`).not.toContain(
+						'dependabot[bot]'
+					);
+				}
 
 				if (isEntryJob || overridesNeeds || touchesAzure) {
-					expect(condition, `${fileName}:${jobId} must pin repository`).toContain(
-						"github.repository == 'xnorpx/keeppeek'"
-					);
-					expect(condition, `${fileName}:${jobId} must pin actor`).toContain(
-						"github.actor == 'xnorpx'"
-					);
-					expect(condition, `${fileName}:${jobId} must pin triggering_actor`).toContain(
-						"github.triggering_actor == 'xnorpx'"
-					);
-					if (hasScheduleTrigger && condition.includes("github.event_name == 'schedule'")) {
-						expect(
-							condition,
-							`${fileName}:${jobId} must restrict schedule runs to refs/heads/main`
-						).toContain("github.ref == 'refs/heads/main'");
-					}
-					if (
-						hasPullRequestTrigger &&
-						!condition.includes("github.event_name == 'push'") &&
-						!condition.includes("github.event_name == 'schedule' ||") &&
-						!(
-							condition.includes("github.event_name == 'schedule'") &&
-							!condition.includes('pull_request')
-						)
-					) {
-						expect(condition, `${fileName}:${jobId} must block fork pull requests`).toContain(
-							"github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek'"
-						);
-					}
+					assertEntryOrOverrideGate(jobKey, condition, {
+						allowsDependabot,
+						hasPullRequestTrigger,
+						hasScheduleTrigger
+					});
 				}
 			}
 
@@ -145,5 +218,44 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 				);
 			}
 		}
+
+		expect([...seenDependabotJobs].sort()).toEqual([...dependabotPullRequestJobs].sort());
+	});
+
+	it('avoids write API calls and PR cache exports on read-only dependabot pull_request runs', () => {
+		const codeql = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'codeql.yml'), 'utf8')
+		) as WorkflowDocument;
+		const analyzeStep = codeql.jobs?.analyze?.steps?.find((step) =>
+			step.uses?.startsWith('github/codeql-action/analyze@')
+		);
+		expect(analyzeStep?.with?.upload).toBe(
+			"${{ github.actor == 'dependabot[bot]' && 'never' || 'always' }}"
+		);
+
+		const security = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'security.yml'), 'utf8')
+		) as WorkflowDocument;
+		const reviewStep = security.jobs?.['dependency-review']?.steps?.find((step) =>
+			step.uses?.startsWith('actions/dependency-review-action@')
+		);
+		expect(reviewStep?.with?.['comment-summary-in-pr']).toBe(
+			"${{ github.actor == 'dependabot[bot]' && 'never' || 'always' }}"
+		);
+
+		const ci = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
+		) as WorkflowDocument;
+		const qualityScript = ci.jobs?.['quality-report']?.steps?.find((step) =>
+			step.uses?.startsWith('actions/github-script@')
+		)?.with?.script;
+		expect(qualityScript).toContain("context.actor === 'dependabot[bot]'");
+
+		const dockerBuildStep = ci.jobs?.container?.steps?.find((step) =>
+			step.uses?.startsWith('docker/build-push-action@')
+		);
+		expect(dockerBuildStep?.with?.['cache-to']).toBe(
+			"${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}"
+		);
 	});
 });
