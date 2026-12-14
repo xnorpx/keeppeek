@@ -133,10 +133,10 @@ jobs:
             git push --force origin "refs/tags/$VERSION"
             if gh release view "$VERSION" >/dev/null 2>&1; then
               gh release edit "$VERSION" --prerelease --title "$VERSION"
-              while IFS= read -r stale_manifest; do
-                [[ -n "$stale_manifest" ]] || continue
-                gh release delete-asset "$VERSION" "$stale_manifest" --yes || true
-              done < <(gh release view "$VERSION" --json assets --jq '.assets[].name | select(endswith(".manifest.json"))')
+              while IFS= read -r stale_asset; do
+                [[ -n "$stale_asset" ]] || continue
+                gh release delete-asset "$VERSION" "$stale_asset" --yes || true
+              done < <(gh release view "$VERSION" --json assets --jq '.assets[].name | select(endswith(".manifest.json") or startswith("keeppeek-desktop-"))')
             else
               gh release create "$VERSION" --prerelease --verify-tag --title "$VERSION"
             fi
