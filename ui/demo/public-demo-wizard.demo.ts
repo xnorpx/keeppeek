@@ -432,6 +432,7 @@ async function runDashboardLiveWallPayoff(
 		.toEqual({ total: expectedCameraCount, healthyAndLive: expectedCameraCount });
 
 	await expect(page.locator('[data-peek-camera-region="evidence"]')).toHaveCount(0);
+	await expect(page.locator('[data-peek-missing-camera]')).toHaveCount(0);
 	await expect(page.getByText('Waiting for live frame')).toHaveCount(0);
 
 	await director.showLowerThird(

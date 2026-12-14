@@ -84,6 +84,8 @@ fn failed_camera_removal_retains_configuration_and_privacy_for_an_idempotent_ret
     let configured = crate::cameras::configured_cameras(&cameras);
     let prepared = &configured[&camera.ip];
     state.upsert_camera(camera_entry(&prepared.config, Some(prepared)));
+    state.health.note_session_started(camera.ip);
+    assert!(state.health.in_session_grace(camera.ip));
     state
         .privacy
         .replace_profile_overrides(BTreeMap::from([(ip.into(), true)]))
@@ -108,7 +110,8 @@ fn failed_camera_removal_retains_configuration_and_privacy_for_an_idempotent_ret
         removed_revision
     );
     assert!(!configured_camera_present(&path, camera.ip).unwrap());
-    assert!(state.camera(ip).unwrap().runtime_camera.is_none());
+    assert!(state.camera(ip).is_none());
+    assert!(!state.health.in_session_grace(camera.ip));
     assert!(!state.privacy.decision(ip, chrono::Utc::now()).unwrap().0);
     assert!(
         !state

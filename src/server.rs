@@ -15191,15 +15191,14 @@ fn reconcile_removed_camera(
             )
         })?;
     }
-    if let Some(entry) = state
+    state
         .cameras
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter_mut()
-        .find(|entry| entry.configuration.ip == ip)
-    {
-        entry.runtime_camera = None;
-    }
+        .retain(|entry| entry.configuration.ip != ip);
+    state.health.remove(ip);
+    state.camera_snapshots.evict(&ip.to_string());
+    state.webrtc.live().reset_camera(ip);
     refresh_runtime_profile_camera_ids(state, config_path)
         .and_then(|refresh| refresh.apply(state, Some(ip)))
         .map_err(|_| {
