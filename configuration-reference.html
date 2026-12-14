@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -209,7 +209,6 @@
 <tr><td>Root fields</td><td><code>Config</code></td><td>HTTP listener and initial access key</td><td>Operator</td><td>Restart</td><td><a href="#root-settings">Root settings</a></td></tr>
 <tr><td><code>[access]</code></td><td><code>AccessConfig</code></td><td>Network trust, rate limits, session bounds</td><td>Operator</td><td>Restart</td><td><a href="#access-policy">Access policy</a></td></tr>
 <tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Restart</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
-<tr><td><code>[desktop]</code></td><td><code>DesktopConfig</code></td><td>Default server URL for KeepPeek Desktop</td><td>Operator</td><td>Desktop launch</td><td><a href="#desktop-client-settings">Desktop client settings</a></td></tr>
 <tr><td><code>[mcp]</code></td><td><code>McpConfig</code></td><td>Opt-in MCP server, writes, debug, and governance</td><td>Operator (server <code>enabled_at_unix_secs</code>)</td><td>Live (UI/WebRTC or MCP disable) / Restart (file)</td><td><a href="#mcp-server">MCP server</a></td></tr>
 <tr><td><code>[sharing]</code></td><td><code>sharing::SharingConfig</code></td><td>Isolated guest review deployment policy</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#guest-review-deployment-policy">Guest review deployment policy</a></td></tr>
 <tr><td><code>[external_auth]</code></td><td><code>access::external::Config</code></td><td>OIDC and identity-proxy login policy</td><td>Operator</td><td>Live (plan/apply) / Restart (file)</td><td><a href="#external-authentication-configuration">External authentication configuration</a></td></tr>
@@ -253,7 +252,7 @@
 </div>
 <p><strong>Namespace and parsing rules:</strong></p>
 <ul>
-<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
+<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, legacy <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> or <code>desktop</code> as a camera namespace (<code>desktop</code> remains reserved and ignored for compatibility with older <code>config.toml</code> files). A typo in a reserved section name is therefore parsed as a camera namespace.</li>
 <li>Some structs ignore unknown fields while strict sections (<code>#[serde(deny_unknown_fields)]</code>, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key has an effect.</li>
 <li><code>Config.source</code> and <code>Config.secrets_snapshot</code> are in-memory <code>#[serde(skip)]</code> fields; neither is a writable file key.</li>
 <li>Sources: <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, and the subsystem sources linked in each section.</li>
@@ -379,20 +378,6 @@ password = "{secret:MQTT_PASSWORD}"
 </thead>
 <tbody>
 <tr><td><code>allowed_origins</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td>Unique canonical exact HTTP(S) origins (e.g., <code>"https://ha.example"</code>). No credentials, path, query, fragment, wildcard, trailing slash, control chars, or port <code>0</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<h3 id="desktop-client-settings"><a class="header" href="#desktop-client-settings">Desktop client settings</a></h3>
-<p><strong>Type:</strong> <code>DesktopConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[desktop]</code> | <strong>Ownership:</strong> Operator / KeepPeek Desktop | <strong>Apply:</strong> Desktop launch</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
-</thead>
-<tbody>
-<tr><td><code>server_url</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Canonical exact HTTP(S) origin (<code>1..=512</code> UTF-8 bytes, e.g., <code>"http://127.0.0.1:8081"</code>, <code>"https://nvr.example"</code>). Rejects credentials, path, query, fragment, trailing slash, control chars, port <code>0</code>, and unspecified bind addresses (<code>0.0.0.0</code>, <code>::</code>).</td></tr>
-<tr><td><code>manage_local_server</code></td><td><code>bool</code></td><td><code>false</code></td><td>Opt-in flag enabling <code>keeppeek-desktop</code> to embed <code>keeppeek-supervisor</code> and manage a local loopback <code>keeppeek</code> child process. Omitted from <code>config.toml</code> when <code>false</code> to preserve compatibility with older <code>keeppeek</code> servers.</td></tr>
-<tr><td><code>supervisor_root</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Optional directory override (<code>1..=1,024</code> UTF-8 bytes, non-blank, no control chars) for the desktop supervisor’s <code>supervisor-state.json</code> and A/B slots. Defaults to <code>&lt;config_dir&gt;/supervisor</code>.</td></tr>
 </tbody>
 </table>
 </div>

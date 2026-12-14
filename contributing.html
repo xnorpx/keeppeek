@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -238,7 +238,7 @@
 <tr><th>Workflow</th><th>Trigger</th><th>What runs</th></tr>
 </thead>
 <tbody>
-<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered jobs: Format, Book (mdBook + Mermaid + Wiki checks), Clippy, <code>cargo-machete</code>, doctests, Python object-detection example &amp; integration, macOS/Windows builds + service/desktop smoke checks, full Linux Rust suites via <code>nextest</code>, OS-targeted macOS &amp; Windows Rust core/durable-state subsets, and UI static/unit/coverage/Linux Playwright/Home Assistant Container.</td></tr>
+<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered jobs: Format, Book (mdBook + Mermaid + Wiki checks), Clippy, <code>cargo-machete</code>, doctests, Python object-detection example &amp; integration, macOS/Windows builds + service smoke checks, full Linux Rust suites via <code>nextest</code>, OS-targeted macOS &amp; Windows Rust core/durable-state subsets, and UI static/unit/coverage/Linux Playwright/Home Assistant Container.</td></tr>
 <tr><td><strong><code>CI</code> (push to <code>main</code>)</strong></td><td>Push to <code>main</code></td><td>Full Rust core &amp; durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.</td></tr>
 <tr><td><strong><code>CodeQL</code></strong></td><td>PRs to <code>main</code>, push, merge group, weekly</td><td>Actions, JavaScript/TypeScript, Python, and Rust static analysis.</td></tr>
 <tr><td><strong><code>Main</code></strong></td><td>Push to <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 &amp; Windows x64/ARM64 builds/tests + NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>

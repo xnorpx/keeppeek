@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -225,7 +225,7 @@
 </div>
 <h2 id="architecture-and-development-principles"><a class="header" href="#architecture-and-development-principles">Architecture and development principles</a></h2>
 <ul>
-<li><strong>Compact native server, browser-decoded UI:</strong> The server is written in Rust for memory-safe, predictable concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web interface relies on the browser and OS media stack for decoding; an optional Tauri desktop app (<code>keeppeek-desktop</code>) wraps the same UI on Windows and macOS by connecting to an existing server (or optionally supervising a local loopback server via <code>--manage-local-server</code>).</li>
+<li><strong>Compact native server, browser-decoded UI:</strong> The server is written in Rust for memory-safe, predictable concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web interface relies on the browser and OS media stack for decoding (use <strong>Google Chrome</strong> with H.265 support enabled for H.265 cameras; see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a>).</li>
 <li><strong>Modular analytics and transcoding:</strong> Recording and playback do not depend on object detection, external AI services, or transcoders. Optional inference services, transcoders, and automation bridges connect through the open MIT-licensed API while the recorder remains independent.</li>
 <li><strong>Human-directed, AI-assisted engineering:</strong> KeepPeek uses AI tools for implementation, validation, documentation, and review; people remain accountable for architecture, security, and release decisions.</li>
 </ul>
@@ -237,8 +237,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Overview</strong></td><td><a href="./feature-guide.html">Feature guide and navigation</a></td><td>Map every route, Settings section, workflow, and unavailable control to its owning page.</td></tr>
-<tr><td><strong>Getting started</strong></td><td><a href="./get-started.html">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows; complete <code>/setup</code>; try Free public demo cameras; add your first camera.</td></tr>
-<tr><td></td><td><a href="./desktop-app.html">Desktop application</a></td><td>Install <code>keeppeek-desktop</code> (Windows/macOS), connect to a server, or opt into local server supervision.</td></tr>
+<tr><td><strong>Getting started</strong></td><td><a href="./get-started.html">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows; review browser H.265 setup; complete <code>/setup</code>; try Free public demo cameras; add your first camera.</td></tr>
 <tr><td></td><td><a href="./authentication.html">Authentication and access control</a></td><td>Configure local trust, named credentials, OIDC, roles, camera grants, reverse proxies, and session revocation.</td></tr>
 <tr><td></td><td><a href="./demo-videos.html">Demo videos</a></td><td>Watch end-to-end narrated workflows recorded against the live application.</td></tr>
 <tr><td><strong>Cameras</strong></td><td><a href="./camera-controls.html">Camera controls</a></td><td>Run discovery, catalog matching, Free public demo cameras, stream verification, PTZ, browser <strong>Talk</strong>, and profiles.</td></tr>
@@ -262,6 +261,7 @@
 <tr><td></td><td><a href="./backup-and-restore.html">Backup and restore</a></td><td>Understand backup lifecycles, restart durability, crash-safe staged activation, rollback, and private-file rules.</td></tr>
 <tr><td></td><td><a href="./configuration-export-import.html">Export and import configuration</a></td><td>Export and apply two-file format-3 configuration ZIP bundles through Settings, <code>keeppeek config</code> CLI, or HTTP.</td></tr>
 <tr><td></td><td><a href="./upgrades-and-migrations.html">Upgrades and migrations</a></td><td>Perform manual or <code>keeppeek-supervisor</code> upgrades, rollbacks, startup migrations, and deliberate storage relocation.</td></tr>
+<tr><td></td><td><a href="./storage.html">Storage, buffering, and disk tradeoffs</a></td><td>Compare buffering profiles, GOP batching, RAM vs. disk-write tradeoffs, and global memory caps.</td></tr>
 <tr><td></td><td><a href="./recording-maintenance.html">Recording maintenance</a></td><td>Inspect integrity (<code>/recordings</code>), run confirmed deletions and reconciliation, and manage local archive retention.</td></tr>
 <tr><td></td><td><a href="./recording-archive-recovery.html">Recording archive recovery</a></td><td>Recover offline or incomplete recording archives, catalogs, state stores, HomeKit pairings, and guest share grants.</td></tr>
 <tr><td><strong>Understanding &amp; contributing</strong></td><td><a href="./how-it-works.html">How KeepPeek works</a></td><td>Trace runtime media/event paths, persistence boundaries, HTTP/WebRTC surfaces, and code entry points.</td></tr>

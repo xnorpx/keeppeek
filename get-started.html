@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -198,11 +198,18 @@
 <tr><td>Linux</td><td><code>keeppeek-&lt;version&gt;-linux-&lt;arch&gt;.tar.gz</code></td><td><code>x86_64</code>, <code>aarch64</code></td><td>Foreground <code>keeppeek</code> binary</td><td><code>${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/</code></td></tr>
 <tr><td>macOS</td><td><code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code></td><td><code>aarch64</code></td><td><code>KeepPeek.app</code> + <code>com.keeppeek</code> LaunchAgent</td><td><code>~/Library/Application Support/keeppeek/</code></td></tr>
 <tr><td>Windows</td><td><code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code>, standalone <code>.exe</code></td><td><code>x86_64</code>, <code>aarch64</code></td><td><code>keeppeek.exe</code> or <code>KeepPeekService</code> (SCM)</td><td><code>%APPDATA%\keeppeek\</code></td></tr>
-<tr><td>Desktop</td><td>Windows unified installer / <code>.exe</code>; macOS desktop <code>.dmg</code></td><td>Win x64/arm64, macOS</td><td>Native Tauri client (connect-only default; opt-in <code>--manage-local-server</code>)</td><td>Reads/writes <code>[desktop]</code> in <code>config.toml</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>On Windows and macOS, you can optionally install <a href="./desktop-app.html">KeepPeek Desktop</a> to open an existing local or remote KeepPeek server in a dedicated window, or opt into managed local server supervision.</p>
+<h3 id="browser-requirements-and-h265-hevc-playback"><a class="header" href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a></h3>
+<p>KeepPeek records and streams camera video without transcoding. Any modern browser plays <strong>H.264</strong> streams directly.</p>
+<p>If you have cameras that stream <strong>H.265 (HEVC)</strong>, you must use <strong>Google Chrome</strong> and make sure H.265 hardware decoding is enabled in Chrome (Microsoft Edge does not support live H.265 over WebRTC on Windows, and Firefox does not support live H.265 WebRTC):</p>
+<ul>
+<li><strong>macOS:</strong> Works automatically in Google Chrome via Apple VideoToolbox—no extra codecs or browser flags are required.</li>
+<li><strong>Windows:</strong> Requires a GPU with hardware HEVC decode and Microsoft’s <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">HEVC Video Extensions</a> (or the OEM <a href="https://apps.microsoft.com/detail/9n4wgh0z6vhq">HEVC Video Extensions from Device Manufacturer</a> package) installed so Chrome can expose hardware H.265 decoding. Confirm <strong>Use graphics acceleration when available</strong> is enabled in Chrome settings and check <code>chrome://gpu</code> under <strong>Video Acceleration Information</strong> for <strong>HEVC</strong> decode support.</li>
+<li><strong>Linux:</strong> Requires working VA-API GPU drivers (with <code>vainfo</code> reporting <code>VAProfileHEVCMain</code>) and enabling hardware video acceleration in Chrome. Follow the <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Arch Wiki Chromium Hardware video acceleration guide</a> and the <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/vaapi.md">Chromium VA-API documentation</a>, then verify HEVC decode support in <code>chrome://gpu</code>.</li>
+</ul>
+<p>Keep an H.264 substream configured on H.265 cameras if you also need live playback in non-Chrome browsers.</p>
 <blockquote>
 <p><strong>Security default:</strong> Clients on private and local networks receive <strong>Administrator</strong> access without signing in. Review <a href="./authentication.html">Authentication and access control</a> before exposing port <code>8081</code> beyond trusted devices.</p>
 </blockquote>
@@ -241,12 +248,12 @@ sudo chown 65532:65532 keeppeek-data
 <h2 id="windows"><a class="header" href="#windows">Windows</a></h2>
 <p>Official Windows releases publish Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> executables (including embedded <code>uninstall.exe</code> inside the unified installer), with a matching <code>.sha256</code> file for every downloadable release asset:</p>
 <ul>
-<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> — select at least one of <strong>KeepPeek Desktop</strong> (<code>keeppeek-desktop.exe</code>), <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>), and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
-<li><strong>Standalone assets:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-service-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-supervisor-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-desktop-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, and server archive <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.zip</code>.</li>
+<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> — select at least one of <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>) and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
+<li><strong>Standalone assets:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-service-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-supervisor-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, and server archive <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.zip</code>.</li>
 </ul>
 <ol>
 <li>Download the unified installer for your host architecture and verify its <code>.sha256</code> hash and Authenticode signature (<code>Get-AuthenticodeSignature</code>).</li>
-<li>Run the installer and select your desired components. For silent installs, combine <code>/S</code> with <code>/DESKTOP</code>, <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_DESKTOP</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code> (at least one component must remain enabled, or the installer exits with status <code>2</code>).</li>
+<li>Run the installer and select your desired components. For silent installs, combine <code>/S</code> with <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code> (at least one component must remain enabled, or the installer exits with status <code>2</code>).</li>
 <li>Open <code>http://localhost:8081</code> after startup.</li>
 </ol>
 <p>Inspect the Windows service from PowerShell:</p>
@@ -359,7 +366,7 @@ sc.exe qc KeepPeekService
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="desktop-app.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="authentication.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -373,7 +380,7 @@ sc.exe qc KeepPeekService
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="desktop-app.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="authentication.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

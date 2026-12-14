@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -206,7 +206,7 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."><span class="img-wrapper"><img src="./images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI or desktop app, and act on clear diagnoses rather than raw protocol errors.</li>
+<li><strong>Workflow:</strong> Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI, and act on clear diagnoses rather than raw protocol errors.</li>
 <li><strong>Product implication:</strong> Optional architecture stays out of the way until needed; core recording works without a cloud account, AI subscription, or accelerator setup. Start with <a href="./get-started.html">Get started</a>, then verify <a href="./camera-health.html">camera health</a> and <a href="./recording-and-evidence.html">recording coverage</a>.</li>
 </ul>
 <h3 id="small-business-security"><a class="header" href="#small-business-security">Small Business Security</a></h3>
@@ -337,7 +337,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <h3 id="keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed"><a class="header" href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">Keep video transcoding out of core; use pure-Rust audio transcoding only where needed</a></h3>
 <p>KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:</p>
 <ul>
-<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (<code>Chrome</code>/<code>Chromium</code>—required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC—plus macOS <code>WKWebView</code>) and selects a compatible stream. Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
+<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support and selects a compatible stream—for H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux setup). Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
 <li><strong>Recordings (never re-encoded):</strong> Fragmented ISO MP4 recordings store the camera’s original encoded video and audio tracks untouched.</li>
 <li><strong>Audio (zero-FFmpeg pure-Rust pipeline):</strong> Because Apple HomeKit requires <strong>Opus</strong> (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, <code>#![forbid(unsafe_code)]</code> pure-Rust audio pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) with no FFmpeg or C codec dependencies:
 <ul>
@@ -369,8 +369,8 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 </thead>
 <tbody>
 <tr><td><strong>Linux</strong></td><td>Multi-arch GHCR Docker image (<code>linux/amd64</code>, <code>linux/arm64</code>) with a persistent configuration volume (primary Linux path), plus native <code>linux-x86_64</code> and <code>linux-aarch64</code> archives.</td></tr>
-<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service, plus optional <code>KeepPeek Desktop.app</code> DMG (Tauri v2 client; signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured).</td></tr>
-<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>, <code>keeppeek-desktop.exe</code>) and a unified signed NSIS installer registering/upgrading <code>KeepPeekService</code>.</td></tr>
+<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service (signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured).</td></tr>
+<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>) and a unified signed NSIS installer registering/upgrading <code>KeepPeekService</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -381,7 +381,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>User</th><th>Most relevant choices</th><th>What those choices enable</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Software Consumer</strong></td><td>Svelte UI + desktop app, common camera paths, MP4, browser decoding, setup Skill</td><td>Install, record, review, and diagnose without assembling an integration stack</td></tr>
+<tr><td><strong>Software Consumer</strong></td><td>Svelte web UI, common camera paths, MP4, browser decoding, setup Skill</td><td>Install, record, review, and diagnose without assembling an integration stack</td></tr>
 <tr><td><strong>Small Business Security</strong></td><td>Stable recording core, encoded-stream inference, open API, external plugins</td><td>Commission tailored analytics and workflows without making evidence depend on the model</td></tr>
 <tr><td><strong>Open Source Enthusiast</strong></td><td>AGPL server, MIT API, standard WebRTC, replaceable external services</td><td>Reuse, inspect, replace, and improve each component independently</td></tr>
 <tr><td><strong>Home Automation Enthusiast</strong></td><td>Stable identities, normalized events, Home Assistant card, MQTT 5, HAP boundary, <code>/metrics</code></td><td>Connect cameras to dashboards, alerts, and automations without proxying video</td></tr>

@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e2fb93c5.js";
+            window.path_to_searchindex_js = "searchindex-083970fa.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8bcf2c80.js"></script>
+        <script src="toc-41edea56.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -223,7 +223,7 @@
 </div>
 <h2 id="architecture-and-development-principles"><a class="header" href="#architecture-and-development-principles">Architecture and development principles</a></h2>
 <ul>
-<li><strong>Compact native server, browser-decoded UI:</strong> The server is written in Rust for memory-safe, predictable concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web interface relies on the browser and OS media stack for decoding; an optional Tauri desktop app (<code>keeppeek-desktop</code>) wraps the same UI on Windows and macOS by connecting to an existing server (or optionally supervising a local loopback server via <code>--manage-local-server</code>).</li>
+<li><strong>Compact native server, browser-decoded UI:</strong> The server is written in Rust for memory-safe, predictable concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web interface relies on the browser and OS media stack for decoding (use <strong>Google Chrome</strong> with H.265 support enabled for H.265 cameras; see <a href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a>).</li>
 <li><strong>Modular analytics and transcoding:</strong> Recording and playback do not depend on object detection, external AI services, or transcoders. Optional inference services, transcoders, and automation bridges connect through the open MIT-licensed API while the recorder remains independent.</li>
 <li><strong>Human-directed, AI-assisted engineering:</strong> KeepPeek uses AI tools for implementation, validation, documentation, and review; people remain accountable for architecture, security, and release decisions.</li>
 </ul>
@@ -235,8 +235,7 @@
 </thead>
 <tbody>
 <tr><td><strong>Overview</strong></td><td><a href="#feature-guide-and-navigation">Feature guide and navigation</a></td><td>Map every route, Settings section, workflow, and unavailable control to its owning page.</td></tr>
-<tr><td><strong>Getting started</strong></td><td><a href="#get-started">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows; complete <code>/setup</code>; try Free public demo cameras; add your first camera.</td></tr>
-<tr><td></td><td><a href="#desktop-application-windows-and-macos">Desktop application</a></td><td>Install <code>keeppeek-desktop</code> (Windows/macOS), connect to a server, or opt into local server supervision.</td></tr>
+<tr><td><strong>Getting started</strong></td><td><a href="#get-started">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows; review browser H.265 setup; complete <code>/setup</code>; try Free public demo cameras; add your first camera.</td></tr>
 <tr><td></td><td><a href="#authentication-and-access-control">Authentication and access control</a></td><td>Configure local trust, named credentials, OIDC, roles, camera grants, reverse proxies, and session revocation.</td></tr>
 <tr><td></td><td><a href="#demo-videos">Demo videos</a></td><td>Watch end-to-end narrated workflows recorded against the live application.</td></tr>
 <tr><td><strong>Cameras</strong></td><td><a href="#camera-controls">Camera controls</a></td><td>Run discovery, catalog matching, Free public demo cameras, stream verification, PTZ, browser <strong>Talk</strong>, and profiles.</td></tr>
@@ -260,6 +259,7 @@
 <tr><td></td><td><a href="#backup-and-restore">Backup and restore</a></td><td>Understand backup lifecycles, restart durability, crash-safe staged activation, rollback, and private-file rules.</td></tr>
 <tr><td></td><td><a href="#export-and-import-configuration">Export and import configuration</a></td><td>Export and apply two-file format-3 configuration ZIP bundles through Settings, <code>keeppeek config</code> CLI, or HTTP.</td></tr>
 <tr><td></td><td><a href="#upgrades-and-migrations">Upgrades and migrations</a></td><td>Perform manual or <code>keeppeek-supervisor</code> upgrades, rollbacks, startup migrations, and deliberate storage relocation.</td></tr>
+<tr><td></td><td><a href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a></td><td>Compare buffering profiles, GOP batching, RAM vs. disk-write tradeoffs, and global memory caps.</td></tr>
 <tr><td></td><td><a href="#recording-maintenance">Recording maintenance</a></td><td>Inspect integrity (<code>/recordings</code>), run confirmed deletions and reconciliation, and manage local archive retention.</td></tr>
 <tr><td></td><td><a href="#recording-archive-recovery">Recording archive recovery</a></td><td>Recover offline or incomplete recording archives, catalogs, state stores, HomeKit pairings, and guest share grants.</td></tr>
 <tr><td><strong>Understanding &amp; contributing</strong></td><td><a href="#how-keeppeek-works">How KeepPeek works</a></td><td>Trace runtime media/event paths, persistence boundaries, HTTP/WebRTC surfaces, and code entry points.</td></tr>
@@ -301,7 +301,7 @@
 </tbody>
 </table>
 </div>
-<p>Two additional operator interfaces connect to the same server: <strong>KeepPeek Desktop</strong> (<code>keeppeek-desktop</code>, a Tauri window for Windows and macOS; see <a href="#desktop-application-windows-and-macos">Desktop application</a>) and the foreground terminal health dashboard (TUI; see <a href="#get-started">Get started</a> and <a href="#camera-and-stream-health">Camera and stream health</a>).</p>
+<p>An additional operator interface connects directly to interactive terminal runs: the foreground terminal health dashboard (TUI; see <a href="#get-started">Get started</a> and <a href="#camera-and-stream-health">Camera and stream health</a>).</p>
 <p>Camera, Keep, and Event links carry identity and timestamp query parameters. Keep those query parameters when sharing an internal deep link, and note that a deep link never grants the recipient camera permissions; use <code>/share</code> for external clip review.</p>
 <h2 id="from-live-view-to-evidence"><a class="header" href="#from-live-view-to-evidence">From live view to evidence</a></h2>
 <ol>
@@ -401,11 +401,18 @@
 <tr><td>Linux</td><td><code>keeppeek-&lt;version&gt;-linux-&lt;arch&gt;.tar.gz</code></td><td><code>x86_64</code>, <code>aarch64</code></td><td>Foreground <code>keeppeek</code> binary</td><td><code>${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/</code></td></tr>
 <tr><td>macOS</td><td><code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code></td><td><code>aarch64</code></td><td><code>KeepPeek.app</code> + <code>com.keeppeek</code> LaunchAgent</td><td><code>~/Library/Application Support/keeppeek/</code></td></tr>
 <tr><td>Windows</td><td><code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code>, standalone <code>.exe</code></td><td><code>x86_64</code>, <code>aarch64</code></td><td><code>keeppeek.exe</code> or <code>KeepPeekService</code> (SCM)</td><td><code>%APPDATA%\keeppeek\</code></td></tr>
-<tr><td>Desktop</td><td>Windows unified installer / <code>.exe</code>; macOS desktop <code>.dmg</code></td><td>Win x64/arm64, macOS</td><td>Native Tauri client (connect-only default; opt-in <code>--manage-local-server</code>)</td><td>Reads/writes <code>[desktop]</code> in <code>config.toml</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>On Windows and macOS, you can optionally install <a href="#desktop-application-windows-and-macos">KeepPeek Desktop</a> to open an existing local or remote KeepPeek server in a dedicated window, or opt into managed local server supervision.</p>
+<h3 id="browser-requirements-and-h265-hevc-playback"><a class="header" href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a></h3>
+<p>KeepPeek records and streams camera video without transcoding. Any modern browser plays <strong>H.264</strong> streams directly.</p>
+<p>If you have cameras that stream <strong>H.265 (HEVC)</strong>, you must use <strong>Google Chrome</strong> and make sure H.265 hardware decoding is enabled in Chrome (Microsoft Edge does not support live H.265 over WebRTC on Windows, and Firefox does not support live H.265 WebRTC):</p>
+<ul>
+<li><strong>macOS:</strong> Works automatically in Google Chrome via Apple VideoToolbox—no extra codecs or browser flags are required.</li>
+<li><strong>Windows:</strong> Requires a GPU with hardware HEVC decode and Microsoft’s <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">HEVC Video Extensions</a> (or the OEM <a href="https://apps.microsoft.com/detail/9n4wgh0z6vhq">HEVC Video Extensions from Device Manufacturer</a> package) installed so Chrome can expose hardware H.265 decoding. Confirm <strong>Use graphics acceleration when available</strong> is enabled in Chrome settings and check <code>chrome://gpu</code> under <strong>Video Acceleration Information</strong> for <strong>HEVC</strong> decode support.</li>
+<li><strong>Linux:</strong> Requires working VA-API GPU drivers (with <code>vainfo</code> reporting <code>VAProfileHEVCMain</code>) and enabling hardware video acceleration in Chrome. Follow the <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Arch Wiki Chromium Hardware video acceleration guide</a> and the <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/vaapi.md">Chromium VA-API documentation</a>, then verify HEVC decode support in <code>chrome://gpu</code>.</li>
+</ul>
+<p>Keep an H.264 substream configured on H.265 cameras if you also need live playback in non-Chrome browsers.</p>
 <blockquote>
 <p><strong>Security default:</strong> Clients on private and local networks receive <strong>Administrator</strong> access without signing in. Review <a href="#authentication-and-access-control">Authentication and access control</a> before exposing port <code>8081</code> beyond trusted devices.</p>
 </blockquote>
@@ -440,23 +447,23 @@ sudo chown 65532:65532 keeppeek-data
 <li>Open the DMG, drag <code>KeepPeek.app</code> to <code>/Applications</code>, and launch it once. It installs and starts the per-user <code>com.keeppeek</code> <code>launchd</code> agent, which starts at user login.</li>
 <li>Open <code>http://localhost:8081</code>.</li>
 </ol>
-<p>Official macOS DMGs are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (otherwise unsigned); verify the downloaded artifact’s <code>.sha256</code> checksum and signature rather than assuming both are present. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for service logs and <a href="#macos-2">Upgrades and migrations</a> before replacing an existing app.</p>
+<p>Official macOS DMGs are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (otherwise unsigned); verify the downloaded artifact’s <code>.sha256</code> checksum and signature rather than assuming both are present. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for service logs and <a href="#macos-1">Upgrades and migrations</a> before replacing an existing app.</p>
 <h2 id="windows"><a class="header" href="#windows">Windows</a></h2>
 <p>Official Windows releases publish Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> executables (including embedded <code>uninstall.exe</code> inside the unified installer), with a matching <code>.sha256</code> file for every downloadable release asset:</p>
 <ul>
-<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> — select at least one of <strong>KeepPeek Desktop</strong> (<code>keeppeek-desktop.exe</code>), <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>), and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
-<li><strong>Standalone assets:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-service-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-supervisor-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-desktop-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, and server archive <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.zip</code>.</li>
+<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> — select at least one of <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>) and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
+<li><strong>Standalone assets:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-service-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-supervisor-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, and server archive <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.zip</code>.</li>
 </ul>
 <ol>
 <li>Download the unified installer for your host architecture and verify its <code>.sha256</code> hash and Authenticode signature (<code>Get-AuthenticodeSignature</code>).</li>
-<li>Run the installer and select your desired components. For silent installs, combine <code>/S</code> with <code>/DESKTOP</code>, <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_DESKTOP</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code> (at least one component must remain enabled, or the installer exits with status <code>2</code>).</li>
+<li>Run the installer and select your desired components. For silent installs, combine <code>/S</code> with <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code> (at least one component must remain enabled, or the installer exits with status <code>2</code>).</li>
 <li>Open <code>http://localhost:8081</code> after startup.</li>
 </ol>
 <p>Inspect the Windows service from PowerShell:</p>
 <pre><code class="language-powershell">sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 </code></pre>
-<p><code>KeepPeekService</code> reads configuration from its own service account’s profile, which may differ from your interactive <code>%APPDATA%</code>. Check the service identity and active data paths before migrating between standalone and service runs. See <a href="#windows-2">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
+<p><code>KeepPeekService</code> reads configuration from its own service account’s profile, which may differ from your interactive <code>%APPDATA%</code>. Check the service identity and active data paths before migrating between standalone and service runs. See <a href="#windows-1">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
 <h2 id="foreground-terminal-dashboard-tui"><a class="header" href="#foreground-terminal-dashboard-tui">Foreground terminal dashboard (TUI)</a></h2>
 <p>Running <code>keeppeek</code> in an interactive terminal opens a read-only live health dashboard by default (<code>--tui auto</code>). It polls server health every 2 seconds (marking samples <code>STALE</code> after 5 seconds and keeping the last snapshot if a check fails) and shows process CPU, RSS, viewer count, storage pressure, warnings, and per-stream rows (<code>Camera</code>, <code>Source</code> at &gt;=115 columns, <code>Stream</code>, <code>Health</code>, <code>Codec</code>/<code>Resolution</code>/<code>FPS</code>/<code>Recording</code> at &gt;=100 columns, <code>Recv kbit/s</code>, and <code>Age</code>) with a 4-line selected-stream detail pane.</p>
 <div class="table-wrapper">
@@ -553,136 +560,6 @@ sc.exe qc KeepPeekService
 <li><strong>Restart durability:</strong> Restart KeepPeek once and confirm recording resumes, durable settings persist, and remote users can sign in again. Pending notification and MQTT deliveries do not survive a restart.</li>
 </ol>
 <p>Next steps: <a href="#camera-and-stream-health">Camera and stream health</a>, <a href="#recording-and-evidence">Recording and evidence</a>, <a href="#events-and-activity-analytics">Events and activity analytics</a>, and <a href="#release-readiness-and-known-limitations">Release readiness and known limitations</a>.</p>
-<div style="break-before: page; page-break-before: always;"></div>
-<h1 id="desktop-application-windows-and-macos"><a class="header" href="#desktop-application-windows-and-macos">Desktop application (Windows and macOS)</a></h1>
-<p>KeepPeek Desktop (<code>crates/keeppeek-desktop</code>) puts the KeepPeek web interface in a dedicated native Tauri v2 window for Windows and macOS so you can monitor cameras without juggling browser tabs. By default it runs as a connect-only client to an existing local or remote KeepPeek server; when you explicitly opt in via <code>--manage-local-server</code>, <code>[desktop].manage_local_server = true</code>, or the local launcher toggle, it embeds <code>keeppeek-supervisor</code> to launch and manage a local loopback <code>keeppeek</code> child process. Cross-origin OIDC sign-in and popup administrator verification still require a standard browser.</p>
-<h2 id="deployment-model"><a class="header" href="#deployment-model">Deployment model</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Concern</th><th>Default connect-only mode (<code>manage_local_server = false</code>)</th><th>Opt-in managed local server mode (<code>--manage-local-server</code> / <code>[desktop].manage_local_server = true</code>)</th></tr>
-</thead>
-<tbody>
-<tr><td>Recorder startup</td><td>Operator or OS service (<code>keeppeek</code>, Windows <code>KeepPeekService</code>, macOS <code>com.keeppeek</code>, Docker).</td><td>Trusted Rust code embeds <code>keeppeek-supervisor</code> to start a local loopback <code>keeppeek</code> child process (content-addressed A/B slots or sibling binary).</td></tr>
-<tr><td>Recorder shutdown</td><td>Operator or OS service manager. Closing or quitting KeepPeek Desktop never stops recording.</td><td>Quitting KeepPeek Desktop stops <strong>only</strong> its own supervised child process; external services (<code>KeepPeekService</code>, <code>com.keeppeek</code>, Docker) remain untouched.</td></tr>
-<tr><td>Desktop window and UI</td><td><code>keeppeek-desktop</code> Tauri shell + OS webview (<code>WebView2</code> on Windows, <code>WKWebView</code> on macOS).</td><td>Same native Tauri shell and OS webview connected to the managed loopback server once ready.</td></tr>
-<tr><td>Server config and DB</td><td>Target KeepPeek server (<code>config.toml</code>, <code>secrets.toml</code>, <code>recordings.db</code>, media directories).</td><td>Uses the canonical <code>config.toml</code> and <code>&lt;config_dir&gt;/supervisor</code> (or <code>[desktop].supervisor_root</code>) for A/B slots.</td></tr>
-<tr><td>Saved desktop keys</td><td><code>[desktop].server_url</code> in canonical <code>config.toml</code> (<code>manage_local_server</code> omitted when false).</td><td>Reads and writes only <code>[desktop]</code> keys (<code>server_url</code>, <code>manage_local_server</code>, <code>supervisor_root</code>) inside canonical <code>config.toml</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<p>Keeping default mode connect-only ensures a 24/7 recorder keeps capturing footage after you close the window and lets one laptop switch cleanly between local and remote recorders. Enable managed local server mode when you want a single desktop launch to run a local loopback recorder automatically (or when testing local supervised builds with <code>--allow-local</code>).</p>
-<h2 id="supported-platforms-and-artifacts"><a class="header" href="#supported-platforms-and-artifacts">Supported platforms and artifacts</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>OS</th><th>Minimum version</th><th>Architectures</th><th>Native webview</th><th>Release artifacts</th></tr>
-</thead>
-<tbody>
-<tr><td>Windows</td><td>Windows 10 1809+ / Windows 11</td><td><code>x86_64</code>, <code>aarch64</code></td><td>Microsoft Edge WebView2 (Chromium)</td><td><code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code>, <code>keeppeek-desktop-&lt;version&gt;-windows-&lt;arch&gt;.exe</code></td></tr>
-<tr><td>macOS</td><td>macOS 14.4 (Sonoma)+</td><td><code>aarch64</code> (Apple Silicon)</td><td>System <code>WKWebView</code> (WebKit)</td><td><code>keeppeek-desktop-&lt;version&gt;-macos-aarch64.dmg</code></td></tr>
-</tbody>
-</table>
-</div>
-<p>Linux and mobile desktop builds are out of scope; use a standard browser on those platforms.</p>
-<h2 id="installation-and-uninstall"><a class="header" href="#installation-and-uninstall">Installation and uninstall</a></h2>
-<h3 id="windows-1"><a class="header" href="#windows-1">Windows</a></h3>
-<p>Official Windows releases publish Authenticode-signed, RFC 3161 timestamped executables (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>, <code>keeppeek-desktop.exe</code>, and the unified installer with embedded <code>uninstall.exe</code>), with a matching <code>.sha256</code> file for every downloadable release asset.</p>
-<ol>
-<li>Download <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> (or standalone <code>keeppeek-desktop-&lt;version&gt;-windows-&lt;arch&gt;.exe</code> for portable use) and its <code>.sha256</code> file from the <a href="https://github.com/xnorpx/keeppeek/releases">releases page</a>.</li>
-<li>Verify checksum and signature in PowerShell:</li>
-</ol>
-<pre><code class="language-powershell">Get-FileHash keeppeek-&lt;version&gt;-windows-x86_64-installer.exe -Algorithm SHA256
-Get-AuthenticodeSignature keeppeek-&lt;version&gt;-windows-x86_64-installer.exe
-</code></pre>
-<ol start="3">
-<li>Run the installer and select <strong>KeepPeek Desktop</strong> (optionally also <strong>KeepPeek Server with TUI</strong> and/or <strong>KeepPeek Windows Service</strong>). For unattended installs, combine <code>/S</code> with <code>/DESKTOP</code>, <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_DESKTOP</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code>—at least one component must stay selected (for example, <code>/S /DESKTOP /NO_SERVER /NO_SERVICE</code>).</li>
-<li>Launch <strong>KeepPeek Desktop</strong> from the Start Menu. On older Windows 10 builds without WebView2, install the Microsoft Edge Evergreen WebView2 Runtime if prompted.</li>
-<li>Uninstall via Windows <strong>Installed apps</strong> or signed <code>C:\Program Files\KeepPeek\uninstall.exe</code>. Uninstalling removes binaries, shortcuts, and <code>KeepPeekService</code> if present, while preserving <code>%APPDATA%\keeppeek\config.toml</code>.</li>
-</ol>
-<h3 id="macos-1"><a class="header" href="#macos-1">macOS</a></h3>
-<ol>
-<li>Download <code>keeppeek-desktop-&lt;version&gt;-macos-aarch64.dmg</code> and its <code>.sha256</code> file, then verify:</li>
-</ol>
-<pre><code class="language-sh">shasum -a 256 -c keeppeek-desktop-&lt;version&gt;-macos-aarch64.dmg.sha256
-</code></pre>
-<ol start="2">
-<li>Open the DMG, drag <code>KeepPeek Desktop.app</code> to <code>/Applications</code>, and launch it. Official macOS DMGs are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (otherwise unsigned); verify the downloaded artifact’s <code>.sha256</code> checksum and signature rather than assuming both are present.</li>
-<li>Uninstall by quitting (<code>Cmd+Q</code>) and deleting <code>/Applications/KeepPeek Desktop.app</code>. This leaves <code>KeepPeek.app</code>, <code>com.keeppeek</code>, and <code>~/Library/Application Support/keeppeek/config.toml</code> untouched.</li>
-</ol>
-<h2 id="connecting-to-a-server"><a class="header" href="#connecting-to-a-server">Connecting to a server</a></h2>
-<h3 id="url-resolution-precedence"><a class="header" href="#url-resolution-precedence">URL resolution precedence</a></h3>
-<p>On startup, <code>keeppeek-desktop</code> resolves its target origin in this order:</p>
-<ol>
-<li><code>--server-url &lt;URL&gt;</code> CLI flag</li>
-<li><code>KEEPPEEK_DESKTOP_SERVER_URL</code> environment variable</li>
-<li><code>[desktop].server_url</code> in <code>config.toml</code> (see <a href="#desktop-client-settings">Desktop client settings</a>)</li>
-<li>Derived local origin <code>http://127.0.0.1:&lt;port&gt;</code> from root <code>host</code> and <code>port</code> in <code>config.toml</code></li>
-<li>Fallback <code>http://127.0.0.1:8081</code></li>
-</ol>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>CLI flag</th><th>Purpose</th></tr>
-</thead>
-<tbody>
-<tr><td><code>--server-url &lt;URL&gt;</code></td><td>Connect to a specific canonical <code>http://</code> or <code>https://</code> server origin</td></tr>
-<tr><td><code>--no-autoconnect</code></td><td>Open the launcher screen instead of auto-connecting on startup</td></tr>
-<tr><td><code>--manage-local-server</code></td><td>Opt in for this run to supervise a local loopback <code>keeppeek</code> child via embedded <code>keeppeek-supervisor</code> (can also be persisted in <code>[desktop]</code>)</td></tr>
-<tr><td><code>--allow-local</code></td><td>Developer-only runtime flag (never persisted in <code>config.toml</code>) permitting <code>keeppeek-supervisor update --channel local</code> live swaps on a managed host</td></tr>
-<tr><td><code>-c</code>, <code>--config &lt;PATH&gt;</code></td><td>Read and write <code>[desktop]</code> settings in an alternate <code>config.toml</code></td></tr>
-</tbody>
-</table>
-</div>
-<p>Managed local server mode activates only when the resolved target origin is loopback (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>). When you connect to a remote server URL, KeepPeek Desktop stays strictly in client mode even if <code>[desktop].manage_local_server = true</code>.</p>
-<h3 id="pre-flight-probe-and-launcher-controls"><a class="header" href="#pre-flight-probe-and-launcher-controls">Pre-flight probe and launcher controls</a></h3>
-<p>Before loading the server UI, the launcher executes a bounded <code>GET /auth/session</code> probe (5-second timeout, 0 redirects, 64 KiB response cap, max 64 advertised auth methods).</p>
-<ul>
-<li><strong>On success:</strong> The webview navigates directly to <code>&lt;origin&gt;/</code>. Trusted-local Administrator access, bearer access-key sign-in, and same-origin identity-proxy sessions run directly from the server.</li>
-<li><strong>On failure:</strong> The launcher stays open with an actionable error message, allowing you to edit <strong>Server URL</strong>, toggle <strong>Save as default in <code>config.toml</code></strong> or the local managed-server toggle, and choose <strong>Connect</strong> or <strong>Retry</strong>.</li>
-</ul>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Failure state</th><th>Cause and recovery</th></tr>
-</thead>
-<tbody>
-<tr><td>Unreachable / timeout</td><td>Server stopped, wrong port, or VPN/network blocked. Start the server and click <strong>Retry</strong>.</td></tr>
-<tr><td>TLS verification error</td><td>Untrusted certificate. Install/trust the certificate in the OS trust store, then retry.</td></tr>
-<tr><td><code>HTTP 426</code></td><td>Server enforces HTTPS for remote access. Use an <code>https://</code> origin or a trusted local host.</td></tr>
-<tr><td>Redirect / non-server</td><td>Endpoint redirected or did not return KeepPeek session JSON. Enter the direct server URL.</td></tr>
-<tr><td>OIDC redirect / popup</td><td>Blocked by single-origin and no-popup rules. Use a standard browser for OIDC sign-in/proof.</td></tr>
-</tbody>
-</table>
-</div>
-<h3 id="menu-actions-and-shortcuts"><a class="header" href="#menu-actions-and-shortcuts">Menu actions and shortcuts</a></h3>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Menu item</th><th>Windows</th><th>macOS</th><th>Action</th></tr>
-</thead>
-<tbody>
-<tr><td><strong>Connection → Switch Server…</strong></td><td><code>Ctrl+Shift+S</code></td><td><code>Cmd+Shift+S</code></td><td>Return to the launcher without auto-connect</td></tr>
-<tr><td><strong>Connection → Reconnect</strong></td><td><code>Ctrl+Shift+R</code></td><td><code>Cmd+Shift+R</code></td><td>Re-probe the active origin and reconnect</td></tr>
-<tr><td><strong>Connection → Reload</strong></td><td><code>Ctrl+R</code></td><td><code>Cmd+R</code></td><td>Reload the current server page</td></tr>
-<tr><td><strong>Connection → Quit KeepPeek Desktop</strong></td><td><code>Ctrl+Q</code></td><td><code>Cmd+Q</code></td><td>Exit the client (stops only a child launched via opt-in <code>--manage-local-server</code>)</td></tr>
-</tbody>
-</table>
-</div>
-<h2 id="window-close-reopen-and-exit"><a class="header" href="#window-close-reopen-and-exit">Window close, reopen, and exit</a></h2>
-<ul>
-<li><strong>Windows:</strong> Closing the window exits <code>keeppeek-desktop.exe</code> and releases WebView2 child processes. Standalone <code>keeppeek.exe</code> and <code>KeepPeekService</code> keep running; only a child process launched by opt-in managed local server mode is stopped on exit.</li>
-<li><strong>macOS:</strong> Closing the window navigates back to the launcher (triggering <code>pagehide</code> so WebRTC peers close cleanly) and hides the window. Clicking the Dock icon reopens and reconnects. Choosing <strong>Quit KeepPeek Desktop</strong> (<code>Cmd+Q</code>) exits the client (stopping only an opt-in managed local child while leaving <code>com.keeppeek</code> and external servers running).</li>
-</ul>
-<h2 id="security-boundaries-and-playback-limits"><a class="header" href="#security-boundaries-and-playback-limits">Security boundaries and playback limits</a></h2>
-<ul>
-<li><strong>Zero native access for server pages:</strong> <code>crates/keeppeek-desktop/capabilities/default.json</code> restricts capabilities to <code>"local": true</code> on the <code>"main"</code> window with <code>"withGlobalTauri": false</code>. Once navigated to a server origin, remote pages cannot call native Tauri commands.</li>
-<li><strong>Strict launcher CSP:</strong> <code>default-src 'self'</code> with no inline scripts, inline styles, <code>eval</code>, or wildcards.</li>
-<li><strong>Single-origin navigation and no popups:</strong> The Rust <code>on_navigation</code> guard permits only the bundled launcher origin (<code>tauri://localhost</code>, <code>http(s)://tauri.localhost</code>) and the verified server origin. Disallowed schemes (<code>file:</code>, <code>javascript:</code>, <code>data:</code>), embedded credentials, third-party origins, and all popup windows (<code>target="_blank"</code>, <code>window.open</code>) are blocked.</li>
-<li><strong>Server-enforced policy:</strong> Local/remote classification, cookies, CSRF tokens, bearer keys, camera grants, and privacy schedules remain enforced exclusively by the KeepPeek server.</li>
-<li><strong>Webview codec behavior:</strong> KeepPeek streams without transcoding. Windows <code>WebView2</code> matches Microsoft Edge (<code>H.264</code> live WebRTC is supported; <code>H.265</code> live WebRTC is <strong>not</strong> supported on Edge/<code>WebView2</code> on Windows even with OS HEVC extensions installed—use Google Chrome on Windows for live <code>H.265</code>, or configure an <code>H.264</code> stream). macOS <code>WKWebView</code> uses WebKit/VideoToolbox, which can reject non-standard H.264 profiles or high bitrates; retain a compatible H.264 substream. Unsupported codecs remain visibly reported by the UI. Both launcher and server UI preserve keyboard navigation, focus outlines, landmarks, and <code>role="alert"</code> / <code>role="status"</code> announcements.</li>
-</ul>
-<p>For local builds, signing scripts, automated contract tests, and recorded Windows benchmarks, see the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/desktop-app.md">desktop engineering guide</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="authentication-and-access-control"><a class="header" href="#authentication-and-access-control">Authentication and access control</a></h1>
 <p>Use KeepPeek immediately on your trusted home network while locking down remote access with named bearer keys, OIDC or identity-proxy sign-in, per-camera User grants, and HTTPS reverse proxies. Every HTTP endpoint and WebRTC command enforces your effective role and camera scope on the server. Configuring access requires <strong>Administrator</strong> privileges; external authentication is opt-in and never disables trusted-local recovery.</p>
@@ -817,7 +694,6 @@ Get-AuthenticodeSignature keeppeek-&lt;version&gt;-windows-x86_64-installer.exe
 <li><strong>Cookies and tokens:</strong> Browser cookies are <code>Secure</code>, <code>HttpOnly</code>, host-only, and bound to a single allowed origin. Provider tokens never reach the web UI. Restarting KeepPeek invalidates all external browser sessions.</li>
 <li><strong>Secrets:</strong> Provider secrets remain <code>{secret:KEY}</code> references into <code>secrets.toml</code>.</li>
 <li><strong>Anti-lockout guard:</strong> Any change or configuration ZIP restore that alters or removes the last usable remote Administrator path requires fresh verification against the exact proposed candidate and explicit confirmation on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.</li>
-<li><strong>Desktop client note:</strong> Cross-origin OIDC login and popup-based admin proof require a standard browser; see <a href="#desktop-application-windows-and-macos">Desktop application</a>.</li>
 </ul>
 <p>See <a href="#external-authentication-configuration">External authentication configuration</a> for TOML fields and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/external-authentication-operations.md">Operate external authentication</a> for reverse-proxy header sanitation, mixed-mode migration deadlines, and troubleshooting.</p>
 <h2 id="sessions-limits-and-audit"><a class="header" href="#sessions-limits-and-audit">Sessions, limits, and audit</a></h2>
@@ -974,9 +850,9 @@ jump from <code>/events</code> straight into <code>/keep</code> at the exact UTC
 </tbody>
 </table>
 </div>
-<p>Pure reference, policy, architecture, hardware-specific protocol, and native-installer chapters
-(<code>desktop-app.md</code>, <code>tapo.md</code>, <code>battery-cameras-and-push-ingest.md</code>, <code>configuration-reference.md</code>,
-<code>upgrades-and-migrations.md</code>, <code>recording-archive-recovery.md</code>, <code>groups.md</code>, <code>how-it-works.md</code>,
+<p>Pure reference, policy, architecture, hardware-specific protocol, and storage chapters
+(<code>tapo.md</code>, <code>battery-cameras-and-push-ingest.md</code>, <code>configuration-reference.md</code>,
+<code>upgrades-and-migrations.md</code>, <code>storage.md</code>, <code>recording-archive-recovery.md</code>, <code>groups.md</code>, <code>how-it-works.md</code>,
 <code>users-and-design-choices.md</code>, <code>release-readiness.md</code>, <code>open-source-and-licensing.md</code>, and
 <code>contributing.md</code>) intentionally omit embedded UI walkthroughs.</p>
 <h2 id="complete-first-run-setup"><a class="header" href="#complete-first-run-setup">Complete first-run setup</a></h2>
@@ -1937,7 +1813,7 @@ smtp_wake_record_secs = 0
 <li><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits (the capability snapshot does not expose a numeric server quota). A server-refused tile shows <strong>Server did not admit this stream</strong> while other admitted streams continue. If a subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state rather than retaining unconfirmed media work—lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</li>
 </ul>
 <h2 id="viewer-stream-switching-and-live-video-quality"><a class="header" href="#viewer-stream-switching-and-live-video-quality">Viewer stream switching and live video quality</a></h2>
-<p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. Live H.265 over WebRTC SRTP requires Google Chrome on Windows (H.265 is not supported in Microsoft Edge on Windows). When a requested stream uses a codec the browser cannot decode, or live playback fails to start, Viewer falls back to a compatible stream and shows an explicit notice rather than silently hiding the mismatch.</p>
+<p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. If you have <strong>H.265 (HEVC)</strong> cameras, you must use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for enabling H.265 in Chrome on <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">Windows</a> and <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Linux</a>). When a requested stream uses a codec the browser cannot decode, or live playback fails to start, Viewer falls back to a compatible stream and shows an explicit notice rather than silently hiding the mismatch.</p>
 <ul>
 <li><strong>Auto quality:</strong> Uses native RTP bandwidth feedback on the shared WebRTC connection, starting with Sub when available. KeepPeek reserves bandwidth for audio and manually selected video streams, then splits the remaining estimate across Auto video subscriptions—adding cameras can lower each Auto camera’s budget.</li>
 <li><strong>Keyframe-gated transitions:</strong> Auto waits for sustained headroom before upgrading and sustained pressure before downgrading. The current picture stays visible until the replacement supplies a compatible keyframe. An alternative missing codec configuration needed to verify compatibility (such as an unverified H.264 profile) is reported as unavailable rather than replacing a working stream.</li>
@@ -3508,7 +3384,6 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td>Root fields</td><td><code>Config</code></td><td>HTTP listener and initial access key</td><td>Operator</td><td>Restart</td><td><a href="#root-settings">Root settings</a></td></tr>
 <tr><td><code>[access]</code></td><td><code>AccessConfig</code></td><td>Network trust, rate limits, session bounds</td><td>Operator</td><td>Restart</td><td><a href="#access-policy">Access policy</a></td></tr>
 <tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Restart</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
-<tr><td><code>[desktop]</code></td><td><code>DesktopConfig</code></td><td>Default server URL for KeepPeek Desktop</td><td>Operator</td><td>Desktop launch</td><td><a href="#desktop-client-settings">Desktop client settings</a></td></tr>
 <tr><td><code>[mcp]</code></td><td><code>McpConfig</code></td><td>Opt-in MCP server, writes, debug, and governance</td><td>Operator (server <code>enabled_at_unix_secs</code>)</td><td>Live (UI/WebRTC or MCP disable) / Restart (file)</td><td><a href="#mcp-server">MCP server</a></td></tr>
 <tr><td><code>[sharing]</code></td><td><code>sharing::SharingConfig</code></td><td>Isolated guest review deployment policy</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#guest-review-deployment-policy">Guest review deployment policy</a></td></tr>
 <tr><td><code>[external_auth]</code></td><td><code>access::external::Config</code></td><td>OIDC and identity-proxy login policy</td><td>Operator</td><td>Live (plan/apply) / Restart (file)</td><td><a href="#external-authentication-configuration">External authentication configuration</a></td></tr>
@@ -3552,7 +3427,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </div>
 <p><strong>Namespace and parsing rules:</strong></p>
 <ul>
-<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys above (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> as a camera namespace. A typo in a reserved section name is therefore parsed as a camera namespace.</li>
+<li>Every top-level table <strong>not</strong> listed among the 30 reserved keys (<code>access</code>, <code>sharing</code>, <code>reporting</code>, <code>usage_reporting</code>, <code>cloud_notifications</code>, <code>external_auth</code>, <code>external_identities</code>, <code>access_credentials</code>, <code>storage</code>, <code>battery_wake</code>, <code>direct_card</code>, legacy <code>desktop</code>, <code>updates</code>, <code>mcp</code>, <code>homekit</code>, <code>logging</code>, <code>operational_events</code>, <code>analytics</code>, <code>event_forwarder</code>, <code>notifications</code>, <code>peek_layouts</code>, <code>saved_event_searches</code>, <code>configuration_templates</code>, <code>runtime_profiles</code>, <code>isapi_callbacks</code>, <code>camera_ingest</code>, <code>camera_defaults</code>, <code>privacy</code>, <code>state_store</code>, <code>storage_migration</code>) is parsed as a <strong>camera namespace</strong> (<code>cameras</code> is conventional, not required). Do not use <code>homekit</code> or <code>desktop</code> as a camera namespace (<code>desktop</code> remains reserved and ignored for compatibility with older <code>config.toml</code> files). A typo in a reserved section name is therefore parsed as a camera namespace.</li>
 <li>Some structs ignore unknown fields while strict sections (<code>#[serde(deny_unknown_fields)]</code>, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key has an effect.</li>
 <li><code>Config.source</code> and <code>Config.secrets_snapshot</code> are in-memory <code>#[serde(skip)]</code> fields; neither is a writable file key.</li>
 <li>Sources: <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs">src/cameras/mod.rs</a>, and the subsystem sources linked in each section.</li>
@@ -3678,20 +3553,6 @@ password = "{secret:MQTT_PASSWORD}"
 </thead>
 <tbody>
 <tr><td><code>allowed_origins</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td>Unique canonical exact HTTP(S) origins (e.g., <code>"https://ha.example"</code>). No credentials, path, query, fragment, wildcard, trailing slash, control chars, or port <code>0</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<h3 id="desktop-client-settings"><a class="header" href="#desktop-client-settings">Desktop client settings</a></h3>
-<p><strong>Type:</strong> <code>DesktopConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[desktop]</code> | <strong>Ownership:</strong> Operator / KeepPeek Desktop | <strong>Apply:</strong> Desktop launch</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
-</thead>
-<tbody>
-<tr><td><code>server_url</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Canonical exact HTTP(S) origin (<code>1..=512</code> UTF-8 bytes, e.g., <code>"http://127.0.0.1:8081"</code>, <code>"https://nvr.example"</code>). Rejects credentials, path, query, fragment, trailing slash, control chars, port <code>0</code>, and unspecified bind addresses (<code>0.0.0.0</code>, <code>::</code>).</td></tr>
-<tr><td><code>manage_local_server</code></td><td><code>bool</code></td><td><code>false</code></td><td>Opt-in flag enabling <code>keeppeek-desktop</code> to embed <code>keeppeek-supervisor</code> and manage a local loopback <code>keeppeek</code> child process. Omitted from <code>config.toml</code> when <code>false</code> to preserve compatibility with older <code>keeppeek</code> servers.</td></tr>
-<tr><td><code>supervisor_root</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Optional directory override (<code>1..=1,024</code> UTF-8 bytes, non-blank, no control chars) for the desktop supervisor’s <code>supervisor-state.json</code> and A/B slots. Defaults to <code>&lt;config_dir&gt;/supervisor</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -4989,7 +4850,7 @@ curl --fail -H 'Content-Type: application/zip' \
 <p>A rejected upload leaves live files untouched; never restart after a failed apply as though it succeeded. See <a href="#safe-activation">Safe activation</a>, <a href="#upgrades-and-migrations">Upgrades and migrations</a>, and <a href="#recording-archive-recovery">Recording archive recovery</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="upgrades-and-migrations"><a class="header" href="#upgrades-and-migrations">Upgrades and migrations</a></h1>
-<p>This chapter covers upgrading KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and <strong>Administrator</strong> access are required; background auto-updating stays disabled by default (<code>[updates].mode = "notify"</code>), standalone installs replace binaries or images manually, and supervised installs (<code>keeppeek-supervisor</code>, <code>keeppeek-service.exe</code>, or opt-in <code>keeppeek-desktop --manage-local-server</code>) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
+<p>This chapter covers upgrading KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and <strong>Administrator</strong> access are required; background auto-updating stays disabled by default (<code>[updates].mode = "notify"</code>), standalone installs replace binaries or images manually, and supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
 <h2 id="pre-upgrade-checklist"><a class="header" href="#pre-upgrade-checklist">Pre-upgrade checklist</a></h2>
 <p><strong>Settings → System &amp; updates</strong> shows the current version, host, and uptime, and provides <strong>Restart</strong>. When KeepPeek runs under <code>keeppeek-supervisor</code>, <strong>Update channel</strong> shows the active channel (<code>release</code>, <code>main</code>, or CLI-only <code>local</code>) and mode (<code>notify</code> or <code>auto</code>), and Administrators can run a bounded on-demand <strong>Check for updates</strong> query; standalone and container installs report unsupervised manual-upgrade mode honestly. Before replacing the binary or container:</p>
 <ol>
@@ -5016,14 +4877,14 @@ curl --fail -H 'Content-Type: application/zip' \
 </div>
 <h3 id="docker-on-linux"><a class="header" href="#docker-on-linux">Docker on Linux</a></h3>
 <p>Pull the target image (record its digest; <code>latest</code> is mutable), stop the existing container, and start the replacement with identical <code>/config</code> and media mounts, ports, user mapping, and environment variables. Do not remove named volumes or host recording directories during an upgrade; ensure UID <code>65532</code> retains write permissions on mounted directories. See <a href="#linux-with-docker">Get started</a> for the mount contract.</p>
-<h3 id="macos-2"><a class="header" href="#macos-2">macOS</a></h3>
+<h3 id="macos-1"><a class="header" href="#macos-1">macOS</a></h3>
 <p>Download <code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code> (Apple Silicon <code>arm64</code> only) and its <code>.sha256</code> file, verify with <code>shasum -a 256 -c</code>, drag the new <code>KeepPeek.app</code> into <code>/Applications</code>, and open it once. The launcher reinstalls and starts the per-user <code>com.keeppeek</code> launch agent (starts at user login, not a system-wide boot daemon) while keeping <code>~/Library/Application Support/keeppeek</code>.</p>
 <p>Verify service state and logs, and reapply any deliberate local LaunchAgent customizations:</p>
 <pre><code class="language-sh">launchctl print gui/"$(id -u)"/com.keeppeek
 tail -n 100 ~/Library/Logs/KeepPeek/keeppeek.log ~/Library/Logs/KeepPeek/keeppeek-error.log
 </code></pre>
 <p>See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for signing and notarization details.</p>
-<h3 id="windows-2"><a class="header" href="#windows-2">Windows</a></h3>
+<h3 id="windows-1"><a class="header" href="#windows-1">Windows</a></h3>
 <p>Run the installer for your host architecture. When <code>KeepPeekService</code> exists, the service component is selected by default: the installer stops and removes the existing registration before replacing <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>, then recreates and starts <code>KeepPeekService</code>. Record custom SCM identity, startup, recovery, and environment settings before running the installer and verify them afterward, because service recreation does not preserve SCM customizations.</p>
 <p>From an elevated PowerShell prompt, inspect or manually control the service (poll <code>sc.exe query</code> between <code>stop</code> and <code>start</code>, because <code>sc.exe stop</code> returns before exit completes):</p>
 <pre><code class="language-powershell">sc.exe query KeepPeekService
@@ -5034,7 +4895,7 @@ sc.exe start KeepPeekService
 <p>Resolve any failure to stop the old service before retrying the installer. Service logs default to <code>keeppeek-service.log</code> beside the service account’s <code>config.toml</code>; <code>[logging] service = "event_log"</code> writes to the Windows Application event log once the source is registered. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a>.</p>
 <h3 id="standalone-binary-and-slim-supervisor"><a class="header" href="#standalone-binary-and-slim-supervisor">Standalone binary and slim supervisor</a></h3>
 <p>Stop the running process, replace the executable, and start it with the same <code>--config &lt;path&gt;</code> flag and environment. <code>--config</code> selects both the TOML file and sibling <code>secrets.toml</code>. A fresh config initializes named storage beside itself; an existing metadata binding keeps its recorded owner.</p>
-<p>KeepPeek also provides the <code>keeppeek-supervisor</code> crate and three slim parent hosts (<code>keeppeek-supervisor</code> CLI, <code>keeppeek-service.exe</code> on Windows, and opt-in managed local server mode in <code>keeppeek-desktop</code>). The supervisor stores immutable content-addressed executables under <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> (and optional independent <code>&lt;supervisor_root&gt;/vision/&lt;slot_id&gt;/keeppeek-vision[.exe]</code>) alongside an atomic <code>supervisor-state.json</code> journal and <code>&lt;supervisor_root&gt;/runtime/</code> live control files (<code>supervisor.lock</code>, <code>supervisor-status.json</code>, <code>control-&lt;component&gt;.json</code>):</p>
+<p>KeepPeek also provides the <code>keeppeek-supervisor</code> crate and two slim parent hosts (<code>keeppeek-supervisor</code> CLI and <code>keeppeek-service.exe</code> on Windows). The supervisor stores immutable content-addressed executables under <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> (and optional independent <code>&lt;supervisor_root&gt;/vision/&lt;slot_id&gt;/keeppeek-vision[.exe]</code>) alongside an atomic <code>supervisor-state.json</code> journal and <code>&lt;supervisor_root&gt;/runtime/</code> live control files (<code>supervisor.lock</code>, <code>supervisor-status.json</code>, <code>control-&lt;component&gt;.json</code>):</p>
 <ul>
 <li><strong>Three explicit update channels:</strong>
 <ul>
@@ -5487,7 +5348,7 @@ short_term_max_bytes = 536870912
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="how-keeppeek-works"><a class="header" href="#how-keeppeek-works">How KeepPeek works</a></h1>
 <p>This page explains KeepPeek’s runtime architecture, media and event pipelines, persistent state boundaries, and protocol surfaces. Use <a href="#users-and-design-choices">Users and design choices</a> for product rationale and <a href="#feature-guide-and-navigation">Feature guide and navigation</a> for UI navigation.</p>
-<p>KeepPeek runs recording, live media routing, event storage, and investigation in one local Rust service. Browsers and <code>keeppeek-desktop</code> are clients of that service: closing a tab or desktop window ends viewing work without stopping the server’s configured recording policy (except when you explicitly opt into <code>keeppeek-desktop --manage-local-server</code>, which stops only its own supervised child on quit).</p>
+<p>KeepPeek runs recording, live media routing, event storage, and investigation in one local Rust service. Browsers are clients of that service: closing a browser tab ends viewing work without stopping the server’s configured recording policy.</p>
 <h2 id="media-and-event-paths"><a class="header" href="#media-and-event-paths">Media and event paths</a></h2>
 <pre class="mermaid">flowchart TB
     Camera[IP camera] --&gt;|Encoded media| Core[KeepPeek]
@@ -5511,14 +5372,14 @@ short_term_max_bytes = 536870912
 
 <p>The server isolates camera ingest, storage writes, WebRTC sessions, and outbound notification or MQTT delivery. Bounded queues and explicit health states keep stalls visible; optional analysis, notifications, and MQTT never become prerequisites for ordinary recording.</p>
 <h2 id="persistent-state-vs-runtime-memory"><a class="header" href="#persistent-state-vs-runtime-memory">Persistent state vs. runtime memory</a></h2>
-<p>KeepPeek keeps configuration in <code>config.toml</code> and reusable private strings in the companion <code>secrets.toml</code> using <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> references; do not create separate settings files for layouts, permissions, or desktop targets. See <a href="#configuration-reference">Configuration reference</a> for exact schemas and <a href="#what-survives-a-restart">Backup and restore</a> for restart guarantees.</p>
+<p>KeepPeek keeps configuration in <code>config.toml</code> and reusable private strings in the companion <code>secrets.toml</code> using <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> references; do not create separate settings files for layouts or permissions. See <a href="#configuration-reference">Configuration reference</a> for exact schemas and <a href="#what-survives-a-restart">Backup and restore</a> for restart guarantees.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Store or state</th><th>Owner and persistence</th><th>Operational consequence</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Persisted settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, Apple HomeKit opt-in settings, usage-reporting consent, and optional <code>[desktop]</code> keys.</td><td>Edit through validated saves or configuration ZIP apply; preserve across upgrades.</td></tr>
+<tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Persisted settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, Apple HomeKit opt-in settings, and usage-reporting consent.</td><td>Edit through validated saves or configuration ZIP apply; preserve across upgrades.</td></tr>
 <tr><td><strong>Reusable secrets</strong> (<code>secrets.toml</code>)</td><td>Companion store for named and URL-encoded secret references.</td><td>KeepPeek preserves references instead of writing resolved secrets into <code>config.toml</code>; protect ZIP exports and backups.</td></tr>
 <tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, buffering profile (<a href="#storage-buffering-and-disk-tradeoffs">Storage</a>), storage pressure, and file integrity determine what remains playable.</td></tr>
 <tr><td><strong>Fourth-tier local archive</strong></td><td>Verified replica MP4s on an optional confined local destination.</td><td>Extends retention independently of ingest; recover catalog manifests and archive root together.</td></tr>
@@ -5540,7 +5401,7 @@ short_term_max_bytes = 536870912
 <tbody>
 <tr><td><strong>WebRTC sessions</strong></td><td>RTP/UDP + SCTP data channels (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/webrtc.proto"><code>api/webrtc.proto</code></a>)</td><td>Live video/audio, stored playback, typed protobuf control, capability negotiation, event search/analytics, and external media/event subscriptions.</td></tr>
 <tr><td><strong>HTTP routes</strong></td><td>Dedicated REST endpoints (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/openapi.yaml"><code>api/openapi.yaml</code></a>)</td><td>Session and OIDC auth (<code>/auth/session</code>, <code>/auth/login</code>, <code>/auth/callback</code>, <code>/auth/logout</code>), WebRTC signaling (<code>/create</code>, <code>/delete</code>), config ZIP export/apply (<code>/config/export</code>, <code>/config/apply</code>), guest review (<code>/share</code>), embedded MCP (<code>/mcp</code>, <code>/mcp/secret-entry</code>), and Prometheus (<code>GET /metrics</code>). Live logs, log snapshots, recording coverage, and bug reporting live on the WebRTC control channel and MCP.</td></tr>
-<tr><td><strong>Operator clients</strong></td><td>Browser UI, <code>keeppeek-desktop</code>, foreground TUI</td><td>Static Svelte 5 app served by KeepPeek, optional Tauri v2 desktop window on Windows/macOS, and terminal health dashboard on interactive TTY runs.</td></tr>
+<tr><td><strong>Operator clients</strong></td><td>Browser UI, foreground TUI</td><td>Static Svelte 5 app served by KeepPeek and foreground terminal health dashboard on interactive TTY runs.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5570,7 +5431,6 @@ short_term_max_bytes = 536870912
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/src/tui"><code>src/tui</code></a></td><td>Foreground terminal health dashboard.</td></tr>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/src/homekit"><code>src/homekit</code></a></td><td>Opt-in Apple HomeKit HAP IP camera export, mDNS advertisement, and <code>homekit.db</code> pairing store.</td></tr>
 <tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode"><code>crates/audio-transcode</code></a></td><td>Pure-Rust, zero-FFmpeg audio transcoding pipeline (<code>aac-lc</code>, <code>g711</code>, <code>opus-rs</code>, and <code>rubato</code> for non-Opus rates).</td></tr>
-<tr><td><a href="https://github.com/xnorpx/keeppeek/tree/main/crates/keeppeek-desktop"><code>crates/keeppeek-desktop</code></a></td><td>Optional Windows and macOS Tauri desktop client.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5601,7 +5461,7 @@ short_term_max_bytes = 536870912
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."><span class="img-wrapper"><img src="images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI or desktop app, and act on clear diagnoses rather than raw protocol errors.</li>
+<li><strong>Workflow:</strong> Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI, and act on clear diagnoses rather than raw protocol errors.</li>
 <li><strong>Product implication:</strong> Optional architecture stays out of the way until needed; core recording works without a cloud account, AI subscription, or accelerator setup. Start with <a href="#get-started">Get started</a>, then verify <a href="#camera-and-stream-health">camera health</a> and <a href="#recording-and-evidence">recording coverage</a>.</li>
 </ul>
 <h3 id="small-business-security"><a class="header" href="#small-business-security">Small Business Security</a></h3>
@@ -5732,7 +5592,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <h3 id="keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed"><a class="header" href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">Keep video transcoding out of core; use pure-Rust audio transcoding only where needed</a></h3>
 <p>KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:</p>
 <ul>
-<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (<code>Chrome</code>/<code>Chromium</code>—required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC—plus macOS <code>WKWebView</code>) and selects a compatible stream. Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
+<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support and selects a compatible stream—for H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux setup). Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
 <li><strong>Recordings (never re-encoded):</strong> Fragmented ISO MP4 recordings store the camera’s original encoded video and audio tracks untouched.</li>
 <li><strong>Audio (zero-FFmpeg pure-Rust pipeline):</strong> Because Apple HomeKit requires <strong>Opus</strong> (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, <code>#![forbid(unsafe_code)]</code> pure-Rust audio pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) with no FFmpeg or C codec dependencies:
 <ul>
@@ -5764,8 +5624,8 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 </thead>
 <tbody>
 <tr><td><strong>Linux</strong></td><td>Multi-arch GHCR Docker image (<code>linux/amd64</code>, <code>linux/arm64</code>) with a persistent configuration volume (primary Linux path), plus native <code>linux-x86_64</code> and <code>linux-aarch64</code> archives.</td></tr>
-<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service, plus optional <code>KeepPeek Desktop.app</code> DMG (Tauri v2 client; signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured).</td></tr>
-<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>, <code>keeppeek-desktop.exe</code>) and a unified signed NSIS installer registering/upgrading <code>KeepPeekService</code>.</td></tr>
+<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service (signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured).</td></tr>
+<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>) and a unified signed NSIS installer registering/upgrading <code>KeepPeekService</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -5776,7 +5636,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>User</th><th>Most relevant choices</th><th>What those choices enable</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Software Consumer</strong></td><td>Svelte UI + desktop app, common camera paths, MP4, browser decoding, setup Skill</td><td>Install, record, review, and diagnose without assembling an integration stack</td></tr>
+<tr><td><strong>Software Consumer</strong></td><td>Svelte web UI, common camera paths, MP4, browser decoding, setup Skill</td><td>Install, record, review, and diagnose without assembling an integration stack</td></tr>
 <tr><td><strong>Small Business Security</strong></td><td>Stable recording core, encoded-stream inference, open API, external plugins</td><td>Commission tailored analytics and workflows without making evidence depend on the model</td></tr>
 <tr><td><strong>Open Source Enthusiast</strong></td><td>AGPL server, MIT API, standard WebRTC, replaceable external services</td><td>Reuse, inspect, replace, and improve each component independently</td></tr>
 <tr><td><strong>Home Automation Enthusiast</strong></td><td>Stable identities, normalized events, Home Assistant card, MQTT 5, HAP boundary, <code>/metrics</code></td><td>Connect cameras to dashboards, alerts, and automations without proxying video</td></tr>
@@ -5803,8 +5663,8 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <p>This page defines KeepPeek’s pre-<code>1.0.0</code> qualification bar, supply-chain and release checks, representative deployment evidence, soak criteria, and known current limitations. Use it before promoting or relying on a build; active promotion evidence is tracked in <a href="https://github.com/xnorpx/keeppeek/issues/145">release gate #145</a>, and later milestones live on the <a href="https://github.com/xnorpx/keeppeek/issues/147">roadmap</a>.</p>
 <p>KeepPeek is <strong>pre-<code>1.0.0</code></strong>, so the API and configuration can introduce breaking changes in minor releases. Closing individual tracking issues does not establish a feature freeze, and passing automated tests alone does not certify every host, disk, or camera combination.</p>
 <h2 id="what-automated-validation-proves"><a class="header" href="#what-automated-validation-proves">What automated validation proves</a></h2>
-<p>The repository validation gate builds the Rust workspace (including <code>keeppeek-desktop</code> on Windows and macOS) and browser UI; runs Rust (<code>cargo nextest</code>), TypeScript, Svelte, real-media, playback-performance, and Playwright E2E suites; checks formatting, Clippy, unused dependencies (<code>cargo-machete</code>), mdBook/Mermaid output, and Wiki link integrity; and validates versioned Paper storyboard and visual-harness manifests.</p>
-<p>Focused benchmarks under <code>benches/</code> (<code>event_preroll</code>, <code>event_keyframe_lookup</code>, <code>storage_safety</code>, <code>recording_coverage</code>, <code>advanced_event_search</code>, <code>cloud_notifications</code>, <code>timelapse</code>, <code>health_metrics_http.sh</code>), <code>crates/keeppeek-desktop/scripts/benchmark-desktop.ts</code>, and <code>src/tui/benchmark.rs</code> test latency and memory budgets. Some are ignored tests or standalone Cargo benchmarks that require explicit runs—an ordinary green CI run does not prove their results. Always record the exact benchmark command, build, workload, host, and measurements with qualification evidence.</p>
+<p>The repository validation gate builds the Rust workspace and browser UI; runs Rust (<code>cargo nextest</code>), TypeScript, Svelte, real-media, playback-performance, and Playwright E2E suites; checks formatting, Clippy, unused dependencies (<code>cargo-machete</code>), mdBook/Mermaid output, and Wiki link integrity; and validates versioned Paper storyboard and visual-harness manifests.</p>
+<p>Focused benchmarks under <code>benches/</code> (<code>event_preroll</code>, <code>event_keyframe_lookup</code>, <code>storage_safety</code>, <code>recording_coverage</code>, <code>advanced_event_search</code>, <code>cloud_notifications</code>, <code>timelapse</code>, <code>health_metrics_http.sh</code>) and <code>src/tui/benchmark.rs</code> test latency and memory budgets. Some are ignored tests or standalone Cargo benchmarks that require explicit runs—an ordinary green CI run does not prove their results. Always record the exact benchmark command, build, workload, host, and measurements with qualification evidence.</p>
 <p>Automated checks prove deterministic contracts and regression fixtures; they do not prove that a specific camera firmware, network, disk, browser, reverse proxy, push provider, or MQTT broker will hold up under sustained load. Paper integrity tests verify exported bundle assets, dimensions, hashes, and tokens rather than comparing every live page to every artboard; verify mobile Keep workflows directly on target devices.</p>
 <h2 id="release-and-dependency-integrity"><a class="header" href="#release-and-dependency-integrity">Release and dependency integrity</a></h2>
 <div class="table-wrapper">
@@ -5831,7 +5691,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tbody>
 <tr><td><strong>Cameras and transports</strong></td><td>At least one direct RTSP/ONVIF camera and the established native camera path (e.g., Reolink <code>reo-proto</code>, Hikvision ISAPI, ONVIF PullPoint).</td></tr>
 <tr><td><strong>Streams and codecs</strong></td><td>Main and sub streams, including both browser-compatible and browser-incompatible codec profiles.</td></tr>
-<tr><td><strong>Client surfaces</strong></td><td>Desktop and mobile browser workflows, plus <code>keeppeek-desktop</code> and foreground TUI if used in the deployment.</td></tr>
+<tr><td><strong>Client surfaces</strong></td><td>Desktop and mobile browser workflows, plus the foreground TUI if used in the deployment.</td></tr>
 <tr><td><strong>Network and access</strong></td><td>Local access, remote access through the intended VPN or reverse proxy, and bounded guest review links (<code>/share</code>).</td></tr>
 <tr><td><strong>Health transitions</strong></td><td>Healthy, stale, reconnecting, recording-failed, storage-pressure, and recovered states.</td></tr>
 <tr><td><strong>Events and analytics</strong></td><td>Events with and without images, revised events, a dense event day, boolean/hybrid search (<code>/events</code>), and temporal summaries (<code>/activity</code>).</td></tr>
@@ -5866,12 +5726,11 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 </thead>
 <tbody>
 <tr><td><strong>Camera compatibility is evidence-based</strong></td><td>Discovery never proves authentication, stable frames, keyframes, or valid MP4s. Validate each stream through a finalized MP4 and independent decode; prefer <code>reo-proto</code>/TCP for Reolink after validation and RTSP/TCP by default for generic ONVIF.</td></tr>
-<tr><td><strong>Browser and webview codec support varies</strong></td><td>KeepPeek stores media without re-encoding, so a recorder can capture a stream a browser (such as Microsoft Edge/<code>WebView2</code> on Windows for live H.265, or macOS <code>WKWebView</code>) cannot decode. On Windows, live H.265 WebRTC requires Google Chrome; retain an H.264 substream for Edge/universal viewing. Truthful codec incompatibility is distinct from missing footage, and automatic transcoding remains external.</td></tr>
+<tr><td><strong>Browser codec support varies</strong></td><td>KeepPeek stores and streams media without re-encoding, so a recorder can capture an H.265 stream a browser (such as Microsoft Edge or Firefox) cannot decode over WebRTC. For H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux setup) and retain an H.264 substream for universal browser viewing. Truthful codec incompatibility is distinct from missing footage, and automatic transcoding remains external.</td></tr>
 <tr><td><strong>Config ZIP excludes recording media</strong></td><td>Direct ZIP export/apply covers <code>config.toml</code> and plaintext <code>secrets.toml</code> with restart activation and startup recovery. <code>recordings.db</code>, MP4 files, and thumbnails are a separate backup/recovery responsibility (<a href="#backup-and-restore">Backup and restore</a>, <a href="#recording-archive-recovery">Archive recovery</a>). No foreign-archive importer, catalog downgrade, or automatic adoption of unknown MP4s exists; index rebuild applies only to eligible existing catalog recordings.</td></tr>
 <tr><td><strong>Restart resets runtime work</strong></td><td>Notification inbox/history/retries/counters, MQTT pending outbox/deduplication, and access sessions/audit/last-use are in-memory only and do not replay after restart (<a href="#what-survives-a-restart">What survives a restart</a>).</td></tr>
 <tr><td><strong>Maintenance filesystem boundaries</strong></td><td>Manual maintenance is destructive and operates on confirmed whole-recording selections. Windows mutation requires NTFS with persistent ACLs (ReFS is rejected). Structural checks do not certify full decodability or immutability; unknown files are never auto-adopted or auto-deleted (<a href="#recording-maintenance">Recording maintenance</a>).</td></tr>
 <tr><td><strong>Fixed access roles &amp; UI session race</strong></td><td>Only Administrator and User roles exist (no custom roles). Administrators scope User grants in <strong>Settings → Access</strong> (<strong>User access</strong>); default grants cover all current and future cameras, dashboard audiences never grant camera access, and saving grant changes closes affected User sessions (stale saves retain the draft and conflict). Trusted-local clients remain Administrators unless excluded from <code>access.local_networks</code> (<a href="#camera-and-dashboard-access">Camera and dashboard access</a>). <strong>Known UI race:</strong> an access change during dashboard initialization can leave an expired-session banner visible until reload while the server denies the invalid session; follow <a href="#session-expired-after-a-permission-change">reconnect steps</a> and verify grants after sign-in.</td></tr>
-<tr><td><strong>Desktop app OIDC restriction</strong></td><td><code>keeppeek-desktop</code> connects to an existing server by default (with opt-in local loopback supervision via <code>--manage-local-server</code>) and blocks cross-origin OIDC login redirects and verification popups by design; use a standard browser for OIDC sign-in or administrator OIDC verification (<a href="#desktop-application-windows-and-macos">Desktop application</a>).</td></tr>
 <tr><td><strong>External AI, optional timelapse encoder &amp; unavailable controls</strong></td><td>Detection, models, zones/masks, and training remain external. Optional silent MP4 timelapse export requires a host-installed <code>ffmpeg</code> binary. Live participant groups, notification rule Forwarder action, event-source registry, background automatic update polling (supervised hosts still support explicit on-demand <strong>Check for updates</strong> and <code>keeppeek-supervisor update</code>, while standalone installs upgrade manually), and bulk erase remain unavailable (<a href="#feature-guide-and-navigation">Feature guide</a>, <a href="#upgrades-and-migrations">Upgrades and migrations</a>).</td></tr>
 </tbody>
 </table>
@@ -5884,7 +5743,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Evidence</th><th>Required record</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Build and deployment</strong></td><td>Exact version/commit or image digest, host architecture, filesystem, service identity, browser/desktop versions, and proxy/VPN topology.</td></tr>
+<tr><td><strong>Build and deployment</strong></td><td>Exact version/commit or image digest, host architecture, filesystem, service identity, browser versions, and proxy/VPN topology.</td></tr>
 <tr><td><strong>Camera matrix</strong></td><td>Camera model and firmware, transport, main/sub codecs, finalized recording result, and independent decode verification.</td></tr>
 <tr><td><strong>Access</strong></td><td>Allowed and denied camera checks, dashboard audiences, expired/revoked sessions, guest links, and local vs. remote classification.</td></tr>
 <tr><td><strong>Sustained operation</strong></td><td>Start/end timestamps, workload, every recording gap and its root cause, memory/storage growth, cleanup, and reconnect results.</td></tr>
@@ -6014,7 +5873,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Area</th><th>License</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td>Server, first-party UI, desktop wrapper, reference examples (<code>examples/</code>), and most workspace crates</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open—including modified network deployments—with no camera-count limits.</td></tr>
+<tr><td>Server, first-party UI, reference examples (<code>examples/</code>), and most workspace crates</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open—including modified network deployments—with no camera-count limits.</td></tr>
 <tr><td>Public HTTP, WebRTC, protobuf, and SDP contracts under <a href="https://github.com/xnorpx/keeppeek/tree/main/api"><code>api/</code></a>, plus bindings generated solely from them</td><td><code>MIT</code></td><td>Lets independent clients and services implement the protocol under any open or commercial license.</td></tr>
 <tr><td>Permissive protocol libraries (<code>crates/isapi</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>, <code>crates/aac-lc</code>, <code>crates/opus-rs</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code> / <code>MPL-2.0</code> / <code>BSD-3-Clause</code></td><td>Retains original upstream authorship and licenses in each crate.</td></tr>
 </tbody>
@@ -6149,7 +6008,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Workflow</th><th>Trigger</th><th>What runs</th></tr>
 </thead>
 <tbody>
-<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered jobs: Format, Book (mdBook + Mermaid + Wiki checks), Clippy, <code>cargo-machete</code>, doctests, Python object-detection example &amp; integration, macOS/Windows builds + service/desktop smoke checks, full Linux Rust suites via <code>nextest</code>, OS-targeted macOS &amp; Windows Rust core/durable-state subsets, and UI static/unit/coverage/Linux Playwright/Home Assistant Container.</td></tr>
+<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered jobs: Format, Book (mdBook + Mermaid + Wiki checks), Clippy, <code>cargo-machete</code>, doctests, Python object-detection example &amp; integration, macOS/Windows builds + service smoke checks, full Linux Rust suites via <code>nextest</code>, OS-targeted macOS &amp; Windows Rust core/durable-state subsets, and UI static/unit/coverage/Linux Playwright/Home Assistant Container.</td></tr>
 <tr><td><strong><code>CI</code> (push to <code>main</code>)</strong></td><td>Push to <code>main</code></td><td>Full Rust core &amp; durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.</td></tr>
 <tr><td><strong><code>CodeQL</code></strong></td><td>PRs to <code>main</code>, push, merge group, weekly</td><td>Actions, JavaScript/TypeScript, Python, and Rust static analysis.</td></tr>
 <tr><td><strong><code>Main</code></strong></td><td>Push to <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 &amp; Windows x64/ARM64 builds/tests + NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>
