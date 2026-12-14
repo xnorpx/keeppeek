@@ -10,8 +10,8 @@ bun.lockb
 ../target/
 ../data/sample-videos/
 
-# Vendored agent skill assets retain upstream formatting
-../.agents/
+# Vendored upstream skill retains upstream formatting
+../.agents/skills/ponytail/
 
 # Generated component primitives
 /src/lib/components/ui/
@@ -19,7 +19,4 @@ bun.lockb
 
 # Generated protobuf
 /src/lib/proto/
-
-# Generated Impeccable customization assets
-/.impeccable/
 

@@ -26,10 +26,10 @@ fn silk_vad_get_noise_levels(p_x: &[i32; VAD_N_BANDS], ps_silk_vad: &mut SilkVAD
         min_coef = 0;
     }
 
-    for k in 0..VAD_N_BANDS {
+    for (k, &px) in p_x.iter().enumerate().take(VAD_N_BANDS) {
         let mut nl = ps_silk_vad.nl[k];
 
-        let nrg = silk_add_pos_sat32(p_x[k], ps_silk_vad.noise_level_bias[k]);
+        let nrg = silk_add_pos_sat32(px, ps_silk_vad.noise_level_bias[k]);
 
         let inv_nrg = silk_div32(i32::MAX, nrg);
 
@@ -207,8 +207,13 @@ pub fn silk_vad_get_sa_q8(ps_enc: &mut SilkEncoderState, p_in: &[i16], _n_in: us
     ps_enc.s_cmn.input_tilt_q15 = (silk_sigm_q15(input_tilt) - 16384) << 1;
 
     let mut speech_nrg = 0;
-    for b in 0..VAD_N_BANDS {
-        speech_nrg += (b as i32 + 1) * ((x_nrg[b] - ps_silk_vad.nl[b]) >> 4);
+    for (b, (&xn, &nl)) in x_nrg
+        .iter()
+        .zip(ps_silk_vad.nl.iter())
+        .enumerate()
+        .take(VAD_N_BANDS)
+    {
+        speech_nrg += (b as i32 + 1) * ((xn - nl) >> 4);
     }
 
     if ps_enc.s_cmn.frame_length == 20 * ps_enc.s_cmn.fs_khz {
@@ -234,10 +239,10 @@ pub fn silk_vad_get_sa_q8(ps_enc: &mut SilkEncoderState, p_in: &[i16], _n_in: us
         smooth_coef_q16 >>= 1;
     }
 
-    for b in 0..VAD_N_BANDS {
+    for (b, &ratio) in nrg_to_noise_ratio_q8.iter().enumerate().take(VAD_N_BANDS) {
         ps_silk_vad.nrg_ratio_smth_q8[b] = silk_smlawb(
             ps_silk_vad.nrg_ratio_smth_q8[b],
-            nrg_to_noise_ratio_q8[b] - ps_silk_vad.nrg_ratio_smth_q8[b],
+            ratio - ps_silk_vad.nrg_ratio_smth_q8[b],
             smooth_coef_q16,
         );
 

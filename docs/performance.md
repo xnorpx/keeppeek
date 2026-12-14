@@ -334,7 +334,7 @@ bun run perf:playback
 ```
 
 Use `bun run perf:playback:run` when `target/release/keeppeek` and `target/release/test_camera`
-are already built (for example in `check.sh`, `check.bat`, and the `ui-playback-performance` CI
+are already built (for example in `scripts/check.sh`, `scripts/check.bat`, and the `ui-playback-performance` CI
 job). The suite measures:
 
 1. Cold `/keep` navigation to first media fragment, first decoded frame, and dense timeline events.

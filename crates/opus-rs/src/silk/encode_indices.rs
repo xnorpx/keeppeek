@@ -60,11 +60,11 @@ pub fn silk_encode_indices(
         ps_indices.nlsf_indices[0] as usize,
     );
 
-    for i in 0..cb.order as usize {
+    for (i, &ec_i) in ec_ix.iter().enumerate().take(cb.order as usize) {
         if ps_indices.nlsf_indices[i + 1] >= NLSF_QUANT_MAX_AMPLITUDE as i8 {
             ps_range_enc.encode_icdf(
                 2 * NLSF_QUANT_MAX_AMPLITUDE,
-                &cb.ec_icdf[ec_ix[i] as usize..],
+                &cb.ec_icdf[ec_i as usize..],
                 8,
             );
             ps_range_enc.encode_icdf(
@@ -73,7 +73,7 @@ pub fn silk_encode_indices(
                 8,
             );
         } else if ps_indices.nlsf_indices[i + 1] <= -(NLSF_QUANT_MAX_AMPLITUDE as i8) {
-            ps_range_enc.encode_icdf(0, &cb.ec_icdf[ec_ix[i] as usize..], 8);
+            ps_range_enc.encode_icdf(0, &cb.ec_icdf[ec_i as usize..], 8);
             ps_range_enc.encode_icdf(
                 (-ps_indices.nlsf_indices[i + 1] - NLSF_QUANT_MAX_AMPLITUDE as i8) as i32,
                 &SILK_NLSF_EXT_ICDF,
@@ -82,7 +82,7 @@ pub fn silk_encode_indices(
         } else {
             ps_range_enc.encode_icdf(
                 (ps_indices.nlsf_indices[i + 1] + NLSF_QUANT_MAX_AMPLITUDE as i8) as i32,
-                &cb.ec_icdf[ec_ix[i] as usize..],
+                &cb.ec_icdf[ec_i as usize..],
                 8,
             );
         }

@@ -1190,6 +1190,7 @@ mod tests {
     fn canonical_skill_markdown(dir_name: &str) -> String {
         std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".agents")
                 .join("skills")
                 .join(dir_name)
                 .join(skill::SKILL_FILE_NAME),

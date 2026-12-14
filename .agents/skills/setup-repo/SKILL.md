@@ -1,6 +1,6 @@
 ---
 name: setup-repo
-description: "Install, repair, and verify every KeepPeek developer prerequisite on macOS, Linux, or Windows. Use when: setting up a fresh clone or workstation; onboarding; installing Rust, Cargo, Bun, Node.js, Python 3.12, FFmpeg, Playwright Chromium, cargo-nextest, or cargo-machete; restoring PATH; installing repository dependencies; or fixing check-fast.sh/check-fast.bat or check.sh/check.bat failures caused by missing tools."
+description: "Install, repair, and verify every KeepPeek developer prerequisite on macOS, Linux, or Windows. Use when: setting up a fresh clone or workstation; onboarding; installing Rust, Cargo, Bun, Node.js, Python 3.12, FFmpeg, Playwright Chromium, cargo-nextest, or cargo-machete; restoring PATH; installing repository dependencies; or fixing scripts/check-fast.sh, scripts/check-fast.bat, scripts/check.sh, or scripts/check.bat failures caused by missing tools."
 argument-hint: "[full|repair|verify] [macos|linux|windows]"
 ---
 
@@ -32,8 +32,8 @@ but the files remain authoritative:
 | JavaScript packages | `ui/package.json`, `.npmrc`, `ui/bunfig.toml`        | Bun only, public npm registry, no lockfile               |
 | Python              | `examples/object_detection_service/.python-version`  | Python 3.12, no virtual environments                     |
 | Python packages     | `examples/object_detection_service/requirements.txt` | Unpinned, always newest releases                         |
-| Fast local check    | `check-fast.sh`, `check-fast.bat`                    | Default local validation (~1m across Rust, Python, UI)   |
-| Full CI validation  | `check.sh`, `check.bat`                              | Platform-specific full CI suite (run only on request)    |
+| Fast local check    | `scripts/check-fast.sh`, `scripts/check-fast.bat`    | Default local validation (~1m across Rust, Python, UI)   |
+| Full CI validation  | `scripts/check.sh`, `scripts/check.bat`              | Platform-specific full CI suite (run only on request)    |
 
 Node.js is compatibility tooling for editors and scripts outside the canonical Bun workflow. Install
 an actively supported Node.js release, preferring active LTS, but never use npm, pnpm, or Yarn to
@@ -230,14 +230,14 @@ py -3.12 -m pip install -r examples\object_detection_service\requirements.txt
 ```
 
 Externally managed interpreters, such as Homebrew and Debian system Python, reject that install.
-Retry with `--break-system-packages`, which is what `fix.sh` and `fix.bat` already do:
+Retry with `--break-system-packages`, which is what `scripts/fix.sh` and `scripts/fix.bat` already do:
 
 ```sh
 python3.12 -m pip install --break-system-packages \
    -r examples/object_detection_service/requirements.txt
 ```
 
-`requirements.txt` is intentionally unpinned. `fix.sh` and `fix.bat` upgrade every requirement on
+`requirements.txt` is intentionally unpinned. `scripts/fix.sh` and `scripts/fix.bat` upgrade every requirement on
 each run so local versions match what CI resolves. Never add a version pin to silence a failing
 formatter, linter, or type check; fix the code the new release broke.
 
@@ -319,16 +319,16 @@ bunx playwright --version
 Use `py -3.12` on Windows. Repair a failure in the owning phase and rerun the same focused check
 before proceeding.
 
-Finally, return to the repository root and run the default local fast-check validation entry point (run full `check.sh` / `check.bat` only when the user explicitly requests the full CI suite):
+Finally, return to the repository root and run the default local fast-check validation entry point (run full `scripts/check.sh` / `scripts/check.bat` only when the user explicitly requests the full CI suite):
 
 ```sh
-./check-fast.sh
+./scripts/check-fast.sh
 ```
 
 On Windows Command Prompt or PowerShell, run:
 
 ```powershell
-.\check-fast.bat
+.\scripts\check-fast.bat
 ```
 
 Do not report setup complete unless the fast-check passes (and confirm `cargo-nextest` is also installed for full CI runs). If it fails for a source defect rather than workstation setup, stop changing the environment and report the exact failing command and why it is outside this workflow.

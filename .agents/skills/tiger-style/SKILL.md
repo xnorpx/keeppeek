@@ -21,7 +21,7 @@ Before applying this skill:
 - For Svelte, SvelteKit, or frontend TypeScript work under `ui/`, read and follow the
   [Pragmatic Svelte 5 Guidelines](../../../.github/instructions/svelte5_pragmatic_guidelines.md).
   Every applicable Svelte `M-*` rule is required. Use Bun under `ui/` and finish changes by
-  running `./check-fast.sh` (or `.\check-fast.bat` on Windows) from the repository root. Do not run full `./check.sh` or `.\check.bat` locally unless explicitly requested by the user.
+  running `./scripts/check-fast.sh` (or `.\scripts\check-fast.bat` on Windows) from the repository root. Do not run full `./scripts/check.sh` or `.\scripts\check.bat` locally unless explicitly requested by the user.
 - Preserve the protected `api/` contract and all narrower repository instructions.
 
 This workflow adapts
@@ -236,23 +236,6 @@ Use measurement to validate the sketch, not as a substitute for thinking before 
    validation.
 8. **Review:** Reject unbounded work, hidden errors, unexplained defaults, duplicate state,
    ambiguous units, oversized functions, and unjustified dependencies.
-
-## Coordination With Other Skills
-
-- `spec-driven-development`: Put limits, invariants, failure semantics, and performance budgets in
-  acceptance criteria.
-- `api-and-interface-design`: Encode units, ownership, bounds, and expected errors in contracts.
-- `incremental-implementation`: Complete one bounded, end-to-end behavior before widening the
-  change.
-- `test-driven-development`: Prove positive, negative, boundary, and transition behavior.
-- `debugging-and-error-recovery`: Convert the root cause into a narrow invariant and regression
-  check.
-- `security-and-hardening`: Treat every trust boundary as bounded, validated, and explicit about
-  failure.
-- `performance-optimization`: Start from a resource sketch, then measure the governing limit.
-- `code-review-and-quality`: Apply the priority order and verification checklist before merge.
-- `code-simplification`: Simplify structure without deleting meaningful bounds, assertions, error
-  handling, or observability.
 
 ## Verification Checklist
 

@@ -217,7 +217,7 @@ load the release module into a Lovelace lifecycle harness, not a complete Home A
 They verify real H.264 decoded frames on desktop/mobile, sharing, reconnect, cleanup, editor
 discovery, CORS/authentication failures, and paired performance measurements. The artifact must
 stay below 500 KiB gzipped and shared bootstrap p95 below ten seconds. Run the canonical
-`./check.sh` from the repository root before considering a code change verified.
+`./scripts/check.sh` from the repository root before considering a code change verified.
 
 ### Real Home Assistant Container
 
@@ -252,7 +252,7 @@ two CPUs, 2 GiB of memory, bounded processes/waits, and no privileged or device 
 The **Home Assistant Container** Ubuntu CI job reuses the existing Linux build artifact and is
 required by the UI gate. Its evidence artifact includes screenshots, sanitized logs, setup notices,
 and JUnit results. It excludes authentication storage, raw configuration, and browser traces.
-The normal `./check.sh` remains Docker-free, but it typechecks the container suite; run both checks
+The normal `./scripts/check.sh` remains Docker-free, but it typechecks the container suite; run both checks
 when changing this integration.
 
 Two Home Assistant lifecycle details are accounted for explicitly:

@@ -311,9 +311,9 @@ impl Big3072 {
     fn add_with_carry(&self, other: &Self) -> (Self, bool) {
         let mut out = [0_u64; LIMBS];
         let mut carry = 0_u128;
-        for i in 0..LIMBS {
-            let sum = u128::from(self.0[i]) + u128::from(other.0[i]) + carry;
-            out[i] = sum as u64;
+        for (slot, (&lhs, &rhs)) in out.iter_mut().zip(self.0.iter().zip(other.0.iter())) {
+            let sum = u128::from(lhs) + u128::from(rhs) + carry;
+            *slot = sum as u64;
             carry = sum >> 64;
         }
         (Self(out), carry != 0)
@@ -322,10 +322,10 @@ impl Big3072 {
     fn sub_with_borrow(&self, other: &Self) -> (Self, bool) {
         let mut out = [0_u64; LIMBS];
         let mut borrow = 0_u64;
-        for i in 0..LIMBS {
-            let (diff1, b1) = self.0[i].overflowing_sub(other.0[i]);
+        for (slot, (&lhs, &rhs)) in out.iter_mut().zip(self.0.iter().zip(other.0.iter())) {
+            let (diff1, b1) = lhs.overflowing_sub(rhs);
             let (diff2, b2) = diff1.overflowing_sub(borrow);
-            out[i] = diff2;
+            *slot = diff2;
             borrow = u64::from(b1 || b2);
         }
         (Self(out), borrow != 0)
@@ -388,9 +388,9 @@ impl MontCtx {
         for &limb in &a.0 {
             let ai = u128::from(limb);
             let mut carry = 0_u128;
-            for j in 0..LIMBS {
-                let prod = u128::from(t[j]) + ai * u128::from(b.0[j]) + carry;
-                t[j] = prod as u64;
+            for (slot, &b_limb) in t[..LIMBS].iter_mut().zip(&b.0) {
+                let prod = u128::from(*slot) + ai * u128::from(b_limb) + carry;
+                *slot = prod as u64;
                 carry = prod >> 64;
             }
             let sum = u128::from(t[LIMBS]) + carry;

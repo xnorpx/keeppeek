@@ -135,4 +135,4 @@ configuration/health fixtures. They contain no camera credentials or imagery.
 
 Run the checked-in `ui/e2e/camera.e2e.ts`, `add-camera.e2e.ts`, and `health.e2e.ts`
 through the repository's E2E preparation and runner scripts to reproduce these
-flows. The canonical repository entry point remains `./check.sh` or `check.bat`.
+flows. The canonical repository entry point remains `./scripts/check.sh` or `.\scripts\check.bat`.

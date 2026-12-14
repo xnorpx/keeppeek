@@ -123,9 +123,12 @@ pub fn silk_decode_parameters(
 
         for k in 0..ps_dec.nb_subfr as usize {
             let ix = ps_dec.indices.ltp_index[k] as usize;
-            for i in 0..LTP_ORDER {
-                ps_dec_ctrl.ltp_coef_q14[k * LTP_ORDER + i] =
-                    ((cbk_ptr_q7[ix][i] as i32) << 7) as i16;
+            for (slot, &cbk_val) in ps_dec_ctrl.ltp_coef_q14[k * LTP_ORDER..]
+                .iter_mut()
+                .zip(cbk_ptr_q7[ix].iter())
+                .take(LTP_ORDER)
+            {
+                *slot = ((cbk_val as i32) << 7) as i16;
             }
         }
 

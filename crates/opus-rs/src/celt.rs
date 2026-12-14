@@ -1761,8 +1761,8 @@ fn dynalloc_analysis_simple(
     // and from a simple masking model the weights of the spreading decision.
     let mut noise_floor = [0.0f32; CELT_NB_EBANDS];
     let mut max_depth = -31.9f32;
-    for i in 0..end {
-        noise_floor[i] = (0.0062 * (i + 5) as f32).mul_add(
+    for (i, slot) in noise_floor[..end].iter_mut().enumerate() {
+        *slot = (0.0062 * (i + 5) as f32).mul_add(
             (i + 5) as f32,
             0.0625f32.mul_add(mode.log_n[i] as f32, 0.5) + (9 - lsb_depth) as f32 - mode.e_means[i],
         );

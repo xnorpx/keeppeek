@@ -38,7 +38,7 @@ fn keeppeek_mcp_skill_prints_exact_embedded_skill_markdown() {
         "keeppeek mcp skill must not write warnings to stderr"
     );
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 skill output");
-    let expected = include_str!("../skills/keeppeek-mcp/SKILL.md");
+    let expected = include_str!("../.agents/skills/keeppeek-mcp/SKILL.md");
     assert_eq!(stdout, expected);
     assert!(stdout.starts_with("---\nname: keeppeek-mcp\n"));
 }

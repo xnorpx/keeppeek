@@ -186,14 +186,14 @@ Use DOM event properties and callback props.
 After changing anything under `ui/`, run the narrowest relevant checks and finish from the repository root with the local fast-check script:
 
 ```sh
-./check-fast.sh
+./scripts/check-fast.sh
 ```
 
 ```bat
-.\check-fast.bat
+.\scripts\check-fast.bat
 ```
 
-- Always run only `check-fast.sh` / `check-fast.bat` locally; do not run full `./check.sh` or `.\check.bat` unless the user explicitly asks for the full CI suite (CI runs the full entry points).
+- Always run only `scripts/check-fast.sh` / `scripts/check-fast.bat` locally; do not run full `./scripts/check.sh` or `.\scripts\check.bat` unless the user explicitly asks for the full CI suite (CI runs the full entry points).
 - The fast-check script must pass before local work is considered complete.
 - Add focused tests when the touched behavior has an existing test surface or meaningful regression risk.
 - Verify user-facing workflows in a browser for playback, WebRTC, timeline, responsive, or interaction changes.

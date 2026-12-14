@@ -24,7 +24,6 @@ delay audio, explicit zero differs from inheritance, and offsets use whole milli
 The twelve PNGs and four JSX exports are original Paper output with per-board timestamps and
 SHA-256 hashes. All earlier board metadata, artifacts, and the token snapshot are preserved.
 These references remain `proposal`; they do not certify decoded synchronization or runtime pixels.
-See [the recorded audio design record](../../../../tasks/124-audio-sync-ui-design.md).
 
 ## Archive design
 
@@ -52,8 +51,7 @@ for preserved functionality, responsive behavior, accessibility, and performance
 
 Boards 51-56 add target preview, one-time copy, list/revoke, guest ready, post-handoff
 expired and generic first-access unavailable states at desktop, 390px and 320px. These use
-the existing tokens and fonts. See the [handoff](../../../../tasks/132-guest-review-ui-design.md)
-for the exact `/share` isolation, all four required creator entry points and pending checks.
+the existing tokens and fonts.
 These proposals do not establish runtime conformance or issue completion.
 
 ## Provenance and status
@@ -98,9 +96,8 @@ and inspect the affected design. Make and visually review changes in Paper befor
 Export each affected full board through `get_jsx`, and each registered frame through `export`.
 Retain product scope and explicit supersession; update the manifest hashes from the actual bytes.
 Format JSON before computing its file hash. Never hand-edit generated JSX or repaint reference PNGs.
-Run the integrity tests, then the repository's canonical `check.bat` or `check.sh`.
+Run the integrity tests, then the repository's canonical `scripts/check.bat` or `scripts/check.sh`.
 
 Production visual acceptance remains a separate task: capture the real route with controlled
 data and fonts, inspect the diff, exercise interactions, and explicitly review any Linux baseline
-change. See the [audit coverage backlog](../../../../bugs.md#missing-ui-and-automation-coverage)
-for missing and unenforced checks.
+change.

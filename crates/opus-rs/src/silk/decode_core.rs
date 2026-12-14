@@ -19,19 +19,24 @@ pub fn silk_decode_core(
         [ps_dec.indices.quant_offset_type as usize] as i32;
 
     let mut rand_seed = ps_dec.indices.seed as i32;
-    for i in 0..ps_dec.frame_length as usize {
+    let frame_len = ps_dec.frame_length as usize;
+    for (exc, &pulse) in ps_dec.exc_q14[..frame_len]
+        .iter_mut()
+        .zip(&pulses[..frame_len])
+    {
         rand_seed = silk_rand(rand_seed);
-        ps_dec.exc_q14[i] = (pulses[i] as i32) << 14;
-        if ps_dec.exc_q14[i] > 0 {
-            ps_dec.exc_q14[i] -= QUANT_LEVEL_ADJUST_Q10 << 4;
-        } else if ps_dec.exc_q14[i] < 0 {
-            ps_dec.exc_q14[i] += QUANT_LEVEL_ADJUST_Q10 << 4;
+        let mut val = (pulse as i32) << 14;
+        if val > 0 {
+            val -= QUANT_LEVEL_ADJUST_Q10 << 4;
+        } else if val < 0 {
+            val += QUANT_LEVEL_ADJUST_Q10 << 4;
         }
-        ps_dec.exc_q14[i] += offset_q10 << 4;
+        val += offset_q10 << 4;
         if rand_seed < 0 {
-            ps_dec.exc_q14[i] = -ps_dec.exc_q14[i];
+            val = -val;
         }
-        rand_seed = silk_add32_ovflw(rand_seed, pulses[i] as i32);
+        *exc = val;
+        rand_seed = silk_add32_ovflw(rand_seed, pulse as i32);
     }
 
     let mut s_lpc_q14: [i32; MAX_SUB_FRAME_LENGTH + MAX_LPC_ORDER] =
@@ -153,7 +158,8 @@ pub fn silk_decode_core(
 
         if eff_signal_type == TYPE_VOICED {
             let pred_lag_ptr_start = (s_ltp_buf_idx - lag + LTP_ORDER as i32 / 2) as usize;
-            for i in 0..ps_dec.subfr_length as usize {
+            let subfr_len = ps_dec.subfr_length as usize;
+            for (i, res) in res_q14[..subfr_len].iter_mut().enumerate() {
                 let p = pred_lag_ptr_start + i;
                 let hist: &[i32; LTP_ORDER] = s_ltp_q15[p + 1 - LTP_ORDER..=p].try_into().unwrap();
                 let mut ltp_pred_q13: i32 = 2;
@@ -161,9 +167,9 @@ pub fn silk_decode_core(
                     ltp_pred_q13 = silk_smlawb(ltp_pred_q13, hist[LTP_ORDER - 1 - j], b as i32);
                 }
 
-                res_q14[i] = silk_add_lshift32(ps_dec.exc_q14[pexc_q14_idx + i], ltp_pred_q13, 1);
+                *res = silk_add_lshift32(ps_dec.exc_q14[pexc_q14_idx + i], ltp_pred_q13, 1);
 
-                s_ltp_q15[s_ltp_buf_idx as usize] = res_q14[i] << 1;
+                s_ltp_q15[s_ltp_buf_idx as usize] = *res << 1;
                 s_ltp_buf_idx += 1;
             }
         } else {

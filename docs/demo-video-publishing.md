@@ -72,7 +72,7 @@ bun run demo:gate
 
 This command typechecks the recorder against production UI contracts, validates the demo registry,
 and records every canonical demo. It does not sign in to Azure, synthesize narration, publish media,
-or upload an artifact. The canonical `./check.sh` gate runs the same `demo:typecheck` and
+or upload an artifact. The canonical `./scripts/check.sh` gate runs the same `demo:typecheck` and
 `demo:check` phases, so invalid typed state expectations fail quickly without recording video.
 
 Record only a static Storybook scenario:
