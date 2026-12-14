@@ -20,8 +20,10 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       github.event_name == 'pull_request' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -32,7 +34,8 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
         with:
           fail-on-severity: moderate
-          comment-summary-in-pr: always
+          # Dependabot pull_request runs receive a read-only GITHUB_TOKEN that cannot comment on PRs.
+          comment-summary-in-pr: ${{ github.actor == 'dependabot[bot]' && 'never' || 'always' }}
 
   dependency-audit:
     name: Dependency Audit

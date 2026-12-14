@@ -22,8 +22,11 @@ jobs:
     name: Detect Changes
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -102,8 +105,11 @@ jobs:
     name: Format
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -224,8 +230,11 @@ jobs:
     name: Godzilla (No Tokio / Async)
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -698,8 +707,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
     needs: [changes, rust-build, rust-test]
     runs-on: ubuntu-latest
@@ -1168,8 +1180,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
       (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
       needs.ui-e2e-build.result == 'success' &&
@@ -1231,8 +1246,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
       (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
       needs.ui-e2e-build.result == 'success' }}
@@ -1277,8 +1295,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
       (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') &&
       needs.ui-e2e-build.result == 'success' }}
@@ -1338,8 +1359,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
       (github.event_name == 'push' || needs.changes.outputs.python == 'true') &&
       needs.ui-e2e-build.result == 'success' }}
@@ -1422,8 +1446,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
     needs:
       [
@@ -1618,7 +1645,8 @@ jobs:
           push: false
           tags: keeppeek-ci:${{ github.sha }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only export BuildKit cache on main pushes so PR runs cannot fail on cache writes or evict main layers.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
       - name: Start and probe the container
         env:
           IMAGE: keeppeek-ci:${{ github.sha }}
@@ -1673,8 +1701,10 @@ jobs:
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
       github.event_name == 'pull_request' &&
-      github.actor == 'xnorpx' &&
-      github.triggering_actor == 'xnorpx' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
       github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek' }}
     needs:
       [
@@ -1821,8 +1851,13 @@ jobs:
             await core.summary.addRaw(report).write();
 
             const pullRequest = context.payload.pull_request;
-            if (!pullRequest || pullRequest.head.repo?.full_name !== context.repo.owner + '/' + context.repo.repo) {
-              core.info('Skipping pull request comment for an external contribution.');
+            // Dependabot pull_request runs receive a read-only GITHUB_TOKEN that cannot comment on PRs.
+            if (
+              !pullRequest ||
+              pullRequest.head.repo?.full_name !== context.repo.owner + '/' + context.repo.repo ||
+              context.actor === 'dependabot[bot]'
+            ) {
+              core.info('Skipping pull request comment for an external or Dependabot run.');
               return;
             }
 
