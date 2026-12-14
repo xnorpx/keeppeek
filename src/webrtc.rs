@@ -466,7 +466,6 @@ impl PreparedApiSession {
         let SessionIo {
             rtc,
             socket,
-            poller,
             answer,
         } = self
             .io
@@ -480,7 +479,8 @@ impl PreparedApiSession {
         let control = self.control.clone();
         let shutdown = self.shutdown.clone();
         if shutdown.load(Ordering::Acquire) {
-            let _ = poller.delete(&socket);
+            drop(socket);
+            notify_api_session_exit(&control, session_id, None);
             self.inner.sessions.remove_api(session_id);
             self.inner.sessions.release_id(session_id);
             control.finish();
@@ -496,7 +496,6 @@ impl PreparedApiSession {
                 let result = run_api_session(
                     rtc,
                     socket,
-                    poller,
                     channels,
                     thread_control.clone(),
                     shutdown,
@@ -505,21 +504,7 @@ impl PreparedApiSession {
                 if let Err(error) = &result {
                     tracing::debug!(%error, "API WebRTC session stopped with error");
                 }
-                if let Some(handler) = thread_control
-                    .control_handler
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                {
-                    if result
-                        .is_err_and(|error| error.is::<crate::privacy::PrivacyTransportRetired>())
-                    {
-                        handler.session_privacy_retired(session_id);
-                    } else {
-                        handler.session_closed(session_id);
-                    }
-                }
+                notify_api_session_exit(&thread_control, session_id, result.as_ref().err());
                 thread_inner.sessions.remove_api(session_id);
                 thread_control.finish();
             }) {
@@ -539,7 +524,7 @@ impl PreparedApiSession {
 impl Drop for PreparedApiSession {
     fn drop(&mut self) {
         if let Some(io) = self.io.take() {
-            let _ = io.poller.delete(&io.socket);
+            drop(io);
             if self.registered {
                 self.inner.sessions.remove_api(self.session_id);
             }
@@ -547,6 +532,26 @@ impl Drop for PreparedApiSession {
             if self.registered {
                 self.control.finish();
             }
+        }
+    }
+}
+
+fn notify_api_session_exit(
+    control: &ApiSessionControl,
+    session_id: SessionId,
+    error: Option<&anyhow::Error>,
+) {
+    if let Some(handler) = control
+        .control_handler
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(Weak::upgrade)
+    {
+        if error.is_some_and(|error| error.is::<crate::privacy::PrivacyTransportRetired>()) {
+            handler.session_privacy_retired(session_id);
+        } else {
+            handler.session_closed(session_id);
         }
     }
 }
@@ -4001,7 +4006,7 @@ impl WebRtc {
             session_id,
             inner: self.live.inner.clone(),
             recording_demand: self.recording_demand.clone(),
-            poller: io.poller.clone(),
+            poller: io.socket.poller().clone(),
             shutdown: shutdown.clone(),
             completion: SessionCompletion::default(),
             control_handler: self.live.inner.control_handler.clone(),
@@ -4341,7 +4346,6 @@ impl WebRtc {
         let SessionIo {
             rtc,
             socket,
-            poller,
             answer,
         } = accept_session(offer)?;
         let (tx, rx) = bounded(FRAME_QUEUE_CAPACITY);
@@ -4356,7 +4360,7 @@ impl WebRtc {
             queue_high_water: self.live.inner.queue_high_water.clone(),
             latest_keyframe,
             control: None,
-            poller: poller.clone(),
+            poller: socket.poller().clone(),
             shutdown: shutdown.clone(),
         };
 
@@ -4370,7 +4374,7 @@ impl WebRtc {
         let thread = match std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
-                if let Err(error) = run_session(rtc, socket, poller, rx, subscription, shutdown) {
+                if let Err(error) = run_session(rtc, socket, rx, subscription, shutdown) {
                     tracing::debug!(%error, "WebRTC session stopped with error");
                 }
             }) {
@@ -4445,10 +4449,51 @@ fn live_video_decoder_config(frame: &MediaFrame) -> Option<(u32, u32, Vec<u8>)> 
     Some((width, height, parameters.extra_data().to_vec()))
 }
 
-struct SessionIo {
-    rtc: Rtc,
+struct PolledSocket {
     socket: UdpSocket,
     poller: Arc<Poller>,
+    deleted: bool,
+}
+
+impl PolledSocket {
+    fn register(socket: UdpSocket, poller: Arc<Poller>, key: usize) -> std::io::Result<Self> {
+        // SAFETY: `PolledSocket` owns `socket` and `poller` and removes `socket` in `delete()`
+        // or `Drop` before `socket` is dropped.
+        unsafe {
+            poller.add(&socket, PollEvent::readable(key))?;
+        }
+        Ok(Self {
+            socket,
+            poller,
+            deleted: false,
+        })
+    }
+
+    const fn socket(&self) -> &UdpSocket {
+        &self.socket
+    }
+
+    const fn poller(&self) -> &Arc<Poller> {
+        &self.poller
+    }
+
+    fn delete(mut self) -> std::io::Result<()> {
+        self.deleted = true;
+        self.poller.delete(&self.socket)
+    }
+}
+
+impl Drop for PolledSocket {
+    fn drop(&mut self) {
+        if !self.deleted {
+            let _ = self.poller.delete(&self.socket);
+        }
+    }
+}
+
+struct SessionIo {
+    rtc: Rtc,
+    socket: PolledSocket,
     answer: SdpAnswer,
 }
 
@@ -4463,14 +4508,10 @@ fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
     }
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let poller = Arc::new(Poller::new()?);
-    // SAFETY: The session thread owns the socket and removes it before either resource drops.
-    unsafe {
-        poller.add(&socket, PollEvent::readable(UDP_EVENT_KEY))?;
-    }
+    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
     Ok(SessionIo {
         rtc,
         socket,
-        poller,
         answer,
     })
 }
@@ -4487,16 +4528,11 @@ fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChan
     }
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let poller = Arc::new(Poller::new()?);
-    // SAFETY: The socket is removed from the poller before dropping, either when the session
-    // exits or when an unstarted PreparedApiSession drops.
-    unsafe {
-        poller.add(&socket, PollEvent::readable(UDP_EVENT_KEY))?;
-    }
+    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
     Ok((
         SessionIo {
             rtc,
             socket,
-            poller,
             answer,
         },
         channels,
@@ -4633,16 +4669,15 @@ const fn usable_ipv4_ice_address(address: Ipv4Addr) -> bool {
 
 fn run_session(
     mut rtc: Rtc,
-    socket: UdpSocket,
-    poller: Arc<Poller>,
+    socket: PolledSocket,
     rx: Receiver<SessionCommand>,
     mut subscription: SourceSubscription,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let result = drive_session(
         &mut rtc,
-        &socket,
-        &poller,
+        socket.socket(),
+        socket.poller(),
         &rx,
         &mut subscription,
         &shutdown,
@@ -4657,14 +4692,13 @@ fn run_session(
     inner
         .queue_discarded_frames
         .fetch_add(abandoned_frames, Ordering::Relaxed);
-    let delete_result = poller.delete(&socket);
+    let delete_result = socket.delete();
     result.and_then(|()| delete_result.map_err(Into::into))
 }
 
 fn run_api_session(
     mut rtc: Rtc,
-    socket: UdpSocket,
-    poller: Arc<Poller>,
+    socket: PolledSocket,
     channels: SessionChannels,
     control: Arc<ApiSessionControl>,
     shutdown: Arc<AtomicBool>,
@@ -4690,8 +4724,8 @@ fn run_api_session(
     };
     let result = drive_api_session(
         &mut rtc,
-        &socket,
-        &poller,
+        socket.socket(),
+        socket.poller(),
         deps,
         &mut media,
         &mut control_runtime,
@@ -4708,7 +4742,7 @@ fn run_api_session(
             .queue_discarded_frames
             .fetch_add(abandoned_frames, Ordering::Relaxed);
     }
-    let delete_result = poller.delete(&socket);
+    let delete_result = socket.delete();
     result.and_then(|()| delete_result.map_err(Into::into))
 }
 
@@ -10596,7 +10630,29 @@ mod tests {
 
     #[test]
     fn closing_registered_prepared_api_session_before_start_finishes_cleanly() {
+        struct CloseObserver {
+            closed_tx: Sender<SessionId>,
+        }
+
+        impl ControlRequestHandler for CloseObserver {
+            fn handle(&self, request: crate::api::proto::Request) -> ControlDispatch {
+                failed_control_dispatch(
+                    request.request_id,
+                    ErrorCode::UnsupportedRequest,
+                    "test handler does not process control requests",
+                )
+            }
+
+            fn session_closed(&self, session_id: SessionId) {
+                let _ = self.closed_tx.send(session_id);
+            }
+        }
+
         let webrtc = WebRtc::new();
+        let (closed_tx, closed_rx) = bounded(1);
+        let handler: Arc<dyn ControlRequestHandler> = Arc::new(CloseObserver { closed_tx });
+        webrtc.set_control_handler(Arc::downgrade(&handler));
+
         let mut prepared = webrtc.prepare_api_offer(test_api_offer()).unwrap();
         let session_id = prepared.id();
         let control = prepared.control.clone();
@@ -10605,6 +10661,7 @@ mod tests {
         assert!(webrtc.request_api_session_close(session_id));
         let answer = prepared.start().unwrap();
         assert!(!answer.to_sdp_string().is_empty());
+        assert_eq!(closed_rx.try_recv().unwrap(), session_id);
         assert!(control.wait_for_finish());
         assert!(webrtc.live.inner.sessions.threads_are_empty());
         assert!(!webrtc.active_api_session_ids().contains(&session_id));
