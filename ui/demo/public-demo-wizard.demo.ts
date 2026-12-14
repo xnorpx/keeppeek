@@ -35,6 +35,7 @@ import {
 import { createDemoWebVtt, demoAssetId } from '../src/lib/storybook/demo';
 import {
 	evaluatePublicDemoReachability,
+	isTransientPublicCameraConsoleError,
 	MIN_REACHABLE_PUBLIC_DEMO_CAMERAS,
 	parseOfflineFallbackFlag,
 	publicDemoWizardStory,
@@ -102,9 +103,13 @@ test('records public RTSP demo streams and camera wizard showcase', async ({
 
 	try {
 		const browserErrors: string[] = [];
+		const publicCameraIps = new Set(PUBLIC_DEMO_CAMERAS.map((camera) => camera.ip));
 		page.on('pageerror', (error) => browserErrors.push(error.message));
 		page.on('console', (message) => {
-			if (message.type() === 'error') browserErrors.push(message.text());
+			if (message.type() !== 'error') return;
+			const text = message.text();
+			if (isTransientPublicCameraConsoleError(text, modeDecision.mode, publicCameraIps)) return;
+			browserErrors.push(text);
 		});
 
 		await page.goto('/cameras');

@@ -8,6 +8,7 @@ import {
 } from '../demo/movies/overview-keeppeek-tour.movie';
 import {
 	evaluatePublicDemoReachability,
+	isTransientPublicCameraConsoleError,
 	MIN_REACHABLE_PUBLIC_DEMO_CAMERAS,
 	parseOfflineFallbackFlag,
 	publicDemoWizardStory,
@@ -363,6 +364,36 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		expect(parseOfflineFallbackFlag([], {})).toBe(false);
 		expect(publicDemoWizardStory.demo.narration.script).toContain('Slovakia');
 		expect(publicDemoWizardStory.demo.narration.script).toContain('San Diego');
+
+		const publicIps = new Set(PUBLIC_DEMO_CAMERAS.map((camera) => camera.ip));
+		expect(
+			isTransientPublicCameraConsoleError(
+				'Unable to configure shared live view Error: Camera 132.239.12.145 has no live source session.\n    at LivePeer.subscribeTrack',
+				'live-public-streams',
+				publicIps
+			)
+		).toBe(true);
+		expect(
+			isTransientPublicCameraConsoleError(
+				'Unable to configure shared live view Error: Camera 132.239.12.145 has no live source session.',
+				'offline-fallback',
+				publicIps
+			)
+		).toBe(false);
+		expect(
+			isTransientPublicCameraConsoleError(
+				'Unable to configure shared live view Error: Camera 192.0.2.10 has no live source session.',
+				'live-public-streams',
+				publicIps
+			)
+		).toBe(false);
+		expect(
+			isTransientPublicCameraConsoleError(
+				'TypeError: Cannot read properties of undefined',
+				'live-public-streams',
+				publicIps
+			)
+		).toBe(false);
 	});
 });
 

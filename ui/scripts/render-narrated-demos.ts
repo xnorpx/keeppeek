@@ -11,6 +11,8 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { overviewKeepPeekTourMovie } from '../demo/movies/overview-keeppeek-tour.movie';
+import { publicDemoWizardStory } from '../demo/public-demo-wizard.story';
+import { pythonAiDetectionStory } from '../demo/python-ai-detection.story';
 import { publicDemoWizardMovie, pythonAiDetectionMovie } from './render-flagship-movies';
 import type { DemoNarrationManifest } from '../src/lib/server/storybook/demo-narration';
 import { demoAssetId, type StoryScenarioMetadata } from '../src/lib/storybook/demo';
@@ -18,6 +20,7 @@ import { demoScenarios } from '../visual-harness/demo-scenarios';
 
 const rawArgs = process.argv.slice(2);
 const voiceLedOnly = rawArgs.includes('--voice-led');
+const seedContinuous = rawArgs.includes('--seed-continuous');
 const positionalArgs = rawArgs.filter((argument) => !argument.startsWith('--'));
 const assetsDirectory = resolve(positionalArgs[0] ?? 'test-results/demo-videos/assets');
 const rootDirectory = dirname(assetsDirectory);
@@ -72,7 +75,29 @@ async function runAudioFirstStorybookPipeline(): Promise<void> {
 	console.log(`Rendered ${demoScenarios.length} voice-led Storybook demo(s)`);
 }
 
+async function seedMissingContinuousMetadata(): Promise<void> {
+	const continuousStories: readonly StoryScenarioMetadata[] = [
+		...demoScenarios.map((scenario) => scenario.metadata),
+		publicDemoWizardStory,
+		pythonAiDetectionStory
+	];
+	for (const story of continuousStories) {
+		if (!story.demo?.narration?.script) {
+			throw new Error(`Continuous story ${story.storyId} is missing a narration script`);
+		}
+		const metadataPath = join(assetsDirectory, `${demoAssetId(story)}.json`);
+		try {
+			await access(metadataPath);
+		} catch {
+			await writeFile(metadataPath, `${JSON.stringify(story, null, 2)}\n`);
+		}
+	}
+}
+
 async function runDirectoryNarrationPipeline(): Promise<void> {
+	if (seedContinuous) {
+		await seedMissingContinuousMetadata();
+	}
 	const metadataFiles = (await readdir(assetsDirectory))
 		.filter((fileName) => fileName.endsWith('.json'))
 		.toSorted();
