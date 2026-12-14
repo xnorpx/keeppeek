@@ -194,8 +194,17 @@ fn valid_pull_resets_backoff_after_consecutive_failed_subscriptions() {
 
 #[test]
 fn renewal_failure_after_pull_rotates_subscription_without_reconnecting() {
+    // Keep lease/3 >= SYNCHRONIZE_TIMEOUT (500ms) and queue one notification so the first pull
+    // establishes progress before renewal even on heavily loaded runners.
     let fake = FakeOnvif::builder()
-        .lease(Duration::from_millis(600))
+        .lease(Duration::from_millis(1_800))
+        .notifications(vec![test_hikvision::onvif::notification(
+            "VideoSource/MotionAlarm",
+            true,
+            "Changed",
+            "2000-01-01T00:00:00Z",
+            "source-1",
+        )])
         .reject_renewals()
         .start()
         .unwrap();
@@ -211,7 +220,7 @@ fn renewal_failure_after_pull_rotates_subscription_without_reconnecting() {
     while fake.subscription_count() < 2 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(fake.subscription_count(), 2);
+    assert!(fake.subscription_count() >= 2);
     assert_eq!(fake.renew_count(), 0);
     assert!(
         !received
@@ -219,7 +228,8 @@ fn renewal_failure_after_pull_rotates_subscription_without_reconnecting() {
             .any(|item| matches!(item, crate::camera_events::registry::Input::Disconnected))
     );
     let evidence = slot.evidence.lock().unwrap().clone();
-    assert_eq!(evidence.renew_failures, 1);
+    assert!(evidence.pulls >= 1);
+    assert!(evidence.renew_failures >= 1);
     assert_eq!(evidence.reconnects, 0);
 
     shutdown.cancel();

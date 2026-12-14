@@ -209,6 +209,7 @@ fn search_detection_list_backs_off_cleanly_on_40404_suspended() {
         tapo::error::ErrorKind::Suspended { .. }
     ));
 
+    fake.reset_records();
     let (tx, rx) = mpsc::sync_channel(8);
     let shutdown = Shutdown::new();
     let handle = spawn_poller_with_pool(
@@ -223,12 +224,15 @@ fn search_detection_list_backs_off_cleanly_on_40404_suspended() {
     .unwrap()
     .expect("poller spawned");
 
-    std::thread::sleep(Duration::from_millis(250));
-    let req_count_before_wait = fake.requests().len();
-    std::thread::sleep(Duration::from_millis(250));
+    // Wait for the spawned poller's initial clock + searchDetectionList pass before measuring backoff.
+    let req_count_after_first_poll = fake
+        .wait_for_requests(2, Duration::from_secs(5))
+        .expect("poller runs initial poll before entering suspended backoff")
+        .len();
+    std::thread::sleep(Duration::from_millis(350));
     let req_count_after_wait = fake.requests().len();
     assert_eq!(
-        req_count_before_wait, req_count_after_wait,
+        req_count_after_first_poll, req_count_after_wait,
         "poller must stay in suspended backoff instead of hammering the camera"
     );
     assert!(rx.try_recv().is_err());
