@@ -182,11 +182,12 @@ function buildBeatClock(manifest?: DemoNarrationManifest): Readonly<Record<strin
 
 async function issueScopedAdminKey(page: Page): Promise<string> {
 	await page.goto('/settings#access');
-	await page.locator('[data-new-access-credential]').click();
-	await page.locator('label:has-text("Name") input').fill('Python AI Demo');
-	await page.locator('label:has-text("Role") select').selectOption('administrator');
-	await page.locator('form button[type="submit"]').click();
-	const issuedKeyCode = page.locator('[data-issued-access-key] code');
+	const section = page.getByRole('region', { name: 'Remote access and roles' });
+	await section.getByRole('button', { name: 'New credential' }).click();
+	await section.getByLabel('Name').fill('Python AI Demo');
+	await section.getByLabel('Role').selectOption('administrator');
+	await section.getByRole('button', { name: 'Create', exact: true }).click();
+	const issuedKeyCode = section.locator('[data-issued-access-key] code');
 	await expect(issuedKeyCode).toBeVisible({ timeout: 15_000 });
 	const key = (await issuedKeyCode.textContent())?.trim() ?? '';
 	if (!/^[0-9a-f-]{36}$/i.test(key)) {

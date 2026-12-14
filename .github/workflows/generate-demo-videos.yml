@@ -44,7 +44,8 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install --yes ffmpeg unzip
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: examples/object_detection_service/.python-version
           cache: pip
@@ -79,6 +80,8 @@ jobs:
           bun test scripts/demo-director.spec.ts scripts/flagship-movies.spec.ts scripts/workflow-security.spec.ts
 
       - name: Record story demos
+        env:
+          KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
         run: bun run demo:render
 
       - name: Sign in to Azure
@@ -90,6 +93,7 @@ jobs:
 
       - name: Generate voice-led narration (Azure Speech DragonHD)
         env:
+          KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
           AZURE_SPEECH_REGION: ${{ vars.AZURE_SPEECH_REGION }}
           AZURE_SPEECH_RESOURCE_ID: ${{ secrets.AZURE_SPEECH_RESOURCE_ID }}
           DEMO_NARRATION_CACHE_DIR: .cache/narration

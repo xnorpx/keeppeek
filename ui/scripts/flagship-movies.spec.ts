@@ -390,6 +390,8 @@ describe('Movie 3 Python AI detection licensing, PTZ launch spec, and verified i
 			supportsPtzModeFlag: true
 		});
 		expect(ciSpec.detector).toBe('fake');
+		expect(ciSpec.args).toContain('--stream');
+		expect(ciSpec.args[ciSpec.args.indexOf('--stream') + 1]).toBe('main');
 		expect(ciSpec.args).toContain('--detector');
 		expect(ciSpec.args).toContain('fake');
 		expect(ciSpec.args).toContain('--ptz-mode');

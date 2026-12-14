@@ -771,7 +771,8 @@
 			playbackPreferences.media.playing,
 			exactStream,
 			{
-				exactMoment: route.timestampMs !== null
+				exactMoment: route.timestampMs !== null,
+				deferLoadingClear: datesPromise !== null
 			}
 		);
 		if (version !== routeVersion || targetSourceId !== cameraId) return;
@@ -824,7 +825,10 @@
 		targetTimestampMs?: number,
 		play = true,
 		requestedStream: RecordedStreamId | null = null,
-		{ exactMoment = false }: { exactMoment?: boolean } = {}
+		{
+			exactMoment = false,
+			deferLoadingClear = false
+		}: { exactMoment?: boolean; deferLoadingClear?: boolean } = {}
 	) {
 		if (!cameraId) return;
 		deferSecondaryLoads();
@@ -891,7 +895,9 @@
 			playheadMs = null;
 			void closeStoredPlayback();
 		} finally {
-			if (version === loadVersion) loading = false;
+			if (version === loadVersion && !(deferLoadingClear && segments.length === 0)) {
+				loading = false;
+			}
 		}
 	}
 

@@ -66,7 +66,7 @@ export function resolvePythonDetectorLaunchSpec(options: {
 		'--source-id',
 		options.sourceId,
 		'--stream',
-		'sub',
+		'main',
 		'--detector',
 		detector,
 		'--model',
