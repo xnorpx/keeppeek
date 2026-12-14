@@ -1591,6 +1591,7 @@ role_header = "X-Identity-Role"
         let response = super::super::create_api_session(&request, &state, identity);
         assert_eq!(response.status_code, 401);
         assert!(state.api_session_owners.lock().unwrap().is_empty());
+        assert!(state.webrtc.active_api_session_ids().is_empty());
         state.webrtc.shutdown();
     }
 
