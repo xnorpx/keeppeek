@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b71a68de.js";
+            window.path_to_searchindex_js = "searchindex-34faa1a9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="contributing"><a class="header" href="#contributing">Contributing</a></h1>
-<p>This chapter defines KeepPeek’s product-scope bar, repository engineering policies (<code>AGENTS.md</code>), local formatting and validation commands (<code>fix.sh</code>/<code>fix.bat</code>, <code>check.sh</code>/<code>check.bat</code>), AI-assisted contribution rules, and pull-request workflow. Read <a href="./users-and-design-choices.html">Users and design choices</a> before proposing scope changes; file defects through <a href="./reporting-bugs.html">Reporting bugs</a> and ask questions or propose features in <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a>.</p>
+<p>This chapter defines KeepPeek’s product-scope bar, repository engineering policies (<code>AGENTS.md</code>), local formatting and validation commands (<code>scripts/fix.sh</code>/<code>scripts/fix.bat</code>, <code>scripts/check-fast.sh</code>/<code>scripts/check-fast.bat</code>, <code>scripts/check.sh</code>/<code>scripts/check.bat</code>), AI-assisted contribution rules, and pull-request workflow. Read <a href="./users-and-design-choices.html">Users and design choices</a> before proposing scope changes; file defects through <a href="./reporting-bugs.html">Reporting bugs</a> and ask questions or propose features in <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a>.</p>
 <h2 id="scope-boundaries-and-high-fit-work"><a class="header" href="#scope-boundaries-and-high-fit-work">Scope boundaries and high-fit work</a></h2>
 <p>KeepPeek guards its core feature set strictly—a completed implementation does not justify expanding scope. Open a <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussion</a> <strong>before</strong> implementing any change to product scope, the public API, storage format, platform contract, or long-term maintenance surface.</p>
 <p>Feature proposals are evaluated against five questions:</p>
@@ -223,14 +223,15 @@
 <tr><th>Goal</th><th>macOS / Linux</th><th>Windows (PowerShell / cmd)</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Auto-format &amp; refresh Python deps</strong></td><td><code>./fix.sh</code></td><td><code>.\fix.bat</code></td></tr>
-<tr><td><strong>Canonical full check</strong></td><td><code>./check.sh</code></td><td><code>.\check.bat</code></td></tr>
-<tr><td><strong>Full check + slow Rust tests</strong></td><td><code>KEEPPEEK_RUN_SLOW_TESTS=1 ./check.sh</code></td><td><code>$env:KEEPPEEK_RUN_SLOW_TESTS = '1'; .\check.bat</code></td></tr>
+<tr><td><strong>Auto-format &amp; refresh Python deps</strong></td><td><code>./scripts/fix.sh</code></td><td><code>.\scripts\fix.bat</code></td></tr>
+<tr><td><strong>Fast local check</strong></td><td><code>./scripts/check-fast.sh</code></td><td><code>.\scripts\check-fast.bat</code></td></tr>
+<tr><td><strong>Canonical full check</strong></td><td><code>./scripts/check.sh</code></td><td><code>.\scripts\check.bat</code></td></tr>
+<tr><td><strong>Full check + slow Rust tests</strong></td><td><code>KEEPPEEK_RUN_SLOW_TESTS=1 ./scripts/check.sh</code></td><td><code>$env:KEEPPEEK_RUN_SLOW_TESTS = '1'; .\scripts\check.bat</code></td></tr>
 <tr><td><strong>Docs, mdBook, and Wiki checks</strong></td><td><code>bun run --cwd ui format:markdown:check &amp;&amp; mdbook build book &amp;&amp; bun run --cwd ui wiki:typecheck &amp;&amp; bun run --cwd ui wiki:test &amp;&amp; bun run --cwd ui wiki:check &amp;&amp; bun run --cwd ui wiki:build</code></td><td>Same commands (requires <code>mdbook</code> and <code>mdbook-mermaid</code> on <code>PATH</code>).</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>check.sh</code> / <code>check.bat</code> builds the Rust workspace, runs <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), runs <code>cargo clippy --all --all-targets -- -D warnings</code>, <code>cargo machete</code>, <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, Python <code>black --check</code>, and in <code>ui/</code> runs <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code>. <code>fix.sh</code> / <code>fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
+<p><code>scripts/check.sh</code> / <code>scripts/check.bat</code> builds the Rust workspace, runs <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), runs <code>cargo clippy --all --all-targets -- -D warnings</code>, <code>cargo machete</code>, <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, Python <code>black --check</code>, and in <code>ui/</code> runs <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code>. <code>scripts/fix.sh</code> / <code>scripts/fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
 <h3 id="ci-workflow-coverage"><a class="header" href="#ci-workflow-coverage">CI workflow coverage</a></h3>
 <div class="table-wrapper">
 <table>

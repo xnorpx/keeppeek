@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b71a68de.js";
+            window.path_to_searchindex_js = "searchindex-34faa1a9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -2756,7 +2756,7 @@ show_name: true
 </tbody>
 </table>
 </div>
-<p>The <strong>Home Assistant Container</strong> Ubuntu CI job is required by the UI gate (normal <code>./check.sh</code> stays Docker-free and typechecks the suite). macOS ARM64 Docker Desktop works for local development testing only and is not a supported Home Assistant production deployment target. Local container tests do not replace post-release HACS install, upgrade, and rollback verification. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/home-assistant.md">detailed Home Assistant card reference</a> for full transport and test details.</p>
+<p>The <strong>Home Assistant Container</strong> Ubuntu CI job is required by the UI gate (normal <code>./scripts/check.sh</code> stays Docker-free and typechecks the suite). macOS ARM64 Docker Desktop works for local development testing only and is not a supported Home Assistant production deployment target. Local container tests do not replace post-release HACS install, upgrade, and rollback verification. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/home-assistant.md">detailed Home Assistant card reference</a> for full transport and test details.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="apple-homekit-camera-export"><a class="header" href="#apple-homekit-camera-export">Apple HomeKit camera export</a></h1>
 <p>Export selected KeepPeek cameras directly to Apple Home over local HomeKit Accessory Protocol (HAP over IP) and Bonjour mDNS (<code>_hap._tcp.local</code>)—with <strong>no cloud relay and no FFmpeg dependency</strong>. Configuring HomeKit requires <strong>Administrator</strong> access (<strong>Settings → Integrations → Apple HomeKit</strong> or <code>config.toml</code>), and media streams directly over your LAN between KeepPeek and Apple devices (or your Apple Home Hub for remote viewing).</p>
@@ -5676,7 +5676,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><td><strong>Rust workspace (<code>Cargo.lock</code>)</strong></td><td>Tracked lockfile; build, test, benchmark, container, and release commands use <code>--locked</code>. Security workflow runs <code>cargo audit --deny warnings</code> with zero advisory exceptions.</td><td>Reproducible locked Rust resolution.</td></tr>
 <tr><td><strong>UI and visual harness (<code>ui/package.json</code>)</strong></td><td>No committed JS lockfiles; exact direct versions resolve from public npm using Bun <code>1.4.5</code>. Security workflow generates temporary <code>--lockfile-only --ignore-scripts</code> lockfiles and runs <code>bun audit --audit-level high</code>.</td><td>Surfaces upstream breakage quickly; transitive JS resolution is not pinned across clean runs.</td></tr>
 <tr><td><strong>Python example (<code>examples/object_detection_service/</code>)</strong></td><td>Python 3.12 with intentionally unpinned <code>requirements.txt</code>. Security workflow audits public PyPI resolution via <code>pip-audit</code> without installing model runtimes.</td><td>Tracks latest upstream packages by design.</td></tr>
-<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to release <code>v2.8.0</code>; <code>build.rs</code> verifies its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
+<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to release <code>v2.8.0</code>; <code>build_support/build.rs</code> verifies its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
 <tr><td><strong>Containers and signed releases</strong></td><td>Docker builds use Bun <code>1.4.5</code> and immutable base-image digests, followed by an HTTP listener probe. Windows <code>x86_64</code>/<code>aarch64</code> binaries and NSIS installer/uninstaller are Authenticode-signed and RFC 3161 timestamped; macOS <code>aarch64</code> bundles are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (verify the downloaded artifact rather than assuming both are present).</td><td>Version tags publish release artifacts only for commits on <code>main</code> with a matching <code>Cargo.toml</code> version and a successful <code>push</code> CI run.</td></tr>
 </tbody>
 </table>
@@ -5927,7 +5927,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Asset</th><th>Attribution / source</th><th>License</th><th>Usage in KeepPeek</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>CCTV Camera Database</strong> (<code>v2.8.0</code>)</td><td><a href="https://github.com/ch-bas/cctv-camera-database"><code>ch-bas/cctv-camera-database</code></a></td><td>Upstream release archive (verified by SHA-256 in <code>build.rs</code>)</td><td>Embedded offline camera model catalog for guided camera setup.</td></tr>
+<tr><td><strong>CCTV Camera Database</strong> (<code>v2.8.0</code>)</td><td><a href="https://github.com/ch-bas/cctv-camera-database"><code>ch-bas/cctv-camera-database</code></a></td><td>Upstream release archive (verified by SHA-256 in <code>build_support/build.rs</code>)</td><td>Embedded offline camera model catalog for guided camera setup.</td></tr>
 <tr><td><strong><em>Big Buck Bunny</em></strong></td><td>© 2008 Blender Foundation</td><td><a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></td><td>48-second 4K H.264 excerpt (<code>crates/test-camera/testdata/</code>) for the nine-camera demo and benchmarks.</td></tr>
 <tr><td><strong><em>4K resolution sample</em></strong></td><td>Jihei (2011), Wikimedia Commons</td><td><a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></td><td>1-second H.264/H.265 derivatives (<code>crates/test-camera/testdata/cc-4k-*.mp4</code>) for backend tests.</td></tr>
 <tr><td><strong>Intel IoT DevKit sample videos</strong> (<code>person-bicycle-car-detection.mp4</code>)</td><td><a href="https://github.com/intel-iot-devkit/sample-videos"><code>intel-iot-devkit/sample-videos</code></a></td><td><a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a></td><td>Fetched at pinned commit in CI (not committed; see <a href="https://github.com/xnorpx/keeppeek/blob/main/data/README.md"><code>data/README.md</code></a>) for real-model object-detection integration tests.</td></tr>
@@ -5952,7 +5952,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <p>See <a href="#contributing">Contributing</a> for how licenses apply to submitted changes.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="contributing"><a class="header" href="#contributing">Contributing</a></h1>
-<p>This chapter defines KeepPeek’s product-scope bar, repository engineering policies (<code>AGENTS.md</code>), local formatting and validation commands (<code>fix.sh</code>/<code>fix.bat</code>, <code>check.sh</code>/<code>check.bat</code>), AI-assisted contribution rules, and pull-request workflow. Read <a href="#users-and-design-choices">Users and design choices</a> before proposing scope changes; file defects through <a href="#reporting-bugs">Reporting bugs</a> and ask questions or propose features in <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a>.</p>
+<p>This chapter defines KeepPeek’s product-scope bar, repository engineering policies (<code>AGENTS.md</code>), local formatting and validation commands (<code>scripts/fix.sh</code>/<code>scripts/fix.bat</code>, <code>scripts/check-fast.sh</code>/<code>scripts/check-fast.bat</code>, <code>scripts/check.sh</code>/<code>scripts/check.bat</code>), AI-assisted contribution rules, and pull-request workflow. Read <a href="#users-and-design-choices">Users and design choices</a> before proposing scope changes; file defects through <a href="#reporting-bugs">Reporting bugs</a> and ask questions or propose features in <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a>.</p>
 <h2 id="scope-boundaries-and-high-fit-work"><a class="header" href="#scope-boundaries-and-high-fit-work">Scope boundaries and high-fit work</a></h2>
 <p>KeepPeek guards its core feature set strictly—a completed implementation does not justify expanding scope. Open a <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussion</a> <strong>before</strong> implementing any change to product scope, the public API, storage format, platform contract, or long-term maintenance surface.</p>
 <p>Feature proposals are evaluated against five questions:</p>
@@ -5993,14 +5993,15 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Goal</th><th>macOS / Linux</th><th>Windows (PowerShell / cmd)</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Auto-format &amp; refresh Python deps</strong></td><td><code>./fix.sh</code></td><td><code>.\fix.bat</code></td></tr>
-<tr><td><strong>Canonical full check</strong></td><td><code>./check.sh</code></td><td><code>.\check.bat</code></td></tr>
-<tr><td><strong>Full check + slow Rust tests</strong></td><td><code>KEEPPEEK_RUN_SLOW_TESTS=1 ./check.sh</code></td><td><code>$env:KEEPPEEK_RUN_SLOW_TESTS = '1'; .\check.bat</code></td></tr>
+<tr><td><strong>Auto-format &amp; refresh Python deps</strong></td><td><code>./scripts/fix.sh</code></td><td><code>.\scripts\fix.bat</code></td></tr>
+<tr><td><strong>Fast local check</strong></td><td><code>./scripts/check-fast.sh</code></td><td><code>.\scripts\check-fast.bat</code></td></tr>
+<tr><td><strong>Canonical full check</strong></td><td><code>./scripts/check.sh</code></td><td><code>.\scripts\check.bat</code></td></tr>
+<tr><td><strong>Full check + slow Rust tests</strong></td><td><code>KEEPPEEK_RUN_SLOW_TESTS=1 ./scripts/check.sh</code></td><td><code>$env:KEEPPEEK_RUN_SLOW_TESTS = '1'; .\scripts\check.bat</code></td></tr>
 <tr><td><strong>Docs, mdBook, and Wiki checks</strong></td><td><code>bun run --cwd ui format:markdown:check &amp;&amp; mdbook build book &amp;&amp; bun run --cwd ui wiki:typecheck &amp;&amp; bun run --cwd ui wiki:test &amp;&amp; bun run --cwd ui wiki:check &amp;&amp; bun run --cwd ui wiki:build</code></td><td>Same commands (requires <code>mdbook</code> and <code>mdbook-mermaid</code> on <code>PATH</code>).</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>check.sh</code> / <code>check.bat</code> builds the Rust workspace, runs <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), runs <code>cargo clippy --all --all-targets -- -D warnings</code>, <code>cargo machete</code>, <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, Python <code>black --check</code>, and in <code>ui/</code> runs <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code>. <code>fix.sh</code> / <code>fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
+<p><code>scripts/check.sh</code> / <code>scripts/check.bat</code> builds the Rust workspace, runs <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), runs <code>cargo clippy --all --all-targets -- -D warnings</code>, <code>cargo machete</code>, <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, Python <code>black --check</code>, and in <code>ui/</code> runs <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code>. <code>scripts/fix.sh</code> / <code>scripts/fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
 <h3 id="ci-workflow-coverage"><a class="header" href="#ci-workflow-coverage">CI workflow coverage</a></h3>
 <div class="table-wrapper">
 <table>

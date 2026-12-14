@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b71a68de.js";
+            window.path_to_searchindex_js = "searchindex-34faa1a9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -198,7 +198,7 @@
 <tr><td><strong>Rust workspace (<code>Cargo.lock</code>)</strong></td><td>Tracked lockfile; build, test, benchmark, container, and release commands use <code>--locked</code>. Security workflow runs <code>cargo audit --deny warnings</code> with zero advisory exceptions.</td><td>Reproducible locked Rust resolution.</td></tr>
 <tr><td><strong>UI and visual harness (<code>ui/package.json</code>)</strong></td><td>No committed JS lockfiles; exact direct versions resolve from public npm using Bun <code>1.4.5</code>. Security workflow generates temporary <code>--lockfile-only --ignore-scripts</code> lockfiles and runs <code>bun audit --audit-level high</code>.</td><td>Surfaces upstream breakage quickly; transitive JS resolution is not pinned across clean runs.</td></tr>
 <tr><td><strong>Python example (<code>examples/object_detection_service/</code>)</strong></td><td>Python 3.12 with intentionally unpinned <code>requirements.txt</code>. Security workflow audits public PyPI resolution via <code>pip-audit</code> without installing model runtimes.</td><td>Tracks latest upstream packages by design.</td></tr>
-<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to release <code>v2.8.0</code>; <code>build.rs</code> verifies its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
+<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to release <code>v2.8.0</code>; <code>build_support/build.rs</code> verifies its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
 <tr><td><strong>Containers and signed releases</strong></td><td>Docker builds use Bun <code>1.4.5</code> and immutable base-image digests, followed by an HTTP listener probe. Windows <code>x86_64</code>/<code>aarch64</code> binaries and NSIS installer/uninstaller are Authenticode-signed and RFC 3161 timestamped; macOS <code>aarch64</code> bundles are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (verify the downloaded artifact rather than assuming both are present).</td><td>Version tags publish release artifacts only for commits on <code>main</code> with a matching <code>Cargo.toml</code> version and a successful <code>push</code> CI run.</td></tr>
 </tbody>
 </table>
