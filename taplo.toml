@@ -1,2 +1,2 @@
 include = ["**/*.toml"]
-exclude = ["target/**"]
+exclude = ["target/**", "node_modules/**", "**/node_modules/**"]
