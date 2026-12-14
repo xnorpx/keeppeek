@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-34faa1a9.js";
+            window.path_to_searchindex_js = "searchindex-43c6815f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,17 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="demo-videos"><a class="header" href="#demo-videos">Demo videos</a></h1>
-<p>Audio-paced 1080p H.264/AAC product movies and chapter walkthroughs covering KeepPeek’s real-server
-workflows and interactive browser controls. Every video uses natural spoken narration, phrase-wrapped
-English WebVTT captions, and a crisp poster frame, and is embedded directly in its matching book
-chapter.</p>
-<p>These are recorded demonstrations, not a live preview of the current build. Check the
-<a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/manifest.json">published manifest</a>
-for the source commit, generation timestamp, content hashes, poster URLs, and scenario metadata for
-every asset.</p>
-<h2 id="flagship-marketing-movies"><a class="header" href="#flagship-marketing-movies">Flagship marketing movies</a></h2>
-<p>Start with KeepPeek’s three flagship end-to-end showcases before diving into individual chapter
-walkthroughs:</p>
+<h2 id="featured-videos"><a class="header" href="#featured-videos">Featured videos</a></h2>
 <h3 id="keeppeek--own-your-cameras"><a class="header" href="#keeppeek--own-your-cameras">KeepPeek — Own Your Cameras</a></h3>
 <p>Watch the full KeepPeek product pitch and real-speed tour: zero-transcode MP4 recording in Rust, a
 9-camera shared WebRTC live wall, 1-click free public demo cameras, instant Viewer with <code>8.0x</code>
@@ -231,42 +221,37 @@ jump from <code>/events</code> straight into <code>/keep</code> at the exact UTC
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Video</th><th>Chapter</th><th>Recorder</th><th>Asset ID</th></tr>
+<tr><th>Video</th><th>Chapter</th></tr>
 </thead>
 <tbody>
-<tr><td><a href="#keeppeek--own-your-cameras">KeepPeek — Own Your Cameras</a></td><td><a href="./introduction.html">Introduction</a></td><td>Multi-scene flagship</td><td><code>overview.desktop.keeppeek-tour</code></td></tr>
-<tr><td><a href="#try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard">Try KeepPeek in 60 Seconds: Public RTSP Streams &amp; Camera Wizard</a></td><td><a href="./get-started.html">Get started</a>, <a href="./camera-controls.html">Camera controls</a></td><td>Real server + public RTSP</td><td><code>cameras.desktop.public-demo-wizard</code></td></tr>
-<tr><td><a href="#plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz">Plug In Your Own AI: Simple Python Detection Service &amp; WebRTC PTZ</a></td><td><a href="./external-analysis.html">External analysis</a></td><td>Real server + Python AI</td><td><code>events.desktop.python-ai-detection</code></td></tr>
-<tr><td><a href="#complete-first-run-setup">Complete first-run setup</a></td><td><a href="./get-started.html">Get started</a></td><td>Storybook interactive</td><td><code>setup.desktop.first-run</code></td></tr>
-<tr><td><a href="#add-a-verified-camera">Add a verified camera</a></td><td><a href="./get-started.html">Get started</a></td><td>Real server + RTSP</td><td><code>cameras.desktop.add-wizard</code></td></tr>
-<tr><td><a href="#set-up-a-camera-with-catalog-context">Set up a camera with catalog context</a></td><td><a href="./camera-controls.html">Camera controls</a></td><td>Storybook interactive</td><td><code>cameras.desktop.catalog-guided-setup</code></td></tr>
-<tr><td><a href="#manage-credentials-camera-grants-and-sessions">Manage credentials, camera grants, and sessions</a></td><td><a href="./authentication.html">Authentication</a></td><td>Storybook interactive</td><td><code>settings.desktop.access</code></td></tr>
-<tr><td><a href="#operate-ptz-motion-detection-and-talk">Operate PTZ, motion detection, and Talk</a></td><td><a href="./camera-controls.html">Camera controls</a></td><td>Storybook interactive</td><td><code>camera.desktop.details-ptz</code></td></tr>
-<tr><td><a href="#add-nine-cameras-and-watch-the-live-wall">Add nine cameras and watch the live wall</a></td><td><a href="./introduction.html">Introduction</a>, <a href="./live-wall.html">Live wall</a></td><td>Real server + 9 RTSP</td><td><code>peek.desktop.live-wall</code></td></tr>
-<tr><td><a href="#edit-dashboard-layouts-wall-display-and-audience-scope">Edit dashboard layouts, wall display, and audience scope</a></td><td><a href="./live-wall.html">Live wall</a></td><td>Storybook interactive</td><td><code>peek.desktop.layout-editor</code></td></tr>
-<tr><td><a href="#review-what-just-happened">Review what just happened</a></td><td><a href="./feature-guide.html">Feature guide</a></td><td>Storybook interactive</td><td><code>peek.desktop.history-keep</code></td></tr>
-<tr><td><a href="#inspect-details-with-digital-zoom-and-pan">Inspect details with digital zoom and pan</a></td><td><a href="./digital-zoom.html">Digital zoom and pan</a></td><td>Storybook interactive</td><td><code>viewer.desktop.digital-zoom</code></td></tr>
-<tr><td><a href="#review-recorded-footage-and-export-evidence-in-keep">Review recorded footage and export evidence in Keep</a></td><td><a href="./recording-and-evidence.html">Recording and evidence</a></td><td>Storybook interactive</td><td><code>keep.desktop.timeline-export</code></td></tr>
-<tr><td><a href="#filter-events-inspect-detail-evidence-and-review-activity">Filter events, inspect detail evidence, and review Activity</a></td><td><a href="./events-and-activity.html">Events and activity analytics</a>, <a href="./native-camera-events.html">Native events</a></td><td>Storybook interactive</td><td><code>events.desktop.search-review</code></td></tr>
-<tr><td><a href="#configure-issue-preview-and-revoke-a-guest-review-link">Configure, issue, preview, and revoke a guest review link</a></td><td><a href="./guest-review.html">Guest review links</a></td><td>Storybook interactive</td><td><code>share.desktop.guest-review</code></td></tr>
-<tr><td><a href="#triage-fleet-health-and-diagnose-a-camera">Triage fleet health and diagnose a camera</a></td><td><a href="./camera-health.html">Camera and stream health</a></td><td>Storybook interactive</td><td><code>health.desktop.triage-diagnosis</code></td></tr>
-<tr><td><a href="#manage-camera-templates-and-bulk-fleet-changes">Manage camera templates and bulk fleet changes</a></td><td><a href="./configuration-management.html">Visual configuration management</a></td><td>Storybook interactive</td><td><code>cameras.desktop.fleet-config</code></td></tr>
-<tr><td><a href="#export-stage-and-validate-a-configuration-zip">Export, stage, and validate a configuration ZIP</a></td><td><a href="./configuration-export-import.html">Export and import</a>, <a href="./backup-and-restore.html">Backup and restore</a></td><td>Storybook interactive</td><td><code>settings.desktop.config-zip</code></td></tr>
-<tr><td><a href="#preview-recording-deletion-and-reconcile-catalog-drift">Preview recording deletion and reconcile catalog drift</a></td><td><a href="./recording-maintenance.html">Recording maintenance</a></td><td>Storybook interactive</td><td><code>recordings.desktop.maintenance</code></td></tr>
-<tr><td><a href="#configure-notification-rules-mobile-push-and-mqtt-5">Configure notification rules, mobile push, and MQTT 5</a></td><td><a href="./notifications-and-integrations.html">Notifications and integrations</a></td><td>Storybook interactive</td><td><code>settings.desktop.notifications-mqtt</code></td></tr>
-<tr><td><a href="#configure-the-direct-home-assistant-lovelace-card">Configure the direct Home Assistant Lovelace card</a></td><td><a href="./home-assistant.html">Home Assistant card</a></td><td>Storybook interactive</td><td><code>home-assistant.desktop.card</code></td></tr>
-<tr><td><a href="#apple-homekit-hap-in-3-simple-steps">Apple HomeKit (HAP) in 3 simple steps</a></td><td><a href="./homekit.html">Apple HomeKit camera export</a></td><td>Storybook interactive</td><td><code>integrations.desktop.homekit</code></td></tr>
-<tr><td><a href="#enable-and-manage-the-mcp-server">Enable and manage the MCP server</a></td><td><a href="./mcp.html">MCP server and LLM configuration</a></td><td>Storybook interactive</td><td><code>integrations.desktop.mcp</code></td></tr>
-<tr><td><a href="#set-up-keeppeek-with-an-ai-agent-and-mcp">Set up KeepPeek with an AI agent and MCP</a></td><td><a href="./mcp.html">MCP server and LLM configuration</a></td><td>Storybook interactive</td><td><code>integrations.desktop.agent-mcp-setup</code></td></tr>
-<tr><td><a href="#inspect-appearance-live-logs-diagnostics-and-bug-reports">Inspect appearance, live logs, diagnostics, and bug reports</a></td><td><a href="./reporting-bugs.html">Reporting bugs</a></td><td>Storybook interactive</td><td><code>settings.desktop.logs-diagnostics</code></td></tr>
+<tr><td><a href="#keeppeek--own-your-cameras">KeepPeek — Own Your Cameras</a></td><td><a href="./introduction.html">Introduction</a></td></tr>
+<tr><td><a href="#try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard">Try KeepPeek in 60 Seconds: Public RTSP Streams &amp; Camera Wizard</a></td><td><a href="./get-started.html">Get started</a>, <a href="./camera-controls.html">Camera controls</a></td></tr>
+<tr><td><a href="#plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz">Plug In Your Own AI: Simple Python Detection Service &amp; WebRTC PTZ</a></td><td><a href="./external-analysis.html">External analysis</a></td></tr>
+<tr><td><a href="#complete-first-run-setup">Complete first-run setup</a></td><td><a href="./get-started.html">Get started</a></td></tr>
+<tr><td><a href="#add-a-verified-camera">Add a verified camera</a></td><td><a href="./get-started.html">Get started</a></td></tr>
+<tr><td><a href="#set-up-a-camera-with-catalog-context">Set up a camera with catalog context</a></td><td><a href="./camera-controls.html">Camera controls</a></td></tr>
+<tr><td><a href="#manage-credentials-camera-grants-and-sessions">Manage credentials, camera grants, and sessions</a></td><td><a href="./authentication.html">Authentication</a></td></tr>
+<tr><td><a href="#operate-ptz-motion-detection-and-talk">Operate PTZ, motion detection, and Talk</a></td><td><a href="./camera-controls.html">Camera controls</a></td></tr>
+<tr><td><a href="#add-nine-cameras-and-watch-the-live-wall">Add nine cameras and watch the live wall</a></td><td><a href="./introduction.html">Introduction</a>, <a href="./live-wall.html">Live wall</a></td></tr>
+<tr><td><a href="#edit-dashboard-layouts-wall-display-and-audience-scope">Edit dashboard layouts, wall display, and audience scope</a></td><td><a href="./live-wall.html">Live wall</a></td></tr>
+<tr><td><a href="#review-what-just-happened">Review what just happened</a></td><td><a href="./feature-guide.html">Feature guide</a></td></tr>
+<tr><td><a href="#inspect-details-with-digital-zoom-and-pan">Inspect details with digital zoom and pan</a></td><td><a href="./digital-zoom.html">Digital zoom and pan</a></td></tr>
+<tr><td><a href="#review-recorded-footage-and-export-evidence-in-keep">Review recorded footage and export evidence in Keep</a></td><td><a href="./recording-and-evidence.html">Recording and evidence</a></td></tr>
+<tr><td><a href="#filter-events-inspect-detail-evidence-and-review-activity">Filter events, inspect detail evidence, and review Activity</a></td><td><a href="./events-and-activity.html">Events and activity analytics</a>, <a href="./native-camera-events.html">Native events</a></td></tr>
+<tr><td><a href="#configure-issue-preview-and-revoke-a-guest-review-link">Configure, issue, preview, and revoke a guest review link</a></td><td><a href="./guest-review.html">Guest review links</a></td></tr>
+<tr><td><a href="#triage-fleet-health-and-diagnose-a-camera">Triage fleet health and diagnose a camera</a></td><td><a href="./camera-health.html">Camera and stream health</a></td></tr>
+<tr><td><a href="#manage-camera-templates-and-bulk-fleet-changes">Manage camera templates and bulk fleet changes</a></td><td><a href="./configuration-management.html">Visual configuration management</a></td></tr>
+<tr><td><a href="#export-stage-and-validate-a-configuration-zip">Export, stage, and validate a configuration ZIP</a></td><td><a href="./configuration-export-import.html">Export and import</a>, <a href="./backup-and-restore.html">Backup and restore</a></td></tr>
+<tr><td><a href="#preview-recording-deletion-and-reconcile-catalog-drift">Preview recording deletion and reconcile catalog drift</a></td><td><a href="./recording-maintenance.html">Recording maintenance</a></td></tr>
+<tr><td><a href="#configure-notification-rules-mobile-push-and-mqtt-5">Configure notification rules, mobile push, and MQTT 5</a></td><td><a href="./notifications-and-integrations.html">Notifications and integrations</a></td></tr>
+<tr><td><a href="#configure-the-direct-home-assistant-lovelace-card">Configure the direct Home Assistant Lovelace card</a></td><td><a href="./home-assistant.html">Home Assistant card</a></td></tr>
+<tr><td><a href="#apple-homekit-hap-in-3-simple-steps">Apple HomeKit (HAP) in 3 simple steps</a></td><td><a href="./homekit.html">Apple HomeKit camera export</a></td></tr>
+<tr><td><a href="#enable-and-manage-the-mcp-server">Enable and manage the MCP server</a></td><td><a href="./mcp.html">MCP server and LLM configuration</a></td></tr>
+<tr><td><a href="#set-up-keeppeek-with-an-ai-agent-and-mcp">Set up KeepPeek with an AI agent and MCP</a></td><td><a href="./mcp.html">MCP server and LLM configuration</a></td></tr>
+<tr><td><a href="#inspect-appearance-live-logs-diagnostics-and-bug-reports">Inspect appearance, live logs, diagnostics, and bug reports</a></td><td><a href="./reporting-bugs.html">Reporting bugs</a></td></tr>
 </tbody>
 </table>
 </div>
-<p>Pure reference, policy, architecture, hardware-specific protocol, and storage chapters
-(<code>tapo.md</code>, <code>battery-cameras-and-push-ingest.md</code>, <code>configuration-reference.md</code>,
-<code>upgrades-and-migrations.md</code>, <code>storage.md</code>, <code>recording-archive-recovery.md</code>, <code>groups.md</code>, <code>how-it-works.md</code>,
-<code>users-and-design-choices.md</code>, <code>release-readiness.md</code>, <code>open-source-and-licensing.md</code>, and
-<code>contributing.md</code>) intentionally omit embedded UI walkthroughs.</p>
 <h2 id="complete-first-run-setup"><a class="header" href="#complete-first-run-setup">Complete first-run setup</a></h2>
 <p>Verify storage write checks, inspect local timezone context, claim the one-time initial remote
 Administrator key, and enter the empty-fleet ready state at <code>/setup</code>.</p>
@@ -276,8 +261,8 @@ Administrator key, and enter the empty-fleet ready state at <code>/setup</code>.
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.mp4">Download the first-run setup demo</a>.
 </video>
 <h2 id="add-a-verified-camera"><a class="header" href="#add-a-verified-camera">Add a verified camera</a></h2>
-<p>Add and verify a deterministic H.264 RTSP camera through the real KeepPeek server and production
-<code>/cameras/new</code> wizard, confirming video and keyframe evidence before the first save.</p>
+<p>Add and verify an H.264 RTSP camera in <code>/cameras/new</code>, confirming live video and keyframes before
+saving.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.vtt" kind="captions" srclang="en" label="English">
@@ -310,8 +295,8 @@ detection with verified read-back, and inspect the Administrator <strong>Talk</s
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.mp4">Download the camera controls demo</a>.
 </video>
 <h2 id="add-nine-cameras-and-watch-the-live-wall"><a class="header" href="#add-nine-cameras-and-watch-the-live-wall">Add nine cameras and watch the live wall</a></h2>
-<p>Start from an empty KeepPeek server, configure nine independently paced RTSP sources, watch all
-nine feeds join the shared WebRTC live wall, and inspect one stream’s diagnostics.</p>
+<p>Configure nine RTSP cameras, watch all nine feeds join the shared WebRTC live wall, and inspect live
+stream diagnostics.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.vtt" kind="captions" srclang="en" label="English">
