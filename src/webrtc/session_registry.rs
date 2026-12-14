@@ -137,12 +137,12 @@ impl SessionRegistry {
                 .position(|thread| thread.session_id == session_id)
                 .map(|index| threads.swap_remove(index))
         };
-        if let Some(thread) = thread
-            && thread.handle.join().is_err()
-        {
-            tracing::warn!(%session_id, "WebRTC session thread panicked");
+        if let Some(thread) = thread {
+            if thread.handle.join().is_err() {
+                tracing::warn!(%session_id, "WebRTC session thread panicked");
+            }
+            self.release_id(session_id);
         }
-        self.release_id(session_id);
     }
 
     pub(super) fn join_all_threads(&self) {
@@ -169,5 +169,13 @@ impl SessionRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_reserved_id(&self, session_id: SessionId) -> bool {
+        self.session_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&session_id)
     }
 }

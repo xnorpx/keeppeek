@@ -12301,27 +12301,31 @@ fn create_api_session(
         Ok(previous) => previous,
         Err(response) => return response,
     };
-    let session = match state.webrtc.accept_api_offer(offer) {
+    let mut prepared = match state.webrtc.prepare_api_offer(offer) {
         Ok(session) => session,
         Err(error) => return api_status(400, &format!("unable to accept SDP offer: {error}")),
     };
+    let session_id = prepared.id();
     let response = CreateResponse {
-        session_id: session.id.to_string(),
+        session_id: session_id.to_string(),
         answer: ApiSdpAnswer {
             sdp_type: "answer".to_owned(),
-            sdp: session.answer.to_sdp_string(),
+            sdp: prepared.answer().to_sdp_string(),
         },
     };
     let compressed = match encode_api_session_response(&response) {
         Ok(compressed) => compressed,
-        Err(response) => {
-            state.webrtc.close_api_session(session.id);
-            return response;
-        }
+        Err(response) => return response,
     };
     remove_stale_api_sessions(state);
-    if let Err(response) = register_api_session(state, &identity, session.id, previous) {
+    if let Err(response) = register_api_session(state, &identity, &mut prepared, previous) {
         return response;
+    }
+    // Start the session thread only after ownership is registered so mutual-SNAP ChannelOpen
+    // always finds the session in api_session_owners when building InitialCapabilities.
+    if let Err(error) = prepared.start() {
+        close_api_session(state, session_id);
+        return api_status(500, &format!("unable to start WebRTC session: {error}"));
     }
     let response = Response::from_data("application/json", compressed)
         .with_status_code(201)
@@ -12398,33 +12402,36 @@ fn encode_api_session_response(response: &CreateResponse) -> Result<Vec<u8>, Res
 }
 
 fn remove_stale_api_sessions(state: &ServerState) {
-    let active_sessions = state.webrtc.active_api_session_ids();
-    let stale = state
+    // Snapshot owners before active_api_session_ids: registration inserts WebRTC control before
+    // api_session_owners, so a concurrent POST /create cannot look stale.
+    let owned_sessions = state
         .api_session_owners
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .keys()
-        .filter(|id| !active_sessions.contains(id))
         .copied()
         .collect::<Vec<_>>();
-    for id in stale {
-        close_api_session(state, id);
+    let active_sessions = state.webrtc.active_api_session_ids();
+    for id in owned_sessions {
+        if !active_sessions.contains(&id) {
+            close_api_session(state, id);
+        }
     }
 }
 
 fn register_api_session(
     state: &ServerState,
     identity: &AuthenticatedApiRequest,
-    session_id: SessionId,
+    prepared: &mut crate::webrtc::PreparedApiSession,
     previous: Option<SessionId>,
 ) -> Result<(), Response> {
+    let session_id = prepared.id();
     let mut owners = state
         .api_session_owners
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if api_session_limit_reached(state, identity, &owners) {
         drop(owners);
-        state.webrtc.close_api_session(session_id);
         return Err(api_session_limit_response(state, identity));
     }
     let now_at = Instant::now();
@@ -12439,7 +12446,6 @@ fn register_api_session(
     );
     if !authentication::active(state, &identity.principal, now_at, now_ms) {
         drop(owners);
-        state.webrtc.close_api_session(session_id);
         tracing::warn!(
             session_id = %session_id,
             principal_id = %identity.principal.id(),
@@ -12467,7 +12473,6 @@ fn register_api_session(
         )
     {
         drop(owners);
-        state.webrtc.close_api_session(session_id);
         tracing::warn!(
             session_id = %session_id,
             previous_session_id = %previous,
@@ -12476,6 +12481,8 @@ fn register_api_session(
         );
         return Err(api_status(409, "the previous session cannot be resumed"));
     }
+    // Publish WebRTC control before ownership so concurrent stale-session sweeps see it active.
+    prepared.register_control();
     owners.insert(session_id, record);
     drop(owners);
     state

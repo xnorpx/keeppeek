@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    path::{Path, PathBuf},
     sync::mpsc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -242,30 +243,20 @@ struct TalkbackServer {
     keeppeek_thread: Option<JoinHandle<()>>,
 }
 
-impl TalkbackServer {
-    fn start(profile: DeviceProfile) -> (Self, FakeDahua, McpHttpClient) {
-        let fake = FakeDahua::builder()
-            .profile(profile)
-            .credentials(CAMERA_USER, CAMERA_SECRET)
-            .start()
-            .unwrap();
-        let fake_port = url::Url::parse(&fake.origin()).unwrap().port().unwrap();
-
-        let dir =
-            std::env::temp_dir().join(format!("dahua-talkback-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config_path = dir.join("config.toml");
-        let secrets_path = dir.join("secrets.toml");
-        std::fs::write(
-            &secrets_path,
-            format!(
-                "KEEPPEEK_ACCESS_KEY = \"{ACCESS_KEY}\"\nCAMERA_USER = \"{CAMERA_USER}\"\nCAMERA_PASS = \"{CAMERA_SECRET}\"\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            &config_path,
-            r#"
+fn write_talkback_test_config(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let secrets_path = dir.join("secrets.toml");
+    std::fs::write(
+        &secrets_path,
+        format!(
+            "KEEPPEEK_ACCESS_KEY = \"{ACCESS_KEY}\"\nCAMERA_USER = \"{CAMERA_USER}\"\nCAMERA_PASS = \"{CAMERA_SECRET}\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &config_path,
+        r#"
 host = "127.0.0.1"
 port = 0
 access_key = "{secret:KEEPPEEK_ACCESS_KEY}"
@@ -278,8 +269,71 @@ require_secure_remote = false
 enabled = true
 allow_writes = true
 "#,
-        )
-        .unwrap();
+    )
+    .unwrap();
+    config_path
+}
+
+fn upsert_and_wait_for_dahua_model(mcp: &McpHttpClient, fake_port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if mcp.call_tool("get_server_health", json!({})).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let rev = mcp.call_tool("get_configuration", json!({})).unwrap()["configuration_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mcp.call_tool(
+        "manage_camera",
+        json!({
+            "action": "upsert",
+            "ip": "127.0.0.1",
+            "expected_configuration_revision": rev,
+            "manufacturer": "Dahua",
+            "http_port": fake_port,
+            "onvif_port": fake_port,
+            "username": "{secret:CAMERA_USER}",
+            "password": "{secret:CAMERA_PASS}",
+            "main_rtsp_url": "rtsp://127.0.0.1:1/cam/realmonitor?channel=1&subtype=0"
+        }),
+    )
+    .unwrap();
+
+    let mut model_probed = false;
+    let probe_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < probe_deadline {
+        let health = mcp.call_tool("get_server_health", json!({})).unwrap();
+        if let Some(cameras) = health["cameras"].as_array()
+            && let Some(cam) = cameras.iter().find(|c| c["id"] == "127.0.0.1")
+            && cam["model"].as_str().is_some_and(|m| !m.is_empty())
+        {
+            model_probed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        model_probed,
+        "Dahua camera identification did not populate model before deadline"
+    );
+}
+
+impl TalkbackServer {
+    fn start(profile: DeviceProfile) -> (Self, FakeDahua, McpHttpClient) {
+        let fake = FakeDahua::builder()
+            .profile(profile)
+            .credentials(CAMERA_USER, CAMERA_SECRET)
+            .start()
+            .unwrap();
+        let fake_port = url::Url::parse(&fake.origin()).unwrap().port().unwrap();
+
+        let dir =
+            std::env::temp_dir().join(format!("dahua-talkback-test-{}", uuid::Uuid::new_v4()));
+        let config_path = write_talkback_test_config(&dir);
 
         let mut cfg = config::load_config(&config_path).unwrap();
         cfg.mcp.enabled = true;
@@ -339,51 +393,7 @@ allow_writes = true
             false,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if mcp.call_tool("get_server_health", json!({})).is_ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-
-        let rev = mcp.call_tool("get_configuration", json!({})).unwrap()["configuration_revision"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        mcp.call_tool(
-            "manage_camera",
-            json!({
-                "action": "upsert",
-                "ip": "127.0.0.1",
-                "expected_configuration_revision": rev,
-                "manufacturer": "Dahua",
-                "http_port": fake_port,
-                "onvif_port": fake_port,
-                "username": "{secret:CAMERA_USER}",
-                "password": "{secret:CAMERA_PASS}",
-                "main_rtsp_url": "rtsp://127.0.0.1:1/cam/realmonitor?channel=1&subtype=0"
-            }),
-        )
-        .unwrap();
-
-        let mut model_probed = false;
-        let probe_deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < probe_deadline {
-            let health = mcp.call_tool("get_server_health", json!({})).unwrap();
-            if let Some(cameras) = health["cameras"].as_array()
-                && let Some(cam) = cameras.iter().find(|c| c["id"] == "127.0.0.1")
-                && cam["model"].as_str().is_some_and(|m| !m.is_empty())
-            {
-                model_probed = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        assert!(
-            model_probed,
-            "Dahua camera identification did not populate model before deadline"
-        );
+        upsert_and_wait_for_dahua_model(&mcp, fake_port);
 
         (
             Self {
@@ -692,8 +702,8 @@ impl TalkbackPeer {
 fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
     let (server, _fake, mcp) = TalkbackServer::start(DeviceProfile::ipc());
     let mut peer_a = TalkbackPeer::connect(&server.base_url());
-    let mut peer_b = TalkbackPeer::connect(&server.base_url());
     peer_a.wait_for_two_way_audio("127.0.0.1");
+    let mut peer_b = TalkbackPeer::connect(&server.base_url());
 
     let start_a = peer_a.send_talkback(
         1,

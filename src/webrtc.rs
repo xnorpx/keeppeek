@@ -422,9 +422,133 @@ impl std::fmt::Display for TrackId {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct Session {
     pub(crate) id: SessionId,
     pub(crate) answer: SdpAnswer,
+}
+
+pub(crate) struct PreparedApiSession {
+    inner: Arc<Inner>,
+    session_id: SessionId,
+    io: Option<SessionIo>,
+    channels: SessionChannels,
+    control: Arc<ApiSessionControl>,
+    shutdown: Arc<AtomicBool>,
+    data_rx: Option<Receiver<ApiSessionCommand>>,
+    registered: bool,
+}
+
+impl PreparedApiSession {
+    pub(crate) const fn id(&self) -> SessionId {
+        self.session_id
+    }
+
+    pub(crate) const fn answer(&self) -> &SdpAnswer {
+        &self
+            .io
+            .as_ref()
+            .expect("prepared API session has not been started")
+            .answer
+    }
+
+    pub(crate) fn register_control(&mut self) {
+        if !self.registered {
+            self.inner
+                .sessions
+                .insert_api(self.session_id, self.control.clone());
+            self.registered = true;
+        }
+    }
+
+    pub(crate) fn start(mut self) -> anyhow::Result<SdpAnswer> {
+        self.register_control();
+        let SessionIo {
+            rtc,
+            socket,
+            poller,
+            answer,
+        } = self
+            .io
+            .take()
+            .expect("prepared API session has not been started");
+        let data_rx = self
+            .data_rx
+            .take()
+            .expect("prepared API session has not been started");
+        let session_id = self.session_id;
+        let control = self.control.clone();
+        let shutdown = self.shutdown.clone();
+        if shutdown.load(Ordering::Acquire) {
+            let _ = poller.delete(&socket);
+            self.inner.sessions.remove_api(session_id);
+            self.inner.sessions.release_id(session_id);
+            control.finish();
+            return Ok(answer);
+        }
+        let channels = self.channels;
+        let thread_inner = self.inner.clone();
+        let thread_control = control.clone();
+        let thread = match std::thread::Builder::new()
+            .name(format!("webrtc-api-{session_id}"))
+            .stack_size(API_SESSION_THREAD_STACK_BYTES)
+            .spawn(move || {
+                let result = run_api_session(
+                    rtc,
+                    socket,
+                    poller,
+                    channels,
+                    thread_control.clone(),
+                    shutdown,
+                    data_rx,
+                );
+                if let Err(error) = &result {
+                    tracing::debug!(%error, "API WebRTC session stopped with error");
+                }
+                if let Some(handler) = thread_control
+                    .control_handler
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                {
+                    if result
+                        .is_err_and(|error| error.is::<crate::privacy::PrivacyTransportRetired>())
+                    {
+                        handler.session_privacy_retired(session_id);
+                    } else {
+                        handler.session_closed(session_id);
+                    }
+                }
+                thread_inner.sessions.remove_api(session_id);
+                thread_control.finish();
+            }) {
+            Ok(thread) => thread,
+            Err(error) => {
+                self.inner.sessions.remove_api(session_id);
+                self.inner.sessions.release_id(session_id);
+                control.finish();
+                return Err(error.into());
+            }
+        };
+        self.inner.sessions.push_thread(session_id, thread);
+        Ok(answer)
+    }
+}
+
+impl Drop for PreparedApiSession {
+    fn drop(&mut self) {
+        if let Some(io) = self.io.take() {
+            let _ = io.poller.delete(&io.socket);
+            if self.registered {
+                self.inner.sessions.remove_api(self.session_id);
+            }
+            self.inner.sessions.release_id(self.session_id);
+            if self.registered {
+                self.control.finish();
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -3867,17 +3991,9 @@ impl WebRtc {
         }
     }
 
-    pub(crate) fn accept_api_offer(&self, offer: SdpOffer) -> anyhow::Result<Session> {
+    pub(crate) fn prepare_api_offer(&self, offer: SdpOffer) -> anyhow::Result<PreparedApiSession> {
         self.live.inner.sessions.reap_finished();
-        let (
-            SessionIo {
-                rtc,
-                socket,
-                poller,
-                answer,
-            },
-            channels,
-        ) = accept_api_session(offer)?;
+        let (io, channels) = accept_api_session(offer)?;
         let session_id = next_session_id(&self.live.inner);
         let shutdown = Arc::new(AtomicBool::new(false));
         let (data_tx, data_rx) = bounded(API_DATA_QUEUE_CAPACITY);
@@ -3885,7 +4001,7 @@ impl WebRtc {
             session_id,
             inner: self.live.inner.clone(),
             recording_demand: self.recording_demand.clone(),
-            poller: poller.clone(),
+            poller: io.poller.clone(),
             shutdown: shutdown.clone(),
             completion: SessionCompletion::default(),
             control_handler: self.live.inner.control_handler.clone(),
@@ -3898,60 +4014,24 @@ impl WebRtc {
             share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
             telemetry: ApiSessionTelemetry::default(),
         });
-        self.live
-            .inner
-            .sessions
-            .insert_api(session_id, control.clone());
-        let thread_inner = self.live.inner.clone();
-        let thread_control = control.clone();
-        let thread = match std::thread::Builder::new()
-            .name(format!("webrtc-api-{session_id}"))
-            .stack_size(API_SESSION_THREAD_STACK_BYTES)
-            .spawn(move || {
-                let result = run_api_session(
-                    rtc,
-                    socket,
-                    poller,
-                    channels,
-                    thread_control.clone(),
-                    shutdown,
-                    data_rx,
-                );
-                if let Err(error) = &result {
-                    tracing::debug!(%error, "API WebRTC session stopped with error");
-                }
-                if let Some(handler) = thread_control
-                    .control_handler
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                {
-                    if result
-                        .is_err_and(|error| error.is::<crate::privacy::PrivacyTransportRetired>())
-                    {
-                        handler.session_privacy_retired(session_id);
-                    } else {
-                        handler.session_closed(session_id);
-                    }
-                }
-                thread_inner.sessions.remove_api(session_id);
-                thread_control.finish();
-            }) {
-            Ok(thread) => thread,
-            Err(error) => {
-                control.finish();
-                self.live.inner.sessions.remove_api(session_id);
-                self.live.inner.sessions.release_id(session_id);
-                return Err(error.into());
-            }
-        };
-        self.live.inner.sessions.push_thread(session_id, thread);
-
-        Ok(Session {
-            id: session_id,
-            answer,
+        Ok(PreparedApiSession {
+            inner: self.live.inner.clone(),
+            session_id,
+            io: Some(io),
+            channels,
+            control,
+            shutdown,
+            data_rx: Some(data_rx),
+            registered: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accept_api_offer(&self, offer: SdpOffer) -> anyhow::Result<Session> {
+        let prepared = self.prepare_api_offer(offer)?;
+        let id = prepared.id();
+        let answer = prepared.start()?;
+        Ok(Session { id, answer })
     }
 
     pub(crate) fn close_api_session(&self, session_id: SessionId) -> bool {
@@ -4050,7 +4130,6 @@ impl WebRtc {
 
     pub fn accept_offer(&self, source: Source, offer: SdpOffer) -> anyhow::Result<SdpAnswer> {
         self.accept_offer_inner(source, None, offer)
-            .map(|session| session.answer)
     }
 
     pub fn accept_offer_for_recording(
@@ -4064,7 +4143,6 @@ impl WebRtc {
             .as_ref()
             .map(|demand| demand.acquire(recording_stream_id));
         self.accept_offer_inner(source, demand_guard, offer)
-            .map(|session| session.answer)
     }
 
     pub(crate) fn health_snapshot(&self) -> WebRtcHealth {
@@ -4258,7 +4336,7 @@ impl WebRtc {
         source: Source,
         demand_guard: Option<RecordingDemandGuard>,
         offer: SdpOffer,
-    ) -> anyhow::Result<Session> {
+    ) -> anyhow::Result<SdpAnswer> {
         self.live.inner.sessions.reap_finished();
         let SessionIo {
             rtc,
@@ -4304,10 +4382,7 @@ impl WebRtc {
         };
         self.live.inner.sessions.push_thread(session_id, thread);
 
-        Ok(Session {
-            id: session_id,
-            answer,
-        })
+        Ok(answer)
     }
 
     pub fn shutdown(&self) {
@@ -4412,7 +4487,8 @@ fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChan
     }
     let answer = rtc.sdp_api().accept_offer(offer)?;
     let poller = Arc::new(Poller::new()?);
-    // SAFETY: The session thread owns the socket and removes it before either resource drops.
+    // SAFETY: The socket is removed from the poller before dropping, either when the session
+    // exits or when an unstarted PreparedApiSession drops.
     unsafe {
         poller.add(&socket, PollEvent::readable(UDP_EVENT_KEY))?;
     }
@@ -4662,6 +4738,9 @@ fn drive_api_session(
     let mut peer_destinations = HashMap::new();
     let mut transport = TransportState::default();
     let mut camera_batch_at = Instant::now();
+    if deps.shutdown.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let mut next_timeout = drain_api_outputs(
         rtc,
         socket,
@@ -10434,6 +10513,102 @@ mod tests {
         assert!(!webrtc.active_api_session_ids().contains(&session.id));
         assert!(!webrtc.close_api_session(session.id));
         assert!(webrtc.live.inner.sessions.threads_are_empty());
+        webrtc.shutdown();
+    }
+
+    #[test]
+    fn prepared_api_offer_waits_for_start_before_spawning_and_initial_capabilities() {
+        struct CapabilitiesOrderHandler {
+            registered: Arc<AtomicBool>,
+            observed_tx: Sender<(SessionId, bool)>,
+        }
+
+        impl ControlRequestHandler for CapabilitiesOrderHandler {
+            fn handle(&self, request: crate::api::proto::Request) -> ControlDispatch {
+                failed_control_dispatch(
+                    request.request_id,
+                    ErrorCode::UnsupportedRequest,
+                    "test handler does not process control requests",
+                )
+            }
+
+            fn initial_capabilities(
+                &self,
+                session_id: SessionId,
+            ) -> Option<crate::api::proto::ServerCapabilities> {
+                let was_registered = self.registered.load(Ordering::Acquire);
+                let _ = self.observed_tx.send((session_id, was_registered));
+                Some(crate::api::proto::ServerCapabilities::default())
+            }
+        }
+
+        let webrtc = WebRtc::new();
+        let registered = Arc::new(AtomicBool::new(false));
+        let (observed_tx, observed_rx) = bounded(1);
+        let handler: Arc<dyn ControlRequestHandler> = Arc::new(CapabilitiesOrderHandler {
+            registered: registered.clone(),
+            observed_tx,
+        });
+        webrtc.set_control_handler(Arc::downgrade(&handler));
+
+        let mut prepared = webrtc.prepare_api_offer(test_api_offer()).unwrap();
+        let session_id = prepared.id();
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+        assert!(!webrtc.active_api_session_ids().contains(&session_id));
+
+        prepared.register_control();
+        assert!(webrtc.active_api_session_ids().contains(&session_id));
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+        assert!(observed_rx.try_recv().is_err());
+
+        registered.store(true, Ordering::Release);
+        let answer = prepared.start().unwrap();
+        assert!(!answer.to_sdp_string().is_empty());
+        let (observed_id, was_registered) =
+            observed_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(observed_id, session_id);
+        assert!(
+            was_registered,
+            "mutual-SNAP initial_capabilities must not run before session registration",
+        );
+
+        assert!(webrtc.close_api_session(session_id));
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+        assert!(!webrtc.live.inner.sessions.contains_reserved_id(session_id));
+        webrtc.shutdown();
+    }
+
+    #[test]
+    fn dropping_unstarted_prepared_api_session_releases_session_id_without_spawning() {
+        let webrtc = WebRtc::new();
+        let prepared = webrtc.prepare_api_offer(test_api_offer()).unwrap();
+        let session_id = prepared.id();
+        assert!(webrtc.live.inner.sessions.contains_reserved_id(session_id));
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+
+        drop(prepared);
+
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+        assert!(!webrtc.active_api_session_ids().contains(&session_id));
+        assert!(!webrtc.live.inner.sessions.contains_reserved_id(session_id));
+        webrtc.shutdown();
+    }
+
+    #[test]
+    fn closing_registered_prepared_api_session_before_start_finishes_cleanly() {
+        let webrtc = WebRtc::new();
+        let mut prepared = webrtc.prepare_api_offer(test_api_offer()).unwrap();
+        let session_id = prepared.id();
+        let control = prepared.control.clone();
+        prepared.register_control();
+
+        assert!(webrtc.request_api_session_close(session_id));
+        let answer = prepared.start().unwrap();
+        assert!(!answer.to_sdp_string().is_empty());
+        assert!(control.wait_for_finish());
+        assert!(webrtc.live.inner.sessions.threads_are_empty());
+        assert!(!webrtc.active_api_session_ids().contains(&session_id));
+        assert!(!webrtc.live.inner.sessions.contains_reserved_id(session_id));
         webrtc.shutdown();
     }
 
