@@ -157,9 +157,6 @@ pub struct Config {
     #[serde(default)]
     pub direct_card: DirectCardConfig,
 
-    #[serde(default, skip_serializing_if = "DesktopConfig::is_empty")]
-    pub desktop: DesktopConfig,
-
     #[serde(default, skip_serializing_if = "UpdatesConfig::is_empty")]
     pub updates: UpdatesConfig,
 
@@ -544,71 +541,9 @@ impl DirectCardConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         let mut unique = HashSet::with_capacity(self.allowed_origins.len());
         for origin in &self.allowed_origins {
-            validate_canonical_http_origin(origin, "direct card origin", None, false)?;
+            validate_canonical_http_origin(origin, "direct card origin")?;
             if !unique.insert(origin) {
                 anyhow::bail!("direct card origin appears more than once: {origin}");
-            }
-        }
-        Ok(())
-    }
-}
-
-const MAX_DESKTOP_SERVER_URL_BYTES: usize = 512;
-const MAX_DESKTOP_SUPERVISOR_ROOT_BYTES: usize = 1024;
-
-const fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-/// Desktop client connection and opt-in local supervisor settings under `[desktop]`.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DesktopConfig {
-    /// Canonical HTTP(S) origin of the KeepPeek server for `keeppeek-desktop`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_url: Option<String>,
-    /// Opt-in flag allowing `keeppeek-desktop` to supervise a local `keeppeek` child executable.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub manage_local_server: bool,
-    /// Optional supervisor root directory override when `manage_local_server` is enabled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supervisor_root: Option<String>,
-}
-
-impl DesktopConfig {
-    /// Returns true when no desktop client setting is configured.
-    pub const fn is_empty(&self) -> bool {
-        self.server_url.is_none() && !self.manage_local_server && self.supervisor_root.is_none()
-    }
-
-    /// Validates desktop server URL and optional supervisor root bounds.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `server_url` fails canonical HTTP(S) origin
-    /// validation or when `supervisor_root` is blank, exceeds 1024 bytes, or
-    /// contains ASCII control characters.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        if let Some(server_url) = self.server_url.as_deref() {
-            validate_canonical_http_origin(
-                server_url,
-                "desktop server_url",
-                Some(MAX_DESKTOP_SERVER_URL_BYTES),
-                true,
-            )?;
-        }
-        if let Some(supervisor_root) = self.supervisor_root.as_deref() {
-            let trimmed = supervisor_root.trim();
-            if trimmed.is_empty() || supervisor_root.len() > MAX_DESKTOP_SUPERVISOR_ROOT_BYTES {
-                anyhow::bail!(
-                    "desktop supervisor_root must be non-empty and at most {MAX_DESKTOP_SUPERVISOR_ROOT_BYTES} bytes"
-                );
-            }
-            if supervisor_root
-                .bytes()
-                .any(|byte| byte < 0x20 || byte == 0x7f)
-            {
-                anyhow::bail!("desktop supervisor_root must not contain ASCII control characters");
             }
         }
         Ok(())
@@ -671,17 +606,7 @@ impl UpdatesConfig {
     }
 }
 
-fn validate_canonical_http_origin(
-    raw: &str,
-    label: &str,
-    max_bytes: Option<usize>,
-    reject_unspecified_host: bool,
-) -> anyhow::Result<()> {
-    if let Some(limit) = max_bytes
-        && (raw.is_empty() || raw.len() > limit)
-    {
-        anyhow::bail!("{label} must be between 1 and {limit} bytes");
-    }
+fn validate_canonical_http_origin(raw: &str, label: &str) -> anyhow::Result<()> {
     if raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         anyhow::bail!("{label} must not contain ASCII control characters");
     }
@@ -697,16 +622,6 @@ fn validate_canonical_http_origin(
     }
     if url.port() == Some(0) {
         anyhow::bail!("{label} port must be between 1 and 65535");
-    }
-    if reject_unspecified_host {
-        let unspecified = match url.host() {
-            Some(url::Host::Ipv4(address)) => IpAddr::V4(address).is_unspecified(),
-            Some(url::Host::Ipv6(address)) => IpAddr::V6(address).is_unspecified(),
-            _ => false,
-        };
-        if unspecified {
-            anyhow::bail!("{label} must not use an unspecified bind address");
-        }
     }
     let canonical = url.origin().ascii_serialization();
     if canonical == "null" || canonical != raw {
@@ -1518,7 +1433,6 @@ impl Default for Config {
             cloud_notifications: cloud_notifications::Settings::default(),
             external_auth: None,
             direct_card: DirectCardConfig::default(),
-            desktop: DesktopConfig::default(),
             updates: UpdatesConfig::default(),
             mcp: mcp::McpConfig::default(),
             homekit: HomeKitConfig::default(),
@@ -1939,7 +1853,6 @@ fn load_from_path(path: PathBuf) -> anyhow::Result<(Config, PathBuf)> {
     }
     cfg.access.validate()?;
     cfg.direct_card.validate()?;
-    cfg.desktop.validate()?;
     cfg.mcp.validate()?;
     let now_unix_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2526,7 +2439,6 @@ fn validated_configuration_table_with_secrets(
     config.access.validate()?;
     crate::access::validate_configuration(root)?;
     config.direct_card.validate()?;
-    config.desktop.validate()?;
     config.mcp.validate()?;
     config.homekit.validate()?;
     config.battery_wake.validate()?;
@@ -3187,6 +3099,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "storage"
             | "battery_wake"
             | "direct_card"
+            // Keep "desktop" reserved so legacy `[desktop]` tables from removed desktop builds are not parsed as cameras.
             | "desktop"
             | "updates"
             | "mcp"
@@ -6348,70 +6261,21 @@ mod tests {
     }
 
     #[test]
-    fn desktop_section_is_reserved_and_validates_canonical_origins() {
+    fn legacy_desktop_section_remains_reserved_and_is_not_treated_as_camera_namespace() {
         assert!(is_reserved_section("desktop"));
-
-        DesktopConfig::default().validate().unwrap();
-        DesktopConfig {
-            server_url: Some("http://127.0.0.1:8081".to_owned()),
-            manage_local_server: false,
-            supervisor_root: None,
-        }
-        .validate()
-        .unwrap();
-        DesktopConfig {
-            server_url: Some("https://nvr.example.com".to_owned()),
-            manage_local_server: true,
-            supervisor_root: Some("/var/lib/keeppeek/supervisor".to_owned()),
-        }
-        .validate()
-        .unwrap();
-
-        for invalid_root in ["", "   ", "bad\npath", &"a".repeat(1025)] {
-            let config = DesktopConfig {
-                server_url: None,
-                manage_local_server: true,
-                supervisor_root: Some(invalid_root.to_owned()),
-            };
-            assert!(
-                config.validate().is_err(),
-                "expected invalid desktop supervisor_root to fail: {invalid_root:?}"
-            );
-        }
-
-        for invalid in [
-            "",
-            "http://127.0.0.1:8081/",
-            "http://127.0.0.1:8081/peek",
-            "http://user:pass@127.0.0.1:8081",
-            "http://0.0.0.0:8081",
-            "http://[::]:8081",
-            "http://127.0.0.1:0",
-            "http://127.0.0.1\t:8081",
-            "https://nvr.example.com:443",
-            "https://NVR.EXAMPLE.COM",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            &format!("https://{}.example.com", "a".repeat(520)),
-        ] {
-            let config = DesktopConfig {
-                server_url: Some(invalid.to_owned()),
-                manage_local_server: false,
-                supervisor_root: None,
-            };
-            assert!(
-                config.validate().is_err(),
-                "expected invalid desktop server_url to fail: {invalid}"
-            );
-        }
-
-        let unknown: Result<DesktopConfig, _> = toml::from_str(
+        let root: toml::Table = toml::from_str(
             r#"
+                [desktop]
                 server_url = "http://127.0.0.1:8081"
-                unexpected = true
+                manage_local_server = true
             "#,
-        );
-        assert!(unknown.is_err());
+        )
+        .unwrap();
+        let secrets = Secrets::default();
+        let cameras = cameras_from_table(&root, &secrets).unwrap();
+        assert!(cameras.is_empty());
+        let identities = camera_profile_identities_from_table(&root, &secrets).unwrap();
+        assert!(identities.is_empty());
     }
 
     #[test]

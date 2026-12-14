@@ -172,7 +172,9 @@ ureq = "3.5.2"
             )
             assert godzilla.check_manifests(root) == []
 
-    def test_rejects_ffmpeg_and_libav_dependencies_across_sections_and_renames(self) -> None:
+    def test_rejects_ffmpeg_and_libav_dependencies_across_sections_and_renames(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Cargo.toml").write_text(
@@ -216,7 +218,10 @@ sneaky = { package = "rusty_ffmpeg", path = "crates/sneaky" }
                 "libavcodec-sys",
                 "rusty-ffmpeg",
             ):
-                assert any(f"'{expected}'" in msg for msg in messages), (expected, messages)
+                assert any(f"'{expected}'" in msg for msg in messages), (
+                    expected,
+                    messages,
+                )
 
 
 class CargoMetadataPolicyTests(unittest.TestCase):
@@ -261,7 +266,9 @@ class CargoMetadataPolicyTests(unittest.TestCase):
         assert any("keeppeek -> video-helper -> ffmpeg-sys-next" in m for m in messages), messages
         assert any("keeppeek -> media-tools -> rsmpeg" in m for m in messages), messages
 
-    def test_normal_dep_is_not_mislabeled_when_shorter_dev_path_shares_node(self) -> None:
+    def test_normal_dep_is_not_mislabeled_when_shorter_dev_path_shares_node(
+        self,
+    ) -> None:
         metadata = _make_metadata(
             packages=[
                 ("kp", "keeppeek"),
@@ -280,7 +287,9 @@ class CargoMetadataPolicyTests(unittest.TestCase):
         assert len(violations) == 1, violations
         assert "(normal/build): keeppeek -> middle -> shared -> tokio" in violations[0].message
 
-    def test_ignores_transitive_dev_deps_and_enforces_narrow_edge_allowlist(self) -> None:
+    def test_ignores_transitive_dev_deps_and_enforces_narrow_edge_allowlist(
+        self,
+    ) -> None:
         metadata = _make_metadata(
             packages=[
                 ("kp", "keeppeek"),
@@ -288,18 +297,14 @@ class CargoMetadataPolicyTests(unittest.TestCase):
                 ("ro", "rouille"),
                 ("pg", "postgres"),
                 ("tk", "tokio"),
-                ("kd", "keeppeek-desktop"),
-                ("ta", "tauri"),
                 ("pl", "pollster"),
             ],
-            workspace_ids=["kp", "tc", "ro", "kd"],
+            workspace_ids=["kp", "tc", "ro"],
             edges={
                 "kp": [("ro", [None]), ("pl", [None])],
                 "tc": [("kp", [None])],
                 "ro": [("pg", ["dev"])],
                 "pg": [("tk", [None])],
-                "kd": [("ta", [None])],
-                "ta": [("tk", [None])],
             },
         )
         assert godzilla.check_metadata_document(metadata, "x86_64-pc-windows-msvc") == []
@@ -307,8 +312,7 @@ class CargoMetadataPolicyTests(unittest.TestCase):
     def test_rejects_bypass_outside_allowed_edges(self) -> None:
         metadata = _make_metadata(
             packages=[
-                ("kd", "keeppeek-desktop"),
-                ("ta", "tauri"),
+                ("kp", "keeppeek"),
                 ("rq", "reqwest"),
                 ("tk", "tokio"),
                 ("ro", "rouille"),
@@ -316,11 +320,10 @@ class CargoMetadataPolicyTests(unittest.TestCase):
                 ("sv", "keeppeek-supervisor"),
                 ("pl", "pollster"),
             ],
-            workspace_ids=["kd", "ro", "sv"],
+            workspace_ids=["kp", "ro", "sv"],
             edges={
-                # Reject direct reqwest from keeppeek-desktop even though tauri is allowed.
-                "kd": [("ta", [None]), ("rq", [None])],
-                "ta": [("tk", [None])],
+                # Reject direct reqwest from keeppeek.
+                "kp": [("rq", [None])],
                 "rq": [("tk", [None])],
                 # Reject promoting rouille -> postgres from dev to normal.
                 "ro": [("pg", [None])],
@@ -332,11 +335,13 @@ class CargoMetadataPolicyTests(unittest.TestCase):
         violations = godzilla.check_metadata_document(metadata, "x86_64-pc-windows-msvc")
         messages = [v.message for v in violations]
         assert len(violations) == 3, messages
-        assert any("keeppeek-desktop -> reqwest" in m for m in messages), messages
+        assert any("keeppeek -> reqwest" in m for m in messages), messages
         assert any("rouille -> postgres -> tokio" in m for m in messages), messages
         assert any("keeppeek-supervisor -> pollster" in m for m in messages), messages
 
-    def test_flags_untracked_standalone_manifest_and_uses_utf8_subprocess_decoding(self) -> None:
+    def test_flags_untracked_standalone_manifest_and_uses_utf8_subprocess_decoding(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             root_manifest = root / "Cargo.toml"
@@ -408,7 +413,9 @@ class RustSourcePolicyTests(unittest.TestCase):
             for ident in (base, f"{base}_next", f"rusty_{base}"):
                 assert godzilla._CANDIDATE_RE.search(f"{ident}::foo") is not None, ident
 
-    def test_rejects_ffmpeg_crate_imports_while_allowing_cli_literals_and_fields(self) -> None:
+    def test_rejects_ffmpeg_crate_imports_while_allowing_cli_literals_and_fields(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src").mkdir()
@@ -427,7 +434,6 @@ class RustSourcePolicyTests(unittest.TestCase):
             violations = godzilla.check_rust_sources(
                 root,
                 turso_async_files=frozenset(),
-                tauri_async_files=frozenset(),
             )
             assert [(v.rule, v.location) for v in violations] == [
                 ("forbidden-runtime", "src/media.rs:4"),
@@ -438,7 +444,9 @@ class RustSourcePolicyTests(unittest.TestCase):
                 ("forbidden-runtime", "src/media.rs:9"),
             ], violations
 
-    def test_rejects_async_runtime_leading_colons_braced_uses_and_task_items(self) -> None:
+    def test_rejects_async_runtime_leading_colons_braced_uses_and_task_items(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "src"
@@ -454,7 +462,6 @@ class RustSourcePolicyTests(unittest.TestCase):
                 "use core::{future, task::Waker};\n"
                 "use alloc::task::Wake;\n"
                 "use std::task::*;\n"
-                "use tauri::{Manager, async_runtime};\n"
                 "use {::tokio::runtime::Runtime};\n"
                 "#[::tokio::main]\n"
                 "#[::async_trait::async_trait]\n"
@@ -475,7 +482,6 @@ class RustSourcePolicyTests(unittest.TestCase):
             violations = godzilla.check_rust_sources(
                 root,
                 turso_async_files=frozenset(),
-                tauri_async_files=frozenset(),
             )
             rules_and_lines = {(v.rule, v.location) for v in violations}
             expected = {
@@ -483,19 +489,18 @@ class RustSourcePolicyTests(unittest.TestCase):
                 ("async-syntax", "src/bad.rs:8"),
                 ("async-syntax", "src/bad.rs:9"),
                 ("async-syntax", "src/bad.rs:10"),
-                ("tauri-async-runtime", "src/bad.rs:11"),
+                ("forbidden-runtime", "src/bad.rs:11"),
                 ("forbidden-runtime", "src/bad.rs:12"),
                 ("forbidden-runtime", "src/bad.rs:13"),
-                ("forbidden-runtime", "src/bad.rs:14"),
-                ("async-syntax", "src/bad.rs:15"),
+                ("async-syntax", "src/bad.rs:14"),
+                ("forbidden-runtime", "src/bad.rs:16"),
                 ("forbidden-runtime", "src/bad.rs:17"),
-                ("forbidden-runtime", "src/bad.rs:18"),
-                ("async-syntax", "src/bad.rs:18"),
-                ("async-syntax", "src/bad.rs:20"),
+                ("async-syntax", "src/bad.rs:17"),
+                ("async-syntax", "src/bad.rs:19"),
+                ("async-syntax", "src/bad.rs:21"),
                 ("async-syntax", "src/bad.rs:22"),
                 ("async-syntax", "src/bad.rs:23"),
-                ("async-syntax", "src/bad.rs:24"),
-                ("forbidden-runtime", "src/bad.rs:25"),
+                ("forbidden-runtime", "src/bad.rs:24"),
             }
             for item in expected:
                 assert item in rules_and_lines, (item, sorted(rules_and_lines))
@@ -511,7 +516,6 @@ class RustSourcePolicyTests(unittest.TestCase):
             (root / "src" / "tricky.rs").write_text(
                 "use tokio as r#match;\n"
                 "use std::{future as r#type};\n"
-                "use tauri::{Manager, async_runtime as r#loop};\n"
                 "fn a() ->::tokio::runtime::Runtime { todo!() }\n"
                 "fn b() ->::std::future::Ready<()> { todo!() }\n"
                 "fn c(x: u8) { match x { 0=>::tokio::spawn(x), _ => () } }\n"
@@ -521,17 +525,15 @@ class RustSourcePolicyTests(unittest.TestCase):
             violations = godzilla.check_rust_sources(
                 root,
                 turso_async_files=frozenset(),
-                tauri_async_files=frozenset(),
             )
             rules_and_lines = {(v.rule, v.location) for v in violations}
             expected = {
                 ("forbidden-runtime", "src/tricky.rs:1"),
                 ("async-syntax", "src/tricky.rs:2"),
-                ("tauri-async-runtime", "src/tricky.rs:3"),
-                ("forbidden-runtime", "src/tricky.rs:4"),
-                ("async-syntax", "src/tricky.rs:5"),
+                ("forbidden-runtime", "src/tricky.rs:3"),
+                ("async-syntax", "src/tricky.rs:4"),
+                ("forbidden-runtime", "src/tricky.rs:5"),
                 ("forbidden-runtime", "src/tricky.rs:6"),
-                ("forbidden-runtime", "src/tricky.rs:7"),
             }
             for item in expected:
                 assert item in rules_and_lines, (item, sorted(rules_and_lines))
@@ -547,13 +549,12 @@ class RustSourcePolicyTests(unittest.TestCase):
             violations = godzilla.check_rust_sources(
                 root,
                 turso_async_files=frozenset(),
-                tauri_async_files=frozenset(),
             )
             assert [(v.rule, v.location) for v in violations] == [
                 ("forbidden-runtime", "src/pool.rs:1")
             ]
 
-    def test_enforces_turso_and_tauri_boundaries_and_ratchets_stale_entries(self) -> None:
+    def test_enforces_turso_boundaries_and_ratchets_stale_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src").mkdir()
@@ -563,15 +564,6 @@ class RustSourcePolicyTests(unittest.TestCase):
             )
             (root / "src" / "turso_bad_runtime.rs").write_text(
                 "fn db() { tokio::spawn(async {}); }\n",
-                encoding="utf-8",
-            )
-            (root / "src" / "turso_bad_tauri.rs").write_text(
-                "use tauri::{Manager, async_runtime};\n"
-                "fn db() { async_runtime::spawn(async {}); }\n",
-                encoding="utf-8",
-            )
-            (root / "src" / "desktop_ok.rs").write_text(
-                "async fn cmd() { tauri::async_runtime::spawn_blocking(|| ()).await; }\n",
                 encoding="utf-8",
             )
             (root / "src" / "stale_now_sync.rs").write_text(
@@ -584,21 +576,16 @@ class RustSourcePolicyTests(unittest.TestCase):
                     {
                         "src/turso_ok.rs",
                         "src/turso_bad_runtime.rs",
-                        "src/turso_bad_tauri.rs",
                         "src/stale_now_sync.rs",
                         "src/deleted_file.rs",
                     }
                 ),
-                tauri_async_files=frozenset({"src/desktop_ok.rs"}),
             )
             by_loc = {(v.rule, v.location) for v in violations}
             assert ("forbidden-runtime", "src/turso_bad_runtime.rs:1") in by_loc
-            assert ("tauri-async-runtime", "src/turso_bad_tauri.rs:1") in by_loc
             assert ("stale-allowlist", "src/stale_now_sync.rs") in by_loc
             assert ("stale-allowlist", "src/deleted_file.rs") in by_loc
-            assert not any(
-                v.location.startswith(("src/turso_ok.rs", "src/desktop_ok.rs")) for v in violations
-            ), violations
+            assert not any(v.location.startswith("src/turso_ok.rs") for v in violations), violations
 
 
 class CliAndLiveRepositoryGateTests(unittest.TestCase):
@@ -629,7 +616,9 @@ class CliAndLiveRepositoryGateTests(unittest.TestCase):
         violations = godzilla.check_repository(repo_root)
         assert violations == [], violations
 
-    def test_multi_platform_metadata_preserves_deterministic_order_and_aggregates(self) -> None:
+    def test_multi_platform_metadata_preserves_deterministic_order_and_aggregates(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             root_manifest = root / "Cargo.toml"
@@ -642,7 +631,10 @@ class CliAndLiveRepositoryGateTests(unittest.TestCase):
                             [("app", "app"), ("tokio", "tokio")],
                             ["app"],
                             {"app": [("tokio", [None])]},
-                            {"app": str(root_manifest), "tokio": "/cargo/tokio/Cargo.toml"},
+                            {
+                                "app": str(root_manifest),
+                                "tokio": "/cargo/tokio/Cargo.toml",
+                            },
                         ),
                         None,
                     )
@@ -652,7 +644,10 @@ class CliAndLiveRepositoryGateTests(unittest.TestCase):
                             [("app", "app"), ("smol", "smol")],
                             ["app"],
                             {"app": [("smol", [None])]},
-                            {"app": str(root_manifest), "smol": "/cargo/smol/Cargo.toml"},
+                            {
+                                "app": str(root_manifest),
+                                "smol": "/cargo/smol/Cargo.toml",
+                            },
                         ),
                         None,
                     )

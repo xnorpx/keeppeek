@@ -3,7 +3,7 @@
 //! Runs as a foreground supervisor (or under `systemd` / `launchd`), checks and
 //! downloads `release` or `main` (`master`) builds from GitHub Releases, stages
 //! local developer builds, signs Manifest v2 artifacts, and triggers live
-//! zero-friction apply/wait swaps across CLI, Windows service, and Desktop hosts.
+//! zero-friction apply/wait swaps across CLI and Windows service hosts.
 
 use std::ffi::OsString;
 use std::fs;
@@ -359,7 +359,7 @@ enum Command {
     Check(CheckArgs),
     /// Fetch/stage an update from `release`, `main`, or `local`, with optional live `--apply --wait`.
     Update(UpdateArgs),
-    /// Signal a running supervisor (CLI, service, or Desktop) to apply pending slots or restart.
+    /// Signal a running supervisor (CLI or Windows service) to apply pending slots or restart.
     Apply(ApplyArgs),
     /// Display persisted A/B slot state and live supervisor runtime status.
     Status {

@@ -21,7 +21,7 @@ KeepPeek is a local-first network video recorder and WebRTC media gateway with a
 
 ![A relaxed capybara using a simple KeepPeek live and recording interface.](./images/users/software-consumer.svg)
 
-- **Workflow:** Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI or desktop app, and act on clear diagnoses rather than raw protocol errors.
+- **Workflow:** Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI, and act on clear diagnoses rather than raw protocol errors.
 - **Product implication:** Optional architecture stays out of the way until needed; core recording works without a cloud account, AI subscription, or accelerator setup. Start with [Get started](./get-started.md), then verify [camera health](./camera-health.md) and [recording coverage](./recording-and-evidence.md).
 
 ### Small Business Security
@@ -156,7 +156,7 @@ Recordings use fragmented ISO MP4 (`.mp4.active` while recording, finalized to `
 
 KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:
 
-- **Video (passthrough only):** KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support (`Chrome`/`Chromium`—required for live H.265 on Windows because Edge/WebView2 does not support H.265 WebRTC—plus macOS `WKWebView`) and selects a compatible stream. Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service ([`docs/transcoding.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md)) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external `ffmpeg` binary outside the live/recording path.
+- **Video (passthrough only):** KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support and selects a compatible stream—for H.265 cameras, use **Google Chrome** with H.265 hardware decoding enabled (automatic on macOS; see [Browser requirements and H.265 (HEVC) playback](./get-started.md#browser-requirements-and-h265-hevc-playback) for Windows and Linux setup). Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service ([`docs/transcoding.md`](https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md)) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external `ffmpeg` binary outside the live/recording path.
 - **Recordings (never re-encoded):** Fragmented ISO MP4 recordings store the camera's original encoded video and audio tracks untouched.
 - **Audio (zero-FFmpeg pure-Rust pipeline):** Because Apple HomeKit requires **Opus** (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, `#![forbid(unsafe_code)]` pure-Rust audio pipeline (`crates/aac-lc`, `crates/g711`, `crates/opus-rs`, and `crates/audio-transcode`) with no FFmpeg or C codec dependencies:
   - **G.711 (PCMU / PCMA) to WebRTC browsers:** Forwarded directly over RTP with zero transcoding.
@@ -174,17 +174,17 @@ KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming o
 
 KeepPeek maintains identical core behavior across platforms while packaging natively for each OS:
 
-| Platform    | First-class distribution                                                                                                                                                                                                                                              |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Linux**   | Multi-arch GHCR Docker image (`linux/amd64`, `linux/arm64`) with a persistent configuration volume (primary Linux path), plus native `linux-x86_64` and `linux-aarch64` archives.                                                                                     |
-| **macOS**   | Apple Silicon (`aarch64`) `KeepPeek.app` DMG with a per-user `launchd` service, plus optional `KeepPeek Desktop.app` DMG (Tauri v2 client; signed with Developer ID and notarized when the release workflow's Apple signing and notarization secrets are configured). |
-| **Windows** | Authenticode-signed, RFC 3161 timestamped `x86_64` and `aarch64` binaries (`keeppeek.exe`, `keeppeek-service.exe`, `keeppeek-supervisor.exe`, `keeppeek-desktop.exe`) and a unified signed NSIS installer registering/upgrading `KeepPeekService`.                    |
+| Platform    | First-class distribution                                                                                                                                                                                                   |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Linux**   | Multi-arch GHCR Docker image (`linux/amd64`, `linux/arm64`) with a persistent configuration volume (primary Linux path), plus native `linux-x86_64` and `linux-aarch64` archives.                                          |
+| **macOS**   | Apple Silicon (`aarch64`) `KeepPeek.app` DMG with a per-user `launchd` service (signed with Developer ID and notarized when the release workflow's Apple signing and notarization secrets are configured).                 |
+| **Windows** | Authenticode-signed, RFC 3161 timestamped `x86_64` and `aarch64` binaries (`keeppeek.exe`, `keeppeek-service.exe`, `keeppeek-supervisor.exe`) and a unified signed NSIS installer registering/upgrading `KeepPeekService`. |
 
 ## Connecting users to choices
 
 | User                                        | Most relevant choices                                                                       | What those choices enable                                                               |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| **Software Consumer**                       | Svelte UI + desktop app, common camera paths, MP4, browser decoding, setup Skill            | Install, record, review, and diagnose without assembling an integration stack           |
+| **Software Consumer**                       | Svelte web UI, common camera paths, MP4, browser decoding, setup Skill                      | Install, record, review, and diagnose without assembling an integration stack           |
 | **Small Business Security**                 | Stable recording core, encoded-stream inference, open API, external plugins                 | Commission tailored analytics and workflows without making evidence depend on the model |
 | **Open Source Enthusiast**                  | AGPL server, MIT API, standard WebRTC, replaceable external services                        | Reuse, inspect, replace, and improve each component independently                       |
 | **Home Automation Enthusiast**              | Stable identities, normalized events, Home Assistant card, MQTT 5, HAP boundary, `/metrics` | Connect cameras to dashboards, alerts, and automations without proxying video           |

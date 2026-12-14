@@ -7,8 +7,7 @@
 //! isolation and live `<root>/runtime/` IPC, and rolls back failing upgrades
 //! automatically.
 //!
-//! All three slim host shells (`keeppeek-service`, `keeppeek-supervisor`, and
-//! opt-in managed local server mode in `keeppeek-desktop`) embed this crate.
+//! Both slim host shells (`keeppeek-service` and `keeppeek-supervisor`) embed this crate.
 
 pub mod acl;
 pub mod control;

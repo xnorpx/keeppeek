@@ -51,7 +51,7 @@ pub struct ChildSpawnSpec {
     pub extra_env: Vec<(String, String)>,
     /// Directory storing ephemeral ready/stop sentinel files.
     pub runtime_dir: PathBuf,
-    /// Suppresses console window creation on Windows (used by SCM and Tauri hosts).
+    /// Suppresses console window creation on Windows (used by the Windows SCM service host).
     pub hide_console_window: bool,
 }
 

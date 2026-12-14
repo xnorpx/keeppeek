@@ -246,9 +246,6 @@ jobs:
       - name: Build release supervisor binary
         if: runner.os == 'Windows'
         run: cargo build --locked --release -p keeppeek-supervisor --bin keeppeek-supervisor
-      - name: Build release desktop binary
-        if: runner.os == 'Windows' || matrix.platform == 'macos-aarch64'
-        run: cargo build --locked --release -p keeppeek-desktop
       - name: Upload unsigned Windows binaries
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -258,7 +255,6 @@ jobs:
             target/release/keeppeek.exe
             target/release/keeppeek-service.exe
             target/release/keeppeek-supervisor.exe
-            target/release/keeppeek-desktop.exe
           if-no-files-found: error
           retention-days: 1
       - name: Configure macOS code signing
@@ -356,45 +352,7 @@ jobs:
               xcrun stapler staple "$asset"
               xcrun stapler validate "$asset"
             fi
-
-            desktop_staging="$(mktemp -d)"
-            desktop_app="$desktop_staging/KeepPeek Desktop.app"
-            mkdir -p "$desktop_app/Contents/MacOS" "$desktop_app/Contents/Resources/KeepPeekDesktop.iconset"
-            cp installer/macos/desktop/Info.plist "$desktop_app/Contents/Info.plist"
-            plutil -replace CFBundleShortVersionString -string "$VERSION" "$desktop_app/Contents/Info.plist"
-            plutil -replace CFBundleVersion -string "$VERSION" "$desktop_app/Contents/Info.plist"
-            cp target/release/keeppeek-desktop "$desktop_app/Contents/MacOS/keeppeek-desktop"
-            chmod 755 "$desktop_app/Contents/MacOS/keeppeek-desktop"
-            for size in 16 32 128 256 512; do
-              sips --resampleHeightWidth "$size" "$size" --setProperty format png assets/readme_logo.jpeg --out "$desktop_app/Contents/Resources/KeepPeekDesktop.iconset/icon_${size}x${size}.png"
-              doubled_size=$((size * 2))
-              sips --resampleHeightWidth "$doubled_size" "$doubled_size" --setProperty format png assets/readme_logo.jpeg --out "$desktop_app/Contents/Resources/KeepPeekDesktop.iconset/icon_${size}x${size}@2x.png"
-            done
-            iconutil --convert icns "$desktop_app/Contents/Resources/KeepPeekDesktop.iconset" --output "$desktop_app/Contents/Resources/KeepPeekDesktop.icns"
-            rm -rf "$desktop_app/Contents/Resources/KeepPeekDesktop.iconset"
-            if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
-              codesign --force --options runtime --timestamp \
-                --keychain "$MACOS_SIGNING_KEYCHAIN" --sign "$MACOS_SIGNING_IDENTITY" \
-                "$desktop_app/Contents/MacOS/keeppeek-desktop"
-              codesign --force --options runtime --timestamp \
-                --keychain "$MACOS_SIGNING_KEYCHAIN" --sign "$MACOS_SIGNING_IDENTITY" "$desktop_app"
-              codesign --verify --deep --strict --verbose=2 "$desktop_app"
-            fi
-            ln -s /Applications "$desktop_staging/Applications"
-            desktop_asset="keeppeek-desktop-${VERSION}-${PLATFORM}.${EXTENSION}"
-            hdiutil create -volname "KeepPeek Desktop" -srcfolder "$desktop_staging" -ov -format UDZO "$desktop_asset"
-            rm -rf "$desktop_staging"
-            if [[ -n "${MACOS_NOTARIZATION_APPLE_ID:-}" ]]; then
-              xcrun notarytool submit "$desktop_asset" \
-                --apple-id "$MACOS_NOTARIZATION_APPLE_ID" \
-                --password "$MACOS_NOTARIZATION_PASSWORD" \
-                --team-id "$MACOS_NOTARIZATION_TEAM_ID" \
-                --wait
-              xcrun stapler staple "$desktop_asset"
-              xcrun stapler validate "$desktop_asset"
-            fi
-            python -c 'import hashlib, pathlib; path = pathlib.Path("'"$desktop_asset"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$desktop_asset.sha256"
-            assets=("$standalone" "$standalone.sha256" "$desktop_asset" "$desktop_asset.sha256")
+            assets=("$standalone" "$standalone.sha256")
           else
             staging_directory="$(mktemp -d)"
             mkdir -p "$staging_directory/$archive/skills/keeppeek-mcp" "$staging_directory/$archive/skills/keeppeek-camera-debug"
@@ -497,14 +455,13 @@ jobs:
             ${{ github.workspace }}\target\release\keeppeek.exe
             ${{ github.workspace }}\target\release\keeppeek-service.exe
             ${{ github.workspace }}\target\release\keeppeek-supervisor.exe
-            ${{ github.workspace }}\target\release\keeppeek-desktop.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
       - name: Verify Windows binary signatures
         shell: pwsh
         run: |
-          foreach ($path in 'target/release/keeppeek.exe', 'target/release/keeppeek-service.exe', 'target/release/keeppeek-supervisor.exe', 'target/release/keeppeek-desktop.exe') {
+          foreach ($path in 'target/release/keeppeek.exe', 'target/release/keeppeek-service.exe', 'target/release/keeppeek-supervisor.exe') {
             $signature = Get-AuthenticodeSignature $path
             if ($signature.Status -ne 'Valid') {
               throw "$path has invalid signature status: $($signature.Status)"
@@ -647,10 +604,6 @@ jobs:
           cp target/release/keeppeek-supervisor.exe "$supervisor_standalone"
           python -c 'import hashlib, pathlib; path = pathlib.Path("'"$supervisor_standalone"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$supervisor_standalone.sha256"
 
-          desktop_standalone="keeppeek-desktop-${VERSION}-${PLATFORM}.exe"
-          cp target/release/keeppeek-desktop.exe "$desktop_standalone"
-          python -c 'import hashlib, pathlib; path = pathlib.Path("'"$desktop_standalone"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$desktop_standalone.sha256"
-
           installer="keeppeek-${VERSION}-${PLATFORM}-installer.exe"
           python -c 'import hashlib, pathlib; path = pathlib.Path("'"$installer"'"); print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")' > "$installer.sha256"
 
@@ -667,8 +620,6 @@ jobs:
             "$service_standalone.sha256"
             "$supervisor_standalone"
             "$supervisor_standalone.sha256"
-            "$desktop_standalone"
-            "$desktop_standalone.sha256"
             "$installer"
             "$installer.sha256"
           )

@@ -1,6 +1,6 @@
 # Upgrades and migrations
 
-This chapter covers upgrading KeepPeek across manual platform packages and `keeppeek-supervisor`, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; background auto-updating stays disabled by default (`[updates].mode = "notify"`), standalone installs replace binaries or images manually, and supervised installs (`keeppeek-supervisor`, `keeppeek-service.exe`, or opt-in `keeppeek-desktop --manage-local-server`) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-`1.0.0`.
+This chapter covers upgrading KeepPeek across manual platform packages and `keeppeek-supervisor`, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and **Administrator** access are required; background auto-updating stays disabled by default (`[updates].mode = "notify"`), standalone installs replace binaries or images manually, and supervised installs (`keeppeek-supervisor` or `keeppeek-service.exe`) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-`1.0.0`.
 
 ## Pre-upgrade checklist
 
@@ -58,7 +58,7 @@ Resolve any failure to stop the old service before retrying the installer. Servi
 
 Stop the running process, replace the executable, and start it with the same `--config <path>` flag and environment. `--config` selects both the TOML file and sibling `secrets.toml`. A fresh config initializes named storage beside itself; an existing metadata binding keeps its recorded owner.
 
-KeepPeek also provides the `keeppeek-supervisor` crate and three slim parent hosts (`keeppeek-supervisor` CLI, `keeppeek-service.exe` on Windows, and opt-in managed local server mode in `keeppeek-desktop`). The supervisor stores immutable content-addressed executables under `<supervisor_root>/versions/<slot_id>/keeppeek[.exe]` (and optional independent `<supervisor_root>/vision/<slot_id>/keeppeek-vision[.exe]`) alongside an atomic `supervisor-state.json` journal and `<supervisor_root>/runtime/` live control files (`supervisor.lock`, `supervisor-status.json`, `control-<component>.json`):
+KeepPeek also provides the `keeppeek-supervisor` crate and two slim parent hosts (`keeppeek-supervisor` CLI and `keeppeek-service.exe` on Windows). The supervisor stores immutable content-addressed executables under `<supervisor_root>/versions/<slot_id>/keeppeek[.exe]` (and optional independent `<supervisor_root>/vision/<slot_id>/keeppeek-vision[.exe]`) alongside an atomic `supervisor-state.json` journal and `<supervisor_root>/runtime/` live control files (`supervisor.lock`, `supervisor-status.json`, `control-<component>.json`):
 
 - **Three explicit update channels:**
   - `release`: latest compatible SemVer release on GitHub Releases (`xnorpx/keeppeek`). Enforces Ed25519 Manifest v2 signatures pinned to the release channel key set.

@@ -89,9 +89,9 @@ jump from `/events` straight into `/keep` at the exact UTC moment, and stop the 
 | [Set up KeepPeek with an AI agent and MCP](#set-up-keeppeek-with-an-ai-agent-and-mcp)                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.agent-mcp-setup` |
 | [Inspect appearance, live logs, diagnostics, and bug reports](#inspect-appearance-live-logs-diagnostics-and-bug-reports)              | [Reporting bugs](./reporting-bugs.md)                                                                 | Storybook interactive     | `settings.desktop.logs-diagnostics`    |
 
-Pure reference, policy, architecture, hardware-specific protocol, and native-installer chapters
-(`desktop-app.md`, `tapo.md`, `battery-cameras-and-push-ingest.md`, `configuration-reference.md`,
-`upgrades-and-migrations.md`, `recording-archive-recovery.md`, `groups.md`, `how-it-works.md`,
+Pure reference, policy, architecture, hardware-specific protocol, and storage chapters
+(`tapo.md`, `battery-cameras-and-push-ingest.md`, `configuration-reference.md`,
+`upgrades-and-migrations.md`, `storage.md`, `recording-archive-recovery.md`, `groups.md`, `how-it-works.md`,
 `users-and-design-choices.md`, `release-readiness.md`, `open-source-and-licensing.md`, and
 `contributing.md`) intentionally omit embedded UI walkthroughs.
 

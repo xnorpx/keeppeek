@@ -117,11 +117,6 @@ POLLSTER_ALLOWED_PARENTS: frozenset[str] = frozenset(
 # Allow standalone manifests without a Cargo.lock only when explicitly reviewed.
 STANDALONE_UNLOCKED_MANIFESTS: frozenset[str] = frozenset(
     {
-        "crates/linux-desktop-unsupported/gtk/Cargo.toml",
-        "crates/linux-desktop-unsupported/javascriptcore-rs/Cargo.toml",
-        "crates/linux-desktop-unsupported/libappindicator/Cargo.toml",
-        "crates/linux-desktop-unsupported/soup3/Cargo.toml",
-        "crates/linux-desktop-unsupported/webkit2gtk/Cargo.toml",
         "crates/rouille/rouille-multipart/fuzz/Cargo.toml",
     }
 )
@@ -248,13 +243,6 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
     }
 )
 
-# Allow Tauri desktop command async handlers only inside the desktop shell entrypoint.
-TAURI_ASYNC_FILES: frozenset[str] = frozenset(
-    {
-        "crates/keeppeek-desktop/src/desktop_app.rs",
-    }
-)
-
 
 def _build_runtime_ident_pattern() -> str:
     substring_idents = sorted(sub.replace("-", "_") for sub in BANNED_CRATE_SUBSTRINGS)
@@ -272,7 +260,7 @@ def _build_runtime_ident_pattern() -> str:
 
 
 def _build_candidate_regex() -> re.Pattern[str]:
-    tokens = {"async", "await", "future", "task", "tauri", "pollster"}
+    tokens = {"async", "await", "future", "task", "pollster"}
     for name in BANNED_CRATE_EXACT:
         tokens.add(name.replace("-", "_"))
     for prefix in BANNED_CRATE_PREFIXES:
@@ -292,10 +280,6 @@ _FORBIDDEN_RUNTIME_RE = re.compile(
     rf"{_ROOT_PATH_START}(?:r#)?{_FORBIDDEN_RUNTIME_IDENT}\s*::"
     rf"|\bextern\s+crate\s+(?:::\s*)?(?:r#)?{_FORBIDDEN_RUNTIME_IDENT}\b"
     rf"|#\s*\[\s*(?:::\s*)?(?:r#)?{_FORBIDDEN_RUNTIME_IDENT}\b"
-)
-
-_TAURI_ASYNC_RUNTIME_RE = re.compile(
-    rf"{_ROOT_PATH_START}(?:r#)?tauri\s*::\s*(?:r#)?async_runtime\b"
 )
 
 _ASYNC_SYNTAX_RE = re.compile(
@@ -355,7 +339,9 @@ def _iter_repo_files(repo_root: Path, filename_or_suffix: str, exact_name: bool)
     return found
 
 
-def _collect_manifest_dep_tables(data: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def _collect_manifest_dep_tables(
+    data: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
     tables: list[tuple[str, dict[str, Any]]] = []
     dep_sections = ("dependencies", "dev-dependencies", "build-dependencies")
     workspace = data.get("workspace")
@@ -417,13 +403,6 @@ def _is_allowed_graph_edge(
     dst_name: str,
     is_dev_only: bool,
 ) -> bool:
-    if (
-        root_name == "keeppeek-desktop"
-        and src_name == "keeppeek-desktop"
-        and dst_name == "tauri"
-        and not is_dev_only
-    ):
-        return True
     if root_name == "rouille" and src_name == "rouille" and dst_name == "postgres" and is_dev_only:
         return True
     # Allow test-camera and other workspace dependents to reach pollster only through keeppeek.
@@ -863,11 +842,6 @@ def _classify_use_path(path: str) -> tuple[str, str] | None:
     root = segments[0]
     if _FORBIDDEN_RUNTIME_IDENT_RE.match(root):
         return ("forbidden-runtime", f"forbidden crate import '{path}'")
-    if len(segments) >= 2 and segments[0] == "tauri" and segments[1] == "async_runtime":
-        return (
-            "tauri-async-runtime",
-            "tauri::async_runtime is allowed only in the desktop shell entrypoint",
-        )
     if root == "pollster":
         return ("async-syntax", f"forbidden Rust async import '{path}'")
     if len(segments) >= 2 and (
@@ -882,7 +856,6 @@ def _scan_use_statements(
     rel: str,
     stripped: str,
     allow_turso: bool,
-    allow_tauri: bool,
 ) -> tuple[list[Violation], bool]:
     violations: list[Violation] = []
     saw_allowed = False
@@ -895,10 +868,7 @@ def _scan_use_statements(
             if classified is None:
                 continue
             rule, message = classified
-            if rule == "tauri-async-runtime" and allow_tauri:
-                saw_allowed = True
-                continue
-            if rule == "async-syntax" and (allow_turso or allow_tauri):
+            if rule == "async-syntax" and allow_turso:
                 saw_allowed = True
                 continue
             violations.append(Violation(rule, f"{rel}:{line}", message))
@@ -909,9 +879,8 @@ def _scan_rust_file(
     rel: str,
     stripped: str,
     allow_turso: bool,
-    allow_tauri: bool,
 ) -> tuple[list[Violation], bool]:
-    violations, saw_allowed_async = _scan_use_statements(rel, stripped, allow_turso, allow_tauri)
+    violations, saw_allowed_async = _scan_use_statements(rel, stripped, allow_turso)
     seen_rule_locations = {(v.rule, v.location) for v in violations}
 
     def record(rule: str, line: int, message: str) -> None:
@@ -926,18 +895,8 @@ def _scan_rust_file(
         token = " ".join(match.group(0).split())
         record("forbidden-runtime", line, f"forbidden crate reference '{token}'")
 
-    for match in _TAURI_ASYNC_RUNTIME_RE.finditer(stripped):
-        if allow_tauri:
-            saw_allowed_async = True
-            continue
-        record(
-            "tauri-async-runtime",
-            _line_number(stripped, match.start()),
-            "tauri::async_runtime is allowed only in the desktop shell entrypoint",
-        )
-
     for match in _ASYNC_SYNTAX_RE.finditer(stripped):
-        if allow_turso or allow_tauri:
+        if allow_turso:
             saw_allowed_async = True
             continue
         line = _line_number(stripped, match.start())
@@ -950,9 +909,7 @@ def _scan_rust_file(
 def check_rust_sources(
     repo_root: Path,
     turso_async_files: frozenset[str] = TURSO_ASYNC_FILES,
-    tauri_async_files: frozenset[str] = TAURI_ASYNC_FILES,
 ) -> list[Violation]:
-    assert turso_async_files.isdisjoint(tauri_async_files), "allowlists must not overlap"
     violations: list[Violation] = []
     used_allowlist: set[str] = set()
     existing_files: set[str] = set()
@@ -968,13 +925,12 @@ def check_rust_sources(
             rel,
             stripped,
             allow_turso=rel in turso_async_files,
-            allow_tauri=rel in tauri_async_files,
         )
         violations.extend(file_violations)
         if saw_allowed:
             used_allowlist.add(rel)
 
-    for allowed in sorted(turso_async_files | tauri_async_files):
+    for allowed in sorted(turso_async_files):
         if allowed not in existing_files:
             violations.append(
                 Violation(
