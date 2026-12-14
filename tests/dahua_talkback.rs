@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     sync::mpsc,
@@ -367,6 +367,7 @@ allow_writes = true
         )
         .unwrap();
 
+        let mut model_probed = false;
         let probe_deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < probe_deadline {
             let health = mcp.call_tool("get_server_health", json!({})).unwrap();
@@ -374,10 +375,15 @@ allow_writes = true
                 && let Some(cam) = cameras.iter().find(|c| c["id"] == "127.0.0.1")
                 && cam["model"].as_str().is_some_and(|m| !m.is_empty())
             {
+                model_probed = true;
                 break;
             }
             thread::sleep(Duration::from_millis(25));
         }
+        assert!(
+            model_probed,
+            "Dahua camera identification did not populate model before deadline"
+        );
 
         (
             Self {
@@ -422,6 +428,7 @@ struct TalkbackPeer {
     local_addr: SocketAddr,
     control_channel: Option<ChannelId>,
     responses: VecDeque<proto::Response>,
+    two_way_audio_sources: HashSet<String>,
 }
 
 impl TalkbackPeer {
@@ -515,6 +522,7 @@ impl TalkbackPeer {
             local_addr,
             control_channel: None,
             responses: VecDeque::new(),
+            two_way_audio_sources: HashSet::new(),
         };
         let mut opened = 0_usize;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -544,9 +552,16 @@ impl TalkbackPeer {
                     if data.binary
                         && Some(data.id) == self.control_channel
                         && let Ok(env) = proto::ControlEnvelope::decode(data.data.as_slice())
-                        && let Some(proto::control_envelope::Message::Response(resp)) = env.message
                     {
-                        self.responses.push_back(resp);
+                        match env.message {
+                            Some(proto::control_envelope::Message::Response(resp)) => {
+                                self.responses.push_back(resp);
+                            }
+                            Some(proto::control_envelope::Message::Notification(notice)) => {
+                                self.record_notification(notice);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Output::Event(_) => {}
@@ -572,6 +587,48 @@ impl TalkbackPeer {
                 .unwrap();
         }
         opened
+    }
+
+    fn record_camera_capability(&mut self, camera: &proto::CameraInfo) {
+        if camera
+            .device_capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.two_way_audio)
+        {
+            self.two_way_audio_sources.insert(camera.source_id.clone());
+        } else {
+            self.two_way_audio_sources.remove(&camera.source_id);
+        }
+    }
+
+    fn record_notification(&mut self, notice: proto::Notification) {
+        match notice.event {
+            Some(proto::notification::Event::InitialCapabilities(caps)) => {
+                for camera in &caps.cameras {
+                    self.record_camera_capability(camera);
+                }
+            }
+            Some(proto::notification::Event::CameraUpdated(updated)) => {
+                if let Some(camera) = &updated.camera {
+                    self.record_camera_capability(camera);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn wait_for_two_way_audio(&mut self, source_id: &str) {
+        // Dahua capability probing runs after initial model identification; wait for the server
+        // to advertise two_way_audio before issuing TalkbackCommand::Start.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if self.two_way_audio_sources.contains(source_id) {
+                return;
+            }
+            self.step();
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting for two_way_audio capability on {source_id}");
     }
 
     fn send_talkback(
@@ -636,6 +693,7 @@ fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
     let (server, _fake, mcp) = TalkbackServer::start(DeviceProfile::ipc());
     let mut peer_a = TalkbackPeer::connect(&server.base_url());
     let mut peer_b = TalkbackPeer::connect(&server.base_url());
+    peer_a.wait_for_two_way_audio("127.0.0.1");
 
     let start_a = peer_a.send_talkback(
         1,
@@ -647,10 +705,10 @@ fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
             }),
         }),
     );
-    assert!(matches!(
-        start_a.result,
-        Some(proto::response::Result::Ok(_))
-    ));
+    assert!(
+        matches!(start_a.result, Some(proto::response::Result::Ok(_))),
+        "expected start_a ok, got {start_a:?}"
+    );
 
     // Busy second owner must be rejected cleanly.
     let busy_b = peer_b.send_talkback(
@@ -697,18 +755,18 @@ fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
             }),
         }),
     );
-    assert!(matches!(
-        start_b.result,
-        Some(proto::response::Result::Ok(_))
-    ));
+    assert!(
+        matches!(start_b.result, Some(proto::response::Result::Ok(_))),
+        "expected start_b ok, got {start_b:?}"
+    );
     let stop_b = peer_b.send_talkback(
         5,
         proto::talkback_command::Action::Stop(proto::StopTalkback {}),
     );
-    assert!(matches!(
-        stop_b.result,
-        Some(proto::response::Result::Ok(_))
-    ));
+    assert!(
+        matches!(stop_b.result, Some(proto::response::Result::Ok(_))),
+        "expected stop_b ok, got {stop_b:?}"
+    );
     peer_b.delete();
 
     // No mic audio or camera credentials may appear in server logs or recordings directory.
