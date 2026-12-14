@@ -815,25 +815,25 @@ export const logsDiagnosticsDemo = {
 				},
 				{
 					kind: 'fill',
-					atMs: 20_700,
+					atMs: 20_900,
 					beat: 'fill-report',
-					offsetMs: 2_600,
+					offsetMs: 2_900,
 					selector: 'dialog[open] label:has-text("Steps to reproduce") textarea',
 					value: 'Open Logs, filter target to rtsp, and pause tail.'
 				},
 				{
 					kind: 'fill',
-					atMs: 21_400,
+					atMs: 21_800,
 					beat: 'fill-report',
-					offsetMs: 3_200,
+					offsetMs: 3_800,
 					selector: 'dialog[open] label:has-text("Expected behavior") textarea',
 					value: 'Continuous RTP packets without sequence gaps.'
 				},
 				{
 					kind: 'fill',
-					atMs: 22_100,
+					atMs: 22_700,
 					beat: 'fill-report',
-					offsetMs: 3_800,
+					offsetMs: 4_700,
 					selector: 'dialog[open] label:has-text("Actual behavior") textarea',
 					value: 'WARN porch rtp gap 41022..41029 logged.'
 				},

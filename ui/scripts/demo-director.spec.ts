@@ -3,6 +3,7 @@ import type { DemoNarrationManifest } from '../src/lib/server/storybook/demo-nar
 import type { DemoAction, DemoMetadata } from '../src/lib/storybook/demo';
 import {
 	computeCameraFocusTransform,
+	computeRemainingStepWaitMs,
 	computeTypingDelaysMs,
 	easeInOutCubic,
 	invertCameraFocusBox,
@@ -44,6 +45,12 @@ describe('demo marketing director pure math and scheduling', () => {
 		}
 		// Punctuation adds a subtle pause compared to standard letters.
 		expect(delays[4]!).toBeGreaterThan(delays[0]!);
+	});
+
+	it('paces animation steps against wall clock without stacking transport latency', () => {
+		expect(computeRemainingStepWaitMs(1_000, 100, 1_040)).toBe(60);
+		expect(computeRemainingStepWaitMs(1_000, 100, 1_100)).toBe(0);
+		expect(computeRemainingStepWaitMs(1_000, 100, 1_145)).toBe(0);
 	});
 
 	it('computes viewport-clamped GPU focus camera transforms and inverts chained zoom boxes', () => {

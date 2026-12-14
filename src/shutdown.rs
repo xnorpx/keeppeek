@@ -4,7 +4,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct State {
@@ -49,11 +49,26 @@ impl Shutdown {
 
     /// Waits for cancellation or until the supplied duration elapses.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
-        let cancelled = self.0.cancelled.lock().unwrap();
-        if *cancelled {
-            return true;
+        let mut cancelled = self.0.cancelled.lock().unwrap();
+        if *cancelled || timeout.is_zero() {
+            return *cancelled;
         }
-        let (cancelled, _) = self.0.changed.wait_timeout(cancelled, timeout).unwrap();
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            cancelled = self
+                .0
+                .changed
+                .wait_while(cancelled, |cancelled| !*cancelled)
+                .unwrap();
+            return *cancelled;
+        };
+        // Loop until the deadline so spurious Condvar wakeups cannot cut backoff waits short.
+        while !*cancelled {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            (cancelled, _) = self.0.changed.wait_timeout(cancelled, remaining).unwrap();
+        }
         *cancelled
     }
 }
@@ -99,6 +114,14 @@ mod tests {
         shutdown.cancel();
         assert!(clone.is_cancelled());
         assert!(clone.wait_timeout(Duration::ZERO));
+    }
+
+    #[test]
+    fn wait_timeout_waits_full_duration_until_cancelled() {
+        let shutdown = Shutdown::new();
+        let started = std::time::Instant::now();
+        assert!(!shutdown.wait_timeout(Duration::from_millis(60)));
+        assert!(started.elapsed() >= Duration::from_millis(50));
     }
 
     #[test]

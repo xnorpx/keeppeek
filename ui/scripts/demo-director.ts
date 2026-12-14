@@ -49,6 +49,14 @@ export function easeInOutCubic(progress: number): number {
 	return clamped < 0.5 ? 4 * clamped * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
 }
 
+export function computeRemainingStepWaitMs(
+	startedAtMs: number,
+	targetElapsedMs: number,
+	nowMs: number
+): number {
+	return Math.max(0, startedAtMs + targetElapsedMs - nowMs);
+}
+
 export function sampleCubicBezierPath(
 	from: Point,
 	to: Point,
@@ -471,12 +479,18 @@ export function createDemoDirector(page: Page, viewport: DemoViewport): DemoDire
 		}
 		const steps = Math.max(6, Math.min(28, Math.round(durationMs / 16)));
 		const path = sampleCubicBezierPath(cursor, target, steps);
-		const stepDelayMs = durationMs / steps;
+		const startedAt = performance.now();
 		for (let index = 1; index < path.length; index += 1) {
 			const point = path[index]!;
 			await page.mouse.move(point.x, point.y);
 			await setOverlayCursor(page, point);
-			if (stepDelayMs >= 4) await page.waitForTimeout(stepDelayMs);
+			// Pace against wall clock so CDP roundtrips do not stack on top of durationMs.
+			const remainingMs = computeRemainingStepWaitMs(
+				startedAt,
+				(durationMs * index) / steps,
+				performance.now()
+			);
+			if (remainingMs >= 4) await page.waitForTimeout(remainingMs);
 		}
 		cursor = target;
 	};
@@ -517,9 +531,17 @@ export function createDemoDirector(page: Page, viewport: DemoViewport): DemoDire
 			await locator.click();
 			await locator.fill('');
 			const delays = computeTypingDelaysMs(value, charDelayMs);
+			const typingStartedAt = performance.now();
+			let targetElapsedMs = 0;
 			for (let index = 0; index < value.length; index += 1) {
 				await page.keyboard.type(value[index]!, { delay: 0 });
-				await page.waitForTimeout(delays[index]!);
+				targetElapsedMs += delays[index]!;
+				const remainingMs = computeRemainingStepWaitMs(
+					typingStartedAt,
+					targetElapsedMs,
+					performance.now()
+				);
+				if (remainingMs >= 4) await page.waitForTimeout(remainingMs);
 			}
 		},
 		focusCamera,
@@ -538,6 +560,7 @@ export function createDemoDirector(page: Page, viewport: DemoViewport): DemoDire
 			await moveCursorTo(center.x, center.y, 200);
 			await triggerOverlayRipple(page, center);
 			await page.mouse.down();
+			const dragStartedAt = performance.now();
 			for (let step = 1; step <= steps; step += 1) {
 				const point = {
 					x: center.x + (deltaX * step) / steps,
@@ -545,7 +568,12 @@ export function createDemoDirector(page: Page, viewport: DemoViewport): DemoDire
 				};
 				await page.mouse.move(point.x, point.y);
 				await setOverlayCursor(page, point);
-				await page.waitForTimeout(durationMs / steps);
+				const remainingMs = computeRemainingStepWaitMs(
+					dragStartedAt,
+					(durationMs * step) / steps,
+					performance.now()
+				);
+				if (remainingMs >= 4) await page.waitForTimeout(remainingMs);
 			}
 			cursor = { x: center.x + deltaX, y: center.y + deltaY };
 			if (holdAfterMs) await page.waitForTimeout(holdAfterMs);
