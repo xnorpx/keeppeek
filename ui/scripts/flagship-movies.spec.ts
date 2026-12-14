@@ -507,7 +507,10 @@ describe('book/src/demo-videos.md showcase gallery integrity', () => {
 		const gallery = await readFile(resolve(repoRoot, 'book/src/demo-videos.md'), 'utf8');
 		const baseUrl = 'https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets';
 
-		expect(gallery).toContain('## Flagship marketing movies');
+		expect(gallery).toContain('## Featured videos');
+		expect(gallery).not.toContain('Audio-paced 1080p');
+		expect(gallery).not.toContain('Storybook interactive');
+		expect(gallery).not.toContain('intentionally omit embedded UI walkthroughs');
 		expect(gallery).toContain('1.0x` to `8.0x');
 		expect(gallery).not.toContain('1.0x` to `4.0x');
 		expect(gallery).toContain('intel-iot-devkit/sample-videos');
