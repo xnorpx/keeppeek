@@ -230,7 +230,6 @@ cat ./debug-out/traces.jsonl
    - Start the supervised host once with `--allow-local`:
      - CLI supervisor: `keeppeek-supervisor run --root <dev-supervisor-root> --config <path/to/config.toml> --allow-local --probation-ms 500`
      - Windows service: pass `--allow-local` via Windows SCM `binPath` arguments (per `docs/windows-service.md`, e.g. `keeppeek-service.exe --allow-local` in the service `binPath`)
-     - KeepPeek Desktop dev mode: `keeppeek-desktop --manage-local-server --allow-local`
    - Connect your MCP client directly to stateless `POST /mcp` (`http://127.0.0.1:8081/mcp` or HTTPS reverse proxy). On Windows, prefer `POST /mcp` over running `target/debug/keeppeek.exe mcp` directly so Cargo can relink without file locks.
    - Rebuild and swap the live child in one command:
 

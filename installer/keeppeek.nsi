@@ -118,25 +118,6 @@ Section "-StopServiceBeforeUpgrade"
   Call StopServiceBeforeUpgrade
 SectionEnd
 
-Section "KeepPeek Desktop" SecDesktop
-  SetOutPath "$INSTDIR"
-  !insertmacro InstallBinary "keeppeek-desktop.exe" "${BUILD_DIR}\keeppeek-desktop.exe"
-
-  SetShellVarContext all
-  CreateDirectory "${START_MENU_DIR}"
-  CreateShortCut "${START_MENU_DIR}\KeepPeek Desktop.lnk" "$INSTDIR\keeppeek-desktop.exe"
-
-  ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  ${If} $0 == ""
-    ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  ${EndIf}
-  ${If} $0 == ""
-    IfSilent webview_missing_silent
-    MessageBox MB_ICONEXCLAMATION "Microsoft Edge WebView2 Runtime was not detected. Install the Evergreen WebView2 Runtime before launching KeepPeek Desktop."
-webview_missing_silent:
-  ${EndIf}
-SectionEnd
-
 Section "KeepPeek Server with TUI" SecServer
   SetOutPath "$INSTDIR"
   !insertmacro InstallBinary "keeppeek.exe" "${BUILD_DIR}\keeppeek.exe"
@@ -159,16 +140,8 @@ Section "-UninstallSupport"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 !endif
 
-  ${If} ${SectionIsSelected} ${SecDesktop}
-    SetShellVarContext all
-    CreateDirectory "${START_MENU_DIR}"
-    CreateShortCut "${START_MENU_DIR}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\uninstall.exe"
-  ${EndIf}
-
   StrCpy $0 "$INSTDIR\uninstall.exe"
-  ${If} ${FileExists} "$INSTDIR\keeppeek-desktop.exe"
-    StrCpy $0 "$INSTDIR\keeppeek-desktop.exe"
-  ${ElseIf} ${FileExists} "$INSTDIR\keeppeek.exe"
+  ${If} ${FileExists} "$INSTDIR\keeppeek.exe"
     StrCpy $0 "$INSTDIR\keeppeek.exe"
   ${ElseIf} ${FileExists} "$INSTDIR\keeppeek-service.exe"
     StrCpy $0 "$INSTDIR\keeppeek-service.exe"
@@ -185,7 +158,6 @@ Section "-UninstallSupport"
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Install the native KeepPeek Desktop UI (keeppeek-desktop.exe) and Start Menu shortcut."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "Install the interactive KeepPeek Server with TUI (keeppeek.exe) and supervisor CLI (keeppeek-supervisor.exe)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecService} "Install keeppeek-service.exe, keeppeek.exe, and keeppeek-supervisor.exe, and configure KeepPeekService in the Windows Service Control Manager."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -277,10 +249,9 @@ Function StopServiceBeforeUpgrade
 FunctionEnd
 
 Function ComponentsPageLeave
-  ${IfNot} ${SectionIsSelected} ${SecDesktop}
-  ${AndIfNot} ${SectionIsSelected} ${SecServer}
+  ${IfNot} ${SectionIsSelected} ${SecServer}
   ${AndIfNot} ${SectionIsSelected} ${SecService}
-    MessageBox MB_ICONEXCLAMATION "Select at least one component to install (KeepPeek Desktop, KeepPeek Server with TUI, or KeepPeek Windows Service)."
+    MessageBox MB_ICONEXCLAMATION "Select at least one component to install (KeepPeek Server with TUI or KeepPeek Windows Service)."
     Abort
   ${EndIf}
 FunctionEnd
@@ -300,7 +271,6 @@ Function .onInit
 
   SetRegView 64
 
-  !insertmacro ApplySectionOption ${SecDesktop} "/DESKTOP" "/NO_DESKTOP"
   !insertmacro ApplySectionOption ${SecServer} "/SERVER" "/NO_SERVER"
 
   StrCpy $2 "0"
@@ -324,8 +294,7 @@ Function .onInit
   ${EndIf}
 
   IfSilent 0 init_done
-    ${IfNot} ${SectionIsSelected} ${SecDesktop}
-    ${AndIfNot} ${SectionIsSelected} ${SecServer}
+    ${IfNot} ${SectionIsSelected} ${SecServer}
     ${AndIfNot} ${SectionIsSelected} ${SecService}
       SetErrorLevel 2
       Abort

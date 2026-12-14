@@ -123,7 +123,6 @@ Configure opt-in OIDC providers or identity-aware proxies under **Settings → A
 - **Cookies and tokens:** Browser cookies are `Secure`, `HttpOnly`, host-only, and bound to a single allowed origin. Provider tokens never reach the web UI. Restarting KeepPeek invalidates all external browser sessions.
 - **Secrets:** Provider secrets remain `{secret:KEY}` references into `secrets.toml`.
 - **Anti-lockout guard:** Any change or configuration ZIP restore that alters or removes the last usable remote Administrator path requires fresh verification against the exact proposed candidate and explicit confirmation on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.
-- **Desktop client note:** Cross-origin OIDC login and popup-based admin proof require a standard browser; see [Desktop application](./desktop-app.md).
 
 See [External authentication configuration](./configuration-reference.md#external-authentication-configuration) for TOML fields and [Operate external authentication](https://github.com/xnorpx/keeppeek/blob/main/docs/external-authentication-operations.md) for reverse-proxy header sanitation, mixed-mode migration deadlines, and troubleshooting.
 

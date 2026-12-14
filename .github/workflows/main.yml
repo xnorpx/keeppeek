@@ -190,9 +190,8 @@ jobs:
           $expectedServicePathName = "`"$installDirectory\keeppeek-service.exe`""
           $serviceName = 'KeepPeekService'
           $installer = $env:INSTALLER
-          $desktopShortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\KeepPeek\KeepPeek Desktop.lnk'
           try {
-            $zeroProcess = Start-Process -FilePath $installer -ArgumentList @('/S', '/NO_DESKTOP', '/NO_SERVER', '/NO_SERVICE', "/D=$zeroDirectory") -PassThru -Wait
+            $zeroProcess = Start-Process -FilePath $installer -ArgumentList @('/S', '/NO_SERVER', '/NO_SERVICE', "/D=$zeroDirectory") -PassThru -Wait
             if ($zeroProcess.ExitCode -eq 0) {
               throw 'Installer must fail when zero components are selected'
             }
@@ -205,19 +204,10 @@ jobs:
               throw "Unable to install KeepPeek (exit $($process.ExitCode))"
             }
 
-            foreach ($binary in 'keeppeek.exe', 'keeppeek-service.exe', 'keeppeek-supervisor.exe', 'keeppeek-desktop.exe', 'uninstall.exe') {
+            foreach ($binary in 'keeppeek.exe', 'keeppeek-service.exe', 'keeppeek-supervisor.exe', 'uninstall.exe') {
               if (-not (Test-Path (Join-Path $installDirectory $binary))) {
                 throw "$binary was not installed"
               }
-            }
-
-            if (-not (Test-Path $desktopShortcut)) {
-              throw "KeepPeek Desktop Start Menu shortcut was not installed at $desktopShortcut"
-            }
-
-            & (Join-Path $installDirectory 'keeppeek-desktop.exe') --help
-            if ($LASTEXITCODE -ne 0) {
-              throw 'Installed keeppeek-desktop.exe --help failed'
             }
 
             & (Join-Path $installDirectory 'keeppeek-supervisor.exe') --help
@@ -236,7 +226,7 @@ jobs:
               throw "Unable to reinstall KeepPeek (exit $($process.ExitCode)). Service state:`n$serviceState"
             }
 
-            foreach ($binary in 'keeppeek.exe', 'keeppeek-service.exe', 'keeppeek-supervisor.exe', 'keeppeek-desktop.exe', 'uninstall.exe') {
+            foreach ($binary in 'keeppeek.exe', 'keeppeek-service.exe', 'keeppeek-supervisor.exe', 'uninstall.exe') {
               if (-not (Test-Path (Join-Path $installDirectory $binary))) {
                 throw "$binary was missing after reinstall"
               }
@@ -260,7 +250,6 @@ jobs:
                   'keeppeek.exe',
                   'keeppeek-service.exe',
                   'keeppeek-supervisor.exe',
-                  'keeppeek-desktop.exe',
                   'uninstall.exe'
                 ) | Where-Object { Test-Path (Join-Path $installDirectory $_) }
               )
@@ -268,9 +257,8 @@ jobs:
               $queryExit = $LASTEXITCODE
               $global:LASTEXITCODE = 0
               $servicePresent = $queryExit -ne 1060
-              $shortcutPresent = Test-Path $desktopShortcut
               $dirPresent = Test-Path $installDirectory
-              if ($remaining.Count -eq 0 -and -not $servicePresent -and -not $shortcutPresent -and -not $dirPresent) {
+              if ($remaining.Count -eq 0 -and -not $servicePresent -and -not $dirPresent) {
                 if ($null -eq (Get-CimInstance Win32_Service -Filter "Name='$serviceName'")) {
                   $uninstalled = $true
                   break
@@ -287,8 +275,8 @@ jobs:
                 '<removed>'
               }
               throw (
-                "Uninstall did not remove KeepPeek binaries, shortcut, directory, and service within 120 seconds " +
-                "(remaining=[$($remaining -join ', ')], entries=[$leftoverEntries], shortcutPresent=$shortcutPresent, " +
+                "Uninstall did not remove KeepPeek binaries, directory, and service within 120 seconds " +
+                "(remaining=[$($remaining -join ', ')], entries=[$leftoverEntries], " +
                 "dirPresent=$dirPresent, servicePresent=$servicePresent). Service state:`n$serviceState"
               )
             }

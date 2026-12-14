@@ -214,7 +214,6 @@ try {
         'keeppeek.exe'            = $fixtures.Primary
         'keeppeek-service.exe'    = $fixtures.Primary
         'keeppeek-supervisor.exe' = $fixtures.SameSigner
-        'keeppeek-desktop.exe'    = $fixtures.Primary
     }
     foreach ($name in $inputMap.Keys) {
         Copy-Item -LiteralPath $inputMap[$name] -Destination (Join-Path $signedDir $name)

@@ -39,7 +39,7 @@ MP4 files with zero video transcoding.
 ## Documentation & Resources
 
 - **[The KeepPeek Book](https://xnorpx.github.io/keeppeek/)** — Installation (Linux, Docker, macOS,
-  Windows, Desktop), 60-second public demo tryout, live wall, Keep timelines, Apple HomeKit (HAP),
+  Windows), browser H.265 setup, 60-second public demo tryout, live wall, Keep timelines, Apple HomeKit (HAP),
   Home Assistant, MCP agent setup, external AI, and full configuration reference.
 - **[KeepPeek Wiki](https://github.com/xnorpx/keeppeek/wiki)** — Mirrored book and engineering
   guides.

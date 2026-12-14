@@ -1,4 +1,4 @@
-//! Live runtime IPC primitives shared across CLI, Windows SCM service, and Desktop hosts.
+//! Live runtime IPC primitives shared across CLI and Windows SCM service hosts.
 //!
 //! All live supervisor coordination lives under `<supervisor_root>/runtime/`:
 //! - `supervisor.lock`: exclusive OS file lock held for [`crate::supervisor::SupervisorHandle`]'s lifetime.

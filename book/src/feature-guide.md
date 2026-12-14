@@ -25,7 +25,7 @@ Desktop navigation uses the left rail (**Dashboard**, **Viewer**, **Keep**, **Ev
 | **Logs**                  | `/settings/logs`                   | Admin                             | Stream live server and browser logs, update the active server capture filter, download scrubbed diagnostics, or open **Report bug**.                                                                     | [Reporting bugs](./reporting-bugs.md)                                                                   |
 | **First run**             | `/setup`                           | Admin (local)                     | Verify local storage writability, claim the initial Administrator access key, and launch camera setup.                                                                                                   | [Get started](./get-started.md)                                                                         |
 
-Two additional operator interfaces connect to the same server: **KeepPeek Desktop** (`keeppeek-desktop`, a Tauri window for Windows and macOS; see [Desktop application](./desktop-app.md)) and the foreground terminal health dashboard (TUI; see [Get started](./get-started.md) and [Camera and stream health](./camera-health.md)).
+An additional operator interface connects directly to interactive terminal runs: the foreground terminal health dashboard (TUI; see [Get started](./get-started.md) and [Camera and stream health](./camera-health.md)).
 
 Camera, Keep, and Event links carry identity and timestamp query parameters. Keep those query parameters when sharing an internal deep link, and note that a deep link never grants the recipient camera permissions; use `/share` for external clip review.
 

@@ -300,7 +300,6 @@ $expectedInputs = @{
     'keeppeek.exe'            = Join-Path $SignedBinariesDir 'keeppeek.exe'
     'keeppeek-service.exe'    = Join-Path $SignedBinariesDir 'keeppeek-service.exe'
     'keeppeek-supervisor.exe' = Join-Path $SignedBinariesDir 'keeppeek-supervisor.exe'
-    'keeppeek-desktop.exe'    = Join-Path $SignedBinariesDir 'keeppeek-desktop.exe'
     'uninstall.exe'           = $SignedUninstallerPath
 }
 

@@ -8,15 +8,24 @@ Install KeepPeek on Linux, macOS, or Windows, verify your local recording storag
 
 Select a host with enough disk capacity for your camera bitrates and retention policy. KeepPeek records and streams camera media without transcoding, so viewing browsers must support the camera's codec. Download builds and checksums from the [releases page](https://github.com/xnorpx/keeppeek/releases) and record the version and `.sha256` digest.
 
-| Platform | Package / artifact                                                   | Architectures        | Runtime / service                                                          | Default config & secrets directory            |
-| -------- | -------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------- | --------------------------------------------- |
-| Docker   | `ghcr.io/xnorpx/keeppeek:<tag>`                                      | `amd64`, `arm64`     | Non-root UID `65532`, port `8081`                                          | `/config/keeppeek/`                           |
-| Linux    | `keeppeek-<version>-linux-<arch>.tar.gz`                             | `x86_64`, `aarch64`  | Foreground `keeppeek` binary                                               | `${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/` |
-| macOS    | `keeppeek-<version>-macos-aarch64.dmg`                               | `aarch64`            | `KeepPeek.app` + `com.keeppeek` LaunchAgent                                | `~/Library/Application Support/keeppeek/`     |
-| Windows  | `keeppeek-<version>-windows-<arch>-installer.exe`, standalone `.exe` | `x86_64`, `aarch64`  | `keeppeek.exe` or `KeepPeekService` (SCM)                                  | `%APPDATA%\keeppeek\`                         |
-| Desktop  | Windows unified installer / `.exe`; macOS desktop `.dmg`             | Win x64/arm64, macOS | Native Tauri client (connect-only default; opt-in `--manage-local-server`) | Reads/writes `[desktop]` in `config.toml`     |
+| Platform | Package / artifact                                                   | Architectures       | Runtime / service                           | Default config & secrets directory            |
+| -------- | -------------------------------------------------------------------- | ------------------- | ------------------------------------------- | --------------------------------------------- |
+| Docker   | `ghcr.io/xnorpx/keeppeek:<tag>`                                      | `amd64`, `arm64`    | Non-root UID `65532`, port `8081`           | `/config/keeppeek/`                           |
+| Linux    | `keeppeek-<version>-linux-<arch>.tar.gz`                             | `x86_64`, `aarch64` | Foreground `keeppeek` binary                | `${XDG_CONFIG_HOME:-$HOME/.config}/keeppeek/` |
+| macOS    | `keeppeek-<version>-macos-aarch64.dmg`                               | `aarch64`           | `KeepPeek.app` + `com.keeppeek` LaunchAgent | `~/Library/Application Support/keeppeek/`     |
+| Windows  | `keeppeek-<version>-windows-<arch>-installer.exe`, standalone `.exe` | `x86_64`, `aarch64` | `keeppeek.exe` or `KeepPeekService` (SCM)   | `%APPDATA%\keeppeek\`                         |
 
-On Windows and macOS, you can optionally install [KeepPeek Desktop](./desktop-app.md) to open an existing local or remote KeepPeek server in a dedicated window, or opt into managed local server supervision.
+### Browser requirements and H.265 (HEVC) playback
+
+KeepPeek records and streams camera video without transcoding. Any modern browser plays **H.264** streams directly.
+
+If you have cameras that stream **H.265 (HEVC)**, you must use **Google Chrome** and make sure H.265 hardware decoding is enabled in Chrome (Microsoft Edge does not support live H.265 over WebRTC on Windows, and Firefox does not support live H.265 WebRTC):
+
+- **macOS:** Works automatically in Google Chrome via Apple VideoToolbox—no extra codecs or browser flags are required.
+- **Windows:** Requires a GPU with hardware HEVC decode and Microsoft's [HEVC Video Extensions](https://apps.microsoft.com/detail/9nmzlz57r3t7) (or the OEM [HEVC Video Extensions from Device Manufacturer](https://apps.microsoft.com/detail/9n4wgh0z6vhq) package) installed so Chrome can expose hardware H.265 decoding. Confirm **Use graphics acceleration when available** is enabled in Chrome settings and check `chrome://gpu` under **Video Acceleration Information** for **HEVC** decode support.
+- **Linux:** Requires working VA-API GPU drivers (with `vainfo` reporting `VAProfileHEVCMain`) and enabling hardware video acceleration in Chrome. Follow the [Arch Wiki Chromium Hardware video acceleration guide](https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration) and the [Chromium VA-API documentation](https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/vaapi.md), then verify HEVC decode support in `chrome://gpu`.
+
+Keep an H.264 substream configured on H.265 cameras if you also need live playback in non-Chrome browsers.
 
 > **Security default:** Clients on private and local networks receive **Administrator** access without signing in. Review [Authentication and access control](./authentication.md) before exposing port `8081` beyond trusted devices.
 
@@ -64,11 +73,11 @@ Official macOS DMGs are signed with Developer ID and notarized when the release 
 
 Official Windows releases publish Authenticode-signed, RFC 3161 timestamped `x86_64` and `aarch64` executables (including embedded `uninstall.exe` inside the unified installer), with a matching `.sha256` file for every downloadable release asset:
 
-- **Unified installer:** `keeppeek-<version>-windows-<arch>-installer.exe` — select at least one of **KeepPeek Desktop** (`keeppeek-desktop.exe`), **KeepPeek Server with TUI** (`keeppeek.exe` + `keeppeek-supervisor.exe`), and **KeepPeek Windows Service** (`keeppeek-service.exe` + `keeppeek.exe` + `keeppeek-supervisor.exe` / `KeepPeekService`).
-- **Standalone assets:** `keeppeek-<version>-windows-<arch>.exe`, `keeppeek-service-<version>-windows-<arch>.exe`, `keeppeek-supervisor-<version>-windows-<arch>.exe`, `keeppeek-desktop-<version>-windows-<arch>.exe`, and server archive `keeppeek-<version>-windows-<arch>.zip`.
+- **Unified installer:** `keeppeek-<version>-windows-<arch>-installer.exe` — select at least one of **KeepPeek Server with TUI** (`keeppeek.exe` + `keeppeek-supervisor.exe`) and **KeepPeek Windows Service** (`keeppeek-service.exe` + `keeppeek.exe` + `keeppeek-supervisor.exe` / `KeepPeekService`).
+- **Standalone assets:** `keeppeek-<version>-windows-<arch>.exe`, `keeppeek-service-<version>-windows-<arch>.exe`, `keeppeek-supervisor-<version>-windows-<arch>.exe`, and server archive `keeppeek-<version>-windows-<arch>.zip`.
 
 1. Download the unified installer for your host architecture and verify its `.sha256` hash and Authenticode signature (`Get-AuthenticodeSignature`).
-2. Run the installer and select your desired components. For silent installs, combine `/S` with `/DESKTOP`, `/SERVER`, `/SERVICE`, `/NO_DESKTOP`, `/NO_SERVER`, or `/NO_SERVICE` (at least one component must remain enabled, or the installer exits with status `2`).
+2. Run the installer and select your desired components. For silent installs, combine `/S` with `/SERVER`, `/SERVICE`, `/NO_SERVER`, or `/NO_SERVICE` (at least one component must remain enabled, or the installer exits with status `2`).
 3. Open `http://localhost:8081` after startup.
 
 Inspect the Windows service from PowerShell:

@@ -1,9 +1,9 @@
-//! Embeddable parent supervisor controller shared by CLI, SCM service, and Tauri hosts.
+//! Embeddable parent supervisor controller shared by CLI and Windows SCM service hosts.
 //!
 //! Each enabled component (`keeppeek` core and optional `keeppeek-vision`) runs
 //! on its own independent worker thread so Vision crashes, restarts, or upgrades
 //! never interrupt core NVR recording. Live status and external control requests
-//! are coordinated through `<root>/runtime/` so all three hosts support atomic
+//! are coordinated through `<root>/runtime/` so both hosts support atomic
 //! `apply` and `--wait` workflows identically.
 
 use std::collections::VecDeque;

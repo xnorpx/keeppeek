@@ -12,7 +12,6 @@ export const selectedDocs = [
 	'configuration-management',
 	'dahua-cgi',
 	'demo-video-publishing',
-	'desktop-app',
 	'event-forwarder',
 	'event-loop-runtime',
 	'event-presentation',

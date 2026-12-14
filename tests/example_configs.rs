@@ -236,7 +236,6 @@ fn validate_staged_with_keeppeek(staged_config: &Path, expected_secret_count: us
         .direct_card
         .validate()
         .context("validate [direct_card]")?;
-    config.desktop.validate().context("validate [desktop]")?;
     config.mcp.validate().context("validate [mcp]")?;
     config.homekit.validate().context("validate [homekit]")?;
     config
