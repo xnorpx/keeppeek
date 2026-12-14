@@ -85,6 +85,20 @@ export function evaluatePublicDemoReachability(
 	);
 }
 
+// External internet RTSP feeds can throttle or drop transiently while other demo feeds stay live.
+export function isTransientPublicCameraConsoleError(
+	message: string,
+	mode: PublicDemoModeDecision['mode'],
+	publicCameraIps: ReadonlySet<string>
+): boolean {
+	if (mode !== 'live-public-streams') return false;
+	const match =
+		/Unable to configure shared live view Error: Camera ([^\s]+) has no live source session\./.exec(
+			message
+		);
+	return match !== null && publicCameraIps.has(match[1]);
+}
+
 const publicDemoWizardScript = [
 	'[[beat:open-wizard]] Want to test KeepPeek right now before touching your own cameras? Open the Add Camera wizard — you get both full local setup and a one-click live demo pack.',
 	'[[beat:tour-local-wizard]] For your own gear, KeepPeek can scan your subnet, match models against its built-in camera database, or take any RTSP URL directly — and it always verifies live video and keyframes before writing your config.',

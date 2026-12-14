@@ -9,6 +9,9 @@ on:
         type: string
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'assets/**'
 
 permissions:
   contents: read
@@ -79,10 +82,10 @@ jobs:
             src/lib/server/storybook/video-publish.spec.ts
           bun test scripts/demo-director.spec.ts scripts/flagship-movies.spec.ts scripts/workflow-security.spec.ts
 
-      - name: Record story demos
+      - name: Record fixed-timing real-server demos
         env:
           KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: bun run demo:render
+        run: bun run demo:render:camera-lifecycle && bun run demo:render:nine-camera
 
       - name: Sign in to Azure
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
@@ -115,7 +118,7 @@ jobs:
           echo "::add-mask::$AZURE_SPEECH_AUTH_TOKEN"
           echo "::add-mask::aad#${AZURE_SPEECH_RESOURCE_ID}#${AZURE_SPEECH_AUTH_TOKEN}"
           export AZURE_SPEECH_REGION AZURE_SPEECH_RESOURCE_ID AZURE_SPEECH_AUTH_TOKEN
-          bun run demo:narrate:all
+          bun run demo:narrate:all -- --seed-continuous
           unset AZURE_SPEECH_AUTH_TOKEN
 
       - name: Prepare hosted manifest
