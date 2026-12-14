@@ -1,19 +1,6 @@
 # Demo videos
 
-Audio-paced 1080p H.264/AAC product movies and chapter walkthroughs covering KeepPeek's real-server
-workflows and interactive browser controls. Every video uses natural spoken narration, phrase-wrapped
-English WebVTT captions, and a crisp poster frame, and is embedded directly in its matching book
-chapter.
-
-These are recorded demonstrations, not a live preview of the current build. Check the
-[published manifest](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/manifest.json)
-for the source commit, generation timestamp, content hashes, poster URLs, and scenario metadata for
-every asset.
-
-## Flagship marketing movies
-
-Start with KeepPeek's three flagship end-to-end showcases before diving into individual chapter
-walkthroughs:
+## Featured videos
 
 ### KeepPeek — Own Your Cameras
 
@@ -61,39 +48,33 @@ jump from `/events` straight into `/keep` at the exact UTC moment, and stop the 
 
 ## Video index
 
-| Video                                                                                                                                 | Chapter                                                                                               | Recorder                  | Asset ID                               |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------- |
-| [KeepPeek — Own Your Cameras](#keeppeek--own-your-cameras)                                                                            | [Introduction](./introduction.md)                                                                     | Multi-scene flagship      | `overview.desktop.keeppeek-tour`       |
-| [Try KeepPeek in 60 Seconds: Public RTSP Streams & Camera Wizard](#try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard)     | [Get started](./get-started.md), [Camera controls](./camera-controls.md)                              | Real server + public RTSP | `cameras.desktop.public-demo-wizard`   |
-| [Plug In Your Own AI: Simple Python Detection Service & WebRTC PTZ](#plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz) | [External analysis](./external-analysis.md)                                                           | Real server + Python AI   | `events.desktop.python-ai-detection`   |
-| [Complete first-run setup](#complete-first-run-setup)                                                                                 | [Get started](./get-started.md)                                                                       | Storybook interactive     | `setup.desktop.first-run`              |
-| [Add a verified camera](#add-a-verified-camera)                                                                                       | [Get started](./get-started.md)                                                                       | Real server + RTSP        | `cameras.desktop.add-wizard`           |
-| [Set up a camera with catalog context](#set-up-a-camera-with-catalog-context)                                                         | [Camera controls](./camera-controls.md)                                                               | Storybook interactive     | `cameras.desktop.catalog-guided-setup` |
-| [Manage credentials, camera grants, and sessions](#manage-credentials-camera-grants-and-sessions)                                     | [Authentication](./authentication.md)                                                                 | Storybook interactive     | `settings.desktop.access`              |
-| [Operate PTZ, motion detection, and Talk](#operate-ptz-motion-detection-and-talk)                                                     | [Camera controls](./camera-controls.md)                                                               | Storybook interactive     | `camera.desktop.details-ptz`           |
-| [Add nine cameras and watch the live wall](#add-nine-cameras-and-watch-the-live-wall)                                                 | [Introduction](./introduction.md), [Live wall](./live-wall.md)                                        | Real server + 9 RTSP      | `peek.desktop.live-wall`               |
-| [Edit dashboard layouts, wall display, and audience scope](#edit-dashboard-layouts-wall-display-and-audience-scope)                   | [Live wall](./live-wall.md)                                                                           | Storybook interactive     | `peek.desktop.layout-editor`           |
-| [Review what just happened](#review-what-just-happened)                                                                               | [Feature guide](./feature-guide.md)                                                                   | Storybook interactive     | `peek.desktop.history-keep`            |
-| [Inspect details with digital zoom and pan](#inspect-details-with-digital-zoom-and-pan)                                               | [Digital zoom and pan](./digital-zoom.md)                                                             | Storybook interactive     | `viewer.desktop.digital-zoom`          |
-| [Review recorded footage and export evidence in Keep](#review-recorded-footage-and-export-evidence-in-keep)                           | [Recording and evidence](./recording-and-evidence.md)                                                 | Storybook interactive     | `keep.desktop.timeline-export`         |
-| [Filter events, inspect detail evidence, and review Activity](#filter-events-inspect-detail-evidence-and-review-activity)             | [Events and activity analytics](./events-and-activity.md), [Native events](./native-camera-events.md) | Storybook interactive     | `events.desktop.search-review`         |
-| [Configure, issue, preview, and revoke a guest review link](#configure-issue-preview-and-revoke-a-guest-review-link)                  | [Guest review links](./guest-review.md)                                                               | Storybook interactive     | `share.desktop.guest-review`           |
-| [Triage fleet health and diagnose a camera](#triage-fleet-health-and-diagnose-a-camera)                                               | [Camera and stream health](./camera-health.md)                                                        | Storybook interactive     | `health.desktop.triage-diagnosis`      |
-| [Manage camera templates and bulk fleet changes](#manage-camera-templates-and-bulk-fleet-changes)                                     | [Visual configuration management](./configuration-management.md)                                      | Storybook interactive     | `cameras.desktop.fleet-config`         |
-| [Export, stage, and validate a configuration ZIP](#export-stage-and-validate-a-configuration-zip)                                     | [Export and import](./configuration-export-import.md), [Backup and restore](./backup-and-restore.md)  | Storybook interactive     | `settings.desktop.config-zip`          |
-| [Preview recording deletion and reconcile catalog drift](#preview-recording-deletion-and-reconcile-catalog-drift)                     | [Recording maintenance](./recording-maintenance.md)                                                   | Storybook interactive     | `recordings.desktop.maintenance`       |
-| [Configure notification rules, mobile push, and MQTT 5](#configure-notification-rules-mobile-push-and-mqtt-5)                         | [Notifications and integrations](./notifications-and-integrations.md)                                 | Storybook interactive     | `settings.desktop.notifications-mqtt`  |
-| [Configure the direct Home Assistant Lovelace card](#configure-the-direct-home-assistant-lovelace-card)                               | [Home Assistant card](./home-assistant.md)                                                            | Storybook interactive     | `home-assistant.desktop.card`          |
-| [Apple HomeKit (HAP) in 3 simple steps](#apple-homekit-hap-in-3-simple-steps)                                                         | [Apple HomeKit camera export](./homekit.md)                                                           | Storybook interactive     | `integrations.desktop.homekit`         |
-| [Enable and manage the MCP server](#enable-and-manage-the-mcp-server)                                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.mcp`             |
-| [Set up KeepPeek with an AI agent and MCP](#set-up-keeppeek-with-an-ai-agent-and-mcp)                                                 | [MCP server and LLM configuration](./mcp.md)                                                          | Storybook interactive     | `integrations.desktop.agent-mcp-setup` |
-| [Inspect appearance, live logs, diagnostics, and bug reports](#inspect-appearance-live-logs-diagnostics-and-bug-reports)              | [Reporting bugs](./reporting-bugs.md)                                                                 | Storybook interactive     | `settings.desktop.logs-diagnostics`    |
-
-Pure reference, policy, architecture, hardware-specific protocol, and storage chapters
-(`tapo.md`, `battery-cameras-and-push-ingest.md`, `configuration-reference.md`,
-`upgrades-and-migrations.md`, `storage.md`, `recording-archive-recovery.md`, `groups.md`, `how-it-works.md`,
-`users-and-design-choices.md`, `release-readiness.md`, `open-source-and-licensing.md`, and
-`contributing.md`) intentionally omit embedded UI walkthroughs.
+| Video                                                                                                                                 | Chapter                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [KeepPeek — Own Your Cameras](#keeppeek--own-your-cameras)                                                                            | [Introduction](./introduction.md)                                                                     |
+| [Try KeepPeek in 60 Seconds: Public RTSP Streams & Camera Wizard](#try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard)     | [Get started](./get-started.md), [Camera controls](./camera-controls.md)                              |
+| [Plug In Your Own AI: Simple Python Detection Service & WebRTC PTZ](#plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz) | [External analysis](./external-analysis.md)                                                           |
+| [Complete first-run setup](#complete-first-run-setup)                                                                                 | [Get started](./get-started.md)                                                                       |
+| [Add a verified camera](#add-a-verified-camera)                                                                                       | [Get started](./get-started.md)                                                                       |
+| [Set up a camera with catalog context](#set-up-a-camera-with-catalog-context)                                                         | [Camera controls](./camera-controls.md)                                                               |
+| [Manage credentials, camera grants, and sessions](#manage-credentials-camera-grants-and-sessions)                                     | [Authentication](./authentication.md)                                                                 |
+| [Operate PTZ, motion detection, and Talk](#operate-ptz-motion-detection-and-talk)                                                     | [Camera controls](./camera-controls.md)                                                               |
+| [Add nine cameras and watch the live wall](#add-nine-cameras-and-watch-the-live-wall)                                                 | [Introduction](./introduction.md), [Live wall](./live-wall.md)                                        |
+| [Edit dashboard layouts, wall display, and audience scope](#edit-dashboard-layouts-wall-display-and-audience-scope)                   | [Live wall](./live-wall.md)                                                                           |
+| [Review what just happened](#review-what-just-happened)                                                                               | [Feature guide](./feature-guide.md)                                                                   |
+| [Inspect details with digital zoom and pan](#inspect-details-with-digital-zoom-and-pan)                                               | [Digital zoom and pan](./digital-zoom.md)                                                             |
+| [Review recorded footage and export evidence in Keep](#review-recorded-footage-and-export-evidence-in-keep)                           | [Recording and evidence](./recording-and-evidence.md)                                                 |
+| [Filter events, inspect detail evidence, and review Activity](#filter-events-inspect-detail-evidence-and-review-activity)             | [Events and activity analytics](./events-and-activity.md), [Native events](./native-camera-events.md) |
+| [Configure, issue, preview, and revoke a guest review link](#configure-issue-preview-and-revoke-a-guest-review-link)                  | [Guest review links](./guest-review.md)                                                               |
+| [Triage fleet health and diagnose a camera](#triage-fleet-health-and-diagnose-a-camera)                                               | [Camera and stream health](./camera-health.md)                                                        |
+| [Manage camera templates and bulk fleet changes](#manage-camera-templates-and-bulk-fleet-changes)                                     | [Visual configuration management](./configuration-management.md)                                      |
+| [Export, stage, and validate a configuration ZIP](#export-stage-and-validate-a-configuration-zip)                                     | [Export and import](./configuration-export-import.md), [Backup and restore](./backup-and-restore.md)  |
+| [Preview recording deletion and reconcile catalog drift](#preview-recording-deletion-and-reconcile-catalog-drift)                     | [Recording maintenance](./recording-maintenance.md)                                                   |
+| [Configure notification rules, mobile push, and MQTT 5](#configure-notification-rules-mobile-push-and-mqtt-5)                         | [Notifications and integrations](./notifications-and-integrations.md)                                 |
+| [Configure the direct Home Assistant Lovelace card](#configure-the-direct-home-assistant-lovelace-card)                               | [Home Assistant card](./home-assistant.md)                                                            |
+| [Apple HomeKit (HAP) in 3 simple steps](#apple-homekit-hap-in-3-simple-steps)                                                         | [Apple HomeKit camera export](./homekit.md)                                                           |
+| [Enable and manage the MCP server](#enable-and-manage-the-mcp-server)                                                                 | [MCP server and LLM configuration](./mcp.md)                                                          |
+| [Set up KeepPeek with an AI agent and MCP](#set-up-keeppeek-with-an-ai-agent-and-mcp)                                                 | [MCP server and LLM configuration](./mcp.md)                                                          |
+| [Inspect appearance, live logs, diagnostics, and bug reports](#inspect-appearance-live-logs-diagnostics-and-bug-reports)              | [Reporting bugs](./reporting-bugs.md)                                                                 |
 
 ## Complete first-run setup
 
@@ -108,8 +89,8 @@ Administrator key, and enter the empty-fleet ready state at `/setup`.
 
 ## Add a verified camera
 
-Add and verify a deterministic H.264 RTSP camera through the real KeepPeek server and production
-`/cameras/new` wizard, confirming video and keyframe evidence before the first save.
+Add and verify an H.264 RTSP camera in `/cameras/new`, confirming live video and keyframes before
+saving.
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4" type="video/mp4">
@@ -154,8 +135,8 @@ detection with verified read-back, and inspect the Administrator **Talk** speake
 
 ## Add nine cameras and watch the live wall
 
-Start from an empty KeepPeek server, configure nine independently paced RTSP sources, watch all
-nine feeds join the shared WebRTC live wall, and inspect one stream's diagnostics.
+Configure nine RTSP cameras, watch all nine feeds join the shared WebRTC live wall, and inspect live
+stream diagnostics.
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.mp4" type="video/mp4">

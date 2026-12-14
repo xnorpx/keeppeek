@@ -6,7 +6,7 @@
 	<a href="https://xnorpx.github.io/keeppeek/">
 		<img
 			src="assets/readme_hero.jpg"
-			alt="KeepPeek 9-camera live wall frontpage — click to watch the KeepPeek Hero Tour in the Book"
+			alt="KeepPeek 9-camera live wall — click to watch the KeepPeek introduction video"
 			width="100%"
 		>
 	</a>
@@ -14,12 +14,7 @@
 	<sub><em>Note: The camera feed images shown inside this UI rendering are AI-generated.</em></sub>
 </div>
 
-**[▶ Watch the KeepPeek Hero Tour in the Book](https://xnorpx.github.io/keeppeek/)**
-·
-[Direct MP4](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4)
-·
-[Captions (VTT)](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.vtt)
-· [All 25 walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
+**[▶ Watch the introduction video](https://xnorpx.github.io/keeppeek/)** · [More walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
 
 > **Status:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes
 > in minor releases.
