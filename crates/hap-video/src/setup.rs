@@ -498,13 +498,13 @@ fn build_function_patterns() -> ([[bool; QR_SIZE]; QR_SIZE], [[bool; QR_SIZE]; Q
     }
 
     // Reserve format information cells and place the mandatory dark module.
-    for i in 0..=8 {
-        is_func[8][i] = true;
-        is_func[i][8] = true;
+    is_func[8][..=8].fill(true);
+    for row in &mut is_func[..=8] {
+        row[8] = true;
     }
-    for i in 17..QR_SIZE {
-        is_func[8][i] = true;
-        is_func[i][8] = true;
+    is_func[8][17..QR_SIZE].fill(true);
+    for row in &mut is_func[17..QR_SIZE] {
+        row[8] = true;
     }
     modules[17][8] = true;
     (modules, is_func)
@@ -674,8 +674,8 @@ fn evaluate_penalty(modules: &[[bool; QR_SIZE]; QR_SIZE]) -> u32 {
         penalty += finder_like_penalty(row.iter().copied());
     }
     for c in 0..QR_SIZE {
-        penalty += line_run_penalty((0..QR_SIZE).map(|r| modules[r][c]));
-        penalty += finder_like_penalty((0..QR_SIZE).map(|r| modules[r][c]));
+        penalty += line_run_penalty(modules.iter().map(|row| row[c]));
+        penalty += finder_like_penalty(modules.iter().map(|row| row[c]));
     }
     for r in 0..QR_SIZE - 1 {
         for c in 0..QR_SIZE - 1 {

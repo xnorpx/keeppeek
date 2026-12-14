@@ -47,10 +47,10 @@ bun run wiki:build
 cd ..
 mdbook build book
 bun run --cwd ui format:markdown:check
-./check.sh
+./scripts/check.sh
 ```
 
-On Windows, use `.\check.bat` for the last command. Install `mdbook` and `mdbook-mermaid`
+On Windows, use `.\scripts\check.bat` for the last command. Install `mdbook` and `mdbook-mermaid`
 for the book build. `wiki:check` validates the real source without retaining its temporary output.
 `wiki:build` writes `target/wiki/`; generation finishes in staging before exposing the completed
 output. A failed conversion must leave a previous output intact.

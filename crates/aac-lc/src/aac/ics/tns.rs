@@ -96,8 +96,8 @@ impl TnsCoeffs {
             let mut b: [f32; TNS_MAX_ORDER + 1] = [0.0; TNS_MAX_ORDER + 1];
 
             for m in 1..=self.order {
-                for i in 1..m {
-                    b[i] = tmp[m - 1].mul_add(self.coef[m - i - 1], self.coef[i - 1]);
+                for (i, slot) in b.iter_mut().enumerate().take(m).skip(1) {
+                    *slot = tmp[m - 1].mul_add(self.coef[m - i - 1], self.coef[i - 1]);
                 }
 
                 self.coef[..(m - 1)].copy_from_slice(&b[1..m]);

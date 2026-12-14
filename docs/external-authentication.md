@@ -302,7 +302,7 @@ Implement the issue's eight slices with tests before behavior changes. Required
 evidence includes a real local TLS OIDC fixture, adversarial token/redirect/CSRF
 tests, proxy trust matrices, role/camera matrices, active-session revocation,
 lockout/failed-write tests, and secret scans. UI changes require the canonical
-root `check.bat` gate and real-browser verification. Do not mark the issue complete
+repository `.\scripts\check.bat` gate and real-browser verification. Do not mark the issue complete
 or open its implementing PR until all acceptance rows have final-build evidence.
 
 Performance measurement uses 30 login runs and matching release-build bearer and

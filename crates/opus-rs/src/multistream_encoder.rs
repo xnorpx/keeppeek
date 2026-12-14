@@ -1019,8 +1019,9 @@ impl<'a> MultistreamEncoderView<'a> {
             self.head.window_mem[c * overlap..(c + 1) * overlap]
                 .copy_from_slice(&input[frame_size..frame_size + overlap]);
         }
-        for i in 0..21 {
-            mask_log_e[1][i] = mask_log_e[0][i].min(mask_log_e[2][i]);
+        let [ref row0, ref mut row1, ref row2] = mask_log_e;
+        for (slot, (&left, &right)) in row1.iter_mut().zip(row0.iter().zip(row2.iter())) {
+            *slot = left.min(right);
         }
         let channel_offset = 0.5 * crate::mathops::celt_log2(2.0 / (channels - 1) as f32);
         for row in &mut mask_log_e {

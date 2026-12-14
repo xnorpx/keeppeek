@@ -157,10 +157,9 @@ impl Dsp {
                 }
             }
             EIGHT_SHORT_SEQUENCE => {
-                for i in 0..SHORT_WIN_POINT1 {
-                    // Last part is already windowed.
-                    delay[i] = self.pcm_short[i + 512 + 64];
-                }
+                // Last part is already windowed.
+                delay[..SHORT_WIN_POINT1]
+                    .copy_from_slice(&self.pcm_short[(512 + 64)..(512 + 64 + SHORT_WIN_POINT1)]);
 
                 delay[SHORT_WIN_POINT1..].fill(0.0);
             }

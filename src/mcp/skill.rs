@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 /// File name written by `keeppeek mcp skill --output <DIR>`.
 pub const SKILL_FILE_NAME: &str = "SKILL.md";
 
-const KEEPPEEK_MCP_MARKDOWN: &str = include_str!("../../skills/keeppeek-mcp/SKILL.md");
+const KEEPPEEK_MCP_MARKDOWN: &str = include_str!("../../.agents/skills/keeppeek-mcp/SKILL.md");
 const KEEPPEEK_CAMERA_DEBUG_MARKDOWN: &str =
-    include_str!("../../skills/keeppeek-camera-debug/SKILL.md");
+    include_str!("../../.agents/skills/keeppeek-camera-debug/SKILL.md");
 
 /// Identifier for a bundled KeepPeek agent skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,7 @@ mod tests {
         );
 
         let canonical_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents")
             .join("skills")
             .join("keeppeek-mcp")
             .join(SKILL_FILE_NAME);
@@ -172,6 +173,7 @@ mod tests {
         assert!(markdown.contains("ReplayCameraServer"));
 
         let canonical_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents")
             .join("skills")
             .join("keeppeek-camera-debug")
             .join(SKILL_FILE_NAME);

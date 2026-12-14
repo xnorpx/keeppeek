@@ -202,7 +202,7 @@ py -3.12 -m ruff check .
 py -3.12 -m ruff format --check .
 ```
 
-Apply formatting with `python3.12 -m black .` or the repository-level `./fix.sh` / `fix.bat`.
+Apply formatting with `python3.12 -m black .` or the repository-level `./scripts/fix.sh` / `.\scripts\fix.bat`.
 
 ### Zero-model vendor-neutral conformance test
 

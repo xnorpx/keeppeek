@@ -523,10 +523,8 @@ pub fn opus_fft(st: &KissFftState, fin: &[KissCpx], fout: &mut [KissCpx]) {
     let scale = st.scale;
     let nfft = st.nfft;
 
-    for i in 0..nfft {
-        let x = &fin[i];
-        let rev = st.bitrev[i] as usize;
-        fout[rev] = KissCpx::new(x.r * scale, x.i * scale);
+    for (x, &rev) in fin[..nfft].iter().zip(&st.bitrev[..nfft]) {
+        fout[rev as usize] = KissCpx::new(x.r * scale, x.i * scale);
     }
 
     opus_fft_impl(st, fout);
@@ -535,9 +533,8 @@ pub fn opus_fft(st: &KissFftState, fin: &[KissCpx], fout: &mut [KissCpx]) {
 pub fn opus_ifft(st: &KissFftState, fin: &[KissCpx], fout: &mut [KissCpx]) {
     let nfft = st.nfft;
 
-    for i in 0..nfft {
-        let rev = st.bitrev[i] as usize;
-        fout[rev] = KissCpx::new(fin[i].r, -fin[i].i);
+    for (x, &rev) in fin[..nfft].iter().zip(&st.bitrev[..nfft]) {
+        fout[rev as usize] = KissCpx::new(x.r, -x.i);
     }
 
     opus_fft_impl(st, fout);

@@ -791,8 +791,8 @@ impl TonalityAnalysisState {
                 ),
             );
         }
-        for i in 0..4 {
-            self.cmean[i] = alpha.mul_add(bfcc[i], (1.0 - alpha) * self.cmean[i]);
+        for (cmean, &b) in self.cmean.iter_mut().zip(bfcc.iter()).take(4) {
+            *cmean = alpha.mul_add(b, (1.0 - alpha) * *cmean);
         }
         for i in 0..4 {
             features[4 + i] =
@@ -805,9 +805,8 @@ impl TonalityAnalysisState {
             );
         }
         if self.count > 5 {
-            for i in 0..9 {
-                self.std[i] =
-                    (alpha * features[i]).mul_add(features[i], (1.0 - alpha) * self.std[i]);
+            for (std_val, &feat) in self.std.iter_mut().zip(features.iter()).take(9) {
+                *std_val = (alpha * feat).mul_add(feat, (1.0 - alpha) * *std_val);
             }
         }
         for i in 0..4 {

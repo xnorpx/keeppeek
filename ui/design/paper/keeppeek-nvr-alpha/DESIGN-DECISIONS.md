@@ -3,8 +3,7 @@
 The audit compares current implementation, current Paper source, and historical visual baselines
 as distinct evidence. It does not make the application correct by redrawing the reference around
 a defect. The original audit kept application code unchanged. Subsequent authorized fixes implement
-the compact mobile workflow; their regression evidence and remaining qualification are tracked in
-[bugs.md](../../../../bugs.md).
+the compact mobile workflow; ongoing defects and qualification items are tracked in GitHub issues.
 
 ## Style and navigation
 

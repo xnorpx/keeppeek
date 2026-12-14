@@ -298,7 +298,7 @@ and a mobile drag produced at most one, bounding query-triggering work during po
 | Initial render and feedback p95 at or below 150 ms        | Generated nearest-rank p95 report                                     | Highest final p95: 31.2 ms                                                                                          |
 | Node count and render work stay bounded                   | Dense component regression and 1,600-descendant harness guard         | 1,200 added off-screen events changed rendered primitives by 0; peak descendants 1,430 desktop and 205 mobile       |
 | Desktop and mobile interactions avoid visible stalls      | Zoom, pan, filter, drag, cold-seek feedback, and long-task collection | Every p95 at or below 31.2 ms; no long tasks observed                                                               |
-| Existing timeline, visual, and Playwright behavior passes | `./check.sh`                                                          | 93 browser/visual tests, 17 compatibility tests, and 127 Playwright tests passed; 2 codec tests skipped as expected |
+| Existing timeline, visual, and Playwright behavior passes | `./scripts/check.sh`                                                  | 93 browser/visual tests, 17 compatibility tests, and 127 Playwright tests passed; 2 codec tests skipped as expected |
 | Strategy and before/after evidence are recorded           | This section and generated JSON/Markdown reports                      | Initial-render p95 40.0 to 31.2 ms; desktop nodes 1,944 to 1,430; mobile nodes 326 to 205                           |
 
 ## Stored playback, scrubbing, and bunny event corpus
@@ -334,7 +334,7 @@ bun run perf:playback
 ```
 
 Use `bun run perf:playback:run` when `target/release/keeppeek` and `target/release/test_camera`
-are already built (for example in `check.sh`, `check.bat`, and the `ui-playback-performance` CI
+are already built (for example in `scripts/check.sh`, `scripts/check.bat`, and the `ui-playback-performance` CI
 job). The suite measures:
 
 1. Cold `/keep` navigation to first media fragment, first decoded frame, and dense timeline events.

@@ -9,7 +9,7 @@ harness and Linux Loki baselines. Preserve its review history. A fresh Paper exp
 approve an implementation screenshot or change an existing baseline.
 
 Read the [design decisions](keeppeek-nvr-alpha/DESIGN-DECISIONS.md) before resolving a difference.
-Keep deliberate, supported functionality; record application defects in [bugs.md](../../../bugs.md).
+Keep deliberate, supported functionality; file application defects as GitHub issues.
 Change the Paper source first, then export its JSX and lossless PNGs with provenance and hashes.
 
 The [live audio timing board](124-live-audio/manifest.json) records the desktop, 390 px

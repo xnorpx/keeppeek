@@ -98,8 +98,8 @@ const LAYER2: DenseLayer = DenseLayer {
 /// libopus `analysis_compute_dense`.
 fn compute_dense(layer: &DenseLayer, output: &mut [f32], input: &[f32]) {
     let (m, n) = (layer.nb_inputs, layer.nb_neurons);
-    for i in 0..n {
-        output[i] = f32::from(layer.bias[i]);
+    for (slot, &bias) in output.iter_mut().zip(layer.bias.iter()).take(n) {
+        *slot = f32::from(bias);
     }
     gemm_accum(output, layer.input_weights, n, m, n, input);
     for v in &mut output[..n] {
@@ -123,8 +123,8 @@ fn compute_gru(gru: &GruLayer, state: &mut [f32], input: &[f32]) {
     let mut r = [0.0f32; MAX_NEURONS];
     let mut h = [0.0f32; MAX_NEURONS];
     // Update gate.
-    for i in 0..n {
-        z[i] = f32::from(gru.bias[i]);
+    for (slot, &bias) in z.iter_mut().zip(gru.bias.iter()).take(n) {
+        *slot = f32::from(bias);
     }
     gemm_accum(&mut z, gru.input_weights, n, m, stride, input);
     gemm_accum(&mut z, gru.recurrent_weights, n, n, stride, state);
@@ -132,8 +132,8 @@ fn compute_gru(gru: &GruLayer, state: &mut [f32], input: &[f32]) {
         *v = sigmoid_approx(WEIGHTS_SCALE * *v);
     }
     // Reset gate.
-    for i in 0..n {
-        r[i] = f32::from(gru.bias[n + i]);
+    for (slot, &bias) in r.iter_mut().zip(&gru.bias[n..]).take(n) {
+        *slot = f32::from(bias);
     }
     gemm_accum(&mut r, &gru.input_weights[n..], n, m, stride, input);
     gemm_accum(&mut r, &gru.recurrent_weights[n..], n, n, stride, state);
@@ -141,8 +141,8 @@ fn compute_gru(gru: &GruLayer, state: &mut [f32], input: &[f32]) {
         *v = sigmoid_approx(WEIGHTS_SCALE * *v);
     }
     // Output.
-    for i in 0..n {
-        h[i] = f32::from(gru.bias[2 * n + i]);
+    for (slot, &bias) in h.iter_mut().zip(&gru.bias[2 * n..]).take(n) {
+        *slot = f32::from(bias);
     }
     for i in 0..n {
         tmp[i] = state[i] * r[i];

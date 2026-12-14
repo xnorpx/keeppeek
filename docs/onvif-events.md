@@ -179,8 +179,7 @@ and model provenance. This feature adds neither an inference model nor provision
 
 ## Verification and hardware
 
-See [the implementation tracker](../tasks/onvif-events.md) and
-[recording performance measurements](native-event-performance.md). Local fixtures
+See [recording performance measurements](native-event-performance.md). Local fixtures
 cover leases/authentication, XML/gzip limits, channel filtering, lifecycle races,
 snapshots, durable delivery, live capability ordering, and actual dual-stream MP4s.
 

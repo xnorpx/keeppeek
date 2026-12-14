@@ -51,8 +51,8 @@ pub fn silk_decode_indices(
         ps_dec.indices.nlsf_indices[0] as usize,
     );
 
-    for i in 0..(nlsf_cb.order as usize) {
-        ix = ps_range_dec.decode_icdf(&nlsf_cb.ec_icdf[ec_ix[i] as usize..], 8);
+    for (i, &ec_i) in ec_ix.iter().enumerate().take(nlsf_cb.order as usize) {
+        ix = ps_range_dec.decode_icdf(&nlsf_cb.ec_icdf[ec_i as usize..], 8);
         if ix == 0 {
             ix -= ps_range_dec.decode_icdf(&SILK_NLSF_EXT_ICDF, 8);
         } else if ix == 2 * NLSF_QUANT_MAX_AMPLITUDE {

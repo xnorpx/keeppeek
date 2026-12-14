@@ -41,11 +41,9 @@ the authoritative schema on every invocation.
 
 ## Orchestrate Repository Knowledge
 
-Before investigating, enumerate `SKILL.md` files under `.agents/skills/`,
-`.github/skills/`, and `.claude/skills/`, plus repository `*.agent.md` files and skills or
-agents advertised by the host. Read their frontmatter names and descriptions, then
-deduplicate compatibility wrappers by skill name. Read root `AGENTS.md`, the nearest
-scoped `AGENTS.md` for affected code, and any applicable instruction files.
+Before investigating, enumerate `SKILL.md` files under `.agents/skills/`, plus any skills or
+agents advertised by the host. Read their frontmatter names and descriptions, root `AGENTS.md`, the
+nearest scoped `AGENTS.md` for affected code, and any applicable instruction files.
 
 Load and follow every skill, agent, and instruction whose described domain overlaps the
 symptom or error, affected subsystem, reproduction procedure, evidence source, or

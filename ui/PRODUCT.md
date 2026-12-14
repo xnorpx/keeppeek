@@ -148,7 +148,7 @@ screen may assume every source fits on one page.
 **Frontend constraints the design must respect.** Client-side rendering only — SvelteKit with the
 static adapter, `ssr: false` and `prerender: false`. All live video shares one
 `RTCPeerConnection` held in context. State is Svelte 5 runes and context only, with no store
-library. Bun is the only package manager and script runner. `./check.sh` is the gate.
+library. Bun is the only package manager and script runner. `./scripts/check.sh` is the gate.
 
 **Designed but not implemented.** Shared camera-default inheritance; recording policies; rules
 and action sets; zone/mask geometry storage; clip and snapshot export; users, roles and audit;

@@ -40,8 +40,8 @@ jobs:
           mv mdbook mdbook-mermaid /usr/local/bin/
       - name: Build the book
         run: mdbook build book
-      - name: Copy .nojekyll to book output
-        run: cp .nojekyll book/book/
+      - name: Create .nojekyll in book output
+        run: touch book/book/.nojekyll
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:

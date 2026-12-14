@@ -150,7 +150,7 @@ The reference machine uses Windows 11 Pro, an AMD Ryzen 5 5600G, 12 logical CPUs
 Rust 1.98.1, Bun 1.4.0, Python 3.12.10 and installed FFmpeg. The base is main
 `26ef5225c368c9c5440a6d1cd0187a90fbc10456`.
 
-From the repository root run `check.bat` on Windows or `./check.sh` on Unix. The
+From the repository root run `.\scripts\check.bat` on Windows or `./scripts/check.sh` on Unix. The
 canonical entry point builds Rust, runs nextest, Clippy, dependency-use and format
 checks, and then the complete UI quality and browser suites. Set
 `KEEPPEEK_RUN_SLOW_TESTS=1` to include the main-only slow camera tests. The reference
