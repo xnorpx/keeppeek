@@ -77,10 +77,10 @@ jobs:
           has_match() {
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
-          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/godzilla\.py|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug)/|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
-          ui="$(has_match '^(ui/|api/|\.npmrc|\.github/workflows/)')"
+          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug)/|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
+          ui="$(has_match '^(ui/|api/|\.npmrc|scripts/|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
-          python="$(has_match '^(examples/object_detection_service/|api/|\.github/workflows/ci\.yml)')"
+          python="$(has_match '^(examples/object_detection_service/|api/|scripts/|\.github/workflows/ci\.yml)')"
           container="$(has_match '^(Dockerfile|\.dockerignore|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug)/)')"
           home_assistant="$(has_match '^(ui/home-assistant|ui/vite\.home-assistant|ui/playwright\.home-assistant|ui/scripts/.*home-assistant.*)')"
           if [[ "$rust" == "true" || "$ui" == "true" || "$python" == "true" || "$home_assistant" == "true" ]]; then
