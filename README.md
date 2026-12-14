@@ -2,10 +2,8 @@
 	<img src="assets/readme_logo.jpeg" alt="KeepPeek logo" width="480">
 </div>
 
-[![KeepPeek — Own Your Cameras](book/src/images/screens/01-live-wall-dark.png)](https://xnorpx.github.io/keeppeek/)
-
-**[Watch the Hero Tour on GitHub Pages →](https://xnorpx.github.io/keeppeek/)** ·
-[Direct MP4](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4)
+**[▶ Watch the KeepPeek Hero Tour Video](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4)**
+· [Watch with captions on GitHub Pages](https://xnorpx.github.io/keeppeek/)
 ·
 [Captions (VTT)](https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.vtt)
 · [All 25 walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
