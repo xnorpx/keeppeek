@@ -78,6 +78,7 @@
 
 <div
 	data-fleet-row={camera.id}
+	data-fleet-state={presentation.state}
 	data-fleet-row-height="56"
 	class="h-14 border-b border-hairline text-xs"
 >

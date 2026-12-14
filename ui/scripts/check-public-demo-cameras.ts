@@ -363,11 +363,23 @@ async function probeOnce(
 		if (sessionId && !socket.destroyed) {
 			try {
 				send('TEARDOWN', camera.rtspUrl, [`Session: ${sessionId}`]);
+				await new Promise<void>((resolveClose) => {
+					const timer = setTimeout(() => {
+						socket.destroy();
+						resolveClose();
+					}, 150);
+					socket.once('close', () => {
+						clearTimeout(timer);
+						resolveClose();
+					});
+					socket.end();
+				});
 			} catch {
-				// Best-effort RTSP teardown on exit.
+				socket.destroy();
 			}
+		} else {
+			socket.destroy();
 		}
-		socket.destroy();
 	}
 }
 

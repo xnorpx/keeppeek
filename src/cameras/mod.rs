@@ -1731,17 +1731,24 @@ fn configured_camera(config: &CameraConfig) -> Camera {
     for stream_uri in [&main_rtsp_url, &sub_rtsp_url].into_iter().flatten() {
         record_endpoint_port(&mut ports, stream_uri);
     }
-    let profiles = [("mainStream", main_rtsp_url), ("subStream", sub_rtsp_url)]
-        .into_iter()
-        .map(|(name, stream_uri)| MediaProfile {
-            token: name.to_owned(),
-            name: name.to_owned(),
-            stream_uri,
+    let mut profiles = vec![MediaProfile {
+        token: "mainStream".to_owned(),
+        name: "mainStream".to_owned(),
+        stream_uri: main_rtsp_url.clone(),
+        snapshot_uri: None,
+        video: None,
+        audio: None,
+    }];
+    if main_rtsp_url.is_none() || sub_rtsp_url.is_some() {
+        profiles.push(MediaProfile {
+            token: "subStream".to_owned(),
+            name: "subStream".to_owned(),
+            stream_uri: sub_rtsp_url,
             snapshot_uri: None,
             video: None,
             audio: None,
-        })
-        .collect();
+        });
+    }
 
     Camera {
         config: config.clone(),
@@ -2699,6 +2706,44 @@ mod tests {
         assert_eq!(
             camera.profiles[1].stream_uri.as_deref(),
             Some("rtsp://192.0.2.77:8554/live/sub")
+        );
+    }
+
+    #[test]
+    fn configured_main_only_rtsp_url_omits_phantom_sub_profile() {
+        let config = CameraConfig {
+            events: Default::default(),
+            ip: "192.0.2.79".parse().unwrap(),
+            name: Some("public-demo".to_owned()),
+            display_name: None,
+            manufacturer: None,
+            username: "guest".to_owned(),
+            password: "guest".to_owned(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: Some("rtsp://192.0.2.79:554/axis-media/media.amp".to_owned()),
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Retina,
+            transport: CameraTransport::Tcp,
+            record_generic_motion_events: false,
+            recording_mode: CameraRecordingMode::EventOnly,
+            event_recording_duration_secs: 30,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: None,
+        };
+
+        let camera = configured_camera(&config);
+
+        assert!(camera.config.has_manual_rtsp_urls());
+        assert_eq!(camera.profiles.len(), 1);
+        assert_eq!(camera.profiles[0].name, "mainStream");
+        assert_eq!(
+            camera.profiles[0].stream_uri.as_deref(),
+            Some("rtsp://192.0.2.79:554/axis-media/media.amp")
         );
     }
 

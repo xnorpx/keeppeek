@@ -64,8 +64,8 @@ export function publicDemoCameraUpdate(camera: PublicDemoCamera): CameraSettings
 		onvif_port: null,
 		http_port: null,
 		main_rtsp_url: camera.rtspUrl,
-		// Populate sub_rtsp_url too so live wall grid tiles (which default to sub) admit every demo camera.
-		sub_rtsp_url: camera.rtspUrl,
+		// Public demo streams expose a single feed; keep sub_rtsp_url null so KeepPeek opens one RTSP session.
+		sub_rtsp_url: null,
 		uid: null,
 		backend: 'retina',
 		transport: 'tcp',

@@ -19,9 +19,9 @@ walkthroughs:
 
 Watch the full KeepPeek product pitch and real-speed tour: zero-transcode MP4 recording in Rust, a
 9-camera shared WebRTC live wall, 1-click free public demo cameras, instant Viewer with `8.0x`
-browser-side digital zoom, Keep UTC timeline scrubbing with exact frame stepping and `SHA-256`
-exports, isolated `/share` guest links, Home Assistant, pure-Rust Apple HomeKit, external AI over
-the MIT-licensed public API, and MCP.
+browser-side digital zoom, boolean Events search with bounding-box inspection, isolated `/share`
+guest links, Home Assistant, pure-Rust Apple HomeKit, external AI over the MIT-licensed public API,
+and MCP.
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4" type="video/mp4">

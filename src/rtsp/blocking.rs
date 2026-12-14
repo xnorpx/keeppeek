@@ -775,6 +775,67 @@ pub enum VendorTalkback {
     Tapo(crate::tapo::talkback::TapoTalkbackRoute),
 }
 
+const INITIAL_STREAM_REPORT_WINDOW: Duration = Duration::from_secs(2);
+
+const _: () = {
+    assert!(INITIAL_STREAM_REPORT_WINDOW.as_secs() > 0);
+    assert!(INITIAL_STREAM_REPORT_WINDOW.as_secs() < REPORT_INTERVAL.as_secs());
+};
+
+struct StreamReportSchedule {
+    last_report: Instant,
+    first_keyframe_at: Option<Instant>,
+    initial_report_sent: bool,
+}
+
+impl StreamReportSchedule {
+    const fn new(now: Instant) -> Self {
+        Self {
+            last_report: now,
+            first_keyframe_at: None,
+            initial_report_sent: false,
+        }
+    }
+
+    const fn on_connected(&mut self, now: Instant) {
+        self.last_report = now;
+        self.first_keyframe_at = None;
+        self.initial_report_sent = false;
+    }
+
+    const fn note_keyframe_if_first(
+        &mut self,
+        now: Instant,
+        video_keyframes: u64,
+        previous_video_keyframes: u64,
+    ) -> bool {
+        if self.initial_report_sent
+            || self.first_keyframe_at.is_some()
+            || video_keyframes <= previous_video_keyframes
+        {
+            return false;
+        }
+        self.first_keyframe_at = Some(now);
+        true
+    }
+
+    fn is_due(&self, now: Instant, video_frames: u64, previous_video_frames: u64) -> bool {
+        if now.saturating_duration_since(self.last_report) >= REPORT_INTERVAL {
+            return true;
+        }
+        !self.initial_report_sent
+            && video_frames > previous_video_frames
+            && self.first_keyframe_at.is_some_and(|started| {
+                now.saturating_duration_since(started) >= INITIAL_STREAM_REPORT_WINDOW
+            })
+    }
+
+    const fn mark_reported(&mut self, now: Instant) {
+        self.initial_report_sent = true;
+        self.last_report = now;
+    }
+}
+
 pub struct RtspLoop {
     pub(crate) timing_camera_id: Option<uuid::Uuid>,
     pub camera_ip: IpAddr,
@@ -820,7 +881,7 @@ impl RtspLoop {
         let _guard = span.enter();
         let mut stats = IngressStats::new();
         let mut previous = stats.snapshot();
-        let mut last_report = Instant::now();
+        let mut report_schedule = StreamReportSchedule::new(Instant::now());
         let mut video_timestamps = SessionTimestampNormalizer::new();
         let mut audio_timestamps = SessionTimestampNormalizer::new();
 
@@ -828,7 +889,7 @@ impl RtspLoop {
             match self.run_stream(
                 &mut stats,
                 &mut previous,
-                &mut last_report,
+                &mut report_schedule,
                 &mut video_timestamps,
                 &mut audio_timestamps,
             ) {
@@ -864,7 +925,7 @@ impl RtspLoop {
         &self,
         stats: &mut IngressStats,
         previous: &mut IngressSnapshot,
-        last_report: &mut Instant,
+        report_schedule: &mut StreamReportSchedule,
         video_timestamps: &mut SessionTimestampNormalizer,
         audio_timestamps: &mut SessionTimestampNormalizer,
     ) -> anyhow::Result<()> {
@@ -943,6 +1004,8 @@ impl RtspLoop {
         );
 
         stats.on_connect();
+        report_schedule.on_connected(Instant::now());
+        *previous = stats.snapshot();
         stats.set_stream_info(
             video_meta.encoding.clone(),
             video_meta.width,
@@ -970,14 +1033,6 @@ impl RtspLoop {
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             };
-            self.report_if_due(
-                stats,
-                previous,
-                last_report,
-                driver.streams(),
-                audio_track,
-                session,
-            );
             'item: {
                 match item {
                     CodecItem::VideoFrame(frame) => {
@@ -1170,6 +1225,14 @@ impl RtspLoop {
                     _ => tracing::debug!("ignoring unsupported RTSP codec item"),
                 }
             }
+            self.report_if_due(
+                stats,
+                previous,
+                report_schedule,
+                driver.streams(),
+                audio_track,
+                session,
+            );
             if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
                 break Err(anyhow::anyhow!(
                     "RTSP video stream made no media progress before its deadline ({reason})"
@@ -1973,15 +2036,23 @@ impl RtspLoop {
         &self,
         stats: &mut IngressStats,
         previous: &mut IngressSnapshot,
-        last_report: &mut Instant,
+        report_schedule: &mut StreamReportSchedule,
         tracks: &[retina::client::Stream],
         audio_track: Option<usize>,
         session: uuid::Uuid,
     ) {
-        if last_report.elapsed() < REPORT_INTERVAL {
+        let now = Instant::now();
+        if report_schedule.note_keyframe_if_first(
+            now,
+            stats.video_keyframes,
+            previous.video_keyframes,
+        ) {
+            *previous = stats.snapshot();
+        }
+        if !report_schedule.is_due(now, stats.video_frames, previous.video_frames) {
             return;
         }
-        *last_report = Instant::now();
+        report_schedule.mark_reported(now);
         let snapshot = stats.snapshot();
         let rates = snapshot.rates_since(previous);
         if let Some(timing) = super::timing::SourceTiming::periodic_from_tracks(tracks) {
@@ -3535,5 +3606,74 @@ mod tests {
             t2 + super::MEDIA_IDLE_TIMEOUT.min(super::KEYFRAME_IDLE_TIMEOUT)
         );
         assert_eq!(watchdog.expired_reason(t2 + Duration::from_secs(29)), None);
+    }
+
+    #[test]
+    fn stream_report_schedule_emits_initial_report_after_keyframe_window() {
+        let start = Instant::now();
+        let mut schedule = super::StreamReportSchedule::new(start);
+
+        assert!(!schedule.note_keyframe_if_first(start + Duration::from_secs(1), 0, 0));
+        assert!(!schedule.is_due(start + Duration::from_secs(3), 0, 0));
+
+        let keyframe_at = start + Duration::from_secs(3);
+        assert!(schedule.note_keyframe_if_first(keyframe_at, 1, 0));
+        assert!(!schedule.note_keyframe_if_first(keyframe_at + Duration::from_secs(1), 2, 1));
+
+        // Before the initial window elapses, or without frame progress after the keyframe, hold off.
+        assert!(!schedule.is_due(
+            keyframe_at + super::INITIAL_STREAM_REPORT_WINDOW - Duration::from_millis(1),
+            10,
+            1
+        ));
+        assert!(!schedule.is_due(keyframe_at + super::INITIAL_STREAM_REPORT_WINDOW, 1, 1));
+
+        let initial_due_at = keyframe_at + super::INITIAL_STREAM_REPORT_WINDOW;
+        assert!(schedule.is_due(initial_due_at, 15, 1));
+        schedule.mark_reported(initial_due_at);
+
+        // Subsequent reports follow the standard periodic REPORT_INTERVAL cadence.
+        assert!(!schedule.is_due(initial_due_at + super::INITIAL_STREAM_REPORT_WINDOW, 45, 15));
+        assert!(!schedule.is_due(
+            initial_due_at + crate::stats::REPORT_INTERVAL - Duration::from_millis(1),
+            100,
+            15
+        ));
+        assert!(schedule.is_due(initial_due_at + crate::stats::REPORT_INTERVAL, 101, 15));
+    }
+
+    #[test]
+    fn stream_report_schedule_falls_back_to_periodic_interval_without_keyframe() {
+        let start = Instant::now();
+        let schedule = super::StreamReportSchedule::new(start);
+
+        assert!(!schedule.is_due(
+            start + crate::stats::REPORT_INTERVAL - Duration::from_millis(1),
+            0,
+            0
+        ));
+        assert!(schedule.is_due(start + crate::stats::REPORT_INTERVAL, 0, 0));
+    }
+
+    #[test]
+    fn stream_report_schedule_on_connected_prevents_empty_report_after_retry_delay() {
+        let start = Instant::now();
+        let mut schedule = super::StreamReportSchedule::new(start);
+
+        // Simulate retrying failed SETUPs for 20s before connecting.
+        let connected_at = start + Duration::from_secs(20);
+        schedule.on_connected(connected_at);
+
+        // First non-keyframe/RTCP packet right after connect must NOT fire a 0-frame report.
+        assert!(!schedule.is_due(connected_at + Duration::from_millis(200), 0, 0));
+
+        let keyframe_at = connected_at + Duration::from_millis(500);
+        assert!(schedule.note_keyframe_if_first(keyframe_at, 1, 0));
+        assert!(!schedule.is_due(
+            keyframe_at + super::INITIAL_STREAM_REPORT_WINDOW - Duration::from_millis(1),
+            8,
+            1
+        ));
+        assert!(schedule.is_due(keyframe_at + super::INITIAL_STREAM_REPORT_WINDOW, 10, 1));
     }
 }

@@ -43,15 +43,15 @@ export type FlagshipMovieSpec = {
 };
 
 const overviewTourScript = [
-	"Most camera software burns your CPU re-encoding video you already paid for — or locks your footage behind someone else's cloud.",
+	"Most camera software burns your CPU re-encoding your streams — or locks your footage behind someone else's cloud.",
 	'[[beat:title-resolve]] Meet KeepPeek. It is a compact, local-first network video recorder written in Rust.',
 	'[[beat:cut-live-wall]] Nine live cameras, one shared WebRTC session, zero video transcoding — writing standard MP4 files straight to your own disk.',
 	'[[beat:zoom-diagnostics]] Hover any tile to inspect real-time H.264 passthrough diagnostics with zero cloud lock-in.',
-	'[[beat:cut-wizard]] Getting started takes seconds. KeepPeek discovers Reolink, Tapo, Hikvision, Dahua, and ONVIF cameras automatically — or lets you drop in free public RTSP streams in one click to try it right now, even without a camera on your desk.',
+	'[[beat:cut-wizard]] Getting started takes seconds. KeepPeek connects over RTSP, ONVIF, and Baichuan automatically — or lets you drop in free public RTSP streams in one click to try it right now, even without a camera on your desk.',
 	'[[beat:cut-viewer-zoom]] Click any camera for full-screen WebRTC playback, smooth browser-side digital zoom up to eight-x, and two-way talk — without ever nudging your physical PTZ.',
-	'[[beat:cut-keep-timeline]] Need to see what just happened? Jump straight into Keep. Scrub a full day on one honest UTC timeline, step frame by frame, and export a tamper-evident MP4 with a verified SHA-256 checksum in seconds.',
-	'[[beat:cut-guest-share]] Need to send a clip to a neighbor or insurer? Issue a one-time, expiring guest link. They watch just that clip in an isolated browser page — no account, no access to your system.',
-	'[[beat:cut-ecosystem]] And KeepPeek plays nicely with everything you already run. Embed live WebRTC straight into Home Assistant, export cameras natively to Apple HomeKit, plug in your own AI detector over the MIT-licensed API, or connect an AI assistant through MCP.',
+	'[[beat:cut-events-search]] Need to find a moment fast? Open Events to filter native camera detections and external AI alerts with boolean queries, inspect full-frame bounding boxes, and bookmark what matters.',
+	'[[beat:cut-guest-share]] Need to share a moment with a neighbor or insurer? Issue a one-time, expiring guest link. They watch just that clip in an isolated browser page — no account, no access to your system.',
+	'[[beat:cut-ecosystem]] And KeepPeek plays nicely with everything you already run. Embed live WebRTC straight into Home Assistant, bridge cameras natively to Apple HomeKit, plug in your own AI detector over the MIT-licensed API, or connect an AI assistant through MCP.',
 	'[[beat:outro-slate]] One compact native binary on Linux, macOS, Windows, or Docker. Fast, private, and completely yours. Try KeepPeek today.'
 ].join(' ');
 
@@ -112,16 +112,16 @@ export const overviewKeepPeekTourScenes: readonly FlagshipSceneSpec[] = [
 		}
 	},
 	{
-		id: 'keep-timeline-export',
-		label: 'Keep UTC timeline, frame step, and SHA-256 export',
-		sourceAssetId: 'keep.desktop.timeline-export',
-		beat: 'cut-keep-timeline',
+		id: 'events-search-review',
+		label: 'Events boolean search, detail frame, and bounding boxes',
+		sourceAssetId: 'events.desktop.search-review',
+		beat: 'cut-events-search',
 		startMs: 0,
 		endMs: 18_000,
 		transition: 'cut',
 		lowerThird: {
-			badge: 'KEEP TIMELINE',
-			headline: 'Exact frame stepping & SHA-256 verified MP4 exports'
+			badge: 'EVENTS SEARCH',
+			headline: 'Boolean filters, full-frame bounding boxes & bookmarks'
 		}
 	},
 	{
@@ -155,7 +155,7 @@ export const overviewKeepPeekTourScenes: readonly FlagshipSceneSpec[] = [
 	},
 	{
 		id: 'ecosystem-homekit',
-		label: 'Pure-Rust Apple HomeKit QR export',
+		label: 'Pure-Rust Apple HomeKit QR pairing',
 		sourceAssetId: 'integrations.desktop.homekit',
 		beat: 'cut-ecosystem',
 		startMs: 2_000,
@@ -233,7 +233,7 @@ export const overviewKeepPeekTourStory = {
 		assetId: 'overview.desktop.keeppeek-tour',
 		title: 'KeepPeek — Own Your Cameras',
 		purpose:
-			'Deliver KeepPeek’s flagship 110-second product pitch and real-speed tour covering zero-transcode MP4 recording, a 9-camera WebRTC live wall, 1-click free public demo cameras, 8x digital zoom, Keep UTC timeline and SHA-256 exports, isolated /share guest links, Home Assistant, Apple HomeKit, external AI over the MIT API, and MCP.',
+			'Deliver KeepPeek’s flagship 110-second product pitch and real-speed tour covering zero-transcode MP4 recording, a 9-camera WebRTC live wall, 1-click free public demo cameras, 8x digital zoom, boolean Events search with bounding boxes, isolated /share guest links, Home Assistant, Apple HomeKit, external AI over the MIT API, and MCP.',
 		narration: {
 			provider: 'azure-speech',
 			voice: DEFAULT_AZURE_SPEECH_VOICE,
@@ -283,7 +283,7 @@ export const overviewKeepPeekTourStory = {
 			{
 				atMs: 54_000,
 				endMs: 72_000,
-				text: 'Scrub one UTC timeline in Keep, step exact frames, and export SHA-256 verified MP4 clips.'
+				text: 'Filter native camera events and external AI detections with boolean queries and bounding boxes.'
 			},
 			{
 				atMs: 72_000,
@@ -345,9 +345,9 @@ export const overviewKeepPeekTourStory = {
 			{
 				kind: 'lower-third',
 				atMs: 54_000,
-				beat: 'cut-keep-timeline',
-				badge: 'KEEP TIMELINE',
-				headline: 'Exact UTC scrubbing, frame step & SHA-256 exports',
+				beat: 'cut-events-search',
+				badge: 'EVENTS SEARCH',
+				headline: 'Boolean filters, bounding boxes & bookmarks',
 				durationMs: 5_000
 			},
 			{

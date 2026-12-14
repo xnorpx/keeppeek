@@ -22,7 +22,7 @@ describe('public demo cameras', () => {
 			expect(update.transport).toBe('tcp');
 			expect(update.recording_mode).toBe('event-only');
 			expect(update.main_rtsp_url).toBe(camera.rtspUrl);
-			expect(update.sub_rtsp_url).toBe(camera.rtspUrl);
+			expect(update.sub_rtsp_url).toBeNull();
 		}
 	});
 

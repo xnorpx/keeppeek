@@ -1150,6 +1150,7 @@ impl KeepPeekLoop {
             .get_mut(&camera.config.ip)
             .expect("registered camera workers")
             .configuration = Some(camera.config.clone());
+        self.health.note_session_started(camera.config.ip);
         self.add_camera_workers(camera, route, enable_main, enable_sub);
         self.deferred_camera_starts.remove(&camera.config.ip);
         drop(status);
@@ -4468,6 +4469,23 @@ mod tests {
         camera.profiles.push(jpeg_profile);
         recorder.add_rtsp_camera(&camera, true, true, RtspTransport::Tcp);
         assert_eq!(recorder.camera_workers[&addr.ip()].handles.len(), 2);
+    }
+
+    #[test]
+    fn start_camera_runtime_enters_session_grace_for_rtsp_camera() {
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let camera = runtime_rtsp_camera(addr);
+
+        assert!(!recorder.health.in_session_grace(addr.ip()));
+        recorder.start_camera_runtime(&camera, true, true).unwrap();
+        assert!(
+            recorder.health.in_session_grace(addr.ip()),
+            "starting an RTSP camera at runtime must enter session grace so it projects Starting instead of Stale"
+        );
+        recorder.shutdown.cancel();
     }
 
     #[test]

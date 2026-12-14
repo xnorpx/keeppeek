@@ -32,6 +32,7 @@
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
 
 	const rowHeight = 56;
+	const HEALTH_REFRESH_INTERVAL_MS = 2_000;
 	const virtualOptions = { rowHeight, overscan: 7, maxItems: 24 } as const;
 	const controlClient = useControlClient();
 	const livePeer = useLivePeer();
@@ -71,6 +72,7 @@
 	let demoErrorMessage = $state<string | null>(null);
 	let removeSequence = 0;
 	let fleetReloadController: AbortController | null = null;
+	let healthRefreshInFlight = false;
 	let healthById = $derived(
 		new Map((serverHealth?.cameras ?? []).map((health) => [health.id, health]))
 	);
@@ -213,12 +215,30 @@
 					})
 				: () => {};
 		void loadFleet(controller.signal);
+		const healthTimer = window.setInterval(() => {
+			void refreshFleetHealth(controller.signal);
+		}, HEALTH_REFRESH_INTERVAL_MS);
 		return () => {
+			window.clearInterval(healthTimer);
 			closeAccessState();
 			controller.abort();
 			fleetReloadController?.abort();
 		};
 	});
+
+	async function refreshFleetHealth(signal: AbortSignal): Promise<void> {
+		if (signal.aborted || healthRefreshInFlight) return;
+		healthRefreshInFlight = true;
+		try {
+			const nextHealth = await controlClient.getHealth();
+			if (signal.aborted) return;
+			serverHealth = nextHealth;
+		} catch {
+			// Retain the last authoritative health snapshot until the next poll succeeds.
+		} finally {
+			healthRefreshInFlight = false;
+		}
+	}
 
 	async function loadLastEvents(
 		targetCameras: readonly CameraListItem[],

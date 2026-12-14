@@ -555,6 +555,22 @@ fn h264_profiles_match(source: u32, payload: u32) -> bool {
     h264_profile(source).is_some_and(|source_profile| h264_profile(payload) == Some(source_profile))
 }
 
+const fn h264_payload_accepts_source_profile(source: u32, payload: u32) -> bool {
+    matches!(
+        (h264_profile(source), h264_profile(payload)),
+        (
+            Some(
+                H264Profile::ConstrainedBaseline
+                    | H264Profile::Baseline
+                    | H264Profile::Main
+                    | H264Profile::High
+                    | H264Profile::ConstrainedHigh
+            ),
+            Some(H264Profile::High444Predictive)
+        )
+    )
+}
+
 #[derive(Debug)]
 enum SessionCommand {
     Frame {
@@ -4437,7 +4453,7 @@ fn rtc_config() -> RtcConfig {
     #[cfg(windows)]
     let provider = str0m::crypto::from_feature_flags();
 
-    RtcConfig::new()
+    let mut config = RtcConfig::new()
         .set_crypto_provider(Arc::new(provider))
         .set_snap_enabled(true)
         .set_dtls_version(DtlsVersion::Auto)
@@ -4453,7 +4469,13 @@ fn rtc_config() -> RtcConfig {
                 dependency_descriptor::DependencyDescriptorSerializer,
             ),
         )
-        .enable_bwe(Some(INITIAL_EGRESS_BITRATE))
+        .enable_bwe(Some(INITIAL_EGRESS_BITRATE));
+    // Chromium's FFmpeg H.264 decoder advertises High 4:4:4 Predictive (0xf4001f) rather than
+    // High (0x64001f); register it so 8-bit High-profile cameras negotiate cleanly without drops.
+    config
+        .codec_config()
+        .add_h264(116.into(), Some(117.into()), true, 0xf4001f);
+    config
 }
 
 const MAX_HOST_ICE_ADDRESSES: usize = 6;
@@ -6668,7 +6690,7 @@ fn negotiated_video_payload_type(
         VideoCodec::H265 => Codec::H265,
     };
     rtc.writer(mid).and_then(|writer| {
-        writer
+        let exact = writer
             .payload_params()
             .find(|params| {
                 if params.spec().codec != codec {
@@ -6689,6 +6711,25 @@ fn negotiated_video_payload_type(
                             h264_profiles_match(source_profile_level_id, payload_profile_level_id)
                         })
                 })
+            })
+            .map(|params| params.pt());
+        if exact.is_some() || codec != Codec::H264 {
+            return exact;
+        }
+        let source_profile_level_id = h264_profile_level_id?;
+        writer
+            .payload_params()
+            .find(|params| {
+                params.spec().codec == Codec::H264
+                    && params.spec().format.packetization_mode == Some(1)
+                    && params.spec().format.profile_level_id.is_some_and(
+                        |payload_profile_level_id| {
+                            h264_payload_accepts_source_profile(
+                                source_profile_level_id,
+                                payload_profile_level_id,
+                            )
+                        },
+                    )
             })
             .map(|params| params.pt())
     })
@@ -11426,6 +11467,67 @@ mod tests {
                 &mut permits,
             )
             .unwrap()
+        );
+    }
+
+    #[test]
+    fn h264_high_profile_0x640028_negotiates_with_chromium_f4001f_when_64001f_is_absent() {
+        let mut browser_offer = rtc_config().enable_h265(false).enable_h264(false);
+        browser_offer
+            .codec_config()
+            .add_h264(127.into(), Some(121.into()), true, 0x42001f);
+        browser_offer
+            .codec_config()
+            .add_h264(123.into(), Some(119.into()), true, 0x4d001f);
+        browser_offer
+            .codec_config()
+            .add_h264(116.into(), Some(117.into()), true, 0xf4001f);
+
+        let now = Instant::now();
+        let mut browser = browser_offer.build(now);
+        let mut server = rtc_config().build(now);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5000);
+        let server_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5001);
+        browser.add_local_candidate(Candidate::host(addr, "udp").unwrap());
+        server.add_local_candidate(Candidate::host(server_addr, "udp").unwrap());
+        let mut changes = browser.sdp_api();
+        let video_mid = changes.add_media(
+            MediaKind::Video,
+            str0m::media::Direction::RecvOnly,
+            None,
+            None,
+            None,
+        );
+        let (offer, pending) = changes.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let pt = negotiated_video_payload_type(
+            &mut server,
+            Some(video_mid),
+            VideoCodec::H264,
+            Some(0x640028),
+        )
+        .expect("High profile 0x640028 must negotiate via 0xf4001f when 0x64001f is absent");
+        let spec = server
+            .writer(video_mid)
+            .unwrap()
+            .payload_params()
+            .find(|params| params.pt() == pt)
+            .unwrap()
+            .spec();
+        assert_eq!(spec.format.profile_level_id, Some(0xf4001f));
+        assert_eq!(spec.format.packetization_mode, Some(1));
+
+        // 10-bit High10 (0x6e001f) must still be rejected rather than sent over 8-bit 0xf4001f.
+        assert_eq!(
+            negotiated_video_payload_type(
+                &mut server,
+                Some(video_mid),
+                VideoCodec::H264,
+                Some(0x6e001f),
+            ),
+            None
         );
     }
 

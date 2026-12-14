@@ -8948,36 +8948,65 @@ fn proto_logging_settings(settings: LoggingSettings) -> proto::LoggingSettingsRe
     }
 }
 
+fn profile_summary(index: usize, profile: &MediaProfile) -> ProfileSummary {
+    ProfileSummary {
+        name: profile.name.clone(),
+        stream: if index == 0 { "main" } else { "sub" }.to_owned(),
+        encoding: profile
+            .video
+            .as_ref()
+            .map(|video| video.encoding.to_string()),
+        resolution: profile
+            .video
+            .as_ref()
+            .map(|video| format!("{}x{}", video.width, video.height)),
+        framerate: profile.video.as_ref().map(|video| video.framerate),
+        bitrate_kbps: profile.video.as_ref().and_then(|video| video.bitrate_kbps),
+        gop: profile.video.as_ref().and_then(|video| video.gov_length),
+        h264_profile: profile.video.as_ref().and_then(|video| {
+            (video.encoding == crate::cameras::VideoEncoding::H264)
+                .then(|| video.h264_profile.clone())
+                .flatten()
+        }),
+        audio: profile.audio.as_ref().map(|audio| AudioProfileSummary {
+            encoding: audio.encoding.to_string(),
+            sample_rate: audio.sample_rate,
+            bitrate_kbps: audio.bitrate_kbps,
+        }),
+    }
+}
+
 fn profile_summaries(profiles: &[MediaProfile]) -> Vec<ProfileSummary> {
     profiles
         .iter()
         .enumerate()
-        .map(|(index, profile)| ProfileSummary {
-            name: profile.name.clone(),
-            stream: if index == 0 { "main" } else { "sub" }.to_owned(),
-            encoding: profile
-                .video
-                .as_ref()
-                .map(|video| video.encoding.to_string()),
-            resolution: profile
-                .video
-                .as_ref()
-                .map(|video| format!("{}x{}", video.width, video.height)),
-            framerate: profile.video.as_ref().map(|video| video.framerate),
-            bitrate_kbps: profile.video.as_ref().and_then(|video| video.bitrate_kbps),
-            gop: profile.video.as_ref().and_then(|video| video.gov_length),
-            h264_profile: profile.video.as_ref().and_then(|video| {
-                (video.encoding == crate::cameras::VideoEncoding::H264)
-                    .then(|| video.h264_profile.clone())
-                    .flatten()
-            }),
-            audio: profile.audio.as_ref().map(|audio| AudioProfileSummary {
-                encoding: audio.encoding.to_string(),
-                sample_rate: audio.sample_rate,
-                bitrate_kbps: audio.bitrate_kbps,
-            }),
-        })
+        .map(|(index, profile)| profile_summary(index, profile))
         .collect()
+}
+
+fn camera_profile_summaries(
+    camera_config: &CameraConfig,
+    camera: Option<&Camera>,
+) -> Vec<ProfileSummary> {
+    let manual_rtsp = camera_config.has_manual_rtsp_urls();
+    match camera {
+        Some(camera) => camera
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, profile)| !manual_rtsp || profile.stream_uri.is_some())
+            .map(|(index, profile)| profile_summary(index, profile))
+            .collect(),
+        None if manual_rtsp => [
+            ("main", camera_config.main_rtsp_url.as_deref()),
+            ("sub", camera_config.sub_rtsp_url.as_deref()),
+        ]
+        .into_iter()
+        .filter(|(_, url)| url.is_some_and(|value| !value.trim().is_empty()))
+        .map(|(stream, _)| default_profile_summary(stream))
+        .collect(),
+        None => default_profile_summaries(),
+    }
 }
 
 fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> CameraEntry {
@@ -8999,9 +9028,7 @@ fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> Camera
             password: camera_config.password.clone(),
             http_port: camera_config.http_port.or(ports.http),
         });
-    let profiles = camera.map_or_else(default_profile_summaries, |camera| {
-        profile_summaries(&camera.profiles)
-    });
+    let profiles = camera_profile_summaries(camera_config, camera);
     let mut capabilities = camera
         .map(|camera| camera.capabilities.clone())
         .unwrap_or_default();
@@ -9108,20 +9135,24 @@ fn configured_camera_entries(
     (entries, overrides)
 }
 
+fn default_profile_summary(stream: &str) -> ProfileSummary {
+    ProfileSummary {
+        name: format!("{stream}Stream"),
+        stream: stream.to_owned(),
+        encoding: None,
+        resolution: None,
+        framerate: None,
+        bitrate_kbps: None,
+        gop: None,
+        h264_profile: None,
+        audio: None,
+    }
+}
+
 fn default_profile_summaries() -> Vec<ProfileSummary> {
     ["main", "sub"]
         .into_iter()
-        .map(|stream| ProfileSummary {
-            name: format!("{stream}Stream"),
-            stream: stream.to_owned(),
-            encoding: None,
-            resolution: None,
-            framerate: None,
-            bitrate_kbps: None,
-            gop: None,
-            h264_profile: None,
-            audio: None,
-        })
+        .map(default_profile_summary)
         .collect()
 }
 
@@ -14890,6 +14921,8 @@ fn start_runtime_camera(
     {
         entry.sleep_when_idle = true;
     }
+    // Start per-camera session grace before exposing the entry so /api/health projects Starting, not Stale.
+    state.health.note_session_started(camera.config.ip);
     // A queued start may outlive this request. Future schedule transitions need the saved endpoints.
     state.activate_camera_entry(entry);
     let runtime_result = if restart {
@@ -16528,6 +16561,97 @@ mod tests {
             &context,
         );
         assert_eq!(healthy.state, CameraHealthState::Healthy);
+    }
+
+    #[test]
+    fn manual_single_stream_rtsp_camera_entry_exposes_only_configured_stream() {
+        let base_config = CameraConfig {
+            events: Default::default(),
+            ip: "192.0.2.91".parse().unwrap(),
+            name: Some("public-demo".to_owned()),
+            display_name: Some("UC San Diego".to_owned()),
+            manufacturer: None,
+            username: "guest".to_owned(),
+            password: "guest".to_owned(),
+            onvif_port: None,
+            http_port: None,
+            main_rtsp_url: Some("rtsp://192.0.2.91/axis-media/media.amp".to_owned()),
+            sub_rtsp_url: None,
+            uid: None,
+            backend: CameraBackend::Retina,
+            transport: CameraTransport::Tcp,
+            record_generic_motion_events: false,
+            recording_mode: CameraRecordingMode::EventOnly,
+            event_recording_duration_secs: 30,
+            event_pre_recording_duration_secs: 0,
+            event_recording_stream: Default::default(),
+            recorded_audio: Default::default(),
+            live_audio: Default::default(),
+            tapo: None,
+        };
+
+        let configured = crate::cameras::configured_cameras(&HashMap::from([(
+            "demo".to_owned(),
+            vec![base_config.clone()],
+        )]));
+        let runtime_camera = configured.get(&base_config.ip).unwrap();
+
+        let with_camera = camera_entry(&base_config, Some(runtime_camera));
+        assert_eq!(
+            with_camera
+                .info
+                .profiles
+                .iter()
+                .map(|profile| profile.stream.as_str())
+                .collect::<Vec<_>>(),
+            vec!["main"]
+        );
+        let without_camera = camera_entry(&base_config, None);
+        assert_eq!(
+            without_camera
+                .info
+                .profiles
+                .iter()
+                .map(|profile| profile.stream.as_str())
+                .collect::<Vec<_>>(),
+            vec!["main"]
+        );
+
+        let sub_only_config = CameraConfig {
+            main_rtsp_url: None,
+            sub_rtsp_url: Some("rtsp://192.0.2.91/sub".to_owned()),
+            ..base_config.clone()
+        };
+        let sub_configured = crate::cameras::configured_cameras(&HashMap::from([(
+            "demo".to_owned(),
+            vec![sub_only_config.clone()],
+        )]));
+        let sub_entry = camera_entry(&sub_only_config, sub_configured.get(&sub_only_config.ip));
+        assert_eq!(
+            sub_entry
+                .info
+                .profiles
+                .iter()
+                .map(|profile| profile.stream.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sub"]
+        );
+
+        let auto_config = CameraConfig {
+            main_rtsp_url: None,
+            sub_rtsp_url: None,
+            ..base_config
+        };
+        let auto_entry = camera_entry(&auto_config, None);
+        assert_eq!(
+            auto_entry
+                .info
+                .profiles
+                .iter()
+                .map(|profile| profile.stream.as_str())
+                .collect::<Vec<_>>(),
+            vec!["main", "sub"]
+        );
     }
 
     #[test]
