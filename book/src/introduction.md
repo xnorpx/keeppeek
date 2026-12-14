@@ -1,12 +1,12 @@
 # KeepPeek
 
-KeepPeek lets you record IP cameras locally as standard MP4 files, watch low-latency multi-camera live walls, search events, and export verified clips—without vendor clouds, subscriptions, or bundled AI bloat. It runs natively on Linux, macOS, and Windows, and you can try it in 60 seconds with five built-in free public demo cameras even before connecting your own hardware.
+KeepPeek lets you record IP cameras locally as standard MP4 files, watch low-latency multi-camera live walls, search events, and bridge cameras to Home Assistant and Apple HomeKit—without vendor clouds, subscriptions, or bundled AI bloat. It runs natively on Linux, macOS, and Windows, and you can try it in 60 seconds with five built-in free public demo cameras even before connecting your own hardware.
 
 > **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. See [Release readiness and known limitations](./release-readiness.md) before relying on a build.
 
 ## Product tour
 
-Watch the full KeepPeek tour—from multi-camera live walls and instant timeline scrubbing to SHA-256 clip exports, guest review links, Home Assistant, Apple HomeKit, external AI, and MCP. See [Demo videos](./demo-videos.md) for all narrated chapter walkthroughs.
+Watch the full KeepPeek tour—from multi-camera live walls, one-click public RTSP demos, and 8x browser-side digital zoom to Events search, guest review links, Home Assistant, Apple HomeKit, external AI, and MCP. See [Demo videos](./demo-videos.md) for all narrated chapter walkthroughs.
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4" type="video/mp4">

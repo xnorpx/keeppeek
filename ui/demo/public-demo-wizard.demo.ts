@@ -248,22 +248,86 @@ async function runPublicDemoSelectionFlow(
 	// Toggle one demo card off and back on so viewers see per-stream selection control.
 	const toggleTarget = page.locator('#free-demo-cameras [role="group"] button').first();
 	await toggleTarget.waitFor({ state: 'visible', timeout: 10_000 });
-	await waitUntilDemoTimestamp(page, demoStartAt, scrollBeatMs + 5_000);
+	await waitUntilDemoTimestamp(page, demoStartAt, scrollBeatMs + 2_500);
 	await director.clickSelector('#free-demo-cameras [role="group"] button:first-child');
 	await page.waitForTimeout(450);
 	await director.clickSelector('#free-demo-cameras [role="group"] button:first-child');
 
 	if (decision.mode === 'offline-fallback') {
 		await addDeterministicLocalMirrorCamera(page, director);
-		return 1;
+		return waitForHealthyFleetRows(page, decision, demoStartAt, beats['open-live-wall'] ?? 58_000);
 	}
 
 	await deselectUnreachableDemoCameras(page, decision.unreachableCameras);
-	await waitUntilDemoTimestamp(page, demoStartAt, scrollBeatMs + 11_000);
+	await waitUntilDemoTimestamp(page, demoStartAt, scrollBeatMs + 5_000);
 	await director.clickSelector('#free-demo-cameras button.bg-primary');
 	await expect(page).toHaveURL(/\/cameras$/, { timeout: 60_000 });
+	await director.resetCamera(320);
 	await expect(page.locator('[data-fleet-row]').first()).toBeVisible({ timeout: 30_000 });
-	return decision.reachableCameras.length;
+	return waitForHealthyFleetRows(page, decision, demoStartAt, beats['open-live-wall'] ?? 58_000);
+}
+
+async function waitForHealthyFleetRows(
+	page: Page,
+	decision: PublicDemoModeDecision,
+	demoStartAt: number,
+	liveWallMs: number
+): Promise<number> {
+	const remainingUntilLiveWallMs = Math.max(
+		0,
+		liveWallMs - 1_500 - (performance.now() - demoStartAt)
+	);
+	const healthWaitBudgetMs = Math.min(14_000, Math.max(8_000, remainingUntilLiveWallMs + 3_000));
+	const deadline = Date.now() + healthWaitBudgetMs;
+
+	while (Date.now() < deadline) {
+		const states = await readFleetRowStates(page);
+		if (states.length > 0 && states.every((row) => row.state === 'healthy')) {
+			return states.length;
+		}
+		await page.waitForTimeout(400);
+	}
+
+	if (decision.mode === 'live-public-streams') {
+		const states = await readFleetRowStates(page);
+		const unhealthy = states.filter((row) => row.state !== 'healthy');
+		for (const row of unhealthy) {
+			await removeFleetCameraRow(page, row.id);
+		}
+	}
+
+	const remaining = await readFleetRowStates(page);
+	const healthy = remaining.filter((row) => row.state === 'healthy');
+	const requiredHealthy =
+		decision.mode === 'offline-fallback' ? 1 : MIN_REACHABLE_PUBLIC_DEMO_CAMERAS;
+	if (healthy.length < requiredHealthy || healthy.length !== remaining.length) {
+		throw new Error(
+			`Expected at least ${requiredHealthy} healthy fleet cameras before opening Dashboard, found ${JSON.stringify(remaining)}`
+		);
+	}
+	return healthy.length;
+}
+
+async function readFleetRowStates(
+	page: Page
+): Promise<Array<{ readonly id: string; readonly state: string }>> {
+	return page.locator('[data-fleet-row]').evaluateAll((elements) =>
+		elements.map((element) => ({
+			id: element.getAttribute('data-fleet-row') ?? '',
+			state: element.getAttribute('data-fleet-state') ?? ''
+		}))
+	);
+}
+
+async function removeFleetCameraRow(page: Page, cameraId: string): Promise<void> {
+	const removeButton = page.locator(
+		`[data-fleet-row="${cameraId}"] [data-fleet-remove="${cameraId}"]:visible`
+	);
+	await removeButton.first().click();
+	const dialog = page.locator('[data-remove-camera-dialog]');
+	await expect(dialog).toBeVisible({ timeout: 10_000 });
+	await dialog.getByRole('button', { name: 'Remove camera', exact: true }).click();
+	await expect(page.locator(`[data-fleet-row="${cameraId}"]`)).toHaveCount(0, { timeout: 15_000 });
 }
 
 async function deselectUnreachableDemoCameras(
@@ -328,23 +392,53 @@ async function runDashboardLiveWallPayoff(
 	} else {
 		await page.goto('/');
 	}
-	await expect(page.locator('[data-peek-camera]').first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.locator('[data-peek-camera]')).toHaveCount(expectedCameraCount, {
+		timeout: 30_000
+	});
 	await installDemoDirectorOverlay(page);
+
+	await expect
+		.poll(
+			async () => {
+				const tiles = await page.locator('[data-peek-camera]').evaluateAll((elements) =>
+					elements.map((tile) => {
+						const state = tile.getAttribute('data-peek-camera-state') ?? '';
+						const liveHost = tile.querySelector('[data-camera-id]');
+						const liveStatus = liveHost?.getAttribute('data-status') ?? '';
+						const video = tile.querySelector('video');
+						const hasDecodedFrame =
+							video !== null &&
+							video.readyState >= 2 &&
+							video.videoWidth > 0 &&
+							video.videoHeight > 0;
+						const hasEvidenceBanner =
+							tile.querySelector('[data-peek-camera-region="evidence"]') !== null;
+						return { state, liveStatus, hasDecodedFrame, hasEvidenceBanner };
+					})
+				);
+				return {
+					total: tiles.length,
+					healthyAndLive: tiles.filter(
+						(tile) =>
+							tile.state === 'healthy' &&
+							tile.liveStatus === 'live' &&
+							tile.hasDecodedFrame &&
+							!tile.hasEvidenceBanner
+					).length
+				};
+			},
+			{ timeout: 30_000 }
+		)
+		.toEqual({ total: expectedCameraCount, healthyAndLive: expectedCameraCount });
+
+	await expect(page.locator('[data-peek-camera-region="evidence"]')).toHaveCount(0);
+	await expect(page.getByText('Waiting for live frame')).toHaveCount(0);
+
 	await director.showLowerThird(
 		'DIRECT WEBRTC LIVE WALL',
 		`${expectedCameraCount} live stream${expectedCameraCount === 1 ? '' : 's'} · real-time H.264 telemetry`,
 		5_500
 	);
-
-	await expect
-		.poll(
-			async () => {
-				const liveCount = await page.locator('[data-camera-id][data-status="live"]').count();
-				return liveCount;
-			},
-			{ timeout: 30_000 }
-		)
-		.toBeGreaterThanOrEqual(1);
 
 	const firstLiveCameraId = await page
 		.locator('[data-camera-id][data-status="live"]')

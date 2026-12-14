@@ -128,13 +128,26 @@ describe('Movie 1 hero multi-scene edit-list math and FFmpeg assembly', () => {
 			['peek.desktop.live-wall', 45_000],
 			['cameras.desktop.public-demo-wizard', 85_000],
 			['viewer.desktop.digital-zoom', 15_500],
-			['keep.desktop.timeline-export', 22_500],
+			['events.desktop.search-review', 23_500],
 			['share.desktop.guest-review', 21_500],
 			['home-assistant.desktop.card', 33_000],
 			['integrations.desktop.homekit', 20_000],
 			['events.desktop.python-ai-detection', 92_000],
 			['integrations.desktop.mcp', 20_000]
 		]);
+
+		const tourText = [
+			overviewKeepPeekTourStory.demo.purpose,
+			overviewKeepPeekTourStory.demo.narration.script,
+			...overviewKeepPeekTourStory.demo.captions.map((caption) => caption.text)
+		]
+			.join(' ')
+			.toLowerCase();
+		expect(tourText).not.toContain('scrub');
+		expect(tourText).not.toContain('export');
+		expect(tourText).not.toContain('paid for');
+		expect(tourText).not.toMatch(/\b(reolink|tapo|hikvision|dahua)\b/i);
+		expect(overviewKeepPeekTourStory.demo.narration.script).toContain('RTSP, ONVIF, and Baichuan');
 
 		const clips = clampSceneClipsToProbedDurations(
 			overviewKeepPeekTourMovie.scenes,
