@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-43c6815f.js";
+            window.path_to_searchindex_js = "searchindex-b47cb292.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -238,7 +238,7 @@
 </ol>
 <p>Pushover credentials are write-only: KeepPeek stores values in <code>secrets.toml</code> and references in <code>config.toml</code>, never returning them to the browser, health snapshots, logs, or delivery reasons. Editing non-secret fields preserves stored credentials; replacing credentials requires entering both values again. Titles cap at 250 characters, bodies at 1,024, deep links at 512, and JPEG attachments at <strong>4 MiB</strong> (below Pushover’s 5 MiB limit). Templates support <code>{{source.name}}</code> and <code>{{source.id}}</code>. Requests use verified HTTPS, a 5-second timeout, zero redirects, and at least 5 seconds between retries.</p>
 <h2 id="bounded-keeppeek-service-mobile-push-signaling"><a class="header" href="#bounded-keeppeek-service-mobile-push-signaling">Bounded Keeppeek Service mobile push signaling</a></h2>
-<p>When the server advertises <code>keeppeek.cloud-notifications.v1</code>, Administrators can enable an optional <code>keeppeek_service</code> rule action (labelled <strong>Keeppeek Service</strong> in the UI) for compact mobile push signaling. Both signaling and direct still-image previews default to off (<code>enabled = false</code>, <code>image_previews_enabled = false</code>) under <code>[cloud_notifications]</code> in <code>config.toml</code>. Pairing requires a canonical HTTPS <code>service_origin</code>, 16-byte <code>nvr_id</code>, <code>signing_key_version &gt;= 1</code>, and an Ed25519 signing seed referenced solely as <code>signing_key = "{secret:KEY}"</code> in <code>secrets.toml</code>.</p>
+<p>When the server advertises <code>keeppeek.cloud-notifications.v1</code>, Administrators can enable an optional <code>keeppeek_service</code> rule action (labelled <strong>Keeppeek Service</strong> in the UI) for compact mobile push signaling. Both signaling and direct still-image previews default to off (<code>enabled = false</code>, <code>image_previews_enabled = false</code>) under <code>[cloud_notifications]</code> in <code>config.toml</code>. Pairing requires a canonical HTTPS <code>service_origin</code>, 16-byte <code>nvr_id</code>, and <strong>either</strong> Ed25519 mode (<code>signing_key_version &gt;= 1</code> + <code>signing_key = "{secret:KEY}"</code>) <strong>or</strong> bearer relay mode (<code>relay_token = "{secret:KEY}"</code>), with secret values stored solely in <code>secrets.toml</code> (mutually exclusive).</p>
 <p>Manage the runtime in <strong>Settings → Notifications</strong> under <strong>Bounded mobile push signaling</strong>:</p>
 <ul>
 <li>Toggle <strong>Enable Keeppeek Service signaling</strong> and optionally <strong>Allow private direct still-image previews</strong> (requires signaling enabled and active pairing), then select <strong>Save cloud settings</strong>.</li>
@@ -246,7 +246,12 @@
 <li>Add a <strong>Keeppeek Service</strong> action to matching rules (<strong>Attachment</strong> cannot be set to <strong>Required</strong> on this channel).</li>
 </ul>
 <h3 id="privacy-boundary-and-non-configurable-limits"><a class="header" href="#privacy-boundary-and-non-configurable-limits">Privacy boundary and non-configurable limits</a></h3>
-<p>Outbound signals hit <code>POST /api/v1/nvr/events</code> (<code>application/octet-stream</code>) over verified HTTPS (5s timeout, 0 redirects, 4 KiB discarded response cap) with an <strong>exact 109-byte binary payload</strong>: protocol version (<code>1</code>), 16-byte opaque <code>nvr_id</code>, a random 128-bit <code>cloud_event_id</code> alias persisted once per logical event, issued-at Unix seconds, <code>signing_key_version</code>, and a 64-byte Ed25519 signature. Keeppeek Service <strong>never</strong> receives local event IDs, camera names or IDs, event kinds, detection payloads, free text, media URLs, attachment descriptors, or image bytes.</p>
+<p>Outbound signals hit <code>POST /api/v1/nvr/events</code> over verified HTTPS (5s timeout, 0 redirects, 4 KiB discarded response cap) using either:</p>
+<ul>
+<li><strong>Ed25519 mode</strong> (<code>application/octet-stream</code>): an <strong>exact 109-byte binary payload</strong> containing protocol version (<code>1</code>), 16-byte opaque <code>nvr_id</code>, a random 128-bit <code>cloud_event_id</code> alias persisted once per logical event, issued-at Unix seconds, <code>signing_key_version</code>, and a 64-byte Ed25519 signature.</li>
+<li><strong>Bearer relay mode</strong> (<code>application/json</code> + <code>Authorization: Bearer &lt;token&gt;</code>): a strictly bounded (<code>&lt;= 256</code>-byte) JSON wake signal containing only <code>v</code>, <code>nvr_id</code>, <code>cloud_event_id</code>, and <code>issued_at</code>.</li>
+</ul>
+<p>In both modes, Keeppeek Service <strong>never</strong> receives local event IDs, camera names or IDs, event kinds, detection payloads, free text, media URLs, attachment descriptors, or image bytes.</p>
 <p>If <strong>Allow private direct still-image previews</strong> is enabled, an authenticated paired mobile credential bound to the current <code>nvr_id</code> and authorized for the event’s camera resolves the 16-byte <code>cloud_event_id</code> directly against the private NVR and fetches static still images (<code>image/jpeg</code> or <code>image/png</code>) via existing event media delivery. Video, animated images, and audio previews are unsupported.</p>
 <div class="table-wrapper">
 <table>
@@ -259,7 +264,7 @@
 <tr><td>Attempt pacing (GCRA)</td><td>2 attempts/second, burst 4</td></tr>
 <tr><td>Production rolling cap</td><td>Exact rolling 120/hour and 500/day</td></tr>
 <tr><td>Test-signal cap</td><td>Exact rolling 3/hour (separate accounting)</td></tr>
-<tr><td>Retry envelope</td><td>Max 3 attempts or 5-minute TTL (whichever first), exact 109-byte payload reuse, bounded <code>Retry-After</code> + jitter</td></tr>
+<tr><td>Retry envelope</td><td>Max 3 attempts or 5-minute TTL (whichever first), exact payload byte reuse, bounded <code>Retry-After</code> + jitter</td></tr>
 <tr><td>Durable local state</td><td><code>cloud-notifications.db</code> under long-term storage (preserves aliases, pending intent, budgets, and clock floor across restart)</td></tr>
 </tbody>
 </table>
