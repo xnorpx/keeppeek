@@ -1,16 +1,16 @@
 # Battery cameras and push ingest
 
-Battery- and solar-powered IP cameras (such as Reolink Argus models) sleep most of the time to conserve battery. Opening a 24/7 video connection to them keeps their radio and encoder awake and drains the battery quickly.
+Battery- and solar-powered IP cameras (such as Reolink Argus models) sleep most of the time to save battery. A 24/7 video connection keeps their radio and encoder awake and drains the battery fast.
 
-KeepPeek supports **push ingest** (`[camera_ingest]`) paired with **sleep-when-idle ("Peek") mode** so you get motion events, snapshots, and recorded clips without keeping the camera awake continuously:
+KeepPeek pairs **push ingest** (`[camera_ingest]`) with **sleep-when-idle ("Peek") mode**. You receive motion events, snapshots, and recorded clips without keeping the camera awake:
 
-- While no one is watching live video and no wake lease is active, KeepPeek leaves the camera asleep (`sleep_when_idle = true`) and marks its health status as `battery_sleeping`.
-- When motion/PIR wakes the camera, the camera pushes a snapshot, MP4 clip, or email alert to KeepPeek's local FTP or SMTP listener before returning to sleep.
-- When you open live view in KeepPeek, KeepPeek wakes the camera on demand and cleanly disconnects once you leave.
+- With `sleep_when_idle = true`, KeepPeek leaves the camera asleep while no viewer watches live video and no wake lease is active. KeepPeek reports canonical health `state` as `stopped` with `reason` `battery_sleeping`.
+- When PIR motion wakes the camera, it pushes a snapshot, MP4 clip, or email alert to KeepPeek's local FTP or SMTP listener, then sleeps again.
+- When you open live view, KeepPeek wakes the camera on demand and disconnects after you leave.
 
 ```mermaid
 flowchart LR
-    S["Sleeping camera (battery_sleeping)"] -->|"PIR motion"| M["Camera wakes briefly"]
+    S["Sleeping camera (stopped / battery_sleeping)"] -->|"PIR motion"| M["Camera wakes briefly"]
     M -->|"FTP 2121 or SMTP 2525"| I["KeepPeek local ingest"]
     I -->|"Store clip, JPEG, event"| C["Catalog and dashboard tile"]
     M -->|"Upload done"| S
@@ -20,22 +20,22 @@ flowchart LR
 
 ## Choosing Option 1 (FTP), Option 2 (SMTP), or both
 
-You can enable FTP, SMTP, or both simultaneously in `config.toml` and assign `protocols = ["ftp"]`, `["smtp"]`, or `["ftp", "smtp"]` per camera:
+You can enable FTP, SMTP, or both in `config.toml`. Assign `protocols = ["ftp"]`, `["smtp"]`, or `["ftp", "smtp"]` per camera:
 
-| Option                   | How it works                                                                                                                    | Power impact             | Best for                                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| **Option 1: Local FTP**  | Camera uploads JPEG snapshots and/or MP4 motion clips straight to KeepPeek's local FTP listener (`2121` + passive `2122–2150`). | Lowest extra power draw  | Capturing both thumbnails and recorded clips while the camera is already awake for motion.                  |
-| **Option 2: Local SMTP** | Camera sends an email alert to KeepPeek's local SMTP listener (`2525`) with optional attached JPEG snapshots and subject cues.  | Low (or medium on wake)  | Lightweight motion/AI notifications when FTP isn't desired, or pairing with FTP for faster text-based cues. |
-| **Both FTP + SMTP**      | Enables both listeners so each camera can use FTP for clips/snapshots, SMTP for email alerts, or both independently.            | Depends on per-cam setup | Mixed camera fleets or using FTP for full MP4 clips while testing SMTP notifications.                       |
+| Option                   | How it works                                                                                                                   | Power impact             | Best for                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------ | ----------------------------------------------------------------------------------------- |
+| **Option 1: Local FTP**  | Camera uploads JPEG snapshots and MP4 motion clips to KeepPeek's local FTP listener (`2121` plus passive `2122–2150`).         | Lowest extra power draw  | Capturing thumbnails and recorded clips while the camera is already awake for motion.     |
+| **Option 2: Local SMTP** | Camera sends an email alert to KeepPeek's local SMTP listener (`2525`) with optional attached JPEG snapshots and subject cues. | Low (or medium on wake)  | Lightweight motion/AI alerts without FTP, or pairing with FTP for faster text-based cues. |
+| **Both FTP + SMTP**      | Enables both listeners so each camera can use FTP for clips/snapshots, SMTP for email alerts, or both independently.           | Depends on per-cam setup | Mixed camera fleets or using FTP for full MP4 clips while testing SMTP alerts.            |
 
 ### How SMTP fallback options work
 
-- **`smtp_wake_snapshot = true`** (default): If an email alert arrives **without** a JPEG attachment, KeepPeek opens one short Baichuan session (`10s` budget) to grab a snapshot thumbnail and then disconnects immediately. When the email already carries a JPEG attachment, no wake-up grab is performed.
-- **`smtp_wake_record_secs`** (`0` by default): Optional short wake window (in seconds, max `300`) that wakes the live Baichuan worker briefly on an email alert to capture additional footage. Leave at `0` if FTP is already uploading MP4 clips.
+- **`smtp_wake_snapshot = true`** (default): If an email alert arrives without a JPEG attachment, KeepPeek opens one short Baichuan session (`10 s` budget) to capture a snapshot thumbnail and disconnects. If the email carries a JPEG attachment, KeepPeek skips the wake-up capture.
+- **`smtp_wake_record_secs`** (`0` by default, max `300`): Wakes the live Baichuan worker for the configured seconds on an email alert to record extra footage. Leave this at `0` if FTP uploads MP4 clips.
 
 ## Ports and firewall rules
 
-Unlike outgoing pulls from KeepPeek to a camera, **FTP and SMTP push require the camera to initiate incoming TCP connections to your KeepPeek host**. Make sure your OS firewall (Windows Defender Firewall, `ufw`, `firewalld`, macOS Application Firewall) and any VLAN/subnet ACLs permit these LAN connections.
+Unlike outgoing pulls from KeepPeek to a camera, **FTP and SMTP push require the camera to open incoming TCP connections to your KeepPeek host**. Allow these LAN connections in your OS firewall (Windows Defender Firewall, `ufw`, `firewalld`, macOS Application Firewall) and in any VLAN/subnet ACLs.
 
 | Port / Protocol             | Purpose                                            | Direction         | Default in `config.toml`                             | Required when                              |
 | --------------------------- | -------------------------------------------------- | ----------------- | ---------------------------------------------------- | ------------------------------------------ |
@@ -47,21 +47,21 @@ Unlike outgoing pulls from KeepPeek to a camera, **FTP and SMTP push require the
 
 ### Host firewall checklist
 
-- **Why battery cameras break while wired cameras still work:** Wired RTSP and Baichuan TCP cameras use outgoing connections initiated by KeepPeek. Battery cameras (such as Reolink Argus) depend on **inbound** TCP connections for FTP (`2121`, `2122–2150`) and SMTP (`2525`), plus **inbound UDP return packets on OS-assigned ephemeral ports** when `transport = "udp"` (BCUDP discovery replies `D2C_C_R`) and optional `[battery_wake]` UDP (`9999`, `58200`).
-- **Routed VLANs and multi-subnet LANs:** Do not restrict firewall rules to local subnet only (`LocalSubnet` on Windows) when cameras sit on another routed subnet or VLAN (for example, host on `192.168.137.0/24` and Argus Solar on `192.168.6.0/24`). Allow the explicit camera/LAN CIDR(s) in both your host firewall and any router/VLAN ACLs.
-- **Multi-NIC / Docker / VLAN / NAT hosts (`public_ip`):** During FTP `PASV`, KeepPeek must tell the camera which IPv4 address to open the data socket to. By default KeepPeek reads the local IPv4 address from the accepted control socket, which works on normal LANs. If KeepPeek runs behind Docker port publishing or NAT where that address differs from the IP the camera routes to, set `camera_ingest.ftp.public_ip = "<KEEPPEEK_LAN_IPV4>"`.
-- **Same-host port collision:** Unprivileged ports `2121` and `2525` avoid root/`CAP_NET_BIND_SERVICE` requirements on Linux/macOS and avoid conflicting with existing system daemons. Do not reuse `2121` or `2525` inside `passive_port_min..=passive_port_max`.
+- **Why battery cameras fail while wired cameras work:** Wired RTSP and Baichuan TCP cameras use outgoing connections from KeepPeek. Battery cameras (such as Reolink Argus) require inbound TCP for FTP (`2121`, `2122–2150`) and SMTP (`2525`). They also require inbound UDP on ephemeral ports for BCUDP replies (`D2C_C_R`) when `transport = "udp"`, plus UDP `9999` and `58200` when you enable `[battery_wake]`.
+- **Routed VLANs and multi-subnet LANs:** Do not restrict firewall rules to the local subnet (`LocalSubnet` on Windows) when cameras sit on another routed subnet or VLAN. For example, a host on `192.168.137.0/24` and an Argus Solar on `192.168.6.0/24` need explicit CIDRs in both the host firewall and router/VLAN ACLs.
+- **Multi-NIC, Docker, VLAN, and NAT hosts (`public_ip`):** During FTP `PASV`, KeepPeek tells the camera which IPv4 address to connect to for data. By default, KeepPeek reads the local IPv4 address from the accepted control socket. Behind Docker port publishing or NAT, set `camera_ingest.ftp.public_ip = "<KEEPPEEK_LAN_IPV4>"` to the address the camera can route to.
+- **Same-host port collision:** Unprivileged ports `2121` and `2525` avoid root or `CAP_NET_BIND_SERVICE` requirements on Linux and macOS and avoid conflicts with system daemons. Do not include `2121` or `2525` in `passive_port_min..=passive_port_max`.
 
 ### Windows Defender Firewall (including supervised upgrades and routed VLANs)
 
-On Windows hosts, watch out for four behaviors that specifically affect battery cameras while wired TCP cameras continue working normally:
+Four Windows Defender Firewall behaviors affect battery cameras while wired TCP cameras keep working:
 
-- **Auto-created `Block` rules override `Allow` rules:** When `keeppeek.exe` listens in the background without an accepted firewall prompt (or when a LAN NIC is on the **Public** Windows network profile), Windows Defender Firewall often auto-creates `Inbound` **`Block`** rules for that executable. In Windows Defender Firewall, an explicit `Block` rule overrides any `Allow` rule—even port-based `Allow` rules for `2121`, `2122–2150`, or `2525`. You must delete the `Block` rule for that executable before inbound traffic works.
-- **Supervised / versioned binary paths:** `keeppeek-supervisor` runs each version from a new content-addressed path under `<config_dir>\supervisor\versions\<slot_id>\keeppeek.exe` (`%APPDATA%\keeppeek\...` for interactive logins, or the service user's profile such as `C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\...` when running as `LocalSystem`). Every upgrade or staged local build runs from a new executable path, so Windows treats it as a separate application and can auto-block inbound traffic again until updated rules cover the new path.
-- **Routed VLANs / multi-subnet LANs:** Do not use `-RemoteAddress LocalSubnet` if your cameras live on a different routed subnet or VLAN than your KeepPeek host. Restrict `-RemoteAddress` to your explicit camera/LAN CIDR(s) (or `Any` on an isolated firewalled LAN).
-- **Quick symptom check:** If FTP/SMTP uploads stop arriving or live view/wakes fail with `BCUDP discovery timed out` right after installing or upgrading KeepPeek while wired TCP cameras remain healthy, inspect the firewall rules for the active `keeppeek.exe` path.
+- **Auto-created `Block` rules override `Allow` rules:** Windows can auto-create `Inbound` **`Block`** rules for `keeppeek.exe` when it listens in the background without an accepted prompt or uses the **Public** profile. An explicit `Block` rule overrides every `Allow` rule, including port-based rules for `2121`, `2122–2150`, and `2525`. Delete the executable `Block` rule before testing inbound traffic.
+- **Supervised versioned binary paths:** `keeppeek-supervisor` runs each version from `<config_dir>\supervisor\versions\<slot_id>\keeppeek.exe`. This lives under `%APPDATA%\keeppeek\...` for interactive logins, or `C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\...` under `LocalSystem`. Every upgrade or staged build runs from a new path, so Windows treats it as a new app and can auto-block inbound traffic again.
+- **Routed VLANs and multi-subnet LANs:** Do not use `-RemoteAddress LocalSubnet` when cameras sit on a different routed subnet or VLAN. Scope `-RemoteAddress` to your camera/LAN CIDRs, or `Any` on an isolated firewalled LAN.
+- **Quick symptom check:** Watch for stopped FTP/SMTP uploads or `BCUDP discovery timed out` wake failures right after an install or upgrade while wired TCP cameras stay healthy. Inspect firewall rules for the active `keeppeek.exe` path.
 
-Run these commands in an **Administrator** PowerShell prompt to inspect rules or configure the recommended permanent setup (so `keeppeek-supervisor` updates do **not** require re-creating rules on every new version path):
+Run these commands in an **Administrator** PowerShell prompt to inspect current rules:
 
 ```powershell
 # 1. Inspect network profiles, Private NotifyOnListen setting, and KeepPeek rules (read-only)
@@ -84,7 +84,7 @@ Get-NetFirewallApplicationFilter |
 
 #### Recommended permanent (upgrade-safe) setup
 
-Once configured, these version-independent (`Program: Any`) rules remain valid across `keeppeek-supervisor` updates without per-version firewall changes:
+These version-independent (`Program: Any`) rules survive `keeppeek-supervisor` updates without per-version firewall edits:
 
 ```powershell
 # 1. Ensure your LAN/camera NIC uses the Private Windows network profile
@@ -119,7 +119,7 @@ New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
 
 #### Fallback: single-executable rule (if you cannot use `Private` + `NotifyOnListen False`)
 
-If your environment requires staying on the `Public` profile or keeping `NotifyOnListen True`, delete any auto-created `Block` rule and allow the active executable after each upgrade (replace `$exe` with `C:\Program Files\KeepPeek\keeppeek.exe` for standard installs):
+If your host must stay on `Public` or keep `NotifyOnListen True`, delete any auto-created `Block` rule and allow the active binary after each upgrade. Replace `$exe` with `C:\Program Files\KeepPeek\keeppeek.exe` for standard installs:
 
 ```powershell
 $exe = (Get-Process keeppeek | Select-Object -First 1).Path
@@ -133,16 +133,16 @@ New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push & BCUDP)" `
   -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
 ```
 
-> **Note on port-scoped TCP rules:** If your security policy prefers port-scoped TCP rules (`2121`, `2122–2150`, `2525`) instead of an unrestricted program rule, you still must ensure there are no auto-created `Inbound` `Block` rules on `keeppeek.exe` **and** permit inbound UDP from your camera subnet whenever using `transport = "udp"` (BCUDP), because BCUDP reply sockets use OS-assigned ephemeral UDP ports.
+> **Port-scoped TCP rules:** Even with port-scoped TCP rules (`2121`, `2122–2150`, `2525`), delete any auto-created `Inbound` `Block` rules on `keeppeek.exe`. You must also allow inbound UDP from your camera subnet whenever `transport = "udp"` (BCUDP) is active, because BCUDP replies use OS-assigned ephemeral UDP ports.
 
 ### Linux (`ufw`, `firewalld`, and Docker)
 
-Linux host firewalls filter by port and connection-tracking state rather than executable path, so `keeppeek-supervisor` version path changes do not reset your rules. Two battery-camera caveats apply:
+Linux host firewalls filter by port and connection tracking rather than binary path, so `keeppeek-supervisor` updates keep your rules intact. Two battery-camera caveats apply:
 
-- **Stateful UDP conntrack (`BCUDP discovery timed out`):** Reolink BCUDP (`transport = "udp"`) can receive unicast `D2C_C_R` replies from the camera whose source port or pre-reply broadcast timing is not matched by stateful `conntrack` rules (`ESTABLISHED,RELATED`). Allow inbound UDP from your camera's IP/subnet if discovery or waking stalls.
-- **Docker host binding and NAT:** Publishing ports in Docker on Linux inserts `iptables`/`nftables` rules ahead of `ufw` `INPUT` rules. Bind published ports to your host's LAN IPv4 (and set `camera_ingest.ftp.public_ip = "<HOST_LAN_IPV4>"`) so FTP `PASV` returns a reachable address without exposing push ingest on a WAN interface—or run KeepPeek with `--network host` so both FTP `PASV` and broadcast BCUDP UDP discovery work without NAT.
+- **Stateful UDP conntrack (`BCUDP discovery timed out`):** Reolink BCUDP (`transport = "udp"`) can receive unicast `D2C_C_R` camera replies that stateful `conntrack` (`ESTABLISHED,RELATED`) fails to match. Allow inbound UDP from your camera IP or subnet if discovery or waking stalls.
+- **Docker host binding and NAT:** Docker port publishing inserts `iptables` or `nftables` rules ahead of `ufw` `INPUT`. Bind published ports to your host's LAN IPv4 and set `camera_ingest.ftp.public_ip = "<HOST_LAN_IPV4>"` so FTP `PASV` returns a reachable LAN address without WAN exposure. Alternatively, run KeepPeek with `--network host` so FTP `PASV` and BCUDP broadcast discovery work without NAT.
 
-For **Ubuntu/Debian (`ufw`)**, scope rules to your camera subnet CIDR (for example `192.168.6.0/24` on a routed camera VLAN, or your LAN subnet):
+For **Ubuntu/Debian (`ufw`)**, scope rules to your camera subnet CIDR (for example `192.168.6.0/24`):
 
 ```sh
 CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
@@ -159,7 +159,7 @@ sudo ufw allow from "$CAMERA_NET" to any port 58200 proto udp
 sudo ufw status numbered
 ```
 
-For **RHEL / Fedora / Rocky (`firewalld`)**, add persistent rich rules for your active zone (for example `--zone=public` or `--zone=internal`):
+For **RHEL / Fedora / Rocky (`firewalld`)**, add persistent rich rules to your active zone (for example `--zone=public` or `--zone=internal`):
 
 ```sh
 CAMERA_NET="192.168.6.0/24"   # Replace with your camera LAN or VLAN CIDR
@@ -187,16 +187,16 @@ docker run ... \
   -p 192.168.1.10:58200:58200/udp
 ```
 
-And set `camera_ingest.ftp.public_ip = "192.168.1.10"` in `config.toml` (not needed if using `--network host`).
+Set `camera_ingest.ftp.public_ip = "192.168.1.10"` in `config.toml`. Omit this when using `--network host`.
 
 ### macOS (Application Firewall and Local Network privacy)
 
-macOS applies two separate host controls that affect battery camera push ingest and BCUDP UDP traffic:
+macOS applies three host controls that affect battery camera push ingest and BCUDP UDP traffic:
 
-1. **macOS Application Firewall (`socketfilterfw`):** Like Windows Defender Firewall, Apple's Application Firewall tracks binaries by app bundle / executable path and code signature. Check **System Settings → Network → Firewall → Options…**:
-   - Confirm **Block all incoming connections** is **off**.
-   - Ensure KeepPeek (`KeepPeek.app` or the supervised/standalone `keeppeek` binary) is listed as **Allow incoming connections** (covers inbound FTP `2121` / `2122–2150`, SMTP `2525`, and ephemeral BCUDP UDP return packets).
-   - If you run supervised upgrades (`~/Library/Application Support/keeppeek/supervisor/versions/<slot_id>/keeppeek`) or unsigned/ad-hoc local builds, macOS may treat each new version path as a separate executable and prompt or block incoming connections again until re-allowed:
+1. **macOS Application Firewall (`socketfilterfw`):** Apple's Application Firewall tracks binaries by app bundle, path, and code signature. Open **System Settings → Network → Firewall → Options…**:
+   - Check that **Block all incoming connections** is **off**.
+   - Set KeepPeek (`KeepPeek.app` or the `keeppeek` binary) to **Allow incoming connections**. This covers inbound FTP (`2121`, `2122–2150`), SMTP (`2525`), and ephemeral BCUDP UDP replies.
+   - Supervised upgrades (`~/Library/Application Support/keeppeek/supervisor/versions/<slot_id>/keeppeek`) and unsigned local builds run from new paths. macOS may treat each new path as a separate executable and block incoming traffic until you allow it again:
 
 ```sh
 # 1. Inspect Application Firewall status and KeepPeek entries
@@ -210,20 +210,20 @@ sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$APP"
 sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$APP"
 ```
 
-2. **Local Network privacy (macOS 15 Sequoia and newer):** Separate from the firewall, **System Settings → Privacy & Security → Local Network** must be enabled for KeepPeek (and for the terminal app or `launchd` runner if you invoke a standalone `keeppeek` binary directly). If Local Network access is disabled, outgoing LAN sockets and BCUDP UDP discovery (`BCUDP discovery timed out`) fail even when the firewall allows incoming connections.
-3. **Custom `pf` packet filter:** If you maintain custom `/etc/pf.conf` rules on the Mac host, ensure incoming connections from your camera LAN/VLAN CIDR are permitted on TCP `2121`, `2122:2150`, `2525` (and UDP from the camera IP for BCUDP / UDP `9999` & `58200` when `[battery_wake]` is enabled).
+2. **Local Network privacy (macOS 15 Sequoia and newer):** Enable **System Settings → Privacy & Security → Local Network** for KeepPeek. Also enable it for the terminal app or `launchd` runner if you run a standalone binary directly. Without Local Network access, outgoing LAN sockets and BCUDP UDP discovery (`BCUDP discovery timed out`) fail even when the firewall allows incoming traffic.
+3. **Custom `pf` packet filter:** If you maintain custom `/etc/pf.conf` rules, allow incoming camera-LAN traffic on TCP `2121`, `2122:2150`, and `2525`. Also allow UDP from camera IPs for BCUDP, plus UDP `9999` and `58200` when you enable `[battery_wake]`.
 
 > **Security warning — keep ingest strictly on your LAN:**
 >
-> - **Never** port-forward FTP (`2121`, `2122–2150`) or SMTP (`2525`) from your router to the public internet. Local FTP and SMTP here are unencrypted LAN protocols intended only for trusted local camera traffic.
-> - KeepPeek authenticates every FTP/SMTP login against `[[camera_ingest.sources]]`, verifies the TCP source IP matches `source.ip` (or `trusted_proxy`), rejects active `PORT`/`EPRT` FTP mode (preventing FTP bounce attacks), rejects `..` path traversal, and stores uploaded media safely in KeepPeek's catalog without writing arbitrary camera filenames directly to the OS filesystem.
-> - Always store ingest passwords in `secrets.toml` with `{secret:KEY}`; KeepPeek rejects inline plaintext passwords in `[camera_ingest]`.
+> - **Never** port-forward FTP (`2121`, `2122–2150`) or SMTP (`2525`) from your router to the public internet. Local FTP and SMTP here use unencrypted LAN protocols for trusted camera traffic only.
+> - KeepPeek authenticates every FTP and SMTP login against `[[camera_ingest.sources]]` and checks that the TCP source IP matches `source.ip` or `trusted_proxy`. It rejects active `PORT`/`EPRT` FTP mode (preventing FTP bounce attacks) and rejects `..` path traversal. It stores uploaded media in its catalog instead of writing arbitrary camera filenames directly to the filesystem.
+> - Store ingest passwords in `secrets.toml` with `{secret:KEY}`. KeepPeek rejects inline plaintext passwords in `[camera_ingest]`.
 
 ## Example setup (Reolink Argus Solar)
 
 ### 1. Add secrets in `secrets.toml`
 
-Add both your camera login password and a dedicated password for push ingest (replace placeholders locally):
+Add your camera login password and a dedicated push-ingest password to `secrets.toml` (replace placeholders locally):
 
 ```toml
 ARGUS_CAMERA_PASS = "replace-with-camera-password"
@@ -235,7 +235,6 @@ ARGUS_INGEST_PASS = "replace-with-dedicated-ingest-password"
 ```toml
 [cameras.argus_solar]
 ip = "192.168.6.142"
-name = "argus_solar"
 display_name = "Front Porch Solar"
 username = "admin"
 password = "{secret:ARGUS_CAMERA_PASS}"
@@ -266,7 +265,7 @@ smtp_wake_snapshot = true
 smtp_wake_record_secs = 0
 ```
 
-Restart KeepPeek after updating `config.toml` and `secrets.toml`. A complete validated battery-camera starter pack (`examples/configs/03-battery-push-ingest/`) is available in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
+Restart KeepPeek after editing `config.toml` and `secrets.toml`. A complete starter pack (`examples/configs/03-battery-push-ingest/`) lives in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
 
 ### 3. Configure the Reolink app
 
@@ -277,20 +276,23 @@ In the Reolink mobile or desktop app for your battery camera:
   - **Port:** `2121`
   - **Username:** `argus_push`
   - **Password:** your `ARGUS_INGEST_PASS` value from `secrets.toml`
-  - **Upload Content:** Choose Pictures (JPEG snapshots), Video (MP4 clips), or both, and enable the FTP schedule for motion/AI triggers.
-  - **FTP Test:** KeepPeek acknowledges 0-byte / `.txt` FTP probes (`226 Transfer complete`) without polluting your timeline with false alarms.
+  - **Upload Content:** Choose Pictures (JPEG snapshots), Video (MP4 clips), or both. Enable the FTP schedule for motion/AI triggers.
+  - **FTP Test:** KeepPeek acknowledges 0-byte and `.txt` FTP probes (`226 Transfer complete`) without logging false alarms.
 - **Option 2 (Email / SMTP):** Open **Camera Settings → Surveillance → Email Alerts**:
   - **SMTP Server:** `<KeepPeek-LAN-IP>`
   - **Port:** `2525`
   - **SSL/TLS Encryption:** **Off / None** (LAN plaintext auth)
   - **Username:** `argus_push`
   - **Password:** your `ARGUS_INGEST_PASS` value from `secrets.toml`
-  - **Sender / Recipient:** Any valid local placeholder address such as `argus@keeppeek.local` (KeepPeek does not relay outbound mail; it ingests the alert locally).
-  - **Attachment:** Pictures (recommended for instant thumbnails without waking the camera) or Text only.
+  - **Sender / Recipient:** Enter any valid local address such as `argus@keeppeek.local`. KeepPeek ingests the alert locally and never relays outbound mail.
+  - **Attachment:** Choose Pictures (for instant thumbnails without waking the camera) or Text only.
   - **Email Test:** KeepPeek acknowledges Reolink's `"Test Email"` probe (`250 OK`) without logging a false motion alarm.
 
 ## Notes on waking sleeping cameras
 
-- If you access the live tile in KeepPeek shortly after the camera went to sleep and the camera's router or Wi-Fi AP no longer forwards direct `192.168.x.x:2015` BCUDP discovery packets while sleeping, see [`[battery_wake]`](./configuration-reference.md#battery-wake) for setting up local Reolink P2P wake middleman DNS redirection.
-- Whenever a camera is sleeping (`sleep_when_idle = true` and not currently connected for live viewing), KeepPeek suppresses continuous reconnect attempts and does not emit offline/stream-error noise while idle.
-- On the **Dashboard** (`/`), sleeping battery tiles stay in a `SLEEPING` state, update immediately from incoming event JPEGs without waking the camera, and—while an active dashboard viewer is open—refresh their cached still snapshot every 10 minutes (preferring cached event stills first when present, otherwise briefly waking the sleeping camera to capture one); when an event notification with recorded video arrives, the tile plays the uploaded motion clip inline before returning to `SLEEPING`. In **`/events`**, opening an event (including notification deep links) plays the recorded clip inline in the detail drawer alongside a `Clip` / `Snapshot` toggle whenever recorded video exists for that event, falling back to the snapshot preview when no recorded video is available.
+- If live view fails right after sleep because your router or Wi-Fi AP stops forwarding `192.168.x.x:2015` BCUDP packets, configure local Reolink P2P wake DNS redirection under [`[battery_wake]`](./configuration-reference.md#battery-wake).
+- While a camera sleeps (`sleep_when_idle = true` with no active live session), KeepPeek suppresses continuous reconnect attempts and avoids offline or stream-error noise.
+- On the **Dashboard** (`/`), sleeping battery tiles show `SLEEPING` and update immediately from incoming event JPEGs without waking the camera.
+- While an active dashboard viewer stays open, each sleeping tile refreshes its cached still snapshot every 10 minutes. It prefers cached event stills first and otherwise wakes the camera briefly to capture one.
+- When an event with recorded video arrives, the dashboard tile plays the uploaded motion clip inline and then returns to `SLEEPING`.
+- On **`/events`**, opening an event (including notification deep links) plays the recorded clip inline in the detail drawer with a `Clip` / `Snapshot` toggle. If no recorded video exists, the drawer shows the snapshot preview.

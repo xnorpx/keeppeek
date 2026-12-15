@@ -1,8 +1,8 @@
 # Storage, buffering, and disk tradeoffs
 
-This chapter explains how KeepPeek moves recorded video from RAM to disk, why **1 GOP** is the minimum disk write unit, how to choose a built-in storage profile (`low-memory`, `balanced`, `low-disk-writes`, `high-durability`, or `custom`), and how to size RAM against disk wear and crash-loss exposure.
+KeepPeek moves recorded video from RAM to disk in **1 GOP** minimum write units. You can choose a built-in storage profile (`low-memory`, `balanced`, `low-disk-writes`, `high-durability`, or `custom`) to balance RAM usage, disk wear, and crash-loss exposure.
 
-For exact TOML field schemas see [Configuration reference](./configuration-reference.md#recording-storage); for manual deletion and reconciliation see [Recording maintenance](./recording-maintenance.md); for moving storage roots see [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately).
+See [Configuration reference](./configuration-reference.md#recording-storage) for TOML field schemas. See [Recording maintenance](./recording-maintenance.md) for manual deletion and reconciliation. See [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately) to relocate storage roots.
 
 ## Four storage tiers
 
@@ -16,26 +16,28 @@ flowchart LR
     T3 -->|"Optional verified copy"| T4["Tier 4: Local ARCHIVE"]
 ```
 
-| Tier                           | Where it lives                                    | What it holds                                                              | Key limits                                                                              |
-| ------------------------------ | ------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| **Tier 1 · Short-term buffer** | Process RAM (`ShortTermBuffer`)                   | Recent encoded frames waiting to batch into disk writes while idle         | `short_term_secs`, `flush_interval_secs`, and global `short_term_max_bytes`             |
-| **Tier 2 · Active MP4 writer** | Disk (`*.mp4.active`) + `BufWriter` in RAM        | Fragmented ISO MP4 segments currently receiving complete GOP fragments     | `medium_term_secs`, `write_buffer_bytes`, and `16 MiB` pending-GOP ceiling per writer   |
-| **Tier 3 · Finalized archive** | Disk (`*.mp4`) + SQLite catalog (`recordings.db`) | Immutable, keyframe-indexed recordings eligible for playback and retention | `long_term_max_gb`, free-space safety thresholds, and optional `[storage.retention]`    |
-| **Tier 4 · Local archive**     | Separate mounted local filesystem (`ARCHIVE`)     | Independently verified replica MP4s and exported evidence clips            | Optional `[storage.archive]`; see [Recording and evidence](./recording-and-evidence.md) |
+| Tier                           | Where it lives                                    | What it holds                                                           | Key limits                                                                              |
+| ------------------------------ | ------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **Tier 1 · Short-term buffer** | Process RAM (`ShortTermBuffer`)                   | Recent encoded frames waiting to batch into disk writes while idle      | `short_term_secs`, `flush_interval_secs`, and global `short_term_max_bytes`             |
+| **Tier 2 · Active MP4 writer** | Disk (`*.mp4.active`) + `BufWriter` in RAM        | Fragmented ISO MP4 segments receiving complete GOP fragments            | `medium_term_secs`, `write_buffer_bytes`, and `16 MiB` pending-GOP ceiling per writer   |
+| **Tier 3 · Finalized archive** | Disk (`*.mp4`) + SQLite catalog (`recordings.db`) | Immutable, keyframe-indexed recordings ready for playback and retention | `long_term_max_gb`, free-space safety thresholds, and optional `[storage.retention]`    |
+| **Tier 4 · Local archive**     | Separate mounted local filesystem (`ARCHIVE`)     | Independently verified replica MP4s and exported evidence clips         | Optional `[storage.archive]`. See [Recording and evidence](./recording-and-evidence.md) |
 
-Separately from Tier 1, cameras using `event-only` or `event-boost` with `event_pre_recording_duration_secs > 0` keep up to `30 s` of pre-event history in a dedicated RAM ring buffer bounded by `pre_recording_stream_max_bytes` and `pre_recording_global_max_bytes`.
+Cameras with `event-only` or `event-boost` and `event_pre_recording_duration_secs > 0` use a separate RAM ring buffer. That buffer holds up to `30 s` of pre-event video, bounded by `pre_recording_stream_max_bytes` and `pre_recording_global_max_bytes`.
 
 ## Minimum write unit: 1 GOP
 
-KeepPeek writes fragmented ISO MP4 files where every `moof`/`mdat` fragment begins with a video keyframe. `MediumTermWriter` holds the current in-progress GOP in memory (capped at `16 MiB` per active writer) and commits the fragment to disk and the SQLite catalog when the next video keyframe arrives.
+KeepPeek writes fragmented ISO MP4 files where every `moof`/`mdat` fragment starts with a video keyframe. `MediumTermWriter` holds the current GOP in memory up to `16 MiB` per active writer. When the next video keyframe arrives, it commits the fragment to disk and the SQLite catalog.
 
-- **Direct-write mode (`short_term_secs = 0` and `flush_interval_secs = 0`):** Bypasses Tier 1 (`ShortTermBuffer`) completely and commits **1 complete GOP** at every keyframe (typically every `2–4 s`). This delivers the lowest RAM usage and smallest crash-loss window at the cost of the highest disk write and SQLite commit frequency.
-- **Batched idle mode (`flush_interval_secs > 0`):** Accumulates multiple complete GOPs in Tier 1 while a stream is idle, then drains on **video keyframe boundaries** every `flush_interval_secs`. One idle flush writes a contiguous multi-GOP burst through `write_buffer_bytes` and records every fragment in **one batched SQLite WAL transaction** instead of one transaction per GOP.
-- **Immediate flush on viewers, events, and shutdown:** Opening live view or Keep playback (`RecordingDemand`), receiving an event (`EVENT_LIVE_FLUSH_WINDOW`), or stopping KeepPeek cleanly (`Shutdown`) flushes queued frames immediately. Buffering in RAM never delays live viewing or event clips.
+- **Direct-write mode (`short_term_secs = 0` and `flush_interval_secs = 0`):** Bypasses Tier 1 (`ShortTermBuffer`) and commits **1 complete GOP** at every keyframe (every `2–4 s` on most cameras). This mode uses the least RAM and limits crash loss, but writes to disk and SQLite most often.
+- **Batched idle mode (`flush_interval_secs > 0`):** Holds multiple complete GOPs in Tier 1 while a stream is idle. Every `flush_interval_secs`, it drains on **video keyframe boundaries**. Each idle flush writes one contiguous multi-GOP burst through `write_buffer_bytes` and records all fragments in **one batched SQLite WAL transaction**.
+- **Immediate flush on viewers, events, and shutdown:** Opening live view or Keep playback (`RecordingDemand`), receiving an event (`EVENT_LIVE_FLUSH_WINDOW`), or stopping KeepPeek cleanly (`Shutdown`) flushes queued frames immediately. RAM buffering never delays live viewing or event clips.
 
 ## Built-in storage profiles
 
-Configure `[storage].profile` in `config.toml` or select a preset in **Settings → Storage & retention → Change storage**. Omitting `[storage].profile` uses the `balanced` defaults (`60 s` / `30 s` / `256 KiB` write buffer / `256 MiB` short-term cap). Any field written explicitly in `[storage]` overrides the selected profile for that field, and `profile = "custom"` (or the **Custom** card in the Settings UI) opens manual per-field tuning with `balanced` fallbacks for omitted fields.
+Set `[storage].profile` in `config.toml`, or select a preset in **Settings → Storage & retention → Change storage**. Omitting `[storage].profile` selects `balanced` (`60 s` / `30 s` / `256 KiB` write buffer / `256 MiB` short-term cap).
+
+Explicit fields in `[storage]` override the selected profile for those fields. Setting `profile = "custom"` (or choosing the **Custom** card in Settings) enables manual per-field tuning, with `balanced` defaults for omitted fields.
 
 | Setting                          | `low-memory`                | `balanced`                    | `low-disk-writes`                                  | `high-durability`                             |
 | -------------------------------- | --------------------------- | ----------------------------- | -------------------------------------------------- | --------------------------------------------- |
@@ -62,7 +64,7 @@ Configure `[storage].profile` in `config.toml` or select a preset in **Settings 
 
 ## Sizing RAM and disk wear
 
-In steady-state batched mode, peak idle Tier 1 memory sits right before a scheduled flush at roughly `bitrate * (short_term_secs + flush_interval_secs)` across all recording streams, clamped by `short_term_max_bytes`:
+In batched mode, peak idle Tier 1 memory reaches roughly `bitrate * (short_term_secs + flush_interval_secs)` across all recording streams before each flush, clamped by `short_term_max_bytes`:
 
 | Stream bitrate         | `low-memory` / `high-durability` | `balanced` (`60 s + 30 s` peak) | `low-disk-writes` (`300 s + 180 s` peak) |
 | ---------------------- | -------------------------------- | ------------------------------- | ---------------------------------------- |
@@ -70,20 +72,27 @@ In steady-state batched mode, peak idle Tier 1 memory sits right before a schedu
 | Main 1080p (`4 Mbps`)  | `0 MiB`                          | `~45 MiB` / stream              | `~240 MiB` / stream                      |
 | Main 4K (`8 Mbps`)     | `0 MiB`                          | `~90 MiB` / stream              | `~480 MiB` / stream _(clamped by cap)_   |
 
-**How the global RAM cap behaves:** When total Tier 1 memory across all idle streams exceeds `short_term_max_bytes`, KeepPeek flushes the largest idle stream's completed GOPs early to disk. **It never drops footage** to stay under `short_term_max_bytes`—it simply trades longer flush batching for bounded memory. Setting `short_term_max_bytes = 0` disables the global cap.
+**How the global RAM cap behaves:** When total idle Tier 1 memory exceeds `short_term_max_bytes`, KeepPeek flushes the largest idle stream's completed GOPs early to disk. **KeepPeek never drops footage** to stay under `short_term_max_bytes`. It trades longer batching for bounded memory. Setting `short_term_max_bytes = 0` disables the global cap.
 
 ### Fixed process memory baselines
 
-Keep these fixed non-Tier-1 ceilings in mind when sizing a small host:
+Account for these fixed non-Tier-1 ceilings when sizing a small host:
 
 - **SQLite/Turso catalog page caches:** Up to `56 MiB` total (`32 MiB` writer + `16 MiB` reader + `8 MiB` location reader).
-- **Storage ingest command queue:** Capped at `64 MiB` of queued encoded frames globally.
-- **Active MP4 writer pending GOP:** Capped at `16 MiB` per simultaneously open writer.
-- **Event pre-recording buffer:** Capped at `pre_recording_global_max_bytes` (only allocated when cameras configure `event_pre_recording_duration_secs > 0`).
+- **Storage ingest command queue:** Up to `64 MiB` of queued encoded frames globally.
+- **Active MP4 writer pending GOP:** Up to `16 MiB` per open writer.
+- **Event pre-recording buffer:** Up to `pre_recording_global_max_bytes` (allocated only when cameras set `event_pre_recording_duration_secs > 0`).
 
 ### Reducing total bytes written (TBW)
 
-`low-disk-writes` reduces **write frequency, IOPS, and SQLite commit amplification** for every stream you record, but continuous recording still writes the same total video bytes over a day. To reduce **total gigabytes written per day** on flash media, combine `low-disk-writes` with a camera recording policy (`event-boost` records only the low-bitrate substream until an event occurs; `event-only` writes nothing while idle). See [Camera recording policies and pre-recording](./recording-and-evidence.md#camera-recording-policies-and-pre-recording).
+`low-disk-writes` reduces **write frequency, IOPS, and SQLite commit amplification**. However, continuous recording still writes the same total video bytes each day.
+
+To cut **total gigabytes written per day** on flash media, combine `low-disk-writes` with a camera recording policy:
+
+- `event-boost` records only the low-bitrate substream until an event occurs.
+- `event-only` writes nothing while idle.
+
+See [Camera recording policies and pre-recording](./recording-and-evidence.md#camera-recording-policies-and-pre-recording).
 
 ## Example `config.toml` configurations
 
@@ -94,7 +103,7 @@ Minimal profile selection:
 profile = "low-disk-writes"
 ```
 
-Profile with an explicit override (for example, keeping `low-disk-writes` batching with a tighter `512 MiB` RAM cap and `30 min` segments):
+Profile with overrides (`low-disk-writes` batching with a `512 MiB` RAM cap and `30 min` segments):
 
 ```toml
 [storage]
@@ -123,10 +132,10 @@ short_term_max_bytes = 536870912
 
 ## Capacity safety, retention, and volumes
 
-Buffering profiles govern how frames move from RAM into active MP4 segments; retention and disk-headroom policies operate separately on finalized recordings:
+Buffering profiles control how frames move from RAM into active MP4 segments. Retention and disk-headroom policies operate separately on finalized recordings:
 
-- **Headroom and archive caps:** `long_term_max_gb`, `minimum_free_gb`, `maximum_used_percent`, `warning_free_gb`, `critical_free_gb`, and `cleanup_hysteresis_gb` protect the host filesystem by pruning oldest unprotected finalized files first, or pausing writes cleanly if no eligible file can be removed. See [Recording storage](./configuration-reference.md#recording-storage).
-- **Named storage volumes and metadata placement:** Separate active media, archive media, thumbnails, and the SQLite catalog across disks using `[storage.named_volumes]`. See [Named storage volumes](./configuration-reference.md#named-storage-volumes) and [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately).
-- **Retention policies and manual maintenance:** Time-based per-camera/event retention lives in `[storage.retention]`; explicit deletion, retention pins, and catalog reconciliation live in [Recording maintenance](./recording-maintenance.md) and [Recording archive recovery](./recording-archive-recovery.md).
+- **Headroom and archive caps:** `long_term_max_gb`, `minimum_free_gb`, `maximum_used_percent`, `warning_free_gb`, `critical_free_gb`, and `cleanup_hysteresis_gb` protect the host filesystem. KeepPeek prunes oldest unprotected finalized files first, or pauses writes cleanly when no eligible file can be pruned. See [Recording storage](./configuration-reference.md#recording-storage).
+- **Named storage volumes and metadata placement:** Separate active media, archive media, thumbnails, and the SQLite catalog across disks with `[storage.named_volumes]`. See [Named storage volumes](./configuration-reference.md#named-storage-volumes) and [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately).
+- **Retention policies and manual maintenance:** Configure time-based per-camera and event retention in `[storage.retention]`. See [Recording maintenance](./recording-maintenance.md) and [Recording archive recovery](./recording-archive-recovery.md) for explicit deletion, retention pins, and catalog reconciliation.
 
-Changes to `[storage]` buffering profiles and limits take effect after restarting KeepPeek. Verify active writer health and playable coverage in **Settings → Storage & retention** and **Recording integrity** (`/recordings`).
+Restart KeepPeek to apply `[storage]` profile and limit changes. Verify active writer health and playable coverage in **Settings → Storage & retention** and **Recording integrity** (`/recordings`).
