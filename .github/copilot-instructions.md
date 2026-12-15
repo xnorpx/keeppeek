@@ -1,9 +1,9 @@
 # Copilot Instructions
 
 Follow [the repository agent instructions](../AGENTS.md) and the applicable skills under
-`../.agents/skills/` (`tiger-style` and `ponytail` for development, plus the KeepPeek operational
-and repository skills) for every request in this repository. Repository instructions override skill
-examples when they differ.
+`../.agents/skills/` (`tiger-style`, `ponytail`, and `asd-ste100` for development, plus the KeepPeek
+operational and repository skills) for every request in this repository. Repository instructions
+override skill examples when they differ.
 
 ## Code Style
 
