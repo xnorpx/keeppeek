@@ -75,7 +75,7 @@ pub struct MediaRuntimeSnapshot {
     pub negotiated_resolution: Option<String>,
     /// `true` when at least one active stream is sending Opus audio.
     pub audio_active: bool,
-    /// Reserved compatibility flag; KeepPeek performs zero in-process FFmpeg transcoding.
+    /// Reserved compatibility flag. KeepPeek never runs in-process FFmpeg transcoding.
     pub transcoding: bool,
     /// Most recent media-plane error detail, if any.
     pub last_error: Option<String>,
@@ -89,7 +89,7 @@ pub type StatusChangeCallback = Arc<dyn Fn(usize, StreamingStatus) + Send + Sync
 pub struct MediaAccessoryOptions {
     /// Preferred KeepPeek stream variant for this camera.
     pub stream_preference: HomeKitStreamPreference,
-    /// Whether microphone audio streaming is permitted.
+    /// Permits microphone audio streaming when `true`.
     pub audio_enabled: bool,
 }
 
@@ -496,8 +496,8 @@ impl MediaSlotManager {
     /// Processes a controller write to `SelectedRTPStreamConfiguration` on `slot_index`.
     ///
     /// # Errors
-    /// Returns an error if the TLV8 payload is malformed, the session ID does not
-    /// match, or the requested transition is invalid for the current slot state.
+    /// Returns an error on malformed TLV8, a mismatched session ID, or an invalid slot state
+    /// transition.
     pub fn handle_selected_stream(
         &self,
         slot_index: usize,
@@ -1282,7 +1282,7 @@ impl VideoWorkerState {
                 self.send_h264_avcc(&frame.avcc, rtp_ts, frame.is_keyframe)
             }
             VideoCodec::H265 => {
-                // KeepPeek has zero FFmpeg dependencies; legacy HAP RTP requires native H.264.
+                // KeepPeek has zero FFmpeg dependencies. Legacy HAP RTP requires native H.264.
                 set_metric_error(
                     &self.metrics,
                     "H.265 stream is not supported by legacy HAP RTP; configure an H.264 stream or use Auto stream preference",

@@ -1,11 +1,10 @@
 //! Administrator-only WebRTC control handler for MCP access lifecycle governance.
 //!
 //! Enforces the asymmetric human-in-the-loop contract:
-//! - Any Administrator (human browser session, trusted local, or Bearer) can inspect state or
+//! - Any Administrator (human browser session, trusted local, or Bearer) can read state or
 //!   disable MCP access live without restarting KeepPeek.
-//! - Enabling MCP access or silencing the 7-day long-enabled warning strictly requires a human
-//!   Administrator session (trusted local network or interactive browser session) and rejects
-//!   Bearer-authenticated principals with `403 Rejected`.
+//! - Only a human Administrator session (trusted local network or interactive browser) can
+//!   enable MCP access or silence the 7-day warning. Bearer principals receive `403 Rejected`.
 
 use super::{ApiPrincipal, ControlCommandError, ServerState, configuration_revision, unix_time_ms};
 use crate::{
@@ -376,7 +375,6 @@ mod tests {
         let mut state = ServerState::empty();
         state.camera_config_path = Some(config_path);
 
-        // Non-admin User is rejected on all MCP access commands.
         let user_err = dispatch(
             &state,
             &user_principal(),
@@ -460,7 +458,6 @@ mod tests {
         assert!(!enabled.long_enabled_warning_silenced);
         assert!(state.mcp_enabled());
 
-        // Stale revision is rejected with 409.
         let stale = dispatch(
             &state,
             &human,

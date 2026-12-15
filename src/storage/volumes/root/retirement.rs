@@ -70,7 +70,7 @@ impl Root {
     /// Reclaims a confined zero-byte regular file at `key`, or confirms no leaf is present.
     ///
     /// Preserves non-empty files, symlinks, reparse points, hard links, and non-regular entries
-    /// so unidentified bytes and external aliases are never destroyed.
+    /// so cleanup never destroys unidentified bytes or external aliases.
     ///
     /// # Errors
     /// Rejects unsafe keys, non-empty or non-regular leaves, hard links, changed roots, or failed
@@ -97,7 +97,7 @@ impl Root {
 
     /// Retires an exact owned leaf through a private, durable quarantine receipt.
     /// The caller must hold the move worker lease and authorize source retirement.
-    /// Receipts remain until catalog acknowledgement; 4096 retained jobs stop new work.
+    /// Receipts remain until catalog acknowledgement, and 4,096 retained jobs block new work.
     ///
     /// # Errors
     /// Rejects ambiguous absence, changed evidence, unsafe files, torn receipts, and exhausted bounds.
@@ -186,9 +186,9 @@ impl Root {
         retirement.advance(true, survivor)
     }
 
-    /// Removes retirement receipts only after the catalog has durably completed this job.
-    /// A pinned receipt moves outside the job directory before its metadata is removed.
-    /// This operation never removes a media file.
+    /// Removes retirement receipts only after the catalog durably completes the job.
+    /// Moves each pinned receipt outside the job directory before deleting its metadata.
+    /// Never removes media files.
     ///
     /// # Errors
     /// Rejects changed receipts, ambiguous entries, replaced directories, or unsafe roots.

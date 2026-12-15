@@ -1,9 +1,9 @@
 //! Pure-Rust bounded in-process PCAPNG writer with synthetic L2/L3/L4 headers.
 //!
-//! Writes Section Header, Interface Description (`LINKTYPE_ETHERNET`), and
-//! Enhanced Packet blocks with microsecond timestamps and UTF-8 `opt_comment`
-//! annotations so decrypted TLS and plaintext camera streams open directly in
-//! Wireshark on Windows, macOS, and Linux without root or `libpcap`.
+//! Writes Section Header, Interface Description (`LINKTYPE_ETHERNET`), and Enhanced Packet blocks
+//! with microsecond timestamps and UTF-8 `opt_comment` annotations. Decrypted TLS and plaintext
+//! camera streams open directly in Wireshark on Windows, macOS, and Linux without root or
+//! `libpcap`.
 
 use anyhow::{Context, bail, ensure};
 use std::{
@@ -222,7 +222,7 @@ impl<W: Write> PcapngWriter<W> {
 
     /// Writes a synthetic UDP datagram as an Enhanced Packet Block.
     ///
-    /// Returns `Ok(true)` if written, or `Ok(false)` if writer byte/packet caps were reached.
+    /// Returns `Ok(true)` when written, or `Ok(false)` when byte or packet caps stop the write.
     ///
     /// # Errors
     /// Returns an error if the endpoints differ in IP family, payload exceeds `65_507` bytes,

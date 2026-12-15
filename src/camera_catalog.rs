@@ -75,15 +75,15 @@ impl OnvifPortReport {
 ///
 /// # Errors
 ///
-/// Returns an error when the embedded catalog fails integrity validation or cannot be parsed.
+/// Returns an error when the embedded catalog fails integrity validation or parsing.
 pub fn onvif_port_report() -> anyhow::Result<OnvifPortReport> {
     Ok(CameraDatabase::load_embedded()?.onvif_port_report())
 }
 
 /// Returns curated fallback ports for runtime ONVIF probing.
 ///
-/// These values are not derived from the camera catalog and must not be persisted until a camera
-/// responds on the selected port.
+/// These values come from curated defaults, not the camera catalog. Do not persist one until a
+/// camera responds on that port.
 pub const fn common_onvif_probe_ports() -> &'static [u16] {
     COMMON_ONVIF_PROBE_PORTS
 }

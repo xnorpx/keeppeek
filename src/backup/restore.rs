@@ -96,8 +96,7 @@ struct TargetPreparation {
 /// Returns the revision of `config.toml` and its adjacent `secrets.toml`.
 ///
 /// # Errors
-///
-/// Returns an error when either configuration file cannot be read.
+/// Returns an error when reading either configuration file fails.
 pub fn target_revision(config_path: &Path) -> anyhow::Result<String> {
     let mut hasher = Sha256::new();
     hash_revision_file(&mut hasher, config_path)?;
@@ -120,9 +119,8 @@ fn hash_revision_file(hasher: &mut Sha256, path: &Path) -> anyhow::Result<()> {
 /// Validates a bundle and produces an immutable restore plan without changing live state.
 ///
 /// # Errors
-///
-/// Returns an error for malformed requests or unreadable bundles. Compatibility and environment
-/// failures are returned as structured plan issues so an Administrator can inspect them.
+/// Returns an error for malformed requests or unreadable bundles. Reports compatibility and
+/// environment failures as structured plan issues for Administrator review.
 pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<wire::RestorePlan> {
     validate_request(options.request, options.now_unix_ms)?;
     let archive_sha256 = hash_file(
@@ -219,9 +217,8 @@ pub fn plan_restore(options: RestorePlanOptions<'_>) -> anyhow::Result<wire::Res
 /// Stages every selected target and persists a restart-ready restore journal.
 ///
 /// # Errors
-///
-/// Returns an error without changing live state when the plan is blocked, stale, expired, changed,
-/// already superseded by another restore, or cannot be fully staged.
+/// Returns an error without changing live state when the plan is blocked, stale, expired,
+/// changed, or superseded, or when staging fails.
 pub fn stage_restore(options: StageRestoreOptions<'_>) -> anyhow::Result<wire::RestoreRecord> {
     stage_restore_inner(options, None)
 }

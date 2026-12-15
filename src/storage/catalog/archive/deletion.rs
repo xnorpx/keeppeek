@@ -464,7 +464,7 @@ async fn confirm(
 
 async fn prune(connection: &turso::Connection, now: i64) -> anyhow::Result<()> {
     let before = now.saturating_sub(HISTORY_MS);
-    // At most 32 plans and 512 cascade-owned item rows are removed in one writer transaction.
+    // One writer transaction deletes at most 32 plans and 512 cascade-owned item rows.
     connection.execute("DELETE FROM archive_deletion_plans WHERE id IN (
         SELECT p.id FROM archive_deletion_plans p WHERE (p.confirmed_ms IS NULL AND p.expires_ms<=?1)
         OR (p.confirmed_ms<?2 AND NOT EXISTS(SELECT 1 FROM archive_deletion_items d WHERE d.plan_id=p.id

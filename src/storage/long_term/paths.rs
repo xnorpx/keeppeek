@@ -30,8 +30,8 @@ pub(super) fn recording_relative<'a>(root: &Path, path: &'a Path) -> Option<&'a 
     let relative = relative_components(root, path)?;
     #[cfg(windows)]
     if !path.starts_with(root) {
-        // Windows supports case-sensitive directories. An alternate spelling must
-        // name the configured root itself before a catalog entry can be retired.
+        // Windows supports case-sensitive directories. An alternate spelling must name the
+        // configured root itself before retirement removes a catalog entry.
         let prefix = path.ancestors().nth(relative.components().count())?;
         if root.canonicalize().ok()? != prefix.canonicalize().ok()? {
             return None;

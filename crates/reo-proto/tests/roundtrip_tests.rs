@@ -5,7 +5,6 @@ use reo_proto::{framing::ReadBuffer, header::PacketHeader, magic::*, xml::*};
 fn test_full_message_roundtrip_xor_encrypted() {
     use reo_proto::encryption::{decrypt_body_xor, encrypt_body_xor};
 
-    // 1. Build an XML body
     let mut xml_buf = [0u8; 256];
     let xml_len = build_xml(&mut xml_buf, |b| {
         b.start_versioned("Preview", "1.1");
@@ -15,11 +14,9 @@ fn test_full_message_roundtrip_xor_encrypted() {
     })
     .unwrap();
 
-    // 2. Copy XML body and encrypt it (XOR, offset 0)
     let mut body = xml_buf[..xml_len].to_vec();
     encrypt_body_xor(&mut body, 0);
 
-    // 3. Create header
     let header = PacketHeader {
         msg_id: 3,
         body_len: body.len() as u32,
@@ -28,14 +25,12 @@ fn test_full_message_roundtrip_xor_encrypted() {
         extension: Some(0),
     };
 
-    // 4. Serialize header + body into a wire buffer
     let mut wire = Vec::new();
     let mut hdr_buf = [0u8; HEADER_LEN_EXTENDED];
     let hdr_len = header.serialize(&mut hdr_buf);
     wire.extend_from_slice(&hdr_buf[..hdr_len]);
     wire.extend_from_slice(&body);
 
-    // 5. Feed into ReadBuffer and parse
     let mut rb = ReadBuffer::new();
     rb.extend(&wire);
     let msg = rb.try_parse_message().unwrap().unwrap();
@@ -44,11 +39,9 @@ fn test_full_message_roundtrip_xor_encrypted() {
     assert!(msg.header.is_modern());
     assert!(msg.header.is_extended());
 
-    // 6. Decrypt the body
     let mut decrypted = msg.body;
     decrypt_body_xor(&mut decrypted, 0);
 
-    // 7. Parse the XML
     let mut stream_type = ArrayString::<32>::new();
     let mut channel_id = None;
     reo_proto::xml::parse_xml(&decrypted, |name, text| match name {
@@ -72,7 +65,6 @@ fn test_full_message_roundtrip_aes_encrypted() {
 
     let cipher = AesCipherState::from_credentials("testnonce", "admin");
 
-    // Build XML
     let mut xml_buf = [0u8; 256];
     let xml_len = build_xml(&mut xml_buf, |b| {
         b.start_versioned("DeviceInfo", "1");
@@ -81,11 +73,9 @@ fn test_full_message_roundtrip_aes_encrypted() {
     })
     .unwrap();
 
-    // Encrypt
     let mut body = xml_buf[..xml_len].to_vec();
     encrypt_body_aes(&cipher, &mut body, 0);
 
-    // Header + wire
     let header = PacketHeader {
         msg_id: 146,
         body_len: body.len() as u32,
@@ -99,16 +89,13 @@ fn test_full_message_roundtrip_aes_encrypted() {
     wire.extend_from_slice(&hdr_buf[..hdr_len]);
     wire.extend_from_slice(&body);
 
-    // Parse from wire
     let mut rb = ReadBuffer::new();
     rb.extend(&wire);
     let msg = rb.try_parse_message().unwrap().unwrap();
 
-    // Decrypt
     let mut decrypted = msg.body;
     decrypt_body_aes(&cipher, &mut decrypted, 0);
 
-    // Extract model
     let mut model = ArrayString::<64>::new();
     let found = reo_proto::xml::extract_text(&decrypted, "model", &mut model).unwrap();
     assert!(found);
@@ -117,7 +104,6 @@ fn test_full_message_roundtrip_aes_encrypted() {
 
 #[test]
 fn test_full_message_roundtrip_unencrypted() {
-    // Build XML
     let mut xml_buf = [0u8; 128];
     let xml_len = build_xml(&mut xml_buf, |b| {
         b.text_element("status", "ok");
@@ -146,7 +132,6 @@ fn test_full_message_roundtrip_unencrypted() {
 
     assert_eq!(msg.header.msg_id, 1);
 
-    // Body is plaintext XML, parse directly
     let mut status = ArrayString::<32>::new();
     let found = reo_proto::xml::extract_text(&msg.body, "status", &mut status).unwrap();
     assert!(found);

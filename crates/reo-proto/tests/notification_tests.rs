@@ -1,16 +1,9 @@
-//! Phase 8 integration tests: Notifications & output devices.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use arrayvec::ArrayString;
 use reo_proto::{magic::*, notification::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -37,8 +30,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     }
     result
 }
-
-// ── Test: Email config round-trip ───────────────────────────────────
 
 #[test]
 fn test_notification_email_round_trip() {
@@ -70,7 +61,6 @@ fn test_notification_email_round_trip() {
     assert!(body_str.contains("<smtpServer>smtp.example.com</smtpServer>"));
     assert!(body_str.contains("<smtpPort>587</smtpPort>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_EMAIL_WRITE,
         b"<body><Email version=\"1.1\"></Email></body>",
@@ -85,8 +75,6 @@ fn test_notification_email_round_trip() {
         other => panic!("expected Notification(EmailAck), got {other:?}"),
     }
 }
-
-// ── Test: Email read response ───────────────────────────────────────
 
 #[test]
 fn test_notification_email_read_response() {
@@ -125,8 +113,6 @@ fn test_notification_email_read_response() {
     }
 }
 
-// ── Test: Email test ────────────────────────────────────────────────
-
 #[test]
 fn test_notification_email_test() {
     let now = Instant::now();
@@ -143,7 +129,6 @@ fn test_notification_email_test() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_EMAIL_TEST);
 
-    // Feed response
     let xml = b"<body>\
         <EmailTest version=\"1.1\">\
             <result>ok</result>\
@@ -166,8 +151,6 @@ fn test_notification_email_test() {
         other => panic!("expected Notification(EmailTestResult), got {other:?}"),
     }
 }
-
-// ── Test: LED state round-trip ──────────────────────────────────────
 
 #[test]
 fn test_notification_led_state_round_trip() {
@@ -196,7 +179,6 @@ fn test_notification_led_state_round_trip() {
     assert!(body_str.contains("<enable>1</enable>"));
     assert!(body_str.contains("<state>auto</state>"));
 
-    // Feed response
     let xml = b"<body>\
         <LedState version=\"1.1\">\
             <channelId>0</channelId>\
@@ -222,8 +204,6 @@ fn test_notification_led_state_round_trip() {
         other => panic!("expected Notification(LedState), got {other:?}"),
     }
 }
-
-// ── Test: Battery info response ─────────────────────────────────────
 
 #[test]
 fn test_notification_battery_info() {
@@ -259,8 +239,6 @@ fn test_notification_battery_info() {
     }
 }
 
-// ── Test: Floodlight on/off round-trip ──────────────────────────────
-
 #[test]
 fn test_notification_floodlight_round_trip() {
     let now = Instant::now();
@@ -286,7 +264,6 @@ fn test_notification_floodlight_round_trip() {
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<enable>1</enable>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_FLOODLIGHT,
         b"<body><Floodlight version=\"1.1\"></Floodlight></body>",
@@ -301,8 +278,6 @@ fn test_notification_floodlight_round_trip() {
         other => panic!("expected Notification(FloodlightAck), got {other:?}"),
     }
 }
-
-// ── Test: FloodlightTask config ─────────────────────────────────────
 
 #[test]
 fn test_notification_floodlight_task() {
@@ -336,8 +311,6 @@ fn test_notification_floodlight_task() {
     }
 }
 
-// ── Test: Siren control command ─────────────────────────────────────
-
 #[test]
 fn test_notification_siren_control() {
     let now = Instant::now();
@@ -362,7 +335,6 @@ fn test_notification_siren_control() {
     assert!(body_str.contains("<SirenControl"));
     assert!(body_str.contains("<enable>1</enable>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_SIREN_CONTROL,
         b"<body><SirenControl version=\"1.1\"></SirenControl></body>",
@@ -377,8 +349,6 @@ fn test_notification_siren_control() {
         other => panic!("expected Notification(SirenControlAck), got {other:?}"),
     }
 }
-
-// ── Test: Battery list response ─────────────────────────────────────
 
 #[test]
 fn test_notification_battery_list() {
@@ -420,8 +390,6 @@ fn test_notification_battery_list() {
     }
 }
 
-// ── Test: Notification commands wrong role ───────────────────────────
-
 #[test]
 fn test_notification_commands_wrong_role() {
     let now = Instant::now();
@@ -432,8 +400,6 @@ fn test_notification_commands_wrong_role() {
     )));
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
-
-// ── Test: Push info response ────────────────────────────────────────
 
 #[test]
 fn test_notification_push_info() {
@@ -464,8 +430,6 @@ fn test_notification_push_info() {
         other => panic!("expected Notification(PushInfo), got {other:?}"),
     }
 }
-
-// ── Test: Audio play info response ──────────────────────────────────
 
 #[test]
 fn test_notification_audio_play_info() {

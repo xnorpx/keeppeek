@@ -1,9 +1,8 @@
 //! Sans-I/O HAP `/pairings` administration state machine.
 //!
-//! This module decodes encrypted `/pairings` requests (Add Pairing, Remove
-//! Pairing, List Pairings), enforces administrator permissions, caps pairing
-//! lists at 256 entries, and signals when removing the final administrator
-//! requires clearing all remaining pairings.
+//! Decodes encrypted Add, Remove, and List Pairing requests and enforces administrator permissions.
+//! Caps listed pairings at 256 entries and signals when removing the final administrator requires
+//! clearing all remaining pairings.
 
 use crate::{
     pair_verify::ControllerPairing,
@@ -36,69 +35,48 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_TLV_ITEMS: usize = 32;
 const MAX_IDENTIFIER_BYTES: usize = 256;
 
-/// Progress of one encrypted `/pairings` request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingsState {
-    /// Waiting for a controller request.
     AwaitingRequest,
-    /// Waiting for an add operation to complete.
     AwaitingAdd,
-    /// Waiting for a remove operation to complete.
     AwaitingRemove,
-    /// Waiting for the caller to list stored pairings.
     AwaitingList,
-    /// Request completed.
     Complete,
 }
 
-/// Result of a pairing add or remove persistence action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingsStoreResult {
-    /// Requested change was stored.
     Stored,
-    /// Final administrator pairing was removed; clear all remaining pairings.
+    /// Removed the final administrator pairing, so the caller must clear all remaining pairings.
     RemovedFinalAdmin,
-    /// Existing controller identifier had a mismatched Ed25519 public key.
+    /// Existing controller identifier had a different Ed25519 public key.
     AuthenticationFailed,
-    /// No additional controller can be added.
     MaxPeers,
-    /// Persistence failed for another reason.
     Failed,
 }
 
-/// Input applied to [`Pairings`].
 #[derive(Debug)]
 pub enum PairingsInput<'a> {
     /// Decrypted TLV8 request body.
     Message(&'a [u8]),
-    /// Result of an add or remove persistence action.
     StoreResult(PairingsStoreResult),
-    /// Result of a list persistence action.
     PairingList(&'a [ControllerPairing]),
 }
 
-/// Output produced by [`Pairings::poll_output`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairingsOutput {
-    /// No output remains.
     Idle,
-    /// Add or update a controller pairing.
     AddPairing {
-        /// Pairing to persist.
         pairing: ControllerPairing,
     },
-    /// Remove a controller pairing by identifier.
     RemovePairing {
-        /// Pairing identifier to remove.
         identifier: Vec<u8>,
     },
-    /// Load all stored controller pairings.
     ListPairings,
-    /// Plaintext TLV8 response body for the encrypted HAP session.
+    /// Plaintext M2 TLV8 response body for the encrypted HAP session.
     Response {
-        /// Encoded M2 TLV8 response bytes.
         body: Vec<u8>,
-        /// True when removing the final admin requires removing all pairings.
+        /// True when removing the final administrator requires clearing all pairings.
         remove_all_pairings: bool,
     },
 }
@@ -120,23 +98,20 @@ impl Pairings {
         }
     }
 
-    /// Returns the current request state.
     pub const fn state(&self) -> PairingsState {
         self.state
     }
 
-    /// Applies one request or persistence result.
+    /// Applies one decrypted request or persistence result.
     ///
-    /// Invalid methods, permissions, fields, or non-administrator requests
-    /// emit a HAP M2 TLV8 error response instead of forcing connection drop.
+    /// Invalid methods, permissions, fields, or non-administrator requests emit a HAP M2 TLV8 error
+    /// instead of returning `Err`.
     ///
     /// # Errors
-    ///
     /// Returns [`PairingsError::OutputNotDrained`] if unread outputs exist,
-    /// [`PairingsError::MessageTooLarge`] if the request exceeds 16 KiB,
-    /// [`PairingsError::InputNotExpected`] if input does not match the current
-    /// state, or [`PairingsError::TooManyPairings`] if a pairing list exceeds
-    /// [`MAX_LISTED_PAIRINGS`].
+    /// [`PairingsError::MessageTooLarge`] if input exceeds 16 KiB,
+    /// [`PairingsError::InputNotExpected`] on a state mismatch, or
+    /// [`PairingsError::TooManyPairings`] above [`MAX_LISTED_PAIRINGS`].
     pub fn handle_input(&mut self, input: PairingsInput<'_>) -> Result<(), PairingsError> {
         if !self.outputs.is_empty() {
             return Err(PairingsError::OutputNotDrained);
@@ -148,7 +123,7 @@ impl Pairings {
         }
     }
 
-    /// Polls one output until [`PairingsOutput::Idle`] is returned.
+    /// Returns the next queued output, or [`PairingsOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairingsOutput {
         self.outputs.pop_front().unwrap_or(PairingsOutput::Idle)
     }
@@ -302,18 +277,12 @@ impl Pairings {
     }
 }
 
-/// Caller error returned by [`Pairings`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairingsError {
-    /// Caller supplied input before draining previous outputs.
     OutputNotDrained,
-    /// Input message exceeded the 16 KiB bound.
     MessageTooLarge(usize),
-    /// Input did not match the active state.
     InputNotExpected(PairingsState),
-    /// Listed pairing count exceeded [`MAX_LISTED_PAIRINGS`].
     TooManyPairings(usize),
-    /// Stored pairing identifier had an invalid length.
     InvalidIdentifierLength(usize),
 }
 

@@ -298,7 +298,7 @@ function buildSsmlBody(
 			if (alias === undefined) continue;
 			appendEscapedSlice(cursor, matchStart);
 			const ssmlStart = bodyStartOffset + ssmlBody.length;
-			// DragonHD voices reject SSML <sub> tags with textOffset -1; emit plain spoken text and map spans back for captions.
+			// DragonHD voices reject SSML <sub> tags with textOffset -1. Emit plain spoken text and map spans back for captions.
 			const spokenText = escapeXmlText(alias);
 			for (let offset = matchStart; offset < matchStart + term.length; offset += 1) {
 				plainToSsmlOffset[offset] = ssmlStart;

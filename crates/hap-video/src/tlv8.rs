@@ -1,9 +1,7 @@
 //! Bounded HomeKit Accessory Protocol (HAP) TLV8 encoder and decoder.
 //!
-//! This module encodes and decodes HAP TLV8 byte streams with explicit limits
-//! on logical item count and reassembled value length. Values longer than 255
-//! bytes are fragmented into consecutive items with the same type tag and
-//! reassembled during decoding.
+//! Enforces explicit limits on logical item count and reassembled value length.
+//! Fragments values over 255 bytes into consecutive same-tag items and reassembles them on decode.
 
 use std::{error::Error as StdError, fmt};
 
@@ -11,31 +9,13 @@ const FRAGMENT_SIZE_BYTES: usize = u8::MAX as usize;
 const LIST_SEPARATOR: u8 = 0x00;
 const PAIRING_SEPARATOR: u8 = 0xff;
 
-/// Failure returned when decoding or reading a TLV8 value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tlv8Error {
-    /// Input ended before the declared item value completed.
     UnexpectedEnd,
-    /// A logical value exceeded the caller-supplied byte limit.
-    ValueTooLarge {
-        /// Maximum logical value size in bytes.
-        maximum: usize,
-    },
-    /// The input contained more logical items than the caller allowed.
-    TooManyItems {
-        /// Maximum number of logical items allowed.
-        maximum: usize,
-    },
-    /// An integer field did not have the expected byte width.
-    InvalidIntegerWidth {
-        /// Expected width in bytes.
-        expected: usize,
-        /// Actual width in bytes.
-        actual: usize,
-    },
-    /// A boolean field carried a value other than `0` or `1`.
+    ValueTooLarge { maximum: usize },
+    TooManyItems { maximum: usize },
+    InvalidIntegerWidth { expected: usize, actual: usize },
     InvalidBool(u8),
-    /// A tag expected to be unique appeared more than once.
     DuplicateType(u8),
 }
 
@@ -69,18 +49,14 @@ pub struct Tlv8Map {
 }
 
 impl Tlv8Map {
-    /// Parses a TLV8 byte slice with explicit logical value and item limits.
+    /// Parses a TLV8 slice under `max_value_bytes` and `max_items` bounds.
     ///
-    /// Consecutive items with the same tag after a 255-byte fragment are
-    /// reassembled into one logical item. Both `0x00` and `0xff` zero-length
-    /// separators are preserved as empty items.
+    /// Reassembles consecutive same-tag fragments after a 255-byte chunk into one logical item.
+    /// Keeps zero-length `0x00` and `0xff` separators as empty items.
     ///
     /// # Errors
-    ///
-    /// Returns [`Tlv8Error::UnexpectedEnd`] if an item header or payload is
-    /// truncated, [`Tlv8Error::ValueTooLarge`] if any logical value exceeds
-    /// `max_value_bytes`, or [`Tlv8Error::TooManyItems`] if the item count
-    /// exceeds `max_items`.
+    /// Returns [`Tlv8Error::UnexpectedEnd`] on truncation, [`Tlv8Error::ValueTooLarge`] above
+    /// `max_value_bytes`, or [`Tlv8Error::TooManyItems`] above `max_items`.
     pub fn parse_bounded(
         bytes: &[u8],
         max_value_bytes: usize,
@@ -141,7 +117,6 @@ impl Tlv8Map {
     /// Returns the value for `item_type` if it appears at most once.
     ///
     /// # Errors
-    ///
     /// Returns [`Tlv8Error::DuplicateType`] if `item_type` appears more than once.
     pub fn get_unique(&self, item_type: u8) -> Result<Option<&[u8]>, Tlv8Error> {
         let mut values = self
@@ -159,9 +134,8 @@ impl Tlv8Map {
     /// Returns a unique 1-byte boolean field (`0` = `false`, `1` = `true`).
     ///
     /// # Errors
-    ///
-    /// Returns [`Tlv8Error::DuplicateType`], [`Tlv8Error::InvalidIntegerWidth`],
-    /// or [`Tlv8Error::InvalidBool`].
+    /// Returns [`Tlv8Error::DuplicateType`], [`Tlv8Error::InvalidIntegerWidth`], or
+    /// [`Tlv8Error::InvalidBool`].
     pub fn get_bool(&self, item_type: u8) -> Result<Option<bool>, Tlv8Error> {
         match self.get_u8(item_type)? {
             None => Ok(None),
@@ -174,7 +148,6 @@ impl Tlv8Map {
     /// Returns a unique 1-byte unsigned integer field.
     ///
     /// # Errors
-    ///
     /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u8(&self, item_type: u8) -> Result<Option<u8>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
@@ -192,7 +165,6 @@ impl Tlv8Map {
     /// Returns a unique 2-byte little-endian unsigned integer field.
     ///
     /// # Errors
-    ///
     /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u16(&self, item_type: u8) -> Result<Option<u16>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
@@ -210,7 +182,6 @@ impl Tlv8Map {
     /// Returns a unique 4-byte little-endian unsigned integer field.
     ///
     /// # Errors
-    ///
     /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u32(&self, item_type: u8) -> Result<Option<u32>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
@@ -225,10 +196,7 @@ impl Tlv8Map {
         Ok(Some(u32::from_le_bytes(bytes)))
     }
 
-    /// Splits the decoded items on zero-length `0x00` and `0xff` separators.
-    ///
-    /// Empty groups produced by leading, trailing, or consecutive separators
-    /// are omitted.
+    /// Splits decoded items on zero-length `0x00` and `0xff` separators, omitting empty groups.
     pub fn split_delimited(&self) -> Vec<&[(u8, Vec<u8>)]> {
         self.items
             .split(|(tag, value)| {
@@ -245,16 +213,14 @@ pub struct Tlv8Writer<'a> {
 }
 
 impl<'a> Tlv8Writer<'a> {
-    /// Creates a writer that appends encoded items to `output`.
     pub const fn new(output: &'a mut Vec<u8>) -> Self {
         Self { output }
     }
 
     /// Appends one logical TLV8 item, fragmenting values larger than 255 bytes.
     ///
-    /// When `value.len()` is a non-zero multiple of 255 bytes, a trailing
-    /// zero-length `[item_type, 0]` terminator fragment is written so adjacent
-    /// items with the same tag cannot merge.
+    /// Appends a zero-length `[item_type, 0]` terminator after non-zero multiples of 255 bytes so
+    /// adjacent same-tag items never merge.
     pub fn push(&mut self, item_type: u8, value: &[u8]) {
         if value.is_empty() {
             self.output.extend_from_slice(&[item_type, 0]);
@@ -275,27 +241,24 @@ impl<'a> Tlv8Writer<'a> {
         }
     }
 
-    /// Appends a 1-byte boolean item (`0` or `1`).
     pub fn push_bool(&mut self, item_type: u8, value: bool) {
         self.push_u8(item_type, u8::from(value));
     }
 
-    /// Appends a 1-byte unsigned integer item.
     pub fn push_u8(&mut self, item_type: u8, value: u8) {
         self.push(item_type, &[value]);
     }
 
-    /// Appends a 2-byte little-endian unsigned integer item.
+    /// Appends a 2-byte little-endian unsigned integer.
     pub fn push_u16(&mut self, item_type: u8, value: u16) {
         self.push(item_type, &value.to_le_bytes());
     }
 
-    /// Appends a 4-byte little-endian unsigned integer item.
+    /// Appends a 4-byte little-endian unsigned integer.
     pub fn push_u32(&mut self, item_type: u8, value: u32) {
         self.push(item_type, &value.to_le_bytes());
     }
 
-    /// Appends a UTF-8 string item.
     pub fn push_str(&mut self, item_type: u8, value: &str) {
         self.push(item_type, value.as_bytes());
     }

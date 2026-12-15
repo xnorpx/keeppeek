@@ -10,8 +10,8 @@ pub const DD_EXTENSION_URI: &str =
 
 /// One-byte RFC 8285 header extension ID reserved for the Dependency Descriptor.
 ///
-/// `str0m::rtp::ExtensionMap::standard()` occupies IDs 1, 2, 3, 4, 10, 11, and 13; ID 12 is
-/// unused and stays within the 1..=14 one-byte header range.
+/// `str0m::rtp::ExtensionMap::standard()` occupies IDs 1, 2, 3, 4, 10, 11, and 13.
+/// ID 12 stays free within the 1..=14 one-byte header range.
 pub const DD_EXTENSION_ID: u8 = 12;
 
 /// Conservative RTP payload ceiling leaving headroom for IP/UDP/SRTP/header-extension overhead.
@@ -22,8 +22,9 @@ const TEMPLATE_DELTA: u8 = 1;
 const MANDATORY_HEADER_BYTES: usize = 3;
 const KEYFRAME_HEADER_BYTES: usize = 8;
 
-/// Extended descriptor + template dependency structure for 1 decode target and 2 templates
-/// (template 0 = keyframe with 0 fdiffs, template 1 = delta with 1 fdiff=1, 0 chains, no resolutions).
+/// Extended descriptor and template structure for 1 decode target and 2 templates.
+/// Template 0 is a keyframe (0 fdiffs), template 1 is a delta (fdiff 1), 0 chains,
+/// and no resolutions.
 const KEYFRAME_TEMPLATE_STRUCTURE: [u8; 5] = [0x80, 0x00, 0x3F, 0x40, 0x00];
 
 /// Per-packet AOM Dependency Descriptor carrying the stream-wide wrapping video frame number.

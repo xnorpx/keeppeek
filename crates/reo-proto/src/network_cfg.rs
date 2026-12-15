@@ -1,7 +1,4 @@
-//! Network query/config commands.
-//!
-//! Provides builders and parsers for IP config, LinkType, WiFi signal/list,
-//! Cellular info, and Cloud bind/key queries.
+//! Network query and configuration commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
@@ -9,29 +6,19 @@ use arrayvec::ArrayString;
 const NAME_CAP: usize = 64;
 const ADDR_CAP: usize = 64;
 
-/// Network command (client → camera).
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::large_enum_variant)]
 pub enum NetworkCommand {
-    /// Read IP configuration (ID 76).
     GetIp,
-    /// Write IP configuration (ID 77).
     SetIp(IpConfig),
-    /// Query link type — ethernet or wifi (ID 93).
     GetLinkType,
-    /// Query WiFi signal strength (ID 115).
     GetWifiSignal,
-    /// Query available WiFi networks (ID 116).
     GetWifiList,
-    /// Query cellular (3G/4G) info (ID 255).
     GetCellularInfo,
-    /// Query cloud bind info (ID 268).
     GetCloudBindInfo,
-    /// Query cloud login key (ID 282).
     GetCloudLoginKey,
 }
 
-/// Network event (camera → client).
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum NetworkEvent {
@@ -45,7 +32,6 @@ pub enum NetworkEvent {
     CloudLoginKey(CloudLoginKeyData),
 }
 
-/// IP configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IpConfig {
     pub dhcp: bool,
@@ -56,38 +42,32 @@ pub struct IpConfig {
     pub dns2: ArrayString<ADDR_CAP>,
 }
 
-/// Link type information.
 #[derive(Debug, Clone, Copy)]
 pub struct LinkTypeInfo {
     pub link_type: ArrayString<NAME_CAP>,
 }
 
-/// WiFi signal strength.
 #[derive(Debug, Clone, Copy)]
 pub struct WifiSignalInfo {
     pub signal: u32,
 }
 
-/// WiFi network list entry count.
 #[derive(Debug, Clone, Copy)]
 pub struct WifiListInfo {
     pub count: u32,
 }
 
-/// Cellular (3G/4G) info.
 #[derive(Debug, Clone, Copy)]
 pub struct CellularInfoData {
     pub signal: u32,
     pub network_type: ArrayString<NAME_CAP>,
 }
 
-/// Cloud bind info.
 #[derive(Debug, Clone, Copy)]
 pub struct CloudBindInfoData {
     pub bound: bool,
 }
 
-/// Cloud login key.
 #[derive(Debug, Clone, Copy)]
 pub struct CloudLoginKeyData {
     pub key: ArrayString<NAME_CAP>,
@@ -105,7 +85,6 @@ pub enum NetworkResponseKind {
     CloudLoginKey,
 }
 
-/// Classify an incoming msg_id as a network response.
 pub const fn classify_response(msg_id: u32) -> Option<NetworkResponseKind> {
     match msg_id {
         crate::COMMAND_IP_READ => Some(NetworkResponseKind::Ip),

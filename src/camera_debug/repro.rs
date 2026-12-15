@@ -1,9 +1,8 @@
 //! Exports local camera debug captures into sanitized `keeppeek.camera-repro.v1` fixtures.
 //!
-//! Converts recorded RTSP/RTP, HTTP/ONVIF/ISAPI, and Reolink Baichuan transcripts
-//! into deterministic offline replay fixtures while stripping credentials,
-//! anonymizing network identifiers to RFC 5737 / `.example.invalid`, trimming
-//! media payloads, and emitting a strict [`SharingSafetyReport`].
+//! Converts RTSP/RTP, HTTP/ONVIF/ISAPI, and Reolink Baichuan transcripts into deterministic
+//! offline replay fixtures. Strips credentials, anonymizes hosts to RFC 5737 / `.example.invalid`,
+//! trims media payloads, and emits a [`SharingSafetyReport`].
 
 use crate::camera_debug::{
     bitstream::CapturedRtpPacket,
@@ -30,7 +29,7 @@ pub const ANONYMIZED_HOST: &str = "camera-1.example.invalid";
 const MINIMAL_SLICE_PACKET_CAP: usize = 32;
 const SYNTHETIC_PAYLOAD_MAX_BYTES: usize = 64;
 
-/// Controls how captured media payloads are trimmed during repro export.
+/// Controls how repro export trims captured media payloads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrimMediaMode {

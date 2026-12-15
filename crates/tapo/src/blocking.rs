@@ -42,12 +42,12 @@ use crate::{CONNECT_TIMEOUT, CONTROL_QUEUE_MAX, HEADER_BYTES_MAX, JSON_BODY_MAX,
 const TRANSPORT_BUFFER_BYTES: usize = 8 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Whether a control operation may be retried once after session expiration.
+/// Controls whether a control operation retries once after session expiration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RequestIdempotency {
-    /// Safe read-only operation; may re-authenticate and retry at most once.
+    /// Safe read-only operation that may re-authenticate and retry at most once.
     IdempotentRead,
-    /// State-mutating or side-effecting write; never automatically replayed.
+    /// State-mutating write that never replays automatically.
     NonIdempotentWrite,
 }
 

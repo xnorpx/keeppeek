@@ -118,7 +118,7 @@ fn crash_after_claim_reuses_exact_109_bytes_and_preserves_attempt_budget_and_ali
     assert_eq!(claimed_1.attempt_ordinal, 1);
     assert_eq!(claimed_1.cloud_event_id, second.cloud_event_id);
 
-    // Simulate abrupt process death before finish_attempt is recorded.
+    // Simulate abrupt process death before recording finish_attempt.
     drop(store);
 
     let recovered = CloudStateStore::open(&db, 105_000).unwrap();
@@ -162,7 +162,7 @@ fn crash_after_claim_reuses_exact_109_bytes_and_preserves_attempt_budget_and_ali
         expect_ed25519(&claimed_1.payload)
     );
 
-    // After attempt 3 fails transiently, no fourth attempt is permitted.
+    // After attempt 3 fails transiently, allow no fourth attempt.
     let finish = recovered
         .finish_attempt(
             claimed_3.cloud_event_id,

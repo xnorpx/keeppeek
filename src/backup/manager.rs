@@ -19,7 +19,7 @@ pub struct BackupManager {
     operation_failures: AtomicU64,
 }
 
-/// An inspected upload that can be staged within its authorization callback.
+/// Inspected upload eligible for staging inside its authorization callback.
 pub struct ConfigurationApply<'a> {
     pub(crate) archive_sha256: String,
     pub(crate) candidate: super::NativeConfigurationCandidate,
@@ -242,8 +242,7 @@ impl BackupManager {
     /// Opens the managed backup directory beside `config.toml`.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the directory cannot be created or secured.
+    /// Returns an error when creating or securing the directory fails.
     #[cfg(test)]
     pub fn open(config_path: PathBuf) -> anyhow::Result<Self> {
         Self::open_with_config_update(config_path, Arc::new(Mutex::new(())))

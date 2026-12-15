@@ -1,8 +1,8 @@
 //! Bounded retention decisions for whole, independently decodable recording intervals.
 //!
-//! Durations run from the recording interval's exclusive end. Canonical events are matched
-//! explicitly by type and camera/stream identity. Detection metadata never implies motion.
-//! These decisions do not delete media, override evidence holds, or activate application settings.
+//! Durations run from the recording interval's exclusive end. Evaluation matches canonical
+//! events by exact type and camera or stream identity. Detection metadata never implies motion.
+//! Decisions never delete media, override evidence holds, or activate settings.
 
 use crate::storage::metadata::TimelineEvent;
 use anyhow::{Result, bail};
@@ -56,7 +56,7 @@ pub enum Predicate {
     },
 }
 
-/// A validated rule; zero duration disables it without falling back to inheritance.
+/// Validated rule. Zero duration disables the rule without falling back to inheritance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawRule")]
 pub struct Rule {
@@ -195,7 +195,7 @@ pub enum Reason {
 }
 
 impl Decision<'_> {
-    /// Reports policy expiration only; storage must separately authorize deletion.
+    /// Reports policy expiration only. Storage must authorize deletion separately.
     pub fn expired(&self, now_ms: i64) -> bool {
         !self.protected && self.deadline_ms.is_none_or(|deadline| now_ms >= deadline)
     }
@@ -225,10 +225,10 @@ impl Policy {
 
     /// Evaluates an immutable snapshot of canonical current event revisions.
     ///
-    /// Event types match exactly. Camera events with no stream apply camera-wide; events with
-    /// a stream apply only to that logical recording stream. Open events extend to the recording
-    /// end; a finite zero-duration pulse covers one millisecond. Invalid or duplicated in-scope
-    /// revisions fail rather than fabricating evidence. Existing deadlines can only extend.
+    /// Event types match exactly. Camera events without a stream apply camera-wide, and events
+    /// with a stream apply only to that logical stream. Open events extend to the recording end,
+    /// and zero-duration pulses cover one millisecond. Invalid or duplicate in-scope revisions
+    /// fail instead of fabricating evidence. Existing deadlines can only extend.
     pub fn resolve<'a>(
         &'a self,
         recording: Recording<'_>,

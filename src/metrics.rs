@@ -209,7 +209,7 @@ pub struct HealthMetricSnapshots<'a> {
 
 /// Encodes health and event evidence using configured camera identities.
 ///
-/// Reports without a matching configured camera are omitted, as is absent event evidence.
+/// Omits reports without a matching configured camera and omits absent event evidence.
 pub fn encode_health_with_events(
     health: &ServerHealthResponse,
     snapshots: HealthMetricSnapshots<'_>,

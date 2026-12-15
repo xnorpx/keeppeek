@@ -30,8 +30,8 @@ impl Delivery {
             .plan
             .messages(&work)
             .map_err(|_| anyhow::anyhow!("frame step media changed or timed out"))?;
-        // Keep the catalog lease through complete byte verification. No chunk or token
-        // is committed if reading the GOP changed its original witness or stream interval.
+        // Keep the catalog lease through byte verification. Commit no chunk or token if reading
+        // the GOP changed its original witness or stream interval.
         self.snapshot
             .check(&self.op, &self.plan.selected, deadline)
             .map_err(|_| anyhow::anyhow!("frame step source changed"))?;
@@ -86,8 +86,8 @@ impl Delivery {
 
     pub(in crate::server) fn after_send(self: Box<Self>) -> PostSendAction {
         Box::new(move || {
-            // The ready reply has already been sent. Queue delay before this callback
-            // cannot shorten the separate transfer and decode window.
+            // Transport already sent the ready reply. Queue delay before this callback cannot
+            // shorten the separate transfer and decode window.
             let deadline = Instant::now() + DECODE_WINDOW;
             if let Err(error) = std::thread::Builder::new()
                 .name("stored-frame-step".into())

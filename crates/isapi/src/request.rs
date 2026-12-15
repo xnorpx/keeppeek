@@ -253,7 +253,7 @@ impl Ptz {
         Ok(Self { pan, tilt, zoom })
     }
 
-    /// Creates a momentary movement request; the caller controls when it is sent.
+    /// Creates a momentary movement request without sending it.
     ///
     /// # Errors
     /// Requires a nonzero channel and a duration between 1 and 10,000 milliseconds.

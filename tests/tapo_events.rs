@@ -309,7 +309,7 @@ fn doorbell_udp_listener_routes_opted_in_cameras_and_tags_unauthenticated_best_e
         "listener stops cleanly when last opted-in camera is removed"
     );
 
-    // Verify unregistered source IP is ignored by standalone DoorbellListener too.
+    // Standalone DoorbellListener also ignores unregistered source IPs.
     let (tx2, rx2) = mpsc::sync_channel(8);
     let listener = DoorbellListener::bind(
         SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),

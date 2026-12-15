@@ -159,11 +159,11 @@ pub struct PushCli {
     #[arg(long, conflicts_with = "inspect")]
     apply: bool,
 
-    /// Reachable KeepPeek host LAN IP for SMTP push when --apply is set.
+    /// Reachable KeepPeek host LAN IP for SMTP push when `--apply` is active.
     #[arg(long)]
     smtp_host: Option<IpAddr>,
 
-    /// Optional SMTP port override; defaults to [camera_ingest.smtp].bind port.
+    /// Optional SMTP port override. Defaults to `[camera_ingest.smtp].bind` port.
     #[arg(long)]
     smtp_port: Option<u16>,
 
@@ -171,11 +171,11 @@ pub struct PushCli {
     #[arg(long)]
     test_email: bool,
 
-    /// Reachable KeepPeek host LAN IP for FTP clip/image push when --apply is set.
+    /// Reachable KeepPeek host LAN IP for FTP clip/image push when `--apply` is active.
     #[arg(long)]
     ftp_host: Option<IpAddr>,
 
-    /// Optional FTP port override; defaults to [camera_ingest.ftp].bind port.
+    /// Optional FTP port override. Defaults to `[camera_ingest.ftp].bind` port.
     #[arg(long)]
     ftp_port: Option<u16>,
 

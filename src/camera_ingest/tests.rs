@@ -350,7 +350,6 @@ fn ftp_ingest_handles_jpeg_mp4_test_probe_and_security_guards() {
     .unwrap();
     let ftp_addr = runtime.ftp_addr().unwrap();
 
-    // 1. Bad password + active PORT + traversal + max_connections check.
     {
         let mut s1 = TcpStream::connect(ftp_addr).unwrap();
         let mut r1 = BufReader::new(s1.try_clone().unwrap());
@@ -669,7 +668,6 @@ fn smtp_ingest_handles_multipart_jpeg_text_wake_test_email_and_limits() {
     let smtp_addr = runtime.smtp_addr().unwrap();
     let wake_registry = runtime.wake_registry();
 
-    // 1. Rejection checks + AUTH PLAIN + multipart JPEG + dot-unstuffing.
     {
         let mut s1 = TcpStream::connect(smtp_addr).unwrap();
         let mut r1 = BufReader::new(s1.try_clone().unwrap());
@@ -732,7 +730,6 @@ Content-Transfer-Encoding: base64\r\n\r\n\
 
     assert!(wake_registry.is_wake_active(cam_ip));
 
-    // 2. AUTH LOGIN + text-only alert + test email ignored cleanly + oversized DATA rejected.
     {
         let mut s = TcpStream::connect(smtp_addr).unwrap();
         let mut r = BufReader::new(s.try_clone().unwrap());
@@ -939,8 +936,8 @@ fn reolink_loop_sleep_when_idle_defers_connections_until_demand_or_wake() {
     wake_registry.request_wake(cam_ip, Duration::from_secs(5));
     assert!(camera_loop.has_live_demand("argus_sleep"));
 
-    // Clear wake by using a fresh loop with an idle wake registry and run for 350ms:
-    // sleeping loop must stay dormant with zero StreamError emissions and stop cleanly.
+    // Run a fresh loop with an idle wake registry for 350 ms.
+    // The sleeping loop must stay dormant with zero StreamError emissions and stop.
     let idle_loop = ReolinkLoop {
         wake_registry: Some(WakeRegistry::default()),
         ..camera_loop
@@ -1205,23 +1202,23 @@ fn ftp_contiguous_mp4_clips_reuse_cached_jpeg_and_suppress_duplicate_jpg_bursts(
         send_line(&mut s, "PASS ftp-secret-pass");
         assert!(read_line(&mut r).starts_with("230 "));
 
-        // 1. Initial JPEG emits standalone event and caches thumbnail.
+        // Initial JPEG emits a standalone event and caches a thumbnail.
         upload(
             &mut s,
             &mut r,
             "person_20261205_212103.jpg",
             &synthetic_jpeg_bytes(),
         );
-        // 2. First MP4 clip consumes/peeks cached JPEG without removing it.
+        // First MP4 clip peeks the cached JPEG without removing it.
         upload(&mut s, &mut r, "person_20261205_212103.mp4", &mp4_bytes);
-        // 3. Duplicate burst JPEG after MP4 updates cache, suppresses redundant JPEG-only event.
+        // Duplicate burst JPEG after MP4 updates the cache and suppresses a redundant event.
         upload(
             &mut s,
             &mut r,
             "person_20261205_212104.jpg",
             &synthetic_jpeg_bytes(),
         );
-        // 4. Contiguous follow-up MP4 clip STILL receives a thumbnail!
+        // Contiguous follow-up MP4 clip still receives a thumbnail.
         upload(&mut s, &mut r, "person_20261205_212113.mp4", &mp4_bytes);
 
         send_line(&mut s, "QUIT");
@@ -1449,8 +1446,7 @@ fn ingest_privacy_blocks_ftp_and_smtp_and_ipv4_mapped_auth_and_smtp_overlong_lin
         assert!(read_line(&mut r).starts_with("221 "));
     }
 
-    // SMTP alert under active privacy must emit nothing and not request wake;
-    // also verify overlong DATA line gets 500 reply instead of silent drop.
+    // Active privacy suppresses SMTP alerts and wake requests. Overlong DATA lines return 500.
     {
         let mut s = TcpStream::connect(smtp_addr).unwrap();
         let mut r = BufReader::new(s.try_clone().unwrap());
@@ -1646,7 +1642,7 @@ fn ftp_and_smtp_fence_privacy_epoch_across_inflight_transfers_and_evict_recent_j
     let smtp_addr = runtime.smtp_addr().unwrap();
     let wake_registry = runtime.wake_registry();
 
-    // 1. Upload initial JPEG while privacy is OFF so recent_jpegs is populated.
+    // Seed recent_jpegs while privacy is off.
     let mut ftp_s = TcpStream::connect(ftp_addr).unwrap();
     let mut ftp_r = BufReader::new(ftp_s.try_clone().unwrap());
     assert!(read_line(&mut ftp_r).starts_with("220 "));
@@ -1665,8 +1661,8 @@ fn ftp_and_smtp_fence_privacy_epoch_across_inflight_transfers_and_evict_recent_j
     assert!(read_line(&mut ftp_r).starts_with("226 "));
     assert_eq!(commit_events_from_rx(&rx, &event_store).len(), 1);
 
-    // 2. Start STOR while privacy is OFF, then toggle privacy ON -> OFF mid-transfer.
-    // Delivery must fail closed because the privacy epoch advanced, and recent_jpegs must be evicted.
+    // Toggle privacy on and off during STOR so the epoch advances.
+    // Delivery fails closed and evicts recent_jpegs.
     send_line(&mut ftp_s, "EPSV");
     let port = parse_epsv_port(&read_line(&mut ftp_r));
     let mut data = TcpStream::connect(SocketAddr::new(cam_ip, port)).unwrap();
@@ -1708,7 +1704,7 @@ fn ftp_and_smtp_fence_privacy_epoch_across_inflight_transfers_and_evict_recent_j
     send_line(&mut ftp_s, "QUIT");
     assert!(read_line(&mut ftp_r).starts_with("221 "));
 
-    // 3. Start SMTP DATA while privacy is OFF, then toggle ON -> OFF before finishing DATA.
+    // Toggle privacy on and off during SMTP DATA so the epoch advances.
     let mut smtp_s = TcpStream::connect(smtp_addr).unwrap();
     let mut smtp_r = BufReader::new(smtp_s.try_clone().unwrap());
     assert!(read_line(&mut smtp_r).starts_with("220 "));

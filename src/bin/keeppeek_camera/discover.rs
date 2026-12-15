@@ -249,7 +249,7 @@ struct AuthResult {
     password: String,
     /// ONVIF port discovered during auth or port probing.
     onvif_port: Option<u16>,
-    /// How credentials were verified.
+    /// Authentication method that accepted the credentials.
     method: &'static str,
 }
 
@@ -270,7 +270,7 @@ fn test_camera_credentials(
 ) -> Option<AuthResult> {
     let ip = cam.ip;
 
-    // Phase 1: Try Reolink HTTP API login (fast, works for Reolink cameras)
+    // Prefer Reolink HTTP login before slower ONVIF probing.
     if cam.brand == "reolink" {
         for user in usernames {
             for pass in passwords {
@@ -291,7 +291,6 @@ fn test_camera_credentials(
         }
     }
 
-    // Phase 2: Try ONVIF WS-Security auth on all candidate ports
     for user in usernames {
         for pass in passwords {
             for &port in onvif_ports {
@@ -309,7 +308,6 @@ fn test_camera_credentials(
         }
     }
 
-    // Phase 3: Fallback — find any responding ONVIF port (no auth)
     let onvif_port = probe_onvif_port_no_auth(ip, onvif_ports, http_agent);
     if let Some(port) = onvif_port {
         tracing::info!(

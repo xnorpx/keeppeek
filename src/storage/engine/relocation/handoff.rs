@@ -124,7 +124,7 @@ pub(super) fn recover_job(
     let _attempt = Attempt::acquire(job.staged)?;
     let destination_root = validate_reserved_paths(job)?;
     let staged = job.destination.with_file_name(staged_name(job.staged));
-    // The UUID was reserved by the catalog before even one media byte could be written.
+    // The catalog reserved this UUID before any writer could emit media bytes.
     if !job.source.try_exists()? {
         if !job.destination_published || !job.destination.try_exists()? {
             return Err(io::Error::other(
@@ -252,8 +252,8 @@ fn protect_complete_stage(
     }
 }
 
-// A kernel I/O call can outlive orderly shutdown. A restarted worker retries this
-// one journal identity after the old call returns; unrelated recordings remain movable.
+// A kernel I/O call can outlive orderly shutdown. A restarted worker retries this journal
+// identity after the old call returns, while other recordings remain movable.
 static ACTIVE: LazyLock<Mutex<HashSet<uuid::Uuid>>> = LazyLock::new(Default::default);
 struct Attempt(uuid::Uuid);
 

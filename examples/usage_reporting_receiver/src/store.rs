@@ -1,6 +1,6 @@
 //! Durable latest-row storage with tombstone fencing and bounded retention.
 //!
-//! No source IP addresses, client headers, location data, or activity history are stored.
+//! Never stores source IP addresses, client headers, location data, or activity history.
 
 use crate::retention::MAX_RETENTION_SECS;
 use crate::schema::UsageReportV1;

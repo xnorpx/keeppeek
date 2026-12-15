@@ -67,13 +67,12 @@ pub struct TalkbackSelection {
 
 /// Negotiates G.711 talkback parameters strictly from positive device capability evidence.
 ///
-/// Never guesses talkback support when `output_caps.supported` is `false` or when
-/// neither `output_caps` nor `encode_config` positively advertises a G.711 codec
-/// and valid sample rate.
+/// Rejects negotiation when `output_caps.supported` is `false` or neither `output_caps` nor
+/// `encode_config` advertises a G.711 codec and valid sample rate.
 ///
 /// # Errors
-/// Returns [`Kind::Unsupported`] when talkback is unsupported, the channel exceeds
-/// `channel_count`, or no G.711 PCMU/PCMA codec and sample rate are positively confirmed.
+/// Returns [`Kind::Unsupported`] when talkback is unsupported, `channel` exceeds `channel_count`,
+/// or capability responses lack a confirmed G.711 PCMU/PCMA codec and sample rate.
 pub fn negotiate_talkback(
     output_caps: &AudioOutputCaps,
     encode_config: Option<&EncodeConfig>,

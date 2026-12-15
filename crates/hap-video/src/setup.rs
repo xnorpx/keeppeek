@@ -1,9 +1,8 @@
 //! HomeKit setup URI, Bonjour TXT records, PIN validation, and QR SVG renderer.
 //!
-//! This module builds `X-HM://` HomeKit setup URIs, computes the Bonjour `sh`
-//! setup hash and TXT key-value pairs, enforces the HAP section 4.2.1.2 banned
-//! PIN blocklist, and renders a Version 2 ECC Level M (25x25) QR code SVG for
-//! alphanumeric setup URIs.
+//! Builds `X-HM://` setup URIs, Bonjour `sh` hashes, and TXT records.
+//! Enforces the HAP section 4.2.1.2 banned PIN list and renders Version 2 ECC Level M (25x25)
+//! QR SVGs.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha512};
@@ -32,7 +31,6 @@ pub enum AccessoryCategory {
 pub struct AccessoryId([u8; 6]);
 
 impl AccessoryId {
-    /// Creates an accessory identifier from six raw address bytes.
     pub const fn new(bytes: [u8; 6]) -> Self {
         Self(bytes)
     }
@@ -40,8 +38,7 @@ impl AccessoryId {
     /// Parses a colon-separated `AA:BB:CC:DD:EE:FF` accessory identifier.
     ///
     /// # Errors
-    ///
-    /// Returns [`SetupError::InvalidAccessoryId`] if the format is invalid.
+    /// Returns [`SetupError::InvalidAccessoryId`] on invalid format.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         let mut parts = value.split(':');
         let mut bytes = [0_u8; 6];
@@ -58,7 +55,6 @@ impl AccessoryId {
         Ok(Self(bytes))
     }
 
-    /// Returns the six raw identifier bytes.
     pub const fn as_bytes(&self) -> &[u8; 6] {
         &self.0
     }
@@ -82,9 +78,8 @@ impl SetupCode {
     /// Parses a `XXX-XX-XXX` setup code and rejects HAP section 4.2.1.2 banned PINs.
     ///
     /// # Errors
-    ///
-    /// Returns [`SetupError::InvalidCode`] for malformed formatting or
-    /// [`SetupError::UnsafeCode`] for a prohibited PIN.
+    /// Returns [`SetupError::InvalidCode`] on bad format or [`SetupError::UnsafeCode`] on a
+    /// banned PIN.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         let bytes = value.as_bytes();
         if bytes.len() != 10 || bytes[3] != b'-' || bytes[6] != b'-' {
@@ -106,12 +101,11 @@ impl SetupCode {
         Ok(Self(code))
     }
 
-    /// Returns whether `code` is prohibited by HAP section 4.2.1.2.
+    /// Returns true if HAP section 4.2.1.2 forbids `code` or it exceeds 8 digits.
     pub fn is_banned(code: u32) -> bool {
         code > 99_999_999 || BANNED_CODES.contains(&code)
     }
 
-    /// Returns the numeric 8-digit PIN value.
     pub const fn as_u32(self) -> u32 {
         self.0
     }
@@ -139,8 +133,7 @@ impl SetupId {
     /// Parses a four-character uppercase ASCII alphanumeric setup identifier.
     ///
     /// # Errors
-    ///
-    /// Returns [`SetupError::InvalidSetupId`] if length or characters are invalid.
+    /// Returns [`SetupError::InvalidSetupId`] on invalid length or characters.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         if value.len() != 4
             || !value
@@ -152,7 +145,6 @@ impl SetupId {
         Ok(Self(value.to_owned()))
     }
 
-    /// Returns the four-character identifier string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -178,7 +170,6 @@ pub struct SetupPayload {
 }
 
 impl SetupPayload {
-    /// Creates a setup payload from validated HomeKit setup material.
     pub const fn new(
         code: SetupCode,
         setup_id: SetupId,
@@ -193,17 +184,14 @@ impl SetupPayload {
         }
     }
 
-    /// Returns the setup PIN.
     pub const fn code(&self) -> SetupCode {
         self.code
     }
 
-    /// Returns the setup identifier.
     pub const fn setup_id(&self) -> &SetupId {
         &self.setup_id
     }
 
-    /// Returns the stable accessory identifier.
     pub const fn accessory_id(&self) -> AccessoryId {
         self.accessory_id
     }
@@ -266,18 +254,12 @@ impl SetupPayload {
     }
 }
 
-/// Failure returned when parsing setup material or rendering a QR code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupError {
-    /// Setup code did not use `XXX-XX-XXX` digits.
     InvalidCode,
-    /// Setup code is prohibited by HAP section 4.2.1.2.
     UnsafeCode,
-    /// Setup identifier was not four uppercase alphanumeric characters.
     InvalidSetupId,
-    /// Accessory identifier did not use `AA:BB:CC:DD:EE:FF` hex.
     InvalidAccessoryId,
-    /// QR input contained non-alphanumeric characters or exceeded 38 chars.
     InvalidQrInput,
 }
 
@@ -319,12 +301,11 @@ const QR_DATA_CODEWORDS: usize = 28;
 const QR_EC_CODEWORDS: usize = 16;
 const QR_MAX_ALNUM_CHARS: usize = 38;
 
-/// Renders a Version 2 ECC Level M (25x25) QR code SVG for an alphanumeric string.
+/// Renders a Version 2 ECC Level M (25x25) QR code SVG for an alphanumeric payload.
 ///
 /// # Errors
-///
-/// Returns [`SetupError::InvalidQrInput`] if `payload` exceeds 38 characters
-/// or contains characters outside the ISO/IEC 18004 alphanumeric table.
+/// Returns [`SetupError::InvalidQrInput`] if `payload` exceeds 38 characters or contains non-QR
+/// ISO/IEC 18004 alphanumeric characters.
 pub fn render_qr_svg(payload: &str) -> Result<String, SetupError> {
     let matrix = encode_qr_v2_m_matrix(payload)?;
     let total = QR_SIZE + 2 * QR_QUIET_ZONE;

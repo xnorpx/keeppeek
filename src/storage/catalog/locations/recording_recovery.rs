@@ -1,4 +1,4 @@
-//! Records a verified prefix before an interrupted recording is shortened.
+//! Records a verified prefix before recovery shortens an interrupted recording.
 
 use super::{Publication, Reply, bump_revision, export_cleanup::Owned, to_i64, to_u64};
 mod abandonment;

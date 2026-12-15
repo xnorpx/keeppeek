@@ -64,7 +64,7 @@ impl Bundle {
     pub const fn received(&self) -> Duration {
         self.received
     }
-    /// Reports whether every explicit image reference was satisfied.
+    /// Reports whether images arrived for every explicit image reference.
     pub fn complete(&self) -> bool {
         self.images.len() == self.event.images().len()
     }
@@ -80,12 +80,12 @@ struct ReceivedImage {
     received: Duration,
 }
 
-/// Correlates images by Content-ID, filename or form name, never by proximity.
+/// Correlates images by Content-ID, filename, or form name, never by proximity.
 ///
-/// State is limited to 16 notifications, 32 images and 8 MiB of JPEG bytes.
-/// Incomplete bundles expire after five seconds of caller-supplied time. Identifiers
-/// remain reserved for thirty seconds after use. Use a new assembler per callback
-/// request and reset it on an alert-stream reconnect.
+/// Caps state at 16 notifications, 32 images, and 8 MiB of JPEG bytes.
+/// Expires incomplete bundles after 5 seconds of caller-supplied time and reserves used
+/// identifiers for 30 seconds.
+/// Create a new assembler per callback request and reset it on an alert-stream reconnect.
 pub struct Assembler {
     pending: Vec<Pending>,
     ready: Vec<Bundle>,

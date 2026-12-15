@@ -86,7 +86,7 @@ impl ModuleSpec {
     /// Parses `function.module_spec` from `getModuleSpec`.
     ///
     /// # Errors
-    /// Returns [`ErrorKind::MalformedResponse`] if no object is found.
+    /// Returns [`ErrorKind::MalformedResponse`] when the payload lacks a JSON object.
     pub fn from_json(value: &Value) -> Result<Self, Error> {
         let root = value.pointer("/function/module_spec").unwrap_or(value);
         let obj = root
@@ -477,9 +477,9 @@ pub struct MotorCapability {
     pub pan_range: Option<(i32, i32)>,
     /// Tilt degrees range `(min, max)` if reported.
     pub tilt_range: Option<(i32, i32)>,
-    /// Whether discrete `movestep` commands are supported.
+    /// True when the device supports discrete `movestep` commands.
     pub step_supported: bool,
-    /// Whether true continuous movement is supported (never assumed true).
+    /// True when the device supports continuous movement (never assumed true).
     pub continuous_supported: bool,
 }
 

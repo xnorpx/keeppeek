@@ -9,17 +9,17 @@ use std::fmt;
 pub enum ErrorKind {
     /// Caller-supplied endpoint, credentials, or parameters failed validation.
     InvalidInput,
-    /// Camera account username or password was rejected.
+    /// Device rejected camera account username or password.
     InvalidCameraAccount,
-    /// Tapo cloud/KLAP account credential was rejected.
+    /// Device rejected Tapo cloud or KLAP account credentials.
     InvalidAccountSecret,
-    /// Port 8800 media secret or Digest credential was rejected.
+    /// Device rejected port 8800 media secret or Digest credentials.
     InvalidMediaSecret,
     /// Device session token (`stok`), nonce, or user ID expired.
     SessionExpired,
     /// Device temporarily suspended authentication attempts.
     Suspended {
-        /// Seconds remaining before authentication can be retried.
+        /// Seconds remaining before retrying authentication.
         retry_after_secs: u64,
     },
     /// Device does not support the requested method or parameter.
@@ -34,7 +34,7 @@ pub enum ErrorKind {
     PresetMissing,
     /// Camera talkback audio slot is already occupied.
     TalkbackBusy,
-    /// Device rejected the request because client or request limits were exceeded.
+    /// Device rejected the request because client or request limits reached capacity.
     TooManyClients,
     /// Live or VOD stream slots on the device are full or occupied.
     StreamSlotsFull,

@@ -64,7 +64,7 @@ pub struct ControlRequest {
     pub request_id: String,
     /// Requested supervisor action.
     pub action: ControlAction,
-    /// Unix timestamp in milliseconds when the request was issued.
+    /// Unix timestamp in milliseconds when the caller issued the request.
     pub requested_at_unix_ms: u64,
 }
 
@@ -77,7 +77,7 @@ pub struct LiveSupervisorStatus {
     pub supervisor_pid: u32,
     /// True when the running supervisor host opted into `--allow-local`.
     pub allow_local: bool,
-    /// Unix timestamp in milliseconds when this snapshot was persisted.
+    /// Unix timestamp in milliseconds when the supervisor persisted this snapshot.
     pub updated_at_unix_ms: u64,
     /// Core `keeppeek` component runtime status.
     pub core: ComponentSnapshot,
@@ -189,11 +189,11 @@ pub struct SupervisorProcessLock {
 }
 
 impl SupervisorProcessLock {
-    /// Acquires `<runtime_dir>/supervisor.lock` without blocking, failing if already held.
+    /// Acquires `<runtime_dir>/supervisor.lock` without blocking.
     ///
     /// # Errors
-    ///
-    /// Returns [`ControlError::AlreadyRunning`] if another supervisor owns `runtime_dir`.
+    /// Returns [`ControlError::AlreadyRunning`] if another supervisor owns `runtime_dir`, or
+    /// [`ControlError::Io`] on filesystem failure.
     pub fn try_acquire(runtime_dir: &Path) -> Result<Self, ControlError> {
         create_private_dir_all(runtime_dir).map_err(|source| ControlError::Io {
             path: runtime_dir.to_path_buf(),
@@ -259,7 +259,6 @@ pub fn cleanup_stale_control_file(root: &Path, component: ComponentKind) {
 /// Persists `status` atomically to `<root>/runtime/supervisor-status.json`.
 ///
 /// # Errors
-///
 /// Returns [`ControlError`] if serialization or atomic file replacement fails.
 pub fn write_live_status(root: &Path, status: &LiveSupervisorStatus) -> Result<(), ControlError> {
     let bytes = serde_json::to_vec_pretty(status)
@@ -280,7 +279,6 @@ pub fn write_live_status(root: &Path, status: &LiveSupervisorStatus) -> Result<(
 /// Reads `<root>/runtime/supervisor-status.json` if present and valid.
 ///
 /// # Errors
-///
 /// Returns [`ControlError`] when an existing file is oversized, unreadable, or malformed.
 pub fn read_live_status(root: &Path) -> Result<Option<LiveSupervisorStatus>, ControlError> {
     let path = live_status_path(root);
@@ -316,7 +314,6 @@ pub fn read_live_status(root: &Path) -> Result<Option<LiveSupervisorStatus>, Con
 /// Atomically writes a new control request to `<root>/runtime/control-<component>.json`.
 ///
 /// # Errors
-///
 /// Returns [`ControlError`] if serialization or atomic persistence fails.
 pub fn write_control_request(
     root: &Path,
@@ -349,9 +346,8 @@ pub fn write_control_request(
 
 /// Atomically claims and removes `<root>/runtime/control-<component>.json` if present.
 ///
-/// Renaming to a private claim path before reading ensures a concurrent writer
-/// cannot be silently deleted between read and unlink, and removing before draining
-/// prevents replay loops across crashes.
+/// Renames to a private claim path before reading so concurrent writes survive.
+/// Removes the claim before draining to prevent crash replay loops.
 #[must_use]
 pub fn take_control_request(root: &Path, component: ComponentKind) -> Option<ControlRequest> {
     let path = control_file_path(root, component);
@@ -385,13 +381,12 @@ pub fn take_control_request(root: &Path, component: ComponentKind) -> Option<Con
 
 /// Waits until the live supervisor finishes processing `request_id` for `component`.
 ///
-/// Fails fast when no supervisor holds `runtime/supervisor.lock`, when the component
-/// rolls back to its fallback slot, or when the component enters [`ComponentPhase::Failed`].
+/// Fails fast when no supervisor holds `runtime/supervisor.lock`, on rollback, or on
+/// [`ComponentPhase::Failed`].
 ///
 /// # Errors
-///
-/// Returns [`ControlError`] on missing supervisor, disabled component, rollback,
-/// terminal failure, or timeout.
+/// Returns [`ControlError`] on missing supervisor, disabled component, rollback, terminal failure,
+/// or timeout.
 pub fn wait_for_control_completion(
     root: &Path,
     component: ComponentKind,

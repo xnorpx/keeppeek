@@ -1,9 +1,9 @@
 //! Accessory-side HAP Pair Verify M1-M4 state machine.
 //!
-//! This module establishes encrypted HAP session keys using X25519 key
-//! agreement and Ed25519 signatures backed by `aws-lc-rs`. Authentication
-//! failures during M3 emit a HAP M4 TLV8 `ERROR_AUTHENTICATION` response
-//! instead of forcing the caller to drop the TCP connection.
+//! Establishes encrypted HAP session keys with X25519 key agreement and Ed25519 signatures via
+//! `aws-lc-rs`.
+//! Emits a HAP M4 TLV8 `ERROR_AUTHENTICATION` response on M3 authentication failure instead of
+//! forcing a TCP disconnect.
 
 use crate::{
     crypto,
@@ -61,13 +61,11 @@ impl Drop for AccessoryIdentity {
 impl ZeroizeOnDrop for AccessoryIdentity {}
 
 impl AccessoryIdentity {
-    /// Creates an identity from a persistent pairing identifier and Ed25519 seed.
+    /// Creates an identity from a persistent pairing identifier and 32-byte Ed25519 seed.
     ///
     /// # Errors
-    ///
-    /// Returns [`PairVerifyError::InvalidIdentifierLength`] if `identifier` is
-    /// empty or longer than 256 bytes, or [`PairVerifyError::InvalidPublicKey`]
-    /// if the Ed25519 seed is rejected.
+    /// Returns [`PairVerifyError::InvalidIdentifierLength`] if `identifier` is empty or over 256
+    /// bytes, or [`PairVerifyError::InvalidPublicKey`] if `aws-lc-rs` rejects the seed.
     pub fn new(identifier: Vec<u8>, signing_seed: [u8; 32]) -> Result<Self, PairVerifyError> {
         validate_identifier(&identifier)?;
         let public_key = crypto::ed25519_public_key(&signing_seed)
@@ -102,58 +100,43 @@ impl fmt::Debug for AccessoryIdentity {
     }
 }
 
-/// Controller identity loaded after a pairing lookup action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerPairing {
-    /// Persistent controller pairing identifier.
     pub identifier: Vec<u8>,
-    /// Controller Ed25519 long-term public key.
     pub public_key: [u8; 32],
-    /// Whether this controller can administer pairings.
     pub administrator: bool,
 }
 
-/// Current progress of one Pair Verify exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairVerifyState {
-    /// Waiting for controller M1.
     AwaitingM1,
-    /// Accessory M2 was emitted; waiting for controller M3.
+    /// Sent accessory M2 and waits for controller M3.
     AwaitingM3,
-    /// M3 was decrypted; persistent pairing data is needed.
+    /// Decrypted M3 and waits for persistent pairing lookup.
     AwaitingPairing,
-    /// Exchange ended successfully or with a TLV8 error response.
+    /// Finished with either M4 verification or a TLV8 error response.
     Complete,
 }
 
-/// Input applied to [`PairVerify`].
 #[derive(Debug)]
 pub enum PairVerifyInput<'a> {
     /// Controller M1 or M3 TLV8 message.
     Message(&'a [u8]),
-    /// Result of loading the controller requested by
-    /// [`PairVerifyOutput::PairingRequired`].
+    /// Result of loading the controller requested by [`PairVerifyOutput::PairingRequired`].
     Pairing(Option<&'a ControllerPairing>),
 }
 
-/// Output produced by [`PairVerify::poll_output`].
 pub enum PairVerifyOutput {
-    /// No output remains; the caller may wait for another input.
+    /// No output remains.
     Idle,
     /// Plaintext Pair Verify response to send on the HAP connection.
     Response(Vec<u8>),
-    /// Persistent pairing data is required to authenticate M3.
-    PairingRequired {
-        /// Controller identifier decrypted from M3.
-        identifier: Vec<u8>,
-    },
-    /// Send plaintext M4 before switching the connection to these keys.
+    /// Look up the persistent pairing for `identifier` to authenticate M3.
+    PairingRequired { identifier: Vec<u8> },
+    /// Send plaintext M4 before switching the connection to `session_keys`.
     Verified {
-        /// Plaintext M4 response.
         response: Vec<u8>,
-        /// Directional encrypted-control keys.
         session_keys: SessionKeys,
-        /// Authenticated controller metadata.
         controller: ControllerPairing,
     },
 }
@@ -245,21 +228,18 @@ impl<'a> PairVerify<'a> {
         }
     }
 
-    /// Returns the current exchange state.
     pub const fn state(&self) -> PairVerifyState {
         self.state
     }
 
     /// Applies one controller message or pairing lookup result.
     ///
-    /// M3 decryption, sub-TLV, lookup, and signature failures emit a HAP M4
-    /// TLV8 `ERROR_AUTHENTICATION` (`0x02`) response instead of returning an
-    /// error.
+    /// M3 decryption, sub-TLV, lookup, and signature failures emit a HAP M4 `ERROR_AUTHENTICATION`
+    /// (`0x02`) response instead of returning `Err`.
     ///
     /// # Errors
-    ///
     /// Returns [`PairVerifyError::OutputNotDrained`] if unread outputs exist,
-    /// [`PairVerifyError::MessageTooLarge`] if the input exceeds 16 KiB, or
+    /// [`PairVerifyError::MessageTooLarge`] if input exceeds 16 KiB, or
     /// [`PairVerifyError::PairingNotExpected`] on an unexpected lookup event.
     pub fn handle_input(&mut self, input: PairVerifyInput<'_>) -> Result<(), PairVerifyError> {
         if !self.outputs.is_empty() {
@@ -271,7 +251,7 @@ impl<'a> PairVerify<'a> {
         }
     }
 
-    /// Polls one output until [`PairVerifyOutput::Idle`] is returned.
+    /// Returns the next queued output, or [`PairVerifyOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairVerifyOutput {
         self.outputs.pop_front().unwrap_or(PairVerifyOutput::Idle)
     }
@@ -475,28 +455,17 @@ impl<'a> PairVerify<'a> {
     }
 }
 
-/// Pair Verify caller or internal cryptographic failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairVerifyError {
-    /// Caller supplied input before draining previous outputs.
     OutputNotDrained,
-    /// Input message exceeded the 16 KiB Pair Verify bound.
     MessageTooLarge(usize),
-    /// Accessory or controller pairing identifier length was invalid.
     InvalidIdentifierLength(usize),
-    /// Caller supplied a pairing lookup outside `AwaitingPairing`.
     PairingNotExpected(PairVerifyState),
-    /// Ephemeral secret was already consumed.
     MissingEphemeralSecret,
-    /// Session cryptographic context was missing.
     MissingSessionCrypto,
-    /// Pending pairing lookup state was missing.
     MissingPendingPairing,
-    /// Local identity or ephemeral key was invalid.
     InvalidPublicKey,
-    /// HKDF-SHA512 key derivation failed.
     KeyDerivation,
-    /// ChaCha20-Poly1305 encryption or Ed25519 signing failed.
     Encrypt,
 }
 

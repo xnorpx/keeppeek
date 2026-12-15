@@ -1,9 +1,8 @@
 //! Encrypted HAP 1024-byte session record framing.
 //!
-//! Each encrypted HAP frame consists of a 2-byte little-endian plaintext
-//! length used as AAD, the ChaCha20-Poly1305 ciphertext, and a 16-byte
-//! Poly1305 tag. Nonce counters increment strictly after each authenticated
-//! frame and refuse to wrap past `u64::MAX`.
+//! Each frame carries a 2-byte little-endian plaintext length as AAD, ChaCha20-Poly1305 ciphertext,
+//! and a 16-byte Poly1305 tag.
+//! Nonce counters advance only after an authenticated frame and never wrap past `u64::MAX`.
 
 use crate::crypto;
 use std::{error::Error as StdError, fmt};
@@ -43,7 +42,6 @@ impl SessionKeys {
     /// Derives directional control keys from the X25519 Pair Verify secret.
     ///
     /// # Errors
-    ///
     /// Returns [`RecordError::KeyDerivation`] if HKDF-SHA512 fails.
     pub fn derive(shared_secret: &[u8; 32]) -> Result<Self, RecordError> {
         let accessory_to_controller =
@@ -112,12 +110,11 @@ impl RecordEncoder {
         }
     }
 
-    /// Encrypts an arbitrary plaintext stream into records of at most 1024 bytes.
+    /// Encrypts `plaintext` into authenticated records of at most 1024 bytes.
     ///
     /// # Errors
-    ///
-    /// Returns [`RecordError::CounterExhausted`] if the 64-bit nonce counter
-    /// would overflow or [`RecordError::Encrypt`] if AEAD sealing fails.
+    /// Returns [`RecordError::CounterExhausted`] if the 64-bit nonce counter would wrap, or
+    /// [`RecordError::Encrypt`] if AEAD sealing fails.
     pub fn encode(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, RecordError> {
         let frames = plaintext.len().div_ceil(MAX_RECORD_PLAINTEXT_BYTES);
         let overhead = frames
@@ -193,16 +190,13 @@ impl RecordDecoder {
         }
     }
 
-    /// Attempts to decode one encrypted record from the front of `input`.
+    /// Decodes one encrypted record from the front of `input`.
     ///
-    /// The nonce counter does not advance when authentication fails.
+    /// Leaves the nonce counter unchanged if authentication fails.
     ///
     /// # Errors
-    ///
-    /// Returns [`RecordError::InvalidLength`] if the declared length exceeds
-    /// 1024 bytes, [`RecordError::CounterExhausted`] if the 64-bit nonce
-    /// counter is exhausted, or [`RecordError::Authenticate`] if Poly1305
-    /// verification fails.
+    /// Returns [`RecordError::InvalidLength`] above 1024 bytes, [`RecordError::CounterExhausted`]
+    /// if the 64-bit nonce counter would wrap, or [`RecordError::Authenticate`] on tag failure.
     pub fn decode(&mut self, input: &[u8]) -> Result<DecodeResult, RecordError> {
         if input.len() < LENGTH_SIZE_BYTES {
             return Ok(DecodeResult::NeedMore {
@@ -237,19 +231,14 @@ impl RecordDecoder {
     }
 }
 
-/// Result of attempting to decode one encrypted HAP record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeResult {
-    /// More socket bytes are needed before the record can be authenticated.
+    /// Input lacks bytes to authenticate the next record.
     NeedMore {
-        /// Total bytes required for the current record.
         total_length: usize,
     },
-    /// One authenticated plaintext block was decoded.
     Decoded {
-        /// Decrypted HAP stream bytes.
         plaintext: Vec<u8>,
-        /// Number of encrypted input bytes consumed.
         consumed: usize,
     },
 }
@@ -291,21 +280,14 @@ impl Counter {
     }
 }
 
-/// HAP encrypted record failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
-    /// A record claimed or supplied more plaintext than HAP permits.
     InvalidLength {
-        /// Declared or supplied byte count.
         actual: usize,
-        /// Maximum allowed plaintext size.
         maximum: usize,
     },
-    /// HKDF could not produce the requested fixed-size key.
     KeyDerivation,
-    /// In-memory AEAD encryption failed.
     Encrypt,
-    /// Authentication or decryption failed.
     Authenticate,
     /// Continuing would reuse a ChaCha20-Poly1305 nonce.
     CounterExhausted,

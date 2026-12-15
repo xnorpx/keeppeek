@@ -52,7 +52,7 @@ pub enum BatchAnomaly {
     MissingResponse,
     /// Duplicates the first subresponse in the batch.
     DuplicateResponse,
-    /// Emulates encrypted-hub malformed JSON when `getAudioConfig` is batched.
+    /// Emulates encrypted-hub malformed JSON for batched `getAudioConfig` requests.
     EncryptedHubMalformedAudioConfig,
 }
 

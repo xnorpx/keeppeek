@@ -1,8 +1,8 @@
 //! Durable internal telemetry identity, schedule, and pending-deletion state.
 //!
-//! Stored in an application-owned private file separate from `config.toml` and `StateStore`
-//! so configuration backups never clone an installation's proof token across machines and
-//! general StateStore clients cannot inspect or mutate telemetry identity material.
+//! KeepPeek stores this state in an application-owned private file separate from `config.toml`
+//! and `StateStore`. This isolation prevents configuration backups from cloning proof tokens
+//! across machines and blocks `StateStore` clients from reading or modifying telemetry identity.
 
 use base64::Engine as _;
 use rand::Rng as _;

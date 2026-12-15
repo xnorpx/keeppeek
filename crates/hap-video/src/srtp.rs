@@ -1,10 +1,8 @@
 //! RFC 3711 `AES_CM_128_HMAC_SHA1_80` SRTP and SRTCP protection.
 //!
-//! This module derives RFC 3711 session keys from a 16-byte master key and
-//! 14-byte master salt using `aws-lc-rs` AES-128-CTR and HMAC-SHA1. Both
-//! `protect` and `unprotect` are provided for SRTP and SRTCP so the accessory
-//! can encrypt outbound media/RTCP SR and authenticate inbound controller RTCP
-//! Receiver Reports.
+//! Derives RFC 3711 session keys from a 16-byte master key and 14-byte salt via `aws-lc-rs`
+//! AES-128-CTR and HMAC-SHA1.
+//! Supports `protect` and `unprotect` for outbound media/RTCP SR and inbound RTCP Receiver Reports.
 
 use aws_lc_rs::{
     cipher::{AES_128, EncryptingKey, EncryptionContext, UnboundCipherKey},
@@ -31,20 +29,14 @@ const LABEL_RTCP_SALT: u8 = 5;
 const SRTCP_ENCRYPTED_FLAG: u32 = 1 << 31;
 const SRTCP_MAX_INDEX: u32 = 0x7FFF_FFFF;
 
-/// Failure returned while protecting or unprotecting an SRTP or SRTCP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SrtpError {
-    /// The buffer is shorter than the required header or trailer.
     ShortPacket,
-    /// The packet does not carry an RTP version 2 header.
     NotRtp,
-    /// The packet does not carry a valid RTCP version 2 header.
     NotRtcp,
-    /// HMAC-SHA1 authentication failed.
     Authenticate,
-    /// The 32-bit ROC or 31-bit SRTCP index space is exhausted.
+    /// 32-bit ROC or 31-bit SRTCP index space ran out.
     IndexExhausted,
-    /// Underlying AES-128-CTR cipher invocation failed.
     Cipher,
 }
 
@@ -103,7 +95,6 @@ impl SrtpSession {
     /// Derives SRTP session keys from a 16-byte master key and 14-byte salt.
     ///
     /// # Errors
-    ///
     /// Returns [`SrtpError::Cipher`] if AES-128-CTR key derivation fails.
     pub fn new(master_key: &[u8; 16], master_salt: &[u8; 14]) -> Result<Self, SrtpError> {
         let mut session_key = [0_u8; 16];
@@ -124,9 +115,8 @@ impl SrtpSession {
     /// Encrypts an RTP packet payload in place and appends the 10-byte tag.
     ///
     /// # Errors
-    ///
-    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtp`],
-    /// [`SrtpError::IndexExhausted`], or [`SrtpError::Cipher`].
+    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtp`], [`SrtpError::IndexExhausted`],
+    /// or [`SrtpError::Cipher`].
     pub fn protect(&mut self, packet: &mut Vec<u8>) -> Result<(), SrtpError> {
         if packet.len() < RTP_FIXED_HEADER_LEN {
             return Err(SrtpError::ShortPacket);
@@ -152,13 +142,11 @@ impl SrtpSession {
 
     /// Authenticates an SRTP packet, strips the 10-byte tag, and decrypts in place.
     ///
-    /// Rollover state is updated only after authentication succeeds.
+    /// Updates rollover state only after authentication succeeds.
     ///
     /// # Errors
-    ///
-    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtp`],
-    /// [`SrtpError::Authenticate`], [`SrtpError::IndexExhausted`], or
-    /// [`SrtpError::Cipher`].
+    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtp`], [`SrtpError::Authenticate`],
+    /// [`SrtpError::IndexExhausted`], or [`SrtpError::Cipher`].
     pub fn unprotect(&mut self, packet: &mut Vec<u8>) -> Result<(), SrtpError> {
         if packet.len() < RTP_FIXED_HEADER_LEN + AUTH_TAG_LEN {
             return Err(SrtpError::ShortPacket);
@@ -250,7 +238,6 @@ impl SrtcpSession {
     /// Derives SRTCP session keys from a 16-byte master key and 14-byte salt.
     ///
     /// # Errors
-    ///
     /// Returns [`SrtpError::Cipher`] if AES-128-CTR key derivation fails.
     pub fn new(master_key: &[u8; 16], master_salt: &[u8; 14]) -> Result<Self, SrtpError> {
         let mut session_key = [0_u8; 16];
@@ -280,10 +267,8 @@ impl SrtcpSession {
     /// Encrypts an RTCP compound packet and appends the 4-byte E|index and 10-byte tag.
     ///
     /// # Errors
-    ///
-    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtcp`],
-    /// [`SrtpError::IndexExhausted`] once the 31-bit SRTCP index reaches
-    /// `0x8000_0000`, or [`SrtpError::Cipher`].
+    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtcp`], [`SrtpError::IndexExhausted`]
+    /// at 31-bit index `0x8000_0000`, or [`SrtpError::Cipher`].
     pub fn protect(&mut self, packet: &mut Vec<u8>) -> Result<(), SrtpError> {
         if packet.len() < RTCP_FIXED_HEADER_LEN {
             return Err(SrtpError::ShortPacket);
@@ -306,13 +291,12 @@ impl SrtcpSession {
         Ok(())
     }
 
-    /// Authenticates an inbound SRTCP packet, decrypts it if encrypted, and
-    /// strips the 4-byte E|index and 10-byte authentication tag in place.
+    /// Authenticates an inbound SRTCP packet, decrypts it if encrypted, and strips the 14-byte
+    /// trailer.
     ///
     /// # Errors
-    ///
-    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtcp`],
-    /// [`SrtpError::Authenticate`], or [`SrtpError::Cipher`].
+    /// Returns [`SrtpError::ShortPacket`], [`SrtpError::NotRtcp`], [`SrtpError::Authenticate`], or
+    /// [`SrtpError::Cipher`].
     pub fn unprotect(&mut self, packet: &mut Vec<u8>) -> Result<(), SrtpError> {
         if packet.len() < RTCP_FIXED_HEADER_LEN + SRTCP_TRAILER_LEN {
             return Err(SrtpError::ShortPacket);

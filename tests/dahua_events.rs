@@ -201,9 +201,9 @@ fn worker_handles_multipart_quirks_nvr_channel_isolation_and_clean_shutdown() {
     let script = EventScript::new()
         .boundary("myboundary", true)
         .inject_http_10_ok()
-        // Channel 1 (index=0) must be ignored by a channel 2 worker.
+        // A channel 2 worker ignores channel 1 (index=0).
         .part(EventPart::smart_motion_human(0, true))
-        // Channel 2 (index=1) with omitted blank line quirk must be delivered.
+        // Deliver channel 2 (index=1) even with the omitted blank-line quirk.
         .part(EventPart::smart_motion_human(1, true).omit_header_blank_line(true))
         .inject_http_11_ok()
         .part(EventPart::smart_motion_human(1, false).omit_header_blank_line(true))

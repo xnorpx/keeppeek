@@ -150,7 +150,7 @@ fn http_transport_sends_exact_109_bytes_without_redirects_bearer_or_privacy_cana
         transport.send_signal(&origin, &body),
         SignalDeliveryOutcome::Accepted
     );
-    // Redirect must NOT be followed and must classify as dependency failure.
+    // Never follow redirects. Classify them as dependency failures.
     assert_eq!(
         transport.send_signal(&origin, &body),
         SignalDeliveryOutcome::DependencyFailure
@@ -287,7 +287,7 @@ fn retry_matrix_reuses_exact_bytes_honors_retry_after_and_latches_credential_rej
     assert_eq!(cloud.status(1_005_000).state, CloudState::Throttled);
     assert!(!cloud.step_once(1_009_999, 0.5).unwrap());
 
-    // Newer pending event arrives during 429 wait; pending stays bounded at 1.
+    // A newer pending event arrives during the 429 wait while pending stays capped at 1.
     cloud
         .enqueue_logical_event("logical-2", "rule-1", "evt-2", "cam-1", 1, 1_005_000)
         .unwrap();
@@ -311,7 +311,7 @@ fn retry_matrix_reuses_exact_bytes_honors_retry_after_and_latches_credential_rej
     );
     assert_eq!(cloud.store().queue_depth(), (0, 0));
 
-    // Event 3 hits 401/403 -> Unavailable until pairing is repaired.
+    // Event 3 hits 401/403 and latches Unavailable until pairing repair.
     cloud
         .enqueue_logical_event("logical-3", "rule-1", "evt-3", "cam-1", 1, 1_100_000)
         .unwrap();
@@ -322,7 +322,7 @@ fn retry_matrix_reuses_exact_bytes_honors_retry_after_and_latches_credential_rej
         CloudFailureCode::CredentialRejected
     );
 
-    // Subsequent events cannot send until signing key version is repaired.
+    // Subsequent events cannot send until the operator repairs the signing key version.
     cloud
         .enqueue_logical_event("logical-4", "rule-1", "evt-4", "cam-1", 1, 1_200_000)
         .unwrap();
@@ -610,7 +610,7 @@ fn hostile_client_simulator_enforces_endpoint_account_rotation_replay_and_lease_
         }
     }
 
-    // Exact replay returns 202 without consuming extra capacity; same-ID different-body is 409.
+    // Exact replay returns 202 without consuming capacity. Same-ID different-body returns 409.
     assert_eq!(service.admit_signal(&first_body, 10_001_000), 202);
     let mutated = sign_signal(
         SignalEnvelope {

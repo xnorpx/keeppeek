@@ -135,9 +135,9 @@ impl ReleaseVersion {
 
     /// Returns true when `candidate` stays on the same major line as `self`.
     ///
-    /// Pre-1.0 (`0.x.y`) allows API/schema evolution within `0.x` in place; post-1.0
-    /// (`>= 1.0.0`) allows additive minor/patch updates in place. Any major change
-    /// (`0.x -> 1.0`, `1.x -> 2.0`, etc.) requires updating the supervisor via a fresh install.
+    /// Pre-1.0 (`0.x.y`) allows `0.x` in-place updates, and post-1.0 (`>= 1.0.0`) allows minor and
+    /// patch updates.
+    /// Major changes (`0.x -> 1.0`, `1.x -> 2.0`) require a fresh supervisor install.
     #[must_use]
     pub const fn supports_in_place_upgrade_to(self, candidate: Self) -> bool {
         candidate.major == self.major
@@ -227,12 +227,12 @@ pub struct SlotId {
 }
 
 impl SlotId {
-    /// Constructs a canonical [`SlotId`] from channel, semver, optional build sequence, and SHA-256 hex.
+    /// Builds a canonical [`SlotId`] from channel, semver, optional build sequence, and SHA-256
+    /// hex.
     ///
     /// # Errors
-    ///
-    /// Returns [`VersionError`] if `sha256_hex` lacks a valid 16-character lowercase
-    /// hex prefix or if the formatted identifier exceeds [`MAX_SLOT_ID_BYTES`].
+    /// Returns [`VersionError`] if `sha256_hex` lacks a 16-character lowercase hex prefix or the
+    /// identifier exceeds [`MAX_SLOT_ID_BYTES`].
     pub fn new(
         channel: UpdateChannel,
         version: ReleaseVersion,

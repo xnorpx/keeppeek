@@ -15,7 +15,7 @@ pub struct EventAttachment {
     pub text: Option<String>,
 }
 
-/// Explains why an explicit canonical attachment reference was rejected.
+/// Explains why validation rejected an explicit canonical attachment reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanonicalAttachmentError {
     NotFound,
@@ -44,10 +44,9 @@ pub struct EventIcon {
 
 /// Selects one representative image for a complete event revision.
 ///
-/// An explicit reference wins when it names one unique supported image. Otherwise,
-/// snapshots precede story frames and retained thumbnails. Candidates within a type
-/// are ordered by ordinal, capture timestamp, and stable attachment ID. Missing
-/// timestamps sort after known timestamps.
+/// An explicit reference wins when it names one unique supported image. Otherwise, snapshots
+/// precede story frames and retained thumbnails. Within each type, selection orders candidates by
+/// ordinal, capture timestamp, and stable attachment ID, sorting missing timestamps last.
 pub fn canonical_event_attachment<'a>(
     attachments: &'a [EventAttachment],
     explicit_id: Option<&str>,
@@ -252,7 +251,7 @@ impl TimelineEvent {
             .find(|attachment| attachment.id == canonical_id)
     }
 
-    /// Returns whether the canonical image bytes are retained locally.
+    /// Returns whether local storage retains the canonical image bytes.
     pub fn canonical_image_available(&self) -> bool {
         self.canonical_attachment().is_some_and(|attachment| {
             is_supported_event_image(attachment) && self.thumbnail_filename.is_some()

@@ -1,35 +1,30 @@
-//! Media frame parsing for binary Stream payloads.
-//!
-//! Baichuan Stream messages (msg_id 3) carry binary payloads containing
-//! one or more media frames. Each frame is identified by a 4-byte magic
-//! and followed by frame-type-specific header fields and payload data.
-//! All frames are 8-byte aligned within the payload.
+//! Parses binary Baichuan stream payloads (command 3) into 8-byte-aligned media frames.
 
 use crate::error::BcError;
 use std::time::Duration;
 
-/// Stream info V1 header magic (`"1001"` as LE u32).
+/// Stream info V1 magic (`"1001"` LE).
 pub const MEDIA_MAGIC_INFO_V1: u32 = 0x31303031;
 
-/// Stream info V2 header magic (`"1002"` as LE u32).
+/// Stream info V2 magic (`"1002"` LE).
 pub const MEDIA_MAGIC_INFO_V2: u32 = 0x32303031;
 
-/// I-frame magic base (channel 0). Add channel index for channels 1-9.
+/// Base I-frame magic for channel 0. Add channel index `0..=9`.
 pub const MEDIA_MAGIC_IFRAME_BASE: u32 = 0x63643030;
 
-/// P-frame magic base (channel 0). Add channel index for channels 1-9.
+/// Base P-frame magic for channel 0. Add channel index `0..=9`.
 pub const MEDIA_MAGIC_PFRAME_BASE: u32 = 0x63643130;
 
-/// AAC audio frame magic (`"05wb"` as LE u32).
+/// AAC audio frame magic (`"05wb"` LE).
 pub const MEDIA_MAGIC_AAC: u32 = 0x62773530;
 
-/// Alternate AAC audio frame magic (`"15wb"` as LE u32).
+/// Alternate AAC audio frame magic (`"15wb"` LE).
 pub const MEDIA_MAGIC_AAC_V2: u32 = 0x62773531;
 
-/// ADPCM audio frame magic (`"01wb"` as LE u32).
+/// ADPCM audio frame magic (`"01wb"` LE).
 pub const MEDIA_MAGIC_ADPCM: u32 = 0x62773130;
 
-/// Offsets to try first when scanning for the next valid frame after corruption.
+// Candidate byte offsets checked first when resynchronizing after corrupt bytes.
 const RECOVERY_OFFSETS: [usize; 3] = [528, 1056, 1584];
 const AAC_SAMPLE_RATES: [u32; 13] = [
     96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
@@ -41,14 +36,12 @@ const NARROWBAND_AUDIO_SAMPLE_RATE: u32 = 8_000;
 const IMA_ADPCM_HEADER_LEN: usize = 4;
 pub(crate) const MAX_MEDIA_HEADER: usize = 512;
 
-/// Video codec identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoCodec {
     H264,
     H265,
 }
 
-/// Audio codec identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioCodec {
     Aac,
@@ -58,7 +51,7 @@ pub enum AudioCodec {
     G711Ulaw,
 }
 
-/// Baichuan embedded timestamp (wall-clock, year-offset encoding).
+/// Wall-clock timestamp with 2000-based year offset on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BcTimestamp {
     pub year: u16,
@@ -69,7 +62,6 @@ pub struct BcTimestamp {
     pub second: u8,
 }
 
-/// Identified media frame magic type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaMagic {
     InfoV1,
@@ -81,7 +73,7 @@ pub enum MediaMagic {
 }
 
 impl MediaMagic {
-    /// Identify a media frame magic from a u32 value (read as LE from wire).
+    /// Decodes a little-endian wire magic.
     pub fn from_u32(magic: u32) -> Option<Self> {
         match magic {
             MEDIA_MAGIC_INFO_V1 => Some(Self::InfoV1),
@@ -98,7 +90,6 @@ impl MediaMagic {
         }
     }
 
-    /// Convert this magic back to its u32 representation.
     pub const fn to_u32(self) -> u32 {
         match self {
             Self::InfoV1 => MEDIA_MAGIC_INFO_V1,
@@ -111,7 +102,6 @@ impl MediaMagic {
     }
 }
 
-/// Parsed stream info (from InfoV1 or InfoV2 headers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamMetadata {
     pub width: u32,
@@ -121,33 +111,29 @@ pub struct StreamMetadata {
     pub end_time: Option<BcTimestamp>,
 }
 
-/// Video frame reference into the raw payload buffer.
+/// Zero-copy video frame borrowing from the payload buffer.
 #[derive(Debug, Clone, Copy)]
 pub struct VideoFrameRef<'a> {
-    /// Channel index (0-9).
+    /// Channel index (`0..=9`).
     pub channel: u8,
-    /// Whether this is a keyframe (I-frame).
     pub is_keyframe: bool,
-    /// Video codec.
     pub codec: VideoCodec,
-    /// Raw video bitstream data (Annex B or other format).
+    /// Raw encoded video bitstream (Annex B or camera format).
     pub data: &'a [u8],
     /// Raw wrapping wire timestamp in microseconds.
     pub microseconds: u32,
 }
 
-/// Audio frame reference into the raw payload buffer.
+/// Zero-copy audio frame borrowing from the payload buffer.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioFrameRef<'a> {
-    /// Audio codec.
     pub codec: AudioCodec,
-    /// Raw audio frame data.
     pub data: &'a [u8],
-    /// Amount of media time represented by this frame.
+    /// Media playback duration of this frame.
     pub duration: Duration,
 }
 
-/// Parsed media frame. Payload data borrows the source buffer.
+/// Parsed media frame borrowing payload bytes from the source buffer.
 #[derive(Debug, Clone, Copy)]
 pub enum MediaFrame<'a> {
     Info(StreamMetadata),
@@ -155,12 +141,10 @@ pub enum MediaFrame<'a> {
     Audio(AudioFrameRef<'a>),
 }
 
-/// Round up to the next 8-byte boundary.
 pub(crate) const fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
 
-/// Read a LE u32 from a byte slice at the given offset.
 const fn read_u32_le(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         data[offset],
@@ -170,12 +154,10 @@ const fn read_u32_le(data: &[u8], offset: usize) -> u32 {
     ])
 }
 
-/// Read a LE u16 from a byte slice at the given offset.
 const fn read_u16_le(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([data[offset], data[offset + 1]])
 }
 
-/// Parse stream metadata. Returns the metadata and total bytes consumed.
 pub(crate) const fn parse_stream_metadata(data: &[u8]) -> Result<(StreamMetadata, usize), BcError> {
     if data.len() < 8 {
         return Err(BcError::Incomplete);
@@ -199,7 +181,7 @@ pub(crate) const fn parse_stream_metadata(data: &[u8]) -> Result<(StreamMetadata
     } else {
         0
     };
-    // Offset 16 is reserved/undocumented, offset 17 is FPS.
+    // Byte 16 is reserved and byte 17 holds FPS.
     let fps = if header_size >= 18 { data[17] } else { 0 };
 
     let start_time = if header_size >= 24 {
@@ -240,12 +222,12 @@ pub(crate) const fn parse_stream_metadata(data: &[u8]) -> Result<(StreamMetadata
     ))
 }
 
-/// Parse a video frame header.
-/// Returns (codec, data_len, raw_timestamp_us, total_header_len, stream_handle_hint).
+/// Returns `(codec, data_len, raw_timestamp_us, total_header_len, stream_handle_hint)`.
 pub(crate) fn parse_video_header(
     data: &[u8],
 ) -> Result<(VideoCodec, u32, u32, usize, u32), BcError> {
-    // magic(4) + video_type(4) + data_len(4) + ah_size(4) + us(4) + unknown(4) = 24
+    // Wire layout: magic(4) + codec(4) + data_len(4) + extra_header_len(4)
+    // + us(4) + handle_hint(4) = 24.
     if data.len() < 24 {
         return Err(BcError::Incomplete);
     }
@@ -281,9 +263,8 @@ pub(crate) fn parse_video_header(
     ))
 }
 
-/// Parse an AAC audio frame header. Returns (data_len, header_len).
 pub(crate) const fn parse_aac_header(data: &[u8]) -> Result<(usize, usize), BcError> {
-    // magic(4) + data_len(2) + data_len_verify(2) = 8
+    // Wire layout: magic(4) + data_len(2) + data_len_verify(2) = 8.
     if data.len() < 8 {
         return Err(BcError::Incomplete);
     }
@@ -291,9 +272,8 @@ pub(crate) const fn parse_aac_header(data: &[u8]) -> Result<(usize, usize), BcEr
     Ok((data_len, 8))
 }
 
-/// Parse an ADPCM audio frame header. Returns (block_len, header_len).
 pub(crate) const fn parse_adpcm_header(data: &[u8]) -> Result<(usize, usize), BcError> {
-    // magic(4) + size1(2) + size2(2) + magic_data(2) + half_block(2) = 12
+    // Wire layout: magic(4) + size1(2) + size2(2) + marker(2) + half_block(2) = 12.
     if data.len() < 12 {
         return Err(BcError::Incomplete);
     }
@@ -351,28 +331,21 @@ pub(crate) fn audio_frame_duration(codec: AudioCodec, data: &[u8]) -> Duration {
     }
 }
 
-/// Zero-allocation iterator over media frames in a binary payload.
-///
-/// Yields `Result<MediaFrame<'a>, BcError>` for each frame. Frames
-/// that reference video/audio data borrow directly from the source
-/// buffer with no heap copy.
+/// Zero-copy iterator over media frames in a binary stream payload.
 pub struct MediaFrameIter<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> MediaFrameIter<'a> {
-    /// Create an iterator over media frames in the given binary payload.
     pub const fn new(data: &'a [u8]) -> Self {
         MediaFrameIter { data, pos: 0 }
     }
 
-    /// Remaining unparsed bytes.
     pub const fn remaining(&self) -> usize {
         self.data.len().saturating_sub(self.pos)
     }
 
-    /// Try to parse the next frame at the current position.
     fn parse_next(&mut self) -> Result<Option<MediaFrame<'a>>, BcError> {
         let remaining = &self.data[self.pos..];
         if remaining.len() < 4 {
@@ -383,7 +356,6 @@ impl<'a> MediaFrameIter<'a> {
         let magic = match MediaMagic::from_u32(magic_u32) {
             Some(m) => m,
             None => {
-                // Unknown magic: attempt corruption recovery
                 if let Some(offset) = self.scan_for_magic() {
                     self.pos += offset;
                     return self.parse_next();
@@ -448,14 +420,9 @@ impl<'a> MediaFrameIter<'a> {
         }
     }
 
-    /// Scan forward for a known media magic value.
-    ///
-    /// First checks fast-path offsets (528, 1056, 1584) before falling
-    /// back to a linear byte-by-byte scan.
     fn scan_for_magic(&self) -> Option<usize> {
         let remaining = &self.data[self.pos..];
 
-        // Fast-path offsets
         for &offset in &RECOVERY_OFFSETS {
             if offset + 4 <= remaining.len() {
                 let m = read_u32_le(remaining, offset);
@@ -465,7 +432,7 @@ impl<'a> MediaFrameIter<'a> {
             }
         }
 
-        // Linear scan (skip offset 0 -- that's the unknown magic)
+        // Skip offset 0 because it already failed magic validation.
         for i in 1..remaining.len().saturating_sub(3) {
             let m = read_u32_le(remaining, i);
             if MediaMagic::from_u32(m).is_some() {
@@ -499,7 +466,6 @@ impl<'a> Iterator for MediaFrameIter<'a> {
     }
 }
 
-/// Create a media frame iterator over a binary payload.
 pub const fn parse_media_frames(data: &[u8]) -> MediaFrameIter<'_> {
     MediaFrameIter::new(data)
 }
@@ -515,11 +481,9 @@ mod tests {
         buf.extend_from_slice(&header_size.to_le_bytes());
         buf.extend_from_slice(&width.to_le_bytes());
         buf.extend_from_slice(&height.to_le_bytes());
-        buf.push(0); // reserved byte at offset 16
-        buf.push(fps); // FPS at offset 17
-        // Start: year_offset=25 (2025), month=2, day=15, hour=10, min=30, sec=0
+        buf.push(0);
+        buf.push(fps);
         buf.extend_from_slice(&[25, 2, 15, 10, 30, 0]);
-        // End: year_offset=25, month=2, day=15, hour=11, min=30, sec=0
         buf.extend_from_slice(&[25, 2, 15, 11, 30, 0]);
         while buf.len() % 8 != 0 {
             buf.push(0);
@@ -537,9 +501,9 @@ mod tests {
         buf.extend_from_slice(&magic.to_le_bytes());
         buf.extend_from_slice(codec);
         buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes()); // additional header = 0
+        buf.extend_from_slice(&0u32.to_le_bytes());
         buf.extend_from_slice(&microseconds.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes()); // unknown
+        buf.extend_from_slice(&0u32.to_le_bytes());
         buf.extend_from_slice(data);
         while buf.len() % 8 != 0 {
             buf.push(0);
@@ -602,7 +566,7 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(&MEDIA_MAGIC_AAC.to_le_bytes());
         buf.extend_from_slice(&(data.len() as u16).to_le_bytes());
-        buf.extend_from_slice(&(data.len() as u16).to_le_bytes()); // verify field
+        buf.extend_from_slice(&(data.len() as u16).to_le_bytes());
         buf.extend_from_slice(data);
         while buf.len() % 8 != 0 {
             buf.push(0);
@@ -616,7 +580,7 @@ mod tests {
         buf.extend_from_slice(&MEDIA_MAGIC_ADPCM.to_le_bytes());
         buf.extend_from_slice(&(payload_len as u16).to_le_bytes());
         buf.extend_from_slice(&(payload_len as u16).to_le_bytes());
-        buf.extend_from_slice(&0x0100u16.to_le_bytes()); // magic_data
+        buf.extend_from_slice(&0x0100u16.to_le_bytes());
         buf.extend_from_slice(&((data.len() / 2) as u16).to_le_bytes());
         buf.extend_from_slice(data);
         while buf.len() % 8 != 0 {
@@ -769,7 +733,7 @@ mod tests {
     #[test]
     fn parse_pframe_h265() {
         let payload = vec![0x00, 0x00, 0x00, 0x01, 0x02, 0x01];
-        let magic = MEDIA_MAGIC_PFRAME_BASE + 2; // channel 2
+        let magic = MEDIA_MAGIC_PFRAME_BASE + 2;
         let data = make_video_frame_bytes(magic, b"H265", &payload, 99999);
         let mut iter = MediaFrameIter::new(&data);
         match iter.next().unwrap().unwrap() {
@@ -793,8 +757,8 @@ mod tests {
         buf.extend_from_slice(b"H264");
         buf.extend_from_slice(&(video_data.len() as u32).to_le_bytes());
         buf.extend_from_slice(&(additional_header.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&42u32.to_le_bytes()); // microseconds
-        buf.extend_from_slice(&0u32.to_le_bytes()); // unknown
+        buf.extend_from_slice(&42u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
         buf.extend_from_slice(&additional_header);
         buf.extend_from_slice(&video_data);
         while buf.len() % 8 != 0 {
@@ -932,7 +896,6 @@ mod tests {
     #[test]
     fn corruption_recovery_linear_scan() {
         let mut payload = Vec::new();
-        // Garbage before a valid frame
         payload.extend_from_slice(&[0xFF; 20]);
         let video_data = vec![0xAA; 8];
         payload.extend(make_video_frame_bytes(
@@ -958,7 +921,6 @@ mod tests {
     #[test]
     fn corruption_recovery_fast_path() {
         let mut payload = Vec::new();
-        // Garbage exactly 528 bytes, then a valid frame
         payload.extend_from_slice(&[0xFF; 528]);
         let video_data = vec![0xBB; 16];
         payload.extend(make_video_frame_bytes(

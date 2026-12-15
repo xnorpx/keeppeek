@@ -192,8 +192,8 @@ pub(super) fn remove_replica(
             Ok(primary)
         };
         if intent.phase == "queued" {
-            // The catalog fence is acquired only after both complete hashes fit one
-            // configured turn. Keep the independently protected primary pinned through claim.
+            // Acquire the catalog fence only after both complete hashes fit one turn.
+            // Keep the independently protected primary pinned through claim.
             verify_version(&target, &version, job.digest, work)?;
             let _primary = verify_primary()?;
             work.check()?;

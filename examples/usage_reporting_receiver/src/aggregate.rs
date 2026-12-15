@@ -163,8 +163,8 @@ const fn publish_category_total(category_count: u64, total_active: u64) -> Optio
     Some(category_count)
 }
 
-/// Filters a mutually exclusive dimension so every published cell is >= 10 and any
-/// non-zero suppressed residual against `parent_total` is also >= 10 (no differencing leak).
+/// Filters a mutually exclusive dimension so every published cell is >= 10.
+/// Ensures any non-zero suppressed residual against `parent_total` is also >= 10.
 fn suppress_partitioned(counts: BTreeMap<String, u64>, parent_total: u64) -> BTreeMap<String, u64> {
     let mut kept: Vec<(String, u64)> = counts
         .into_iter()
@@ -174,7 +174,7 @@ fn suppress_partitioned(counts: BTreeMap<String, u64>, parent_total: u64) -> BTr
     let mut residual = parent_total.saturating_sub(kept_sum);
 
     if residual > 0 && residual < MIN_INSTALLATIONS_PER_CELL {
-        // Sort ascending by count (then deterministically by key) so we hide the smallest kept cells first.
+        // Sort ascending by count, then deterministically by key, to hide the smallest kept cells first.
         kept.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
         let mut drop_count = 0usize;
         while drop_count < kept.len() && residual < MIN_INSTALLATIONS_PER_CELL {

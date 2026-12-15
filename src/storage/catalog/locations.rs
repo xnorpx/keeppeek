@@ -190,7 +190,7 @@ pub struct Object {
     pub id: String,
 }
 
-/// Probe after reading the ledger revision; any intervening mutation rejects admission.
+/// Probe after reading the ledger revision. Any intervening mutation rejects admission.
 #[derive(Debug, Clone)]
 pub struct Capacity {
     pub ledger_revision: u64,
@@ -479,8 +479,8 @@ impl RecordingCatalogHandle {
     /// Panics if `request` is not read-only.
     ///
     /// # Errors
-    /// Returns any non-timeout catalog error immediately, or [`UnconfirmedOutcome`] once retries
-    /// or `deadline` are exhausted.
+    /// Returns any non-timeout catalog error immediately, or [`UnconfirmedOutcome`] when retries
+    /// run out or `deadline` expires.
     pub(crate) fn volume_location_read_only_retried(
         &self,
         request: Request,
@@ -500,8 +500,8 @@ impl RecordingCatalogHandle {
     /// Panics if `request` is not idempotent.
     ///
     /// # Errors
-    /// Returns any non-timeout catalog error immediately, or [`UnconfirmedOutcome`] once retries
-    /// or `deadline` are exhausted.
+    /// Returns any non-timeout catalog error immediately, or [`UnconfirmedOutcome`] when retries
+    /// run out or `deadline` expires.
     pub(crate) fn volume_location_idempotent_retried(
         &self,
         request: Request,

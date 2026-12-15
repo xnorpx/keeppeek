@@ -192,12 +192,12 @@ fn recovers_from_isolated_corrupt_adaptation_and_handles_alternating_silence_and
         (0x06, 0x0101, &[0x05, 0x04, b'O', b'p', b'u', b's']),
     ]);
 
-    // 1. Corrupt TS packet (adaptation_field_length = 220 > 183): skipped, does not abort stream!
+    // Decoder skips a corrupt TS packet (adaptation_field_length = 220 > 183) without aborting.
     let mut bad_adapt = [0xFFu8; TS_PACKET_LEN];
     bad_adapt[0..5].copy_from_slice(&[0x47, 0x01, 0x00, 0x30, 220]);
     stream.extend_from_slice(&bad_adapt);
 
-    // 2. Valid H.265 keyframe containing an empty PREFIX_SEI_NUT (NAL 39, length 2) that must be stripped (#1914).
+    // Decoder strips an empty PREFIX_SEI_NUT (NAL 39, length 2) from an H.265 keyframe (#1914).
     let mut h265_au = Vec::new();
     h265_au.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60]);
     h265_au.extend_from_slice(&[0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03]);
@@ -207,7 +207,7 @@ fn recovers_from_isolated_corrupt_adaptation_and_handles_alternating_silence_and
     let pes_v = build_pes(0xE0, Some(90_000), &h265_au);
     stream.extend_from_slice(&make_ts_packet(0x0100, true, 0, &pes_v));
 
-    // 3. ETSI TS 103 441 Opus AU header (0x7FE0, size = 4, raw Opus = [0xF8, 0xAA, 0xBB, 0xCC]).
+    // ETSI TS 103 441 Opus AU header (0x7FE0, size = 4, raw Opus = [0xF8, 0xAA, 0xBB, 0xCC]).
     let opus_au = [0x7F, 0xE0, 0x04, 0xF8, 0xAA, 0xBB, 0xCC];
     let pes_o = build_pes(0xBD, Some(90_000), &opus_au);
     stream.extend_from_slice(&make_ts_packet(0x0101, true, 0, &pes_o));
@@ -229,7 +229,7 @@ fn recovers_from_isolated_corrupt_adaptation_and_handles_alternating_silence_and
         .unwrap();
     assert_eq!(opus.data, vec![0xF8, 0xAA, 0xBB, 0xCC]);
 
-    // Alternating 0xD5/0x55 PCMA idle fill is detected as digital silence (#2347).
+    // Parser marks alternating 0xD5/0x55 PCMA idle fill as digital silence (#2347).
     let mut silence_stream = build_pat_pmt(&[(0x90, 0x0101, &[])]);
     let alt: Vec<u8> = (0..64)
         .map(|i| if i % 2 == 0 { 0xD5 } else { 0x55 })

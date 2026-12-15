@@ -335,8 +335,8 @@ impl RecordingConfiguration {
 
 impl StorageHandle {
     /// Accepts an event policy after validating admission and enqueueing its writer command.
-    /// An error closes new recording ingress for this source; success does not acknowledge
-    /// writer I/O or completion of the configuration command.
+    /// Errors close new recording ingress for this source. Success does not confirm writer I/O
+    /// or command completion.
     pub fn configure_camera_event_recording(
         &self,
         source: &str,
@@ -353,7 +353,7 @@ impl StorageHandle {
     ///
     /// # Errors
     /// Returns an error for invalid settings, exhausted admission, or queue failure.
-    /// New recording ingress closes on these errors; writer completion is checked by the receipt.
+    /// New recording ingress closes on these errors. Check the receipt for writer completion.
     pub(crate) fn request_camera_event_recording(
         &self,
         source: &str,

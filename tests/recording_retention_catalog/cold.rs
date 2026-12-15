@@ -97,7 +97,7 @@ fn verify_migrated_columns_and_accounting(fixture: &Fixture) {
 
 #[test]
 fn cold_pre_runtime_schema_preserves_offline_references_holds_and_committed_floor_across_restart() {
-    // Preserve the database on failure so migration loss can be inspected.
+    // Preserve the database on failure to inspect migration loss.
     let fixture = std::mem::ManuallyDrop::new(Fixture::new());
     eprintln!("cold_fixture={}", fixture.0.display());
     seed_legacy(&fixture);

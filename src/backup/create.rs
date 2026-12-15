@@ -62,9 +62,8 @@ struct PreparedSection {
 /// Creates a deterministic format-2 ZIP from configuration-backed sections.
 ///
 /// # Errors
-///
-/// Returns an error when the configuration is invalid, a selected section is unsupported, a
-/// dependency is absent, a secret reference is malformed, or the ZIP cannot be written.
+/// Rejects invalid configuration, unsupported sections, missing dependencies, malformed secret
+/// references, and ZIP write failures.
 pub fn create_bundle<W: Write + Seek>(
     writer: W,
     options: CreateBundleOptions<'_>,

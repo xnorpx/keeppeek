@@ -1,7 +1,8 @@
 # KeepPeek Docker Compose deployment template.
-# Default mode runs in bridge networking with an explicit non-root UID 65532 volume mount.
-# Run `docker compose --profile hostnet up -d keeppeek-hostnet` on Linux hosts that need
-# Apple HomeKit mDNS discovery (UDP 5353) or battery push ingest (FTP/SMTP/BCUDP) without NAT.
+# Default mode uses bridge networking with a non-root UID 65532 volume mount.
+# On Linux, use `--profile hostnet` when you need HomeKit mDNS (UDP 5353) or battery push ingest
+# (FTP, SMTP, BCUDP) without NAT:
+#   docker compose --profile hostnet up -d keeppeek-hostnet
 #
 # Prepare the host directory once before starting:
 #   mkdir -p ./keeppeek-data
@@ -34,9 +35,9 @@ services:
 
   keeppeek-hostnet:
     # Use this profile on native Linux hosts for Apple HomeKit mDNS and battery camera push ingest.
-    # Do not run both services at the same time against the same ./keeppeek-data directory.
-    # Docker Desktop on macOS and Windows isolates host networking inside a Linux VM; run
-    # KeepPeek natively on macOS or Windows instead of using this profile there.
+    # Never run both services against the same ./keeppeek-data directory at once.
+    # Docker Desktop on macOS and Windows isolates host networking in a Linux VM.
+    # Run KeepPeek natively on macOS or Windows instead of using this profile.
     profiles:
       - hostnet
     image: ghcr.io/xnorpx/keeppeek:latest

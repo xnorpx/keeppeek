@@ -1,44 +1,41 @@
-//! A loopback-only ONVIF event device independent of KeepPeek and ONVIF client libraries.
+//! Loopback-only ONVIF event device independent of KeepPeek and ONVIF client libraries.
 //!
-//! [`FakeOnvif`] runs SOAP 1.2 over HTTP on `127.0.0.1:0`. The device endpoint is
-//! `/onvif/device_service`; `GetServices` advertises Events and Media at the same authority.
+//! [`FakeOnvif`] serves SOAP 1.2 over HTTP on `127.0.0.1:0` at `/onvif/device_service`.
+//! `GetServices` advertises Events and Media at the same authority.
 //! Events support capability and topic discovery, one pull-point subscription, synchronization,
-//! pull, renew and unsubscribe. Media operations, TLS, WS-Security UsernameToken, filtering and
-//! inferred property snapshots are not implemented. Supply `Initialized` notifications explicitly
-//! when testing synchronization; the synchronization command acknowledges the validated reference.
+//! pull, renew, and unsubscribe.
+//! It omits media operations, TLS, WS-Security UsernameToken, filtering, and inferred snapshots.
+//! Supply `Initialized` notifications explicitly for synchronization tests.
 //!
-//! Every normal request requires MD5 Digest with `qop=auth`, the exact POST target including its
-//! query, and an increasing nonce count per client nonce. At most 256 distinct client nonces are
-//! retained. Debug output never includes credentials, authorization headers, targets or bodies.
-//! [`CapturedRequest`] exposes original wire evidence only through explicit accessors.
+//! Requests require MD5 Digest (`qop=auth`), the exact POST target with query, and increasing
+//! nonce counts per client nonce (up to 256 client nonces).
+//! Debug output omits credentials, authorization headers, targets, and bodies.
+//! [`CapturedRequest`] exposes wire bytes only through explicit accessors.
 //!
-//! The default lease is 90 seconds. Positive relative termination requests are capped by the
-//! configured lease. Timestamps advance from `2000-01-01T00:00:00Z` using monotonic elapsed time,
-//! with nanosecond precision and Gregorian calendar rollover. Expired endpoints return a SOAP
-//! `ResourceUnknown` fault. Each endpoint is `/onvif/subscription?key=<id>` and its reference
-//! parameter is `{urn:test-hikvision:onvif}Identifier`, containing that decimal ID. Subscription
-//! requests must include exactly one such direct child in the SOAP Header, regardless of prefix.
+//! Leases default to 90 seconds and cap positive relative termination requests.
+//! Timestamps advance monotonically from `2000-01-01T00:00:00Z` with nanosecond precision.
+//! Expired `/onvif/subscription?key=<id>` endpoints return a SOAP `ResourceUnknown` fault.
+//! Subscription requests require one `{urn:test-hikvision:onvif}Identifier` SOAP Header child.
 //!
-//! Notifications remain in FIFO order across subscription replacement. Pulls return all currently
-//! available notifications up to `MessageLimit`. Empty pulls wait at most two seconds, even when
-//! accepting the default advertised maximum of 60 seconds. Configure lower limits with the builder
-//! to exercise `PullMessagesFaultResponse` negotiation. Push, unsubscribe, renew and shutdown wake
-//! pending pulls, which recheck the subscription before delivering anything.
+//! Notifications stay in FIFO order across subscription replacement, up to `MessageLimit` per pull.
+//! Empty pulls wait at most 2 seconds even with the 60-second default timeout.
+//! Push, unsubscribe, renew, and shutdown wake pending pulls to recheck the subscription.
 //!
-//! Notifications and scripted responses share 256 entries and eight MiB. Captures retain the newest
-//! 256 requests within another eight MiB. HTTP input is limited to 16 KiB/32 headers and 256 KiB per
-//! body; XML input is limited to 16 nesting levels and 4096 elements. Sixteen workers have absolute
-//! five-second I/O budgets. The coordinator accepts one connection per iteration until shutdown.
-//! Drop closes all active sockets, wakes waiters and joins all workers.
+//! Drop closes active sockets, wakes waiters, and joins all 16 workers (5-second I/O budget each).
+//! Limits:
+//! - Queues: 256 entries and 8 MiB shared across notifications and scripted replies.
+//! - Captures: newest 256 requests within 8 MiB.
+//! - Input: 16 KiB / 32 HTTP headers, 256 KiB body, 16 XML levels, 4096 XML elements.
 //!
-//! [`FakeOnvif::next_response`] bypasses normal routing, but never authentication.
-//! [`FakeOnvif::next_pull_response`] additionally requires a live subscription, its reference and
-//! valid limits. Overrides do not consume notifications or change leases. Each override supports
-//! at most 256 fragments and two seconds of total delays; held-open replies are also bounded.
-//! [`Builder::subscription_address`] advertises alternate URLs without making outbound connections.
+//! [`FakeOnvif::next_response`] skips normal routing after authentication.
+//! [`FakeOnvif::next_pull_response`] also requires a live subscription, reference, and valid
+//! limits without consuming notifications or changing leases.
+//! Each override allows up to 256 fragments and 2 seconds of total delay.
+//! [`Builder::subscription_address`] advertises alternate URLs without outbound connections.
 //!
-//! The response roots follow the [ONVIF Events WSDL](https://www.onvif.org/ver10/events/wsdl/event.wsdl).
-//! Create and renew times use WS-Notification; pull times use the ONVIF Events namespace.
+//! Response roots follow the
+//! [ONVIF Events WSDL](https://www.onvif.org/ver10/events/wsdl/event.wsdl).
+//! Create and renew times use WS-Notification, and pull times use the ONVIF Events namespace.
 //!
 //! # Examples
 //!
@@ -109,7 +106,7 @@ impl Builder {
         self
     }
 
-    /// Caps granted leases at this positive duration, up to one day; the default is 90 seconds.
+    /// Caps granted leases at this positive duration, up to one day (default: 90 seconds).
     pub const fn lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
         self.renewal_lease = lease;
@@ -128,13 +125,13 @@ impl Builder {
         self
     }
 
-    /// Sets the accepted pull timeout, at most 60 seconds; actual waits never exceed two seconds.
+    /// Sets the accepted pull timeout up to 60 seconds (actual waits never exceed 2 seconds).
     pub const fn max_timeout(mut self, timeout: Duration) -> Self {
         self.max_timeout = timeout;
         self
     }
 
-    /// Sets the accepted message limit between one and 256; the default is 256.
+    /// Sets the accepted message limit from 1 to 256 (default: 256).
     pub const fn max_message_limit(mut self, limit: u32) -> Self {
         self.max_message_limit = limit;
         self
@@ -142,7 +139,8 @@ impl Builder {
 
     /// Overrides the advertised subscription URL, without changing routing or contacting its destination.
     ///
-    /// Expands `{origin}`, `{port}` and `{id}`. Foreign and wildcard hosts are permitted for negative tests.
+    /// Expands `{origin}`, `{port}`, and `{id}`. Allows foreign and wildcard hosts for negative
+    /// tests.
     pub fn subscription_address(mut self, address: impl Into<String>) -> Self {
         self.subscription_address = Some(address.into());
         self
@@ -253,7 +251,7 @@ impl FakeOnvif {
             .collect()
     }
 
-    /// Queues notification XML and wakes pending pulls; XML bytes are not rewritten or validated.
+    /// Queues raw notification XML without rewriting or validating it, then wakes pending pulls.
     ///
     /// # Errors
     /// Rejects more than 256 queued entries, more than eight MiB, or a stopped device.
@@ -276,11 +274,12 @@ impl FakeOnvif {
 
     /// Overrides one valid pull without consuming notifications or changing the subscription.
     ///
-    /// Accepts SOAP faults, malformed XML, and raw HTTP through [`crate::Reply`]. Held-open replies
-    /// end after at most two seconds. Authentication, reference, expiry and pull-limit checks still apply.
+    /// Accepts SOAP faults, malformed XML, and raw HTTP via [`crate::Reply`]. Held-open replies
+    /// end after at most 2 seconds. Authentication, reference, expiry, and pull-limit checks still
+    /// apply.
     ///
     /// # Errors
-    /// Rejects shared queue overflow, over 256 fragments, or total delays exceeding two seconds.
+    /// Rejects shared queue overflow, over 256 fragments, or total delays exceeding 2 seconds.
     pub fn next_pull_response(&self, reply: Reply) -> anyhow::Result<()> {
         self.queue_reply(reply, true)
     }
@@ -566,7 +565,7 @@ impl Shared {
 /// Builds a namespaced notification from XML-compatible fixture text, escaping all supplied values.
 ///
 /// `topic` is the suffix after `tns1:`, such as `VideoSource/MotionAlarm`.
-/// The source is a `VideoSourceConfigurationToken`; the boolean data item is `State`.
+/// Sets `VideoSourceConfigurationToken` as the source and `State` as the boolean data item.
 pub fn notification(
     topic: &str,
     state: bool,

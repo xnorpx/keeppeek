@@ -952,8 +952,8 @@ impl KeepPeekLoop {
         }
     }
 
-    /// Profile 0 is treated as Main, all others as Sub.
-    /// Seed the inventory before the HTTP listener can expose the first observation snapshot.
+    /// Treats profile 0 as Main and all others as Sub.
+    /// Seed the inventory before the HTTP listener exposes the first observation snapshot.
     pub(crate) fn seed_profile_observations<'a>(
         &mut self,
         configs: impl Iterator<Item = &'a crate::cameras::CameraConfig>,
@@ -1791,7 +1791,7 @@ impl KeepPeekLoop {
         workers.event_handles.push(handle);
     }
 
-    /// Profile 0 is treated as Main, all others as Sub.
+    /// Treats profile 0 as Main and all others as Sub.
     pub fn add_camera_streams(
         &mut self,
         cameras: &HashMap<IpAddr, Camera>,
@@ -1806,7 +1806,7 @@ impl KeepPeekLoop {
         );
     }
 
-    /// Profile 0 is treated as Main, all others as Sub.
+    /// Treats profile 0 as Main and all others as Sub.
     pub fn add_camera_streams_with_transport(
         &mut self,
         cameras: &HashMap<IpAddr, Camera>,
@@ -4403,7 +4403,7 @@ mod tests {
         assert!(!loop_.doorbell_dedup.should_skip(&dup_onvif));
         assert!(!loop_.doorbell_dedup.is_suppressed("onvif-1"));
 
-        // Once persisted, same-ID updates remain allowed while distinct duplicates are suppressed.
+        // Once persisted, same-ID updates stay allowed while distinct duplicates drop.
         assert!(!loop_.doorbell_dedup.should_skip(&first));
         loop_.doorbell_dedup.record_accepted(&first);
         assert!(!loop_.doorbell_dedup.should_skip(&first));

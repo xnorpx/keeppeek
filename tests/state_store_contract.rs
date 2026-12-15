@@ -1,16 +1,12 @@
 //! Recovery contract for the configuration bundle and the runtime state store.
 //!
-//! These tests pin the public recovery surface used by slice 7: the format-3
-//! configuration ZIP holds exactly `config.toml` and `secrets.toml`, carries
-//! its manifest in the ZIP comment, and excludes every database and media
-//! member. Validation fails closed on interrupted writes and smuggled members,
-//! oversize input is rejected at the byte ceiling, and an older snapshot still
-//! plans cleanly against a newer target.
+//! Verifies the format-3 configuration ZIP: it holds only `config.toml` and `secrets.toml`, stores
+//! its manifest in the ZIP comment, and excludes databases and media. Validation fails closed on
+//! interrupted writes, smuggled members, and oversize sections. Older snapshots still plan against
+//! newer targets.
 //!
-//! Each test states what it proves. Store-level crash atomicity, quota
-//! accounting, expiry, and compaction are covered by the `DurableStore` unit
-//! tests in `src/server/state_store_durable.rs`; the live watch protocol is
-//! covered by the watch unit tests. This file does not duplicate them.
+//! Unit tests in `src/server/state_store_durable.rs` cover crash atomicity, quota accounting,
+//! expiry, and compaction. Watch unit tests cover the live watch protocol.
 
 mod harness;
 
@@ -188,8 +184,8 @@ fn interrupted_bundle_write_fails_closed() {
     );
 }
 
-/// Proves the no-database boundary: a third member smuggled into an otherwise
-/// valid archive is rejected because it is not listed in the manifest.
+/// Proves the no-database boundary: validation rejects a third member smuggled into an
+/// otherwise valid archive because the manifest omits it.
 #[test]
 fn smuggled_database_member_is_rejected() {
     let dir = ScratchDir::new("smuggled");
@@ -228,9 +224,8 @@ fn smuggled_database_member_is_rejected() {
     );
 }
 
-/// Proves oversize input is rejected at the enforced section byte ceiling.
-/// This simulates quota and full-disk exhaustion where real failure injection
-/// is impractical; it does not prove `ENOSPC` behavior on a live disk.
+/// Proves bundle creation rejects oversize input at the section byte ceiling.
+/// This simulates quota and full-disk exhaustion without proving live-disk `ENOSPC` behavior.
 #[test]
 fn oversize_configuration_is_rejected_at_the_byte_ceiling() {
     let dir = ScratchDir::new("quota");
@@ -253,11 +248,9 @@ fn oversize_configuration_is_rejected_at_the_byte_ceiling() {
     );
 }
 
-/// Proves an older snapshot stays restorable: its revision differs from the
-/// newer bundle, it produces an activatable plan against a newer target, and
-/// a fresh read afterward validates with the same revision. The fresh read is
-/// the bundle-level analogue of a fresh watch; live watch re-establishment
-/// after a state restore is specified in `docs/state-store.md`.
+/// Proves an older snapshot stays restorable with a distinct revision from a newer bundle.
+/// It plans against a newer target, and a fresh read keeps the same revision.
+/// `docs/state-store.md` specifies live watch re-establishment after a state restore.
 #[test]
 fn older_snapshot_plans_cleanly_and_fresh_read_validates() {
     let source = ScratchDir::new("older-source");
@@ -310,11 +303,8 @@ fn older_snapshot_plans_cleanly_and_fresh_read_validates() {
     );
 }
 
-/// Proves repeated bundle creation keeps output proportional to input: the
-/// last bundle matches the first within a small delta and every bundle holds
-/// two members. This guards the create path against cross-call accumulation;
-/// store-level churn, expiry, and compaction are covered by the
-/// `DurableStore` unit tests.
+/// Proves repeated bundle creation keeps output proportional to input with two members per
+/// bundle. `DurableStore` unit tests cover store-level churn, expiry, and compaction.
 #[test]
 fn churn_keeps_bundles_within_a_steady_ceiling() {
     let dir = ScratchDir::new("churn");
@@ -350,9 +340,9 @@ fn churn_keeps_bundles_within_a_steady_ceiling() {
     );
 }
 
-/// Proves the test server shuts down cleanly and restarts on a new listener.
-/// The harness has no process-kill support, so crash durability is covered by
-/// the `durable_reopen_*` unit tests instead of this test.
+/// Proves the test server shuts down and restarts on a new listener.
+/// The `durable_reopen_*` unit tests cover crash durability because this harness cannot kill
+/// processes.
 #[test]
 fn harness_restart_serves_health_on_a_new_listener() {
     let harness = TestHarness::start();

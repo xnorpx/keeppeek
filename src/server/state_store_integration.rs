@@ -1,11 +1,9 @@
-//! Client/server integration coverage for the state-store watch path.
+//! Client/server integration tests for the state-store watch path.
 //!
-//! These tests drive real [`super::state_store::dispatch`] calls against a
-//! real [`super::ServerState`], publish through the production watch fan-out
-//! into staged WebRTC sessions, pump the session queues through the real
-//! control-notification flush (the exact [`ControlEnvelope`] bytes the data
-//! channel would carry), and assert on decoded client-side state. The only
-//! skipped layer is socket encryption and delivery.
+//! These tests call [`super::state_store::dispatch`] against a real [`super::ServerState`] and
+//! publish through the production watch fan-out into staged WebRTC sessions. They flush session
+//! queues into real [`ControlEnvelope`] wire bytes and assert on decoded client state. The tests
+//! skip only socket encryption and delivery.
 
 #[cfg(test)]
 mod tests {

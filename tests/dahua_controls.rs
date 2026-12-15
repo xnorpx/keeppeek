@@ -497,7 +497,7 @@ fn dahua_ptz_motion_snapshot_and_device_settings_end_to_end() {
         Some(proto::response::Result::Ok(_))
     ));
 
-    // Stale/second owner movement is rejected.
+    // Reject movement from a stale or second owner.
     let stolen_resp = peer_b.send_command(
         2,
         ptz_command(proto::ptz_command::Action::Continuous(

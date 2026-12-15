@@ -1,12 +1,8 @@
-//! Notification & output device commands.
-//!
-//! Provides builders and parsers for email, push notifications, LED state,
-//! battery info, floodlight, siren, and audio play info.
+//! Notification, LED, battery, floodlight, siren, and webhook commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
 
-/// Email configuration.
 #[derive(Debug, Clone)]
 pub struct EmailConfig {
     pub channel: u8,
@@ -17,28 +13,24 @@ pub struct EmailConfig {
     pub ssl: bool,
 }
 
-/// Email task configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct EmailTaskConfig {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Push notification info.
 #[derive(Debug, Clone, Copy)]
 pub struct PushInfoData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Push task data.
 #[derive(Debug, Clone, Copy)]
 pub struct PushTaskData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// LED state configuration.
 #[derive(Debug, Clone)]
 pub struct LedStateConfig {
     pub channel: u8,
@@ -46,7 +38,6 @@ pub struct LedStateConfig {
     pub state: ArrayString<32>,
 }
 
-/// Battery info data.
 #[derive(Debug, Clone, Copy)]
 pub struct BatteryInfoData {
     pub channel: u8,
@@ -55,14 +46,12 @@ pub struct BatteryInfoData {
     pub charging: bool,
 }
 
-/// Floodlight manual control.
 #[derive(Debug, Clone, Copy)]
 pub struct ManualLightState {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Floodlight task configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct FloodlightTaskConfig {
     pub channel: u8,
@@ -70,21 +59,19 @@ pub struct FloodlightTaskConfig {
     pub brightness: u32,
 }
 
-/// Floodlight status data.
 #[derive(Debug, Clone, Copy)]
 pub struct FloodlightStatusData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Audio play info data.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioPlayInfoData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Maximum byte length accepted for a Baichuan `<HaCfg>` webhook URL.
+/// Maximum byte length for a Baichuan `<HaCfg>` webhook URL.
 pub const MAX_HA_CFG_URL_LEN: usize = 2048;
 
 /// Baichuan local webhook configuration (`<HaCfg>`, commands 806 and 807).
@@ -95,89 +82,52 @@ pub struct HaCfgConfig {
     pub verify_cert: bool,
 }
 
-/// Notification command (client → camera).
 #[derive(Debug, Clone)]
 pub enum NotificationCommand {
-    /// Read email config (ID 42).
     GetEmail { channel: u8 },
-    /// Write email config (ID 43).
     SetEmail(EmailConfig),
-    /// Test email delivery (ID 141).
     TestEmail,
-    /// Read email task (ID 217).
     GetEmailTask { channel: u8 },
-    /// Write email task (ID 216).
     SetEmailTask(EmailTaskConfig),
-    /// Read push notification info (ID 124).
     GetPushInfo { channel: u8 },
-    /// Read push task config (ID 219).
     GetPushTask { channel: u8 },
-    /// Read LED state (ID 208).
     GetLedState { channel: u8 },
-    /// Write LED state (ID 209).
     SetLedState(LedStateConfig),
-    /// Get battery list (ID 252).
     GetBatteryList,
-    /// Get battery info for channel (ID 253).
     GetBatteryInfo { channel: u8 },
-    /// Set floodlight on/off (ID 288).
     SetFloodlight(ManualLightState),
-    /// Get floodlight task config (ID 290).
     GetFloodlightTask { channel: u8 },
-    /// Write floodlight task config (ID 438).
     SetFloodlightTask(FloodlightTaskConfig),
-    /// Get floodlight status list (ID 291).
     GetFloodlightStatusList,
-    /// Siren control (ID 547).
     SirenControl { channel: u8, enabled: bool },
-    /// Get audio play info (ID 264).
     GetAudioPlayInfo { channel: u8 },
-    /// Read Baichuan webhook config (ID 806).
     GetHaCfg,
-    /// Write Baichuan webhook config (ID 807).
     SetHaCfg(HaCfgConfig),
 }
 
-/// Notification event (camera → client).
 #[derive(Debug, Clone)]
 pub enum NotificationEvent {
-    /// Email config response.
     Email(EmailConfig),
-    /// Email config written ack.
     EmailAck,
-    /// Email test result.
-    EmailTestResult { success: bool },
-    /// Email task response.
+    EmailTestResult {
+        success: bool,
+    },
     EmailTask(EmailTaskConfig),
-    /// Email task written ack.
     EmailTaskAck,
-    /// Push notification info response.
     PushInfo(PushInfoData),
-    /// Push task response.
     PushTask(PushTaskData),
-    /// LED state response.
     LedState(LedStateConfig),
-    /// LED state written ack.
     LedStateAck,
-    /// Battery list response.
     BatteryList(Vec<BatteryInfoData>),
-    /// Battery info response.
     BatteryInfo(BatteryInfoData),
-    /// Floodlight manual ack.
     FloodlightAck,
-    /// Floodlight task response.
     FloodlightTask(FloodlightTaskConfig),
-    /// Floodlight task written ack.
     FloodlightTaskAck,
-    /// Floodlight status list response.
     FloodlightStatusList(Vec<FloodlightStatusData>),
-    /// Siren control ack.
     SirenControlAck,
-    /// Audio play info response.
     AudioPlayInfo(AudioPlayInfoData),
-    /// Baichuan webhook config response; `None` when the camera returns an empty or non-`<HaCfg>` body.
+    /// Local webhook config response, or `None` for an empty or non-`<HaCfg>` body.
     HaCfg(Option<HaCfgConfig>),
-    /// Baichuan webhook config written ack.
     HaCfgAck,
 }
 
@@ -204,7 +154,6 @@ pub enum NotificationResponseKind {
     HaCfgWrite,
 }
 
-/// Classify an incoming msg_id as a notification response.
 pub const fn classify_response(msg_id: u32) -> Option<NotificationResponseKind> {
     match msg_id {
         crate::COMMAND_EMAIL_READ => Some(NotificationResponseKind::EmailRead),

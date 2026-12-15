@@ -1,37 +1,23 @@
-//! Video & encoding query/config commands.
-//!
-//! Provides builders and parsers for video input, compression, stream catalogs,
-//! OSD channel names, and privacy-mask settings.
+//! Video and encoding query and configuration commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::{ArrayString, ArrayVec};
 
 const NAME_CAP: usize = 64;
 
-/// Video command (client → camera).
 #[derive(Debug, Clone, Copy)]
 pub enum VideoCommand {
-    /// Read video input settings (ID 26).
     GetVideoInput { channel: u8 },
-    /// Write video input settings (ID 25).
     SetVideoInput(VideoInputSettings),
-    /// Read compression / encoding settings (ID 56).
     GetCompression { channel: u8 },
-    /// Write compression / encoding settings (ID 57).
     SetCompression(CompressionSettings),
-    /// Query available stream info list (ID 146).
     GetStreamCatalog,
-    /// Read OSD channel name (ID 44).
     GetOsd { channel: u8 },
-    /// Write OSD channel name (ID 45).
     SetOsd(OsdConfig),
-    /// Read shelter / privacy mask (ID 52).
     GetShelter { channel: u8 },
-    /// Write shelter / privacy mask (ID 53).
     SetShelter(ShelterConfig),
 }
 
-/// Video event (camera → client).
 #[derive(Debug, Clone)]
 pub enum VideoEvent {
     VideoInput(VideoInputSettings),
@@ -45,14 +31,12 @@ pub enum VideoEvent {
     ShelterAck,
 }
 
-/// Configured encoder settings returned for the camera's video streams.
 #[derive(Debug, Clone, Copy)]
 pub struct CompressionProfiles {
     pub main: Option<CompressionSettings>,
     pub sub: Option<CompressionSettings>,
 }
 
-/// Video input settings (brightness, contrast, etc).
 #[derive(Debug, Clone, Copy)]
 pub struct VideoInputSettings {
     pub channel: u8,
@@ -63,11 +47,11 @@ pub struct VideoInputSettings {
     pub sharpness: u32,
 }
 
-/// Compression / encoding settings.
 #[derive(Debug, Clone, Copy)]
 pub struct CompressionSettings {
     pub channel: u8,
-    pub stream_type: u8, // 0=main, 1=sub
+    /// Stream selector (`0` = main, `1` = sub).
+    pub stream_type: u8,
     pub video_type: Option<ArrayString<16>>,
     pub resolution_width: u32,
     pub resolution_height: u32,
@@ -76,12 +60,13 @@ pub struct CompressionSettings {
 }
 
 impl CompressionSettings {
-    /// Set the video codec type (e.g. "h265", "h264").
+    /// Sets the video codec name (such as `"h264"` or `"h265"`), clearing it if `vt`
+    /// exceeds 16 bytes.
     pub fn set_video_type(&mut self, vt: &str) {
         self.video_type = ArrayString::try_from(vt).ok();
     }
 
-    /// Returns the video codec type as a string slice, or "unknown".
+    /// Returns the video codec name, or `"unknown"` when unset.
     pub fn video_type_str(&self) -> &str {
         self.video_type
             .as_ref()
@@ -90,7 +75,6 @@ impl CompressionSettings {
     }
 }
 
-/// Stream info list from response to ID 146.
 #[derive(Debug, Clone)]
 pub struct StreamCatalog {
     pub main_width: u32,
@@ -103,7 +87,6 @@ pub struct StreamCatalog {
     pub sub_framerates: ArrayVec<u32, 16>,
 }
 
-/// OSD (on-screen display) channel name config.
 #[derive(Debug, Clone, Copy)]
 pub struct OsdConfig {
     pub channel: u8,
@@ -113,7 +96,7 @@ pub struct OsdConfig {
     pub name: ArrayString<NAME_CAP>,
 }
 
-/// Shelter (privacy mask) config.
+/// Privacy mask (shelter) configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct ShelterConfig {
     pub channel: u8,
@@ -137,7 +120,6 @@ pub enum VideoResponseKind {
     ShelterAck,
 }
 
-/// Classify an incoming msg_id as a video response.
 pub const fn classify_response(msg_id: u32) -> Option<VideoResponseKind> {
     match msg_id {
         crate::COMMAND_VIDEO_INPUT_READ => Some(VideoResponseKind::VideoInput),

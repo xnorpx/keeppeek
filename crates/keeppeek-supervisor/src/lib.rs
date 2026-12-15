@@ -1,11 +1,10 @@
 //! Multi-executable A/B supervisor and update channels for KeepPeek and KeepPeek Vision.
 //!
-//! This crate manages content-addressed standalone child executables under an
-//! immutable slot layout, verifies Ed25519 Manifest v2 signatures and streaming
-//! SHA-256 digests, enforces same-major in-place compatibility (requiring a fresh
-//! install across major increments), supervises child lifecycles with OS process
-//! isolation and live `<root>/runtime/` IPC, and rolls back failing upgrades
-//! automatically.
+//! Manages content-addressed child executables in an immutable slot layout and verifies Ed25519
+//! Manifest v2 signatures and streaming SHA-256 digests.
+//! Enforces same-major in-place updates (requiring a fresh install across major increments),
+//! isolates child processes, coordinates live IPC under `<root>/runtime/`, and rolls back failing
+//! upgrades automatically.
 //!
 //! Both slim host shells (`keeppeek-service` and `keeppeek-supervisor`) embed this crate.
 
@@ -64,7 +63,7 @@ pub struct ReadyMarker {
     pub ready: bool,
 }
 
-/// Returns whether the current process was launched under a KeepPeek supervisor.
+/// Returns true when the current process runs under a KeepPeek supervisor.
 #[must_use]
 pub fn is_supervised_process() -> bool {
     std::env::var(ENV_SUPERVISED)
@@ -113,20 +112,19 @@ pub fn stop_file_from_env() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Returns true when the supervisor has created the stop sentinel file.
+/// Returns true when the supervisor created the stop sentinel file.
 #[must_use]
 pub fn stop_requested(stop_file: Option<&Path>) -> bool {
     stop_file.is_some_and(Path::exists)
 }
 
-/// Writes the child readiness marker atomically when `KEEPPEEK_SUPERVISOR_READY_FILE` is set.
+/// Writes the child readiness marker atomically when the `KEEPPEEK_SUPERVISOR_READY_FILE` env var
+/// is set (non-empty).
 ///
-/// Does nothing and returns `Ok(())` when the environment variable is unset.
+/// Returns `Ok(())` without writing when the environment variable is unset.
 ///
 /// # Errors
-///
-/// Returns an I/O error when creating parent directories, writing the temporary
-/// file, syncing, or atomically renaming into place fails.
+/// Returns an I/O error if creating parent directories, writing, syncing, or renaming fails.
 pub fn signal_ready_from_env(version: &str) -> std::io::Result<()> {
     let Some(path) = std::env::var_os(ENV_READY_FILE).filter(|value| !value.is_empty()) else {
         return Ok(());
@@ -137,7 +135,6 @@ pub fn signal_ready_from_env(version: &str) -> std::io::Result<()> {
 /// Writes a [`ReadyMarker`] atomically to `path`.
 ///
 /// # Errors
-///
 /// Returns an I/O error if serialization, file creation, syncing, or rename fails.
 pub fn write_ready_marker(path: &Path, pid: u32, version: &str) -> std::io::Result<()> {
     let marker = ReadyMarker {

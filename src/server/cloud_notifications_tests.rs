@@ -202,7 +202,8 @@ fn capability_gate_revision_conflicts_and_admin_authorization_matrix() {
         ));
     }
 
-    // Enabling image_previews while disabled must be rejected without mutating revision.
+    // Expect image_previews updates while cloud notifications stay disabled to fail without
+    // bumping revision.
     let invalid_preview = send_cloud(
         &handler,
         admin_session,
@@ -585,7 +586,7 @@ fn paired_mobile_preview_resolution_enforces_authoritative_nvr_setting_binding_a
         );
     }
 
-    // Restricting camera access bumps credential revision; re-authenticating enforces the
+    // Restricting camera access bumps credential revision. Re-authenticating enforces the
     // restricted camera set and denies resolution with the same generic error.
     state
         .access_manager

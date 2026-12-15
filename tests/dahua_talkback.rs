@@ -202,21 +202,20 @@ fn dahua_speaker_all_stop_paths_cleanly_close_upload() {
     let raw: Vec<u8> = (0_u8..160).collect();
     let frame = frame_g711(selection.codec, &raw, 160).unwrap();
 
-    // 1. Explicit close().
     let mut speaker1 = client
         .open_speaker(selection, Duration::from_secs(30))
         .unwrap();
     speaker1.send(&frame).unwrap();
     speaker1.close().unwrap();
 
-    // 2. Drop without calling close() (simulating disarm / owner change / shutdown).
+    // Drop without calling close() to simulate disarm, owner change, or shutdown.
     let mut speaker2 = client
         .open_speaker(selection, Duration::from_secs(30))
         .unwrap();
     speaker2.send(&frame).unwrap();
     drop(speaker2);
 
-    // 3. Multi-chunk drop mid-stream.
+    // Drop mid-stream after sending multiple chunks.
     let mut speaker3 = client
         .open_speaker(selection, Duration::from_secs(30))
         .unwrap();
@@ -628,7 +627,7 @@ impl TalkbackPeer {
     }
 
     fn wait_for_two_way_audio(&mut self, source_id: &str) {
-        // Dahua capability probing runs after initial model identification; wait for the server
+        // Dahua capability probing runs after model identification. Wait for the server
         // to advertise two_way_audio before issuing TalkbackCommand::Start.
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -720,7 +719,7 @@ fn webrtc_talkback_rejects_busy_second_owner_and_leaves_zero_mic_artifacts() {
         "expected start_a ok, got {start_a:?}"
     );
 
-    // Busy second owner must be rejected cleanly.
+    // Reject a busy second owner cleanly.
     let busy_b = peer_b.send_talkback(
         2,
         proto::talkback_command::Action::Start(proto::StartTalkback {

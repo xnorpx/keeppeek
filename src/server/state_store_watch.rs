@@ -1,20 +1,16 @@
-//! Watch runtime: snapshot barrier, ordered delivery, acks, backpressure.
+//! Watch runtime: snapshot barrier, ordered delivery, acks, and backpressure.
 //!
-//! A watch captures an atomic snapshot under the store registry lock and is
-//! registered before that lock releases, so no mutation can slip between the
-//! snapshot and registration. Every later mutation fans out while still
-//! holding the registry lock, which keeps per-watch sequences in revision
-//! order even when mutations race.
+//! Each watch captures a snapshot and registers before the store registry lock releases, so no
+//! mutation slips between them. Later mutations fan out under that lock to preserve revision
+//! order.
 //!
-//! Lock order: the store registry lock always precedes the watch lock. The
-//! profile status read guard precedes the inventory projection guard, which precedes
-//! the watch lock. The sweeper and ack/unwatch paths take only the watch lock. Transport enqueue
-//! never calls back into either lock.
+//! Lock order: store registry lock, then watch lock. For profile views: profile status read guard,
+//! then inventory projection guard, then watch lock. Sweeper and ack/unwatch paths take only the
+//! watch lock. Transport enqueue takes neither lock.
 //!
-//! A watch ends with an explicit `StateStoreWatchClosed` signal carrying one
-//! of the contract reasons. When the expiry collector overflows, dropped
-//! expiries are unrecoverable, so every watch ends rather than risk a silent
-//! gap. A session that disappears takes its watches with it on cleanup.
+//! Watches end with `StateStoreWatchClosed` and a contract reason. If the expiry collector
+//! overflows, dropped expiries are unrecoverable, so the runtime closes every watch to prevent
+//! silent gaps. Session cleanup removes all watches for that session.
 
 use super::state_store::{
     Error, Invalid, NamespaceLayout, StoredEntry, authorize_read, profiles, validate_namespace,

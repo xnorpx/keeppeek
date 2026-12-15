@@ -55,16 +55,14 @@ def serialize_dd_extension(dd: DependencyDescriptor) -> bytes:
 
 
 def patch_aiortc_dependency_descriptor() -> None:
-    """Monkey-patch aiortc's RTP header extension parser/serializer to support AOM DD.
+    """Monkey-patch aiortc's RTP header extension parser and serializer for AOM DD.
 
-    Upstream aiortc hardcodes only seven standard RTP header extensions in
-    ``aiortc.rtp.HeaderExtensions`` and ``HeaderExtensionsMap`` (abs-send-time, audio-level,
-    mid, repaired-rtp-stream-id, rtp-stream-id, toffset, transport-cc) and silently drops
-    the AOM Dependency Descriptor ``extmap`` URI. Patching ``HeaderExtensions`` and
-    ``HeaderExtensionsMap.{configure, get, set}`` in-process makes ``RtpPacket.parse`` and
-    ``RTCRtpReceiver._handle_rtp_packet`` expose ``packet.extensions.dependency_descriptor``
-    natively without editing site-packages or tapping raw RTP packets before ``aiortc``
-    parses them. Remove this monkey patch once upstream aiortc supports DD natively.
+    Upstream aiortc hardcodes seven standard RTP header extensions in
+    ``aiortc.rtp.HeaderExtensions`` and ``HeaderExtensionsMap`` and drops the AOM
+    Dependency Descriptor ``extmap`` URI. Patching ``HeaderExtensions`` and
+    ``HeaderExtensionsMap.{configure, get, set}`` exposes
+    ``packet.extensions.dependency_descriptor`` directly without editing site-packages.
+    Remove this patch once upstream aiortc supports DD natively.
     """
     if getattr(HeaderExtensionsMap, _PATCHED_ATTR, False):
         return
@@ -125,8 +123,8 @@ _VIDEO_RTCP_FEEDBACK = [
     RTCRtcpFeedback(type="nack", parameter="pli"),
     RTCRtcpFeedback(type="goog-remb"),
 ]
-# aiortc only registers Baseline (42001f) and Constrained Baseline (42e01f); cameras and
-# test fixtures commonly stream Main/High/Constrained High, which str0m requires in SDP.
+# aiortc registers only Baseline (42001f) and Constrained Baseline (42e01f).
+# Cameras and fixtures often stream Main, High, or Constrained High, which str0m needs in SDP.
 _H264_EXTRA_PROFILE_LEVEL_IDS = ("640033", "640c33", "4d0033")
 
 

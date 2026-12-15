@@ -1,8 +1,9 @@
 //! Blocking HTTP transport for the Sans-I/O request and authentication core.
 //!
-//! Each client targets one origin, ignores proxy environment variables, rejects
-//! redirects, and bounds request execution. HTTPS uses verified platform TLS.
-//! Camera HTTP is supported for isolated networks; Digest does not encrypt traffic.
+//! Each client targets one origin, ignores proxy environment variables, rejects redirects, and
+//! bounds request execution.
+//! HTTPS uses verified platform TLS. Supports camera HTTP on isolated networks, though Digest does
+//! not encrypt traffic.
 
 use std::fmt;
 use std::io::Read;
@@ -134,15 +135,14 @@ impl Client {
         self.execute(&Request::get(resource)?)
     }
 
-    /// Opens one persistent alert response for a caller-bounded total lifetime.
+    /// Opens one persistent alert response for a caller-bounded total lifetime (up to 5 minutes).
     ///
-    /// The lifetime includes authentication and body reads and must not exceed
-    /// five minutes. Reconnection is the caller's responsibility. Dropping the
-    /// returned stream closes it; no worker, retry timer, or event queue is spawned.
+    /// Lifetime covers authentication and body reads. The caller owns reconnection.
+    /// Dropping the stream closes it without spawning workers, retry timers, or event queues.
     ///
     /// # Errors
-    /// Rejects zero or excessive lifetimes, authentication failures, bad response
-    /// media types, and network failures. This method never changes camera settings.
+    /// Rejects zero or excessive lifetimes, authentication failures, bad media types, and network
+    /// errors. Never changes camera settings.
     pub fn alert_stream(&mut self, lifetime: Duration) -> Result<AlertStream, Error> {
         if lifetime.is_zero() || lifetime > STREAM_LIFETIME_MAX {
             return Err(Error::new(Kind::InvalidInput));
@@ -152,7 +152,7 @@ impl Client {
 
     /// Subscribes continuously until cancellation, EOF, or a notification-progress timeout.
     ///
-    /// No periodic reconnect is imposed. The caller owns reconnect/backoff policy.
+    /// Imposes no periodic reconnect. The caller owns reconnect and backoff policy.
     ///
     /// # Errors
     /// Returns the same connection, authentication, or framing errors as [`Self::alert_stream`].
@@ -203,8 +203,8 @@ impl Client {
 
     /// Executes an explicit request within 15 seconds, without automatic network retries.
     ///
-    /// Only an authentication challenge permits resending the request. A failed
-    /// write may have taken effect on the camera; callers must read back its state.
+    /// Resends only for an authentication challenge. A failed write may still have changed camera
+    /// state, so callers must read back state.
     ///
     /// # Errors
     /// Returns authentication, HTTP status, transport, or size-limit errors.
@@ -323,7 +323,7 @@ impl fmt::Debug for Client {
     }
 }
 
-/// One bounded alert-stream connection; its decoder remains independent of this transport.
+/// One bounded alert-stream connection whose decoder stays independent of this transport.
 pub struct AlertStream {
     reader: Option<ureq::BodyReader<'static>>,
     decoder: Decoder,
@@ -335,20 +335,20 @@ pub struct AlertStream {
 impl AlertStream {
     /// Reads one part, or returns `None` after a cleanly framed stream end.
     ///
-    /// Cancellation is observed during network waits at intervals of at most 100 ms.
+    /// Checks cancellation during network waits at least every 100 ms.
     /// Partial input does not reset the complete-notification timeout.
     ///
     /// # Errors
-    /// Returns framing, resource-limit, timeout, or transport failures. An error
-    /// closes the response; subsequent calls return `None`.
+    /// Returns framing, resource-limit, timeout, or transport failures.
+    /// Any error closes the response so later calls return `None`.
     pub fn next_part(&mut self) -> Result<Option<Part>, Error> {
         self.next_part_until(Instant::now() + self.idle_timeout)
     }
 
     /// Reads one part without extending an absolute consumer-owned progress deadline.
     ///
-    /// Use this to retain a notification deadline while consuming unrelated image parts.
-    /// The configured idle timeout and optional total lifetime also remain enforced.
+    /// Retains a notification deadline while consuming image parts, and still enforces idle and
+    /// total lifetime limits.
     ///
     /// # Errors
     /// Returns the same errors as [`Self::next_part`], including an expired caller deadline.

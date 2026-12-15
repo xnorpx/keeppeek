@@ -4,8 +4,9 @@
 
 All repository and bundled KeepPeek skills live in `.agents/skills/`:
 
-- **Development skills**: [TigerStyle](.agents/skills/tiger-style/SKILL.md) and
-  [Ponytail](.agents/skills/ponytail/SKILL.md).
+- **Development skills**: [TigerStyle](.agents/skills/tiger-style/SKILL.md),
+  [Ponytail](.agents/skills/ponytail/SKILL.md), and
+  [ASD-STE100](.agents/skills/asd-ste100/SKILL.md).
 - **KeepPeek operational and repository skills**:
   [`keeppeek-mcp`](.agents/skills/keeppeek-mcp/SKILL.md),
   [`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/SKILL.md),
@@ -33,6 +34,16 @@ before writing, stdlib before dependencies, smallest correct diff, root-cause fi
 simplifications with a `ponytail:` ceiling comment. Repository quality bars win on conflict:
 committed tests, verification gates, docs sync, and security/accessibility requirements still apply
 in full.
+
+## ASD-STE100
+
+For documentation (`book/`, `docs/`, `README.md`), user-facing messages, agent instructions, and
+code comments, read and apply [the ASD-STE100 skill](.agents/skills/asd-ste100/SKILL.md). Write
+short, direct, active-voice sentences with one idea per sentence, simple tenses, consistent
+terminology, and no semicolons, filler, or marketing adjectives. For code comments, delete comments
+that restate code, avoid decorative separators or section banners, and explain only non-obvious
+constraints without overexplaining. Keep technical identifiers, `ponytail:` ceiling notes, safety
+conditions, and uncertainty hedges exact.
 
 ## Pragmatic Rust Guidelines
 
@@ -119,3 +130,5 @@ diagnosing failures, but the platform fast-check script must pass before complet
 - Do not use decorative separators or section headers in comments.
 - Add comments only when they explain a non-obvious reason or constraint.
 - Use doc comments on public API items when they add context beyond the signature.
+- Apply [ASD-STE100](.agents/skills/asd-ste100/SKILL.md) in comments and doc comments: keep them
+  short, direct, active-voice, and free of overexplaining.

@@ -1,12 +1,10 @@
 //! SSRF-hardened GitHub Releases fetcher for `release` and `main` (`master`) channels.
 //!
-//! All outbound HTTP requests use workspace `ureq` with automatic redirects disabled
-//! (`max_redirects(0)`), enforcing manual validation on up to 3 redirect hops across
-//! an exact HTTPS port-443 GitHub host allowlist (`api.github.com`, `github.com`,
+//! Uses workspace `ureq` with `max_redirects(0)` and manually validates up to 3 redirect hops
+//! against an exact HTTPS port-443 GitHub host allowlist (`api.github.com`, `github.com`,
 //! `objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
-//! Manifests (<= 64 KiB) are fetched and cryptographically verified *before*
-//! streaming executable binaries into a temporary staging file on the supervisor
-//! root volume with exact byte-length and SHA-256 enforcement.
+//! Fetches and verifies manifests (<= 64 KiB) before streaming binaries into a temporary staging
+//! file on the supervisor root volume with exact byte-length and SHA-256 checks.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -84,10 +82,9 @@ impl ComponentReleaseSource {
         }
     }
 
-    /// Parses an `owner/repo` string after validating safe GitHub identifier characters.
+    /// Parses an `owner/repo` string after checking GitHub identifier characters.
     ///
     /// # Errors
-    ///
     /// Returns [`FetchError::InvalidRepository`] if the input is malformed.
     pub fn parse_owner_repo(input: &str) -> Result<Self, FetchError> {
         let Some((owner, repo)) = input.trim().split_once('/') else {
@@ -120,7 +117,7 @@ pub struct ChannelCheckReport {
     /// Semantic version of `compatible_tag`, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible_version: Option<ReleaseVersion>,
-    /// True when a signed Manifest v2 asset was published for the current host platform.
+    /// True when the release includes a signed Manifest v2 asset for the current host platform.
     pub signed_manifest_available: bool,
     /// True when a standalone binary and `.sha256` sidecar exist for the current host platform.
     pub standalone_binary_available: bool,
@@ -175,14 +172,14 @@ pub struct RemoteUpdateOptions {
 pub struct RemoteUpdateOutcome {
     /// Discovery report from GitHub Releases.
     pub check: ChannelCheckReport,
-    /// Slot staging result (`None` when HTTP 304 Not Modified was returned).
+    /// Slot staging result (`None` on HTTP 304 Not Modified).
     pub staged: Option<StageOutcome>,
 }
 
 /// Errors produced while querying, validating, downloading, or staging remote releases.
 #[derive(Debug)]
 pub enum FetchError {
-    /// `local` channel cannot be queried via the remote GitHub fetcher.
+    /// Remote GitHub fetcher does not support the `local` channel.
     UnsupportedRemoteChannel(UpdateChannel),
     /// Remote repository source was invalid or not configured (for example `keeppeek-vision`).
     InvalidRepository(String),
@@ -200,9 +197,9 @@ pub enum FetchError {
     ContentLengthMismatch { expected: u64, actual: u64 },
     /// GitHub API JSON or `.sha256` sidecar parsing failed.
     InvalidResponse(String),
-    /// No compatible release or expected platform asset was found on the release feed.
+    /// No compatible release or host platform asset exists on the release feed.
     AssetNotFound { detail: String },
-    /// Only a higher major release exists; upgrading requires a fresh supervisor install.
+    /// Only a higher major release exists. Upgrading requires a fresh supervisor install.
     MajorUpgradeRequiresFreshInstall {
         current_major: u32,
         newer_major: ReleaseVersion,
@@ -305,11 +302,10 @@ impl From<SlotError> for FetchError {
     }
 }
 
-/// Validates that `raw_url` uses HTTPS on port 443 with no userinfo, no IP literals,
-/// and an exact host on the GitHub release allowlist.
+/// Validates that `raw_url` uses HTTPS on port 443 with no userinfo, no IP literals, and a host
+/// on the GitHub release allowlist.
 ///
 /// # Errors
-///
 /// Returns [`FetchError::DisallowedUrl`] on any policy violation.
 pub fn validate_github_download_url(raw_url: &str) -> Result<Url, FetchError> {
     let parsed = Url::parse(raw_url).map_err(|error| FetchError::DisallowedUrl {
@@ -355,7 +351,6 @@ pub fn validate_github_download_url(raw_url: &str) -> Result<Url, FetchError> {
 /// Queries GitHub Releases for `channel` and reports compatible updates and newer major versions.
 ///
 /// # Errors
-///
 /// Returns [`FetchError`] on transport, allowlist, or metadata parse failures.
 pub fn check_remote_channel(
     store: &SlotStore,
@@ -386,11 +381,10 @@ pub fn check_remote_channel(
     Ok(report)
 }
 
-/// Checks `channel`, verifies the manifest before downloading, and stages the new binary into `store`.
+/// Checks `channel`, verifies the manifest before downloading, and stages the binary into `store`.
 ///
 /// # Errors
-///
-/// Returns [`FetchError`] on network, allowlist, signature, digest, major-line, or staging failures.
+/// Returns [`FetchError`] on network, allowlist, signature, digest, major-line, or staging failure.
 pub fn fetch_and_stage_remote(
     store: &SlotStore,
     options: &RemoteUpdateOptions,
@@ -823,8 +817,8 @@ pub(crate) fn fetch_and_stage_with_client(
     store: &SlotStore,
     options: &RemoteUpdateOptions,
 ) -> Result<RemoteUpdateOutcome, FetchError> {
-    // Always fetch the live feed on `update` (never send If-None-Match) so an earlier `check`
-    // or failed download attempt cannot mask an unstaged release behind HTTP 304.
+    // Fetch the live feed without `If-None-Match` so prior `check` calls or failed downloads never
+    // mask an unstaged release behind HTTP 304.
     let check = check_remote_channel_with_client(
         client,
         options.component,
@@ -1352,7 +1346,7 @@ mod tests {
             max_boot_attempts: 2,
         };
 
-        // 1. Check caches the ETag; a repeated check observes HTTP 304 Not Modified.
+        // Check caches the ETag, so a repeated check returns HTTP 304 Not Modified.
         let check1 = check_remote_channel_with_client(
             &client,
             ComponentKind::Core,
@@ -1384,7 +1378,7 @@ mod tests {
         .unwrap();
         assert!(check2.not_modified);
 
-        // 2. `update` ignores the cached check ETag so `check` -> `update` never silently no-ops.
+        // `update` ignores the cached ETag so `check` -> `update` never silently no-ops.
         let outcome = fetch_and_stage_with_client(&client, &store, &options).unwrap();
         assert_eq!(
             outcome.check.compatible_version,
@@ -1397,7 +1391,7 @@ mod tests {
         assert!(outcome.check.requires_fresh_install);
         assert!(outcome.staged.as_ref().is_some_and(|item| item.changed));
 
-        // 3. Repeat update is idempotent (manifest verified, binary not re-downloaded, changed = false).
+        // Repeat update is idempotent (manifest verifies, binary skips download, changed = false).
         let second = fetch_and_stage_with_client(&client, &store, &options).unwrap();
         assert!(second.staged.as_ref().is_some_and(|item| !item.changed));
 

@@ -23,11 +23,11 @@ use std::{
 mod fingerprint;
 pub(in crate::storage::catalog) mod reindex;
 
-// Separate the SQLite read budget from bounded filesystem inspection so 4,096 files do
-// not share SQLite's short BUSY_TIMEOUT.
+// Separate the Turso read budget from bounded filesystem inspection so 4,096 files do not
+// share the catalog's short BUSY_TIMEOUT.
 const RECONCILIATION_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const RECONCILIATION_INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
-// Chunk IN clauses well below SQLite's bind limit while replacing 4*N per-row lookups.
+// Chunk IN clauses well below Turso's bind limit while replacing 4*N per-row lookups.
 const FINGERPRINT_BATCH_SIZE: usize = 128;
 const MAX_FINGERPRINT_TABLE_ROWS: usize = 4_096;
 
@@ -114,8 +114,9 @@ pub(in crate::storage::catalog) struct Row {
 impl RecordingCatalogHandle {
     /// Applies an explicit remedy from an actor-owned, unexpired complete dry run.
     ///
-    /// Ignoring a finding does not touch media. Retaining a tombstone removes only a still-missing,
-    /// unprotected catalog row and its playback indexes; it never removes a filesystem object.
+    /// Ignoring a finding leaves media untouched. Retaining a tombstone removes only a
+    /// still-missing, unprotected catalog row and its playback indexes without deleting any
+    /// filesystem object.
     ///
     /// # Errors
     /// Rejects stale reports, wrong owners, incomplete scans, incompatible remedies, reappeared
@@ -180,13 +181,13 @@ impl RecordingCatalogHandle {
             })
     }
 
-    /// Inspects at most 4,096 catalog rows and archive entries; retains at most 128 findings.
+    /// Inspects at most 4,096 catalog rows and archive entries and retains at most 128 findings.
     ///
-    /// The caller must authorize Administrator access. No media or catalog row is changed.
-    /// Reports explicitly mark incomplete scans. Host paths are not exposed.
+    /// Callers must authorize Administrator access. Reconciliation changes no media or catalog
+    /// rows, marks incomplete scans explicitly, and omits host paths.
     ///
     /// # Errors
-    /// Rejects invalid actors, corrupt catalog rows, unavailable workers, and expired work.
+    /// Rejects invalid actors, corrupt catalog rows, unavailable workers, and timeouts.
     pub fn recording_reconciliation(
         &self,
         actor: &str,

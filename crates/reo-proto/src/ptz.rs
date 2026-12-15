@@ -1,47 +1,50 @@
-//! PTZ (Pan-Tilt-Zoom) control commands.
-//!
-//! Provides builders and parsers for PTZ move/stop, preset management,
-//! zoom/focus control, and PTZ guard configuration.
+//! Pan-tilt-zoom (PTZ) control, preset, zoom/focus, and guard commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
 
 const NAME_CAP: usize = 64;
 
-/// PTZ command (client → camera).
 #[derive(Debug, Clone)]
 pub enum PtzCommand {
-    /// Move in a direction at given speed (ID 18). Speed is clamped to 1..=64.
+    /// Moves in `direction`, clamping `speed` to `1..=64`.
     Move {
         channel: u8,
         direction: PtzDirection,
         speed: u8,
     },
-    /// Stop PTZ movement (ID 18).
-    Stop { channel: u8 },
-    /// Query preset list (ID 190).
-    PresetList { channel: u8 },
-    /// Go to a preset position (ID 19).
-    PresetGoto { channel: u8, preset_id: u32 },
-    /// Save current position as a preset (ID 19).
+    Stop {
+        channel: u8,
+    },
+    PresetList {
+        channel: u8,
+    },
+    PresetGoto {
+        channel: u8,
+        preset_id: u32,
+    },
     PresetSave {
         channel: u8,
         preset_id: u32,
         name: ArrayString<NAME_CAP>,
     },
-    /// Delete a preset (ID 19).
-    PresetDelete { channel: u8, preset_id: u32 },
-    /// Read current zoom/focus values (ID 294).
-    GetZoomFocus { channel: u8 },
-    /// Start a zoom/focus operation (ID 295).
-    StartZoomFocus { channel: u8, operation: ZoomFocusOp },
-    /// Read PTZ guard config (ID 433).
-    GetGuard { channel: u8 },
-    /// Write PTZ guard config (ID 433).
+    PresetDelete {
+        channel: u8,
+        preset_id: u32,
+    },
+    GetZoomFocus {
+        channel: u8,
+    },
+    StartZoomFocus {
+        channel: u8,
+        operation: ZoomFocusOp,
+    },
+    GetGuard {
+        channel: u8,
+    },
     SetGuard(PtzGuardConfig),
 }
 
-/// PTZ movement direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PtzDirection {
     Left,
@@ -79,7 +82,6 @@ impl PtzDirection {
     }
 }
 
-/// Zoom/focus operation type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoomFocusOp {
     ZoomIn,
@@ -101,7 +103,6 @@ impl ZoomFocusOp {
     }
 }
 
-/// PTZ event (camera → client).
 #[derive(Debug, Clone)]
 pub enum PtzEvent {
     MoveAck,
@@ -113,21 +114,18 @@ pub enum PtzEvent {
     GuardAck,
 }
 
-/// A single PTZ preset entry.
 #[derive(Debug, Clone)]
 pub struct PresetPosition {
     pub id: u32,
     pub name: ArrayString<NAME_CAP>,
 }
 
-/// Zoom and focus position values.
 #[derive(Debug, Clone, Copy)]
 pub struct ZoomFocusInfo {
     pub zoom: u32,
     pub focus: u32,
 }
 
-/// PTZ guard configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct PtzGuardConfig {
     pub channel: u8,
@@ -146,7 +144,6 @@ pub enum PtzResponseKind {
     Guard,
 }
 
-/// Classify an incoming msg_id as a PTZ response.
 pub const fn classify_response(msg_id: u32) -> Option<PtzResponseKind> {
     match msg_id {
         crate::COMMAND_PTZ => Some(PtzResponseKind::Move),
@@ -279,7 +276,6 @@ pub fn parse_response(kind: PtzResponseKind, body: &[u8]) -> Result<PtzEvent, Bc
 
             xml::parse_xml(body, |name, text| match name {
                 "presetId" | "id" => {
-                    // Flush previous preset if any
                     if let Some(id) = current_id.take() {
                         presets.push(PresetPosition {
                             id,
@@ -297,7 +293,6 @@ pub fn parse_response(kind: PtzResponseKind, body: &[u8]) -> Result<PtzEvent, Bc
                 _ => {}
             })?;
 
-            // Flush last preset
             if let Some(id) = current_id {
                 presets.push(PresetPosition {
                     id,
@@ -444,7 +439,6 @@ mod tests {
     fn speed_clamped_to_range() {
         let mut buf = [0u8; 512];
 
-        // speed 0 → clamped to 1
         let (_, len) = build_request(
             &PtzCommand::Move {
                 channel: 0,
@@ -457,7 +451,6 @@ mod tests {
         let xml = std::str::from_utf8(&buf[..len]).unwrap();
         assert!(xml.contains("<speed>1</speed>"));
 
-        // speed 255 → clamped to 64
         let (_, len) = build_request(
             &PtzCommand::Move {
                 channel: 0,

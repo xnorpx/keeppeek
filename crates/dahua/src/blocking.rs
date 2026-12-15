@@ -174,7 +174,7 @@ impl Client {
     /// Queries device identity (`magicBox.cgi?action=getSystemInfo`) and software version.
     ///
     /// # Errors
-    /// Returns errors from `getSystemInfo`; optional `getSoftwareVersion` unavailability is ignored.
+    /// Returns errors from `getSystemInfo`. Ignores unavailable `getSoftwareVersion` responses.
     pub fn system_info(&mut self) -> Result<SystemInfo, Error> {
         let record = self.query_record(&Request::get_system_info()?)?;
         let mut info = SystemInfo::from_record(&record)?;
@@ -231,11 +231,11 @@ impl Client {
         PtzPreset::list_from_record(&record)
     }
 
-    /// Probes PTZ capabilities for `channel`, degrading gracefully on unsupported devices.
+    /// Probes PTZ capabilities for `channel`, returning [`PtzCapabilities::unsupported`] when the
+    /// camera reports `Unsupported` or `NotFound`.
     ///
     /// # Errors
-    /// Propagates authentication, transport, and timeout errors; returns
-    /// [`PtzCapabilities::unsupported`] when the camera reports `Unsupported` or `NotFound`.
+    /// Propagates authentication, transport, and timeout errors.
     pub fn ptz_capabilities(&mut self, channel: Channel) -> Result<PtzCapabilities, Error> {
         match self.query_record(&Request::ptz_get_presets(channel)?) {
             Ok(record) => PtzCapabilities::from_presets_record(&record),

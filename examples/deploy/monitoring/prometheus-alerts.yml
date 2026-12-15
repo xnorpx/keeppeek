@@ -1,13 +1,12 @@
 # Prometheus alerting rules for KeepPeek.
-# Every metric name and label below matches src/metrics.rs in this repository.
+# Every metric name and label matches src/metrics.rs in this repository.
 #
-# Example Prometheus scrape_configs entry (add to prometheus.yml):
+# Example prometheus.yml scrape_configs entry.
+# GET /metrics requires Administrator access via local_networks or HTTPS Bearer auth.
 #   scrape_configs:
 #     - job_name: keeppeek
 #       scrape_interval: 30s
 #       metrics_path: /metrics
-#       # GET /metrics requires Administrator access. Scrape from a trusted local_networks
-#       # address, or use HTTPS with a dedicated Administrator Bearer key file:
 #       scheme: https
 #       authorization:
 #         type: Bearer

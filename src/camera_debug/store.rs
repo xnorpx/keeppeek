@@ -1,9 +1,8 @@
 //! Bounded disk storage, TTL/FIFO eviction, atomic metadata, and concurrency guards.
 //!
-//! Stores camera debug captures under `<config-dir>/camera-debug/<capture-id>/`,
-//! enforcing per-capture and total storage limits, 24-hour TTL eviction, strict
-//! `capture_id` validation against path traversal, and at most one concurrent
-//! capture per `camera_id`.
+//! Stores camera debug captures under `<config-dir>/camera-debug/<capture-id>/`.
+//! Enforces per-capture and total storage limits, 24-hour TTL eviction, path-safe `capture_id`
+//! validation, and at most one active capture per `camera_id`.
 
 use crate::camera_debug::bitstream::BitstreamAnomalyReport;
 use anyhow::{Context, ensure};
@@ -134,7 +133,7 @@ impl CaptureStore {
     /// Opens the default store under `<config-dir>/camera-debug`.
     ///
     /// # Errors
-    /// Returns an error if the store directory cannot be created.
+    /// Returns an error if creating the store directory fails.
     pub fn open_default(limits: StoreLimits) -> anyhow::Result<Self> {
         let root_dir = crate::config::config_dir().join("camera-debug");
         Self::new(root_dir, limits)
@@ -143,7 +142,7 @@ impl CaptureStore {
     /// Opens or creates a bounded store rooted at `root_dir`.
     ///
     /// # Errors
-    /// Returns an error if limits are invalid or `root_dir` cannot be created.
+    /// Returns an error if limits are invalid or creating `root_dir` fails.
     pub fn new(root_dir: impl AsRef<Path>, limits: StoreLimits) -> anyhow::Result<Self> {
         ensure!(
             limits.max_capture_bytes > 0,
@@ -273,7 +272,7 @@ impl CaptureStore {
     /// Lists non-expired captures sorted newest first.
     ///
     /// # Errors
-    /// Returns an error if the store directory cannot be read.
+    /// Returns an error if reading the store directory fails.
     pub fn list_captures(&self) -> anyhow::Result<Vec<CaptureMetadata>> {
         self.prune_at(unix_now_secs(), None)?;
         let mut items = self.scan_captures()?;

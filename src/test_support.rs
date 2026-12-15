@@ -59,7 +59,7 @@ pub struct TestCameraCatalog {
 }
 
 impl TestCameraCatalog {
-    /// Builds a test catalog and validates each fixture identity before it is injected.
+    /// Builds a test catalog and validates each fixture identity before injection.
     ///
     /// # Errors
     ///

@@ -32,7 +32,7 @@ impl FakeHikvision {
     }
     /// Sends a synthetic callback to a loopback-only receiver using Digest authentication.
     ///
-    /// Each call is one delivery attempt. HTTP failures are returned, not retried as successful events.
+    /// Each call makes one delivery attempt and returns HTTP failures without retrying.
     pub fn post_callback(
         &self,
         destination: &str,

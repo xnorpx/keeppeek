@@ -2577,7 +2577,7 @@ describe('LivePeer', () => {
 			channel.subscriptions.filter((s) => s.kind === MediaKind.AUDIO).map((s) => s.subscriptionId)
 		).toEqual(['audio-0', 'audio-1']);
 
-		// Stray RTP audio arriving on an unhighlighted camera transceiver is disabled and discarded.
+		// Disable and discard stray RTP audio on an unhighlighted camera transceiver.
 		const strayTrack = { kind: 'audio', enabled: true } as unknown as MediaStreamTrack;
 		const strayStream = { getAudioTracks: () => [strayTrack] } as unknown as MediaStream;
 		connection.ontrack?.({
@@ -2593,7 +2593,7 @@ describe('LivePeer', () => {
 			audioReceiver: null
 		});
 
-		// Stray reliable AAC frames for an unhighlighted camera binding are muted & ignored.
+		// Mute and ignore stray reliable AAC frames for an unhighlighted camera binding.
 		FakeDataChannel.audioUsesReliable = true;
 		const mutedSpy = vi.spyOn(AacAudioPlayback.prototype, 'setMuted');
 		const pushSpy = vi.spyOn(AacAudioPlayback.prototype, 'push');

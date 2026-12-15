@@ -158,11 +158,11 @@ pub(super) async fn dispatch(
             destination_identity,
             bytes,
         } => {
-            // Leases and path changes are resolved by this same catalog worker. A
-            // reader can acquire the source while its replacement is being staged.
+            // This catalog worker resolves leases and path changes. A reader can acquire the
+            // source while staging writes its replacement.
             super::readers::ensure_recording_idle(db, readers, &id, "").await?;
-            // Only the path and filesystem identity change. The finalized size and media index
-            // were established before relocation and remain the authority after a restart.
+            // Only the path and filesystem identity change. Finalization recorded the
+            // authoritative size and media index before relocation, and both survive restart.
             let changed = db.execute(
                 "UPDATE recording_files SET path=(SELECT destination FROM legacy_recording_relocations WHERE id=?1), file_identity=?3
                  WHERE id=?1 AND finalized=1 AND cleanup_pending=0 AND file_bytes=?4

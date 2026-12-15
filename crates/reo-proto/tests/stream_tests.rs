@@ -1,14 +1,3 @@
-//! Phase 5 integration tests: Streaming & Two-Way Audio.
-//!
-//! Tests cover:
-//! - Stream request/stop command → TcpSend wire format
-//! - Binary stream message → VideoFrame / AudioFrame / StreamMetadata events
-//! - Snapshot request/response
-//! - Talk capabilities query/response round-trip
-//! - Talk data send
-//! - Stream watchdog behaviour
-//! - Active stream counting
-
 use reo_proto::{magic::*, media::*, *};
 use std::time::{Duration, Instant};
 
@@ -187,9 +176,6 @@ fn talkback_send_adpcm_rolls_over_sequence_at_u16_max() {
     }
 }
 
-// ── Wire message helpers ─────────────────────────────────────────────
-
-/// Build a complete wire message with BC header + body.
 fn make_wire_message(
     msg_id: u32,
     body: &[u8],
@@ -225,7 +211,6 @@ fn make_wire_message_with_header(
     wire
 }
 
-/// Build a binary stream metadata frame (V1).
 fn make_stream_metadata_bytes(width: u32, height: u32, fps: u8) -> Vec<u8> {
     let header_size: u32 = 30;
     let mut buf = Vec::new();
@@ -233,11 +218,10 @@ fn make_stream_metadata_bytes(width: u32, height: u32, fps: u8) -> Vec<u8> {
     buf.extend_from_slice(&header_size.to_le_bytes());
     buf.extend_from_slice(&width.to_le_bytes());
     buf.extend_from_slice(&height.to_le_bytes());
-    buf.push(0); // reserved byte at offset 16
-    buf.push(fps); // FPS at offset 17
-    // Start: year_offset=25 (2025), month=2, day=15, hour=10, min=30, sec=0
+    buf.push(0); // reserved
+    buf.push(fps);
+    // Start and end timestamps: [year - 2000, month, day, hour, minute, second].
     buf.extend_from_slice(&[25, 2, 15, 10, 30, 0]);
-    // End: year_offset=25, month=2, day=15, hour=11, min=30, sec=0
     buf.extend_from_slice(&[25, 2, 15, 11, 30, 0]);
     while buf.len() % 8 != 0 {
         buf.push(0);
@@ -245,7 +229,6 @@ fn make_stream_metadata_bytes(width: u32, height: u32, fps: u8) -> Vec<u8> {
     buf
 }
 
-/// Build a binary video frame (I-frame, channel 0, H.264).
 fn make_video_frame_bytes(data: &[u8], is_keyframe: bool, microseconds: u32) -> Vec<u8> {
     let magic = if is_keyframe {
         MEDIA_MAGIC_IFRAME_BASE
@@ -256,7 +239,7 @@ fn make_video_frame_bytes(data: &[u8], is_keyframe: bool, microseconds: u32) -> 
     buf.extend_from_slice(&magic.to_le_bytes());
     buf.extend_from_slice(b"H264");
     buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes()); // additional header = 0
+    buf.extend_from_slice(&0u32.to_le_bytes()); // additional header length
     buf.extend_from_slice(&microseconds.to_le_bytes());
     buf.extend_from_slice(&0u32.to_le_bytes()); // unknown
     buf.extend_from_slice(data);
@@ -266,7 +249,6 @@ fn make_video_frame_bytes(data: &[u8], is_keyframe: bool, microseconds: u32) -> 
     buf
 }
 
-/// Build a binary AAC audio frame.
 fn make_aac_frame_bytes(data: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&MEDIA_MAGIC_AAC.to_le_bytes());
@@ -279,7 +261,6 @@ fn make_aac_frame_bytes(data: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Build a binary ADPCM audio frame with the camera's four-byte subheader.
 fn make_adpcm_frame_bytes(data: &[u8]) -> Vec<u8> {
     let payload_len = data.len() + 4;
     let mut buf = Vec::new();
@@ -295,7 +276,6 @@ fn make_adpcm_frame_bytes(data: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Drain all TcpSend outputs (the command payload) into a single Vec.
 fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     let mut result = Vec::new();
     let mut buf = [0u8; 8192];
@@ -304,8 +284,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     }
     result
 }
-
-// ── Test: Stream request XML generation ──────────────────────────────
 
 #[test]
 fn test_stream_request_command_produces_tcp_send() {
@@ -325,14 +303,12 @@ fn test_stream_request_command_produces_tcp_send() {
     let wire = drain_tcp_sends(&mut session);
     assert!(!wire.is_empty(), "should produce TcpSend data");
 
-    // Parse the header back
     let (header, hdr_len) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_STREAM);
     assert!(header.is_modern());
     assert!(header.is_extended());
     assert!(!header.is_binary());
 
-    // Check XML body
     let body = &wire[hdr_len..hdr_len + header.body_len as usize];
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<Preview"));
@@ -341,8 +317,6 @@ fn test_stream_request_command_produces_tcp_send() {
     assert!(body_str.contains("<handle>0</handle>"));
     assert!(body_str.contains("<streamType>mainStream</streamType>"));
 }
-
-// ── Test: Stream stop XML generation ─────────────────────────────────
 
 #[test]
 fn test_stream_stop_command_produces_tcp_send() {
@@ -371,15 +345,12 @@ fn test_stream_stop_command_produces_tcp_send() {
     assert!(!body_str.contains("streamType"));
 }
 
-// ── Test: Binary stream → VideoFrame events ──────────────────────────
-
 #[test]
 fn test_binary_stream_produces_video_frame_event() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Build a binary stream message with one I-frame
     let nal_data = b"\x00\x00\x00\x01\x67test_iframe_data";
     let media_payload = make_video_frame_bytes(nal_data, true, 12345);
     let wire = make_wire_message(
@@ -412,15 +383,12 @@ fn test_binary_stream_produces_video_frame_event() {
     }
 }
 
-// ── Test: Binary stream with audio interleaved ───────────────────────
-
 #[test]
 fn test_binary_stream_with_interleaved_audio() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Build payload with video + audio frames
     let video_data = b"\x00\x00\x00\x01\x65keyframe";
     let audio_data = b"aac_audio_sample";
 
@@ -438,7 +406,6 @@ fn test_binary_stream_with_interleaved_audio() {
 
     let mut buf = [0u8; 4096];
 
-    // First event: VideoFrame
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::VideoFrame {
             is_keyframe, codec, ..
@@ -449,7 +416,6 @@ fn test_binary_stream_with_interleaved_audio() {
         other => panic!("expected VideoFrame, got {other:?}"),
     }
 
-    // Second event: AudioFrame
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::AudioFrame {
             stream_id,
@@ -465,7 +431,6 @@ fn test_binary_stream_with_interleaved_audio() {
         other => panic!("expected AudioFrame, got {other:?}"),
     }
 
-    // No more events
     match session.poll_output(&mut buf).unwrap() {
         Output::Timeout(_) => {}
         other => panic!("expected Timeout, got {other:?}"),
@@ -503,8 +468,6 @@ fn test_binary_stream_produces_adpcm_audio_without_frame_subheader() {
     }
 }
 
-// ── Test: Stream metadata parsed before video ────────────────────────
-
 #[test]
 fn test_stream_metadata_then_video() {
     let now = Instant::now();
@@ -526,7 +489,6 @@ fn test_stream_metadata_then_video() {
 
     let mut buf = [0u8; 4096];
 
-    // First: StreamMetadata
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::StreamMetadata { stream_id, info }) => {
             assert_eq!(stream_id, 0);
@@ -537,14 +499,11 @@ fn test_stream_metadata_then_video() {
         other => panic!("expected StreamMetadata, got {other:?}"),
     }
 
-    // Second: VideoFrame
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::VideoFrame { .. }) => {}
         other => panic!("expected VideoFrame, got {other:?}"),
     }
 }
-
-// ── Test: Stream started/stopped events ──────────────────────────────
 
 #[test]
 fn test_stream_started_and_stopped_events() {
@@ -552,7 +511,6 @@ fn test_stream_started_and_stopped_events() {
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Simulate XML stream ack response (modern, non-binary, msg_id 3)
     let xml_body = b"<body><Preview version=\"1.1\"><channelId>0</channelId></Preview></body>";
     let wire = make_wire_message(
         COMMAND_STREAM,
@@ -569,7 +527,6 @@ fn test_stream_started_and_stopped_events() {
         other => panic!("expected StreamStarted, got {other:?}"),
     }
 
-    // Now send preview stop ack
     let stop_body = b"<body><Preview version=\"1.1\"><channelId>0</channelId></Preview></body>";
     let stop_wire = make_wire_message(
         COMMAND_PREVIEW_STOP,
@@ -588,15 +545,12 @@ fn test_stream_started_and_stopped_events() {
     }
 }
 
-// ── Test: Watchdog fires after stream silence ────────────────────────
-
 #[test]
 fn test_stream_watchdog_after_stream_started() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Activate a stream via the modern ack path
     let xml_body = b"<body><Preview version=\"1.1\"><channelId>0</channelId></Preview></body>";
     let wire = make_wire_message(
         COMMAND_STREAM,
@@ -607,20 +561,17 @@ fn test_stream_watchdog_after_stream_started() {
     session.handle_input(Input::TcpData(now, &wire)).unwrap();
 
     let mut buf = [0u8; 256];
-    // Drain the StreamStarted event
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::StreamStarted) => {}
         other => panic!("expected StreamStarted, got {other:?}"),
     }
 
-    // Advance time past the watchdog interval (30s default)
     let later = now + Duration::from_secs(31);
     session.handle_input(Input::Timeout(later)).unwrap();
 
-    // Should get SessionTimeout
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::SessionTimeout) => {}
-        // May also get a TcpSend from keepalive first
+        // Keepalive can emit TcpSend before SessionTimeout.
         Output::TcpSend { .. } => match session.poll_output(&mut buf).unwrap() {
             Output::Event(Event::SessionTimeout) => {}
             other => panic!("expected SessionTimeout after keepalive, got {other:?}"),
@@ -839,15 +790,12 @@ fn test_rejected_stream_request_emits_command_failure() {
     ));
 }
 
-// ── Test: Snapshot request + binary JPEG response ────────────────────
-
 #[test]
 fn test_snapshot_request_and_response() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Send snapshot request
     let req = SnapshotRequest { channel: 0 };
     session
         .handle_input(Input::Command(Command::Snapshot(req)))
@@ -865,7 +813,6 @@ fn test_snapshot_request_and_response() {
     assert!(body_str.contains("<logicChannel>0</logicChannel>"));
     assert!(body_str.contains("<streamType>main</streamType>"));
 
-    // Now simulate a binary JPEG response
     let jpeg_data = b"\xFF\xD8\xFF\xE0fake_jpeg_data\xFF\xD9";
     let response = make_wire_message(
         COMMAND_SNAP,
@@ -1286,8 +1233,6 @@ fn test_modern_snapshot_rejects_missing_size_metadata() {
     ));
 }
 
-// ── Test: External talkback command flow ─────────────────────────────
-
 #[test]
 fn test_external_talkback_command_flow() {
     let now = Instant::now();
@@ -1483,8 +1428,6 @@ fn test_external_talkback_preserves_nonzero_channel_identity() {
     assert!(extension.contains("<channelId>3</channelId>"));
 }
 
-// ── Test: P-frame (non-keyframe) video ───────────────────────────────
-
 #[test]
 fn test_pframe_video_dispatch() {
     let now = Instant::now();
@@ -1515,8 +1458,6 @@ fn test_pframe_video_dispatch() {
         other => panic!("expected VideoFrame (P-frame), got {other:?}"),
     }
 }
-
-// ── Test: Stream commands rejected for camera role ───────────────────
 
 #[test]
 fn test_stream_commands_wrong_role() {
@@ -1552,15 +1493,12 @@ fn test_stream_commands_wrong_role() {
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
 
-// ── Test: Active stream counter increments/decrements ────────────────
-
 #[test]
 fn test_active_stream_counting() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Start stream → active_streams = 1 (tested via watchdog behaviour)
     let xml_body = b"<body><Preview version=\"1.1\"><channelId>0</channelId></Preview></body>";
     let start_wire = make_wire_message(
         COMMAND_STREAM,
@@ -1573,13 +1511,11 @@ fn test_active_stream_counting() {
         .unwrap();
 
     let mut buf = [0u8; 256];
-    // Drain StreamStarted
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::StreamStarted) => {}
         other => panic!("expected StreamStarted, got {other:?}"),
     }
 
-    // Stop stream → active_streams = 0
     let stop_body = b"<body><Preview version=\"1.1\"><channelId>0</channelId></Preview></body>";
     let stop_wire = make_wire_message(
         COMMAND_PREVIEW_STOP,
@@ -1591,17 +1527,14 @@ fn test_active_stream_counting() {
         .handle_input(Input::TcpData(now, &stop_wire))
         .unwrap();
 
-    // Drain StreamStopped
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::StreamStopped) => {}
         other => panic!("expected StreamStopped, got {other:?}"),
     }
 
-    // Now timeout should NOT fire SessionTimeout (no active streams)
     let later = now + Duration::from_secs(31);
     session.handle_input(Input::Timeout(later)).unwrap();
 
-    // We might get a keepalive TcpSend but should NOT get SessionTimeout
     loop {
         match session.poll_output(&mut buf).unwrap() {
             Output::TcpSend { .. } => continue,
@@ -1613,8 +1546,6 @@ fn test_active_stream_counting() {
         }
     }
 }
-
-// ── Test: Multiple video frames in one binary message ────────────────
 
 #[test]
 fn test_multiple_video_frames_in_one_message() {
@@ -1639,7 +1570,6 @@ fn test_multiple_video_frames_in_one_message() {
 
     let mut buf = [0u8; 4096];
 
-    // First frame: keyframe
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::VideoFrame {
             is_keyframe,
@@ -1652,7 +1582,6 @@ fn test_multiple_video_frames_in_one_message() {
         other => panic!("expected first VideoFrame, got {other:?}"),
     }
 
-    // Second frame: P-frame
     match session.poll_output(&mut buf).unwrap() {
         Output::Event(Event::VideoFrame {
             is_keyframe,
@@ -1665,8 +1594,6 @@ fn test_multiple_video_frames_in_one_message() {
         other => panic!("expected second VideoFrame, got {other:?}"),
     }
 }
-
-// ── Test: Sub stream type ────────────────────────────────────────────
 
 #[test]
 fn test_stream_request_sub_stream() {

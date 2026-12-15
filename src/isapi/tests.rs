@@ -344,7 +344,7 @@ fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_f
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    // 1) Pre-fetch privacy block skips HTTP snapshot and does not count snapshot_failures.
+    // Pre-fetch privacy block skips HTTP snapshot and leaves snapshot_failures at zero.
     let server = FakeHikvision::builder()
         .credentials("operator", "test-secret")
         .start()
@@ -406,7 +406,7 @@ fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_f
     assert!(server.requests().is_empty());
     assert!(events.snapshot(ip).is_none());
 
-    // 2) In-flight privacy alias change drops delivery without incrementing snapshot_failures.
+    // In-flight privacy alias change drops delivery without incrementing snapshot_failures.
     let open_privacy = Arc::new(PrivacyRegistry::default());
     open_privacy.set_alias("127.0.0.1".to_owned(), "front".to_owned());
     let permit = open_privacy.media_permit("127.0.0.1".into()).unwrap();
@@ -434,7 +434,7 @@ fn snapshot_worker_honors_privacy_prefetch_inflight_revocation_and_sub_to_main_f
     assert!(rx.try_recv().is_err());
     assert!(events.snapshot(ip).is_none());
 
-    // 3) Substream (102) 404 falls back to mainstream (101) valid JPEG.
+    // Substream (102) 404 falls back to mainstream (101) valid JPEG.
     let fallback_server = FakeHikvision::builder()
         .credentials("operator", "test-secret")
         .replies([Reply::http(404, "application/xml", "<ResponseStatus><statusCode>4</statusCode><subStatusCode>notFound</subStatusCode></ResponseStatus>")])

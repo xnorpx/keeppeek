@@ -198,7 +198,8 @@ fn ten_thousand_concurrent_candidates_bound_pending_state_and_preserve_browser_d
     assert!(pending <= 1, "pending queue must be <= 1, got {pending}");
     assert!(claimed <= 1, "claimed queue must be <= 1, got {claimed}");
 
-    // Publishing through #134 runtime delivers browser notifications independently of cloud state.
+    // Publishing through the #134 notifications runtime delivers browser alerts independently
+    // of cloud state.
     let publish_now_ms = unix_time_ms();
     handle.publish(Candidate {
         trigger: Trigger::EventCreated,
@@ -338,7 +339,8 @@ fn controlled_clock_enforces_exact_120_per_hour_and_500_per_day_output() {
         u32::try_from(NVR_DAILY_LIMIT).unwrap()
     );
 
-    // Advancing to exact 24h from first event unlocks slot 501; 1ms earlier stays blocked.
+    // Advancing to exact 24h from the first event unlocks slot 501.
+    // One millisecond earlier stays blocked.
     let before_unlock = start + ROLLING_DAY_MS - 1;
     cloud
         .enqueue_logical_event(

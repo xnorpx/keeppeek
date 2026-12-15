@@ -27,7 +27,7 @@ impl Default for Shutdown {
 }
 
 impl Shutdown {
-    /// Creates a signal that has not been cancelled.
+    /// Creates an active, uncancelled shutdown signal.
     pub fn new() -> Self {
         Self(Arc::new(State {
             cancelled: Mutex::new(false),
@@ -42,7 +42,7 @@ impl Shutdown {
         self.0.changed.notify_all();
     }
 
-    /// Returns whether cancellation has been requested.
+    /// Reports whether any caller cancelled this signal.
     pub fn is_cancelled(&self) -> bool {
         *self.0.cancelled.lock().unwrap()
     }

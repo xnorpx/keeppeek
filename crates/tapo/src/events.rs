@@ -70,7 +70,7 @@ pub fn normalize_event_kind(raw: &str) -> EventKind {
     }
 }
 
-/// Camera clock and timezone offset used to convert device timestamps into Unix UTC seconds.
+/// Camera clock and timezone offset for converting device timestamps into Unix UTC seconds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClockCalibration {
     /// Device Unix timestamp observed from `getClockStatus` / `get_device_time`.

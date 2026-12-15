@@ -39,7 +39,7 @@ impl Confidence {
     }
 }
 
-/// Coordinate units are preserved until image dimensions are available.
+/// Preserves coordinate units until image dimensions arrive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum CoordinateSpace {
@@ -64,7 +64,7 @@ impl BoundingBox {
     pub const fn values(self) -> [f64; 4] {
         self.values
     }
-    /// Returns the coordinate units; pixel rectangles need matching image dimensions.
+    /// Returns coordinate units. Pixel rectangles require matching image dimensions.
     pub const fn space(self) -> CoordinateSpace {
         self.space
     }
@@ -93,7 +93,7 @@ impl BoundingBox {
     }
 }
 
-/// An explicit reference to one MIME image; the identifier is never a path to open.
+/// Explicit reference to one MIME image. Never treat the identifier as a filesystem path.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ImageRef {
     id: String,
@@ -153,7 +153,7 @@ impl Object {
     pub fn plate(&self) -> Option<&str> {
         self.plate.as_deref()
     }
-    /// Returns scalar object attributes; nested unknown data remains in the event document.
+    /// Returns scalar object attributes. Nested unknown data remains in the event document.
     pub const fn attributes(&self) -> &BTreeMap<String, String> {
         &self.attributes
     }

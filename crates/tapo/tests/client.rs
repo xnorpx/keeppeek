@@ -85,7 +85,7 @@ fn concurrent_callers_stay_serialized_and_only_reads_retry_once() {
     let pin = sha256_bytes_from_hex(&fake.tls_cert().sha256_hex);
     let client = Arc::new(legacy_client(&fake, TlsPolicy::PinnedSha256(pin)));
 
-    // Warm up session then issue concurrent requests; FakeTapo returns 401 on any overlap/bad seq.
+    // Warm up session then send concurrent requests. FakeTapo returns 401 on overlap or bad seq.
     assert!(client.device_info(false).is_ok());
     let mut handles = Vec::new();
     for _ in 0..8 {
@@ -96,7 +96,7 @@ fn concurrent_callers_stay_serialized_and_only_reads_retry_once() {
         assert!(handle.join().unwrap().is_ok());
     }
 
-    // Expired STOK: idempotent read re-authenticates and succeeds once; non-idempotent write does not replay.
+    // Expired STOK: idempotent reads re-authenticate once, and non-idempotent writes never replay.
     fake.expire_stok();
     assert!(client.device_info(false).is_ok());
 

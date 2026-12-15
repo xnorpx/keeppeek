@@ -1,8 +1,8 @@
 //! Sans-I/O HomeKit Accessory Protocol (HAP) and camera RTP/SRTP core.
 //!
-//! Callers own sockets, threads, timers, and persistent storage. This crate
-//! provides bounded codecs, pairing state machines, standalone IP camera
-//! accessory models, RFC 3711 SRTP/SRTCP transforms, and RTP/RTCP packetizers.
+//! Callers own sockets, threads, timers, and persistent storage.
+//! Provides bounded codecs, pairing state machines, camera accessory models, RFC 3711 SRTP/SRTCP
+//! transforms, and RTP/RTCP packetizers.
 
 #![forbid(unsafe_code)]
 

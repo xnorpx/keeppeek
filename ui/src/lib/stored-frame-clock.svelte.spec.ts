@@ -100,7 +100,7 @@ async function qualifyFractionalPicture(
 		const us = Math.round((await displayed) * 1_000_000);
 		expect(video.paused).toBe(true);
 		expect(video.videoWidth).toBe(64);
-		// AAC starts at tick 78,720/48,000; Chromium sets the sequence origin from it.
+		// AAC starts at tick 78,720/48,000. Chromium sets the sequence origin from it.
 		expect(Math.abs(us - 26_666)).toBeLessThanOrEqual(1);
 		const stored = BigInt(now) * 1_000_000n + 1_666_666_666n;
 		const frame = new VideoFrame(video);

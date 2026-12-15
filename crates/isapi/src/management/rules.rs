@@ -73,7 +73,7 @@ impl Rule {
         self.enabled = enabled;
         Ok(())
     }
-    /// Builds a replacement request; it does not transmit the change.
+    /// Builds a replacement request without transmitting the change.
     ///
     /// # Errors
     /// Rejects channel zero or an oversized body.
@@ -163,7 +163,7 @@ impl EventTrigger {
         Ok(true)
     }
 
-    /// Builds a replacement request for the selected input channel; it does not transmit the change.
+    /// Builds a replacement request for the selected input channel without transmitting the change.
     ///
     /// # Errors
     /// Rejects channel zero and oversized bodies.

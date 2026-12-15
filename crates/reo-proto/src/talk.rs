@@ -25,18 +25,18 @@ const IMA_STEP_TABLE: [i16; 89] = [
     10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
 ];
 
-/// One audio format accepted by a camera's talkback service.
+/// Audio format accepted by a camera talkback service.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TalkAudioProfile {
     /// Camera audio codec name, such as `adpcm`.
     pub audio_type: ArrayString<TALK_TEXT_CAP>,
-    /// Audio sample rate in hertz.
+    /// Sample rate in hertz.
     pub sample_rate: u32,
     /// Bits per PCM sample before encoding.
     pub sample_precision: u32,
-    /// PCM samples required in one encoded block.
+    /// PCM sample count for one encoded block.
     pub length_per_encoder: u32,
-    /// Camera channel layout, such as `mono`.
+    /// Channel layout, such as `mono`.
     pub sound_track: ArrayString<TALK_TEXT_CAP>,
 }
 
@@ -51,24 +51,24 @@ pub struct TalkAbility {
     pub audio_profiles: ArrayVec<TalkAudioProfile, TALK_PROFILE_CAP>,
 }
 
-/// Return whether `mode` identifies a full-duplex talkback link.
+/// Reports whether `mode` names a full-duplex talkback link (`fullDuplex` or `FDX`).
 #[must_use]
 pub const fn is_full_duplex_mode(mode: &str) -> bool {
     mode.eq_ignore_ascii_case("fullDuplex") || mode.eq_ignore_ascii_case("FDX")
 }
 
-/// Return whether `mode` identifies a half-duplex talkback link.
+/// Reports whether `mode` names a half-duplex talkback link (`halfDuplex` or `HDX`).
 #[must_use]
 pub const fn is_half_duplex_mode(mode: &str) -> bool {
     mode.eq_ignore_ascii_case("halfDuplex") || mode.eq_ignore_ascii_case("HDX")
 }
 
 impl TalkAbility {
-    /// Select the preferred ADPCM configuration for `channel`.
+    /// Selects the preferred ADPCM configuration for `channel`.
     ///
     /// # Errors
     ///
-    /// Returns `BcError::Protocol` when no complete ADPCM profile is available.
+    /// Returns `BcError::Protocol` when the camera advertises no complete ADPCM profile.
     pub fn select_adpcm(&self, channel: u8) -> Result<TalkConfig, BcError> {
         let profile = self
             .audio_profiles
@@ -98,39 +98,34 @@ impl TalkAbility {
 /// Negotiated parameters for an active talkback session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TalkConfig {
-    /// Camera channel receiving talkback audio.
     pub channel: u8,
-    /// Selected duplex mode.
     pub duplex: ArrayString<TALK_TEXT_CAP>,
-    /// Selected camera audio stream mode.
     pub audio_stream_mode: ArrayString<TALK_TEXT_CAP>,
-    /// Selected ADPCM input profile.
     pub audio_profile: TalkAudioProfile,
 }
 
 impl TalkConfig {
-    /// Return whether the negotiated session uses full-duplex audio.
     #[must_use]
     pub fn is_full_duplex(&self) -> bool {
         is_full_duplex_mode(self.duplex.as_str())
     }
 }
 
-/// Commands for an established external talkback connection.
 #[derive(Debug)]
 pub enum TalkCommand {
-    /// Request the camera's supported talkback profiles.
-    QueryAbility { channel: u8 },
-    /// Configure the selected camera talkback profile.
+    QueryAbility {
+        channel: u8,
+    },
     Configure(TalkConfig),
-    /// Send one IMA ADPCM block using the supplied block sequence number.
+    /// Sends one IMA ADPCM block with the caller-supplied sequence number.
     SendAdpcm {
         channel: u8,
         sequence: u16,
         data: Vec<u8>,
     },
-    /// Reset the camera's talkback state.
-    Reset { channel: u8 },
+    Reset {
+        channel: u8,
+    },
 }
 
 impl TalkCommand {
@@ -143,14 +138,10 @@ impl TalkCommand {
     }
 }
 
-/// Events emitted while negotiating a talkback session.
 #[derive(Debug, Clone)]
 pub enum TalkEvent {
-    /// Camera-reported talkback profiles.
     Ability(Box<TalkAbility>),
-    /// Camera accepted a talkback configuration.
     Configured,
-    /// Camera acknowledged a talkback reset.
     Reset,
 }
 
@@ -169,14 +160,12 @@ pub struct ImaAdpcmEncoder {
 }
 
 impl ImaAdpcmEncoder {
-    /// Encode an even number of PCM samples into one IMA ADPCM block.
-    ///
-    /// The output includes the four-byte predictor header required by the camera.
+    /// Encodes an even number of PCM samples into one IMA ADPCM block with its 4-byte header.
     ///
     /// # Errors
     ///
-    /// Returns `BcError::Protocol` for an empty or odd sample count, and
-    /// `BcError::BufferTooSmall` when `output` cannot hold the encoded block.
+    /// Returns `BcError::Protocol` for an empty or odd slice, or `BcError::BufferTooSmall`
+    /// when `output` is too short.
     pub fn encode_block(&mut self, samples: &[i16], output: &mut [u8]) -> Result<usize, BcError> {
         if samples.is_empty() || !samples.len().is_multiple_of(2) {
             return Err(BcError::Protocol(

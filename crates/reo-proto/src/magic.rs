@@ -1,13 +1,11 @@
-/// Baichuan protocol magic: 0x0ABCDEF0 in little-endian.
+/// Little-endian wire magic for standard Baichuan headers.
 pub const BC_MAGIC: u32 = 0x0ABC_DEF0;
 
-/// Baichuan magic as raw bytes (little-endian).
 pub const BC_MAGIC_BYTES: [u8; 4] = [0xf0, 0xde, 0xbc, 0x0a];
 
-/// Reversed-endian variant seen in JPEG snapshot reply headers.
+/// Reversed-endian magic in JPEG snapshot reply headers.
 pub const JPEG_MAGIC: u32 = 0x0FED_CBA0;
 
-/// Reversed-endian Baichuan magic as raw bytes.
 pub const JPEG_MAGIC_BYTES: [u8; 4] = [0xa0, 0xcb, 0xed, 0x0f];
 
 pub(crate) const fn is_header_magic(magic: u32) -> bool {
@@ -18,31 +16,25 @@ pub(crate) fn has_header_magic(data: &[u8]) -> bool {
     data.starts_with(&BC_MAGIC_BYTES) || data.starts_with(&JPEG_MAGIC_BYTES)
 }
 
-/// Standard header length (20 bytes).
 pub const HEADER_LEN_SHORT: usize = 20;
 
-/// Extended header length (24 bytes, with extension field).
+/// Header length with the 4-byte extension field.
 pub const HEADER_LEN_EXTENDED: usize = 24;
 
-//
-// The Baichuan header stores `response_code` (u16 LE at bytes 16..18)
-// and `class` (u16 LE at bytes 18..20) packed into a single u32 field:
-//
-//   status_class = (class << 16) | response_code
-//
-// The class determines the header length and message type.
+// The header packs `response_code` (bytes 16..18 LE) and `class` (bytes 18..20 LE)
+// into `status_class = (class << 16) | response_code`. The class selects header length
+// and payload format.
 
-/// Legacy / binary class — 20-byte header (no extension field).
+/// Legacy binary class (20-byte header, no extension field).
 pub const BC_CLASS_LEGACY: u16 = 0x6514;
 
-/// Modern XML without extension — 20-byte header.
-/// Used for nonce responses, pings, and simple modern messages.
+/// Modern XML class without extension (20-byte header) for nonce replies, pings, and
+/// simple messages.
 pub const BC_CLASS_MODERN_SHORT: u16 = 0x6614;
 
-/// Modern XML with extension — 24-byte header (has payload_offset).
+/// Modern XML class with extension (24-byte header, includes `payload_offset`).
 pub const BC_CLASS_MODERN_EXT: u16 = 0x6414;
 
-/// Build the `status_class` u32 from a protocol class and response code.
 #[inline]
 pub const fn make_status(class: u16, response_code: u16) -> u32 {
     ((class as u32) << 16) | (response_code as u32)

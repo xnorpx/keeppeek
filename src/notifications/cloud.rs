@@ -1,8 +1,8 @@
 //! Compact HTTPS transport and background worker for Keeppeek Service event signals.
 //!
-//! Sends either exact 109-byte Ed25519-signed `application/octet-stream` payloads or bounded
+//! Sends exact 109-byte Ed25519-signed `application/octet-stream` payloads or bounded
 //! (`<= 256`-byte) bearer-authenticated media-free `application/json` signals to
-//! `POST /api/v1/nvr/events` with strict timeouts, zero redirects, and bounded discarded
+//! `POST /api/v1/nvr/events`. Enforces strict timeouts, zero redirects, and bounded discarded
 //! responses.
 
 use std::{
@@ -167,7 +167,7 @@ fn classify_http_result(
     })
 }
 
-/// Maps HTTP status codes to the exact response handling table in issue #213.
+/// Maps HTTP status codes to the Keeppeek Service response table in issue #213.
 pub const fn classify_http_status(
     status: u16,
     retry_after_ms: Option<u64>,

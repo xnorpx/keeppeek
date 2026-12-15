@@ -1,8 +1,8 @@
 //! Bounded, isolated read-only Tapo SD/VOD search and `sdvod` download helpers.
 //!
 //! Control queries (`getUserID`, `getClockStatus`, `searchVideoWithUTC`) share
-//! [`TapoControlPool`] so `seq` remains monotonic alongside live controls, while `sdvod`
-//! downloads stream over a dedicated TCP 8800 connection with strict byte and duration caps.
+//! [`TapoControlPool`] so `seq` stays monotonic alongside live controls. `sdvod` downloads
+//! stream over a dedicated TCP 8800 connection with strict byte and duration caps.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -110,7 +110,7 @@ impl SdvodRequest {
 pub struct SdvodDownload {
     /// Raw MPEG-TS bytes received within `max_bytes`.
     pub ts_bytes: Vec<u8>,
-    /// True when `user_id` expired (`-71103`/`-71105`) and was refreshed once mid-transfer.
+    /// True when `user_id` expired (`-71103`/`-71105`) and this download refreshed it once.
     pub user_id_refreshed: bool,
     /// Requested clip duration in seconds.
     pub duration_secs: u64,

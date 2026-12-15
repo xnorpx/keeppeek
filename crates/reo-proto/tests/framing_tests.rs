@@ -50,11 +50,9 @@ fn test_framing_partial_header() {
     let header_bytes = make_header_bytes(1, 4, 4, make_status(BC_CLASS_LEGACY, 0), None);
     let body = [0xAA, 0xBB, 0xCC, 0xDD];
 
-    // Feed only first 10 bytes of header
     rb.extend(&header_bytes[..10]);
     assert!(rb.try_parse_message().unwrap().is_none());
 
-    // Feed rest of header + body
     rb.extend(&header_bytes[10..]);
     rb.extend(&body);
     let msg = rb.try_parse_message().unwrap().unwrap();
@@ -68,12 +66,10 @@ fn test_framing_partial_body() {
     let body = [0x42u8; 100];
     let header_bytes = make_header_bytes(56, 100, 100, make_status(BC_CLASS_LEGACY, 0), None);
 
-    // Feed full header + half body
     rb.extend(&header_bytes);
     rb.extend(&body[..50]);
     assert!(rb.try_parse_message().unwrap().is_none());
 
-    // Feed remaining body
     rb.extend(&body[50..]);
     let msg = rb.try_parse_message().unwrap().unwrap();
     assert_eq!(msg.header.msg_id, 56);
@@ -272,7 +268,6 @@ fn test_framing_garbage_between_two_messages() {
     assert_eq!(msg1.header.msg_id, 10);
     assert_eq!(msg1.body, b"msg1");
 
-    // Second parse should skip garbage and find msg2
     let msg2 = rb.try_parse_message().unwrap().unwrap();
     assert_eq!(msg2.header.msg_id, 20);
     assert_eq!(msg2.body, b"msg2");
@@ -283,11 +278,10 @@ fn test_framing_garbage_between_two_messages() {
 #[test]
 fn test_framing_only_garbage() {
     let mut rb = ReadBuffer::new();
-    // Need >= 20 bytes so framing attempts header parse and triggers garbage scan
+    // Feed at least 20 bytes so `ReadBuffer` parses a header and triggers the resync scan.
     let garbage = [0xFF; 24];
     rb.extend(&garbage);
     assert!(rb.try_parse_message().unwrap().is_none());
-    // Buffer should have retained at most 3 bytes (partial magic scan)
     assert!(rb.len() <= 3);
 }
 
@@ -295,7 +289,6 @@ fn test_framing_only_garbage() {
 fn test_framing_interleaved_short_and_extended() {
     let mut rb = ReadBuffer::new();
 
-    // Short header message
     let body1 = b"short";
     let h1 = make_header_bytes(
         1,
@@ -305,7 +298,6 @@ fn test_framing_interleaved_short_and_extended() {
         None,
     );
 
-    // Extended header message
     let body2 = b"extended";
     let h2 = make_header_bytes(
         2,
@@ -315,7 +307,6 @@ fn test_framing_interleaved_short_and_extended() {
         Some(42),
     );
 
-    // Another short one
     let body3 = b"short2";
     let h3 = make_header_bytes(
         3,

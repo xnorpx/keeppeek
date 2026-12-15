@@ -87,7 +87,7 @@
 				error = 'The control session changed. Reload settings and create a new plan.';
 			}
 		});
-		// The mounted preview updates only its expiry clock; verification polling is separately bounded.
+		// The mounted preview updates only its expiry clock. Verification polling uses its own bound.
 		const clock = setInterval(() => {
 			now = Date.now();
 		}, 1000);

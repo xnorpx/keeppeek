@@ -69,8 +69,8 @@ impl Session {
 
     /// Creates an authentication session with an explicit Basic authentication policy.
     ///
-    /// Basic authentication is only used when explicitly challenged by the peer and
-    /// `allow_basic_auth` is `true`.
+    /// Uses Basic authentication only when the peer challenges with Basic and `allow_basic_auth`
+    /// is `true`.
     ///
     /// # Errors
     /// Rejects empty usernames, unsafe header characters, and fields over 1 KiB.
@@ -95,12 +95,12 @@ impl Session {
         })
     }
 
-    /// Reports whether fallback Basic authentication is permitted when challenged.
+    /// Reports whether this session allows fallback Basic authentication on challenge.
     pub const fn allow_basic_auth(&self) -> bool {
         self.allow_basic_auth
     }
 
-    /// Installs a `WWW-Authenticate` challenge and reports whether it was marked stale.
+    /// Installs a `WWW-Authenticate` challenge and reports whether it sets `stale=true`.
     ///
     /// Clears any prior challenge state before validating the new header.
     ///
@@ -145,7 +145,7 @@ impl Session {
 
     /// Signs a request using the installed challenge and caller-supplied client nonce.
     ///
-    /// Returns `Ok(None)` before any challenge has been installed.
+    /// Returns `Ok(None)` before installing a challenge.
     ///
     /// # Errors
     /// Rejects unsafe or empty client nonces, exhausted nonce counts, and colons in Basic usernames.

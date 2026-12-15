@@ -81,7 +81,7 @@ impl CameraUpdates {
         state.queue.retain(|id| ids.contains(id.as_str()));
         for camera in cameras {
             let id = &camera.source_id;
-            // A separately built full inventory may predate a delta we already sent.
+            // A separately built full inventory may predate an already-sent delta.
             if state.visible.get(id).is_none_or(|change| change.changed) {
                 state.visible.entry(id.clone()).or_default();
                 state.mark(id);

@@ -80,7 +80,7 @@ pub enum VolumeRole {
     Metadata,
 }
 
-/// Operator intent; filesystem availability is measured separately.
+/// Operator intent, separate from measured filesystem availability.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VolumeState {
@@ -91,7 +91,7 @@ pub enum VolumeState {
     Disabled,
 }
 
-/// Persistent destination settings; roots must not be disclosed to media clients.
+/// Persistent destination settings. Never disclose roots to media clients.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Volume<I = VolumeId> {
@@ -103,7 +103,7 @@ pub struct Volume<I = VolumeId> {
     /// Smaller values rank first under priority placement.
     #[serde(default)]
     pub priority: u16,
-    /// An omitted cap is unlimited; zero is invalid.
+    /// Unlimited when omitted. Zero is invalid.
     #[serde(default)]
     pub capacity_bytes: Option<u64>,
     #[serde(default)]
@@ -156,8 +156,8 @@ pub struct PlacementRule<I = VolumeId> {
     pub allow_fallback: bool,
 }
 
-/// Named destinations and their bounded selection rules, stored together in `config.toml`.
-/// String IDs retain secret references in editable drafts; placement requires resolved `VolumeId`s.
+/// Named destinations and bounded selection rules stored in `config.toml`.
+/// String IDs keep secret references in editable drafts. Placement requires resolved `VolumeId`s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "I: Deserialize<'de>"))]
 pub struct VolumeConfiguration<I = VolumeId> {
@@ -184,19 +184,19 @@ pub enum VolumeHealth {
     ReadOnly,
 }
 
-/// Capacity after outstanding reservations have been subtracted by the owning scheduler.
+/// Capacity remaining after the owning scheduler subtracts outstanding reservations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumeObservation {
     pub id: VolumeId,
     pub health: VolumeHealth,
-    /// Configured or operational drain; independent of filesystem availability.
+    /// Configured or operational drain, independent of filesystem availability.
     pub draining: bool,
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub owned_bytes: u64,
 }
 
-/// A single prospective allocation; it never changes existing object placement.
+/// One prospective allocation. Never changes existing object placement.
 #[derive(Debug)]
 pub struct PlacementRequest<'a> {
     pub role: VolumeRole,
@@ -226,7 +226,7 @@ pub struct RejectedVolume {
     pub reason: RejectionReason,
 }
 
-/// A non-mutating proposal; `None` means no eligible destination was proposed.
+/// Non-mutating placement proposal. `None` means no eligible destination matched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementDecision {
     pub selected: Option<VolumeId>,

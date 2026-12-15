@@ -1,10 +1,8 @@
 //! Sans-I/O streaming multipart decoder and Dahua CGI event parser.
 //!
-//! Handles real-world Dahua `eventManager.cgi?action=attach&codes=[All]` quirks:
-//! quoted and unquoted MIME boundaries, 1-byte reads, omitted blank lines
-//! between part headers and `Code=...` payloads, injected mid-stream
-//! `HTTP/1.0 200 OK` or `HTTP/1.1 200 OK` blocks, and multi-line `data={...}`
-//! event records.
+//! Handles `eventManager.cgi?action=attach&codes=[All]` firmware quirks:
+//! - Quoted and unquoted MIME boundaries, 1-byte reads, and omitted blank lines before `Code=...`.
+//! - Mid-stream `HTTP/1.0 200 OK` or `HTTP/1.1 200 OK` blocks and multi-line `data={...}` records.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -507,7 +505,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Returns the next complete multipart [`Part`], or `None` when more bytes are needed.
+    /// Returns the next complete multipart [`Part`], or `None` until enough bytes arrive.
     ///
     /// # Errors
     /// Terminates the decoder and returns [`Kind::Protocol`] or [`Kind::ResponseTooLarge`]
@@ -534,7 +532,7 @@ impl Decoder {
         Err(Error::new(Kind::Protocol))
     }
 
-    /// Reports whether the closing `--<boundary>--` delimiter was consumed.
+    /// Reports whether the decoder consumed the closing `--<boundary>--` delimiter.
     pub const fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Done)
     }

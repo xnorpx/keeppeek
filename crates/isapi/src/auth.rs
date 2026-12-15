@@ -18,7 +18,7 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    /// Takes ownership of credentials; [`Session::new`] validates their bounds.
+    /// Takes ownership of credentials. [`Session::new`] validates their bounds.
     pub fn new(username: impl Into<String>, password: impl Into<String>) -> Self {
         Self {
             username: username.into(),
@@ -110,8 +110,8 @@ impl Session {
 
     /// Signs a request with caller-supplied entropy and advances the cached nonce count.
     ///
-    /// Returns `None` until a challenge has been received. The caller must generate
-    /// an unpredictable `client_nonce`; this method never generates randomness.
+    /// Returns `None` before receiving a challenge. The caller must supply an unpredictable
+    /// `client_nonce` because `authorization` never generates randomness.
     ///
     /// # Errors
     /// Rejects empty or unsafe client nonces, exhausted counts, and unsupported algorithms.

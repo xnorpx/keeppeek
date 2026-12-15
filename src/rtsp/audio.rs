@@ -40,8 +40,8 @@ impl<'a> ObservedAudio<'a> {
         {
             return None;
         }
-        // The three remaining GASpecificConfig flags must be zero. Extensions, explicit
-        // frequencies and program-config layouts cannot be restated by this writer.
+        // The three remaining GASpecificConfig flags must be zero. This writer cannot restate
+        // extensions, explicit frequencies, or program-config layouts.
         let object_type = first >> 3;
         if !(1..=4).contains(&object_type) {
             return None;

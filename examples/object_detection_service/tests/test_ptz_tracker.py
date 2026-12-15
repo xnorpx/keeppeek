@@ -290,7 +290,7 @@ def test_live_mode_always_emits_stop_when_cancelled_mid_step() -> None:
 
         assert tracker.submit("front-door", [detection_at(0.9, 0.5)], 0.5, client) is True
         await asyncio.wait_for(sleep_started.wait(), timeout=1.0)
-        # Overlapping detections must be shed while a pulse is already in flight.
+        # Shed overlapping detections while a pulse is already in flight.
         assert tracker.submit("front-door", [detection_at(0.1, 0.5)], 0.5, client) is False
 
         await tracker.cancel_and_wait()

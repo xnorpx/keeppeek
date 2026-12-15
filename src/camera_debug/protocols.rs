@@ -1,9 +1,8 @@
 //! Bounded live and fake camera protocol capture and transport comparison.
 //!
-//! Executes real protocol sessions over RTSP/RTSPS (`retina`), ONVIF SOAP
-//! (`onvif`), Hikvision ISAPI (`isapi`), Reolink HTTP JSON, and Reolink Baichuan
-//! (`reo-proto`), tapping decrypted wire traffic into `capture.pcapng`, raw
-//! bitstreams, `muxed.mp4`, `sdp.txt`, and `protocol_transcript.json`.
+//! Runs RTSP/RTSPS (`retina`), ONVIF SOAP (`onvif`), Hikvision ISAPI (`isapi`), Reolink HTTP
+//! JSON, and Reolink Baichuan (`reo-proto`) sessions. Writes decrypted traffic into
+//! `capture.pcapng`, raw bitstreams, `muxed.mp4`, `sdp.txt`, and `protocol_transcript.json`.
 
 use crate::{
     camera_debug::{
@@ -336,8 +335,8 @@ pub struct TransportComparisonReport {
 /// Executes one bounded camera protocol capture and saves all artifacts in `store`.
 ///
 /// # Errors
-/// Returns an error when request parameters are invalid, another capture is active for the
-/// same `camera_id`, the protocol handshake fails, or disk quota checks reject the capture.
+/// Returns an error on invalid request parameters, an active capture for `camera_id`, handshake
+/// failure, or disk quota rejection.
 pub fn run_capture(store: &CaptureStore, req: &CaptureRequest) -> anyhow::Result<CaptureResult> {
     ensure!(
         req.duration_max_ms > 0 && req.duration_max_ms <= HARD_DURATION_MAX_MS,

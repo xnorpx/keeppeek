@@ -1,16 +1,9 @@
-//! Phase 6 integration tests: Video & encoding configuration.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use arrayvec::ArrayString;
 use reo_proto::{magic::*, video_cfg::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -38,8 +31,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     result
 }
 
-// ── Test: GetVideoInput command ─────────────────────────────────────
-
 #[test]
 fn test_video_get_video_input_command() {
     let now = Instant::now();
@@ -62,8 +53,6 @@ fn test_video_get_video_input_command() {
     assert!(body_str.contains("<VideoInput"));
     assert!(body_str.contains("<channelId>0</channelId>"));
 }
-
-// ── Test: VideoInput response → Event::Video ────────────────────────
 
 #[test]
 fn test_video_input_response() {
@@ -102,8 +91,6 @@ fn test_video_input_response() {
     }
 }
 
-// ── Test: SetVideoInput command ─────────────────────────────────────
-
 #[test]
 fn test_video_set_video_input() {
     let now = Instant::now();
@@ -134,8 +121,6 @@ fn test_video_set_video_input() {
     assert!(body_str.contains("<bright>180</bright>"));
     assert!(body_str.contains("<sharpen>70</sharpen>"));
 }
-
-// ── Test: Compression response ──────────────────────────────────────
 
 #[test]
 fn test_video_compression_response() {
@@ -175,8 +160,6 @@ fn test_video_compression_response() {
     }
 }
 
-// ── Test: SetOsd command round-trip ─────────────────────────────────
-
 #[test]
 fn test_video_set_osd_round_trip() {
     let now = Instant::now();
@@ -204,7 +187,6 @@ fn test_video_set_osd_round_trip() {
     assert!(body_str.contains("<name>Driveway</name>"));
     assert!(body_str.contains("<enable>1</enable>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_OSD_WRITE,
         b"<body><OsdChannelName version=\"1.1\"></OsdChannelName></body>",
@@ -219,8 +201,6 @@ fn test_video_set_osd_round_trip() {
         other => panic!("expected OsdAck, got {other:?}"),
     }
 }
-
-// ── Test: GetStreamCatalog ──────────────────────────────────────────
 
 #[test]
 fn test_video_stream_catalog_response() {
@@ -257,15 +237,12 @@ fn test_video_stream_catalog_response() {
     }
 }
 
-// ── Test: Shelter (privacy mask) round-trip ─────────────────────────
-
 #[test]
 fn test_video_shelter_round_trip() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Send GetShelter
     session
         .handle_input(Input::Command(Command::Video(VideoCommand::GetShelter {
             channel: 0,
@@ -276,7 +253,6 @@ fn test_video_shelter_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_SHELTER_READ);
 
-    // Feed response
     let xml = b"<body>\
         <Shelter version=\"1.1\">\
             <channelId>0</channelId>\
@@ -308,8 +284,6 @@ fn test_video_shelter_round_trip() {
         other => panic!("expected Shelter, got {other:?}"),
     }
 }
-
-// ── Test: Video commands wrong role ─────────────────────────────────
 
 #[test]
 fn test_video_commands_wrong_role() {

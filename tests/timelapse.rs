@@ -294,7 +294,6 @@ fn planner_handles_cadence_vfr_dedup_gaps_privacy_retained_corrupt_open_and_code
     let stream_id = "cam-1/main";
     let base_ms = 1_772_962_200_000_i64;
 
-    // 1. H.264 VFR recording at [base, base + 2_000)
     let h264_path = ws.root.join("rec-h264.mp4");
     let h264_written = write_fragmented_recording_from_fixture(
         &fixture_path("cc-4k-640x360-h264.mp4"),
@@ -312,10 +311,8 @@ fn planner_handles_cadence_vfr_dedup_gaps_privacy_retained_corrupt_open_and_code
         true,
     );
 
-    // 2. Deleted/retained range at [base + 4_000, base + 6_000)
     insert_deletion_record(&db_path, stream_id, base_ms + 4_000, base_ms + 6_000);
 
-    // 3. H.265 codec-change recording at [base + 8_000, ...)
     let h265_path = ws.root.join("rec-h265.mp4");
     let h265_written = write_fragmented_recording_from_fixture(
         &fixture_path("cc-4k-640x360-h265.mp4"),
@@ -333,7 +330,6 @@ fn planner_handles_cadence_vfr_dedup_gaps_privacy_retained_corrupt_open_and_code
         true,
     );
 
-    // 4. Corrupt fragment at [base + 12_000, base + 13_000)
     let corrupt_path = ws.root.join("rec-corrupt.mp4");
     fs::write(&corrupt_path, b"not-a-valid-mp4-container-bytes-at-all").unwrap();
     let corrupt_written = WrittenRecording {
@@ -356,7 +352,7 @@ fn planner_handles_cadence_vfr_dedup_gaps_privacy_retained_corrupt_open_and_code
         true,
     );
 
-    // 5. Open (unfinalized) recording at [base + 14_000, ...)
+    // Unfinalized recording remains open (finalized = false).
     let open_path = ws.root.join("rec-open.mp4");
     let open_written = write_fragmented_recording_from_fixture(
         &fixture_path("cc-4k-640x360-h264.mp4"),
@@ -405,7 +401,7 @@ fn planner_handles_cadence_vfr_dedup_gaps_privacy_retained_corrupt_open_and_code
         assert!(pair[0].actual_time_ns < pair[1].actual_time_ns);
     }
 
-    // Verify all expected explicit gap reasons appear and are never hidden.
+    // Confirm every expected explicit gap reason appears.
     let gap_reasons: Vec<_> = plan
         .items
         .iter()
@@ -712,7 +708,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
             ffmpeg_binary: bin.to_owned(),
         };
 
-    // 1. Partial result denied without explicit allowance.
     assert!(matches!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -726,7 +721,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
         Err(TimelapseEncodeError::PartialResultRequiresAllowance { .. })
     ));
 
-    // 2. Expensive job denied without explicit confirmation.
     plan.estimate.requires_confirmation = true;
     assert_eq!(
         encode_timelapse_mp4(
@@ -743,7 +737,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
     );
     plan.estimate.requires_confirmation = false;
 
-    // 3. Disk headroom below safety reserve rejected.
     assert!(matches!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -757,7 +750,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
         Err(TimelapseEncodeError::DiskPressure(_))
     ));
 
-    // 4. Path traversal rejected.
     assert!(matches!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -771,7 +763,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
         Err(TimelapseEncodeError::InvalidRequest(_))
     ));
 
-    // 5. Missing encoder binary returns EncoderUnavailable.
     assert!(matches!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -790,7 +781,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
         Err(TimelapseEncodeError::EncoderUnavailable(_))
     ));
 
-    // 6. Cancellation leaves zero partial artifacts.
     let cancel_now = AtomicBool::new(true);
     assert_eq!(
         encode_timelapse_mp4(
@@ -807,7 +797,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
     );
     assert!(!export_root.join("job-cancel").join("a1").exists());
 
-    // 7. Expired deadline returns Timeout and leaves zero partial artifacts.
     assert_eq!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -823,7 +812,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
     );
     assert!(!export_root.join("job-timeout").join("a1").exists());
 
-    // 8. Output byte cap exceeded cleans up all partial artifacts.
     assert!(matches!(
         encode_timelapse_mp4(
             &catalog.handle(),
@@ -838,7 +826,6 @@ fn encoder_failure_injection_partial_confirm_cancel_timeout_headroom_cap_and_cle
     ));
     assert!(!export_root.join("job-cap").join("a1").exists());
 
-    // 9. Allowed partial export succeeds and records explicit gaps in manifest.
     let partial_ok = encode_timelapse_mp4(
         &catalog.handle(),
         &plan,

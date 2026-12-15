@@ -43,7 +43,7 @@ impl ResponseStatus {
     pub const fn code(&self) -> u32 {
         self.code
     }
-    /// Returns the camera's machine-readable substatus; do not log it as trusted text.
+    /// Returns the camera's machine-readable substatus. Do not log it as trusted text.
     pub fn subcode(&self) -> &str {
         &self.subcode
     }
@@ -55,7 +55,7 @@ impl ResponseStatus {
     pub const fn error_code(&self) -> Option<u32> {
         self.error_code
     }
-    /// Treats zero, one and seven as accepted; seven also requires a reboot.
+    /// Treats zero, one, and seven as accepted (seven also requires a reboot).
     pub const fn success(&self) -> bool {
         matches!(self.code, 0 | 1 | 7)
     }
@@ -63,7 +63,7 @@ impl ResponseStatus {
     pub const fn reboot_required(&self) -> bool {
         self.code == 7
     }
-    /// Reports that the camera has not been activated yet (`notActivated`).
+    /// Reports that the camera remains unactivated (`notActivated`).
     pub fn is_not_activated(&self) -> bool {
         self.subcode.eq_ignore_ascii_case("notActivated")
     }

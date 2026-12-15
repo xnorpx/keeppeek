@@ -144,14 +144,14 @@ fn audio_post_captures_chunked_and_content_length_and_tracks_clean_closure() {
         .start()
         .unwrap();
 
-    // 1. Chunked upload with clean 0\r\n\r\n terminator and socket close.
+    // Chunked upload with clean 0\r\n\r\n terminator and socket close.
     send_clean_audio_post(
         fake.address(),
         b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1&codec=G.711A&rate=8000 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nABCD\r\n3\r\nEFG\r\n0\r\n\r\n",
     );
     wait_for_audio_uploads(&fake, 1);
 
-    // 2. Truncated chunked upload dropped before 0\r\n\r\n (must NOT count as cleanly closed).
+    // Truncated chunked upload dropped before 0\r\n\r\n must not count as cleanly closed.
     {
         let mut stream = TcpStream::connect(fake.address()).unwrap();
         stream
@@ -163,7 +163,7 @@ fn audio_post_captures_chunked_and_content_length_and_tracks_clean_closure() {
     }
     wait_for_audio_uploads(&fake, 2);
 
-    // 3. Explicit Content-Length upload with clean close.
+    // Explicit Content-Length upload with clean close.
     send_clean_audio_post(
         fake.address(),
         b"POST /cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1 HTTP/1.1\r\nHost: dahua\r\nContent-Type: Audio/G.711A\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345",

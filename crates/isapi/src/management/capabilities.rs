@@ -3,7 +3,7 @@ use crate::document::Node;
 use crate::error::Kind;
 use crate::{Document, Error};
 
-/// A typed capability resource; channel values retain their endpoint-specific meaning.
+/// Typed capability resource whose channel values keep their endpoint-specific meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Endpoint {
     /// General device capabilities.

@@ -163,7 +163,7 @@ fn restore_string_references(value: &mut toml::Value, raw: &toml::Value) {
     match (value, raw) {
         (toml::Value::Table(value), toml::Value::Table(raw)) => {
             for (key, value) in value {
-                // Enum strings are represented by typed values on the wire.
+                // The wire format represents enum strings as typed values.
                 if !matches!(key.as_str(), "roles" | "state" | "role" | "strategy")
                     && let Some(raw) = raw.get(key)
                 {

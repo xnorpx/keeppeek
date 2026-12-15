@@ -111,7 +111,7 @@ pub struct ChannelFetchCache {
     /// Unix timestamp in seconds of the most recent remote check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked_unix_secs: Option<u64>,
-    /// Last remote channel observed so explicit channel switches are logged cleanly.
+    /// Last remote channel observed so explicit channel switches log clearly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_channel: Option<UpdateChannel>,
 }
@@ -151,7 +151,7 @@ pub struct ComponentSlotState {
     /// Currently promoted healthy slot identifier, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<SlotId>,
-    /// Last known-good slot identifier prior to the current active slot.
+    /// Last known-good slot identifier before the current active slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<SlotId>,
     /// Newly staged slot awaiting readiness and probation promotion.
@@ -188,7 +188,7 @@ pub struct PendingUpgrade {
     pub build_seq: u64,
     /// Storage schema revision declared in a signed manifest (defaults to 1 for local).
     pub storage_schema: u32,
-    /// Unix timestamp in seconds when the slot was staged.
+    /// Unix timestamp in seconds when staging occurred.
     pub staged_at_unix_secs: u64,
     /// Number of boot attempts recorded so far for this pending slot.
     pub boot_attempts: u32,
@@ -205,7 +205,7 @@ pub struct StageOptions {
     pub expected_channel: UpdateChannel,
     /// Host `<os>-<arch>` platform expected in the manifest.
     pub expected_platform: String,
-    /// Installed supervisor version used to enforce same-major in-place compatibility.
+    /// Installed supervisor version for same-major in-place compatibility checks.
     pub supervisor_version: ReleaseVersion,
     /// Whole-second Unix timestamp used for expiry validation.
     pub now_unix_secs: u64,
@@ -230,7 +230,7 @@ impl StageOptions {
     }
 }
 
-/// Policy controlling which slots a supervisor host is allowed to verify and launch.
+/// Policy controlling which slots a supervisor host can verify and launch.
 #[derive(Debug, Clone)]
 pub struct LaunchPolicy {
     /// Permits executing unsigned `local-*` developer slots (CLI `--allow-local` only).
@@ -260,7 +260,7 @@ impl Default for LaunchPolicy {
 /// Options for explicitly staging an unsigned `main` binary verified against a SHA-256 checksum.
 #[derive(Debug, Clone)]
 pub struct UnsignedMainStageOptions<'a> {
-    /// Supervised component being staged.
+    /// Supervised component to stage.
     pub component: ComponentKind,
     /// Package semantic version of the artifact.
     pub version: ReleaseVersion,
@@ -300,7 +300,7 @@ pub struct StageOutcome {
 /// Resolved executable launch plan prepared by [`SlotStore::prepare_launch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    /// Component being launched.
+    /// Component to launch.
     pub component: ComponentKind,
     /// Resolved executable path on disk.
     pub binary_path: PathBuf,
@@ -315,7 +315,7 @@ pub struct LaunchPlan {
 /// Outcome returned when rolling back a failed pending upgrade.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackOutcome {
-    /// Pending slot identifier that was quarantined.
+    /// Quarantined pending slot identifier.
     pub quarantined_slot: SlotId,
     /// Fallback active slot remaining after rollback, if any.
     pub fallback_active: Option<SlotId>,
@@ -337,7 +337,7 @@ pub enum SlotError {
         current_major: u32,
         candidate: ReleaseVersion,
     },
-    /// Target slot digest was previously quarantined after failing probation.
+    /// Target slot digest failed probation earlier and remains quarantined.
     SlotQuarantined(SlotId),
     /// Target release version is strictly lower than `release_floor`.
     ReleaseDowngradeRejected {
@@ -487,14 +487,11 @@ impl SlotStore {
             .join(component.current_binary_file_name())
     }
 
-    /// Loads `supervisor-state.json`, returning default empty state if absent.
-    ///
-    /// Does not create `root` on disk when the directory does not exist yet.
+    /// Loads `supervisor-state.json`, returning default empty state if absent without creating
+    /// `root`.
     ///
     /// # Errors
-    ///
-    /// Returns [`SlotError`] if the file is unreadable, oversized, malformed,
-    /// or uses an unsupported schema version.
+    /// Returns [`SlotError`] if the file is unreadable, oversized, malformed, or unsupported.
     pub fn load_state(&self) -> Result<SupervisorState, SlotError> {
         if !self.root.exists() {
             return Ok(SupervisorState::default());
@@ -506,7 +503,6 @@ impl SlotStore {
     /// Persists `state` atomically to `supervisor-state.json`.
     ///
     /// # Errors
-    ///
     /// Returns [`SlotError`] if serialization, syncing, or atomic rename fails.
     pub fn save_state(&self, state: &SupervisorState) -> Result<(), SlotError> {
         let _lock = StateFileLock::acquire(&self.root)?;
@@ -516,7 +512,6 @@ impl SlotStore {
     /// Updates remote channel ETag and check timestamp atomically in `supervisor-state.json`.
     ///
     /// # Errors
-    ///
     /// Returns [`SlotError`] if loading or persisting state fails.
     pub fn record_fetch_check(
         &self,
@@ -569,14 +564,14 @@ impl SlotStore {
         }
     }
 
-    /// Verifies a signed Manifest v2 and binary, copies it into a content-addressed slot, and marks it pending.
+    /// Verifies a signed Manifest v2 and binary, stages it into a content-addressed slot, and marks
+    /// it pending.
     ///
-    /// Same-digest staging is an idempotent no-op. Automatically runs bounded slot GC after staging.
+    /// Same-digest staging is an idempotent no-op. Runs bounded slot GC after staging.
     ///
     /// # Errors
-    ///
-    /// Returns [`SlotError`] on signature, channel, major-line, digest, expiry,
-    /// floor, quarantine, breaking-schema policy, or filesystem errors without mutating state.
+    /// Returns [`SlotError`] on signature, channel, major-line, digest, expiry, floor, quarantine,
+    /// breaking-schema policy, or filesystem errors without mutating state.
     pub fn stage_signed_binary(
         &self,
         manifest: &SignedReleaseManifest,
@@ -683,13 +678,12 @@ impl SlotStore {
 
     /// Stages an unsigned local developer build into a content-addressed `local-*` slot.
     ///
-    /// Copies the executable with bounded Windows sharing-violation retries, computes
-    /// SHA-256 on the staged copy, skips work idempotently when the identical digest
-    /// is already active or pending, never advances signed floors, and runs bounded GC.
+    /// Copies the binary with bounded Windows sharing-violation retries and hashes the copy.
+    /// Skips work when the digest already matches `active` or `pending`, never advances signed
+    /// floors, and runs bounded GC.
     ///
     /// # Errors
-    ///
-    /// Returns [`SlotError`] if reading/copying fails or if that exact digest is quarantined.
+    /// Returns [`SlotError`] if reading or copying fails, or if that exact digest is quarantined.
     pub fn stage_local_binary(
         &self,
         component: ComponentKind,
@@ -710,10 +704,10 @@ impl SlotStore {
         self.stage_unsigned_slot(source_binary, &spec)
     }
 
-    /// Stages an explicitly opted-in unsigned `main` binary verified against an expected SHA-256 hex digest.
+    /// Stages an explicitly opted-in unsigned `main` binary verified against an expected SHA-256
+    /// hex digest.
     ///
     /// # Errors
-    ///
     /// Returns [`SlotError`] on digest mismatch, quarantine, major-line mismatch, or I/O failure.
     pub fn stage_unsigned_main_binary(
         &self,
@@ -742,12 +736,12 @@ impl SlotStore {
         self.stage_unsigned_slot(source_binary, &spec)
     }
 
-    /// Selects the next binary to spawn, verifies its slot authenticity/digest under `policy`, and records pending attempts.
+    /// Selects the next binary to spawn, verifies its slot under `policy`, and records pending
+    /// attempts.
     ///
     /// # Errors
-    ///
-    /// Returns [`SlotError`] if no managed slot or fallback executable exists, or
-    /// if the active slot fails policy, signature, or digest verification.
+    /// Returns [`SlotError`] if no executable exists, or if the slot fails policy, signature, or
+    /// digest checks.
     pub fn prepare_launch(
         &self,
         component: ComponentKind,
@@ -786,12 +780,10 @@ impl SlotStore {
         Err(SlotError::NoExecutableAvailable(component))
     }
 
-    /// Promotes a healthy pending slot to `active` and advances the channel-specific floor.
-    ///
-    /// `local` slots never advance `release_floor` or `main_floor`.
+    /// Promotes a healthy pending slot to `active` and advances the channel floor (`local` never
+    /// advances signed floors).
     ///
     /// # Errors
-    ///
     /// Returns [`SlotError`] when loading or saving `supervisor-state.json` fails.
     pub fn commit_healthy(
         &self,
@@ -817,8 +809,8 @@ impl SlotStore {
             }
             slot.active = Some(pending.slot.clone());
             slot.pending = None;
-            // Only cryptographically signed slots may advance anti-rollback floors; unsigned
-            // `main` or `local` slots must never pin `main_floor` above CI's signed build_seq.
+            // Only signed slots advance anti-rollback floors so unsigned `main` or `local` slots
+            // never pin `main_floor` above CI's signed `build_seq`.
             let is_signed = self
                 .slot_dir(component, &pending.slot)
                 .join(MANIFEST_FILE_NAME)
@@ -835,7 +827,6 @@ impl SlotStore {
     /// Quarantines the current pending slot immediately and retains the active fallback.
     ///
     /// # Errors
-    ///
     /// Returns [`SlotError`] when loading or persisting state fails.
     pub fn rollback_failed_pending(
         &self,
@@ -856,12 +847,11 @@ impl SlotStore {
         }))
     }
 
-    /// Explicitly rolls `active` back to `previous` for `component` after verifying integrity under `policy`.
+    /// Rolls `active` back to `previous` for `component` after verifying integrity under `policy`.
     ///
     /// # Errors
-    ///
-    /// Returns [`SlotError::NoPreviousSlot`] when no previous slot exists
-    /// or [`SlotError`] when the previous slot fails policy or integrity checks.
+    /// Returns [`SlotError::NoPreviousSlot`] when no previous slot exists, or [`SlotError`] when
+    /// the previous slot fails policy or integrity checks.
     pub fn manual_rollback(
         &self,
         component: ComponentKind,
@@ -1119,7 +1109,7 @@ impl SlotStore {
         if unreferenced.len() <= MAX_RETAINED_UNREFERENCED_SLOTS {
             return;
         }
-        // Sort newest first so we preserve the most recent N unreferenced slots and remove older ones.
+        // Sort newest first to keep the latest N unreferenced slots and delete older ones.
         unreferenced.sort_by_key(|item| std::cmp::Reverse(item.0));
         for (_, path) in unreferenced
             .into_iter()
@@ -1535,7 +1525,7 @@ fn open_source_read_only(source: &Path) -> std::io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // Omit FILE_SHARE_WRITE so we wait cleanly if a linker is still writing target/*.exe.
+        // Omit FILE_SHARE_WRITE to wait cleanly if a linker is still writing target/*.exe.
         const FILE_SHARE_READ_ONLY: u32 = 0x0000_0001;
         options.share_mode(FILE_SHARE_READ_ONLY);
     }

@@ -326,7 +326,7 @@ export function commonFiltersToExpression(
 	return { op: 'and', children };
 }
 
-/** Convert an AST back into common filters only when semantics can be preserved exactly. */
+/** Converts an AST back into common filters only when semantics match exactly. */
 export function expressionToCommonFilters(
 	node: EventExpressionNode | null,
 	base: EventBrowserFilters
@@ -421,7 +421,7 @@ function isUnreviewedNode(node: EventExpressionNode | null): boolean {
 	return states[0] === 'dismissed' && states[1] === 'reviewed';
 }
 
-/** Encode a bounded version 1 expression for URL state; returns null when over the URL byte cap. */
+/** Encodes a bounded version 1 expression for URL state. Returns null when over the URL byte cap. */
 export function encodeExpressionUrlParam(node: EventExpressionNode): string | null {
 	const json = JSON.stringify({ v: EVENT_EXPRESSION_VERSION, expr: node });
 	const bytes = encoder.encode(json);

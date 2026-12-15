@@ -38,7 +38,7 @@ impl AudioCodec {
         }
     }
 
-    /// Returns the supported sample rate; unknown codecs have no inferred rate.
+    /// Returns the supported sample rate, or `None` for unknown codecs.
     pub const fn sample_rate_hz(&self) -> Option<u32> {
         match self {
             Self::G711Alaw | Self::G711Ulaw => Some(8000),
@@ -190,7 +190,7 @@ impl AudioChannel {
     pub const fn speaker_volume(&self) -> Option<u32> {
         self.speaker_volume
     }
-    /// Returns explicit associated video input channels; an empty list is not an inferred mapping.
+    /// Returns explicit associated video input channels without inferring defaults when empty.
     pub fn video_inputs(&self) -> &[u32] {
         &self.video_inputs
     }
@@ -210,7 +210,7 @@ impl AudioChannel {
         ))
     }
 
-    /// Creates an explicit session-close operation; it never sends it automatically.
+    /// Creates an explicit session-close request without sending it.
     ///
     /// # Errors
     /// Returns request validation errors.

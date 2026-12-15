@@ -18,11 +18,11 @@ struct Nonce {
     count: u32,
 }
 
-/// A bounded MD5 Digest verifier for one configured callback sender.
+/// Bounded MD5 Digest verifier for one configured callback sender.
 ///
-/// The caller supplies unpredictable nonces and monotonic time. Only qop=auth
-/// is accepted so authentication can finish before reading an upload body.
-/// Digest does not encrypt the callback; use verified HTTPS or an isolated LAN.
+/// The caller supplies unpredictable nonces and monotonic time.
+/// Accepts only `qop=auth` so authentication finishes before reading an upload body.
+/// Digest does not encrypt callbacks. Use verified HTTPS or an isolated LAN.
 pub struct CallbackAuth {
     credentials: Credentials,
     nonces: BTreeMap<String, Nonce>,

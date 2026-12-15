@@ -1,7 +1,4 @@
-//! Alarm & detection commands.
-//!
-//! Provides builders and parsers for motion alarm, motion detection config,
-//! RF alarm, PIR, AI config/alarm, audio task, and unsolicited alarm events.
+//! Alarm and detection commands and response parsers.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::{ArrayString, ArrayVec};
@@ -9,65 +6,40 @@ use arrayvec::{ArrayString, ArrayVec};
 const ALARM_EVENT_CAP: usize = 16;
 const EVENT_VALUE_CAP: usize = 64;
 
-/// Alarm command (client → camera).
 #[derive(Debug, Clone, Copy)]
 pub enum AlarmCommand {
-    /// Enable motion alarm push notifications (ID 31).
     StartMotionAlarm { channel: u8 },
-    /// Read motion detection config (ID 46).
     GetMotionDetect { channel: u8 },
-    /// Write motion detection config (ID 47).
     SetMotionDetect(MotionDetectConfig),
-    /// Read RF alarm info (ID 133).
     GetRfAlarm { channel: u8 },
-    /// Write RF alarm config (ID 204).
     SetRfAlarmCfg(RfAlarmConfig),
-    /// Read PIR sensor config (ID 212).
     GetPir { channel: u8 },
-    /// Write PIR sensor config (ID 213).
     SetPir(PirConfig),
-    /// Read AI detection config (ID 299).
     GetAiCfg { channel: u8 },
-    /// Read AI alarm config (ID 342).
     GetAiAlarm { channel: u8 },
-    /// Write AI alarm config (ID 343).
     SetAiAlarm(AiAlarmConfig),
-    /// Read audio task config (ID 232).
     GetAudioTask { channel: u8 },
 }
 
-/// Alarm event (camera → client).
 #[derive(Debug, Clone)]
 pub enum AlertEvent {
-    /// Ack for StartMotionAlarm.
     MotionAlarmStarted,
-    /// Unsolicited alarm event push from camera (ID 33).
+    /// Unsolicited alarm push from the camera (command 33).
     AlarmEventList(Box<AlarmEventList>),
-    /// Motion detection config response.
     MotionDetect(MotionDetectConfig),
-    /// Ack for SetMotionDetect.
     MotionDetectAck,
-    /// RF alarm info response.
     RfAlarm(RfAlarmConfig),
-    /// Ack for SetRfAlarmCfg.
     RfAlarmCfgAck,
-    /// PIR config response.
     Pir(PirConfig),
-    /// Ack for SetPir.
     PirAck,
-    /// AI detection config response.
     AiCfg(AiCfgData),
-    /// AI alarm config response.
     AiAlarm(AiAlarmConfig),
-    /// Ack for SetAiAlarm.
     AiAlarmAck,
-    /// Audio task config response.
     AudioTask(AudioTaskData),
-    /// Unsolicited auto-tracking coordinate push from camera (ID 723).
+    /// Unsolicited auto-tracking coordinate push from the camera (command 723).
     CoordinateInfo(CoordinateData),
 }
 
-/// Motion detection configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct MotionDetectConfig {
     pub channel: u8,
@@ -75,14 +47,12 @@ pub struct MotionDetectConfig {
     pub sensitivity: u32,
 }
 
-/// RF alarm configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct RfAlarmConfig {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// PIR sensor configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct PirConfig {
     pub channel: u8,
@@ -90,7 +60,6 @@ pub struct PirConfig {
     pub sensitivity: u32,
 }
 
-/// AI detection config (tracking settings).
 #[derive(Debug, Clone, Copy)]
 pub struct AiCfgData {
     pub channel: u8,
@@ -98,7 +67,6 @@ pub struct AiCfgData {
     pub sensitivity: u32,
 }
 
-/// AI alarm configuration (per-object-type enable flags).
 #[derive(Debug, Clone, Copy)]
 pub struct AiAlarmConfig {
     pub channel: u8,
@@ -109,22 +77,20 @@ pub struct AiAlarmConfig {
     pub package: bool,
 }
 
-/// Alarm events from one unsolicited push (ID 33).
 #[derive(Debug, Clone, Default)]
 pub struct AlarmEventList {
-    /// Events represented in camera payload order.
+    /// Events in camera payload order.
     pub events: ArrayVec<AlarmEventData, ALARM_EVENT_CAP>,
 }
 
-/// One camera alarm event from an unsolicited push (ID 33).
 #[derive(Debug, Clone, Default)]
 pub struct AlarmEventData {
     pub channel: u8,
-    /// Camera-reported alarm category in legacy payloads.
+    /// Alarm category reported in legacy payloads.
     pub alarm_type: ArrayString<EVENT_VALUE_CAP>,
-    /// Camera-reported motion status, typically `MD` or `none`.
+    /// Motion status string, typically `MD` or `none`.
     pub status: ArrayString<EVENT_VALUE_CAP>,
-    /// Camera-reported AI types, typically `people`, `vehicle`, or `none`.
+    /// Comma-separated AI labels, typically `people`, `vehicle`, or `none`.
     pub ai_types: ArrayString<EVENT_VALUE_CAP>,
     pub recording: Option<bool>,
     pub timestamp: Option<u64>,
@@ -147,14 +113,12 @@ fn has_active_alarm_value(value: &str) -> bool {
     })
 }
 
-/// Audio task configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioTaskData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// Auto-tracking coordinate push data (ID 723).
 #[derive(Debug, Clone, Copy)]
 pub struct CoordinateData {
     pub channel: u8,
@@ -179,7 +143,6 @@ pub enum AlarmResponseKind {
     CoordinateInfo,
 }
 
-/// Classify an incoming msg_id as an alarm response.
 pub const fn classify_response(msg_id: u32) -> Option<AlarmResponseKind> {
     match msg_id {
         crate::COMMAND_START_MOTION_ALARM => Some(AlarmResponseKind::MotionAlarmStarted),

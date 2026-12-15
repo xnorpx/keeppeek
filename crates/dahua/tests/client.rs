@@ -255,7 +255,7 @@ fn open_speaker_handles_long_digest_headers_and_finish_stream_succeeds_after_can
     );
 
     let server = std::thread::spawn(move || {
-        // 1. Probe: 401 Digest challenge with long nonce + opaque
+        // Probe: 401 Digest challenge with long nonce and opaque.
         let (mut s1, _) = listener.accept().unwrap();
         let mut buf = [0_u8; 4096];
         let _ = s1.read(&mut buf).unwrap();
@@ -266,7 +266,7 @@ fn open_speaker_handles_long_digest_headers_and_finish_stream_succeeds_after_can
         .unwrap();
         drop(s1);
 
-        // 2. Authenticated probe retry: 200 OK getCollect
+        // Authenticated probe retry: 200 OK getCollect.
         let (mut s2, _) = listener.accept().unwrap();
         let _ = s2.read(&mut buf).unwrap();
         let body = "collect=1\r\ntable.AudioOutput[0].Support=true\r\ntable.AudioOutput[0].Compression=G.711A\r\ntable.AudioOutput[0].Frequency=8000\r\n";
@@ -279,7 +279,7 @@ fn open_speaker_handles_long_digest_headers_and_finish_stream_succeeds_after_can
         .unwrap();
         drop(s2);
 
-        // 3. Long postAudio request head + chunked frame + close terminator under cancellation
+        // Long postAudio request head, chunked frame, and close terminator under cancellation.
         let (mut s3, _) = listener.accept().unwrap();
         s3.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let mut captured = Vec::new();

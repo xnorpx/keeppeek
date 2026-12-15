@@ -254,7 +254,7 @@ impl OwnedFile {
         Ok(digest)
     }
 
-    /// Applies a committed recovery plan, including a retry after the tail was removed.
+    /// Applies a committed recovery plan, including retries after tail truncation.
     pub(crate) fn retain_verified_prefix(
         &mut self,
         bytes: u64,
@@ -285,7 +285,7 @@ impl OwnedFile {
     }
 
     /// Publishes staged media under a new UUID name without replacing another entry.
-    /// The writable handle closes on success and failure; errors never trigger file deletion.
+    /// Closes the writable handle on success or failure without deleting files on error.
     ///
     /// # Errors
     /// Rejects read-only handles, conflicting names, changed roots, or failed synchronization.
@@ -340,7 +340,7 @@ impl OwnedFile {
         Ok((bytes, self.identity.clone()))
     }
 
-    /// Borrows the pinned handle; the caller must reserve capacity before writing.
+    /// Borrows the pinned handle. The caller must reserve capacity before writing.
     pub const fn file_mut(&mut self) -> &mut File {
         &mut self.file
     }
@@ -412,8 +412,8 @@ impl OwnedFile {
         #[cfg(target_os = "linux")]
         {
             use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
-            // Verity rejects writable descriptors. Immutable additionally protects the
-            // verified name against rename and unlink while the archive is retired.
+            // Verity rejects writable descriptors. Immutable also protects the verified name
+            // against rename and unlink during archive retirement.
             let sealed = statx(&self.file, "", AtFlags::EMPTY_PATH, StatxFlags::empty()).is_ok_and(
                 |status| {
                     (status.stx_attributes & status.stx_attributes_mask)

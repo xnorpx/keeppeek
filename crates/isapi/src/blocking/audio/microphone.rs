@@ -93,9 +93,9 @@ impl Microphone {
     /// Reads up to 1600 encoded samples, or returns zero after a clean stream end.
     ///
     /// # Errors
-    /// Returns cancellation, a two-second idle timeout, a session-lifetime timeout,
-    /// exhausted byte budgets and malformed or truncated HTTP bodies. Any failure
-    /// closes the reader; callers must not retry partial media on a new connection.
+    /// Returns cancellation, a 2-second idle timeout, a session timeout, byte-budget exhaustion,
+    /// or truncated HTTP bodies.
+    /// Any failure closes the reader. Never retry partial media on a new connection.
     pub fn read(&mut self, output: &mut [u8]) -> Result<usize, Error> {
         let result = self.read_inner(output);
         if result.is_err() || matches!(result, Ok(0)) && !output.is_empty() {

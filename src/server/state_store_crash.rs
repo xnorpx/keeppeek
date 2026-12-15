@@ -1,13 +1,13 @@
-//! Actual-process crash/restart coverage for the durable state store.
+//! Process crash and restart tests for the durable state store.
 //!
-//! The test re-executes its own test binary as a child process that commits
-//! against the production [`super::state_store_durable::DurableStore`]. The
-//! parent kills the child mid-commit loop ([`std::process::Child::kill`] runs
-//! no destructors and flushes nothing, the portable equivalent of SIGKILL),
-//! then a fresh verify child plus an in-process reopen assert that every
-//! acknowledged commit survived verbatim, no partial values or counters
-//! remain, overdue leases purged on open, and the restored revision serves a
-//! fresh snapshot plus compare-and-set.
+//! Each test spawns this binary as a child that commits to
+//! [`super::state_store_durable::DurableStore`]. The parent terminates the child mid-loop with
+//! [`std::process::Child::kill`], which runs no destructors and flushes nothing, like `SIGKILL`.
+//!
+//! A verification child and an in-process reopen check the recovered store:
+//! - Every acknowledged commit survives verbatim with no partial values or counters.
+//! - Overdue leases purge on open.
+//! - The restored revision serves fresh snapshots and compare-and-set updates.
 
 #[cfg(test)]
 mod tests {

@@ -560,7 +560,7 @@ class KeepPeekClient:
         await self._peer.setLocalDescription(offer)
         answer = await self._create_session(self._peer.localDescription)
         await self._peer.setRemoteDescription(answer)
-        # Hook the video receiver before subscribing so initial keyframe packets are not missed.
+        # Hook the video receiver before subscribing so it catches initial keyframe packets.
         self._install_rtp_receiver(self._video_transceiver.mid, None)
         await self._wait_for(self._control_open, "control data channel")
         await self._wait_for(self._reliable_open, "reliable data channel")
@@ -1010,7 +1010,7 @@ class KeepPeekClient:
     async def _request(self, request: pb.Request) -> pb.Response:
         if self._lost.is_set() or self._control.readyState != "open":
             raise SessionLostError("KeepPeek control channel is unavailable")
-        # Client requests use odd IDs; server-originated control requests use even IDs.
+        # Client requests use odd IDs. Server-originated control requests use even IDs.
         request_id = self._next_request_id
         self._next_request_id += 2
         request.request_id = request_id

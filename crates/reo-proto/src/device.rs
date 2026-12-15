@@ -1,8 +1,4 @@
-//! Device & system query/config commands.
-//!
-//! Provides builders and parsers for firmware details, capability support,
-//! capability details, system settings, time configuration, reboot, account
-//! directories, and firmware file information.
+//! Device and system query and configuration commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
@@ -11,33 +7,22 @@ use std::collections::BTreeMap;
 const NAME_CAP: usize = 64;
 const DETAIL_CAP: usize = 128;
 
-/// Upper bound on capability entries parsed from a `<Support>` response.
+/// Maximum capability entries parsed from a `<Support>` response.
 pub const MAX_SUPPORT_ENTRIES: usize = 512;
 
-/// Device command (client → camera).
 #[derive(Debug, Clone, Copy)]
 pub enum DeviceCommand {
-    /// Query firmware version and device info (ID 80).
     GetFirmwareDetails,
-    /// Query full Baichuan capability flags (ID 199).
     GetSupport,
-    /// Query ability support flags (ID 58).
     GetAbilitySupport,
-    /// Query detailed ability info for a channel (ID 151).
     GetCapabilityDetails { channel: u8 },
-    /// Query system general (time, timezone, language) (ID 104).
     GetSystemSettings,
-    /// Set system clock (ID 287).
     SetTimeCfg(TimeCfg),
-    /// Reboot the camera (ID 23).
     Reboot,
-    /// Query user list (ID 59).
     GetAccountDirectory,
-    /// Query config/firmware file info (ID 67).
     GetConfigFileInfo,
 }
 
-/// Device event (camera → client).
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum DeviceEvent {
@@ -52,7 +37,6 @@ pub enum DeviceEvent {
     ConfigFileInfo(ConfigFileInfo),
 }
 
-/// Version / device info parsed from response to ID 80.
 #[derive(Debug, Clone)]
 pub struct FirmwareDetails {
     pub model: ArrayString<NAME_CAP>,
@@ -66,13 +50,11 @@ pub struct FirmwareDetails {
     pub detail: ArrayString<DETAIL_CAP>,
 }
 
-/// Full capability flags parsed from response to ID 199 (`<Support>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportCapabilities {
     pub capabilities: BTreeMap<String, String>,
 }
 
-/// Ability support flags from response to ID 58.
 #[derive(Debug, Clone, Copy)]
 pub struct AbilitySupport {
     pub support_ptz: bool,
@@ -83,7 +65,6 @@ pub struct AbilitySupport {
     pub support_cloud: bool,
 }
 
-/// Ability info from response to ID 151.
 #[derive(Debug, Clone, Copy)]
 pub struct CapabilityDetails {
     pub channel: u8,
@@ -93,7 +74,6 @@ pub struct CapabilityDetails {
     pub ptz_supported: bool,
 }
 
-/// System general settings from response to ID 104.
 #[derive(Debug, Clone)]
 pub struct SystemSettings {
     pub timezone: i32,
@@ -107,7 +87,6 @@ pub struct SystemSettings {
     pub language: ArrayString<NAME_CAP>,
 }
 
-/// Time config for SetTimeCfg (ID 287).
 #[derive(Debug, Clone, Copy)]
 pub struct TimeCfg {
     pub year: u32,
@@ -118,19 +97,16 @@ pub struct TimeCfg {
     pub second: u32,
 }
 
-/// User list from response to ID 59.
 #[derive(Debug, Clone)]
 pub struct AccountDirectory {
     pub user_count: u32,
 }
 
-/// Config file info from response to ID 67.
 #[derive(Debug, Clone)]
 pub struct ConfigFileInfo {
     pub firmware_version: ArrayString<NAME_CAP>,
 }
 
-/// Internal response discriminant (stored in EventKind, parsed lazily).
 #[derive(Debug, Clone, Copy)]
 pub enum DeviceResponseKind {
     FirmwareDetails,
@@ -144,7 +120,6 @@ pub enum DeviceResponseKind {
     ConfigFileInfo,
 }
 
-/// Classify an incoming msg_id as a device response.
 pub const fn classify_response(msg_id: u32) -> Option<DeviceResponseKind> {
     match msg_id {
         crate::COMMAND_FIRMWARE_DETAILS => Some(DeviceResponseKind::FirmwareDetails),
@@ -160,8 +135,6 @@ pub const fn classify_response(msg_id: u32) -> Option<DeviceResponseKind> {
     }
 }
 
-/// Build the wire header + XML body for a device command.
-/// Returns (header, xml_bytes_written).
 pub fn build_request(
     cmd: &DeviceCommand,
     buf: &mut [u8],
@@ -234,7 +207,6 @@ pub fn build_request(
     }
 }
 
-/// Parse a device response body into a DeviceEvent.
 pub fn parse_response(kind: DeviceResponseKind, body: &[u8]) -> Result<DeviceEvent, BcError> {
     match kind {
         DeviceResponseKind::FirmwareDetails => {

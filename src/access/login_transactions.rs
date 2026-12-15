@@ -149,7 +149,8 @@ impl Transactions {
             "invalid login state"
         );
         let digest: [u8; 32] = Sha256::digest(state.as_bytes()).into();
-        // Consume before checking bindings so a failed callback cannot be retried.
+        // Consume the transaction before checking bindings so callers cannot retry a failed
+        // callback.
         let transaction = self
             .pending
             .remove(&digest)

@@ -83,7 +83,6 @@ export type SaveEventSearchOptions = {
 	expressionVersion?: number;
 };
 
-/** Encode an EventAdvancedSearch protobuf clause. */
 export function buildAdvancedSearchProto(options: EventAdvancedSearchOptions) {
 	return create(EventAdvancedSearchSchema, {
 		expressionVersion: options.expressionVersion ?? EVENT_EXPRESSION_VERSION,
@@ -102,7 +101,6 @@ export function buildAdvancedSearchProto(options: EventAdvancedSearchOptions) {
 	});
 }
 
-/** Decode semantic provenance summary from EventSearchQueryEnd. */
 export function decodeSemanticSummary(
 	summary: ProtoEventSearchSemanticSummary | undefined
 ): EventSemanticSummary | undefined {
@@ -123,7 +121,7 @@ export function decodeSemanticSummary(
 	};
 }
 
-/** Decode Administrator-only planner diagnostics from EventSearchQueryEnd. */
+/** Decodes Administrator-only planner diagnostics from EventSearchQueryEnd. */
 export function decodePlannerDiagnostics(
 	diagnostics: ProtoEventSearchPlannerDiagnostics | undefined
 ): EventPlannerDiagnostics | undefined {
@@ -136,7 +134,6 @@ export function decodePlannerDiagnostics(
 	};
 }
 
-/** Build a ListSavedEventSearches command. */
 export function buildListSavedSearchesCommand(localWorkspaceId: string) {
 	return create(EventSearchCommandSchema, {
 		action: {
@@ -146,7 +143,6 @@ export function buildListSavedSearchesCommand(localWorkspaceId: string) {
 	});
 }
 
-/** Build a SaveEventSearch command. */
 export function buildSaveEventSearchCommand(
 	localWorkspaceId: string,
 	options: SaveEventSearchOptions
@@ -166,7 +162,6 @@ export function buildSaveEventSearchCommand(
 	});
 }
 
-/** Build a DeleteSavedEventSearch command. */
 export function buildDeleteSavedSearchCommand(
 	localWorkspaceId: string,
 	searchId: string,
@@ -184,7 +179,6 @@ export function buildDeleteSavedSearchCommand(
 	});
 }
 
-/** Decode a protobuf SavedEventSearchRecord into client state. */
 export function decodeSavedEventSearch(record: ProtoSavedEventSearchRecord): SavedEventSearch {
 	return {
 		searchId: record.searchId,

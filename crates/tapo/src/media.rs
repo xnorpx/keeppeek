@@ -282,7 +282,7 @@ impl MediaClient {
 
     /// Starts a backchannel-only AEC talkback session without opening a preview stream.
     ///
-    /// Consumes `self` so the connection cannot simultaneously be used for live preview.
+    /// Consumes `self` so callers cannot share the connection with live preview.
     ///
     /// # Errors
     /// Returns [`ErrorKind::TalkbackBusy`] when the camera audio slot is occupied, or
@@ -452,8 +452,8 @@ impl MediaClient {
         if part.body.is_empty() {
             return Ok(Vec::new());
         }
-        // Some Tapo firmwares set X-If-Encrypt: 1 on the HTTP 200 /stream response rather than
-        // repeating it on each media part while still sending plaintext JSON control replies.
+        // Some Tapo firmwares set X-If-Encrypt: 1 only on the HTTP 200 /stream response.
+        // They omit it on media parts while still sending plaintext JSON control replies.
         let encrypted = part.encrypted
             || (self.stream_encrypted
                 && (part.content_type != "application/json"

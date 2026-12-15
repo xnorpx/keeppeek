@@ -1,8 +1,8 @@
 //! Configuration for optional bounded Keeppeek Service mobile push signaling.
 //!
 //! Settings live under `[cloud_notifications]` in `config.toml` and default to off.
-//! Signing keys and bearer relay tokens remain `{secret:KEY}` references in configuration and are
-//! resolved only when authenticating an outbound signal.
+//! Keep signing keys and bearer relay tokens as `{secret:KEY}` references in configuration.
+//! KeepPeek resolves them only when authenticating an outbound signal.
 
 use std::fmt;
 

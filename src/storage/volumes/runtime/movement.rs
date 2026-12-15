@@ -17,7 +17,7 @@ impl Manager {
     ///
     /// # Errors
     /// Rejects changed intent, unsafe files, cancellation, expired work, or failed publication.
-    /// Interrupted work requires journal recovery; this entry point starts only reserved jobs.
+    /// Interrupted work requires journal recovery. This entry point starts only reserved jobs.
     pub(super) fn copy_move(
         &self,
         job_id: &str,

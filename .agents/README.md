@@ -8,6 +8,9 @@ All repository and bundled KeepPeek agent skills live in one directory: `.agents
   policy).
 - `ponytail`: Minimal-diff, stdlib-first, YAGNI discipline (vendored from
   [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), MIT).
+- `asd-ste100`: Simplified Technical English discipline for documentation, user-facing messages, and
+  code comments (adapted from
+  [danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill), MIT).
 
 ## KeepPeek operational and repository skills
 

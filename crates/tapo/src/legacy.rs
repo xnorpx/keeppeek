@@ -24,7 +24,7 @@ pub enum LoginStep1Outcome {
     NeedDigestPasswd {
         /// Second-step login JSON payload to transmit.
         request: Value,
-        /// Server nonce used to derive session keys after step 2 succeeds.
+        /// Server nonce for deriving session keys after step 2 succeeds.
         device_nonce: String,
         /// Password digest algorithm proven by `device_confirm`.
         algorithm: HashAlgorithm,
@@ -107,7 +107,7 @@ impl LegacySession {
     ///
     /// # Errors
     /// Returns [`ErrorKind::LimitExceeded`] if the serialized body exceeds [`JSON_BODY_MAX`],
-    /// or [`ErrorKind::SessionExpired`] if sequence numbers are exhausted.
+    /// or [`ErrorKind::SessionExpired`] when sequence numbers would wrap.
     pub fn prepare_request(
         &mut self,
         inner: &Value,

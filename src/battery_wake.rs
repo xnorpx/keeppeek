@@ -45,9 +45,8 @@ pub(crate) struct BatteryWakeHealth {
 impl BatteryWakeHandle {
     /// Requests a local wake burst before direct BCUDP discovery.
     ///
-    /// Returns `Ok(true)` when the local server found a registered camera,
-    /// `Ok(false)` when the camera is unavailable, and an error for local I/O
-    /// or malformed wake replies.
+    /// Returns `Ok(true)` when the local server finds a registered camera, or `Ok(false)` when
+    /// the camera is unavailable. Returns an error on local I/O or malformed wake replies.
     pub fn request_wake(
         &self,
         socket: &UdpSocket,
@@ -197,7 +196,7 @@ impl BatteryWakeService {
         self.handle.clone()
     }
 
-    /// Waits for the listener workers after shared shutdown is requested.
+    /// Waits for the listener workers after shared shutdown starts.
     pub fn join(self) {
         for worker in self.workers {
             if worker.join().is_err() {

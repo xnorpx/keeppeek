@@ -94,9 +94,9 @@ pub struct ReproCameraInfo {
     pub name: Option<String>,
     /// Primary camera protocol captured in this fixture.
     pub protocol: ReproProtocol,
-    /// Whether network addresses were anonymized before export.
+    /// True when export anonymized network addresses.
     pub anonymized: bool,
-    /// Whether credentials were stripped before export.
+    /// True when export stripped credentials.
     pub credentials_stripped: bool,
     /// Host or IP recorded in the exported fixture.
     pub base_host: String,
@@ -237,7 +237,7 @@ impl CameraReproFixture {
     /// Loads and validates a fixture JSON file with a strict 32 MiB cap.
     ///
     /// # Errors
-    /// Returns an error when the file cannot be read, exceeds 32 MiB, or fails validation.
+    /// Returns an error when reading fails, the file exceeds 32 MiB, or validation fails.
     pub fn from_file(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
         let meta = std::fs::metadata(path)
@@ -352,7 +352,7 @@ impl CameraReproFixture {
     /// Validates schema version, bounds, and payload encodings.
     ///
     /// # Errors
-    /// Returns an error when any invariant or safety bound is violated.
+    /// Returns an error when any invariant or safety bound fails.
     pub fn validate(&self) -> anyhow::Result<()> {
         ensure!(
             self.schema_version == REPRO_SCHEMA_VERSION,
@@ -405,7 +405,7 @@ pub struct RecordedRequest {
 /// Startup options for [`ReplayCameraServer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayServerOptions {
-    /// Preferred bind socket address; port `0` assigns ephemeral ports per active protocol.
+    /// Preferred bind socket address. Port `0` assigns an ephemeral port per active protocol.
     pub bind_addr: SocketAddr,
     /// Repeats scripted exchanges, RTP packets, and Baichuan frames across requests.
     pub loop_replay: bool,

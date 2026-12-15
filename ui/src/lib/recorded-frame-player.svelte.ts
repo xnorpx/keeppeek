@@ -62,8 +62,8 @@ function pausedSourceReady(video: HTMLVideoElement, cursor: Cursor, retained: Re
 	});
 }
 
-// Reading currentTime only identifies the requested seek position. The compositor identifies
-// the stored picture actually drawn, which can differ from that position for B pictures.
+// Reading currentTime only identifies the requested seek position. The compositor reports
+// the drawn picture, which can differ from that position for B pictures.
 function probePausedPicture(
 	video: HTMLVideoElement,
 	url: string,
@@ -449,7 +449,7 @@ export class RecordedFramePlayer {
 				deadline
 			);
 			if (displayed && current() && video.paused) {
-				// Keep ownership of the canvas until the verified video has had a chance to paint.
+				// Keep ownership of the canvas until the verified video paints or the deadline passes.
 				this.revealingPicture = true;
 				const painted = await waitForPausedPaint(controller.signal, deadline);
 				if (painted && current() && video.paused && (!retained || retained.verified())) {

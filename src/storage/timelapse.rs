@@ -200,7 +200,7 @@ pub struct TimelapsePlanPage {
 }
 
 impl TimelapsePlan {
-    /// Returns true if any requested interval could not be resolved to a valid sample.
+    /// Returns true if any requested interval failed to resolve to a valid sample.
     pub const fn has_gaps(&self) -> bool {
         self.estimate.gap_count > 0
     }

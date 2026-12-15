@@ -195,7 +195,7 @@
 	let reportedVideoSize = '';
 	let mounted = false;
 	let audioPlaySequence = 0;
-	// The compositor discards every frame while the tab is hidden; those are not render drops.
+	// The compositor discards every frame while the tab is hidden. Those are not render drops.
 	let renderDropsNeedRebaseline = false;
 	let status = $derived(track?.status ?? 'connecting');
 	let freshnessVisible = $derived(
@@ -689,8 +689,8 @@
 			} else if (dropBaseline.source !== dropSource) {
 				dropBaseline = { source: dropSource, rtcFramesDropped, renderFramesDropped };
 			}
-			// Frames discarded while the tab was hidden were never composited, so they
-			// are not evidence of a rendering problem.
+			// The compositor never draws frames discarded while hidden, so they do not indicate a
+			// rendering problem.
 			if (renderDropsNeedRebaseline) {
 				dropBaseline.renderFramesDropped = renderFramesDropped;
 				renderDropsNeedRebaseline = false;

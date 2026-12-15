@@ -1,15 +1,8 @@
-//! Phase 6 integration tests: Device & system queries.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use reo_proto::{device::*, magic::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -37,8 +30,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     result
 }
 
-// ── Test: GetFirmwareDetails command → TcpSend ──────────────────────
-
 #[test]
 fn test_device_get_version_info_command() {
     let now = Instant::now();
@@ -62,8 +53,6 @@ fn test_device_get_version_info_command() {
     assert!(body_str.contains("<VersionInfo"));
     assert!(body_str.contains("version=\"1.1\""));
 }
-
-// ── Test: FirmwareDetails response → Event::Device ──────────────────
 
 #[test]
 fn test_device_version_info_response() {
@@ -104,8 +93,6 @@ fn test_device_version_info_response() {
     }
 }
 
-// ── Test: GetAbilitySupport round-trip ──────────────────────────────
-
 #[test]
 fn test_device_ability_support_round_trip() {
     let now = Instant::now();
@@ -122,7 +109,6 @@ fn test_device_ability_support_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_ABILITY_SUPPORT);
 
-    // Feed response
     let xml = b"<body>\
         <AbilitySupport version=\"1.1\">\
             <supportPtz>1</supportPtz>\
@@ -153,8 +139,6 @@ fn test_device_ability_support_round_trip() {
         other => panic!("expected AbilitySupport, got {other:?}"),
     }
 }
-
-// ── Test: SetTimeCfg command ─────────────────────────────────────────
 
 #[test]
 fn test_device_set_time_cfg() {
@@ -187,8 +171,6 @@ fn test_device_set_time_cfg() {
     assert!(body_str.contains("<month>2</month>"));
 }
 
-// ── Test: Reboot command ─────────────────────────────────────────────
-
 #[test]
 fn test_device_reboot_command_and_ack() {
     let now = Instant::now();
@@ -203,7 +185,6 @@ fn test_device_reboot_command_and_ack() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_REBOOT);
 
-    // Feed ack
     let xml = b"<body><Reboot version=\"1.1\"></Reboot></body>";
     let resp = make_wire_message(
         COMMAND_REBOOT,
@@ -219,8 +200,6 @@ fn test_device_reboot_command_and_ack() {
         other => panic!("expected RebootAck, got {other:?}"),
     }
 }
-
-// ── Test: SystemSettings response ───────────────────────────────────
 
 #[test]
 fn test_device_system_general_response() {
@@ -261,8 +240,6 @@ fn test_device_system_general_response() {
     }
 }
 
-// ── Test: Device commands wrong role ────────────────────────────────
-
 #[test]
 fn test_device_commands_wrong_role() {
     let now = Instant::now();
@@ -273,8 +250,6 @@ fn test_device_commands_wrong_role() {
     )));
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
-
-// ── Test: GetCapabilityDetails with channel ─────────────────────────
 
 #[test]
 fn test_device_get_ability_info() {
@@ -296,7 +271,6 @@ fn test_device_get_ability_info() {
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<channelId>1</channelId>"));
 
-    // Feed response
     let xml = b"<body>\
         <AbilityInfo version=\"1.1\">\
             <channelId>1</channelId>\

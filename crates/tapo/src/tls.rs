@@ -18,8 +18,8 @@ use crate::error::{Error, ErrorKind};
 
 /// Explicit server-certificate trust policy for Tapo HTTPS endpoints.
 ///
-/// Certificate verification is never disabled silently; callers must opt into
-/// fingerprint pinning or local-LAN trust explicitly.
+/// Never disables certificate verification silently. Callers must opt into fingerprint pinning or
+/// local-LAN trust explicitly.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum TlsPolicy {
     /// Verify the certificate chain and hostname against bundled Mozilla WebPKI roots.

@@ -1,21 +1,14 @@
 //! Settings-backed state-store namespace adapter (*#39* slice 2b).
 //!
-//! A registered adapter namespace stores its documents and namespace revision
-//! together in one `config.toml` section. The file is the sole durable
-//! authority: the in-memory registry and the runtime database never duplicate
-//! adapter documents or counters.
+//! Each adapter namespace stores its documents and revision in one `config.toml` section.
+//! The file is the sole durable authority. The registry and runtime database never duplicate
+//! adapter documents or revisions.
 //!
-//! Lock rule: adapter commands hold the shared `config_update` lock and never
-//! the registry lock, while generic registry commands hold the registry lock
-//! and never `config_update`. The two paths are disjoint, so no lock order
-//! can invert and no live parallel writer can interleave a section update.
-//! Every mutation reloads the current table under that lock, validates the
-//! complete candidate, and replaces the file with the existing atomic writer,
-//! so a crash leaves the previous complete section or the new complete
-//! section behind, never a mix.
+//! Lock rule: adapter commands hold only `config_update`, and registry commands hold only the
+//! registry lock, so no lock order can invert. Every mutation reloads, validates, and atomically
+//! replaces `config.toml` under `config_update`, so crashes never leave a partial section.
 //!
-//! Adapter entries are configuration, not leases: TTL requests are rejected
-//! and entries never expire.
+//! Adapter entries never expire, and writes reject TTL requests.
 
 use super::state_store::{
     Error, Invalid, MAX_ENTRIES_PER_NAMESPACE, StoredEntry, authorize_read, authorize_write,

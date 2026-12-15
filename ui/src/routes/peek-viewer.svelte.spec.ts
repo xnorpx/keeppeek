@@ -447,7 +447,7 @@ describe('/viewer battery Sleep / Wake controls', () => {
 			]
 		};
 
-		// 1. Fixed camera has no PTZ toggle.
+		// Fixed camera has no PTZ toggle.
 		mockState.url = new URL('http://localhost/viewer?camera=fixed-cam');
 		const fixedView = await render(PeekPage, { props: { view: 'viewer' } });
 		expect(
@@ -455,7 +455,7 @@ describe('/viewer battery Sleep / Wake controls', () => {
 		).toBeNull();
 		await fixedView.unmount();
 
-		// 2. PTZ camera shows toggle, opens overlay, and drives PTZ commands.
+		// PTZ camera shows toggle, opens overlay, and drives PTZ commands.
 		mockState.url = new URL('http://localhost/viewer?camera=tapo-c225');
 		const ptzView = await render(PeekPage, { props: { view: 'viewer' } });
 		const toggle = ptzView.container.querySelector<HTMLButtonElement>(
@@ -484,7 +484,7 @@ describe('/viewer battery Sleep / Wake controls', () => {
 		expect(ptzView.container.querySelector('[data-peek-focus-ptz-panel="tapo-c225"]')).toBeNull();
 		await ptzView.unmount();
 
-		// 3. Tile quick-action navigates to focused viewer with ?ptz=1, which auto-opens PTZ overlay.
+		// Tile quick-action navigates to focused viewer with ?ptz=1 and opens the PTZ overlay.
 		mockState.url = new URL('http://localhost/');
 		vi.mocked(goto).mockClear();
 		const wallView = await render(PeekPage, { props: { view: 'dashboard' } });

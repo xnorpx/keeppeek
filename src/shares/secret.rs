@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
-/// A bearer value returned only when issued; Debug never exposes its contents.
+/// Bearer secret returned only at issue time. `Debug` never prints its contents.
 pub struct Secret(String);
 
 impl Secret {

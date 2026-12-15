@@ -54,7 +54,7 @@ pub struct BackupHttpClient {
 }
 
 impl BackupHttpClient {
-    /// Creates a client. Bearer credentials are refused over non-loopback HTTP.
+    /// Creates a client that refuses Bearer credentials over non-loopback HTTP.
     pub fn new(base_url: &str, access_key: Option<String>) -> Result<Self, BackupClientError> {
         let mut base_url = Url::parse(base_url)
             .map_err(|_| BackupClientError::Protocol("backup server URL is invalid"))?;

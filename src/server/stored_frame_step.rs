@@ -558,7 +558,7 @@ fn plan(
         .find(|&i| index.pictures[i].sync)
         .ok_or(Unavailable::Limit)?;
     // Stop before the next independently decodable group. Flushing the bounded GOP lets
-    // the decoder return a B-picture whose reference was submitted earlier in decode order.
+    // the decoder output a B-picture whose reference arrived earlier in decode order.
     let end = ((target + 1)..index.pictures.len())
         .find(|&i| index.pictures[i].sync)
         .unwrap_or(index.pictures.len());
@@ -592,8 +592,8 @@ fn plan(
     if max - min > index::MAX_SPAN_NS {
         return Err(Unavailable::Limit);
     }
-    // Only the selected picture's identity is needed to answer the control request.
-    // Read the rest of the bounded GOP after that response has reached the transport.
+    // The control reply needs only the selected picture's identity.
+    // Read the rest of the bounded GOP after that reply reaches the transport.
     let target_digest = Sha256::digest(picture_payload(fragment, target_picture, work)?).into();
     let selected = Selected {
         token: Uuid::new_v4(),
@@ -735,7 +735,8 @@ impl Snapshot {
                 .frame_step_window(&self.stream, self.anchor_ms, deadline)
                 .map_err(window_failure)?;
             latest.sort_by_key(|f| (f.start_ms, f.sequence));
-            // Allow append-only live fragments after the captured window; reject earlier inserts or rewrites.
+            // Allow append-only live fragments after the captured window, and reject earlier
+            // inserts or rewrites.
             if !latest.starts_with(&self.fragments) {
                 return Err(Unavailable::Stale);
             }

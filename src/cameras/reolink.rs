@@ -880,7 +880,7 @@ impl ReolinkClient {
         let status = response.status();
         if !status.is_success() {
             tracing::debug!(ip = %self.ip, cmd, status = status.as_u16(), "Reolink HTTP API error status");
-            // TLS/HTTP transport already succeeded once a status line was received.
+            // Receiving an HTTP status line proves TLS/HTTP transport succeeded.
             return Err(ReolinkHttpError::Api(anyhow::anyhow!(
                 "{cmd} camera HTTP status {}",
                 status.as_u16()

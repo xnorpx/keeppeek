@@ -673,7 +673,7 @@ mod tests {
             }
         };
 
-        // Non-Tapo cold start (flag stays false): Initialized=true is treated as a baseline.
+        // Non-Tapo cold start (flag stays false) treats Initialized=true as a baseline.
         let registry_std = crate::camera_events::Registry::default();
         let shutdown_std = Shutdown::new();
         let (tx_std, rx_std) = mpsc::sync_channel(8);

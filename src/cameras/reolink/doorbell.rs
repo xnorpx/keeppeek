@@ -1,12 +1,10 @@
-//! UNTESTED ON HARDWARE: Best-effort Reolink doorbell and chime HTTP CGI
-//! client extensions for Issue #95.
+//! UNTESTED ON HARDWARE: Best-effort Reolink doorbell and chime HTTP CGI client extensions (#95).
 //!
-//! These CGI endpoints (`GetAudioCfg`/`SetAudioCfg`, `GetAutoReply`/`SetAutoReply`,
-//! `GetPowerLed`/`SetPowerLed`, `GetEvents`, `DingDongOpt`, `GetDingDongCfg`/`SetDingDongCfg`,
-//! `GetDingDongSilent`/`SetDingDongSilent`, and `GetDingDongCtrl`/`SetDingDongCtrl`)
-//! are implemented from Reolink Camera HTTP API conventions and fixture tests
-//! in `crates/test-camera`, and have NOT been verified against a physical Reolink
-//! doorbell or wireless/hardwired chime due to lack of hardware.
+//! Covers `GetAudioCfg`/`SetAudioCfg`, `GetAutoReply`/`SetAutoReply`, `GetPowerLed`/`SetPowerLed`,
+//! `GetEvents`, `DingDongOpt`, `GetDingDongCfg`/`SetDingDongCfg`,
+//! `GetDingDongSilent`/`SetDingDongSilent`, and `GetDingDongCtrl`/`SetDingDongCtrl`.
+//! Fixture tests in `crates/test-camera` exercise these endpoints from Reolink HTTP API
+//! conventions. No physical Reolink doorbell or chime test covers them yet.
 
 use super::{
     ReolinkClient, channel_inventory, doorbell_assets, parse_enable_flag, reply_channel_matches,

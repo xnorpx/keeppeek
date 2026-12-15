@@ -50,7 +50,7 @@ pub struct HomeKitCameraTarget {
     pub profile_identity: String,
     /// Runtime camera identifier (typically camera IP or canonical source ID).
     pub camera_id: String,
-    /// Camera IP address used to subscribe to `Publisher` live streams and motion events.
+    /// Camera IP address for subscribing to `Publisher` live streams and motion events.
     pub camera_ip: IpAddr,
     /// Human-readable KeepPeek camera name.
     pub camera_name: String,
@@ -68,7 +68,7 @@ pub struct HomeKitCameraTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeKitAccessoryState {
-    /// Camera is not opted in or global HomeKit export is disabled.
+    /// Camera is not opted in, or global HomeKit export is off.
     Disabled,
     /// Accessory TCP listener is bound and serving HAP requests.
     Running,
@@ -180,8 +180,8 @@ pub struct HomeKitHandle {
 impl HomeKitService {
     /// Opens the durable `homekit.db` store and starts the HomeKit service with live mDNS.
     ///
-    /// When `config.enabled` is `false` or no camera is opted in, opens no TCP
-    /// listeners and starts no mDNS responder.
+    /// When `config.enabled` is `false` or no camera opts in, opens no TCP listeners and starts no
+    /// mDNS responder.
     ///
     /// # Errors
     /// Returns an error if `config` is invalid or `homekit.db` fails safety/integrity checks.
@@ -212,7 +212,7 @@ impl HomeKitService {
     /// once mDNS starts.
     ///
     /// # Errors
-    /// Returns an error if `config` is invalid or `homekit.db` cannot be opened.
+    /// Returns an error if `config` is invalid or opening `homekit.db` fails.
     pub fn start_with_offline_mdns(
         state_db_path: &Path,
         config: HomeKitConfig,
@@ -447,7 +447,7 @@ impl HomeKitHandle {
     /// Explicitly reveals the setup code, `X-HM://` URI, and QR SVG for one exported camera.
     ///
     /// # Errors
-    /// Returns an error if the camera is unknown or has not been exported/initialized.
+    /// Returns an error if the camera is unknown or not exported yet.
     pub fn reveal_setup_payload(
         &self,
         profile_identity: &str,

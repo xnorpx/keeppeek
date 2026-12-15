@@ -3273,7 +3273,7 @@
 						...(mode === 'timeline' ? {} : { mode }),
 						...(exportReturnHref ? { returnTo: exportReturnHref } : {})
 					});
-		// The base path is resolved before the query string is appended.
+		// Resolve the base path before appending the query string.
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void goto(`${resolve('/keep')}?${search}`, { state: page.state, shallow: true, replace: true });
 		appliedSearch = `?${search}`;

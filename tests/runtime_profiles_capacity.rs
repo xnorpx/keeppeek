@@ -1,4 +1,4 @@
-//! Measures the proposed #202 document layout; it does not enable runtime profiles.
+//! Measures the proposed #202 runtime-profile document layout. It does not enable runtime profiles.
 
 use keeppeek::api::proto;
 use prost::Message as _;

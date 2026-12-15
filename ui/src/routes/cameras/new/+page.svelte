@@ -470,7 +470,7 @@
 				draft = applyCatalogCameraDefaults(draft, selectedCatalogCamera);
 			}
 		} catch {
-			// Catalog context is optional; authenticated ONVIF and media proof remain usable.
+			// Catalog context is optional. Authenticated ONVIF and media proof remain usable.
 		}
 	}
 

@@ -304,7 +304,7 @@ fn motion_grid_and_event_trigger_edge_cases() {
     assert_eq!(grid.active_cells(), 17);
     assert_eq!(grid.total_cells(), 32);
 
-    // For 1 row x 2 columns, only top 2 MSBs (0xc0) count; trailing low 6 bits (0x3f) are ignored.
+    // For 1 row x 2 columns, only the top 2 MSBs (0xc0) count and the low 6 bits (0x3f) do not.
     let masked = query
         .parse(
             "application/xml",

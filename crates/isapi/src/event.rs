@@ -43,12 +43,12 @@ pub struct Event {
 impl Event {
     /// Extracts bounded event XML without reading external entities or clock state.
     ///
-    /// Only direct scalar children in the root's namespace are interpreted. Unknown
-    /// extensions remain in [`Self::data`]; supported analytics have typed projections.
+    /// Interprets only direct scalar children in the root namespace, leaving unknown extensions in
+    /// [`Self::data`] and projecting supported analytics into typed fields.
     ///
     /// # Errors
-    /// Rejects invalid XML, unsupported encodings/namespaces, missing type/state,
-    /// duplicate fields, invalid channel/count values, DTDs, and excessive sizes/depth.
+    /// Rejects invalid XML, unsupported encodings/namespaces, missing type/state, duplicate fields,
+    /// invalid channel/count values, DTDs, and excessive size or depth.
     pub fn parse(xml: impl AsRef<[u8]>) -> Result<Self, Error> {
         Self::parse_xml_charset(xml.as_ref(), None)
     }
@@ -130,7 +130,7 @@ impl Event {
         &self.state
     }
 
-    /// Maps only explicit active/inactive states; unknown values have no Boolean interpretation.
+    /// Maps explicit active/inactive states to booleans and returns `None` for unknown values.
     pub fn active(&self) -> Option<bool> {
         match self.state.as_str() {
             "active" => Some(true),

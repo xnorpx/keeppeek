@@ -1,9 +1,8 @@
 //! Accessory-side HAP Pair Setup M1-M6 state machine.
 //!
-//! This module implements initial HomeKit pairing over SRP-6a and Ed25519
-//! without performing I/O or storage directly. Callers feed controller TLV8
-//! messages and durable storage confirmations, and poll outbound TLV8
-//! responses. Failed attempt limits follow HAP R2 section 4.7.2 (100 attempts).
+//! Runs initial HomeKit pairing over SRP-6a and Ed25519 without direct I/O or storage.
+//! Callers feed controller TLV8 messages and storage results, then poll outbound TLV8 responses.
+//! Enforces the 100-attempt failure limit from HAP R2 section 4.7.2.
 
 use crate::{
     crypto,
@@ -71,33 +70,26 @@ pub fn unavailable_response() -> Vec<u8> {
     error_response(STATE_M2, ERROR_UNAVAILABLE)
 }
 
-/// Current progress of one Pair Setup exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairSetupState {
-    /// Waiting for controller M1.
     AwaitingM1,
-    /// Accessory M2 was emitted; waiting for controller M3.
+    /// Sent accessory M2 and waits for controller M3.
     AwaitingM3,
-    /// Accessory M4 was emitted; waiting for controller M5.
+    /// Sent accessory M4 and waits for controller M5.
     AwaitingM5,
-    /// The controller was authenticated; durable storage confirmation is needed.
+    /// Authenticated the controller and waits for durable storage confirmation.
     AwaitingPairingStore,
-    /// Exchange ended successfully or with a TLV8 error response.
+    /// Finished with either M6 pairing or a TLV8 error response.
     Complete,
 }
 
-/// Result of the caller's persistent pairing write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingStoreResult {
-    /// Pairing was durably stored.
     Stored,
-    /// Accessory cannot accept another controller.
     MaxPeers,
-    /// Storage failed for another reason.
     Failed,
 }
 
-/// Input applied to [`PairSetup`].
 #[derive(Debug)]
 pub enum PairSetupInput<'a> {
     /// Controller M1, M3, or M5 TLV8 message.
@@ -106,22 +98,16 @@ pub enum PairSetupInput<'a> {
     PairingStored(PairingStoreResult),
 }
 
-/// Output produced by [`PairSetup::poll_output`].
 pub enum PairSetupOutput {
-    /// No output remains; the caller may wait for another input.
+    /// No output remains.
     Idle,
     /// Plaintext Pair Setup response to send on the HAP connection.
     Response(Vec<u8>),
-    /// Persist this authenticated controller before completing Pair Setup.
-    StorePairing {
-        /// Controller pairing to store with administrator permissions.
-        pairing: ControllerPairing,
-    },
-    /// Pair Setup completed; send M6 and expose the stored controller.
+    /// Persist this authenticated controller as an administrator before completing Pair Setup.
+    StorePairing { pairing: ControllerPairing },
+    /// Completed Pair Setup. Send plaintext M6 and expose the stored controller.
     Paired {
-        /// Plaintext M6 response.
         response: Vec<u8>,
-        /// Newly paired controller.
         controller: ControllerPairing,
     },
 }
@@ -160,14 +146,12 @@ pub struct PairSetup<'a> {
 }
 
 impl<'a> PairSetup<'a> {
-    /// Creates a Pair Setup exchange with caller-generated salt, SRP secret,
-    /// pairing status, and persistent failed-attempt count.
+    /// Creates a Pair Setup exchange from an 8-digit `setup_code`, salt, SRP secret, and
+    /// persistent pairing state.
     ///
     /// # Errors
-    ///
-    /// Returns [`PairSetupError::InvalidSetupCode`] if `setup_code` does not
-    /// contain eight ASCII digits, or [`PairSetupError::Srp`] if `srp_private`
-    /// is invalid.
+    /// Returns [`PairSetupError::InvalidSetupCode`] if `setup_code` lacks 8 ASCII digits, or
+    /// [`PairSetupError::Srp`] if `srp_private` is invalid.
     pub fn new(
         identity: &'a AccessoryIdentity,
         setup_code: &str,
@@ -192,26 +176,22 @@ impl<'a> PairSetup<'a> {
         })
     }
 
-    /// Returns the current exchange state.
     pub const fn state(&self) -> PairSetupState {
         self.state
     }
 
-    /// Returns whether this exchange failed authentication and should increment
-    /// the persistent failed-attempt counter.
+    /// Returns true if authentication failed and the caller must increment the failure counter.
     pub const fn auth_failed(&self) -> bool {
         self.auth_failed
     }
 
     /// Applies one controller message or storage result.
     ///
-    /// Protocol errors (bad TLV8, bad method, out-of-order state, or bad
-    /// proofs) emit a HAP TLV8 error response instead of returning an error.
+    /// Protocol errors emit a HAP TLV8 error response instead of returning `Err`.
     ///
     /// # Errors
-    ///
     /// Returns [`PairSetupError::OutputNotDrained`] if unread outputs exist,
-    /// [`PairSetupError::MessageTooLarge`] if the input exceeds 16 KiB, or
+    /// [`PairSetupError::MessageTooLarge`] if input exceeds 16 KiB, or
     /// [`PairSetupError::StoreResultNotExpected`] on an unexpected store event.
     pub fn handle_input(&mut self, input: PairSetupInput<'_>) -> Result<(), PairSetupError> {
         if !self.outputs.is_empty() {
@@ -223,7 +203,7 @@ impl<'a> PairSetup<'a> {
         }
     }
 
-    /// Polls one output until [`PairSetupOutput::Idle`] is returned.
+    /// Returns the next queued output, or [`PairSetupOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairSetupOutput {
         self.outputs.pop_front().unwrap_or(PairSetupOutput::Idle)
     }
@@ -482,30 +462,18 @@ impl<'a> PairSetup<'a> {
     }
 }
 
-/// Pair Setup caller or internal cryptographic failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairSetupError {
-    /// Caller supplied new input before draining previous outputs.
     OutputNotDrained,
-    /// Input message exceeded the 16 KiB Pair Setup bound.
     MessageTooLarge(usize),
-    /// Setup code did not contain eight ASCII digits.
     InvalidSetupCode,
-    /// Caller supplied a storage result outside `AwaitingPairingStore`.
     StoreResultNotExpected(PairSetupState),
-    /// Internal SRP state was missing.
     MissingSrp,
-    /// Internal SRP session key was missing.
     MissingSessionKey,
-    /// Internal pending controller pairing was missing.
     MissingPendingPairing,
-    /// SRP setup failed.
     Srp,
-    /// HKDF-SHA512 key derivation failed.
     KeyDerivation,
-    /// ChaCha20-Poly1305 encryption or Ed25519 signing failed.
     Encrypt,
-    /// Internal M5 authentication failed.
     Authenticate,
 }
 

@@ -1,9 +1,8 @@
 //! Elementary video/audio bitstream writers, MP4 side-by-side muxer, and anomaly detector.
 //!
-//! Writes raw Annex-B `.h264`/`.h265`, raw `.aac` (ADTS), `.pcmu`/`.pcma`, or
-//! `.opus` elementary streams, optional raw RTP packet dumps, and a KeepPeek
-//! `muxed.mp4` file while counting SPS/PPS/VPS, IDR, FU-A, RTP sequence,
-//! DTS/PTS regression, and A/V drift anomalies.
+//! Writes raw Annex-B `.h264`/`.h265`, raw `.aac` (ADTS), `.pcmu`/`.pcma`, or `.opus` streams,
+//! optional RTP dumps, and `muxed.mp4`. Counts SPS/PPS/VPS, IDR, FU-A, RTP sequence, DTS/PTS
+//! regression, and A/V drift anomalies.
 
 use crate::storage::{adts::parse_adts, nal::annexb_to_avcc};
 use anyhow::{Context, ensure};
@@ -223,7 +222,7 @@ impl BitstreamRecorder {
     /// Creates a recorder writing bounded elementary streams and `muxed.mp4` into `capture_dir`.
     ///
     /// # Errors
-    /// Returns an error if `max_bytes` is zero or `capture_dir` cannot be created.
+    /// Returns an error if `max_bytes` is zero or directory creation fails.
     pub fn new(
         capture_dir: impl AsRef<Path>,
         max_bytes: u64,
@@ -242,7 +241,7 @@ impl BitstreamRecorder {
     /// Creates a recorder with explicit artifact selection flags.
     ///
     /// # Errors
-    /// Returns an error if `max_bytes` is zero or `capture_dir` cannot be created.
+    /// Returns an error if `max_bytes` is zero or directory creation fails.
     pub fn with_options(
         capture_dir: impl AsRef<Path>,
         max_bytes: u64,
