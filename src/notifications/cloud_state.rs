@@ -1,8 +1,9 @@
 //! Durable Turso-backed state for bounded Keeppeek Service mobile push signaling.
 //!
 //! Stores random 128-bit `cloud_event_id` aliases, one newest-only pending intent, one
-//! claimed/in-flight canonical 109-byte intent, exact rolling acceptance and test windows,
-//! and monotonic clock floor so restarts never replay accepted intents or replenish capacity.
+//! claimed/in-flight signal payload (109-byte Ed25519 binary or `<= 256`-byte relay JSON), exact
+//! rolling acceptance and test windows, and monotonic clock floor so restarts never replay
+//! accepted intents or replenish capacity.
 
 use std::{
     collections::VecDeque,
@@ -21,7 +22,10 @@ use super::{
         CloudFailureCode, CloudState, INTENT_TTL_MS, LocalPacingState, MAX_ATTEMPTS_PER_INTENT,
         NVR_DAILY_LIMIT, PaceDecision, compute_next_retry_at_ms,
     },
-    cloud_protocol::{CANONICAL_BODY_BYTES, SignalEnvelope, sign_signal},
+    cloud_protocol::{
+        CANONICAL_BODY_BYTES, PRE_PARSE_CEILING_BYTES, SignalEnvelope, encode_json_relay_signal,
+        sign_signal,
+    },
 };
 
 /// Durable schema version stored in the singleton runtime state row.
@@ -81,7 +85,7 @@ pub struct PendingCloudIntent {
     pub expires_at_ms: i64,
 }
 
-/// Claimed production intent holding exact signed 109-byte canonical payload across retries.
+/// Claimed production intent holding exact wire payload bytes across retries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedCloudIntent {
     pub cloud_event_id: [u8; 16],
@@ -90,6 +94,12 @@ pub struct ClaimedCloudIntent {
     pub revision: u64,
     #[serde(with = "canonical_body_serde")]
     pub canonical_body: [u8; CANONICAL_BODY_BYTES],
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "bounded_json_body_serde"
+    )]
+    pub json_body: Option<Vec<u8>>,
     pub signing_key_version: u32,
     pub nvr_id: [u8; 16],
     pub attempt_count: u32,
@@ -100,6 +110,13 @@ pub struct ClaimedCloudIntent {
     pub in_flight: bool,
 }
 
+/// Wire payload selected for a claimed delivery attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaimedPayload {
+    Ed25519([u8; CANONICAL_BODY_BYTES]),
+    BearerJson(Vec<u8>),
+}
+
 /// Claimed attempt handed to the outbound HTTPS worker outside any store lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimedAttempt {
@@ -108,7 +125,7 @@ pub struct ClaimedAttempt {
     pub rule_id: String,
     pub revision: u64,
     pub attempt_ordinal: u32,
-    pub canonical_body: [u8; CANONICAL_BODY_BYTES],
+    pub payload: ClaimedPayload,
     pub expires_at_ms: i64,
 }
 
@@ -173,6 +190,10 @@ pub struct PairingIdentity {
     pub signing_key_version: u32,
     #[serde(default)]
     pub signing_key_ref: Option<String>,
+    #[serde(default)]
+    pub relay_token_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_fingerprint: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +356,25 @@ impl CloudStateStore {
         let Some(signing) = signing else {
             return Ok(None);
         };
+        self.claim_next_with_mode(enabled, ClaimMode::Ed25519(signing), raw_now_ms)
+    }
+
+    /// Claims the next pending or retryable intent encoded as a `<= 256`-byte JSON relay signal.
+    pub fn claim_next_bearer_attempt(
+        &self,
+        enabled: bool,
+        nvr_id: [u8; 16],
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<ClaimedAttempt>> {
+        self.claim_next_with_mode(enabled, ClaimMode::BearerJson { nvr_id }, raw_now_ms)
+    }
+
+    fn claim_next_with_mode(
+        &self,
+        enabled: bool,
+        mode: ClaimMode<'_>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<ClaimedAttempt>> {
         if !enabled {
             return Ok(None);
         }
@@ -344,7 +384,7 @@ impl CloudStateStore {
         if candidate.pacing.credential_rejected {
             return Ok(None);
         }
-        let claimed = claim_existing_or_pending(&mut candidate, signing, now_ms)?;
+        let claimed = claim_existing_or_pending(&mut candidate, mode, now_ms)?;
         if candidate != guard.runtime {
             pollster::block_on(save_runtime_tx(
                 &guard.connection,
@@ -525,6 +565,8 @@ impl CloudStateStore {
         let cleared = candidate.pacing.credential_rejected
             || candidate.pacing.last_failure == CloudFailureCode::CredentialRejected;
         candidate.pairing_identity = pairing;
+        // Discard any previously encoded/signed attempt when pairing or auth mode changes.
+        candidate.claimed = None;
         clear_credential_rejected(&mut candidate);
         pollster::block_on(save_runtime_tx(
             &guard.connection,
@@ -643,22 +685,53 @@ fn recover_in_flight_on_startup(runtime: &mut PersistedCloudRuntime, now_ms: i64
     }
 }
 
+#[derive(Clone, Copy)]
+enum ClaimMode<'a> {
+    Ed25519(SigningMaterial<'a>),
+    BearerJson { nvr_id: [u8; 16] },
+}
+
 fn claim_existing_or_pending(
     runtime: &mut PersistedCloudRuntime,
-    signing: SigningMaterial<'_>,
+    mode: ClaimMode<'_>,
     now_ms: i64,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
-    if let Some(attempt) = try_claim_existing(runtime, now_ms) {
+    if let Some(attempt) = try_claim_existing(runtime, mode, now_ms) {
         return Ok(Some(attempt));
     }
     if runtime.claimed.is_some() {
         return Ok(None);
     }
-    try_claim_pending(runtime, signing, now_ms)
+    try_claim_pending(runtime, mode, now_ms)
 }
 
-fn try_claim_existing(runtime: &mut PersistedCloudRuntime, now_ms: i64) -> Option<ClaimedAttempt> {
+fn claimed_matches_mode(claimed: &ClaimedCloudIntent, mode: ClaimMode<'_>) -> bool {
+    match mode {
+        ClaimMode::Ed25519(signing) => {
+            claimed.json_body.is_none()
+                && claimed.nvr_id == signing.nvr_id
+                && claimed.signing_key_version == signing.signing_key_version
+        }
+        ClaimMode::BearerJson { nvr_id } => {
+            claimed
+                .json_body
+                .as_ref()
+                .is_some_and(|body| !body.is_empty() && body.len() <= PRE_PARSE_CEILING_BYTES)
+                && claimed.nvr_id == nvr_id
+        }
+    }
+}
+
+fn try_claim_existing(
+    runtime: &mut PersistedCloudRuntime,
+    mode: ClaimMode<'_>,
+    now_ms: i64,
+) -> Option<ClaimedAttempt> {
     let active = runtime.claimed.as_ref()?;
+    if !claimed_matches_mode(active, mode) {
+        runtime.claimed = None;
+        return None;
+    }
     if active.in_flight
         && active
             .claimed_lease_until_ms
@@ -702,20 +775,72 @@ fn try_claim_existing(runtime: &mut PersistedCloudRuntime, now_ms: i64) -> Optio
         .expect("bounded attempt count must not overflow");
     claimed.in_flight = true;
     claimed.claimed_lease_until_ms = Some(now_ms.saturating_add(CLAIM_LEASE_MS));
+    let payload = payload_from_parts(claimed.canonical_body, claimed.json_body.as_deref());
     Some(ClaimedAttempt {
         cloud_event_id: claimed.cloud_event_id,
         logical_id: claimed.logical_id.clone(),
         rule_id: claimed.rule_id.clone(),
         revision: claimed.revision,
         attempt_ordinal: claimed.attempt_count,
-        canonical_body: claimed.canonical_body,
+        payload,
         expires_at_ms: claimed.expires_at_ms,
     })
 }
 
+struct EncodedClaimPayload {
+    canonical_body: [u8; CANONICAL_BODY_BYTES],
+    json_body: Option<Vec<u8>>,
+    signing_key_version: u32,
+    nvr_id: [u8; 16],
+}
+
+fn payload_from_parts(
+    canonical_body: [u8; CANONICAL_BODY_BYTES],
+    json_body: Option<&[u8]>,
+) -> ClaimedPayload {
+    json_body.map_or(ClaimedPayload::Ed25519(canonical_body), |json| {
+        ClaimedPayload::BearerJson(json.to_vec())
+    })
+}
+
+fn encode_claimed_payload(
+    mode: ClaimMode<'_>,
+    cloud_event_id: [u8; 16],
+    issued_at_secs: u64,
+) -> anyhow::Result<EncodedClaimPayload> {
+    match mode {
+        ClaimMode::Ed25519(signing) => {
+            let canonical_body = sign_signal(
+                SignalEnvelope {
+                    nvr_id: signing.nvr_id,
+                    cloud_event_id,
+                    issued_at_secs,
+                    signing_key_version: signing.signing_key_version,
+                },
+                signing.seed,
+            )?;
+            Ok(EncodedClaimPayload {
+                canonical_body,
+                json_body: None,
+                signing_key_version: signing.signing_key_version,
+                nvr_id: signing.nvr_id,
+            })
+        }
+        ClaimMode::BearerJson { nvr_id } => {
+            let json = encode_json_relay_signal(nvr_id, cloud_event_id, issued_at_secs)?;
+            Ok(EncodedClaimPayload {
+                canonical_body: [0_u8; CANONICAL_BODY_BYTES],
+                json_body: Some(json),
+                signing_key_version: 0,
+                nvr_id,
+            })
+        }
+    }
+}
+
 fn try_claim_pending(
     runtime: &mut PersistedCloudRuntime,
-    signing: SigningMaterial<'_>,
+    mode: ClaimMode<'_>,
     now_ms: i64,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
     let Some(pending) = runtime.pending.as_ref() else {
@@ -736,24 +861,18 @@ fn try_claim_pending(
         .expect("pending intent must exist after check");
     let issued_at_secs =
         u64::try_from((now_ms.max(0)) / 1_000).expect("non-negative Unix seconds must fit in u64");
-    let canonical_body = sign_signal(
-        SignalEnvelope {
-            nvr_id: signing.nvr_id,
-            cloud_event_id: pending.cloud_event_id,
-            issued_at_secs,
-            signing_key_version: signing.signing_key_version,
-        },
-        signing.seed,
-    )?;
+    let encoded = encode_claimed_payload(mode, pending.cloud_event_id, issued_at_secs)?;
     runtime.pacing.consume_gcra_attempt(now_ms);
+    let payload = payload_from_parts(encoded.canonical_body, encoded.json_body.as_deref());
     let claimed = ClaimedCloudIntent {
         cloud_event_id: pending.cloud_event_id,
         logical_id: pending.logical_id.clone(),
         rule_id: pending.rule_id.clone(),
         revision: pending.revision,
-        canonical_body,
-        signing_key_version: signing.signing_key_version,
-        nvr_id: signing.nvr_id,
+        canonical_body: encoded.canonical_body,
+        json_body: encoded.json_body,
+        signing_key_version: encoded.signing_key_version,
+        nvr_id: encoded.nvr_id,
         attempt_count: 1,
         created_at_ms: now_ms,
         expires_at_ms: pending.expires_at_ms,
@@ -767,7 +886,7 @@ fn try_claim_pending(
         rule_id: claimed.rule_id.clone(),
         revision: claimed.revision,
         attempt_ordinal: 1,
-        canonical_body,
+        payload,
         expires_at_ms: claimed.expires_at_ms,
     };
     runtime.claimed = Some(claimed);
@@ -1266,5 +1385,33 @@ mod canonical_body_serde {
         decoded
             .try_into()
             .map_err(|_| de::Error::custom("canonical body must be exactly 109 bytes"))
+    }
+}
+
+mod bounded_json_body_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+    use super::PRE_PARSE_CEILING_BYTES;
+
+    pub fn serialize<S>(bytes: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        bytes.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let decoded = Option::<Vec<u8>>::deserialize(deserializer)?;
+        if let Some(body) = &decoded
+            && (body.is_empty() || body.len() > PRE_PARSE_CEILING_BYTES)
+        {
+            return Err(de::Error::custom(
+                "persisted JSON relay signal body must be 1..=256 bytes",
+            ));
+        }
+        Ok(decoded)
     }
 }

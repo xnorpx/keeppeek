@@ -32,6 +32,7 @@ const SENSITIVE_FIELD_NAMES: &[&str] = &[
     "shared_secret",
     "credential",
     "signing_key",
+    "relay_token",
     "access_key",
 ];
 

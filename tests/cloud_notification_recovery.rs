@@ -1,13 +1,20 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use keeppeek::notifications::{
-    cloud_limits::{
-        CloudFailureCode, CloudState, INTENT_TTL_MS, NVR_TEST_HOURLY_LIMIT, PaceDecision,
-    },
-    cloud_protocol::parse_and_verify_signal,
-    cloud_protocol::public_key_from_seed,
-    cloud_state::{
-        CLAIM_LEASE_MS, CloudStateStore, CommitFaultHook, SignalDeliveryOutcome, SigningMaterial,
+use keeppeek::{
+    config::cloud_notifications::{RelayBearerToken, Settings},
+    notifications::{
+        cloud::{CloudSignalRuntime, SignalTransport},
+        cloud_limits::{
+            CloudFailureCode, CloudState, INTENT_TTL_MS, NVR_TEST_HOURLY_LIMIT, PaceDecision,
+        },
+        cloud_protocol::{
+            CANONICAL_BODY_BYTES, parse_and_verify_signal, parse_unverified_signal,
+            public_key_from_seed,
+        },
+        cloud_state::{
+            CLAIM_LEASE_MS, ClaimedPayload, CloudStateStore, CommitFaultHook,
+            SignalDeliveryOutcome, SigningMaterial,
+        },
     },
 };
 
@@ -26,6 +33,20 @@ const fn signing() -> SigningMaterial<'static> {
         nvr_id: TEST_NVR_ID,
         signing_key_version: 2,
         seed: &TEST_SEED,
+    }
+}
+
+fn expect_ed25519(payload: &ClaimedPayload) -> &[u8; CANONICAL_BODY_BYTES] {
+    match payload {
+        ClaimedPayload::Ed25519(body) => body,
+        ClaimedPayload::BearerJson(_) => panic!("expected Ed25519 payload"),
+    }
+}
+
+fn expect_bearer_json(payload: &ClaimedPayload) -> &[u8] {
+    match payload {
+        ClaimedPayload::BearerJson(body) => body.as_slice(),
+        ClaimedPayload::Ed25519(_) => panic!("expected BearerJson payload"),
     }
 }
 
@@ -114,11 +135,14 @@ fn crash_after_claim_reuses_exact_109_bytes_and_preserves_attempt_budget_and_ali
         .unwrap()
         .unwrap();
     assert_eq!(claimed_2.attempt_ordinal, 2);
-    assert_eq!(claimed_2.canonical_body, claimed_1.canonical_body);
+    assert_eq!(
+        expect_ed25519(&claimed_2.payload),
+        expect_ed25519(&claimed_1.payload)
+    );
     assert_eq!(claimed_2.expires_at_ms, claimed_1.expires_at_ms);
 
     let pub_key = public_key_from_seed(&TEST_SEED).unwrap();
-    let verified = parse_and_verify_signal(&claimed_2.canonical_body, &pub_key).unwrap();
+    let verified = parse_and_verify_signal(expect_ed25519(&claimed_2.payload), &pub_key).unwrap();
     assert_eq!(verified.cloud_event_id, second.cloud_event_id);
 
     // Lease takeover after lease expiry consumes attempt 3 with exact same bytes.
@@ -133,7 +157,10 @@ fn crash_after_claim_reuses_exact_109_bytes_and_preserves_attempt_budget_and_ali
         .unwrap()
         .unwrap();
     assert_eq!(claimed_3.attempt_ordinal, 3);
-    assert_eq!(claimed_3.canonical_body, claimed_1.canonical_body);
+    assert_eq!(
+        expect_ed25519(&claimed_3.payload),
+        expect_ed25519(&claimed_1.payload)
+    );
 
     // After attempt 3 fails transiently, no fourth attempt is permitted.
     let finish = recovered
@@ -227,19 +254,9 @@ fn restart_preserves_accepted_dedup_spent_capacity_and_clock_floor_across_disabl
 
 #[test]
 fn credential_rejected_recovers_after_pairing_repair_on_restart() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use keeppeek::{
-        config::cloud_notifications::Settings,
-        notifications::{
-            cloud::{CloudSignalRuntime, SignalTransport},
-            cloud_protocol::{CANONICAL_BODY_BYTES, parse_unverified_signal},
-        },
-    };
 
     struct ToggleAuthTransport {
         accept: AtomicBool,
@@ -281,11 +298,11 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
     let settings_v1 = Settings {
         revision: 1,
         enabled: true,
-        image_previews_enabled: false,
         service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:KEY_V1}".to_owned()),
+        ..Settings::default()
     };
 
     // Trigger HTTP 401/403 credential rejection -> latches Unavailable in cloud-notifications.db.
@@ -321,11 +338,11 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
     let settings_v2 = Settings {
         revision: 2,
         enabled: true,
-        image_previews_enabled: false,
         service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(2),
         signing_key: Some("{secret:KEY_V2}".to_owned()),
+        ..Settings::default()
     };
     let repaired = CloudSignalRuntime::open_with_transport(
         config_path,
@@ -345,5 +362,202 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
     assert!(transport.last_issued_at.load(Ordering::Relaxed) >= 520);
 
     drop(repaired);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct ModeSwitchTransport {
+    outcomes: std::sync::Mutex<std::collections::VecDeque<SignalDeliveryOutcome>>,
+    ed25519_calls: std::sync::Mutex<Vec<[u8; CANONICAL_BODY_BYTES]>>,
+    bearer_calls: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+}
+
+impl ModeSwitchTransport {
+    fn new(outcomes: Vec<SignalDeliveryOutcome>) -> Arc<Self> {
+        Arc::new(Self {
+            outcomes: std::sync::Mutex::new(std::collections::VecDeque::from(outcomes)),
+            ed25519_calls: std::sync::Mutex::new(Vec::new()),
+            bearer_calls: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn next_outcome(&self) -> SignalDeliveryOutcome {
+        self.outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(SignalDeliveryOutcome::Accepted)
+    }
+}
+
+impl SignalTransport for ModeSwitchTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        self.ed25519_calls.lock().unwrap().push(*body);
+        self.next_outcome()
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        _service_origin: &str,
+        bearer_token: &RelayBearerToken,
+        body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        self.bearer_calls
+            .lock()
+            .unwrap()
+            .push((bearer_token.as_str().to_owned(), body.to_vec()));
+        self.next_outcome()
+    }
+}
+
+fn bearer_settings(revision: u64) -> Settings {
+    Settings {
+        revision,
+        enabled: true,
+        service_origin: Some("https://relay.keeppeek.example".to_owned()),
+        nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
+        relay_token: Some("{secret:PUSH_RELAY_TOKEN}".to_owned()),
+        ..Settings::default()
+    }
+}
+
+fn ed25519_settings(revision: u64) -> Settings {
+    Settings {
+        revision,
+        enabled: true,
+        service_origin: Some("https://service.keeppeek.example".to_owned()),
+        nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
+        signing_key_version: Some(1),
+        signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
+        ..Settings::default()
+    }
+}
+
+fn open_bearer(
+    config_path: &std::path::Path,
+    db: &std::path::Path,
+    transport: &Arc<ModeSwitchTransport>,
+    now_ms: i64,
+) -> CloudSignalRuntime {
+    CloudSignalRuntime::open_with_transport(
+        config_path.to_path_buf(),
+        db,
+        bearer_settings(1),
+        transport.clone(),
+        now_ms,
+    )
+    .unwrap()
+}
+
+#[test]
+fn bearer_token_rotation_in_secrets_clears_unavailable_on_restart() {
+    let (dir, db) = temp_db("bearer-rotate");
+    let config_path = dir.join("config.toml");
+    let secrets_path = dir.join("secrets.toml");
+    let transport = ModeSwitchTransport::new(vec![
+        SignalDeliveryOutcome::CredentialRejected,
+        SignalDeliveryOutcome::Accepted,
+    ]);
+
+    let missing = open_bearer(&config_path, &db, &transport, 500_000);
+    assert_eq!(
+        missing.send_test_signal(500_000).unwrap().failure,
+        CloudFailureCode::CredentialRejected
+    );
+    drop(missing);
+    let still_missing = open_bearer(&config_path, &db, &transport, 505_000);
+    assert_eq!(still_missing.status(505_000).state, CloudState::Unavailable);
+    drop(still_missing);
+
+    std::fs::write(&secrets_path, "PUSH_RELAY_TOKEN = \"token-v1\"\n").unwrap();
+    let v1 = open_bearer(&config_path, &db, &transport, 510_000);
+    assert_eq!(v1.status(510_000).state, CloudState::Ready);
+    assert!(!v1.send_test_signal(510_000).unwrap().accepted);
+    assert_eq!(v1.status(511_000).state, CloudState::Unavailable);
+    drop(v1);
+
+    let unchanged_v1 = open_bearer(&config_path, &db, &transport, 515_000);
+    assert_eq!(unchanged_v1.status(515_000).state, CloudState::Unavailable);
+    drop(unchanged_v1);
+
+    std::fs::write(&secrets_path, "PUSH_RELAY_TOKEN = \"token-v2\"\n").unwrap();
+    let v2 = open_bearer(&config_path, &db, &transport, 520_000);
+    assert_eq!(v2.status(520_000).state, CloudState::Ready);
+    assert!(v2.send_test_signal(520_000).unwrap().accepted);
+    assert_eq!(
+        transport.bearer_calls.lock().unwrap().last().unwrap().0,
+        "token-v2"
+    );
+    drop(v2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bearer_crash_recovery_reuses_json_and_mode_switch_clears_stale_claimed_attempt() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let (dir, db) = temp_db("bearer-mode-switch");
+    let config_path = dir.join("config.toml");
+    std::fs::write(
+        dir.join("secrets.toml"),
+        format!(
+            "PUSH_RELAY_TOKEN = \"token-active\"\nCLOUD_KEY = \"{}\"\n",
+            STANDARD.encode(TEST_SEED)
+        ),
+    )
+    .unwrap();
+
+    let store = CloudStateStore::open(&db, 100_000).unwrap();
+    store
+        .enqueue_logical_event("l-1", "r-1", "e-1", "cam-1", 1, 100_000)
+        .unwrap();
+    let first = store
+        .claim_next_bearer_attempt(true, TEST_NVR_ID, 100_000)
+        .unwrap()
+        .unwrap();
+    let first_json = expect_bearer_json(&first.payload).to_vec();
+    drop(store);
+    let recovered = CloudStateStore::open(&db, 105_000).unwrap();
+    let second = recovered
+        .claim_next_bearer_attempt(true, TEST_NVR_ID, 105_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.attempt_ordinal, 2);
+    assert_eq!(expect_bearer_json(&second.payload), first_json.as_slice());
+    drop(recovered);
+
+    let transport = ModeSwitchTransport::new(vec![
+        SignalDeliveryOutcome::DependencyFailure,
+        SignalDeliveryOutcome::Accepted,
+    ]);
+    let runtime = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &db,
+        ed25519_settings(2),
+        transport.clone(),
+        120_000,
+    )
+    .unwrap();
+    assert_eq!(runtime.store().queue_depth(), (0, 0));
+    runtime
+        .enqueue_logical_event("l-2", "r-1", "e-2", "cam-1", 1, 120_000)
+        .unwrap();
+    assert!(runtime.step_once(120_000, 0.5).unwrap());
+    assert_eq!(runtime.store().queue_depth(), (0, 1));
+
+    runtime.apply_settings(bearer_settings(3), 155_000).unwrap();
+    assert_eq!(runtime.store().queue_depth(), (0, 0));
+    runtime
+        .enqueue_logical_event("l-3", "r-1", "e-3", "cam-1", 1, 155_000)
+        .unwrap();
+    assert!(runtime.step_once(155_000, 0.5).unwrap());
+    assert_eq!(transport.ed25519_calls.lock().unwrap().len(), 1);
+    assert_eq!(transport.bearer_calls.lock().unwrap().len(), 1);
+    assert_eq!(runtime.status(155_000).state, CloudState::Ready);
+
+    drop(runtime);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1,12 +1,14 @@
-//! Compact 109-byte signed wire protocol for Keeppeek Service NVR event signals.
+//! Compact wire protocols for Keeppeek Service NVR event signals.
 //!
-//! Each outbound signal contains only the protocol version, opaque 16-byte NVR ID,
-//! random 16-byte `cloud_event_id`, whole-second Unix timestamp, signing key version,
-//! and Ed25519 signature. No camera, event, media, or credential metadata can enter the body.
+//! Supports both the canonical 109-byte Ed25519-signed binary format and the bounded
+//! (`<= 256`-byte) media-free JSON relay format. Neither format can carry camera, event, media,
+//! or credential metadata in the body.
 
 use std::fmt;
 
 use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use serde::Serialize;
+use uuid::Uuid;
 
 /// Protocol version byte for canonical NVR event signals.
 pub const PROTOCOL_VERSION_V1: u8 = 1;
@@ -112,6 +114,34 @@ pub const fn whole_seconds_from_ms(timestamp_ms: i64) -> Result<u64, SignalError
         return Err(SignalError::InvalidTimestamp);
     }
     Ok((timestamp_ms / 1_000) as u64)
+}
+
+#[derive(Serialize)]
+struct JsonRelaySignal {
+    v: u8,
+    nvr_id: String,
+    cloud_event_id: String,
+    issued_at: i64,
+}
+
+/// Encodes one strictly bounded (`<= 256`-byte) media-free JSON relay signal.
+pub fn encode_json_relay_signal(
+    nvr_id: [u8; 16],
+    cloud_event_id: [u8; 16],
+    issued_at_secs: u64,
+) -> Result<Vec<u8>, SignalError> {
+    let issued_at = i64::try_from(issued_at_secs).map_err(|_| SignalError::InvalidTimestamp)?;
+    let body = serde_json::to_vec(&JsonRelaySignal {
+        v: PROTOCOL_VERSION_V1,
+        nvr_id: Uuid::from_bytes(nvr_id).hyphenated().to_string(),
+        cloud_event_id: Uuid::from_bytes(cloud_event_id).hyphenated().to_string(),
+        issued_at,
+    })
+    .map_err(|_| SignalError::InvalidLength)?;
+    if body.len() > PRE_PARSE_CEILING_BYTES {
+        return Err(SignalError::ExceedsPreParseCeiling);
+    }
+    Ok(body)
 }
 
 /// Encodes and signs one canonical 109-byte version 1 Keeppeek Service event signal.
@@ -322,5 +352,20 @@ mod tests {
             whole_seconds_from_ms(-1_000),
             Err(SignalError::InvalidTimestamp)
         );
+    }
+
+    #[test]
+    fn encodes_media_free_json_relay_signal_within_256_byte_ceiling() {
+        let bytes = encode_json_relay_signal(FIXED_NVR_ID, FIXED_EVENT_ID, 1_756_728_000).unwrap();
+        assert!(bytes.len() <= PRE_PARSE_CEILING_BYTES);
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["v"], 1);
+        assert_eq!(parsed["nvr_id"], "01020304-0506-0708-090a-0b0c0d0e0f10");
+        assert_eq!(
+            parsed["cloud_event_id"],
+            "11223344-5566-7788-99aa-bbccddeeff00"
+        );
+        assert_eq!(parsed["issued_at"], 1_756_728_000);
+        assert_eq!(parsed.as_object().unwrap().len(), 4);
     }
 }

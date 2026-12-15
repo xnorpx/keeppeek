@@ -263,6 +263,7 @@ fn run_enqueue_pass(with_cloud: bool) -> PassMetrics {
             nvr_id: Some(NVR_ID.to_owned()),
             signing_key_version: Some(1),
             signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
+            relay_token: None,
         },
         transport.clone(),
         base_ms,
