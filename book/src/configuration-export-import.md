@@ -13,7 +13,7 @@ For the backup lifecycle diagram, restart durability matrix, activation and roll
 
 ## Format-3 ZIP contents and boundaries
 
-Every export produces a format-3 ZIP with **two root files** and a versioned manifest with checksums in the **ZIP comment**:
+Every export produces a format-3 ZIP with **exactly two root files** and a versioned manifest with checksums in the **ZIP comment**:
 
 | Component                                                                                                                                                                                                | Included in ZIP?    | Transfer rule                                                                                                                                                                                                                                                                                                                 |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

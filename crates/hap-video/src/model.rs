@@ -219,7 +219,10 @@ impl AccessoryDatabase {
     /// Adds `AccessoryInformation`, two `CameraRTPStreamManagement` slots (`10..=17`, `20..=27`),
     /// optional `Microphone` (`30..=31`), optional `MotionSensor` (`40..=41`), and
     /// `CameraOperatingMode` (`50..=53`).
-    /// Rejects empty identity fields or resolutions with a zero dimension or frame rate.
+    ///
+    /// # Errors
+    /// Returns [`ModelError`] if any identity field is empty or any resolution has zero width,
+    /// height, or frame rate.
     pub fn standalone_camera(config: &CameraAccessoryConfig) -> Result<Self, ModelError> {
         validate_camera_config(config)?;
         let resolutions = if config.resolutions.is_empty() {
@@ -258,11 +261,18 @@ impl AccessoryDatabase {
     }
 
     /// Encodes the `GET /accessories` JSON response body.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::Serialize`] if JSON serialization fails.
     pub fn to_json(&self) -> Result<Vec<u8>, ModelError> {
         serde_json::to_vec(self).map_err(|_| ModelError::Serialize)
     }
 
-    /// Computes a deterministic lowercase hex SHA-256 fingerprint for tracking Bonjour `c#` updates.
+    /// Computes a deterministic lowercase hex SHA-256 fingerprint for tracking Bonjour `c#`
+    /// updates.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::Serialize`] if canonical JSON serialization fails.
     pub fn fingerprint(&self) -> Result<String, ModelError> {
         let json = self.to_json()?;
         let digest = Sha256::digest(&json);
@@ -290,6 +300,9 @@ pub struct CharacteristicsQuery {
 }
 
 /// Parses a HAP `GET /characteristics?id=1.11,1.14&...` target (1 to 64 `aid.iid` entries).
+///
+/// # Errors
+/// Returns [`ModelError::InvalidQuery`] if `id` is missing, empty, over 64 entries, or malformed.
 pub fn parse_characteristics_query(target: &str) -> Result<CharacteristicsQuery, ModelError> {
     const MAX_QUERY_IDS: usize = 64;
     let query = target.split_once('?').map_or("", |(_, q)| q);
@@ -387,6 +400,9 @@ struct CharacteristicList<'a, T: Serialize> {
 ///
 /// Returns `(Status::NoContent, None)` when every item has `status == 0` and no response value.
 /// Otherwise returns `(Status::MultiStatus, Some(json_body))`.
+///
+/// # Errors
+/// Returns [`ModelError::Serialize`] if JSON serialization fails.
 pub fn encode_write_response(
     results: &[CharacteristicWriteResult],
 ) -> Result<(Status, Option<Vec<u8>>), ModelError> {
@@ -404,6 +420,9 @@ pub fn encode_write_response(
 }
 
 /// Encodes a `GET /characteristics` response as `200 OK`, or `207 Multi-Status` on non-zero status.
+///
+/// # Errors
+/// Returns [`ModelError::Serialize`] if JSON serialization fails.
 pub fn encode_read_response(
     items: &[CharacteristicReadItem],
 ) -> Result<(Status, Vec<u8>), ModelError> {
@@ -423,6 +442,9 @@ pub fn encode_read_response(
 }
 
 /// Encodes one HAP characteristic change notification JSON body for `EVENT/1.0`.
+///
+/// # Errors
+/// Returns [`ModelError::Serialize`] if JSON serialization fails.
 pub fn encode_event_body(
     aid: u64,
     iid: u64,

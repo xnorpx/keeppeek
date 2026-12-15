@@ -487,7 +487,11 @@ impl SlotStore {
             .join(component.current_binary_file_name())
     }
 
-    /// Loads `supervisor-state.json`, returning empty default state if absent without creating `root`.
+    /// Loads `supervisor-state.json`, returning default empty state if absent without creating
+    /// `root`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if the file is unreadable, oversized, malformed, or unsupported.
     pub fn load_state(&self) -> Result<SupervisorState, SlotError> {
         if !self.root.exists() {
             return Ok(SupervisorState::default());
@@ -497,12 +501,18 @@ impl SlotStore {
     }
 
     /// Persists `state` atomically to `supervisor-state.json`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if serialization, syncing, or atomic rename fails.
     pub fn save_state(&self, state: &SupervisorState) -> Result<(), SlotError> {
         let _lock = StateFileLock::acquire(&self.root)?;
         self.save_state_unlocked(state)
     }
 
     /// Updates remote channel ETag and check timestamp atomically in `supervisor-state.json`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if loading or persisting state fails.
     pub fn record_fetch_check(
         &self,
         component: ComponentKind,
@@ -557,8 +567,11 @@ impl SlotStore {
     /// Verifies a signed Manifest v2 and binary, stages it into a content-addressed slot, and marks
     /// it pending.
     ///
-    /// Same-digest staging is an idempotent no-op. Runs bounded slot GC after staging and leaves
-    /// state untouched on error.
+    /// Same-digest staging is an idempotent no-op. Runs bounded slot GC after staging.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] on signature, channel, major-line, digest, expiry, floor, quarantine,
+    /// breaking-schema policy, or filesystem errors without mutating state.
     pub fn stage_signed_binary(
         &self,
         manifest: &SignedReleaseManifest,
@@ -668,6 +681,9 @@ impl SlotStore {
     /// Copies the binary with bounded Windows sharing-violation retries and hashes the copy.
     /// Skips work when the digest already matches `active` or `pending`, never advances signed
     /// floors, and runs bounded GC.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if reading or copying fails, or if that exact digest is quarantined.
     pub fn stage_local_binary(
         &self,
         component: ComponentKind,
@@ -688,7 +704,11 @@ impl SlotStore {
         self.stage_unsigned_slot(source_binary, &spec)
     }
 
-    /// Stages an explicitly opted-in unsigned `main` binary verified against an expected SHA-256 hex digest.
+    /// Stages an explicitly opted-in unsigned `main` binary verified against an expected SHA-256
+    /// hex digest.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] on digest mismatch, quarantine, major-line mismatch, or I/O failure.
     pub fn stage_unsigned_main_binary(
         &self,
         source_binary: &Path,
@@ -716,7 +736,12 @@ impl SlotStore {
         self.stage_unsigned_slot(source_binary, &spec)
     }
 
-    /// Selects the next binary to spawn, verifies its slot under `policy`, and records pending attempts.
+    /// Selects the next binary to spawn, verifies its slot under `policy`, and records pending
+    /// attempts.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if no executable exists, or if the slot fails policy, signature, or
+    /// digest checks.
     pub fn prepare_launch(
         &self,
         component: ComponentKind,
@@ -757,6 +782,9 @@ impl SlotStore {
 
     /// Promotes a healthy pending slot to `active` and advances the channel floor (`local` never
     /// advances signed floors).
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or saving `supervisor-state.json` fails.
     pub fn commit_healthy(
         &self,
         component: ComponentKind,
@@ -797,6 +825,9 @@ impl SlotStore {
     }
 
     /// Quarantines the current pending slot immediately and retains the active fallback.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or persisting state fails.
     pub fn rollback_failed_pending(
         &self,
         component: ComponentKind,
@@ -817,6 +848,10 @@ impl SlotStore {
     }
 
     /// Rolls `active` back to `previous` for `component` after verifying integrity under `policy`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError::NoPreviousSlot`] when no previous slot exists, or [`SlotError`] when
+    /// the previous slot fails policy or integrity checks.
     pub fn manual_rollback(
         &self,
         component: ComponentKind,

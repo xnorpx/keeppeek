@@ -114,8 +114,9 @@ pub(in crate::storage::catalog) struct Row {
 impl RecordingCatalogHandle {
     /// Applies an explicit remedy from an actor-owned, unexpired complete dry run.
     ///
-    /// Ignoring a finding leaves media untouched. Retaining a tombstone removes only a missing,
-    /// unprotected catalog row and its playback indexes without deleting any filesystem object.
+    /// Ignoring a finding leaves media untouched. Retaining a tombstone removes only a
+    /// still-missing, unprotected catalog row and its playback indexes without deleting any
+    /// filesystem object.
     ///
     /// # Errors
     /// Rejects stale reports, wrong owners, incomplete scans, incompatible remedies, reappeared

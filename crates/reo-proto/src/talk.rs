@@ -66,6 +66,8 @@ pub const fn is_half_duplex_mode(mode: &str) -> bool {
 impl TalkAbility {
     /// Selects the preferred ADPCM configuration for `channel`.
     ///
+    /// # Errors
+    ///
     /// Returns `BcError::Protocol` when the camera advertises no complete ADPCM profile.
     pub fn select_adpcm(&self, channel: u8) -> Result<TalkConfig, BcError> {
         let profile = self
@@ -160,7 +162,9 @@ pub struct ImaAdpcmEncoder {
 impl ImaAdpcmEncoder {
     /// Encodes an even number of PCM samples into one IMA ADPCM block with its 4-byte header.
     ///
-    /// Returns `BcError::Protocol` for an empty or odd slice, and `BcError::BufferTooSmall`
+    /// # Errors
+    ///
+    /// Returns `BcError::Protocol` for an empty or odd slice, or `BcError::BufferTooSmall`
     /// when `output` is too short.
     pub fn encode_block(&mut self, samples: &[i16], output: &mut [u8]) -> Result<usize, BcError> {
         if samples.is_empty() || !samples.len().is_multiple_of(2) {

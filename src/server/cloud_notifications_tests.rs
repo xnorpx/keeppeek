@@ -202,7 +202,8 @@ fn capability_gate_revision_conflicts_and_admin_authorization_matrix() {
         ));
     }
 
-    // Reject enabling image_previews while cloud notifications are disabled without bumping revision.
+    // Expect image_previews updates while cloud notifications stay disabled to fail without
+    // bumping revision.
     let invalid_preview = send_cloud(
         &handler,
         admin_session,

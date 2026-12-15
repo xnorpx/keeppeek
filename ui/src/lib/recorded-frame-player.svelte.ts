@@ -449,7 +449,7 @@ export class RecordedFramePlayer {
 				deadline
 			);
 			if (displayed && current() && video.paused) {
-				// Keep ownership of the canvas until the verified video paints.
+				// Keep ownership of the canvas until the verified video paints or the deadline passes.
 				this.revealingPicture = true;
 				const painted = await waitForPausedPaint(controller.signal, deadline);
 				if (painted && current() && video.paused && (!retained || retained.verified())) {

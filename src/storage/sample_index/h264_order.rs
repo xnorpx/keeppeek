@@ -178,8 +178,8 @@ mod tests {
                 let picture = reader.read_sample(1, ordinal).unwrap().unwrap();
                 observed.push(counts.next(&picture.bytes, picture.is_sync).unwrap());
             }
-            // Burned-in frame IDs and FFmpeg's pixel oracle display B picture 10 before reference
-            // picture 11. The bitstream decodes picture 11 first at the same PTS.
+            // Burned-in frame IDs and FFmpeg's independent pixel oracle display B picture 10
+            // before reference picture 11. The bitstream decodes picture 11 first at the same PTS.
             assert_eq!(observed, [0, 6, 2, 4, 10, 8]);
         }
         let mut counts = PictureOrder::new(&decoder).unwrap();

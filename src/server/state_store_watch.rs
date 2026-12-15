@@ -6,11 +6,11 @@
 //!
 //! Lock order: store registry lock, then watch lock. For profile views: profile status read guard,
 //! then inventory projection guard, then watch lock. Sweeper and ack/unwatch paths take only the
-//! watch lock. Transport enqueue calls neither lock.
+//! watch lock. Transport enqueue takes neither lock.
 //!
 //! Watches end with `StateStoreWatchClosed` and a contract reason. If the expiry collector
-//! overflows, the runtime closes every watch to prevent silent gaps. Session cleanup removes all
-//! watches for that session.
+//! overflows, dropped expiries are unrecoverable, so the runtime closes every watch to prevent
+//! silent gaps. Session cleanup removes all watches for that session.
 
 use super::state_store::{
     Error, Invalid, NamespaceLayout, StoredEntry, authorize_read, profiles, validate_namespace,

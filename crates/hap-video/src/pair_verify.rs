@@ -61,7 +61,11 @@ impl Drop for AccessoryIdentity {
 impl ZeroizeOnDrop for AccessoryIdentity {}
 
 impl AccessoryIdentity {
-    /// Creates an identity from a 1..=256-byte pairing identifier and a 32-byte Ed25519 seed.
+    /// Creates an identity from a persistent pairing identifier and 32-byte Ed25519 seed.
+    ///
+    /// # Errors
+    /// Returns [`PairVerifyError::InvalidIdentifierLength`] if `identifier` is empty or over 256
+    /// bytes, or [`PairVerifyError::InvalidPublicKey`] if `aws-lc-rs` rejects the seed.
     pub fn new(identifier: Vec<u8>, signing_seed: [u8; 32]) -> Result<Self, PairVerifyError> {
         validate_identifier(&identifier)?;
         let public_key = crypto::ed25519_public_key(&signing_seed)
@@ -228,10 +232,15 @@ impl<'a> PairVerify<'a> {
         self.state
     }
 
-    /// Applies one controller message (up to 16 KiB) or pairing lookup after draining prior outputs.
+    /// Applies one controller message or pairing lookup result.
     ///
     /// M3 decryption, sub-TLV, lookup, and signature failures emit a HAP M4 `ERROR_AUTHENTICATION`
     /// (`0x02`) response instead of returning `Err`.
+    ///
+    /// # Errors
+    /// Returns [`PairVerifyError::OutputNotDrained`] if unread outputs exist,
+    /// [`PairVerifyError::MessageTooLarge`] if input exceeds 16 KiB, or
+    /// [`PairVerifyError::PairingNotExpected`] on an unexpected lookup event.
     pub fn handle_input(&mut self, input: PairVerifyInput<'_>) -> Result<(), PairVerifyError> {
         if !self.outputs.is_empty() {
             return Err(PairVerifyError::OutputNotDrained);
@@ -242,7 +251,7 @@ impl<'a> PairVerify<'a> {
         }
     }
 
-    /// Polls outputs until [`PairVerifyOutput::Idle`].
+    /// Returns the next queued output, or [`PairVerifyOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairVerifyOutput {
         self.outputs.pop_front().unwrap_or(PairVerifyOutput::Idle)
     }

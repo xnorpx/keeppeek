@@ -1,5 +1,5 @@
 //! End-to-end verification of bounded boolean AST, hybrid semantic ranking,
-//! provenance, authorization isolation, cost limits, and snapshot pagination.
+//! provenance, authorization isolation, cost limits, and snapshot pagination (#142).
 
 use keeppeek::storage::{
     EventAdvancedSearchQuery, EventEmbedding, EventEmbeddingInput, EventEmbeddingProvenance,

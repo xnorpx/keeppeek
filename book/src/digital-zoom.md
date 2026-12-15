@@ -47,7 +47,7 @@ The **Digital** toolbar sits at the top-left above the media frame without block
 
 - Ordinary wheel scrolling and `Ctrl`/`Cmd` zoom shortcuts stay browser-owned. The viewport captures touch gestures only inside the focused image.
 - `Tab` reaches the named **Digital** buttons. Activating any button focuses the inspection surface for keyboard controls.
-- Buttons show visible focus rings, disable at the `1.0x` and `8.0x` limits, and report the current magnification to screen readers. Zoom and reset apply immediately without animated transitions.
+- Buttons show visible focus rings, disable at the `1.0x` and `8.0x` limits, and report the current magnification to screen readers. Zoom and reset do not depend on animated transitions.
 
 ## Keep playback and fullscreen interaction
 

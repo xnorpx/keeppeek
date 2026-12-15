@@ -51,8 +51,9 @@ impl std::error::Error for AclError {}
 /// Validates that `root` and existing `versions`, `vision`, and `runtime` directories reject
 /// unprivileged writers.
 ///
-/// Fails if any checked path is a symlink, has an unexpected owner, or allows group/world (Unix)
-/// or Users/Everyone (Windows) writes.
+/// # Errors
+/// Returns [`AclError`] if any checked path is a symlink, has an unexpected owner, or allows
+/// group/world (Unix) or unprivileged broad groups such as Users/Everyone (Windows) writes.
 pub fn verify_supervisor_root_acl(root: &Path) -> Result<(), AclError> {
     const MAX_CHECKED_SLOT_DIRS: usize = 64;
 
@@ -81,6 +82,9 @@ pub fn verify_supervisor_root_acl(root: &Path) -> Result<(), AclError> {
 
 /// Creates `dir` and applies owner-only permissions (`0o700` on Unix, protected
 /// owner/SYSTEM/Administrators DACL on Windows) to every new component.
+///
+/// # Errors
+/// Returns an I/O error if directory creation or Windows DACL tightening fails.
 pub fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, ErrorKind};
 use crate::{MEDIA_PART_MAX, TS_RESYNC_BYTES_MAX};
 
-// ponytail: Implemented a bounded 188-byte PAT/PMT/PES parser directly in `crates/tapo/src/ts.rs`
+// ponytail: Implemented a bounded 188-byte PAT/PMT/PES parser directly in `src/ts.rs`
 // instead of pulling `mpeg2ts-reader`, avoiding extra dependency tree churn while enforcing
 // strict resync caps, Tapo 0x90/0x91/Opus detection, VPS/SPS/PPS injection, and silence checks.
 

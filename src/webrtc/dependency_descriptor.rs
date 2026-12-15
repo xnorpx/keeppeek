@@ -23,7 +23,8 @@ const MANDATORY_HEADER_BYTES: usize = 3;
 const KEYFRAME_HEADER_BYTES: usize = 8;
 
 /// Extended descriptor and template structure for 1 decode target and 2 templates.
-/// Template 0 is a keyframe (0 fdiffs) and template 1 is a delta (fdiff 1), with 0 chains.
+/// Template 0 is a keyframe (0 fdiffs), template 1 is a delta (fdiff 1), 0 chains,
+/// and no resolutions.
 const KEYFRAME_TEMPLATE_STRUCTURE: [u8; 5] = [0x80, 0x00, 0x3F, 0x40, 0x00];
 
 /// Per-packet AOM Dependency Descriptor carrying the stream-wide wrapping video frame number.

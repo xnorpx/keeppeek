@@ -111,7 +111,8 @@ impl OutputAudioConfig {
         }
     }
 
-    /// Returns an Opus config at `input_sample_rate_hz` when native, or the nearest higher Opus rate.
+    /// Returns an Opus config at `input_sample_rate_hz` when native, or at the nearest higher
+    /// Opus rate.
     #[must_use]
     pub const fn opus_for_input_rate(
         input_sample_rate_hz: u32,

@@ -27,7 +27,8 @@ impl Client {
 
     /// Executes an explicit command and requires a successful device ResponseStatus.
     ///
-    /// A transport error leaves the device outcome unknown. Never retries a failed write or reboot.
+    /// A transport error leaves the device outcome unknown. Never retries a failed write and never
+    /// reboots the camera.
     ///
     /// # Errors
     /// Rejects HTTP or device failures, missing status bodies, and malformed responses.

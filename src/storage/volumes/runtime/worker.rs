@@ -897,7 +897,7 @@ mod tests {
             scan.next.saturating_duration_since(before_defer)
         );
 
-        // Emit WARN on the first Unindexed failure and suppress repeats.
+        // Check that WARN fires on the first Unindexed failure and is suppressed afterward.
         let fixture = super::super::movement_tests::fixture()?;
         let object = crate::storage::catalog::locations::Object {
             kind: crate::storage::catalog::locations::Kind::Recording,

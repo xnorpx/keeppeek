@@ -8,7 +8,8 @@ impl Manager {
     /// Durably cancels a pending move and removes only its proven target copy.
     ///
     /// # Errors
-    /// A busy worker leaves cancellation latched for retry, and cancellation preserves ambiguous files.
+    /// A busy worker leaves cancellation latched for retry, and cancellation preserves ambiguous
+    /// files.
     pub fn cancel_move(&self, job_id: &str) -> anyhow::Result<()> {
         let Reply::Move(job) = self
             .inner

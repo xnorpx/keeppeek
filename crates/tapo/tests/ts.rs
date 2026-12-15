@@ -192,12 +192,12 @@ fn recovers_from_isolated_corrupt_adaptation_and_handles_alternating_silence_and
         (0x06, 0x0101, &[0x05, 0x04, b'O', b'p', b'u', b's']),
     ]);
 
-    // Corrupt TS packet (adaptation_field_length = 220 > 183) skips without aborting the stream.
+    // Decoder skips a corrupt TS packet (adaptation_field_length = 220 > 183) without aborting.
     let mut bad_adapt = [0xFFu8; TS_PACKET_LEN];
     bad_adapt[0..5].copy_from_slice(&[0x47, 0x01, 0x00, 0x30, 220]);
     stream.extend_from_slice(&bad_adapt);
 
-    // Valid H.265 keyframe with an empty PREFIX_SEI_NUT (NAL 39, length 2) strips the empty SEI (#1914).
+    // Decoder strips an empty PREFIX_SEI_NUT (NAL 39, length 2) from an H.265 keyframe (#1914).
     let mut h265_au = Vec::new();
     h265_au.extend_from_slice(&[0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60]);
     h265_au.extend_from_slice(&[0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03]);

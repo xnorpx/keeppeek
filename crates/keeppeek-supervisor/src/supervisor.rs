@@ -1,7 +1,7 @@
 //! Embeddable parent supervisor controller shared by CLI and Windows SCM service hosts.
 //!
 //! Runs each enabled component (`keeppeek` core and optional `keeppeek-vision`) on its own worker
-//! thread so Vision restarts never interrupt core NVR recording.
+//! thread so Vision crashes, restarts, or upgrades never interrupt core NVR recording.
 //! Coordinates live status and external control requests through `<root>/runtime/` so both hosts
 //! support atomic `apply` and `--wait` workflows identically.
 
@@ -112,7 +112,8 @@ pub struct SupervisorConfig {
     pub poll_interval_ms: u64,
     /// Slot launch trust policy (pinned channel keys, `--allow-local`, `--allow-unsigned-main`).
     pub launch_policy: LaunchPolicy,
-    /// Enforces fail-closed root directory ACL validation at startup (always true with `allow_local`).
+    /// Enforces fail-closed root directory ACL validation at startup (always true with
+    /// `allow_local`).
     pub enforce_root_acl: bool,
 }
 
@@ -437,6 +438,10 @@ impl SupervisorHandle {
     /// true.
     /// Acquires `<root>/runtime/supervisor.lock` exclusively and publishes live snapshots to
     /// `<root>/runtime/supervisor-status.json`.
+    ///
+    /// # Errors
+    /// Returns [`SupervisorError`] on ACL rejection, duplicate supervisor lock, invalid initial
+    /// state, or worker thread spawn failure.
     pub fn start(config: SupervisorConfig) -> Result<Self, SupervisorError> {
         // Create missing supervisor root with owner-only permissions before ACL verification
         // so first-run directories under inherited locations (e.g. C:\ProgramData) start locked down.
@@ -534,7 +539,11 @@ impl SupervisorHandle {
         true
     }
 
-    /// Blocks until `component` reaches [`ComponentPhase::Running`], fails, or times out.
+    /// Blocks until `component` reaches [`ComponentPhase::Running`] or fails.
+    ///
+    /// # Errors
+    /// Returns [`SupervisorError`] if the component is disabled, enters [`ComponentPhase::Failed`],
+    /// or times out after `timeout_ms`.
     pub fn wait_until_running(
         &self,
         component: ComponentKind,
@@ -546,6 +555,9 @@ impl SupervisorHandle {
     }
 
     /// Blocks until `component` finishes a restart beyond `prior_restart_count` and runs.
+    ///
+    /// # Errors
+    /// Returns [`SupervisorError`] if the component is disabled, fails, or times out.
     pub fn wait_until_restarted_running(
         &self,
         component: ComponentKind,
@@ -1304,8 +1316,8 @@ fn sleep_until_stopped_or_control(
     }
 }
 
-/// Waits in `Failed` phase until a stop request returns `false` or an operator control request or
-/// host restart returns `true` to retry.
+/// Waits in `Failed` phase. Returns `false` on stop, or `true` when a control request or host
+/// restart triggers a retry.
 fn wait_in_failed_state_for_control(
     shared: &Arc<SharedWorkerState>,
     root: &Path,

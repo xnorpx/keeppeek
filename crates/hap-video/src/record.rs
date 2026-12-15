@@ -40,6 +40,9 @@ impl ZeroizeOnDrop for SessionKeys {}
 
 impl SessionKeys {
     /// Derives directional control keys from the X25519 Pair Verify secret.
+    ///
+    /// # Errors
+    /// Returns [`RecordError::KeyDerivation`] if HKDF-SHA512 fails.
     pub fn derive(shared_secret: &[u8; 32]) -> Result<Self, RecordError> {
         let accessory_to_controller =
             crypto::derive::<32>(shared_secret, CONTROL_SALT, CONTROL_READ_INFO)
@@ -109,7 +112,9 @@ impl RecordEncoder {
 
     /// Encrypts `plaintext` into authenticated records of at most 1024 bytes.
     ///
-    /// Fails with [`RecordError::CounterExhausted`] if the 64-bit nonce counter wraps.
+    /// # Errors
+    /// Returns [`RecordError::CounterExhausted`] if the 64-bit nonce counter would wrap, or
+    /// [`RecordError::Encrypt`] if AEAD sealing fails.
     pub fn encode(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, RecordError> {
         let frames = plaintext.len().div_ceil(MAX_RECORD_PLAINTEXT_BYTES);
         let overhead = frames
@@ -188,7 +193,10 @@ impl RecordDecoder {
     /// Decodes one encrypted record from the front of `input`.
     ///
     /// Leaves the nonce counter unchanged if authentication fails.
-    /// Rejects declared lengths over 1024 bytes, exhausted counters, and invalid Poly1305 tags.
+    ///
+    /// # Errors
+    /// Returns [`RecordError::InvalidLength`] above 1024 bytes, [`RecordError::CounterExhausted`]
+    /// if the 64-bit nonce counter would wrap, or [`RecordError::Authenticate`] on tag failure.
     pub fn decode(&mut self, input: &[u8]) -> Result<DecodeResult, RecordError> {
         if input.len() < LENGTH_SIZE_BYTES {
             return Ok(DecodeResult::NeedMore {

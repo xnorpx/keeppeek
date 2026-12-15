@@ -42,7 +42,7 @@ Watch camera-origin event triage in **Events** (`/events`) and **Activity** (`/a
 
 ## Transport modes and file-only configuration
 
-Configure per-camera event overrides under `[cameras.<name>.events]` in `config.toml`. These fields are file-only, survive ordinary UI camera edits, and apply on reload or restart. Replace `<name>` with the existing camera key, and never duplicate a camera entry just to change its event path.
+Configure per-camera event overrides under `[cameras.<name>.events]` in `config.toml`. These fields are file-only, survive ordinary UI camera edits, and apply only after a restart. Replace `<name>` with the existing camera key, and never duplicate a camera entry just to change its event path.
 
 ```toml
 [cameras.front.events]

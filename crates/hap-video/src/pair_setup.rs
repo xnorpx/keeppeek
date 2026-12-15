@@ -146,8 +146,12 @@ pub struct PairSetup<'a> {
 }
 
 impl<'a> PairSetup<'a> {
-    /// Creates a Pair Setup exchange from an eight-digit `setup_code`, salt, SRP secret, and
+    /// Creates a Pair Setup exchange from an 8-digit `setup_code`, salt, SRP secret, and
     /// persistent pairing state.
+    ///
+    /// # Errors
+    /// Returns [`PairSetupError::InvalidSetupCode`] if `setup_code` lacks 8 ASCII digits, or
+    /// [`PairSetupError::Srp`] if `srp_private` is invalid.
     pub fn new(
         identity: &'a AccessoryIdentity,
         setup_code: &str,
@@ -176,14 +180,19 @@ impl<'a> PairSetup<'a> {
         self.state
     }
 
-    /// Returns true if authentication failed and the caller must increment the failed-attempt counter.
+    /// Returns true if authentication failed and the caller must increment the failure counter.
     pub const fn auth_failed(&self) -> bool {
         self.auth_failed
     }
 
-    /// Applies one controller message (up to 16 KiB) or storage result after draining prior outputs.
+    /// Applies one controller message or storage result.
     ///
     /// Protocol errors emit a HAP TLV8 error response instead of returning `Err`.
+    ///
+    /// # Errors
+    /// Returns [`PairSetupError::OutputNotDrained`] if unread outputs exist,
+    /// [`PairSetupError::MessageTooLarge`] if input exceeds 16 KiB, or
+    /// [`PairSetupError::StoreResultNotExpected`] on an unexpected store event.
     pub fn handle_input(&mut self, input: PairSetupInput<'_>) -> Result<(), PairSetupError> {
         if !self.outputs.is_empty() {
             return Err(PairSetupError::OutputNotDrained);
@@ -194,7 +203,7 @@ impl<'a> PairSetup<'a> {
         }
     }
 
-    /// Polls outputs until [`PairSetupOutput::Idle`].
+    /// Returns the next queued output, or [`PairSetupOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairSetupOutput {
         self.outputs.pop_front().unwrap_or(PairSetupOutput::Idle)
     }

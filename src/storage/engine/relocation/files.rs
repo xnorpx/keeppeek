@@ -119,8 +119,8 @@ fn copy_and_publish(
         let _ = directory.remove_file(&temporary);
     }
     // Windows can report a failed no-replace handle rename as a generic I/O error.
-    // Check the destination file to decide whether recovery can reuse a previous
-    // publication, requiring its full contents to match the retained source.
+    // Check the destination file to decide whether a previous publication is reusable,
+    // requiring its full contents to match the retained source.
     match copied {
         Err(_) if destination.try_exists()? => verify_existing(source, destination, stop),
         other => other,

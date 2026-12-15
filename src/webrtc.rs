@@ -2053,7 +2053,8 @@ struct TalkbackSink {
     audio: AudioQueue,
 }
 
-// Pooled MediaFrameData slots never exceed FRAME_QUEUE_CAPACITY per subscriber plus one keyframe per source.
+// Pooled MediaFrameData slots never exceed FRAME_QUEUE_CAPACITY per subscriber plus one cached
+// keyframe per source.
 struct FrameDataPool(Mutex<plurality::Pool<MediaFrameData>>);
 
 impl Default for FrameDataPool {

@@ -68,7 +68,7 @@ pub struct HomeKitCameraTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeKitAccessoryState {
-    /// Camera has no opt-in or global HomeKit export is disabled.
+    /// Camera is not opted in, or global HomeKit export is off.
     Disabled,
     /// Accessory TCP listener is bound and serving HAP requests.
     Running,

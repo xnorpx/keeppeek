@@ -108,7 +108,7 @@ impl KlapSession {
     ///
     /// # Errors
     /// Returns [`ErrorKind::LimitExceeded`] on oversized JSON or [`ErrorKind::SessionExpired`]
-    /// when the 32-bit sequence counter wraps.
+    /// when the 32-bit sequence counter would wrap.
     pub fn prepare_request(&mut self, request: &Value) -> Result<(i32, Vec<u8>), Error> {
         let json_bytes = serialize_bounded_json(request)?;
         self.cipher.encrypt_next(&json_bytes)

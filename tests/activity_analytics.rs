@@ -1,4 +1,5 @@
-//! End-to-end correctness, timezone/DST, failure-isolation, rebuild, and authorization tests for activity analytics.
+//! End-to-end correctness, timezone/DST, failure-isolation, rebuild, and authorization tests
+//! for activity analytics (#137).
 
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
@@ -434,7 +435,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     // The point event stays out of the interval denominator, leaving 4 intervals (1 open, 3 closed).
     assert_eq!(incremental.totals.interval_event_count, 4);
     assert_eq!(incremental.totals.open_interval_event_count, 1);
-    // Keep retention deletion evidence for e-del.
+    // Retention deletion evidence for e-del survives.
     assert!(incremental.retention.partial_retention);
     assert_eq!(incremental.retention.deleted_event_count_in_range, 1);
     assert!(incremental.buckets[0].retention_partial);

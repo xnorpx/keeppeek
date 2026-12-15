@@ -2,7 +2,7 @@
 //!
 //! Each test spawns this binary as a child that commits to
 //! [`super::state_store_durable::DurableStore`]. The parent terminates the child mid-loop with
-//! [`std::process::Child::kill`], which skips destructors and flushes like `SIGKILL`.
+//! [`std::process::Child::kill`], which runs no destructors and flushes nothing, like `SIGKILL`.
 //!
 //! A verification child and an in-process reopen check the recovered store:
 //! - Every acknowledged commit survives verbatim with no partial values or counters.

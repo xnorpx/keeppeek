@@ -102,10 +102,16 @@ impl Pairings {
         self.state
     }
 
-    /// Applies one decrypted request (up to 16 KiB) or persistence result after draining outputs.
+    /// Applies one decrypted request or persistence result.
     ///
     /// Invalid methods, permissions, fields, or non-administrator requests emit a HAP M2 TLV8 error
     /// instead of returning `Err`.
+    ///
+    /// # Errors
+    /// Returns [`PairingsError::OutputNotDrained`] if unread outputs exist,
+    /// [`PairingsError::MessageTooLarge`] if input exceeds 16 KiB,
+    /// [`PairingsError::InputNotExpected`] on a state mismatch, or
+    /// [`PairingsError::TooManyPairings`] above [`MAX_LISTED_PAIRINGS`].
     pub fn handle_input(&mut self, input: PairingsInput<'_>) -> Result<(), PairingsError> {
         if !self.outputs.is_empty() {
             return Err(PairingsError::OutputNotDrained);
@@ -117,7 +123,7 @@ impl Pairings {
         }
     }
 
-    /// Polls outputs until [`PairingsOutput::Idle`].
+    /// Returns the next queued output, or [`PairingsOutput::Idle`] when empty.
     pub fn poll_output(&mut self) -> PairingsOutput {
         self.outputs.pop_front().unwrap_or(PairingsOutput::Idle)
     }

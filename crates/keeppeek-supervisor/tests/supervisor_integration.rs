@@ -678,7 +678,8 @@ fn unsigned_main_does_not_poison_signed_main_floor_and_failed_component_recovers
     let store = SlotStore::new(&root);
     let (main_seed, main_key) = test_signing_material(0x55, "main-key-1");
 
-    // Staging and committing an unsigned `main` binary with a unix-timestamp build_seq must NOT raise `main_floor`.
+    // Staging and committing an unsigned `main` binary with a unix-timestamp build_seq must not
+    // raise `main_floor`.
     let unsigned_bin = copy_test_exe_with_unique_tag(&dir, "unsigned-main-1");
     let unsigned_sha = hash_binary_file(&unsigned_bin).unwrap().1;
     let unsigned_staged = store
@@ -743,7 +744,8 @@ fn unsigned_main_does_not_poison_signed_main_floor_and_failed_component_recovers
         ))
     );
 
-    // A supervisor whose component enters `Failed` (no binary available) recovers live via `ApplyPending`.
+    // A supervisor whose component enters `Failed` (no binary available) recovers live via
+    // `ApplyPending`.
     let failed_root = dir.join("failed-recovery-root");
     let mut cfg = SupervisorConfig::new(&failed_root);
     cfg.launch_policy.allow_local = true;

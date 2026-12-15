@@ -1,4 +1,4 @@
-//! UNTESTED ON HARDWARE: Best-effort Reolink doorbell and chime HTTP CGI client extensions.
+//! UNTESTED ON HARDWARE: Best-effort Reolink doorbell and chime HTTP CGI client extensions (#95).
 //!
 //! Covers `GetAudioCfg`/`SetAudioCfg`, `GetAutoReply`/`SetAutoReply`, `GetPowerLed`/`SetPowerLed`,
 //! `GetEvents`, `DingDongOpt`, `GetDingDongCfg`/`SetDingDongCfg`,

@@ -96,7 +96,7 @@ fn concurrent_callers_stay_serialized_and_only_reads_retry_once() {
         assert!(handle.join().unwrap().is_ok());
     }
 
-    // Expired STOK: idempotent reads re-authenticate once, while non-idempotent writes never replay.
+    // Expired STOK: idempotent reads re-authenticate once, and non-idempotent writes never replay.
     fake.expire_stok();
     assert!(client.device_info(false).is_ok());
 

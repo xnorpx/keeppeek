@@ -896,7 +896,8 @@ impl RecordingCatalog {
         let connection = connect_configured(&database, WRITER_CACHE_SIZE_KIB)?;
         let search_connection = connect_configured(&database, READER_CACHE_SIZE_KIB)?;
         let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
-        // ponytail: Authority lease checks durability with FULL. WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
+        // ponytail: Authority lease checks durability with FULL. WAL runtime batches stay
+        // crash-safe under NORMAL without fsyncing every fragment tx.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
 
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -5244,7 +5245,8 @@ async fn reconcile_events_batch(
         .map(|(_, _, end)| *end)
         .max()
         .unwrap_or(min_start);
-    // ponytail: One bounded range query beats N per-fragment queries. Fall back to exact windows if sparse or huge.
+    // ponytail: One bounded range query beats N per-fragment queries. Fall back to exact
+    // windows if sparse or huge.
     if windows.len() > MAX_RECONCILE_BATCH_WINDOWS
         || max_end
             .checked_sub(min_start)
@@ -10592,7 +10594,8 @@ async fn seed_file_totals_if_missing(connection: &turso::Connection) -> anyhow::
             .await?
             .is_some();
     if has_files {
-        // ponytail: Defer non-empty file totals recovery until a stats query runs so startup stays constant-time.
+        // ponytail: Defer non-empty file totals recovery until a stats query runs so startup
+        // stays constant-time.
         connection
             .execute(
                 "INSERT OR IGNORE INTO recording_file_totals (

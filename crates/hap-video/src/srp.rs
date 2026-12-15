@@ -75,7 +75,10 @@ impl Drop for SrpServer {
 impl ZeroizeOnDrop for SrpServer {}
 
 impl SrpServer {
-    /// Creates an SRP-6a server from a setup code, 16-byte salt, and non-zero 32-byte exponent `b`.
+    /// Creates an SRP-6a server from a setup code, 16-byte salt, and 32-byte private exponent `b`.
+    ///
+    /// # Errors
+    /// Returns [`SrpError::InvalidPrivateKey`] if `private_bytes` is all zeros or yields `0 mod N`.
     pub fn new(password: &[u8], salt: [u8; 16], private_bytes: [u8; 32]) -> Result<Self, SrpError> {
         if bool::from(private_bytes.ct_eq(&[0_u8; 32])) {
             return Err(SrpError::InvalidPrivateKey);
@@ -112,7 +115,10 @@ impl SrpServer {
 
     /// Verifies controller public key `A` and proof `M1` in constant time, returning `M2` and `K`.
     ///
-    /// Rejects empty, oversized (>384 bytes), or `0 mod N` public keys, zero `u`, and invalid `M1`.
+    /// # Errors
+    /// Returns [`SrpError::InvalidControllerPublicKey`] if `A` is empty, over 384 bytes, or
+    /// `0 mod N`. Returns [`SrpError::InvalidScrambler`] if `u == 0`, or
+    /// [`SrpError::ProofMismatch`] if `M1` fails verification.
     pub fn verify(
         &self,
         controller_public_bytes: &[u8],

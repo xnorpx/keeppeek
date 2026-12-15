@@ -34,7 +34,7 @@ pub enum ErrorKind {
     PresetMissing,
     /// Camera talkback audio slot is already occupied.
     TalkbackBusy,
-    /// Device rejected the request after exceeding client or request limits.
+    /// Device rejected the request because client or request limits reached capacity.
     TooManyClients,
     /// Live or VOD stream slots on the device are full or occupied.
     StreamSlotsFull,

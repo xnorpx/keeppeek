@@ -46,7 +46,7 @@ impl BatteryWakeHandle {
     /// Requests a local wake burst before direct BCUDP discovery.
     ///
     /// Returns `Ok(true)` when the local server finds a registered camera, or `Ok(false)` when
-    /// unavailable. Returns an error on local I/O or malformed wake replies.
+    /// the camera is unavailable. Returns an error on local I/O or malformed wake replies.
     pub fn request_wake(
         &self,
         socket: &UdpSocket,

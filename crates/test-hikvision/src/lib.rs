@@ -61,7 +61,7 @@ impl Reply {
         self.fragments.push((delay, bytes.into()));
         self
     }
-    /// Keeps the response open after its last fragment until drop.
+    /// Keeps the response open after its last fragment until the fixture drops.
     pub const fn hold_open(mut self) -> Self {
         self.hold = true;
         self

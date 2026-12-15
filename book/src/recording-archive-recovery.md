@@ -50,11 +50,11 @@ Guest link verifiers, revocations, and view/download counters live in `guest-rev
 Restoring a historical metadata volume image can resurrect revoked grants or reset consumed counters. Neutralize old guest grants before exposing a restored recorder:
 
 1. Keep the original backup unchanged offline.
-2. Set `enabled = false` in `[sharing]` in `config.toml` on the working copy, and keep the public guest origin offline.
+2. Before you start the working copy, set `enabled = false` in `[sharing]` in `config.toml` and keep the public guest origin offline.
 3. Delete the entire `guest-review/` directory (`grants.db` and all SQLite sidecars) from the **working copy** of the metadata volume. Startup creates an empty guest store.
 4. Start KeepPeek in isolation and check recovered recordings and exports.
 5. Enable `[sharing]` and check that the Administrator's all-creators guest-link list is empty before restoring public access.
-6. Issue fresh guest links only for recordings and completed exports an Administrator authorizes.
+6. Issue fresh guest links only for recordings and completed exports an Administrator still authorizes.
 
 ## Restore the runtime state store before accepting watches
 
@@ -67,7 +67,7 @@ After restore, clients open fresh watches and reconcile snapshots against curren
 1. Leave the original backup read-only.
 2. Restore a working copy onto an isolated host with the matching KeepPeek version, compatible local filesystem (NTFS on Windows), enough capacity, and service-account permissions.
 3. Block outbound access to real cameras, notification providers, and MQTT brokers until you test them. Imported credentials and rules are live, so a duplicate recorder can trigger duplicate alerts or device contention.
-4. Restore the catalog family, state databases, and all media, archive, thumbnail, and export roots at their **original configured paths**. Do not boot with missing archive mounts, and do not edit catalog SQL. Use [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately) for intentional relocation.
+4. Restore the catalog family, state databases, and all media, archive, thumbnail, and export roots together at their **original configured paths**. Do not boot with missing archive mounts, and do not edit catalog SQL. Use [Move storage deliberately](./upgrades-and-migrations.md#move-storage-deliberately) for intentional relocation.
 5. Restore `config.toml`, `secrets.toml`, and `KEEPPEEK_SECRET_*` environment variables separately.
 6. Start KeepPeek and inspect startup logs immediately. Stop and preserve logs on any catalog, path, or migration error.
 7. Check cameras and access grants, open a known older interval in Keep, and play a finalized recording.

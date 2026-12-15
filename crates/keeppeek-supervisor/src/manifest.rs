@@ -384,6 +384,9 @@ pub fn current_platform() -> String {
 }
 
 /// Derives a raw 32-byte Ed25519 public key from a 32-byte seed.
+///
+/// # Errors
+/// Returns [`ManifestError::InvalidSigningSeed`] if `aws-lc-rs` rejects the seed.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> Result<[u8; 32], ManifestError> {
     let key_pair =
         Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| ManifestError::InvalidSigningSeed)?;
@@ -393,6 +396,9 @@ pub fn public_key_from_seed(seed: &[u8; 32]) -> Result<[u8; 32], ManifestError> 
 }
 
 /// Signs `payload` with a 32-byte Ed25519 seed using the Manifest v2 transcript.
+///
+/// # Errors
+/// Returns [`ManifestError`] when `payload` fails validation or `aws-lc-rs` rejects `seed`.
 pub fn sign_manifest(
     payload: ReleaseManifestPayload,
     seed: &[u8; 32],
@@ -409,12 +415,18 @@ pub fn sign_manifest(
 }
 
 /// Reads and parses a [`SignedReleaseManifest`] from disk up to [`MAX_MANIFEST_FILE_BYTES`].
+///
+/// # Errors
+/// Returns [`ManifestError`] on I/O failure, oversized files, or invalid JSON.
 pub fn read_manifest_file(path: &Path) -> Result<SignedReleaseManifest, ManifestError> {
     let bytes = read_bounded_json_file(path)?;
     serde_json::from_slice(&bytes).map_err(ManifestError::ParseJson)
 }
 
 /// Reads and parses [`UnsignedSlotMetadata`] from disk up to [`MAX_MANIFEST_FILE_BYTES`].
+///
+/// # Errors
+/// Returns [`ManifestError`] on I/O failure, oversized files, invalid JSON, or invalid fields.
 pub fn read_unsigned_slot_metadata(path: &Path) -> Result<UnsignedSlotMetadata, ManifestError> {
     let bytes = read_bounded_json_file(path)?;
     let meta: UnsignedSlotMetadata =
@@ -440,8 +452,11 @@ pub fn read_unsigned_slot_metadata(path: &Path) -> Result<UnsignedSlotMetadata, 
 
 /// Verifies manifest structure, channel, platform, and Ed25519 signature without checking expiry.
 ///
-/// Lets an active slot keep booting after its 365-day staging window expires while enforcing
-/// cryptographic authenticity against pinned channel keys.
+/// Called at child launch time so an active slot keeps booting after its 365-day staging window
+/// expires while enforcing authenticity against pinned channel keys.
+///
+/// # Errors
+/// Returns [`ManifestError`] when structure, channel, platform, key, or signature fails.
 pub fn verify_manifest_signature(
     manifest: &SignedReleaseManifest,
     trusted_keys: &[TrustedSigningKey],
@@ -483,6 +498,9 @@ pub fn verify_manifest_signature(
 }
 
 /// Verifies manifest issuance skew, validity span, and expiration relative to `now_unix_secs`.
+///
+/// # Errors
+/// Returns [`ManifestError::ExpiredOrInvalidWindow`] when timestamps are invalid or expired.
 pub const fn verify_manifest_window(
     manifest: &SignedReleaseManifest,
     now_unix_secs: u64,
@@ -507,6 +525,10 @@ pub const fn verify_manifest_window(
 }
 
 /// Verifies manifest structure, channel, platform, expiry window, and Ed25519 signature.
+///
+/// # Errors
+/// Returns [`ManifestError`] when any structural, temporal, channel, platform, key, or signature
+/// check fails.
 pub fn verify_manifest(
     manifest: &SignedReleaseManifest,
     trusted_keys: &[TrustedSigningKey],
@@ -519,6 +541,10 @@ pub fn verify_manifest(
 }
 
 /// Computes byte length and lowercase SHA-256 hex digest of `path` via streaming I/O.
+///
+/// # Errors
+/// Returns [`ManifestError::Io`] on read failure, or [`ManifestError::InvalidBinarySize`].
+/// Rejects empty files or files over [`MAX_BINARY_SIZE_BYTES`].
 pub fn hash_binary_file(path: &Path) -> Result<(u64, String), ManifestError> {
     let mut file = File::open(path).map_err(ManifestError::Io)?;
     let mut hasher = Sha256::new();
@@ -550,6 +576,9 @@ pub fn hash_binary_file(path: &Path) -> Result<(u64, String), ManifestError> {
 }
 
 /// Verifies a signed manifest and checks that `binary_path` matches its size and SHA-256 digest.
+///
+/// # Errors
+/// Returns [`ManifestError`] when manifest or binary digest verification fails.
 pub fn verify_manifest_and_file(
     manifest: &SignedReleaseManifest,
     binary_path: &Path,
@@ -582,11 +611,17 @@ pub fn verify_manifest_and_file(
 }
 
 /// Decodes a 64-character hex Ed25519 public key into a 32-byte array.
+///
+/// # Errors
+/// Returns [`ManifestError::InvalidHex`] if `hex_str` is not 64 hex characters.
 pub fn decode_public_key_hex(hex_str: &str) -> Result<[u8; 32], ManifestError> {
     decode_hex_fixed::<32>(hex_str.trim(), "public_key_hex")
 }
 
 /// Decodes a 64-character hex Ed25519 private signing seed into a 32-byte array.
+///
+/// # Errors
+/// Returns [`ManifestError::InvalidHex`] if `hex_str` is not 64 hex characters.
 pub fn decode_seed_hex(hex_str: &str) -> Result<[u8; 32], ManifestError> {
     decode_hex_fixed::<32>(hex_str.trim(), "signing_seed_hex")
 }

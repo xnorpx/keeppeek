@@ -43,7 +43,7 @@ Every persisted write holds the shared configuration-update lock, checks the edi
 
 Under `/settings#appearance`, **Appearance & time** saves only browser-local appearance preferences. Choose a mode (**Dark**, **Light**, or **Match system**) and a color scheme (**KeepPeek Paper**, **Dark & White**, **Cool Slate**, **Forest**, or **High Contrast**). Video surfaces stay dark in every combination, and `/share` stays on dark KeepPeek Paper. **Language** stays English, and **Browser reduced motion** reflects your OS or browser preference. **Server time zone** reports the host timezone and UTC offset from health evidence, while timeline and export timestamps stay UTC.
 
-Under **System & updates**, server version, host, OS, process, uptime, sanitized `config.toml` path, and camera-catalog metadata provide read-only health evidence. Under `keeppeek-supervisor`, **Update channel** reports the active channel (`release`, `main`, or `local`) and mode (`notify` or `auto`). Administrators can also run a bounded **Check for updates** query. Standalone deployments report unsupervised manual-upgrade mode.
+Under **System & updates**, server version, host, OS, process, uptime, sanitized `config.toml` path, and camera-catalog metadata provide read-only health evidence. When `keeppeek-supervisor` runs KeepPeek, **Update channel** reports the active channel (`release`, `main`, or `local`) and mode (`notify` or `auto`). Administrators can also run a bounded **Check for updates** query. Standalone deployments report unsupervised manual-upgrade mode.
 
 Use **Restart** to restart the recorder cleanly, and **Recording maintenance** (`/recordings/maintenance`, when available) for scoped recording deletions. Use **Open logs** (`/settings/logs`) or **Download diagnostics** for scrubbed troubleshooting bundles, and see [Upgrades and migrations](./upgrades-and-migrations.md) for version updates.
 
@@ -64,7 +64,7 @@ Inheritable camera policies resolve in strict order: **Built-in fallback → Sha
 1. Open **Configuration** on `/cameras` and select the **Defaults** or **Bulk** tab.
 2. For **Bulk** changes, select a target scope: explicit camera IDs, all filtered rows (including offscreen rows), one group, or all cameras. Targeting all configured cameras requires explicit approval.
 3. Select a field patch or a saved template, then request a server preview.
-4. Inspect the camera count, old and new values, skipped targets, validation issues, and reconnect or restart impact. Fix missing targets or validation errors before continuing.
+4. Inspect the authoritative camera count, old and new values, skipped targets, validation issues, and reconnect or restart impact. Fix missing targets or validation errors before continuing.
 5. Apply the active preview. Then check per-camera activation status and [Camera and stream health](./camera-health.md).
 
 **Fleet plan bounds:** A plan targets at most **64 cameras**, expires after **10 minutes**, and must fit within **64 KiB** for WebRTC control messages. Oversized previews fail explicitly, so split them into smaller batches or fewer fields. The server keeps at most **128 plans**.

@@ -4,7 +4,7 @@
 //! against an exact HTTPS port-443 GitHub host allowlist (`api.github.com`, `github.com`,
 //! `objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
 //! Fetches and verifies manifests (<= 64 KiB) before streaming binaries into a temporary staging
-//! file with exact byte-length and SHA-256 checks.
+//! file on the supervisor root volume with exact byte-length and SHA-256 checks.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -83,6 +83,9 @@ impl ComponentReleaseSource {
     }
 
     /// Parses an `owner/repo` string after checking GitHub identifier characters.
+    ///
+    /// # Errors
+    /// Returns [`FetchError::InvalidRepository`] if the input is malformed.
     pub fn parse_owner_repo(input: &str) -> Result<Self, FetchError> {
         let Some((owner, repo)) = input.trim().split_once('/') else {
             return Err(FetchError::InvalidRepository(input.to_owned()));
@@ -176,7 +179,7 @@ pub struct RemoteUpdateOutcome {
 /// Errors produced while querying, validating, downloading, or staging remote releases.
 #[derive(Debug)]
 pub enum FetchError {
-    /// Rejects the `local` channel on the remote GitHub fetcher.
+    /// Remote GitHub fetcher does not support the `local` channel.
     UnsupportedRemoteChannel(UpdateChannel),
     /// Remote repository source was invalid or not configured (for example `keeppeek-vision`).
     InvalidRepository(String),
@@ -301,6 +304,9 @@ impl From<SlotError> for FetchError {
 
 /// Validates that `raw_url` uses HTTPS on port 443 with no userinfo, no IP literals, and a host
 /// on the GitHub release allowlist.
+///
+/// # Errors
+/// Returns [`FetchError::DisallowedUrl`] on any policy violation.
 pub fn validate_github_download_url(raw_url: &str) -> Result<Url, FetchError> {
     let parsed = Url::parse(raw_url).map_err(|error| FetchError::DisallowedUrl {
         url: raw_url.to_owned(),
@@ -343,6 +349,9 @@ pub fn validate_github_download_url(raw_url: &str) -> Result<Url, FetchError> {
 }
 
 /// Queries GitHub Releases for `channel` and reports compatible updates and newer major versions.
+///
+/// # Errors
+/// Returns [`FetchError`] on transport, allowlist, or metadata parse failures.
 pub fn check_remote_channel(
     store: &SlotStore,
     component: ComponentKind,
@@ -373,6 +382,9 @@ pub fn check_remote_channel(
 }
 
 /// Checks `channel`, verifies the manifest before downloading, and stages the binary into `store`.
+///
+/// # Errors
+/// Returns [`FetchError`] on network, allowlist, signature, digest, major-line, or staging failure.
 pub fn fetch_and_stage_remote(
     store: &SlotStore,
     options: &RemoteUpdateOptions,

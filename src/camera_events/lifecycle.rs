@@ -1,20 +1,28 @@
 //! Tracks camera-native notification and metadata lifecycles without transport I/O.
 //!
-//! Feed both PullPoint and EventStream notifications for one camera to the same tracker.
+//! One owner must feed both PullPoint and EventStream notifications into this tracker.
 //! Topic filters match exact namespace-expanded paths, and exclusions win.
-//! Initialized properties set a baseline and require a false or deleted transition before opening.
+//! Initialized properties set a baseline, not a replayable opening.
+//! An active initialized baseline needs a false or deleted transition before it opens.
 //! A disconnected event that started may reopen on a newer `Changed` observation.
 //! Unbound object coordinates stay in the payload, never in an unattached event box.
 //!
 //! Per-camera caps: 128 active or deferred events, 128 baselines, 1024 watermarks, 1024 replay
-//! fingerprints, and 16 KiB per payload. Errors leave state unchanged.
+//! fingerprints, and 16 KiB per payload. Capacity errors do not evict active events or partially
+//! apply a frame. History evicts old unpinned identities, so replay protection has a bounded
+//! retention window.
+//!
 //! Property deadlines expire after 30 seconds and object deadlines after 5 seconds on the caller
-//! `Instant` clock. The tracker accepts camera UTC within the past 300 seconds and uses receipt
-//! time otherwise.
+//! `Instant` clock. An inferred ending never extends past the last observation. The tracker
+//! accepts camera UTC from the preceding 300 seconds, inclusive. Future times and older times use
+//! receipt time. The payload keeps `cameraTime` and `timestamp_reason`. Finish times never precede
+//! the event's start.
 //!
 //! Commit returned commands in order. Call `expire` at least once per second, even while
-//! disconnected, to flush deferred details. The server owns revision increments and snapshot
-//! fetching.
+//! disconnected, to flush deferred details. The server owns revision increments. Derive snapshot
+//! requests from `TimelineEventStarted` when `policy.snapshots` is on. This tracker never queues
+//! or fetches images. Only a matching attachment gives `payload.object_box` an image association
+//! outside this module.
 
 mod history;
 mod objects;

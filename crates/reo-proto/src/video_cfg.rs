@@ -60,7 +60,8 @@ pub struct CompressionSettings {
 }
 
 impl CompressionSettings {
-    /// Sets the video codec name (such as `"h264"` or `"h265"`), clearing it if `vt` exceeds 16 bytes.
+    /// Sets the video codec name (such as `"h264"` or `"h265"`), clearing it if `vt`
+    /// exceeds 16 bytes.
     pub fn set_video_type(&mut self, vt: &str) {
         self.video_type = ArrayString::try_from(vt).ok();
     }

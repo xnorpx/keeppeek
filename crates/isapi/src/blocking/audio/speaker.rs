@@ -98,7 +98,8 @@ impl Speaker {
     /// Sends 1..1600 encoded samples with real-time pacing at 8 kHz.
     ///
     /// Writes raw bytes without WAV, RTP, ADPCM, or HTTP chunk framing.
-    /// Closes the connection on write failure without retrying because a prefix may have sent.
+    /// Closes the connection on write failure without retrying because the camera may already have
+    /// received a prefix.
     ///
     /// # Errors
     /// Rejects oversized frames, exhausted byte budgets, cancellation, expired deadlines, and

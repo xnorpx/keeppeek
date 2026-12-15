@@ -121,6 +121,7 @@ export function decodeSemanticSummary(
 	};
 }
 
+/** Decodes Administrator-only planner diagnostics from EventSearchQueryEnd. */
 export function decodePlannerDiagnostics(
 	diagnostics: ProtoEventSearchPlannerDiagnostics | undefined
 ): EventPlannerDiagnostics | undefined {

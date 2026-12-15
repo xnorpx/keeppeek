@@ -16,8 +16,9 @@ use uuid::Uuid;
 ///
 /// A private sidecar lock enforces single-owner access to the database. Restart invalidates
 /// sessions and pending reservations without refunding committed views or downloads. Callers
-/// must commit delivery after buffering the first media chunk and before returning its first
-/// bytes. A crash at that boundary may consume an undelivered view, never refund delivered bytes.
+/// must commit delivery after validating and buffering the first media chunk and immediately
+/// before returning its first positive read. A crash at that boundary may consume an undelivered
+/// view, never refund delivered bytes.
 pub struct Store {
     database: Database,
     sessions: Sessions,

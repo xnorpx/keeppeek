@@ -227,7 +227,12 @@ pub struct SlotId {
 }
 
 impl SlotId {
-    /// Builds a canonical [`SlotId`] from channel, semver, optional build sequence, and 16-hex SHA-256 prefix.
+    /// Builds a canonical [`SlotId`] from channel, semver, optional build sequence, and SHA-256
+    /// hex.
+    ///
+    /// # Errors
+    /// Returns [`VersionError`] if `sha256_hex` lacks a 16-character lowercase hex prefix or the
+    /// identifier exceeds [`MAX_SLOT_ID_BYTES`].
     pub fn new(
         channel: UpdateChannel,
         version: ReleaseVersion,

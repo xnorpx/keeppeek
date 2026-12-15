@@ -131,36 +131,54 @@ pub enum LegacyStreamCommand {
     Reconfigure,
 }
 
+/// H.264 profile selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyH264Profile {
+    /// Constrained Baseline profile (`0`).
     ConstrainedBaseline,
+    /// Main profile (`1`).
     Main,
+    /// High profile (`2`).
     High,
 }
 
+/// H.264 level selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyH264Level {
+    /// H.264 Level 3.1 (`0`).
     Level31,
+    /// H.264 Level 3.2 (`1`).
     Level32,
+    /// H.264 Level 4.0 (`2`).
     Level40,
 }
 
+/// Audio codec selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioCodec {
+    /// AAC-ELD (`2`).
     AacEld,
+    /// Opus (`3`).
     Opus,
 }
 
+/// Audio bitrate mode selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioBitrateMode {
+    /// Variable bitrate (`0`).
     Variable,
+    /// Constant bitrate (`1`).
     Constant,
 }
 
+/// Audio sample rate selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioSampleRate {
+    /// 8 kHz (`0`).
     Khz8,
+    /// 16 kHz (`1`).
     Khz16,
+    /// 24 kHz (`2`).
     Khz24,
 }
 
@@ -218,6 +236,7 @@ pub struct LegacyAudioParameters {
     pub sample_rate: LegacyAudioSampleRate,
     /// RTP packetization interval in milliseconds (typically 20 or 60).
     pub packet_time_ms: u8,
+    /// Dynamic RTP payload type (typically 110).
     pub payload_type: u8,
     pub ssrc: u32,
     pub maximum_bitrate_kbps: u16,
@@ -362,6 +381,7 @@ pub enum LegacyRtpError {
     /// Audio packet time is not `20`, `30`, `40`, or `60` ms.
     UnsupportedAudioPacketTime(u8),
     UnsupportedCommand(u8),
+    /// Minimum RTCP interval is NaN, infinite, or negative.
     InvalidRtcpInterval,
 }
 
@@ -432,6 +452,9 @@ impl From<Tlv8Error> for LegacyRtpError {
 }
 
 /// Decodes a controller `SetupEndpoints` write using bounded TLV8 parsing.
+///
+/// # Errors
+/// Returns [`LegacyRtpError`] if the TLV8 payload is malformed, exceeds bounds, or omits fields.
 pub fn decode_setup_endpoints(value: &[u8]) -> Result<SetupEndpointsRequest, LegacyRtpError> {
     let map = parse_bounded(value)?;
     Ok(SetupEndpointsRequest {
@@ -472,6 +495,9 @@ pub fn encode_setup_endpoints_status(
 }
 
 /// Decodes a `SelectedRTPStreamConfiguration` write using bounded TLV8 parsing.
+///
+/// # Errors
+/// Returns [`LegacyRtpError`] if the TLV8 payload or nested video/audio sections are invalid.
 pub fn decode_selected_stream(value: &[u8]) -> Result<SelectedStreamConfiguration, LegacyRtpError> {
     let map = parse_bounded(value)?;
     let control = parse_bounded(required(&map, 1, "session control")?)?;

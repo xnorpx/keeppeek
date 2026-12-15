@@ -28,7 +28,8 @@ pub const HEADER_LEN_EXTENDED: usize = 24;
 /// Legacy binary class (20-byte header, no extension field).
 pub const BC_CLASS_LEGACY: u16 = 0x6514;
 
-/// Modern XML class without extension (20-byte header) for nonce replies, pings, and simple messages.
+/// Modern XML class without extension (20-byte header) for nonce replies, pings, and
+/// simple messages.
 pub const BC_CLASS_MODERN_SHORT: u16 = 0x6614;
 
 /// Modern XML class with extension (24-byte header, includes `payload_offset`).

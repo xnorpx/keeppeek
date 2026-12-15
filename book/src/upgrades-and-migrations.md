@@ -8,7 +8,7 @@ Always run application upgrades separately from storage moves or configuration i
 
 ## Pre-upgrade checklist
 
-**Settings → System & updates** shows the running version, host, uptime, and **Restart**. Under `keeppeek-supervisor`, **Update channel** shows the active channel (`release`, `main`, or CLI-only `local`) and mode (`notify` or `auto`), and Administrators can run **Check for updates**. Standalone and container installs report unsupervised manual-upgrade mode.
+**Settings → System & updates** shows the running version, host, uptime, and **Restart**. When `keeppeek-supervisor` runs KeepPeek, **Update channel** shows the active channel (`release`, `main`, or CLI-only `local`) and mode (`notify` or `auto`). Administrators can also run **Check for updates**. Standalone and container installs report unsupervised manual-upgrade mode.
 
 Before replacing the binary or container:
 
@@ -88,7 +88,7 @@ KeepPeek also ships the `keeppeek-supervisor` crate and two slim parent hosts (`
   - Pre-1.0 (`0.x.y`): Breaking API or schema changes may land within `0.x.y`. KeepPeek allows in-place updates across `0.x.y`.
   - Post-1.0 (`>= 1.0.0`): Minor and patch updates are additive and run in place on the same major line.
   - Major version increments (`0.x -> 1.0`, `1.x -> 2.0`): Blocked in place (`MajorUpgradeRequiresFreshInstall`) because you must update the supervisor itself via fresh install. `keeppeek-supervisor check` reports both the latest compatible in-place version and any newer major version.
-- **Security and lifecycle guarantees:** Every supervisor start checks owner-only ACLs on `<supervisor_root>` when `--enforce-root-acl` or `--allow-local` runs (and always in `keeppeek-service.exe`). It rechecks Manifest v2 Ed25519 signatures and binary digests at startup without expiry bricking. It rolls back automatically on probation failure and keeps only the 2 most recent unreferenced slots.
+- **Security and lifecycle guarantees:** Every supervisor start checks owner-only ACLs on `<supervisor_root>` when `--enforce-root-acl` or `--allow-local` is set (and always in `keeppeek-service.exe`). It rechecks Manifest v2 Ed25519 signatures and binary digests before each slot launch without expiry bricking. It rolls back automatically on probation failure and keeps only the 2 most recent unreferenced slots.
 - **Host firewall rules on supervised upgrades:** Each applied version starts from a new `<supervisor_root>/versions/<slot_id>/keeppeek[.exe]` path. Path-based firewalls (**Windows Defender Firewall** and **macOS Application Firewall**) can block the new binary until updated, while Linux `ufw`/`firewalld` port rules stay unaffected. On Windows, apply the recommended `Private` profile setup (`NotifyOnListen False` and `Program: Any` TCP/UDP rules) so supervised upgrades pass without per-version firewall edits. See [Windows Defender Firewall](./battery-cameras-and-push-ingest.md#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans).
 
 ```sh
@@ -137,7 +137,7 @@ Use **Settings → Storage & retention → Named storage volumes** to relocate m
 1. Create a private directory owned by the recorder account on a supported local filesystem. On Windows, use local **NTFS** only (KeepPeek rejects ReFS, FAT, and network shares for owned storage).
 2. Open **Settings → Storage & retention → Named storage volumes → Edit volume draft**.
 3. Enter the volume's stable ID, path, roles, byte limits, and placement rules, then save.
-4. Restart KeepPeek to activate the draft. Placement rules apply to **future** objects only while existing objects keep their catalog owner.
+4. Restart KeepPeek to activate the draft. Placement rules apply to **future** objects only. Existing objects keep their catalog owner.
 
 If startup reports a pending journaled transfer from separate legacy capture and archive roots, boot with the pre-migration config and both original roots mounted. Wait for KeepPeek to finish the transfer, then reschedule the move.
 
@@ -154,7 +154,7 @@ Each move copies into a confined temporary file, checks byte length and SHA-256,
 
 Interrupted jobs resume from their durable journal, and lost confirmation replies reconcile against the original job ID. Expired or stale previews require a fresh review.
 
-Before deleting a volume definition, stop writes first. Ensure zero owned or reserved bytes, no unfinished jobs or cleanup receipts, and no active archive-policy references. Deleting a volume definition leaves its directory and unrelated files untouched.
+Before deleting a volume definition, stop writes. Ensure zero owned or reserved bytes, no unfinished jobs or cleanup receipts, and no active archive-policy references. Deleting a volume definition leaves its directory and unrelated files untouched.
 
 ### 3. Relocate metadata (catalog and export history)
 

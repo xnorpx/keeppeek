@@ -3099,7 +3099,8 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "storage"
             | "battery_wake"
             | "direct_card"
-            // Reserve "desktop" so KeepPeek never parses legacy `[desktop]` tables from removed desktop builds as cameras.
+            // Reserve "desktop" so KeepPeek never parses legacy `[desktop]` tables from removed
+            // desktop builds as cameras.
             | "desktop"
             | "updates"
             | "mcp"

@@ -190,7 +190,7 @@ impl AudioChannel {
     pub const fn speaker_volume(&self) -> Option<u32> {
         self.speaker_volume
     }
-    /// Returns explicit associated video input channels without inferring defaults from an empty list.
+    /// Returns explicit associated video input channels without inferring defaults when empty.
     pub fn video_inputs(&self) -> &[u32] {
         &self.video_inputs
     }

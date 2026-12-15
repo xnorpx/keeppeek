@@ -47,7 +47,8 @@ impl KeyType for OutputLen {
 
 /// Derives a fixed-size key with HKDF-SHA512.
 ///
-/// Fails with [`CryptoError::KeyDerivation`] if `N` exceeds the HKDF-SHA512 limit.
+/// # Errors
+/// Returns [`CryptoError::KeyDerivation`] if `N` exceeds the HKDF-SHA512 limit.
 pub fn derive<const N: usize>(
     input_key_material: &[u8],
     salt: &[u8],
@@ -80,6 +81,9 @@ pub const fn counter_nonce(counter: u64) -> [u8; 12] {
 }
 
 /// Encrypts `plaintext` with ChaCha20-Poly1305 and appends the 16-byte tag.
+///
+/// # Errors
+/// Returns [`CryptoError::Encrypt`] if key setup or AEAD encryption fails.
 pub fn seal(
     key: &[u8; 32],
     nonce: &[u8; 12],
@@ -101,6 +105,9 @@ pub fn seal(
 }
 
 /// Authenticates and decrypts `ciphertext` with ChaCha20-Poly1305.
+///
+/// # Errors
+/// Returns [`CryptoError::Authenticate`] if the tag is missing or invalid.
 pub fn open(
     key: &[u8; 32],
     nonce: &[u8; 12],
@@ -127,6 +134,9 @@ pub fn open(
 }
 
 /// Derives the 32-byte Ed25519 public key from a 32-byte seed.
+///
+/// # Errors
+/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the seed.
 pub fn ed25519_public_key(seed: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
     let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| CryptoError::InvalidKey)?;
     pair.public_key()
@@ -136,6 +146,9 @@ pub fn ed25519_public_key(seed: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
 }
 
 /// Signs `message` with a 32-byte Ed25519 seed.
+///
+/// # Errors
+/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the seed.
 pub fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> Result<[u8; 64], CryptoError> {
     let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| CryptoError::InvalidKey)?;
     pair.sign(message)
@@ -145,6 +158,9 @@ pub fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> Result<[u8; 64], CryptoE
 }
 
 /// Verifies an Ed25519 signature over `message` under strict RFC 8032 rules.
+///
+/// # Errors
+/// Returns [`CryptoError::Authenticate`] if the public key or signature fails verification.
 pub fn ed25519_verify(
     public_key: &[u8; 32],
     message: &[u8],
@@ -156,6 +172,9 @@ pub fn ed25519_verify(
 }
 
 /// Computes the X25519 public key for a 32-byte private scalar.
+///
+/// # Errors
+/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the private scalar.
 pub fn x25519_public_key(secret: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
     let private = AgreementPrivateKey::from_private_key(&X25519, secret)
         .map_err(|_| CryptoError::InvalidKey)?;
@@ -169,6 +188,9 @@ pub fn x25519_public_key(secret: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
 }
 
 /// Computes X25519 key agreement and rejects all-zero shared secrets.
+///
+/// # Errors
+/// Returns [`CryptoError::InvalidKey`] if either key is invalid or the shared secret is all zeros.
 pub fn x25519_diffie_hellman(
     secret: &[u8; 32],
     peer_public: &[u8; 32],

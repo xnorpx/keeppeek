@@ -21,8 +21,8 @@ pub use speaker::Speaker;
 ///
 /// Call [`Self::close`] to observe cleanup errors. Dropping tries one close within 2 seconds and
 /// never retries an unknown close outcome.
-/// ISAPI closes a channel rather than a session ID, so coordinate exclusive channel access or call
-/// [`Self::abandon`] if ownership changes.
+/// ISAPI closes a channel rather than a session ID, so coordinate exclusive channel access.
+/// Call [`Self::abandon`] if ownership is lost.
 pub struct Talk {
     client: Client,
     channel: AudioChannel,

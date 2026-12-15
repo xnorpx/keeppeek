@@ -122,7 +122,7 @@ Configure opt-in OIDC providers or identity-aware proxies under **Settings → A
 
 - **Cookies and tokens:** Browser cookies are `Secure`, `HttpOnly`, host-only, and bound to a single allowed origin. Provider tokens never reach the web UI. Restarting KeepPeek invalidates all external browser sessions.
 - **Secrets:** Provider secrets remain `{secret:KEY}` references into `secrets.toml`.
-- **Anti-lockout guard:** Any edit or configuration ZIP restore that changes or removes the last remote Administrator path requires fresh proof against the proposed candidate. You must also approve it on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.
+- **Anti-lockout guard:** Changing or removing the last usable remote Administrator path (Settings or configuration ZIP) requires fresh proof against the exact proposed candidate. You must also approve it on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.
 
 See [External authentication configuration](./configuration-reference.md#external-authentication-configuration) for TOML fields and [Operate external authentication](https://github.com/xnorpx/keeppeek/blob/main/docs/external-authentication-operations.md) for reverse-proxy header sanitation, mixed-mode migration deadlines, and troubleshooting.
 
@@ -145,7 +145,7 @@ Rotating, disabling, revoking, or expiring a credential terminates matching WebR
 
 ## Video walkthrough
 
-Watch creating named credentials, assigning roles, scoping per-user camera and group grants in **User access**, and revoking an active session in **Settings → Access**:
+Watch an Administrator create named credentials, assign roles, scope camera and group grants in **User access**, and revoke an active session in **Settings → Access**:
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4" type="video/mp4">
@@ -193,7 +193,7 @@ See the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examp
 
 ### Session expired after a permission change
 
-Saving **User access** camera grants closes that credential's active sessions, as do rotation, disable, revoke, and expiry. A browser tab open during that transition may stay on an expired-session error. Common messages are **Your session expired or was revoked** and **API session expired or was revoked**. Reload the page and sign in again with the current key.
+Saving **User access** camera grants deliberately closes that credential's active sessions, as do rotation, disable, revoke, and expiry. A browser tab open during that transition may stay on an expired-session error. Common messages are **Your session expired or was revoked** and **API session expired or was revoked**. Reload the page and sign in again with the current key.
 
 For rotated credentials, enter the replacement key. Disabled, expired, or revoked credentials will not reconnect after reload. Ask an Administrator to confirm the credential's status in **Settings → Access**.
 

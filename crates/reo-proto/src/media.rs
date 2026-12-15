@@ -226,7 +226,8 @@ pub(crate) const fn parse_stream_metadata(data: &[u8]) -> Result<(StreamMetadata
 pub(crate) fn parse_video_header(
     data: &[u8],
 ) -> Result<(VideoCodec, u32, u32, usize, u32), BcError> {
-    // Wire layout: magic(4) + codec(4) + data_len(4) + extra_header_len(4) + us(4) + handle_hint(4) = 24.
+    // Wire layout: magic(4) + codec(4) + data_len(4) + extra_header_len(4)
+    // + us(4) + handle_hint(4) = 24.
     if data.len() < 24 {
         return Err(BcError::Incomplete);
     }

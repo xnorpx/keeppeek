@@ -13,7 +13,7 @@ use tapo::control::probe_audio_spec;
 use tapo::model::AudioSpec;
 
 impl ServerState {
-    /// Runs only on the bounded metadata queue after metadata probes observe CGI permission.
+    /// Runs only on the bounded metadata queue after probes observe CGI permission for this entry.
     pub(in crate::server) fn probe_reolink_speaker(&self, previous: &CameraEntry) {
         let Some(camera) = self.camera(&previous.info.id) else {
             return;

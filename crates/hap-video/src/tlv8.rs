@@ -53,6 +53,10 @@ impl Tlv8Map {
     ///
     /// Reassembles consecutive same-tag fragments after a 255-byte chunk into one logical item.
     /// Keeps zero-length `0x00` and `0xff` separators as empty items.
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::UnexpectedEnd`] on truncation, [`Tlv8Error::ValueTooLarge`] above
+    /// `max_value_bytes`, or [`Tlv8Error::TooManyItems`] above `max_items`.
     pub fn parse_bounded(
         bytes: &[u8],
         max_value_bytes: usize,
@@ -110,7 +114,10 @@ impl Tlv8Map {
         &self.items
     }
 
-    /// Returns the value for `item_type`, failing if it appears more than once.
+    /// Returns the value for `item_type` if it appears at most once.
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::DuplicateType`] if `item_type` appears more than once.
     pub fn get_unique(&self, item_type: u8) -> Result<Option<&[u8]>, Tlv8Error> {
         let mut values = self
             .items
@@ -125,6 +132,10 @@ impl Tlv8Map {
     }
 
     /// Returns a unique 1-byte boolean field (`0` = `false`, `1` = `true`).
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::DuplicateType`], [`Tlv8Error::InvalidIntegerWidth`], or
+    /// [`Tlv8Error::InvalidBool`].
     pub fn get_bool(&self, item_type: u8) -> Result<Option<bool>, Tlv8Error> {
         match self.get_u8(item_type)? {
             None => Ok(None),
@@ -135,6 +146,9 @@ impl Tlv8Map {
     }
 
     /// Returns a unique 1-byte unsigned integer field.
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u8(&self, item_type: u8) -> Result<Option<u8>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
             return Ok(None);
@@ -149,6 +163,9 @@ impl Tlv8Map {
     }
 
     /// Returns a unique 2-byte little-endian unsigned integer field.
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u16(&self, item_type: u8) -> Result<Option<u16>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
             return Ok(None);
@@ -163,6 +180,9 @@ impl Tlv8Map {
     }
 
     /// Returns a unique 4-byte little-endian unsigned integer field.
+    ///
+    /// # Errors
+    /// Returns [`Tlv8Error::DuplicateType`] or [`Tlv8Error::InvalidIntegerWidth`].
     pub fn get_u32(&self, item_type: u8) -> Result<Option<u32>, Tlv8Error> {
         let Some(value) = self.get_unique(item_type)? else {
             return Ok(None);

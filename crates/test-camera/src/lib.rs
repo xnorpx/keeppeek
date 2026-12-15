@@ -233,6 +233,7 @@ impl TestCameraBuilder {
     ///
     /// Accepts `vnd.onvif.metadata`, `vnd.onvif.metadata+gzip`, `vnd.onvif.metadata.gzip`,
     /// `vnd.onvif.metadata.exi.onvif`, `vnd.onvif.metadata.exi.ext`, or any valid RTP token.
+    /// Keep the returned camera alive while clients run.
     /// Dropping the camera stops and joins the metadata relays and video servers.
     ///
     /// [`Self::start`] rejects non-RTSP cameras, UDP transport, invalid tokens, >64 documents,

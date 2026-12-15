@@ -33,7 +33,8 @@
 //! Each override allows up to 256 fragments and 2 seconds of total delay.
 //! [`Builder::subscription_address`] advertises alternate URLs without outbound connections.
 //!
-//! Response roots follow the [ONVIF Events WSDL](https://www.onvif.org/ver10/events/wsdl/event.wsdl).
+//! Response roots follow the
+//! [ONVIF Events WSDL](https://www.onvif.org/ver10/events/wsdl/event.wsdl).
 //! Create and renew times use WS-Notification, and pull times use the ONVIF Events namespace.
 //!
 //! # Examples
@@ -138,7 +139,8 @@ impl Builder {
 
     /// Overrides the advertised subscription URL, without changing routing or contacting its destination.
     ///
-    /// Expands `{origin}`, `{port}`, and `{id}`. Allows foreign and wildcard hosts for negative tests.
+    /// Expands `{origin}`, `{port}`, and `{id}`. Allows foreign and wildcard hosts for negative
+    /// tests.
     pub fn subscription_address(mut self, address: impl Into<String>) -> Self {
         self.subscription_address = Some(address.into());
         self
@@ -273,7 +275,8 @@ impl FakeOnvif {
     /// Overrides one valid pull without consuming notifications or changing the subscription.
     ///
     /// Accepts SOAP faults, malformed XML, and raw HTTP via [`crate::Reply`]. Held-open replies
-    /// end after 2 seconds. Authentication, reference, expiry, and pull-limit checks still apply.
+    /// end after at most 2 seconds. Authentication, reference, expiry, and pull-limit checks still
+    /// apply.
     ///
     /// # Errors
     /// Rejects shared queue overflow, over 256 fragments, or total delays exceeding 2 seconds.

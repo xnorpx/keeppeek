@@ -53,7 +53,8 @@ fn config_for(
 fn end_to_end_onvif_and_dahua_cgi_enrichment_preserves_urls_and_falls_back_on_cgi_error() {
     let mp4 = fixture_mp4();
 
-    // EmpireTech IPC-T54IR-ZE-S3 reports Manufacturer="General" and enriches without replacing ONVIF URIs.
+    // KeepPeek claims and enriches EmpireTech IPC-T54IR-ZE-S3 (Manufacturer="General") without
+    // replacing its ONVIF URIs.
     let cam = TestCameraBuilder::rtsp(&mp4, &mp4)
         .credentials("operator", TEST_SECRET)
         .dahua_http(DeviceProfile::ipc_t54ir_ze_s3())

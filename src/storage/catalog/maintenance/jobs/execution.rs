@@ -55,9 +55,9 @@ pub(in crate::storage::catalog) enum Action {
 impl RecordingCatalogHandle {
     /// Executes a confirmed selection against a trusted archive with durable object outcomes.
     ///
-    /// Callers must authorize the actor and coordinate archive migration, restore, evidence holds,
-    /// and active readers first. Cancellation stops before the next object. Tests must use
-    /// synthetic media only.
+    /// Callers must authenticate and authorize the actor and coordinate archive migration,
+    /// restore, evidence holds, and active readers first. Cancellation stops before the next
+    /// object. Tests must use synthetic media only.
     ///
     /// # Errors
     /// Rejects stale or competing reservations and unavailable catalog workers. Per-file failures

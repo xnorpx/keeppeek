@@ -34,7 +34,7 @@ Follow [`AGENTS.md`](https://github.com/xnorpx/keeppeek/blob/main/AGENTS.md) and
 
 ## Formatting, validation, and CI gates
 
-Run the narrowest relevant test while coding, then pass the local fast check before requesting review:
+Run the narrowest relevant test while coding, then pass the fast local check before requesting review:
 
 | Goal                                  | macOS / Linux                                                                                                                                                                                | Windows (PowerShell / cmd)                                        |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -44,9 +44,9 @@ Run the narrowest relevant test while coding, then pass the local fast check bef
 | **Full check + slow Rust tests**      | `KEEPPEEK_RUN_SLOW_TESTS=1 ./scripts/check.sh`                                                                                                                                               | `$env:KEEPPEEK_RUN_SLOW_TESTS = '1'; .\scripts\check.bat`         |
 | **Docs, mdBook, and Wiki checks**     | `bun run --cwd ui format:markdown:check && mdbook build book && bun run --cwd ui wiki:typecheck && bun run --cwd ui wiki:test && bun run --cwd ui wiki:check && bun run --cwd ui wiki:build` | Same commands (requires `mdbook` and `mdbook-mermaid` on `PATH`). |
 
-Both `scripts/check.sh` (`scripts/check.bat`) and `scripts/check-fast.sh` (`scripts/check-fast.bat`, backed by [`scripts/check_fast.py`](https://github.com/xnorpx/keeppeek/blob/main/scripts/check_fast.py)) start with [`scripts/godzilla.py`](https://github.com/xnorpx/keeppeek/blob/main/scripts/godzilla.py) to reject `tokio`, `async`, and `ffmpeg` in Rust crates.
+Both `scripts/check.sh` (`scripts/check.bat`) and `scripts/check-fast.sh` (`scripts/check-fast.bat`, backed by [`scripts/check_fast.py`](https://github.com/xnorpx/keeppeek/blob/main/scripts/check_fast.py)) run [`scripts/godzilla.py`](https://github.com/xnorpx/keeppeek/blob/main/scripts/godzilla.py) to reject `tokio`, `async`, and `ffmpeg` in Rust crates.
 
-Full `scripts/check.sh` / `scripts/check.bat` then runs:
+Full `scripts/check.sh` / `scripts/check.bat` also runs:
 
 - Rust workspace build, `cargo nextest` (`--features macos-test-aws-crypto` on macOS), `cargo clippy --all --all-targets -- -D warnings`, and `cargo machete`
 - Formatting checks: `cargo fmt --check`, `taplo fmt --check`, and Python `black --check`
@@ -81,7 +81,7 @@ Use [`.github/pull_request_template.md`](https://github.com/xnorpx/keeppeek/blob
 1. **Summary:** Describe the user-visible outcome and link the feature Discussion or reproducible bug issue.
 2. **Acceptance criteria verification:** Include one row per criterion with observable outcome, verification method, and observed result.
 3. **Performance evidence:** Provide reproducible before/after numbers (baseline, environment, workload, command, runs, median/p95), or write `Performance: N/A` explaining which paths cannot change.
-4. **Validation & Review evidence:** Report canonical checks, slow tests, focused tests, and sanitized artifacts or CI links with zero secrets or private media.
+4. **Validation & Review evidence:** Report fast local or full CI checks, slow tests, and focused tests. Include sanitized artifacts or CI links with zero secrets or private media.
 
 Scope each PR to one coherent behavioral change with regression tests and synced docs. Omit unrelated formatting or refactors. Open a Draft PR for early feedback once maintainers agree on scope.
 

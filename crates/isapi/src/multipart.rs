@@ -214,7 +214,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Returns one complete part, or `None` until more input arrives or the stream ends.
+    /// Returns one complete part, or `None` when it needs more input or the stream has ended.
     ///
     /// # Errors
     /// Malformed framing, ambiguous headers, and resource exhaustion terminate this decoder.

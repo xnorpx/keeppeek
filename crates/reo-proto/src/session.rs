@@ -254,11 +254,13 @@ struct MicrosecondTimeline {
 
 impl MicrosecondTimeline {
     const fn advance(&mut self, timestamp: u32) -> Duration {
-        // Accept forward steps up to 60 s so normal cadence and `u32::MAX` wraparounds stay continuous.
-        // Mid-cycle resets (`>= 35.79 min`) re-anchor instead of leaking PTS gaps.
-        // Lower values risk false resets after 60 s stalls.
+        // Accept forward steps up to 60 s so normal cadence and `u32::MAX` wraparounds
+        // stay continuous. Mid-cycle resets (`>= 35.79 min`) re-anchor instead of leaking
+        // PTS gaps. Lower values risk false resets after 60 s stalls. Raising this cap
+        // leaks multi-minute resets as PTS gaps.
         const FORWARD_JUMP_RESET_THRESHOLD_US: u32 = 60_000_000;
-        // Ignore backward jitter under 1 s (B-frames or timer wobble). Re-anchor resets of 1 s or more.
+        // Ignore backward jitter under 1 s (B-frames or timer wobble).
+        // Re-anchor resets of 1 s or more.
         const BACKWARD_JITTER_TOLERANCE_US: u32 = 1_000_000;
 
         let Some(previous) = self.previous else {
@@ -554,9 +556,11 @@ pub struct BcSession {
     pending_subscribe_ids: VecDeque<u32>,
     stream_id_by_remote_handle: HashMap<u32, u32>,
     remote_handle_by_stream_id: HashMap<u32, u32>,
-    // Maps outgoing `msg_num` (bytes 14..16 of `encryption_offset`) to local `stream_id` for echoed replies.
+    // Maps outgoing `msg_num` (bytes 14..16 of `encryption_offset`) to local `stream_id`
+    // for echoed replies.
     stream_id_by_msg_num: HashMap<u16, u32>,
-    // Fallback `(media_channel, codec)` routing when the camera omits stream IDs and hints (supports multi-channel cameras like Duo 3).
+    // Fallback `(media_channel, codec)` routing when the camera omits stream IDs and hints
+    // (supports multi-channel cameras like Duo 3).
     stream_id_by_channel_codec: HashMap<(u8, crate::media::VideoCodec), u32>,
     // Latest InfoV1/InfoV2 metadata for matching auto-learned stream IDs by resolution.
     last_stream_metadata: Option<crate::media::StreamMetadata>,
@@ -565,7 +569,8 @@ pub struct BcSession {
     video_timestamps: HashMap<u32, MicrosecondTimeline>,
     audio_accums: HashMap<u32, AudioAccum>,
     header_carry: HashMap<u32, Vec<u8>>,
-    // Staging buffer for completed media and snapshots (`from_media == true`), cleared when `pending` drains.
+    // Staging buffer for completed media and snapshots (`from_media == true`),
+    // cleared when `pending` drains.
     media_out: Vec<u8>,
     snapshot_accum: Option<SnapshotAccum>,
     snapshot_in_flight: bool,
@@ -678,7 +683,8 @@ impl BcSession {
         if self.pending_idx < self.pending.len() {
             let ev = self.pending[self.pending_idx];
 
-            // Check buffer capacity before advancing `pending_idx` so callers can retry with a larger buffer.
+            // Check buffer capacity before advancing `pending_idx` so callers can retry
+            // with a larger buffer.
             let needs_buf = matches!(
                 ev.kind,
                 EventKind::Unhandled { .. }
@@ -998,8 +1004,8 @@ impl BcSession {
         let (payload_start, payload_len) = payload_range(header, body_start, body_len)?;
         let pending_command = self.take_pending_command(header);
 
-        // Detect binary media magic before decryption because non-FullAes sessions send media unencrypted.
-        // Alignment padding from the previous frame can precede the magic.
+        // Detect binary media magic before decryption because non-FullAes sessions send media
+        // unencrypted. Alignment padding from the previous frame can precede the magic.
         let media_offset = media_frame_offset(&self.recv_buf[body_start..body_start + body_len]);
         let is_media_body = media_offset.is_some();
         if tracing::enabled!(tracing::Level::TRACE) {
@@ -1009,8 +1015,9 @@ impl BcSession {
             self.stats.padded_media_bodies += 1;
         }
 
-        // Login messages decrypt in `dispatch_login`. Binary media and continuation chunks stay plaintext
-        // unless the session negotiated `FullAes`, whereas stream XML acknowledgements arrive encrypted.
+        // Login messages decrypt in `dispatch_login`. Binary media and continuation chunks
+        // stay plaintext unless the session negotiated `FullAes`, whereas stream XML
+        // acknowledgements arrive encrypted.
         let full_aes = matches!(self.encryption, EncryptionMode::FullAes);
         let stream_ext_len = if header.msg_id == crate::COMMAND_STREAM {
             header
@@ -1455,7 +1462,8 @@ impl BcSession {
             );
         }
 
-        // Prioritize active frame continuations over XML detection because raw H.264 bytes can start with `0x3C` (`<`).
+        // Prioritize active frame continuations over XML detection because raw H.264 bytes
+        // can start with `0x3C` (`<`).
         if let Some(key) = self.pending_audio_key() {
             return self.append_audio_continuation(key, body_start, body_len, stream_id);
         }
@@ -1563,8 +1571,9 @@ impl BcSession {
                         Err(e) => return Err(e),
                     };
 
-                // `parse_video_header` only requires 24 bytes, so the variable-length extension can spill into
-                // the next message. Carry it over instead of splicing header bytes into the payload.
+                // `parse_video_header` only requires 24 bytes, so the variable-length
+                // extension can spill into the next message. Carry it over instead of
+                // splicing header bytes into the payload.
                 if body_len < header_total {
                     self.stash_header_carry(stream_id, body_start, body_len);
                     return Ok(());
@@ -1602,7 +1611,8 @@ impl BcSession {
                         )?;
                     }
                 } else {
-                    // Large frames span multiple Baichuan messages with headerless continuation chunks.
+                    // Large frames span multiple Baichuan messages with headerless
+                    // continuation chunks.
                     let data_start = body_start + header_total;
                     let data_avail = available_after_header;
                     let mut data = Vec::with_capacity(data_avail);
@@ -1655,7 +1665,8 @@ impl BcSession {
                         )?;
                     }
                 } else {
-                    // Accumulate partial audio frames across messages so trailing bytes do not desynchronize the next frame.
+                    // Accumulate partial audio frames across messages so trailing bytes
+                    // do not desynchronize the next frame.
                     let mut data = Vec::with_capacity(data_len);
                     data.extend_from_slice(
                         &self.recv_buf[body_start + header_len..body_start + body_len],
@@ -2226,7 +2237,8 @@ impl BcSession {
 
         self.login_params = Some(params);
 
-        // Step 1 (LoginUpgrade): header-only legacy packet carrying the requested encryption mode in `response_code`.
+        // Step 1 (LoginUpgrade): header-only legacy packet carrying the requested encryption
+        // mode in `response_code`.
         let header = PacketHeader {
             msg_id: crate::COMMAND_LOGIN,
             body_len: 0,
@@ -2833,14 +2845,16 @@ impl BcSession {
         codec: crate::media::VideoCodec,
     ) -> u32 {
         let key = (media_channel, codec);
-        // Prefer header routing so main and sub streams on the same channel and codec stay distinct.
+        // Prefer header routing so main and sub streams on the same channel and codec
+        // stay distinct.
         if header_stream_id != 0 && self.stream_subs_by_id.contains_key(&header_stream_id) {
             self.pending_subscribe_ids
                 .retain(|&id| id != header_stream_id);
             self.last_stream_metadata = None;
             return header_stream_id;
         }
-        // Fall back to `(media_channel, codec)` when headers omit stream IDs (distinguishes multi-channel cameras like Duo 3).
+        // Fall back to `(media_channel, codec)` when headers omit stream IDs
+        // (distinguishes multi-channel cameras like Duo 3).
         if let Some(&stream_id) = self.stream_id_by_channel_codec.get(&key) {
             // Swap cached assignments when InfoV1/InfoV2 resolution contradicts them.
             // Cameras such as Reolink RLC-811A send InfoV1 after the first I-frame.
@@ -2885,7 +2899,8 @@ impl BcSession {
             last_info = ?self.last_stream_metadata,
             "resolve_video_stream_id: no cached (ch,codec) mapping",
         );
-        // `maybe_update_stream_handle_mapping` already strips ambiguous handles, so remaining entries are reliable.
+        // `maybe_update_stream_handle_mapping` already strips ambiguous handles, so
+        // remaining entries are reliable.
         if let Some(&stream_id) = self.stream_id_by_remote_handle.get(&stream_handle_hint) {
             self.stream_id_by_channel_codec.insert(key, stream_id);
             return stream_id;
@@ -2893,7 +2908,8 @@ impl BcSession {
         if stream_handle_hint != 0 && self.stream_subs_by_id.contains_key(&stream_handle_hint) {
             return stream_handle_hint;
         }
-        // Auto-learn from pending subscriptions when cameras omit `msg_num`, preferring matching channel and resolution.
+        // Auto-learn from pending subscriptions when cameras omit `msg_num`, preferring
+        // matching channel and resolution.
         let learned = self
             .pop_pending_for_channel_and_resolution(media_channel)
             .or_else(|| self.pop_pending_for_channel(media_channel))
@@ -2918,7 +2934,8 @@ impl BcSession {
         self.pending_subscribe_ids.remove(pos)
     }
 
-    // Primary disambiguation when a camera reuses one remote handle and `encryption_offset` across streams.
+    // Primary disambiguation when a camera reuses one remote handle and `encryption_offset`
+    // across streams.
     fn pop_pending_for_channel_and_resolution(&mut self, media_channel: u8) -> Option<u32> {
         let info = self.last_stream_metadata.as_ref()?;
         if info.width == 0 && info.height == 0 {
@@ -2944,7 +2961,8 @@ impl BcSession {
     ) -> Result<(), BcError> {
         let full_body = &self.recv_buf[body_start..body_start + body_len];
 
-        // Split Extension XML (`0..payload_offset`) from Payload XML (`payload_offset..`), which carries the Preview ack.
+        // Split Extension XML (`0..payload_offset`) from Payload XML (`payload_offset..`),
+        // which carries the Preview ack.
         let (ext_data, payload_data) = payload_offset.map_or((&[] as &[u8], full_body), |offset| {
             let offset = offset as usize;
             if offset > 0 && offset < body_len {
@@ -3826,6 +3844,8 @@ mod tests {
         let now = Instant::now();
         let mut session = BcSession::default_client(now);
 
+        // Mirrors the observed wire pattern: a short message carries an audio
+        // frame whose declared length overruns the message body.
         let head = aac_body(b"aac", 5);
         session.recv_buf[..head.len()].copy_from_slice(&head);
         session.dispatch_stream(0, head.len(), 1, None).unwrap();
@@ -3979,7 +3999,8 @@ mod tests {
         let now = Instant::now();
         let mut session = BcSession::default_client(now);
 
-        // Split at 24 bytes so `parse_video_header` succeeds while the extension stays in the next message.
+        // Split at 24 bytes so `parse_video_header` succeeds while the extension stays
+        // in the next message.
         let frame =
             video_body_with_ext(crate::media::MEDIA_MAGIC_PFRAME_BASE, b"H265", b"abcd", 112);
         session.recv_buf[..24].copy_from_slice(&frame[..24]);
@@ -5286,6 +5307,8 @@ mod tests {
         session.dispatch_stream(512, split, 0, None).unwrap();
         assert!(session.header_carry.contains_key(&0));
 
+        // The remainder's trailing audio bytes must not be misrouted or use a stale
+        // `payload_offset`.
         let rest = &frame[split..];
         session.recv_buf[1024..1024 + rest.len()].copy_from_slice(rest);
         session

@@ -306,7 +306,8 @@ pub fn parse_modern_login(body: &[u8]) -> Result<(ArrayString<64>, ArrayString<6
     Ok((user_hash, pass_hash))
 }
 
-/// Reports whether `received_user_hash` and `received_pass_hash` match `credential_hash` for `nonce`.
+/// Reports whether `received_user_hash` and `received_pass_hash` match `credential_hash`
+/// for `nonce`.
 pub fn validate_credentials(
     nonce: &str,
     expected_user: &str,

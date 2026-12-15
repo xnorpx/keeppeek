@@ -25,7 +25,7 @@ Watch prioritized fleet triage on **Health** (`/system-health`), single-camera d
 3. Switch to the **Client** tab to inspect this browser's WebRTC session, ICE state, inbound tracks, receive bitrate, packet loss, jitter, RTT, and decoder.
 4. Select a camera finding to open **Camera diagnosis** (`/system-health/camera/[cameraId]`). Review **TRANSPORT**, **FRAMES**, **DECODABLE**, **RECORDING**, drop/error counters, and **Pre-recording** memory state, then follow the checklist:
    1. Select **Open the camera on this network** (`http://<ip>`) to check power and reachability.
-   2. Select **Test login** (Administrator only) to test saved credentials on the server via `ProbeCameraLogin`. KeepPeek never accepts, returns, or logs plaintext passwords.
+   2. Select **Test login** (Administrator only) to test saved credentials on the server via `ProbeCameraLogin`. KeepPeek never accepts, returns, or logs plaintext credentials.
    3. Select **Test TCP** (when transport is UDP and the server advertises `keeppeek.runtime-config.v1`) to switch RTSP transport to TCP without editing other settings.
    4. Select **Open logs** (`/settings/logs`) for redacted server diagnostics.
 5. Inspect transport, advancing frames, keyframes, and recording progress separately. A connected socket can carry stale or undecodable media, and a live browser picture never proves recording. Open **Recording integrity** (`/recordings`) to check retained coverage.
@@ -35,7 +35,7 @@ Health findings reflect live snapshots and clear automatically when positive evi
 
 ## Foreground terminal dashboard (`--tui`)
 
-Foreground KeepPeek runs support a read-only, non-blocking terminal dashboard controlled by `--tui`:
+When KeepPeek runs in the foreground, `--tui` controls a read-only, non-blocking terminal dashboard:
 
 | Mode           | Behavior                                                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -99,7 +99,7 @@ flowchart TD
 
 1. Not expected, shutting down, or stopped → `stopped` (`not_expected`).
 2. Fresh battery registration with no connected transport and no pending wake → `stopped` (`battery_sleeping`). An accepted wake stays pending until connected media clears it, so wake failures become `reconnecting` or `offline`.
-3. Process-startup grace (`< 20 s` uptime) or per-camera `session_grace` (`< 20 s` after a runtime RTSP/Reolink start or battery wake) with incomplete or transiently unhealthy evidence → `starting` (`starting`). Starting a session also clears pre-sleep stream reports so waking cameras do not project `stale` before their first report. A complete healthy snapshot promotes to `healthy` immediately.
+3. Process-startup grace (`< 20 s` uptime) or per-camera session grace (`< 20 s` after a runtime RTSP/Reolink start or battery wake) with incomplete or transiently unhealthy evidence → `starting` (`starting`). Starting a session also clears pre-sleep stream reports so waking cameras do not project `stale` before their first report. A complete healthy snapshot promotes to `healthy` immediately.
 4. Reconnecting transport → `reconnecting` (`transport_reconnecting`) while report age is `<= 90 s`, else `offline` (`transport_disconnected`).
 5. Missing lifecycle and report → `unknown` (`evidence_unavailable`). Missing report (`no_stream_report`), stale report (`stream_report_stale`), or non-advancing frames (`frames_not_arriving`) → `stale`.
 6. Any degraded condition → `degraded`, selecting primary `reason` in order: `transport_partially_connected`, `keyframes_missing`, `recording_not_progressing`, `frames_below_expected`, `ingress_errors`, `ingress_drops`, `ingress_reconnects`. All matching codes appear in `reason_codes`.
@@ -115,7 +115,7 @@ All evidence ages use **server monotonic clocks**. Wall timestamps exist for UI 
 | Signal                     | Threshold / rule                                                                                                                                              |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ingress report cadence     | Published every `10 s`. The first report sets the baseline for cumulative reconnect, drop, and error counters.                                                |
-| Startup & session grace    | `20 s` (two ingress report intervals) after process start or per-camera runtime RTSP/Reolink start or battery wake (`session_grace`).                         |
+| Startup & session grace    | `20 s` (two ingress report intervals) after process start, or per camera after a runtime RTSP/Reolink start or battery wake.                                  |
 | Stream report stale        | `> 30 s` (tolerates one missed `10 s` report without flapping).                                                                                               |
 | Reconnecting → `offline`   | Latest stream report age `> 90 s`.                                                                                                                            |
 | Frame freshness            | `max(20 s, 3 / expected_fps)`, capped at `120 s`. Also requires a fresh stream report.                                                                        |

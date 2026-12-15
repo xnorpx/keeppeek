@@ -42,7 +42,10 @@ impl Request {
     /// Parses one HTTP/1.1 request from the start of `input`.
     ///
     /// Leaves trailing bytes after `consumed` for subsequent pipelined requests.
-    /// Rejects invalid syntax, non-HTTP/1.1 versions, limit overflows, and ambiguous framing.
+    ///
+    /// # Errors
+    /// Returns [`HttpError`] on invalid syntax, non-HTTP/1.1 versions, limit overflows, or
+    /// ambiguous framing headers.
     pub fn parse(input: &[u8]) -> Result<ParseResult, HttpError> {
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
@@ -281,15 +284,20 @@ pub fn encode_event(body: &[u8]) -> Vec<u8> {
     event
 }
 
+/// Failure returned when parsing a HAP HTTP/1.1 request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {
     Malformed,
     UnsupportedVersion,
     UnsupportedMethod(String),
+    /// Header count exceeds [`MAX_HEADERS`].
     TooManyHeaders,
+    /// Header block byte count exceeds [`MAX_HEADER_BYTES`]. Carries the observed byte count.
     HeadersTooLarge(usize),
+    /// `Content-Length` is not a non-negative base-10 integer.
     InvalidContentLength,
     DuplicateContentLength,
+    /// Declared body length exceeds [`MAX_BODY_BYTES`]. Carries the declared byte count.
     BodyTooLarge(usize),
     TransferEncodingUnsupported,
 }

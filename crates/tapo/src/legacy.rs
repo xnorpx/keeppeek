@@ -107,7 +107,7 @@ impl LegacySession {
     ///
     /// # Errors
     /// Returns [`ErrorKind::LimitExceeded`] if the serialized body exceeds [`JSON_BODY_MAX`],
-    /// or [`ErrorKind::SessionExpired`] when sequence numbers wrap.
+    /// or [`ErrorKind::SessionExpired`] when sequence numbers would wrap.
     pub fn prepare_request(
         &mut self,
         inner: &Value,

@@ -23093,7 +23093,8 @@ mod tests {
         assert!(user_end.diagnostics.is_none());
         assert!(user_end.semantic.is_some());
 
-        // Allow workflow AST predicates for authenticated non-local callers without QueryEvents.workflow.
+        // Allow workflow AST predicates for authenticated non-local callers when
+        // QueryEvents.workflow is absent.
         let mut wf_only_request = advanced_request.clone();
         wf_only_request.query_id = "advanced-workflow-no-context".to_owned();
         wf_only_request.search = Some(proto::query_events::Search::Advanced(

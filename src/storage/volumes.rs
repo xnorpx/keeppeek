@@ -157,7 +157,7 @@ pub struct PlacementRule<I = VolumeId> {
 }
 
 /// Named destinations and bounded selection rules stored in `config.toml`.
-/// String IDs retain secret references in editable drafts, while placement requires resolved `VolumeId`s.
+/// String IDs keep secret references in editable drafts. Placement requires resolved `VolumeId`s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "I: Deserialize<'de>"))]
 pub struct VolumeConfiguration<I = VolumeId> {

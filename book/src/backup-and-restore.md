@@ -69,7 +69,7 @@ Applying a configuration ZIP to an existing named metadata volume keeps its `gue
 
 ## Safe activation
 
-1. **Pre-stage verification:** `POST /config/apply` enforces format-3 structure, manifest checksums, and a two-member layout (≤16 MiB per TOML, ≤1 GiB compressed or expanded). It also verifies merged configuration and secrets, target file permissions, free disk space, and remote lockout-guard authorization.
+1. **Pre-stage verification:** `POST /config/apply` enforces format-3 structure, manifest checksums, and an exact two-member layout (≤16 MiB per TOML, ≤1 GiB compressed or expanded). It also verifies merged configuration and secrets, target file permissions, free disk space, and remote lockout-guard authorization when applicable.
 2. **Owner-only staging:** After verification succeeds, KeepPeek writes owner-only `.staged` copies beside both targets and records before-image SHA-256 digests in `.backups/restore-journal.json`. It returns HTTP `202` with `RESTORE_STATE_AWAITING_RESTART` and leaves live files untouched.
 3. **Pre-open activation:** On restart, recovery runs **before** configuration or database owners open. It verifies target before-image digests, refuses stale targets, reconciles interrupted swaps, writes `.rollback` before-images, and installs the staged pair.
 4. **Health-gated completion or automatic rollback:** Completion requires healthy configuration loading, HTTP startup, and camera-worker startup. If startup health fails, KeepPeek restores the prior `config.toml` and `secrets.toml` pair and records the rollback outcome.

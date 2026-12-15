@@ -225,9 +225,10 @@ struct Authorization {
 impl RecordingCatalogHandle {
     /// Prepares, confirms, reads, or cancels durable intent without changing recording state.
     ///
-    /// Callers must pass an authenticated Administrator actor and authorize the scope. Retrying
-    /// confirmation with the same ID, nonce, and revision is safe after a lost reply or restart.
-    /// An unconfirmed plan expires without changing recordings.
+    /// Callers must pass an authenticated Administrator actor and authorize the scope. This
+    /// internal API is not a network authorization boundary. Retrying confirmation with the same
+    /// ID, nonce, and revision is safe after a lost reply or restart. An unconfirmed plan expires
+    /// without changing recordings.
     ///
     /// # Errors
     /// Rejects stale, expired, or blocked scopes, wrong owners or nonces, invalid transitions,

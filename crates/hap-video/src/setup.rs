@@ -1,7 +1,8 @@
 //! HomeKit setup URI, Bonjour TXT records, PIN validation, and QR SVG renderer.
 //!
 //! Builds `X-HM://` setup URIs, Bonjour `sh` hashes, and TXT records.
-//! Enforces the HAP section 4.2.1.2 banned PIN list and renders Version 2 ECC Level M (25x25) QR SVGs.
+//! Enforces the HAP section 4.2.1.2 banned PIN list and renders Version 2 ECC Level M (25x25)
+//! QR SVGs.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha512};
@@ -35,6 +36,9 @@ impl AccessoryId {
     }
 
     /// Parses a colon-separated `AA:BB:CC:DD:EE:FF` accessory identifier.
+    ///
+    /// # Errors
+    /// Returns [`SetupError::InvalidAccessoryId`] on invalid format.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         let mut parts = value.split(':');
         let mut bytes = [0_u8; 6];
@@ -72,6 +76,10 @@ pub struct SetupCode(u32);
 
 impl SetupCode {
     /// Parses a `XXX-XX-XXX` setup code and rejects HAP section 4.2.1.2 banned PINs.
+    ///
+    /// # Errors
+    /// Returns [`SetupError::InvalidCode`] on bad format or [`SetupError::UnsafeCode`] on a
+    /// banned PIN.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         let bytes = value.as_bytes();
         if bytes.len() != 10 || bytes[3] != b'-' || bytes[6] != b'-' {
@@ -123,6 +131,9 @@ pub struct SetupId(String);
 
 impl SetupId {
     /// Parses a four-character uppercase ASCII alphanumeric setup identifier.
+    ///
+    /// # Errors
+    /// Returns [`SetupError::InvalidSetupId`] on invalid length or characters.
     pub fn parse(value: &str) -> Result<Self, SetupError> {
         if value.len() != 4
             || !value
@@ -290,8 +301,11 @@ const QR_DATA_CODEWORDS: usize = 28;
 const QR_EC_CODEWORDS: usize = 16;
 const QR_MAX_ALNUM_CHARS: usize = 38;
 
-/// Renders a Version 2 ECC Level M (25x25) QR code SVG for up to 38 ISO/IEC 18004 alphanumeric
-/// characters.
+/// Renders a Version 2 ECC Level M (25x25) QR code SVG for an alphanumeric payload.
+///
+/// # Errors
+/// Returns [`SetupError::InvalidQrInput`] if `payload` exceeds 38 characters or contains non-QR
+/// ISO/IEC 18004 alphanumeric characters.
 pub fn render_qr_svg(payload: &str) -> Result<String, SetupError> {
     let matrix = encode_qr_v2_m_matrix(payload)?;
     let total = QR_SIZE + 2 * QR_QUIET_ZONE;

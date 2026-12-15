@@ -150,6 +150,9 @@ pub struct ManagedChild {
 
 impl ManagedChild {
     /// Spawns a child process under OS lifecycle guards and returns a [`ManagedChild`].
+    ///
+    /// # Errors
+    /// Returns [`ProcessError`] when creating runtime dirs, spawning, or attaching OS guards fails.
     pub fn spawn(spec: &ChildSpawnSpec) -> Result<Self, ProcessError> {
         create_private_dir_all(&spec.runtime_dir).map_err(|source| ProcessError::Spawn {
             path: spec.runtime_dir.clone(),
@@ -200,6 +203,9 @@ impl ManagedChild {
     }
 
     /// Checks whether the child exited without blocking.
+    ///
+    /// # Errors
+    /// Returns [`ProcessError::Wait`] if querying OS child status fails.
     pub fn try_wait(&mut self) -> Result<Option<ChildExitStatus>, ProcessError> {
         if let Some(status) = self.last_status {
             return Ok(Some(status));

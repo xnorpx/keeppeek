@@ -167,7 +167,7 @@ fn classify_http_result(
     })
 }
 
-/// Maps HTTP status codes to the Keeppeek Service signal delivery outcomes.
+/// Maps HTTP status codes to the Keeppeek Service response table in issue #213.
 pub const fn classify_http_status(
     status: u16,
     retry_after_ms: Option<u64>,

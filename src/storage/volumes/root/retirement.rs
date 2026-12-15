@@ -186,7 +186,7 @@ impl Root {
         retirement.advance(true, survivor)
     }
 
-    /// Removes retirement receipts only after the catalog completes the job.
+    /// Removes retirement receipts only after the catalog durably completes the job.
     /// Moves each pinned receipt outside the job directory before deleting its metadata.
     /// Never removes media files.
     ///

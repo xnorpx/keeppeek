@@ -16,7 +16,8 @@ pub fn bc_xor(data: &mut [u8], channel_id: u8) {
     }
 }
 
-/// Derives a 16-byte AES key from the first 16 uppercase hex characters of `MD5("{nonce}-{password}")`.
+/// Derives a 16-byte AES key from the first 16 uppercase hex characters of
+/// `MD5("{nonce}-{password}")`.
 pub fn derive_aes_key(nonce: &str, password: &str) -> [u8; 16] {
     let mut hasher = Md5::new();
     hasher.update(nonce.as_bytes());

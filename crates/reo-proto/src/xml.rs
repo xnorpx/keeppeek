@@ -8,6 +8,8 @@ use xml::{
 
 /// Writes a Baichuan XML `<body>` document into `buf` and returns bytes written.
 ///
+/// # Errors
+///
 /// Returns `BcError::XmlParse` when writing fails.
 pub fn build_xml(
     buf: &mut [u8],
@@ -218,7 +220,8 @@ pub fn extract_u32(data: &[u8], element_name: &str) -> Result<Option<u32>, BcErr
     Ok(result)
 }
 
-/// Parses XML and calls `visitor(element_name, text, version)` with the active `version` attribute inside `element_name`.
+/// Parses XML and calls `visitor(element_name, text, version)` with the active `version`
+/// attribute inside `element_name`.
 pub fn parse_xml_versioned(
     data: &[u8],
     element_name: &str,

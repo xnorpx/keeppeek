@@ -2,7 +2,8 @@
 //!
 //! Catalog inputs come from one read transaction. Filesystem checks run afterward and are not
 //! atomic with the catalog or one another. Reports never reserve files, prove content identity,
-//! or authorize deletion.
+//! or authorize deletion. Present files still require current authorization, evidence checks,
+//! and race-safe removal.
 
 use super::{Action, Failure, Job, State, load, validate_action};
 use crate::storage::catalog::maintenance::{
@@ -71,7 +72,8 @@ impl RecordingCatalogHandle {
     /// Callers must authorize the Administrator actor and supply a trusted archive for a queued
     /// job owned by that actor. Inspection scans at most 128 files under a cooperative two-second
     /// deadline. Filesystem I/O runs after the catalog read transaction closes. A changed catalog
-    /// revision requires a new preview, and an all-present report never authorizes deletion.
+    /// revision requires a new preview. A matching revision and all-present report never
+    /// authorize deletion.
     ///
     /// # Errors
     /// Rejects invalid identities, wrong owners, nonqueued or corrupt jobs, unavailable queues,

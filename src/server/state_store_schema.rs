@@ -1,10 +1,10 @@
-//! Approved state-store document schemas.
+//! Approved state-store document schemas (*#39* slice 3).
 //!
 //! Generic namespaces accept only approved schemas with allowlisted fields and types.
-//! No approved field accepts credentials, media bytes, SDP, or logs.
-//! String fields enforce length bounds and reject control characters.
-//! A credential-key blacklist misses vendor keys such as `vendor.api_key`, so writes accept only
-//! absent or empty `parameters` until per-service validators exist.
+//! There is no generic secret detector: no approved field accepts credentials, media bytes, SDP,
+//! or logs. String fields enforce length bounds and reject control characters. A credential-key
+//! blacklist misses vendor keys such as `vendor.api_key`, so writes accept only absent or empty
+//! `parameters` until per-service validators exist.
 
 use super::state_store::{Error, Invalid};
 use prost_types::{Struct, Value, value::Kind};

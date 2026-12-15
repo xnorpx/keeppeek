@@ -3,9 +3,9 @@
 //! Observations detect drift for maintenance previews. They do not reserve files, check container
 //! contents, or authorize deletion. Unchanged metadata does not prove unchanged bytes, and
 //! pathname-based deletion still races replacement. Inspection compares creation time when
-//! available, and the 64-bit Windows file index is not a complete ReFS identity. Each
-//! observation holds its file handle open until drop, which pins the object rather than its
-//! pathname.
+//! available, and the 64-bit Windows file index is not a complete ReFS identity. Each observation
+//! keeps its file handle open until drop. This pins the object rather than its pathname and does
+//! not prevent another handle from changing its bytes.
 
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};

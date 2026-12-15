@@ -185,7 +185,7 @@ impl RecordingCatalogHandle {
     ///
     /// Callers must authorize source access before calling. Active, protected, and cleanup-pending
     /// objects stay visible. An exact ID outside the requested source or stream returns an empty
-    /// selection and skips the history scan.
+    /// selection. Exact recording lookups skip the history scan.
     ///
     /// # Errors
     /// Rejects invalid identifiers or ranges, selections above 128 objects, histories above

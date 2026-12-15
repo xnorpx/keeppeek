@@ -332,7 +332,7 @@ impl KlapCipherSession {
     /// Increments the sequence number, encrypts `plaintext`, and prepends the 32-byte signature.
     ///
     /// # Errors
-    /// Returns [`ErrorKind::SessionExpired`] when the 32-bit sequence counter wraps,
+    /// Returns [`ErrorKind::SessionExpired`] when the 32-bit sequence counter would wrap,
     /// or [`ErrorKind::MalformedResponse`] on encryption failure.
     pub fn encrypt_next(&mut self, plaintext: &[u8]) -> Result<(i32, Vec<u8>), Error> {
         let next_seq = self
@@ -461,7 +461,8 @@ pub fn parse_key_exchange(header: &str) -> Result<KeyExchangeParams, Error> {
     parse_key_exchange_with_fallback(header, HashAlgorithm::Md5)
 }
 
-/// Parses a port 8800 `Key-Exchange` header, falling back to `fallback` when `encrypt_type` is absent.
+/// Parses a port 8800 `Key-Exchange` header, falling back to `fallback` when `encrypt_type` is
+/// absent.
 ///
 /// # Errors
 /// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or

@@ -1,11 +1,12 @@
-//! Settings-backed state-store namespace adapter.
+//! Settings-backed state-store namespace adapter (*#39* slice 2b).
 //!
 //! Each adapter namespace stores its documents and revision in one `config.toml` section.
-//! The file is the sole durable authority. The registry and runtime database never duplicate it.
+//! The file is the sole durable authority. The registry and runtime database never duplicate
+//! adapter documents or revisions.
 //!
 //! Lock rule: adapter commands hold only `config_update`, and registry commands hold only the
-//! registry lock. Every mutation reloads, validates, and atomically replaces `config.toml` under
-//! `config_update`, so crashes never leave a partial section.
+//! registry lock, so no lock order can invert. Every mutation reloads, validates, and atomically
+//! replaces `config.toml` under `config_update`, so crashes never leave a partial section.
 //!
 //! Adapter entries never expire, and writes reject TTL requests.
 
