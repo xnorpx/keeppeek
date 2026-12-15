@@ -30,7 +30,7 @@ pub(super) async fn initialize(connection: &turso::Connection) -> Result<()> {
 
 impl RecordingCatalogHandle {
     /// Requests a validated policy change. Old obligations finish before the new policy activates.
-    /// New automatic deletion admission is fenced while the change or initial backfill is pending.
+    /// Fences new automatic deletion admission while the change or initial backfill stays pending.
     /// Returns false when a previously accepted transition must finish before this request.
     pub fn request_retention_settings(&self, settings: Option<&Settings>) -> Result<bool> {
         if let Some(settings) = settings {

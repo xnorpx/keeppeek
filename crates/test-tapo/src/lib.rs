@@ -1,8 +1,8 @@
-//! A loopback-only fake TP-Link Tapo camera, hub, doorbell, and chime suite.
+//! Loopback-only fake TP-Link Tapo camera, hub, doorbell, and chime suite.
 //!
-//! [`FakeTapo`] binds strictly to an IPv4 loopback address (`127.0.0.1:0` by
-//! default) and simulates Tapo legacy HTTPS control, KLAP HTTP control,
-//! port-8800 media/talkback/sdvod streaming, and UDP doorbell ring pulses.
+//! [`FakeTapo`] binds to an IPv4 loopback address (`127.0.0.1:0` by default).
+//! Simulates legacy HTTPS control, KLAP HTTP control, port-8800 media/talkback/sdvod streaming,
+//! and UDP doorbell ring pulses.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
@@ -355,7 +355,7 @@ impl FakeTapo {
         self.shared.state.lock().unwrap().requests.clone()
     }
 
-    /// Waits up to `timeout` until at least `count` requests have been captured.
+    /// Waits up to `timeout` until the server captures at least `count` requests.
     ///
     /// # Errors
     /// Returns an error if `count > REQUESTS_MAX` or the timeout expires early.
@@ -481,7 +481,7 @@ impl FakeTapo {
     /// Queues a one-shot pre-dispatch reply fault.
     ///
     /// # Errors
-    /// Returns an error if script capacity or byte limits are exceeded.
+    /// Returns an error if the script queue exceeds capacity or byte limits.
     pub fn enqueue(&self, reply: Reply) -> anyhow::Result<()> {
         let mut state = self.shared.state.lock().unwrap();
         let bytes = state

@@ -1,7 +1,6 @@
 use reo_proto::magic::BC_MAGIC;
 
-/// Build raw header bytes for testing. Produces 20 or 24 bytes depending
-/// on whether `extension` is provided.
+/// Serializes a 20-byte or 24-byte raw test header depending on `extension`.
 pub fn make_header_bytes(
     msg_id: u32,
     body_len: u32,

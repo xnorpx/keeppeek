@@ -215,7 +215,7 @@ fn reolink_and_unknown_amcrest_without_probe_are_not_enriched() {
     enrich_camera(&mut reolink);
     assert!(server.requests().is_empty());
 
-    // Amcrest/Lorex/Imou must not be claimed solely from ONVIF names.
+    // Do not claim Amcrest, Lorex, or Imou solely from ONVIF names.
     let route_unknown = keeppeek::dahua::Route::for_control(
         &CameraConfig {
             ip: "127.0.0.1".parse::<IpAddr>().unwrap(),

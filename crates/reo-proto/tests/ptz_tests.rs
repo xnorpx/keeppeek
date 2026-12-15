@@ -1,16 +1,9 @@
-//! Phase 7 integration tests: PTZ (Pan-Tilt-Zoom) control.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use arrayvec::ArrayString;
 use reo_proto::{magic::*, ptz::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -38,8 +31,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     result
 }
 
-// ── Test: PTZ Move command ───────────────────────────────────────────
-
 #[test]
 fn test_ptz_move_left_command() {
     let now = Instant::now();
@@ -66,8 +57,6 @@ fn test_ptz_move_left_command() {
     assert!(body_str.contains("<speed>32</speed>"));
 }
 
-// ── Test: PTZ Stop command ───────────────────────────────────────────
-
 #[test]
 fn test_ptz_stop_command() {
     let now = Instant::now();
@@ -89,8 +78,6 @@ fn test_ptz_stop_command() {
     assert!(body_str.contains("<command>stop</command>"));
     assert!(body_str.contains("<speed>0</speed>"));
 }
-
-// ── Test: PTZ Move response → Event::Ptz ────────────────────────────
 
 #[test]
 fn test_ptz_move_ack_response() {
@@ -114,8 +101,6 @@ fn test_ptz_move_ack_response() {
     }
 }
 
-// ── Test: PresetList command and response ────────────────────────────
-
 #[test]
 fn test_ptz_preset_list_round_trip() {
     let now = Instant::now();
@@ -132,7 +117,6 @@ fn test_ptz_preset_list_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_PTZ_PRESET_LIST);
 
-    // Feed response
     let xml = b"<body>\
         <PtzPresetList version=\"1.1\">\
             <presetId>1</presetId>\
@@ -163,8 +147,6 @@ fn test_ptz_preset_list_round_trip() {
     }
 }
 
-// ── Test: PresetGoto command ─────────────────────────────────────────
-
 #[test]
 fn test_ptz_preset_goto_command() {
     let now = Instant::now();
@@ -187,8 +169,6 @@ fn test_ptz_preset_goto_command() {
     assert!(body_str.contains("<command>goto</command>"));
     assert!(body_str.contains("<presetId>5</presetId>"));
 }
-
-// ── Test: PresetSave command ─────────────────────────────────────────
 
 #[test]
 fn test_ptz_preset_save_command() {
@@ -214,8 +194,6 @@ fn test_ptz_preset_save_command() {
     assert!(body_str.contains("<name>Gate View</name>"));
 }
 
-// ── Test: GetZoomFocus command and response ──────────────────────────
-
 #[test]
 fn test_ptz_zoom_focus_round_trip() {
     let now = Instant::now();
@@ -232,7 +210,6 @@ fn test_ptz_zoom_focus_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_PTZ_ZOOM_FOCUS);
 
-    // Feed response
     let xml = b"<body>\
         <PtzZoomFocus version=\"1.1\">\
             <zoom>500</zoom>\
@@ -258,8 +235,6 @@ fn test_ptz_zoom_focus_round_trip() {
     }
 }
 
-// ── Test: StartZoomFocus command ─────────────────────────────────────
-
 #[test]
 fn test_ptz_start_zoom_focus() {
     let now = Instant::now();
@@ -281,8 +256,6 @@ fn test_ptz_start_zoom_focus() {
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<command>zoomIn</command>"));
 }
-
-// ── Test: SetGuard command and response ──────────────────────────────
 
 #[test]
 fn test_ptz_guard_round_trip() {
@@ -311,7 +284,6 @@ fn test_ptz_guard_round_trip() {
     assert!(body_str.contains("<presetId>1</presetId>"));
     assert!(body_str.contains("<waitTime>30</waitTime>"));
 
-    // Feed guard response
     let xml = b"<body>\
         <PtzGuard version=\"1.1\">\
             <channelId>0</channelId>\
@@ -339,8 +311,6 @@ fn test_ptz_guard_round_trip() {
         other => panic!("expected Ptz(Guard), got {other:?}"),
     }
 }
-
-// ── Test: PTZ commands wrong role ────────────────────────────────────
 
 #[test]
 fn test_ptz_commands_wrong_role() {

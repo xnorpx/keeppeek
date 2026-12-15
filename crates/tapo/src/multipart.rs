@@ -149,7 +149,7 @@ impl MultipartDecoder {
         Ok(())
     }
 
-    /// Extracts the next complete [`MultipartPart`], or `None` if more bytes are needed.
+    /// Extracts the next complete [`MultipartPart`], or `None` until enough bytes arrive.
     ///
     /// # Errors
     /// Terminates the decoder on invalid headers, missing/oversized `Content-Length`,
@@ -162,7 +162,7 @@ impl MultipartDecoder {
         res
     }
 
-    /// Reports whether a closing `--` multipart delimiter was consumed.
+    /// Reports whether the decoder consumed a closing `--` multipart delimiter.
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Done)

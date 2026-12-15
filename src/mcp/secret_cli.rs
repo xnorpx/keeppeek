@@ -1,9 +1,8 @@
 //! Command-line handlers for managing KeepPeek `secrets.toml` entries.
 //!
-//! This module defines the Clap arguments and execution helpers for
-//! `keeppeek secret set`, `keeppeek secret list`, and `keeppeek secret remove`.
-//! Secret values are read only from `--stdin` or a no-echo interactive terminal
-//! prompt and are never accepted as command-line arguments.
+//! Defines Clap arguments and handlers for `keeppeek secret set`, `list`, and `remove`.
+//! Reads secret values only from `--stdin` or a hidden terminal prompt, never from CLI
+//! arguments.
 
 use crate::config::{
     self,
@@ -68,9 +67,9 @@ pub enum SecretCommand {
 pub enum SecretCliError {
     /// Invalid arguments, key syntax, value bounds, or non-interactive usage.
     Usage(String),
-    /// Requested secret key was not found during removal.
+    /// Requested secret key does not exist.
     NotFound(String),
-    /// Interactive input was cancelled by the user.
+    /// User cancelled interactive input.
     Cancelled,
     /// Filesystem, terminal, or output I/O failure.
     Io(String),
@@ -104,9 +103,8 @@ impl std::error::Error for SecretCliError {}
 /// Executes `keeppeek secret` using standard I/O streams.
 ///
 /// # Errors
-///
-/// Returns a [`SecretCliError`] when arguments are invalid, interactive input
-/// is cancelled, a removed key does not exist, or writing `secrets.toml` fails.
+/// Returns a [`SecretCliError`] when arguments are invalid, the user cancels interactive
+/// input, a removed key does not exist, or writing `secrets.toml` fails.
 pub fn run(args: SecretArgs) -> Result<(), SecretCliError> {
     let stdin = io::stdin();
     let stdout = io::stdout();

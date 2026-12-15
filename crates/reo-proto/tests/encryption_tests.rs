@@ -11,7 +11,6 @@ fn test_xor_empty_data() {
 fn test_xor_single_byte() {
     let mut data = vec![0x00];
     bc_xor(&mut data, 0);
-    // 0x00 XOR 0x1F = 0x1F
     assert_eq!(data[0], 0x1F);
     bc_xor(&mut data, 0);
     assert_eq!(data[0], 0x00);
@@ -19,14 +18,11 @@ fn test_xor_single_byte() {
 
 #[test]
 fn test_xor_key_wraps() {
-    // Data longer than 8 bytes should wrap the key
     let mut data = vec![0u8; 16];
     let original = data.clone();
     bc_xor(&mut data, 0);
-    // Bytes 0 and 8 should be the same (same key byte)
     assert_eq!(data[0], data[8]);
     assert_eq!(data[1], data[9]);
-    // Roundtrip
     bc_xor(&mut data, 0);
     assert_eq!(data, original);
 }
@@ -37,7 +33,6 @@ fn test_xor_with_channel_id() {
     let mut data2 = vec![0x42u8; 4];
     bc_xor(&mut data1, 0);
     bc_xor(&mut data2, 3);
-    // Should produce different results due to different channel_id
     assert_ne!(data1, data2);
 }
 

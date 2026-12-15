@@ -1,10 +1,8 @@
-//! Pure-Rust, zero-FFmpeg streaming audio transcoding pipeline for KeepPeek.
+//! Pure-Rust streaming audio transcoding pipeline without FFmpeg or unsafe code.
 //!
-//! Combines KeepPeek's workspace codec crates (`aac-lc`, `g711`, and `opus-rs`)
-//! with a streaming channel mixer, `rubato` anti-aliased resampler (bypassed
-//! whenever input and output rates already match), and a bounded frame
-//! accumulator so camera audio (AAC-LC, G.711 μ-law/A-law, PCM, or Opus) can
-//! be converted in-process with `#![forbid(unsafe_code)]`.
+//! Combines `aac-lc`, `g711`, `opus-rs`, a channel mixer, a `rubato` resampler, and a bounded
+//! frame accumulator to transcode AAC-LC, G.711, PCM, and Opus in-process.
+//! Bypasses resampling when input and output sample rates match.
 
 #![forbid(unsafe_code)]
 
@@ -113,8 +111,7 @@ impl OutputAudioConfig {
         }
     }
 
-    /// Selects the native Opus sample rate matching `input_sample_rate_hz` with zero
-    /// resampling when valid, or the nearest higher Opus rate (resampled via `rubato`).
+    /// Returns an Opus config at `input_sample_rate_hz` when native, or the nearest higher Opus rate.
     #[must_use]
     pub const fn opus_for_input_rate(
         input_sample_rate_hz: u32,
@@ -141,9 +138,10 @@ impl OutputAudioConfig {
     }
 }
 
-/// Returns `hz` unchanged when it is already a native RFC 6716 Opus sample rate
-/// (`8000`, `12000`, `16000`, `24000`, or `48000`), or the nearest higher Opus rate
-/// for non-Opus camera rates such as `11025`, `22050`, `32000`, or `44100` Hz.
+/// Returns `hz` when it matches a native RFC 6716 Opus rate (`8000`, `12000`, `16000`, `24000`,
+/// or `48000`).
+///
+/// Otherwise returns the nearest higher Opus rate.
 #[must_use]
 pub const fn nearest_opus_sample_rate(hz: u32) -> u32 {
     match hz {
@@ -498,10 +496,11 @@ impl AudioTranscoder {
         self.pending_pcm.clear();
     }
 
-    /// Transcodes one encoded input packet and appends zero or more encoded output packets to `out_packets`.
+    /// Transcodes one input packet and appends zero or more output packets to `out_packets`.
     ///
     /// # Errors
-    /// Returns an error if the input packet exceeds bounds or cannot be decoded/encoded.
+    /// Returns an error if the input packet exceeds `MAX_INPUT_PACKET_BYTES` or fails decoding or
+    /// encoding.
     pub fn transcode_into(
         &mut self,
         input_packet: &[u8],

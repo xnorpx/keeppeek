@@ -61,7 +61,7 @@ impl Reply {
         self.fragments.push((delay, bytes.into()));
         self
     }
-    /// Keeps the response open after its last fragment until the fixture is dropped.
+    /// Keeps the response open after its last fragment until drop.
     pub const fn hold_open(mut self) -> Self {
         self.hold = true;
         self
@@ -161,7 +161,7 @@ impl Builder {
         self.digest = enabled;
         self
     }
-    /// Keeps upload sockets open until the peer closes even after a channel is released.
+    /// Keeps upload sockets open until the peer closes, even after releasing a channel.
     pub const fn observe_upload_closure(mut self, enabled: bool) -> Self {
         self.observe_upload_closure = enabled;
         self
@@ -176,7 +176,7 @@ impl Builder {
         self.streams.extend(replies);
         self
     }
-    /// Starts on an OS-assigned IPv4 loopback port. No physical camera can be contacted.
+    /// Starts on an OS-assigned IPv4 loopback port and never contacts a physical camera.
     pub fn start(self) -> anyhow::Result<FakeHikvision> {
         anyhow::ensure!(
             !self.username.is_empty() && self.username.len() <= 128 && self.password.len() <= 256,
@@ -341,7 +341,7 @@ impl FakeHikvision {
         self.shared.state.lock().unwrap().audio_session.is_some()
     }
 
-    /// Counts upload EOF or reset from the peer while closure observation is enabled.
+    /// Counts peer upload EOF or reset events while closure observation is active.
     pub fn audio_uploads_closed_by_peer(&self) -> u64 {
         self.shared
             .state

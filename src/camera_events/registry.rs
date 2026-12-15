@@ -156,7 +156,7 @@ impl Input {
 }
 
 impl Registry {
-    /// Attaches the recording catalog used to persist camera event-source health transitions.
+    /// Attaches the recording catalog for persisting camera event-source health transitions.
     pub(crate) fn set_analytics_catalog(&self, catalog: RecordingCatalogHandle) {
         *self
             .analytics_catalog

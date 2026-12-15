@@ -1,8 +1,7 @@
 //! Validates versioned KeepPeek configuration backup bundles before restore.
 //!
-//! Inspection is read-only. A successful result proves that the archive inventory, declared
-//! sizes, paths, and checksums satisfy this format version. Section-specific schema validation
-//! remains the responsibility of a later restore plan.
+//! Inspection is read-only. Success proves that the archive inventory, declared sizes, paths,
+//! and checksums match this format version. A later restore plan validates section schemas.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -157,7 +156,7 @@ fn native_configuration_revision(config: &[u8], secrets: &[u8]) -> String {
     encode_lower_hex(hasher.finalize())
 }
 
-/// A section that can be carried by a KeepPeek configuration backup.
+/// Configuration backup section.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -293,7 +292,7 @@ enum SectionEncoding {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupSecretPolicy {
-    /// Resolved secrets are omitted while their external references remain intact.
+    /// Omits resolved secrets while keeping external references intact.
     ReferencesOnly,
     /// The bundle contains the owner-only secrets file needed for an exact restore.
     Included,
@@ -586,7 +585,7 @@ impl BackupManifest {
         &self.source
     }
 
-    /// Returns the feature capabilities recorded when the snapshot was created.
+    /// Returns the feature capabilities recorded at snapshot creation.
     #[must_use]
     pub fn feature_capabilities(&self) -> &[String] {
         &self.feature_capabilities
@@ -676,12 +675,11 @@ impl BackupManifest {
     }
 }
 
-/// Parses a backup ZIP and verifies the manifest, member sizes, paths, and checksums.
+/// Parses a backup ZIP and checks its manifest, member sizes, paths, and checksums.
 ///
 /// # Errors
-///
-/// Returns an error when the input is not a supported KeepPeek backup or any archive member fails
-/// the format's integrity, inventory, path, type, or size constraints.
+/// Rejects unsupported archives and any member that violates format integrity, inventory, path,
+/// type, or size limits.
 pub fn inspect_bundle<R: Read + Seek>(reader: R) -> anyhow::Result<BackupManifest> {
     inspect_bundle_with_limits(reader, DEFAULT_INSPECTION_LIMITS)
 }

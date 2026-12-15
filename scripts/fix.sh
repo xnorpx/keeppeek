@@ -13,7 +13,6 @@ repo_dir=$(
         pwd
 )
 
-# Start in the repository root
 cd "$repo_dir"
 
 if [ -n "${KEEPPEEK_PYTHON:-}" ]; then

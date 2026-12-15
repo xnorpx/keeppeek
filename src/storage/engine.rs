@@ -1855,7 +1855,7 @@ impl WriterWorker {
             && let Some(writer) = &mut pipeline.medium_term
         {
             writer.set_catalog_batching(batch_catalog);
-            // The initial GOP can still be buffered for audio codec discovery.
+            // Audio codec discovery may still buffer the initial GOP.
             let activated = match writer.activate_for_rotation() {
                 Ok(activated) => activated,
                 Err(error) => {
@@ -2375,7 +2375,7 @@ fn reclaim_legacy_headroom_with(
         && target.legacy_bytes == 0
         && target.capacity.keeppeek_bytes > target.target_bytes
     {
-        // Named-volume retention owns eviction; do not record a fake 0-byte legacy cleanup pass.
+        // Named-volume retention owns eviction. Skip recording a fake 0-byte legacy cleanup pass.
         notify_named_volume_retention(config, policy, &target);
         return Ok(());
     }

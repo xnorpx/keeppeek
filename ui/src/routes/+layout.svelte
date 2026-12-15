@@ -20,7 +20,7 @@
 
 	$effect.pre(() => {
 		if (documentMatches) return;
-		// Kit has already changed the URL; reload must create the other security context.
+		// Kit already changed the URL. Reload creates the other security context.
 		window.location.reload();
 	});
 </script>

@@ -1123,9 +1123,9 @@ impl MediumTermWriter {
             }
             _ => self.state = WriterState::WaitingForKeyframe,
         }
-        // Append-time observations include elapsed samples in the open fragment.
-        // Cancellation retains only committed fragments. Preserve any committed
-        // duration that has yet to be reported after a failed append.
+        // Append-time observations include elapsed samples in the open fragment, while
+        // cancellation keeps only committed fragments. Preserve unreported committed duration
+        // after a failed append.
         let previous = ticks_to_duration(self.reported_video_ticks, VIDEO_TIMESCALE);
         self.reported_video_ticks = self.reported_video_ticks.min(self.committed_video_ticks);
         previous.saturating_sub(ticks_to_duration(
@@ -1229,9 +1229,9 @@ impl MediumTermWriter {
     }
 }
 
-/// Reserve the worst cost of one more access unit before changing any pending samples.
-/// A keyframe may flush the previous moof/mdat then start a new pair, a track table,
-/// and one source event with a UUID header and a fresh discontinuity anchor.
+/// Reserve the worst cost of one more access unit before changing pending samples.
+/// A keyframe may flush the previous moof/mdat and start a new pair with a track table,
+/// source event UUID header, and discontinuity anchor.
 const fn recording_can_append_sample(usage: mp4::FragmentedMetadataUsage) -> bool {
     let next = usage.with_next_sample();
     next.bytes <= super::RECORDING_METADATA_BYTES_MAX
@@ -1368,8 +1368,8 @@ fn resolve_video_dts_step(
         return (camera_dts, false);
     }
 
-    // Small duplicate or backward jitter (< 1 s) advances by a fixed 20 ms step so samples remain
-    // seekable in MSE while normal timestamps re-sync without compounding stall gaps into drift.
+    // Advance duplicate or small backward jitter (< 1 s) by a fixed 20 ms step so samples stay
+    // seekable in MSE. Normal timestamps then resync without turning stall gaps into drift.
     let step = if previous_dts - camera_dts >= u64::from(VIDEO_TIMESCALE) {
         match previous_camera_dts {
             Some(prev_cam) if camera_dts > prev_cam => camera_dts - prev_cam,

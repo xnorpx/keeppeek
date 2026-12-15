@@ -101,7 +101,7 @@ impl EventPart {
         self
     }
 
-    /// Controls whether `Content-Length` is emitted in the part header.
+    /// Controls whether the part header emits `Content-Length`.
     pub const fn include_content_length(mut self, include: bool) -> Self {
         self.include_content_length = include;
         self
@@ -171,7 +171,7 @@ impl EventScript {
         }
     }
 
-    /// Sets the multipart boundary token and whether it is quoted in `Content-Type`.
+    /// Sets the multipart boundary token and whether `Content-Type` quotes it.
     pub fn boundary(mut self, boundary: impl Into<String>, quoted: bool) -> Self {
         self.boundary = boundary.into();
         self.quoted_boundary = quoted;

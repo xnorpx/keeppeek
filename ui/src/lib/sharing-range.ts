@@ -172,8 +172,8 @@ async function retainedStream(
 		.filter((streamId) => streamId !== excludedStream)
 		.map((streamId) => {
 			const type = stored?.streams.find((stream) => stream.streamId === streamId)?.contentType;
-			// The real file is inspected on the recorder. Prefer a known AVC track when
-			// retained formats are reported, and exclude explicitly incompatible codecs.
+			// The recorder inspects the real file. Prefer a known AVC track when retained formats
+			// appear, and exclude incompatible codecs.
 			const knownAvc = /avc[13]|h\.?264/i.test(type ?? '');
 			const incompatible = type?.includes('codecs=') && !knownAvc;
 			const ranges = timeline.ranges

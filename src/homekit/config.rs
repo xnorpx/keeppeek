@@ -36,7 +36,7 @@ const _: () = {
     assert!(MAX_HOMEKIT_CAMERA_NAME_CHARS > 0);
 };
 
-/// Protocol profile controlling which HomeKit camera transports are advertised.
+/// Protocol profile selecting which HomeKit camera transports KeepPeek advertises.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum HomeKitProfile {
     /// Classic HAP camera streaming over H.264 RTP/SRTP and Opus audio.
@@ -65,7 +65,7 @@ pub enum HomeKitStreamPreference {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CameraHomeKitConfig {
-    /// Explicit per-camera opt-in flag; global HomeKit enable never exports disabled cameras.
+    /// Explicit per-camera opt-in flag. Global HomeKit enable never exports disabled cameras.
     pub enabled: bool,
     /// Optional custom accessory display name shown in Apple Home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,8 +209,8 @@ impl HomeKitConfig {
     /// Validates global and per-camera HomeKit settings, bounds, and port uniqueness.
     ///
     /// # Errors
-    /// Returns an error when the bind IP is invalid, the port pool is out of bounds or
-    /// reversed, a camera key or setting is invalid, or two cameras share an explicit port.
+    /// Returns an error on an invalid bind IP, out-of-bounds or reversed port pool, invalid camera
+    /// entry, or duplicate explicit camera port.
     pub fn validate(&self) -> anyhow::Result<()> {
         let _ = self.bind_ip()?;
         anyhow::ensure!(

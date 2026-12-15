@@ -1,8 +1,8 @@
 //! Bounded Administrator handlers for inspecting and updating on-camera hardware settings.
 //!
-//! Supports Reolink HTTP API, Hikvision ISAPI, Dahua HTTP CGI, and ONVIF Media adapters with
-//! fail-closed policy enforcement, dry-run validation, read-back verification,
-//! hard security exclusions, and non-sensitive audit logging.
+//! Supports Reolink HTTP API, Hikvision ISAPI, Dahua HTTP CGI, and ONVIF Media adapters.
+//! Handlers enforce fail-closed write policies, dry-run validation, read-back checks, security
+//! exclusions, and non-sensitive audit logging.
 
 use super::{
     ApiPrincipal, CameraEntry, ControlCommandError, ReolinkClient, ServerState,
@@ -6620,7 +6620,6 @@ mod tests {
     fn mcp_device_onvif_rejects_foreign_xaddr_302_redirect_and_unbounded_missing_options() {
         let admin = admin_principal();
 
-        // 1. 302 redirect on GetServices must return 403 without contacting redirect target.
         let sink = TcpListener::bind("127.0.0.1:0").unwrap();
         let sink_port = sink.local_addr().unwrap().port();
         sink.set_nonblocking(true).unwrap();
@@ -6653,7 +6652,6 @@ mod tests {
         assert_eq!(redir_err._http_status, 403);
         assert!(sink.accept().is_err());
 
-        // 2. Foreign XAddr (169.254.169.254) must return 403.
         let foreign_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let foreign_port = foreign_listener.local_addr().unwrap().port();
         let foreign_thread = thread::spawn(move || {
@@ -6692,7 +6690,6 @@ mod tests {
         let _ = foreign_thread.join();
         assert_eq!(foreign_err._http_status, 403);
 
-        // 3. Missing ONVIF options enforces static safe bounds (rejects negative/zero values).
         let mut enc = onvif_xsd::VideoEncoderConfiguration {
             encoding: onvif_xsd::VideoEncoding::__Unknown__("H265".to_owned()),
             resolution: onvif_xsd::VideoResolution {
@@ -7011,7 +7008,7 @@ mod tests {
         let verified_streams = applied["verified_settings"]["encoder"]["streams"]
             .as_array()
             .unwrap();
-        // 101 at 20fps clamps 20 within 1..=400; 102 at 15fps clamps up to capability min=25.
+        // Stream 101 clamps 20 within 1..=400. Stream 102 clamps up to capability min 25.
         assert_eq!(verified_streams[0]["gov_length"], 20);
         assert_eq!(verified_streams[0]["key_frame_interval_ms"], 1000);
         assert_eq!(verified_streams[1]["gov_length"], 25);
@@ -7345,7 +7342,6 @@ mod tests {
         .unwrap();
         let admin = admin_principal();
 
-        // 1. max=1800 is capped to ISAPI_GOV_LENGTH_MAX=1000 so 60s*30fps clamps to 1000 and succeeds, skipping MJPEG 102.
         let applied = update_camera_device_settings(
             &state,
             &router_tx,
@@ -7365,7 +7361,6 @@ mod tests {
         assert_eq!(streams[0]["gov_length"], 1000);
         assert_eq!(streams[0]["gov_length_range"], json!([1, 1000]));
 
-        // 2. Repeating the exact same setting must issue 0 PUT requests and report restart_or_reconnect_expected=false.
         let req_count_before_noop = fake.requests().len();
         let noop = update_camera_device_settings(
             &state,
@@ -7388,7 +7383,6 @@ mod tests {
             "no-op encoder update must not issue PUT writes"
         );
 
-        // 3. Offline NVR channel 2 must not fall back to channel 1's 101/102 streams.
         let http_port = Url::parse(&fake.origin()).unwrap().port().unwrap();
         let mut ch2_cfg = base_camera_config(Ipv4Addr::LOCALHOST, "nvr-ch2");
         ch2_cfg.manufacturer = Some("Hikvision".to_owned());
@@ -7498,7 +7492,6 @@ mod tests {
 
     #[test]
     fn mcp_device_onvif_multi_config_jpeg_and_malformed_bounds_are_safe() {
-        // 1. Malformed GovLengthRange / FrameRateRange (min > max, 0..0) must never panic.
         let mut h264_cfg = onvif_xsd::VideoEncoderConfiguration {
             encoding: onvif_xsd::VideoEncoding::H264,
             resolution: onvif_xsd::VideoResolution {
@@ -7546,8 +7539,6 @@ mod tests {
             h264_cfg.h264.as_mut().unwrap().gov_length = 40;
         }
 
-        // 2. Multi-config ONVIF endpoint with H264 main [min=25, max=120], H264 sub [min=1, max=10], JPEG:
-        //    updates both H264 configs with clamping, skips JPEG, and sends 0 SOAP writes for invalid/empty inputs.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();

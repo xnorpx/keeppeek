@@ -1,8 +1,8 @@
-//! A loopback-only fake Dahua HTTP CGI device for integration tests.
+//! Loopback-only fake Dahua HTTP CGI device for integration tests.
 //!
-//! [`FakeDahua`] binds strictly to an IPv4 loopback address (`127.0.0.1:0` by
-//! default) and simulates Dahua CGI endpoints, authentication challenges, fault
-//! injection, multipart event streaming quirks, and talkback audio capture.
+//! [`FakeDahua`] binds to an IPv4 loopback address (`127.0.0.1:0` by default).
+//! Simulates Dahua CGI endpoints, auth challenges, fault injection, multipart event quirks, and
+//! talkback audio capture.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
@@ -468,7 +468,7 @@ impl FakeDahua {
         self.shared.state.lock().unwrap().requests.clone()
     }
 
-    /// Waits up to `timeout` until at least `count` requests have been captured.
+    /// Waits up to `timeout` until the server captures at least `count` requests.
     ///
     /// # Errors
     /// Returns an error if `count > REQUESTS_MAX` or the timeout expires early.
@@ -579,7 +579,7 @@ impl FakeDahua {
     /// Queues a scripted stream for the next `/cgi-bin/eventManager.cgi?action=attach`.
     ///
     /// # Errors
-    /// Returns an error if script capacity or byte limits are exceeded.
+    /// Returns an error if the script queue exceeds capacity or byte limits.
     pub fn push_event_script(&self, script: EventScript) -> anyhow::Result<()> {
         let reply = script.to_reply()?;
         let mut state = self.shared.state.lock().unwrap();
@@ -602,7 +602,7 @@ impl FakeDahua {
     /// Queues a one-shot pre-auth reply fault without restarting the server.
     ///
     /// # Errors
-    /// Returns an error if script queue capacity or byte limits are exceeded.
+    /// Returns an error if the script queue exceeds capacity or byte limits.
     pub fn enqueue(&self, reply: Reply) -> anyhow::Result<()> {
         let mut state = self.shared.state.lock().unwrap();
         let bytes = state

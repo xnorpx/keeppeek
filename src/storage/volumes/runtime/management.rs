@@ -145,7 +145,7 @@ impl Manager {
         Ok(preview)
     }
 
-    /// Journals a confirmed move before a worker is notified. It does not copy files.
+    /// Journals a confirmed move before notifying a worker. Never copies files.
     ///
     /// # Errors
     /// Rejects changed sources, unavailable capacity, and conflicting work.

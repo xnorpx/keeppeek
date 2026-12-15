@@ -1,9 +1,8 @@
 //! Pure-Rust synchronous mDNS responder for `_hap._tcp.local` accessories.
 //!
-//! Implements RFC 6762 and RFC 6763 DNS wire encoding and decoding for `_hap._tcp.local`
-//! and `_services._dns-sd._udp.local` PTR, SRV, TXT, A, and AAAA records over a single
-//! `polling::Poller` worker thread with dynamic service updates and `TTL=0` goodbye
-//! packets on removal and shutdown.
+//! Encodes and decodes RFC 6762 and RFC 6763 PTR, SRV, TXT, A, and AAAA records for
+//! `_hap._tcp.local` and `_services._dns-sd._udp.local`. Runs on one `polling::Poller` thread
+//! with dynamic updates and `TTL=0` goodbye packets on removal and shutdown.
 
 use crate::shutdown::Shutdown;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
@@ -199,15 +198,14 @@ pub struct MdnsResponder {
 impl MdnsResponder {
     /// Starts a live mDNS responder for `_hap._tcp.local` services.
     ///
-    /// On macOS, delegates registration to Apple's system `mDNSResponder` via `/usr/bin/dns-sd`
-    /// when `bind` is unspecified (`0.0.0.0` / `::`) or loopback (`-lo`) so advertisements work
-    /// across active interfaces without raw multicast socket privileges while honoring loopback
-    /// isolation. For an explicit single-NIC `bind` address on macOS, or on other platforms (or if
-    /// `dns-sd` is absent), binds a multicast UDP socket on port `5353` advertising only `bind`.
+    /// On macOS, delegates registration to Apple's `mDNSResponder` via `/usr/bin/dns-sd` when
+    /// `bind` is unspecified (`0.0.0.0` / `::`) or loopback (`-lo`). That advertises across active
+    /// interfaces without raw multicast privileges while honoring loopback isolation. For an
+    /// explicit single-NIC `bind` on macOS, on other platforms, or without `dns-sd`, binds
+    /// multicast UDP port `5353` on `bind`.
     ///
     /// # Errors
-    /// Returns an error if no LAN address can be selected, the multicast socket cannot bind,
-    /// or the responder thread cannot be spawned.
+    /// Returns an error if LAN address selection, multicast socket binding, or thread spawn fails.
     pub fn start(bind: IpAddr, shutdown: Shutdown) -> anyhow::Result<Self> {
         #[cfg(target_os = "macos")]
         if (bind.is_unspecified() || bind.is_loopback())
@@ -280,11 +278,11 @@ impl MdnsResponder {
 
     /// Starts a deterministic in-memory responder thread without binding multicast UDP.
     ///
-    /// Every emitted announce, query response, and `TTL=0` goodbye packet is sent to the
-    /// returned bounded receiver so tests verify mDNS behavior without multicast privileges.
+    /// Sends every announce, query response, and `TTL=0` goodbye packet to the returned bounded
+    /// receiver so tests check mDNS behavior without multicast privileges.
     ///
     /// # Errors
-    /// Returns an error when `addresses` is empty or the responder thread cannot be spawned.
+    /// Returns an error when `addresses` is empty or thread spawn fails.
     pub fn start_offline(
         addresses: Vec<IpAddr>,
         shutdown: Shutdown,
@@ -1462,7 +1460,7 @@ mod tests {
         let loop_packet = [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c, 0, 12, 0, 1];
         assert!(parse_dns_query(&loop_packet).is_none());
 
-        // Response packet (QR = 1) must be ignored.
+        // Ignore response packets (QR = 1).
         let response_packet = build_announce_packet(
             &sample_service("1", "1"),
             &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42))],

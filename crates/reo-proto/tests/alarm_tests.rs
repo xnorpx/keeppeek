@@ -1,15 +1,8 @@
-//! Phase 7 integration tests: Alarms & detection.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use reo_proto::{alarm::*, magic::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -37,8 +30,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     result
 }
 
-// ── Test: StartMotionAlarm command ───────────────────────────────────
-
 #[test]
 fn test_alarm_start_motion_alarm_command() {
     let now = Instant::now();
@@ -62,8 +53,6 @@ fn test_alarm_start_motion_alarm_command() {
     assert!(body_str.contains("<channelId>0</channelId>"));
 }
 
-// ── Test: StartMotionAlarm ack response ──────────────────────────────
-
 #[test]
 fn test_alarm_motion_alarm_started_response() {
     let now = Instant::now();
@@ -85,8 +74,6 @@ fn test_alarm_motion_alarm_started_response() {
         other => panic!("expected Alarm(MotionAlarmStarted), got {other:?}"),
     }
 }
-
-// ── Test: Unsolicited AlarmEventList push ────────────────────────────
 
 #[test]
 fn test_alarm_event_list_unsolicited() {
@@ -170,15 +157,12 @@ fn test_alarm_event_list_accepts_legacy_flat_payload() {
     }
 }
 
-// ── Test: MotionDetect round-trip ────────────────────────────────────
-
 #[test]
 fn test_alarm_motion_detect_round_trip() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Send GetMotionDetect
     session
         .handle_input(Input::Command(Command::Alarm(
             AlarmCommand::GetMotionDetect { channel: 0 },
@@ -189,7 +173,6 @@ fn test_alarm_motion_detect_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_MOTION_DETECT_READ);
 
-    // Feed response
     let xml = b"<body>\
         <MotionDetect version=\"1.1\">\
             <channelId>0</channelId>\
@@ -215,8 +198,6 @@ fn test_alarm_motion_detect_round_trip() {
         other => panic!("expected Alarm(MotionDetect), got {other:?}"),
     }
 }
-
-// ── Test: SetMotionDetect command ────────────────────────────────────
 
 #[test]
 fn test_alarm_set_motion_detect() {
@@ -245,7 +226,6 @@ fn test_alarm_set_motion_detect() {
     assert!(body_str.contains("<enable>1</enable>"));
     assert!(body_str.contains("<sensitivity>50</sensitivity>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_MOTION_DETECT_WRITE,
         b"<body><MotionDetect version=\"1.1\"></MotionDetect></body>",
@@ -261,15 +241,12 @@ fn test_alarm_set_motion_detect() {
     }
 }
 
-// ── Test: AI alarm round-trip ────────────────────────────────────────
-
 #[test]
 fn test_alarm_ai_alarm_round_trip() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Send SetAiAlarm
     let cfg = AiAlarmConfig {
         channel: 0,
         person: true,
@@ -295,7 +272,6 @@ fn test_alarm_ai_alarm_round_trip() {
     assert!(body_str.contains("<vehicle>0</vehicle>"));
     assert!(body_str.contains("<dogCat>1</dogCat>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_AI_ALARM_WRITE,
         b"<body><AiAlarm version=\"1.1\"></AiAlarm></body>",
@@ -310,8 +286,6 @@ fn test_alarm_ai_alarm_round_trip() {
         other => panic!("expected Alarm(AiAlarmAck), got {other:?}"),
     }
 }
-
-// ── Test: AI alarm read response ─────────────────────────────────────
 
 #[test]
 fn test_alarm_ai_alarm_read_response() {
@@ -351,8 +325,6 @@ fn test_alarm_ai_alarm_read_response() {
     }
 }
 
-// ── Test: PIR round-trip ─────────────────────────────────────────────
-
 #[test]
 fn test_alarm_pir_round_trip() {
     let now = Instant::now();
@@ -369,7 +341,6 @@ fn test_alarm_pir_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_PIR_READ);
 
-    // Feed response
     let xml = b"<body>\
         <PirInfo version=\"1.1\">\
             <channelId>0</channelId>\
@@ -395,8 +366,6 @@ fn test_alarm_pir_round_trip() {
         other => panic!("expected Alarm(Pir), got {other:?}"),
     }
 }
-
-// ── Test: Unsolicited CoordinateInfo push ────────────────────────────
 
 #[test]
 fn test_alarm_coordinate_info_unsolicited() {
@@ -430,8 +399,6 @@ fn test_alarm_coordinate_info_unsolicited() {
     }
 }
 
-// ── Test: Alarm commands wrong role ──────────────────────────────────
-
 #[test]
 fn test_alarm_commands_wrong_role() {
     let now = Instant::now();
@@ -442,8 +409,6 @@ fn test_alarm_commands_wrong_role() {
     )));
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
-
-// ── Test: AiCfg response ─────────────────────────────────────────────
 
 #[test]
 fn test_alarm_ai_cfg_response() {
@@ -476,8 +441,6 @@ fn test_alarm_ai_cfg_response() {
         other => panic!("expected Alarm(AiCfg), got {other:?}"),
     }
 }
-
-// ── Test: RF alarm response ──────────────────────────────────────────
 
 #[test]
 fn test_alarm_rf_alarm_response() {

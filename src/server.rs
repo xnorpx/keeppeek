@@ -6361,8 +6361,8 @@ fn query_events(
                 }
             } else {
                 // ponytail: Route camera display-name free-text queries to matching source_ids
-                // instead of scanning non-matching cameras; union with cross-camera text hits
-                // would require a multi-source cursor in storage/catalog.rs.
+                // instead of scanning other cameras. Unioning cross-camera text hits needs a
+                // multi-source cursor in storage/catalog.rs.
                 let matched_sources = metadata
                     .text
                     .as_deref()
@@ -9377,8 +9377,8 @@ struct ExportJobRecord {
     recording_stream_id: Option<String>,
     requester_id: String,
     artifact_id: String,
-    /// The configured camera incarnation when this export attempt was created.
-    /// This does not prove the hardware origin of all retained fragments.
+    /// Camera incarnation configured when this export started.
+    /// Does not prove the hardware origin of all retained fragments.
     source_identity: Option<Uuid>,
     owner_key: Option<String>,
     media_proof: Option<ExportMediaProof>,
@@ -12321,8 +12321,8 @@ fn create_api_session(
     if let Err(response) = register_api_session(state, &identity, &mut prepared, previous) {
         return response;
     }
-    // Start the session thread only after ownership is registered so mutual-SNAP ChannelOpen
-    // always finds the session in api_session_owners when building InitialCapabilities.
+    // Register ownership before starting the session thread so mutual-SNAP ChannelOpen always
+    // finds the session in api_session_owners when building InitialCapabilities.
     if let Err(error) = prepared.start() {
         close_api_session(state, session_id);
         return api_status(500, &format!("unable to start WebRTC session: {error}"));
@@ -15188,7 +15188,7 @@ fn reconcile_removed_camera(
             )
         })?;
     }
-    // Keep the camera and existing privacy holds retryable until stop is confirmed.
+    // Keep the camera and privacy holds retryable until camera stop completes.
     if configured_camera_present(config_path, ip)? {
         config::remove_camera(config_path, ip).map_err(|error| {
             ControlCommandError::new(
@@ -23093,7 +23093,7 @@ mod tests {
         assert!(user_end.diagnostics.is_none());
         assert!(user_end.semantic.is_some());
 
-        // Authenticated non-local caller can use workflow AST predicates even when QueryEvents.workflow is omitted.
+        // Allow workflow AST predicates for authenticated non-local callers without QueryEvents.workflow.
         let mut wf_only_request = advanced_request.clone();
         wf_only_request.query_id = "advanced-workflow-no-context".to_owned();
         wf_only_request.search = Some(proto::query_events::Search::Advanced(

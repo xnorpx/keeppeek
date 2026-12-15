@@ -1,28 +1,20 @@
 //! Tracks camera-native notification and metadata lifecycles without transport I/O.
 //!
-//! One owner must feed both PullPoint and EventStream notifications into this tracker.
-//! Topic filters match complete namespace-expanded paths exactly. Exclusions win.
-//! Initialized properties establish a baseline, not a replayable event opening.
-//! An initialized active baseline requires a false or deleted transition before opening.
-//! A disconnected event that actually started may reopen on a newer Changed observation.
-//! Unbound object coordinates belong to the payload, never to an unattached event box.
+//! Feed both PullPoint and EventStream notifications for one camera to the same tracker.
+//! Topic filters match exact namespace-expanded paths, and exclusions win.
+//! Initialized properties set a baseline and require a false or deleted transition before opening.
+//! A disconnected event that started may reopen on a newer `Changed` observation.
+//! Unbound object coordinates stay in the payload, never in an unattached event box.
 //!
-//! Limits per camera are 128 open or deferred events, 128 initialized baselines,
-//! 1024 watermarks, 1024 replay fingerprints, and 16 KiB per serialized payload.
-//! Capacity errors do not evict active events or partially apply a frame. History
-//! evicts old unpinned identities, so replay protection has a bounded retention window.
-//! Property deadlines are 30 seconds; object deadlines are five seconds. Deadlines
-//! use the caller's Instant clock. An inferred ending never extends past observation.
+//! Per-camera caps: 128 active or deferred events, 128 baselines, 1024 watermarks, 1024 replay
+//! fingerprints, and 16 KiB per payload. Errors leave state unchanged.
+//! Property deadlines expire after 30 seconds and object deadlines after 5 seconds on the caller
+//! `Instant` clock. The tracker accepts camera UTC within the past 300 seconds and uses receipt
+//! time otherwise.
 //!
-//! Camera UTC is accepted from the preceding 300 seconds, inclusive. Future times
-//! and times outside that window use receipt time. The payload retains cameraTime
-//! and timestamp_reason. Finish times never precede the event's start.
-//!
-//! Commit returned commands in order. Call expire at least once per second, including
-//! while disconnected, to publish pending final details. The server owns revision
-//! increments. Derive snapshot requests from TimelineEventStarted when policy.snapshots
-//! is enabled; this tracker does not queue or fetch images. Only a matching attachment
-//! can give payload.object_box an image association outside this module.
+//! Commit returned commands in order. Call `expire` at least once per second, even while
+//! disconnected, to flush deferred details. The server owns revision increments and snapshot
+//! fetching.
 
 mod history;
 mod objects;
@@ -47,7 +39,7 @@ use observation::{Action, Details, Identity, Observation};
 const ACTIVE_MAX: usize = 128;
 /// Initialized properties must not grow with an unbounded number of camera rules.
 const BASELINE_MAX: usize = 128;
-/// Replay evidence is retained across transport reconnects, but not without a bound.
+/// Bounds replay evidence retained across transport reconnects.
 const HISTORY_MAX: usize = 1024;
 /// Metadata updates must not cause a storage write for each analytics frame.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(1);
@@ -117,7 +109,7 @@ impl Tracker {
         self
     }
 
-    /// Reports whether ONVIF `Initialized` notifications are treated as `Changed` transitions.
+    /// Reports whether this tracker treats ONVIF `Initialized` notifications as `Changed` transitions.
     pub(super) const fn initialized_as_changed(&self) -> bool {
         self.initialized_as_changed
     }
@@ -253,7 +245,7 @@ impl Tracker {
     ///
     /// # Errors
     /// Rejects invalid objects, ambiguous duplicate IDs, and exhausted state budgets.
-    /// The whole frame is checked before any lifecycle state changes.
+    /// Validates the whole frame before changing lifecycle state.
     pub(super) fn frame(
         &mut self,
         frame: &Frame,
@@ -290,8 +282,8 @@ impl Tracker {
 
     /// Flushes due metadata revisions and closes stale intervals at their last observation.
     ///
-    /// Call this while transports are disconnected too. A final throttled revision may
-    /// follow its Ended command; native image commits preserve the stored end and images.
+    /// Call this while transports stay disconnected too. A final throttled revision may follow its
+    /// `Ended` command. Native image commits preserve the stored end time and images.
     pub(super) fn expire(&mut self, now: Instant) -> Vec<KeepPeekEvent> {
         let mut changes = Vec::with_capacity(self.active.len() + self.pending.len());
         self.pending.retain_mut(|active| {
@@ -324,7 +316,7 @@ impl Tracker {
 
     /// Closes open intervals without clearing baselines or replay evidence.
     ///
-    /// The caller owns reason diagnostics. Arbitrary reason text is not persisted.
+    /// The caller owns reason diagnostics. This tracker does not persist reason text.
     pub(super) fn disconnect(&mut self, _reason: &str) -> Vec<KeepPeekEvent> {
         let keys: Vec<_> = self.active.keys().cloned().collect();
         let mut changes = Vec::with_capacity(keys.len());

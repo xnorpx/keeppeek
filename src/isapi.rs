@@ -133,8 +133,8 @@ fn stream_channel(uri: &str) -> Option<u32> {
 
 /// Selects the openable two-way audio speaker channel associated with `video_channel`.
 ///
-/// Prefers an explicit `<associateVideoInputs>` mapping when present, falling back to
-/// `audio.id() == video_channel` only when no explicit video input association is reported.
+/// Prefers an explicit `<associateVideoInputs>` mapping when present. Falls back to
+/// `audio.id() == video_channel` only when the camera omits explicit video input associations.
 pub fn select_talkback_channel(
     channels: &[::isapi::management::AudioChannel],
     video_channel: u32,

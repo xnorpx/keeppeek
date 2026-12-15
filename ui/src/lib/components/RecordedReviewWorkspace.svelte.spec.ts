@@ -351,7 +351,7 @@ describe('RecordedReviewWorkspace', () => {
 			const opensBeforeStep = clientState.openCalls.length;
 			await userEvent.click(nextFrame);
 			await expect.poll(() => updateLink.mock.calls.at(-1)?.[0]).toBe(steppedMs);
-			// Only the non-focused camera reopens at the stepped timestamp; the focused tile keeps its canvas.
+			// Only the non-focused camera reopens at the stepped timestamp. The focused tile keeps its canvas.
 			await expect.poll(() => clientState.openCalls.length).toBe(opensBeforeStep + 1);
 			expect(clientState.openCalls.at(-1)).toEqual({
 				sourceId: 'cam-2',

@@ -721,8 +721,8 @@ fn apply_audio_output_top_level(
 impl AudioOutputCaps {
     /// Decodes audio output capabilities from a `devAudioOutput.cgi?action=getCollect` record.
     ///
-    /// Never infers support without positive evidence; explicit `collect=0`,
-    /// `channels=0`, or all-false `Support=false` entries yield `supported = false`.
+    /// Never infers support without positive evidence. Explicit `collect=0`, `channels=0`, or
+    /// all-false `Support=false` entries yield `supported = false`.
     ///
     /// # Errors
     /// Rejects malformed numeric/boolean fields or empty records with no recognized fields.
@@ -885,13 +885,13 @@ impl PtzPreset {
 /// Probed PTZ capabilities and presets for a Dahua channel.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PtzCapabilities {
-    /// Whether PTZ control is positively confirmed on this channel.
+    /// True when the device positively confirms PTZ control on this channel.
     pub supported: bool,
-    /// Whether continuous pan/tilt is supported.
+    /// True when the device supports continuous pan and tilt.
     pub supports_pan_tilt: bool,
-    /// Whether continuous zoom is supported.
+    /// True when the device supports continuous zoom.
     pub supports_zoom: bool,
-    /// Whether presets are supported.
+    /// True when the device supports PTZ presets.
     pub supports_presets: bool,
     /// Discovered PTZ presets.
     pub presets: Vec<PtzPreset>,

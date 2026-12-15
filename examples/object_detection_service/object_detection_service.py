@@ -336,7 +336,7 @@ async def run_service(config: ServiceConfig) -> None:
         _activate_pipeline(pipeline, active_client, generation)
         while True:
             await active_client.wait_until_lost()
-            # Clearing generation-scoped queues prevents old-session results from being published.
+            # Clear generation-scoped queues so old-session results never publish.
             pipeline.deactivate()
             await ptz_tracker.cancel_and_wait()
             await active_client.close()

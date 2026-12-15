@@ -100,7 +100,7 @@ impl Lease {
     }
 
     /// Resumes the durable fence, or starts one for an authoritative compaction source.
-    /// Foreign images are permitted only by the validated restore staging owner.
+    /// Allows foreign images only for the validated restore staging owner.
     pub(crate) fn snapshot_handoff(
         &self,
         connection: &turso::Connection,
@@ -203,7 +203,7 @@ impl Lease {
     }
 
     /// Resolves legacy parent aliases and locks a stable sidecar in an existing directory.
-    /// Missing catalog leaves are permitted for first creation and offline snapshots.
+    /// Allows missing catalog leaves for first creation and offline snapshots.
     pub(crate) fn acquire(path: &Path) -> anyhow::Result<Self> {
         anyhow::ensure!(
             path.as_os_str().len() <= 4_096,
@@ -396,8 +396,8 @@ impl Lease {
         self.revalidate()
     }
 
-    /// Activates a caller-verified snapshot while both source and destination leases are held.
-    /// The source remains fenced. Snapshot integrity and quiescence belong to bootstrap.
+    /// Activates a caller-verified snapshot while holding both source and destination leases.
+    /// Keeps the source fenced. Bootstrap owns snapshot integrity and quiescence.
     pub(crate) fn activate(
         &self,
         connection: &turso::Connection,

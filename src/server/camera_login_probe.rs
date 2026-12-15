@@ -870,7 +870,6 @@ mod tests {
         let canary_pass = "Canary!Pass#555";
         let expected_basic = STANDARD.encode(format!("{canary_user}:{canary_pass}"));
 
-        // 1. Mock ONVIF server accepting valid requests and rejecting invalid ones.
         let onvif_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let onvif_port = onvif_listener.local_addr().unwrap().port();
         let stop_onvif = Arc::new(AtomicBool::new(false));
@@ -951,7 +950,6 @@ mod tests {
         stop_onvif.store(true, Ordering::Release);
         let _ = onvif_handle.join();
 
-        // 2. Mock RTSP server (200 OK with auth, 401 on wrong auth, timeout on silent socket).
         let rtsp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let rtsp_port = rtsp_listener.local_addr().unwrap().port();
         let rtsp_handle = thread::spawn(move || {
@@ -1032,7 +1030,6 @@ mod tests {
         assert!(!format!("{fail_rtsp:?}").contains(canary_pass));
         let _ = rtsp_handle.join();
 
-        // 3. Timeout on silent RTSP socket with bounded timeout.
         let hang_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let hang_port = hang_listener.local_addr().unwrap().port();
         let hang_stop = Arc::new(AtomicBool::new(false));

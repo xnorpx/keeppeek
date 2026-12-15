@@ -199,7 +199,7 @@ fn payload_size_boundary_checks_65535_65536_and_65537_bytes() {
     let pad = |target_len: usize| -> Vec<u8> {
         let mut bytes = base.as_bytes().to_vec();
         assert!(bytes.len() <= target_len);
-        // Trailing ASCII spaces remain valid JSON and let us test the exact byte boundary.
+        // Trailing ASCII spaces remain valid JSON and test the exact byte boundary.
         bytes.resize(target_len, b' ');
         bytes
     };

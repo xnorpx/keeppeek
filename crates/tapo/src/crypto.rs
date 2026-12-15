@@ -332,7 +332,7 @@ impl KlapCipherSession {
     /// Increments the sequence number, encrypts `plaintext`, and prepends the 32-byte signature.
     ///
     /// # Errors
-    /// Returns [`ErrorKind::SessionExpired`] if the 32-bit sequence counter is exhausted,
+    /// Returns [`ErrorKind::SessionExpired`] when the 32-bit sequence counter wraps,
     /// or [`ErrorKind::MalformedResponse`] on encryption failure.
     pub fn encrypt_next(&mut self, plaintext: &[u8]) -> Result<(i32, Vec<u8>), Error> {
         let next_seq = self
@@ -410,7 +410,7 @@ fn klap_kdf(
 pub struct KeyExchangeParams {
     /// Server nonce string used for AES key/IV derivation.
     pub nonce: String,
-    /// Username echoed by the camera (`"admin"` etc.; `"none"` is rejected).
+    /// Username echoed by the camera (rejects `"none"`).
     pub username: String,
     /// Password hash algorithm indicated by `encrypt_type` (defaults to MD5 when omitted).
     pub algorithm: HashAlgorithm,
@@ -427,8 +427,8 @@ impl fmt::Debug for KeyExchangeParams {
 
 /// Parses an `encrypt_type` challenge or `Key-Exchange` parameter into a [`HashAlgorithm`].
 ///
-/// Recognizes quoted or unquoted `encrypt_type="3"` / `encrypt_type=3` as SHA-256 and
-/// explicit MD5 values (`"0"`, `"1"`, `"2"`) as MD5; returns `None` when absent.
+/// Recognizes quoted or unquoted `encrypt_type="3"` / `encrypt_type=3` as SHA-256 and explicit
+/// MD5 values (`"0"`, `"1"`, `"2"`) as MD5. Returns `None` when absent.
 #[must_use]
 pub fn parse_encrypt_type_param(header: &str) -> Option<HashAlgorithm> {
     for token in header.split([',', ';', ' ', '\t']) {
@@ -451,8 +451,8 @@ pub fn parse_encrypt_type_param(header: &str) -> Option<HashAlgorithm> {
 
 /// Parses a port 8800 `Key-Exchange` header and rejects `"none"` (CVE-2022-37255).
 ///
-/// Defaults `encrypt_type` to MD5 when omitted; use [`parse_key_exchange_with_fallback`]
-/// when the `401 WWW-Authenticate` challenge already negotiated an algorithm.
+/// Defaults `encrypt_type` to MD5 when absent. Use [`parse_key_exchange_with_fallback`] when the
+/// `401 WWW-Authenticate` challenge already negotiated an algorithm.
 ///
 /// # Errors
 /// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or
@@ -461,7 +461,7 @@ pub fn parse_key_exchange(header: &str) -> Result<KeyExchangeParams, Error> {
     parse_key_exchange_with_fallback(header, HashAlgorithm::Md5)
 }
 
-/// Parses a port 8800 `Key-Exchange` header, falling back to `fallback` if `encrypt_type` is omitted.
+/// Parses a port 8800 `Key-Exchange` header, falling back to `fallback` when `encrypt_type` is absent.
 ///
 /// # Errors
 /// Returns [`ErrorKind::InvalidMediaSecret`] if `username="none"` is present, or

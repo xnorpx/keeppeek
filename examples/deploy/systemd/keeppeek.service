@@ -1,14 +1,15 @@
 # Hardened non-root systemd unit for KeepPeek on Linux.
-# Install steps:
+#
+# Install commands:
 #   sudo useradd --system --no-create-home --shell /usr/sbin/nologin keeppeek
 #   sudo install -m 0755 keeppeek /usr/local/bin/keeppeek
 #   sudo install -m 0644 keeppeek.service /etc/systemd/system/keeppeek.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now keeppeek
 #
-# Place config.toml and owner-only secrets.toml (chmod 600) in /var/lib/keeppeek/.
-# KeepPeek stores recordings, catalog databases, and thumbnails under /var/lib/keeppeek/storage/ by default.
-# To enable supervised A/B updates instead, run keeppeek-supervisor as ExecStart.
+# Store config.toml and owner-only secrets.toml (chmod 600) in /var/lib/keeppeek/.
+# KeepPeek writes recordings, catalogs, and thumbnails under /var/lib/keeppeek/storage/.
+# Run keeppeek-supervisor as ExecStart for supervised A/B updates.
 
 [Unit]
 Description=KeepPeek local-first network video recorder

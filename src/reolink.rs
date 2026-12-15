@@ -415,8 +415,8 @@ impl BaichuanTransport for UdpBaichuanTransport {
         }
     }
 
-    // UNTESTED ON HARDWARE: BCUDP talkback has not been tested against a physical Reolink
-    // battery doorbell. Queues non-blocking talk frames onto the active BCUDP pump.
+    // UNTESTED ON HARDWARE: No physical Reolink battery doorbell test covers BCUDP talkback yet.
+    // Queues non-blocking talk frames onto the active BCUDP pump.
     fn offer_speaker_packet(&mut self, data: &[u8]) -> anyhow::Result<bool> {
         if self.stop_requested.load(Ordering::Acquire) {
             anyhow::bail!("BCUDP socket thread stopped");

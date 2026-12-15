@@ -1,8 +1,8 @@
 //! MCP handlers for camera catalog lookup and multi-candidate stream probing.
 //!
-//! All handlers require Administrator access, reject raw plaintext credentials
-//! in favor of `{secret:KEY}` references, enforce SSRF and timeout bounds, stop
-//! immediately on first match or camera lockout, and redact all diagnostics.
+//! All handlers require Administrator access and accept `{secret:KEY}` references instead of
+//! plaintext credentials. Probes enforce SSRF and timeout bounds, stop on first match or
+//! lockout, and redact all diagnostics.
 
 use super::{
     ApiPrincipal, ControlCommandError, MAX_CAMERA_CATALOG_QUERY_CHARS, ServerState,
@@ -1957,7 +1957,7 @@ token = "{secret:WEBHOOK_TOKEN}"
             assert_eq!(err.code, proto::ErrorCode::InvalidRequest, "for {bad_args}");
         }
 
-        // IPv6 ULA is permitted as a private LAN target.
+        // Allow IPv6 ULA as a private LAN target.
         assert!(validate_probe_target_ip(&state, "fd00::1".parse().unwrap()).is_ok());
 
         let denied = probe_camera_streams(
@@ -2269,7 +2269,6 @@ token = "{secret:WEBHOOK_TOKEN}"
         );
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
 
-        // 1. 302 redirect on GetServices must be rejected before sending credentials.
         let sink = TcpListener::bind("127.0.0.1:0").unwrap();
         let sink_port = sink.local_addr().unwrap().port();
         sink.set_nonblocking(true).unwrap();
@@ -2310,7 +2309,6 @@ token = "{secret:WEBHOOK_TOKEN}"
             "302 redirect target must not be contacted"
         );
 
-        // 2. Foreign media XAddr pointing to 169.254.169.254 must be rejected cleanly.
         let foreign_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let foreign_port = foreign_listener.local_addr().unwrap().port();
         foreign_listener.set_nonblocking(true).unwrap();
@@ -2564,14 +2562,14 @@ token = "{secret:WEBHOOK_TOKEN}"
             response["matched_credentials"]["password_secret_reference"],
             "{secret:CAM_GOOD}"
         );
-        // Candidate 0 stopped on ONVIF 401 and never touched RTSP; candidate 1 sent 2 DESCRIBEs.
+        // Candidate 0 stopped on ONVIF 401 without calling RTSP. Candidate 1 sent 2 DESCRIBEs.
         assert_eq!(describe_count.load(Ordering::Acquire), 2);
         assert!(
             !serde_json::to_string(&response)
                 .unwrap()
                 .contains(sentinel_pass)
         );
-        // Camera-supplied XMEye/Dahua path credentials are dropped at the source.
+        // Drop camera-supplied XMEye/Dahua path credentials at the source.
         assert!(
             sanitize_onvif_rtsp_url(
                 Some("rtsp://127.0.0.1:554/user=admin&password=leaked&channel=1".to_owned()),

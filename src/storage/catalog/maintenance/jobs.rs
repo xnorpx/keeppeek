@@ -21,7 +21,7 @@ pub mod recovery;
 const PLAN_TTL_MS: i64 = 10 * 60 * 1_000;
 /// Keeps both the indexed row count and expiry pruning small on the writer.
 const MAX_PLANS: i64 = 128;
-/// Completed execution is not enabled; queued intent remains durable until explicitly cancelled.
+/// Caps durable queued jobs, which persist until a caller cancels them.
 const MAX_JOBS: i64 = 256;
 /// Preserves cancellation evidence across ordinary retry windows before quota recovery.
 const CANCEL_RETENTION_MS: i64 = 30 * 86_400_000;
@@ -35,7 +35,7 @@ pub enum Reason {
     Privacy,
 }
 
-/// Describes non-executing deletion intent; no state claims that media was removed.
+/// Describes non-executing deletion intent. No state claims media removal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Prepared,
@@ -44,7 +44,7 @@ pub enum State {
     Cancelled,
 }
 
-/// Tracks work admission without asserting that a recording was claimed or removed.
+/// Tracks work admission without claiming or removing any recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectState {
     Queued,
@@ -71,7 +71,7 @@ pub struct Intent {
 pub struct Nonce(String);
 
 impl Nonce {
-    /// Parses the exact hexadecimal nonce format; malformed input is rejected.
+    /// Parses a 64-character hexadecimal nonce and rejects malformed input.
     pub fn parse(value: &str) -> Result<Self, Failure> {
         if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Failure::Invalid);
@@ -140,9 +140,9 @@ pub struct Job {
     pub cancelled_at_ms: Option<i64>,
     pub snapshot: Snapshot,
     pub export_ids: Vec<String>,
-    /// Contains one entry per confirmed recording, in snapshot order; otherwise empty.
+    /// Holds one entry per confirmed recording in snapshot order, or stays empty.
     pub objects: Vec<Object>,
-    /// Returned only by preparation; persistence retains its SHA-256 digest instead.
+    /// Preparation returns the nonce once. Persistence stores only its SHA-256 digest.
     pub confirmation: Option<Nonce>,
 }
 
@@ -225,14 +225,14 @@ struct Authorization {
 impl RecordingCatalogHandle {
     /// Prepares, confirms, reads, or cancels durable intent without changing recording state.
     ///
-    /// The caller must derive the actor from an authenticated Administrator and authorize the
-    /// scope. This internal API is not a network authorization boundary. Confirmation is safe to
-    /// retry using the same ID, nonce, and revision after a lost reply, including across restart.
-    /// A prepared-plan reply lost before confirmation expires without side effects on recordings.
+    /// Callers must pass an authenticated Administrator actor and authorize the scope. Retrying
+    /// confirmation with the same ID, nonce, and revision is safe after a lost reply or restart.
+    /// An unconfirmed plan expires without changing recordings.
     ///
     /// # Errors
-    /// Rejects stale/expired/blocked scopes, wrong owners or nonces, invalid transitions, bounded
-    /// quotas and unavailable queues. A reply timeout may have committed intent, but never media work.
+    /// Rejects stale, expired, or blocked scopes, wrong owners or nonces, invalid transitions,
+    /// exceeded quotas, and unavailable queues. A timeout may still commit intent, never media
+    /// deletion.
     pub fn recording_deletion_intent(&self, actor: &str, action: Action) -> anyhow::Result<Job> {
         validate_action(actor, &action)?;
         let deadline = Instant::now() + BUSY_TIMEOUT;

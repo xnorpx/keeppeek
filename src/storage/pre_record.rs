@@ -548,7 +548,7 @@ fn trim_audio_to_video(frames: &mut Vec<BufferedFrame>) {
         let MediaFrame::Audio(audio) = &retained.frame.frame else {
             return true;
         };
-        // Encoded packets cannot be trimmed without decoding. Drop crossing packets.
+        // Drop packets crossing the window because trimming encoded audio requires decoding.
         let start = retained.frame.received_at;
         let Some(end) = start.checked_add(audio.duration) else {
             return false;

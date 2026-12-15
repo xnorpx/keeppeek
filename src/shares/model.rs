@@ -40,7 +40,7 @@ pub struct ExportBinding {
     pub available_until_ms: i64,
 }
 
-/// Identifies the durable issuer generation; browser sessions are deliberately excluded.
+/// Identifies the durable issuer generation, excluding browser sessions.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub enum IssuerBinding {
@@ -115,7 +115,7 @@ pub struct MediaDeadline {
     pub expires_at_ms: i64,
     pub monotonic: Instant,
 }
-/// Authenticates safe status only; terminal receipts cannot authorize media delivery.
+/// Authenticates safe status only. Terminal receipts never authorize media delivery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundSession {
     pub session_id: Uuid,

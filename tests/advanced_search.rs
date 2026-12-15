@@ -1,5 +1,5 @@
 //! End-to-end verification of bounded boolean AST, hybrid semantic ranking,
-//! provenance, authorization isolation, cost limits, and snapshot pagination (#142).
+//! provenance, authorization isolation, cost limits, and snapshot pagination.
 
 use keeppeek::storage::{
     EventAdvancedSearchQuery, EventEmbedding, EventEmbeddingInput, EventEmbeddingProvenance,
@@ -318,7 +318,7 @@ fn hybrid_semantic_enforces_exact_model_space_provenance_threshold_and_outage_is
         )
         .unwrap();
 
-    // Wrong event revision must be rejected.
+    // Reject a stale event revision.
     let stale_rev = search.set_embedding_with_provenance(
         "a",
         EventEmbeddingInput {

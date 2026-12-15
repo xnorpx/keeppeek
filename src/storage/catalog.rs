@@ -47,7 +47,7 @@ pub mod retention_bookmarks;
 pub mod workflow;
 
 // ponytail: Turso caches immutable Arc<PreparedProgram> per connection and mints a fresh
-// Statement per call (resetting on Drop); static SQL literals bound the internal cache.
+// Statement per call (resetting on Drop). Static SQL literals bound the internal cache.
 async fn execute_cached(
     connection: &turso::Connection,
     sql: &'static str,
@@ -896,7 +896,7 @@ impl RecordingCatalog {
         let connection = connect_configured(&database, WRITER_CACHE_SIZE_KIB)?;
         let search_connection = connect_configured(&database, READER_CACHE_SIZE_KIB)?;
         let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
-        // ponytail: Authority lease verifies durability with FULL; WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
+        // ponytail: Authority lease checks durability with FULL. WAL runtime batches stay crash-safe under NORMAL without fsyncing every fragment tx.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
 
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -3230,7 +3230,7 @@ fn backfill_finalization(
     catalog: &RecordingCatalogHandle,
     recording: &LegacyRecording,
 ) -> anyhow::Result<()> {
-    // File size and identity were refreshed before the maintenance thread started.
+    // Backfill refreshed file size and identity before the maintenance thread started.
     if recording.needs_finalization_refresh {
         catalog.update_recording_path(&recording.id, &recording.path, true)?;
     }
@@ -5244,7 +5244,7 @@ async fn reconcile_events_batch(
         .map(|(_, _, end)| *end)
         .max()
         .unwrap_or(min_start);
-    // ponytail: One bounded range query beats N per-fragment queries; fall back to exact windows if sparse or huge.
+    // ponytail: One bounded range query beats N per-fragment queries. Fall back to exact windows if sparse or huge.
     if windows.len() > MAX_RECONCILE_BATCH_WINDOWS
         || max_end
             .checked_sub(min_start)
@@ -5324,7 +5324,7 @@ async fn reconcile_first_fragment_lookahead(
         let event_start_ms = event.get::<i64>(1)?;
         let existing_frag_start_ms = event.get::<Option<i64>>(2)?;
         let existing_rec_started_at_ms = event.get::<Option<i64>>(3)?;
-        // Never replace an in-window match; only replace a further-away lookahead link.
+        // Keep any in-window match. Replace only a farther lookahead link.
         let should_link = existing_frag_start_ms.is_none_or(|cur_frag_start_ms| {
             cur_frag_start_ms > event_start_ms
                 && (first_start_ms < cur_frag_start_ms
@@ -6692,8 +6692,8 @@ async fn collect_coverage_ranges(
     streams: &mut [CatalogStreamCoverage],
     coverage_files: std::collections::HashMap<String, CoverageFileMeta>,
 ) -> anyhow::Result<(Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>)> {
-    // ponytail: Scan recording_coverage_ranges sequentially once with no SQL JOIN or temp sort,
-    // then sort per stream in memory to avoid 16 MiB SQLite page-cache thrashing at 250k+ files.
+    // ponytail: Scan recording_coverage_ranges once without SQL JOIN or temp sort, then sort per
+    // stream in memory. This avoids 16 MiB Turso page-cache thrashing at 250k+ files.
     let mut retained_by_stream = vec![Vec::new(); streams.len()];
     let mut selected_by_stream = vec![Vec::new(); streams.len()];
     let mut selected_recordings =
@@ -10592,7 +10592,7 @@ async fn seed_file_totals_if_missing(connection: &turso::Connection) -> anyhow::
             .await?
             .is_some();
     if has_files {
-        // ponytail: Defer non-empty file totals recovery until stats are queried so startup stays constant-time.
+        // ponytail: Defer non-empty file totals recovery until a stats query runs so startup stays constant-time.
         connection
             .execute(
                 "INSERT OR IGNORE INTO recording_file_totals (
@@ -14254,8 +14254,8 @@ mod turso_profile_tests {
         let mut lease = authority::Lease::acquire(&db_path).unwrap();
         let conn = lease.connect().unwrap();
         pollster::block_on(async {
-            // Claimed recording starting at 20_000 must be ignored; unclaimed already-open main
-            // recording (started_at_ms = 15_000, first fragment at 20_000) and sub recording must link.
+            // Ignore the claimed recording at 20_000. Link the unclaimed open main recording
+            // (started_at_ms = 15_000, first fragment at 20_000) and the sub recording.
             conn.execute(
                 "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
                  VALUES
@@ -14498,11 +14498,6 @@ mod turso_profile_tests {
         let mut lease = authority::Lease::acquire(&db_path).unwrap();
         let conn = lease.connect().unwrap();
         pollster::block_on(async {
-            // 1. Exact in-window match on a claimed recording is ignored so lookahead links rec-far.
-            // 2. Fragment 0 without keyframe is skipped; first keyframe fragment (seq 2) is linked.
-            // 3. A strictly closer post-event clip (rec-closer at +1s) replaces rec-far (+8s).
-            // 4. An exact in-window event (e-exact) is never overwritten by a lookahead clip.
-            // 5. reconcile_events_for_fragment triggers lookahead during repair.
             conn.execute(
                 "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized)
                  VALUES
@@ -15330,7 +15325,7 @@ mod turso_profile_tests {
             .complete_cleanup(&first.recording_id, CatalogDeletionReason::ArchiveLimit)
             .unwrap();
 
-        // Stale unfinalized orphan is reclaimed next, skipping fresh, protected, and retained rows.
+        // Reclaim the stale unfinalized orphan next, skipping fresh, protected, and retained rows.
         let second = handle.claim_archive_cleanup(&store, None).unwrap().unwrap();
         assert_eq!(second.recording_id, "stale-orphan");
         handle

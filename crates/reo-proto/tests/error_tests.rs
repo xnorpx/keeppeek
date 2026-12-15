@@ -45,7 +45,6 @@ fn test_error_display_all_variants() {
         assert!(!s.is_empty(), "Display for {e:?} should not be empty");
     }
 
-    // Verify specific content
     assert!(format!("{}", errors[0]).contains("incomplete"));
     assert!(format!("{}", errors[3]).contains("bad key"));
     assert!(format!("{}", errors[4]).contains("missing tag"));

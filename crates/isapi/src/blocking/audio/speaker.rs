@@ -31,13 +31,13 @@ pub struct Speaker {
 impl Talk {
     /// Opens this session's only speaker upload connection.
     ///
-    /// The camera must accept the ISAPI empty PUT handshake before any audio is
-    /// sent. The returned handle may move to a worker thread. Closing or dropping
-    /// this session cancels the handle before it can write further bytes.
+    /// Requires the camera to accept the ISAPI empty PUT handshake before sending audio.
+    /// The returned handle can move to a worker thread, and closing or dropping the session cancels
+    /// further writes.
     ///
     /// # Errors
-    /// Rejects duplicate handles, unavailable speakers, unsupported codecs and
-    /// expired sessions. Also returns handshake and transport errors.
+    /// Rejects duplicate handles, unavailable speakers, unsupported codecs, expired sessions, and
+    /// handshake or transport failures.
     pub fn speaker(&mut self) -> Result<Speaker, Error> {
         if self.is_stopped() {
             return Err(Error::new(Kind::Cancelled));
@@ -97,12 +97,12 @@ impl Speaker {
 
     /// Sends 1..1600 encoded samples with real-time pacing at 8 kHz.
     ///
-    /// No WAV, RTP, ADPCM or HTTP chunk framing is added. A failed write closes
-    /// the connection and is never retried, because a prefix may have been sent.
+    /// Writes raw bytes without WAV, RTP, ADPCM, or HTTP chunk framing.
+    /// Closes the connection on write failure without retrying because a prefix may have sent.
     ///
     /// # Errors
-    /// Rejects oversized frames, an exhausted byte budget, cancellation, expired
-    /// deadlines and transport failures. A write can wait at most 100 ms.
+    /// Rejects oversized frames, exhausted byte budgets, cancellation, expired deadlines, and
+    /// transport failures. A write waits at most 100 ms.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let result = self.send_inner(bytes);
         if result.is_err() {

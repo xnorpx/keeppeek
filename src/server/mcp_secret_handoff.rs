@@ -1,10 +1,9 @@
 //! Loopback-only single-use secret entry handoff for MCP camera onboarding.
 //!
-//! Allows an Administrator MCP client to request secret entry by key name
-//! without ever sending raw secret values through the LLM or MCP transport.
-//! The operator submits secret values directly to KeepPeek over loopback
-//! `GET/POST /mcp/secret-entry`, where values are written atomically to
-//! `secrets.toml` and reloaded live.
+//! An Administrator MCP client requests secret entry by key name without sending raw values
+//! through the LLM or MCP transport. The operator submits secret values directly to KeepPeek
+//! over loopback `GET/POST /mcp/secret-entry`. KeepPeek writes those values atomically to
+//! `secrets.toml` and reloads them live.
 
 use super::{
     ApiPrincipal, ControlCommandError, ServerState, api_status, record_access_audit, unix_time_ms,

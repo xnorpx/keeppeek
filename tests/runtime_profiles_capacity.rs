@@ -1,4 +1,4 @@
-//! Measures the proposed #202 document layout; it does not enable runtime profiles.
+//! Measures runtime-profile document and snapshot byte budgets in isolation.
 
 use keeppeek::api::proto;
 use prost::Message as _;

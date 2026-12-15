@@ -462,7 +462,6 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         credential_expires_at_ms: None,
     };
 
-    // 1. Bearer cannot flip [mcp].enabled from false to true.
     let enable_archive = bundle_with_mcp_section(
         &path,
         "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\n",
@@ -472,16 +471,13 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         403
     );
 
-    // 2. Human browser Administrator CAN apply an archive enabling [mcp].
     assert_eq!(
         apply_archive_as(&fixture, fixture.owner.clone(), &enable_archive).status_code,
         202
     );
-    // Recover staged restore so live config.toml now has [mcp].enabled = true.
     crate::backup::recover_pending_restore(&path, crate::server::unix_time_ms()).unwrap();
     assert!(config::load_config(&path).unwrap().mcp.enabled);
 
-    // 3. Bearer cannot silence the 7-day warning via archive restore.
     let base_without_mcp = std::fs::read_to_string(&path)
         .unwrap()
         .split("[mcp]")
@@ -500,7 +496,6 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         403
     );
 
-    // 4. Bearer cannot advance or omit enabled_at_unix_secs while keeping MCP enabled.
     let reset_forward_zip = bundle_with_mcp_section(
         &tmp_base,
         "[mcp]\nenabled = true\nenabled_at_unix_secs = 1900000000\n",
@@ -515,7 +510,6 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         403
     );
 
-    // 5. Bearer cannot escalate [mcp].allow_* permissions via archive restore.
     let escalate_writes_zip = bundle_with_mcp_section(
         &tmp_base,
         "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\nallow_writes = true\n",
@@ -525,7 +519,6 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         403
     );
 
-    // 6. Bearer cannot widen [access].local_networks to promote itself to a local human caller.
     let widen_local_zip = bundle_with_mcp_section(
         &tmp_base,
         "[access]\nlocal_networks = [\"0.0.0.0/0\"]\n\n[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\n",

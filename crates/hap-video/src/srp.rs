@@ -1,9 +1,8 @@
 //! RFC 5054 3072-bit SRP-6a server for HAP Pair Setup.
 //!
-//! This module implements accessory-side SRP-6a with the RFC 5054 3072-bit
-//! safe prime (`srp_3072.bin`), generator `g = 5`, SHA-512, and fixed username
-//! `"Pair-Setup"`. All modular arithmetic uses fixed-width zeroized integers
-//! with no external big-integer crate.
+//! Uses the RFC 5054 3072-bit safe prime (`srp_3072.bin`), generator `g = 5`, SHA-512, and
+//! username `"Pair-Setup"`.
+//! Uses fixed-width zeroized integers with no external big-integer crate.
 
 use sha2::{Digest, Sha512};
 use std::{error::Error as StdError, fmt};
@@ -76,13 +75,7 @@ impl Drop for SrpServer {
 impl ZeroizeOnDrop for SrpServer {}
 
 impl SrpServer {
-    /// Creates an SRP-6a server from a setup code, 16-byte salt, and 32-byte
-    /// private exponent `b`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SrpError::InvalidPrivateKey`] if `private_bytes` is all zeros
-    /// or yields a zero public key modulo `N`.
+    /// Creates an SRP-6a server from a setup code, 16-byte salt, and non-zero 32-byte exponent `b`.
     pub fn new(password: &[u8], salt: [u8; 16], private_bytes: [u8; 32]) -> Result<Self, SrpError> {
         if bool::from(private_bytes.ct_eq(&[0_u8; 32])) {
             return Err(SrpError::InvalidPrivateKey);
@@ -117,14 +110,9 @@ impl SrpServer {
         self.public.to_be_bytes()
     }
 
-    /// Verifies controller public key `A` and proof `M1`, returning `M2` and `K`.
+    /// Verifies controller public key `A` and proof `M1` in constant time, returning `M2` and `K`.
     ///
-    /// # Errors
-    ///
-    /// Returns [`SrpError::InvalidControllerPublicKey`] if `A` is empty,
-    /// longer than 384 bytes, or `0 mod N`; [`SrpError::InvalidScrambler`] if
-    /// `u == 0`; or [`SrpError::ProofMismatch`] if `M1` fails constant-time
-    /// verification.
+    /// Rejects empty, oversized (>384 bytes), or `0 mod N` public keys, zero `u`, and invalid `M1`.
     pub fn verify(
         &self,
         controller_public_bytes: &[u8],

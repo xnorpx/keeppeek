@@ -1,12 +1,11 @@
 //! Inspects recording file metadata without authorizing or performing deletion.
 //!
-//! These metadata observations detect drift for maintenance previews. They do not
-//! reserve files, verify container contents, or authorize deletion. Revalidation
-//! followed by pathname-based deletion still has a replacement race.
-//! Unchanged metadata does not prove unchanged bytes. Creation time is compared
-//! when available. The 64-bit Windows file index is not a complete ReFS identity.
-//! Each observation keeps its file open until dropped. This pins that object,
-//! not its pathname, and does not prevent another handle from changing its bytes.
+//! Observations detect drift for maintenance previews. They do not reserve files, check container
+//! contents, or authorize deletion. Unchanged metadata does not prove unchanged bytes, and
+//! pathname-based deletion still races replacement. Inspection compares creation time when
+//! available, and the 64-bit Windows file index is not a complete ReFS identity. Each
+//! observation holds its file handle open until drop, which pins the object rather than its
+//! pathname.
 
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
@@ -92,13 +91,13 @@ impl Archive {
         })
     }
 
-    /// Opens a trusted configured root once, without enumerating its contents.
+    /// Opens a trusted configured root once without enumerating its contents.
     ///
-    /// The caller must control the root and its ancestors during this operation.
-    /// Descendant paths are inspected relative to the resulting directory handle.
+    /// The caller must control the root and its ancestors during this call. Inspection resolves
+    /// descendant paths relative to the returned directory handle.
     ///
     /// # Errors
-    /// Returns an error if the root cannot be opened as a directory.
+    /// Returns an error if the root fails to open as a directory.
     pub fn open(root: impl AsRef<Path>) -> std::io::Result<Self> {
         let root = root.as_ref().to_path_buf();
         let directory = Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
@@ -111,16 +110,14 @@ impl Archive {
 
     /// Observes one catalog-resolved recording without reading its media bytes.
     ///
-    /// Supply a trusted catalog path and its observed byte count, never a client
-    /// path. Work is limited to sixteen components and metadata operations. The
-    /// two-second deadline is cooperative; it cannot preempt an operating-system
-    /// call. The observation retains one read-only handle, released on drop.
-    /// Unix requires read permission; Windows requests only file attributes.
-    /// No file or catalog state is changed.
+    /// Pass a trusted catalog path and byte count, never a client path. Inspection checks at most
+    /// 16 path components under a cooperative two-second deadline that cannot preempt OS calls.
+    /// Each observation retains one read-only handle until drop (Unix requires read permission,
+    /// Windows requests attributes only) and modifies no file or catalog state.
     ///
     /// # Errors
-    /// Rejects escapes, hidden directories, links, non-files, size drift,
-    /// overlong paths, expired work, and filesystem errors.
+    /// Rejects escapes, hidden directories, links, non-files, size drift, overlong paths,
+    /// timeouts, and filesystem errors.
     pub fn inspect(
         &self,
         catalog_path: impl AsRef<Path>,

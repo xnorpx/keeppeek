@@ -1,9 +1,9 @@
 //! Durable Turso-backed state for bounded Keeppeek Service mobile push signaling.
 //!
-//! Stores random 128-bit `cloud_event_id` aliases, one newest-only pending intent, one
-//! claimed/in-flight signal payload (109-byte Ed25519 binary or `<= 256`-byte relay JSON), exact
-//! rolling acceptance and test windows, and monotonic clock floor so restarts never replay
-//! accepted intents or replenish capacity.
+//! Stores random 128-bit `cloud_event_id` aliases, one newest-only pending intent, and one
+//! claimed signal payload (109-byte Ed25519 binary or `<= 256`-byte relay JSON). Also persists
+//! exact rolling windows and a monotonic clock floor so restarts never replay accepted intents or
+//! replenish capacity.
 
 use std::{
     collections::VecDeque,
@@ -45,7 +45,7 @@ const _: () = {
     assert!(CLAIM_LEASE_MS > 0 && CLAIM_LEASE_MS < INTENT_TTL_MS);
 };
 
-/// Injectable commit fault flag used to verify rollback on durable write failure.
+/// Injectable commit fault flag to test rollback on durable write failure.
 #[derive(Clone, Debug, Default)]
 pub struct CommitFaultHook {
     fail_next: Arc<AtomicBool>,
@@ -533,7 +533,7 @@ impl CloudStateStore {
         Ok(())
     }
 
-    /// Clears the `credential_rejected` latch after pairing credentials are repaired.
+    /// Clears the `credential_rejected` latch after the operator repairs pairing credentials.
     pub fn mark_pairing_repaired(&self, raw_now_ms: i64) -> anyhow::Result<()> {
         let mut guard = self.lock_inner();
         let mut candidate = guard.runtime.clone();

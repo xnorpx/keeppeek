@@ -6,14 +6,9 @@ use xml::{
     writer::{EmitterConfig, EventWriter, XmlEvent as WriteEvent},
 };
 
-/// Write a Baichuan XML `<body>` document into a caller-provided buffer.
+/// Writes a Baichuan XML `<body>` document into `buf` and returns bytes written.
 ///
-/// The `build` closure receives an `XmlBuilder` which provides methods to
-/// write elements and text. Returns the number of bytes written.
-///
-/// # Errors
-///
-/// Returns `BcError::XmlParse` if writing fails.
+/// Returns `BcError::XmlParse` when writing fails.
 pub fn build_xml(
     buf: &mut [u8],
     build: impl FnOnce(&mut XmlBuilder<'_>),
@@ -38,7 +33,6 @@ pub(crate) fn build_versioned_document(
     builder.finish()
 }
 
-/// Helper for building XML elements inside a `<body>` document.
 pub struct XmlBuilder<'buf> {
     writer: EventWriter<Cursor<&'buf mut [u8]>>,
     err: bool,
@@ -73,7 +67,7 @@ impl<'buf> XmlBuilder<'buf> {
         Ok(self.writer.into_inner().position() as usize)
     }
 
-    /// Start an element with a version attribute: `<name version="ver">`.
+    /// Starts `<name version="version">`.
     pub fn start_versioned(&mut self, name: &str, version: &str) {
         if self
             .writer
@@ -84,21 +78,18 @@ impl<'buf> XmlBuilder<'buf> {
         }
     }
 
-    /// Start a plain element: `<name>`.
     pub fn start(&mut self, name: &str) {
         if self.writer.write(WriteEvent::start_element(name)).is_err() {
             self.err = true;
         }
     }
 
-    /// End the current element: `</...>`.
     pub fn end(&mut self) {
         if self.writer.write(WriteEvent::end_element()).is_err() {
             self.err = true;
         }
     }
 
-    /// Write a text-only element: `<name>text</name>`.
     pub fn text_element(&mut self, name: &str, text: &str) {
         self.start(name);
         if self.writer.write(WriteEvent::characters(text)).is_err() {
@@ -107,20 +98,17 @@ impl<'buf> XmlBuilder<'buf> {
         self.end();
     }
 
-    /// Write a u32 element: `<name>123</name>`.
     pub fn u32_element(&mut self, name: &str, value: u32) {
         let mut num_buf = [0u8; 10];
         let s = write_u32(value, &mut num_buf);
         self.text_element(name, s);
     }
 
-    /// Write a u8 element: `<name>5</name>`.
     pub fn u8_element(&mut self, name: &str, value: u8) {
         self.u32_element(name, value as u32);
     }
 }
 
-/// Format a u32 into a stack buffer and return the str slice.
 fn write_u32(value: u32, buf: &mut [u8; 10]) -> &str {
     if value == 0 {
         return "0";
@@ -136,10 +124,7 @@ fn write_u32(value: u32, buf: &mut [u8; 10]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap()
 }
 
-/// Parse a Baichuan XML `<body>` document from bytes.
-///
-/// The `visitor` closure is called for each element with its name and
-/// text content. This allows allocation-free extraction of fields.
+/// Parses XML from `data` and calls `visitor(element_name, text)` for each text node.
 pub fn parse_xml(data: &[u8], mut visitor: impl FnMut(&str, &str)) -> Result<(), BcError> {
     let reader = EventReader::new(data);
     let mut current_element: Option<ArrayString<64>> = None;
@@ -203,10 +188,7 @@ pub(crate) fn visit_xml(data: &[u8], mut visitor: impl FnMut(XmlVisit<'_>)) -> R
     Ok(())
 }
 
-/// Parse a Baichuan XML document and extract element text into an `ArrayString`.
-///
-/// A convenience wrapper that matches a specific element name and copies its
-/// text into the provided `ArrayString`. Returns whether the element was found.
+/// Extracts text for `element_name` into `out` and reports whether the element matched.
 pub fn extract_text<const N: usize>(
     data: &[u8],
     element_name: &str,
@@ -224,7 +206,6 @@ pub fn extract_text<const N: usize>(
     Ok(found)
 }
 
-/// Parse a Baichuan XML document and extract element text as a u32.
 pub fn extract_u32(data: &[u8], element_name: &str) -> Result<Option<u32>, BcError> {
     let mut result = None;
     parse_xml(data, |name, text| {
@@ -237,9 +218,7 @@ pub fn extract_u32(data: &[u8], element_name: &str) -> Result<Option<u32>, BcErr
     Ok(result)
 }
 
-/// Parse XML and visit elements, providing version attributes when present.
-///
-/// The visitor receives `(element_name, text, optional_version)`.
+/// Parses XML and calls `visitor(element_name, text, version)` with the active `version` attribute inside `element_name`.
 pub fn parse_xml_versioned(
     data: &[u8],
     element_name: &str,
@@ -498,12 +477,9 @@ mod tests {
     #[test]
     fn build_empty_body() {
         let mut buf = [0u8; 64];
-        let len = build_xml(&mut buf, |_b| {
-            // no elements
-        })
-        .unwrap();
+        let len = build_xml(&mut buf, |_b| {}).unwrap();
         let xml = std::str::from_utf8(&buf[..len]).unwrap();
-        // xml-rs may produce <body></body> or <body />
+        // xml-rs may emit `<body></body>` or `<body />`.
         assert!(xml.contains("body"));
         assert!(len < 30);
     }
@@ -516,7 +492,6 @@ mod tests {
         })
         .unwrap();
         let xml = std::str::from_utf8(&buf[..len]).unwrap();
-        // xml-rs should escape special characters
         assert!(xml.contains("&lt;"));
         assert!(xml.contains("&amp;"));
         assert!(xml.contains("&gt;"));
@@ -558,9 +533,7 @@ mod tests {
     #[test]
     fn parse_malformed_xml() {
         let xml = b"<body><unclosed>";
-        // Should not panic; returns error or visits what it can
         let result = parse_xml(xml.as_slice(), |_name, _text| {});
-        // malformed XML should produce an error
         assert!(result.is_err());
     }
 
@@ -574,7 +547,7 @@ mod tests {
             }
         })
         .unwrap();
-        // Empty element has no Characters event, so visitor won't be called with "empty"
+        // Empty elements emit no Characters event, so the parser skips the visitor.
         assert!(!found);
     }
 
@@ -585,8 +558,8 @@ mod tests {
             b.start("outer");
             b.start("inner");
             b.text_element("leaf", "value");
-            b.end(); // inner
-            b.end(); // outer
+            b.end();
+            b.end();
         })
         .unwrap();
         let xml = std::str::from_utf8(&buf[..len]).unwrap();
@@ -599,11 +572,9 @@ mod tests {
 
     #[test]
     fn extract_text_capacity_overflow() {
-        // ArrayString<4> can't hold "toolong"
         let xml = b"<body><val>toolong</val></body>";
         let mut out = ArrayString::<4>::new();
         let found = extract_text(xml.as_slice(), "val", &mut out).unwrap();
-        // Should not find because text doesn't fit in ArrayString<4>
         assert!(!found);
         assert!(out.is_empty());
     }

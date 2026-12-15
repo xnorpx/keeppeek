@@ -600,7 +600,7 @@ fn enqueue_admission(
 fn run(context: Context, receiver: Receiver<Command>) {
     let mut scan = Scan::new();
     let configured = context.settings.validate().is_ok();
-    // The worker runs until shutdown; each turn handles one command and one job or catalog page.
+    // Run until shutdown, handling one command and one job or catalog page per turn.
     while !context.shared.stopped.load(Ordering::Acquire) {
         if let Ok(command) = receiver.try_recv() {
             dispatch(&context, &mut scan, command);
@@ -751,8 +751,8 @@ impl Scan {
                     job,
                     Instant::now() + Duration::from_secs(context.settings.operation_timeout_secs),
                 );
-                // Each durable deletion checkpoint gets a fresh, bounded turn. Let new work
-                // progress between turns; only failures consume the configured retry count.
+                // Give each durable deletion checkpoint a fresh, bounded turn so other work
+                // progresses between turns. Only failures consume the retry count.
                 self.rescan |= retiring && result.is_ok();
             }
             return Ok(true);

@@ -1,4 +1,4 @@
-//! Integration tests proving credentials, tokens, hashes, and keys are redacted and CVE-2022-37255 is rejected.
+//! Integration tests verifying credential/token/key redaction and CVE-2022-37255 rejection.
 
 use zeroize::Zeroizing;
 

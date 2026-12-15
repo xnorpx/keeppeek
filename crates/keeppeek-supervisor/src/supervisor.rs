@@ -1,10 +1,9 @@
 //! Embeddable parent supervisor controller shared by CLI and Windows SCM service hosts.
 //!
-//! Each enabled component (`keeppeek` core and optional `keeppeek-vision`) runs
-//! on its own independent worker thread so Vision crashes, restarts, or upgrades
-//! never interrupt core NVR recording. Live status and external control requests
-//! are coordinated through `<root>/runtime/` so both hosts support atomic
-//! `apply` and `--wait` workflows identically.
+//! Runs each enabled component (`keeppeek` core and optional `keeppeek-vision`) on its own worker
+//! thread so Vision restarts never interrupt core NVR recording.
+//! Coordinates live status and external control requests through `<root>/runtime/` so both hosts
+//! support atomic `apply` and `--wait` workflows identically.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -58,7 +57,7 @@ pub const MAX_IMMEDIATE_RESTARTS_IN_WINDOW: u32 = 5;
 pub struct ComponentConfig {
     /// Component managed by this worker.
     pub component: ComponentKind,
-    /// Unmanaged fallback executable used when no A/B slot is staged yet.
+    /// Unmanaged fallback executable used until an A/B slot stages.
     pub fallback_binary: Option<PathBuf>,
     /// Arguments passed to the child executable on every spawn.
     pub args: Vec<OsString>,
@@ -113,7 +112,7 @@ pub struct SupervisorConfig {
     pub poll_interval_ms: u64,
     /// Slot launch trust policy (pinned channel keys, `--allow-local`, `--allow-unsigned-main`).
     pub launch_policy: LaunchPolicy,
-    /// Enforces fail-closed root directory ACL validation at startup (always true when `allow_local` is set).
+    /// Enforces fail-closed root directory ACL validation at startup (always true with `allow_local`).
     pub enforce_root_acl: bool,
 }
 
@@ -185,7 +184,7 @@ pub struct ComponentSnapshot {
     pub restart_count: u64,
     /// Total automatic rollbacks performed by this supervisor instance.
     pub rollback_count: u64,
-    /// External control request identifier currently being applied, if any.
+    /// Active external control request identifier, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_control_id: Option<String>,
     /// Most recently completed external control request identifier.
@@ -240,7 +239,7 @@ pub enum SupervisorError {
     Acl(AclError),
     /// Live runtime lock or IPC setup failed (for example another supervisor already owns `root`).
     Control(ControlError),
-    /// Supervisor state could not be loaded before launch.
+    /// Supervisor state failed to load before launch.
     Slot(SlotError),
     /// Requested component is not enabled in this supervisor instance.
     ComponentNotEnabled(ComponentKind),
@@ -434,14 +433,10 @@ pub struct SupervisorHandle {
 impl SupervisorHandle {
     /// Starts supervising configured components under `config`.
     ///
-    /// Enforces root directory ACL validation when `enforce_root_acl` or
-    /// `launch_policy.allow_local` is enabled, acquires `<root>/runtime/supervisor.lock`
-    /// exclusively, and publishes live snapshots to `<root>/runtime/supervisor-status.json`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SupervisorError`] on ACL rejection, duplicate supervisor lock,
-    /// invalid initial state, or worker thread creation failure.
+    /// Validates root directory ACLs when `enforce_root_acl` or `launch_policy.allow_local` is
+    /// true.
+    /// Acquires `<root>/runtime/supervisor.lock` exclusively and publishes live snapshots to
+    /// `<root>/runtime/supervisor-status.json`.
     pub fn start(config: SupervisorConfig) -> Result<Self, SupervisorError> {
         // Create missing supervisor root with owner-only permissions before ACL verification
         // so first-run directories under inherited locations (e.g. C:\ProgramData) start locked down.
@@ -539,12 +534,7 @@ impl SupervisorHandle {
         true
     }
 
-    /// Blocks until `component` reaches [`ComponentPhase::Running`] or fails.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SupervisorError`] if the component is disabled, enters
-    /// [`ComponentPhase::Failed`], or does not become healthy within `timeout_ms`.
+    /// Blocks until `component` reaches [`ComponentPhase::Running`], fails, or times out.
     pub fn wait_until_running(
         &self,
         component: ComponentKind,
@@ -556,10 +546,6 @@ impl SupervisorHandle {
     }
 
     /// Blocks until `component` finishes a restart beyond `prior_restart_count` and runs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SupervisorError`] if the component is disabled, fails, or times out.
     pub fn wait_until_restarted_running(
         &self,
         component: ComponentKind,
@@ -735,7 +721,7 @@ fn run_component_loop(
     let mut launches: u64 = 0;
     let mut recovering_from_failed = false;
 
-    // This loop runs until a stop request or a terminal failure occurs; each iteration bounds one child lifecycle.
+    // Runs until a stop request or terminal failure. Each iteration bounds one child lifecycle.
     while !shared.stop_requested.load(Ordering::Acquire) {
         shared.restart_requested.store(false, Ordering::Release);
         let plan = match store.prepare_launch(
@@ -1318,8 +1304,8 @@ fn sleep_until_stopped_or_control(
     }
 }
 
-/// Waits while in `Failed` phase until either stop is requested (returns `false`) or an
-/// operator control request / host restart wakes the component to retry (returns `true`).
+/// Waits in `Failed` phase until a stop request returns `false` or an operator control request or
+/// host restart returns `true` to retry.
 fn wait_in_failed_state_for_control(
     shared: &Arc<SharedWorkerState>,
     root: &Path,

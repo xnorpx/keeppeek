@@ -1,15 +1,12 @@
 //! RFC 6184 H.264, RFC 6716 Opus, and RFC 3550 RTCP media packetizers for HAP.
 //!
-//! This module provides:
-//! - [`H264Packetizer`] accepting AVCC or Annex-B access units, stripping AUD
-//!   NALs, prepending STAP-A `[SPS, PPS]` (`0x18`, `Marker = false`) before
-//!   every IDR slice, fragmenting oversized NALs into FU-A packets within the
-//!   negotiated MTU, and setting `Marker = true` strictly on the final packet
-//!   of an access unit.
-//! - [`OpusRtpPacketizer`] emitting single 20 ms or RFC 6716 Code-3 VBR bundled
-//!   60 ms Opus RTP packets using classic HAP sample-rate clock increments.
-//! - [`build_rtcp_sr`] and [`parse_rtcp_packet`] for RTCP Sender Reports with
-//!   true 64-bit NTP timestamps and bounded controller RTCP RR/BYE validation.
+//! - [`H264Packetizer`] splits AVCC or Annex-B access units, strips AUD NALs, and prepends STAP-A
+//!   `[SPS, PPS]` before each IDR. Fragments oversized NALs into FU-A packets and sets `Marker`
+//!   only on the final packet.
+//! - [`OpusRtpPacketizer`] emits 20 ms or RFC 6716 Code-3 VBR bundled 40/60 ms Opus RTP packets
+//!   using classic HAP sample-rate clock increments.
+//! - [`build_rtcp_sr`] and [`parse_rtcp_packet`] handle 64-bit NTP Sender Reports and bounded
+//!   controller RTCP RR/BYE validation.
 
 use crate::srtp::AUTH_TAG_LEN;
 use std::{error::Error as StdError, fmt};
@@ -31,20 +28,13 @@ const MAX_RTCP_COMPOUND_PACKETS: usize = 16;
 const MAX_OPUS_VBR_FRAME_LEN: usize = 1275;
 const MAX_OPUS_BUNDLE_FRAMES: usize = 3;
 
-/// Failure while packetizing video or audio frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketizeError {
-    /// Configured payload budget cannot carry an FU-A fragment.
     PayloadTooSmall,
-    /// An AVCC length prefix extended past the end of the access unit.
     TruncatedAccessUnit,
-    /// An access unit contained a zero-length NAL unit.
     EmptyNal,
-    /// An Opus frame was empty or had an invalid framing code for bundling.
     InvalidOpusFrame,
-    /// An Opus frame exceeded RFC 6716 Code-3 VBR frame length limit (1275 B).
     OpusFrameTooLarge,
-    /// Negotiated audio packet time is not a supported multiple of 20 ms.
     UnsupportedPacketTime(u8),
 }
 
@@ -69,14 +59,10 @@ impl fmt::Display for PacketizeError {
 
 impl StdError for PacketizeError {}
 
-/// Failure while validating an inbound RTCP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtcpError {
-    /// Buffer was shorter than an RTCP header or declared packet length.
     Truncated,
-    /// Packet did not carry RTP/RTCP version 2 or a valid RTCP packet type.
     InvalidHeader,
-    /// Compound RTCP packet exceeded the bounded sub-packet limit.
     TooManyPackets,
 }
 
@@ -189,11 +175,6 @@ impl H264Packetizer {
     }
 
     /// Appends RTP packets for one 4-byte length-prefixed AVCC access unit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PacketizeError`] if `max_payload` is too small or the AVCC
-    /// buffer contains a zero-length or truncated NAL unit.
     pub fn packetize_avcc(
         &mut self,
         access_unit: &[u8],
@@ -205,11 +186,6 @@ impl H264Packetizer {
     }
 
     /// Appends RTP packets for one Annex-B (`00 00 01` / `00 00 00 01`) access unit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PacketizeError::PayloadTooSmall`] if `max_payload` cannot fit
-    /// an FU-A fragment.
     pub fn packetize_annexb(
         &mut self,
         access_unit: &[u8],
@@ -422,13 +398,7 @@ pub struct OpusRtpPacketizer {
 }
 
 impl OpusRtpPacketizer {
-    /// Creates an Opus RTP packetizer for the negotiated HAP sample rate
-    /// (`8_000`, `16_000`, or `24_000` Hz) and packet time (`20`, `40`, or `60` ms).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PacketizeError::UnsupportedPacketTime`] if `packet_time_ms`
-    /// is not `20`, `40`, or `60`.
+    /// Creates an Opus RTP packetizer for `8_000`, `16_000`, or `24_000` Hz and `20`, `40`, or `60` ms packets.
     pub fn new(
         payload_type: u8,
         ssrc: u32,
@@ -477,13 +447,7 @@ impl OpusRtpPacketizer {
         self.octets_sent
     }
 
-    /// Pushes one 20 ms single-frame Opus packet and emits an RTP packet once
-    /// `packet_time_ms / 20` frames have been collected.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PacketizeError::InvalidOpusFrame`] or
-    /// [`PacketizeError::OpusFrameTooLarge`] if bundling fails.
+    /// Queues one 20 ms single-frame Opus packet and emits an RTP packet every `packet_time_ms / 20` frames.
     pub fn push_frame_20ms(
         &mut self,
         opus_packet: &[u8],
@@ -529,13 +493,9 @@ impl OpusRtpPacketizer {
     }
 }
 
-/// Bundles 1 to 3 single-frame 20 ms Opus packets into one RFC 6716 Code-3 VBR packet.
+/// Bundles 1 to 3 matching Code-0 20 ms Opus packets into one RFC 6716 Code-3 VBR packet.
 ///
-/// # Errors
-///
-/// Returns [`PacketizeError::InvalidOpusFrame`] if `frames` is empty, exceeds
-/// 3 frames, contains a non-Code-0 frame, or mixes TOC configs, or
-/// [`PacketizeError::OpusFrameTooLarge`] if a non-final frame exceeds 1275 bytes.
+/// Rejects empty or >3 frame lists, mixed TOC configs, and non-final frames over 1275 bytes.
 pub fn bundle_opus_vbr(frames: &[&[u8]]) -> Result<Vec<u8>, PacketizeError> {
     if frames.is_empty() || frames.len() > MAX_OPUS_BUNDLE_FRAMES {
         return Err(PacketizeError::InvalidOpusFrame);
@@ -612,12 +572,7 @@ pub fn build_rtcp_sr(
     out
 }
 
-/// Validates a bounded inbound RTCP compound packet for controller liveness.
-///
-/// # Errors
-///
-/// Returns [`RtcpError`] if the buffer is truncated, has an invalid RTCP
-/// version or packet type, or exceeds 16 compound sub-packets.
+/// Validates an inbound RTCP compound packet (at most 16 sub-packets) for controller liveness.
 pub fn parse_rtcp_packet(packet: &[u8]) -> Result<RtcpSummary, RtcpError> {
     if packet.len() < 8 {
         return Err(RtcpError::Truncated);

@@ -201,7 +201,7 @@ fn server_timelapse_plan_fetch_cancel_and_privacy_enforcement() {
     )
     .unwrap();
 
-    // Activate privacy on camera -> plan reports Privacy gap and fetch is rejected.
+    // Activating privacy makes plan report a Privacy gap and makes fetch reject the request.
     state
         .privacy
         .replace_profile_overrides(std::collections::BTreeMap::from([(

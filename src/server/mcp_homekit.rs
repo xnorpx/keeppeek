@@ -481,7 +481,6 @@ mod tests {
         .with_homekit(service.handle());
         let (_router, router_tx) = Router::new().unwrap();
 
-        // Non-admin user is denied get_homekit_status.
         let user_auth = vec![(
             "Authorization".to_owned(),
             format!("Bearer {}", user_key.canonical()),

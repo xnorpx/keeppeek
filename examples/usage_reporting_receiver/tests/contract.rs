@@ -245,7 +245,7 @@ fn contract_enforces_schema_size_auth_ordering_tombstones_and_no_ip_storage() {
     let token = make_token(1);
     let wrong_token = make_token(2);
 
-    // Raw GET is always forbidden/method-not-allowed.
+    // Raw GET always returns 405 Method Not Allowed.
     let raw_get = service.handle(&Request::fake_http(
         "GET",
         format!("/v1/installations/{id}"),
@@ -302,7 +302,7 @@ fn contract_enforces_schema_size_auth_ordering_tombstones_and_no_ip_storage() {
     ));
     assert_eq!(truncated.status_code, 400);
 
-    // Valid PUT -> 200 replaced; identical retry -> 200 idempotent.
+    // Valid PUT returns 200 replaced. An identical retry returns 200 idempotent.
     let first = put_report(&service, &report, &token);
     assert_eq!(first.status_code, 200);
     assert!(read_response_text(first).contains("replaced"));
@@ -317,15 +317,15 @@ fn contract_enforces_schema_size_auth_ordering_tombstones_and_no_ip_storage() {
     assert_eq!(put_report(&service, &seq2, &wrong_token).status_code, 403);
     assert_eq!(delete_report(&service, &id, &wrong_token).status_code, 403);
 
-    // Sequence 2 replaces sequence 1; stale sequence 1 is rejected with 409.
+    // Sequence 2 replaces sequence 1. Stale sequence 1 fails with 409.
     assert_eq!(put_report(&service, &seq2, &token).status_code, 200);
     assert_eq!(put_report(&service, &report, &token).status_code, 409);
 
-    // Delete removes the row and creates a tombstone; duplicate delete is idempotent 204.
+    // Delete removes the row and creates a tombstone. Duplicate delete returns idempotent 204.
     assert_eq!(delete_report(&service, &id, &token).status_code, 204);
     assert_eq!(delete_report(&service, &id, &token).status_code, 204);
 
-    // Advance past the 60s per-install rate-limit window so we verify tombstone fencing (410 Gone).
+    // Advance past the 60s per-install rate-limit window to check tombstone fencing (410 Gone).
     now.fetch_add(61, Ordering::AcqRel);
     let mut seq3 = report;
     seq3.report_sequence = 3;
@@ -360,7 +360,7 @@ fn admin_endpoints_require_token_and_rate_limiting_enforces_429() {
         Arc::new(move || clock_ref.load(Ordering::Acquire)),
     );
 
-    // Admin route without token -> 401; wrong token -> 403; right token -> 200.
+    // Admin route returns 401 without a token, 403 with a wrong token, and 200 with a valid token.
     assert_eq!(
         service
             .handle(&Request::fake_http(

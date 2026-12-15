@@ -10,7 +10,7 @@ impl Manager {
     /// Returns false while a reader still holds the object.
     ///
     /// # Errors
-    /// Preserves ownership when authority, identity, or durable removal cannot be proved.
+    /// Preserves ownership when authority, identity, or durable removal fails verification.
     pub fn retire_move(&self, job_id: &str) -> anyhow::Result<bool> {
         let _lease = self.inner.catalog.claim_volume_move(job_id)?;
         let Reply::Move(job) = self

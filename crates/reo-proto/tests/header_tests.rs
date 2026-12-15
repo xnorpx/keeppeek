@@ -53,7 +53,7 @@ fn test_header_parse_reversed_snapshot_magic() {
 
 #[test]
 fn test_header_incomplete() {
-    let data = [0xf0, 0xde, 0xbc, 0x0a, 0x01, 0x00]; // only 6 bytes
+    let data = [0xf0, 0xde, 0xbc, 0x0a, 0x01, 0x00];
     match PacketHeader::parse(&data) {
         Err(BcError::Incomplete) => {}
         other => panic!("expected Incomplete, got {other:?}"),
@@ -62,9 +62,7 @@ fn test_header_incomplete() {
 
 #[test]
 fn test_header_incomplete_extended() {
-    // 20 bytes with make_status(BC_CLASS_MODERN_EXT, 0) set but no extension bytes
     let data = make_header_bytes(1, 0, 0, make_status(BC_CLASS_MODERN_EXT, 0), None);
-    // This produces 20 bytes, but parse expects 24 for extended
     match PacketHeader::parse(&data) {
         Err(BcError::Incomplete) => {}
         other => {
@@ -114,8 +112,8 @@ fn test_header_is_copy() {
         status_class: 0,
         extension: None,
     };
-    let h2 = h; // Copy
-    let h3 = h; // Copy again - if not Copy, this would error
+    let h2 = h;
+    let h3 = h;
     assert_eq!(h2, h3);
 }
 
@@ -198,22 +196,17 @@ fn test_header_serialize_known_bytes() {
     let mut buf = [0u8; HEADER_LEN_EXTENDED];
     let len = h.serialize(&mut buf);
     assert_eq!(len, 20);
-    // First 4 bytes: magic (LE)
     assert_eq!(&buf[0..4], &[0xf0, 0xde, 0xbc, 0x0a]);
-    // msg_id = 1 (LE)
     assert_eq!(&buf[4..8], &[0x01, 0x00, 0x00, 0x00]);
-    // body_len, encryption_offset, status_class all zero
     assert_eq!(&buf[8..20], &[0u8; 12]);
 }
 
 #[test]
 fn test_header_parse_with_trailing_data() {
-    // Parse should only consume header bytes, ignoring trailing data
     let mut data = make_header_bytes(5, 0, 0, make_status(BC_CLASS_LEGACY, 0), None);
-    data.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // trailing
+    data.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
     let (header, consumed) = PacketHeader::parse(&data).unwrap();
     assert_eq!(consumed, 20);
     assert_eq!(header.msg_id, 5);
-    // Trailing bytes are untouched
     assert_eq!(data.len(), 23);
 }

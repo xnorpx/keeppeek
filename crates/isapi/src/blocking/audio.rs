@@ -17,12 +17,12 @@ mod tcp;
 pub use microphone::Microphone;
 pub use speaker::Speaker;
 
-/// An explicitly opened two-way audio session owned by this client.
+/// Explicitly opened two-way audio session owned by this client.
 ///
-/// Call [`Self::close`] to observe cleanup errors. Dropping this value attempts
-/// one close within two seconds. It does not retry an unknown close outcome.
-/// ISAPI closes a channel, not a session ID. The caller must coordinate exclusive
-/// channel use with other applications. Use [`Self::abandon`] if ownership is lost.
+/// Call [`Self::close`] to observe cleanup errors. Dropping tries one close within 2 seconds and
+/// never retries an unknown close outcome.
+/// ISAPI closes a channel rather than a session ID, so coordinate exclusive channel access or call
+/// [`Self::abandon`] if ownership changes.
 pub struct Talk {
     client: Client,
     channel: AudioChannel,
@@ -39,12 +39,12 @@ impl Client {
     /// Opens an enabled audio channel with a bounded session lifetime.
     ///
     /// Supports raw 8 kHz mono G.711 A-law and mu-law in either direction.
-    /// This consumes the client, never enables a channel, and never closes a busy
-    /// session owned by another client. An unconfirmed open outcome is not retried.
+    /// Consumes the client, never enables a channel, never closes another client's session, and
+    /// never retries an unconfirmed open.
     ///
     /// # Errors
-    /// Rejects invalid lifetimes, unsupported codecs, disabled channels, mismatched
-    /// channel IDs, authentication failures and device or network failures.
+    /// Rejects invalid lifetimes, unsupported codecs, disabled channels, mismatched channel IDs,
+    /// authentication failures, and device or network errors.
     pub fn open_audio(mut self, channel: u32, lifetime: Duration) -> Result<Talk, Error> {
         if lifetime.is_zero() || lifetime > STREAM_LIFETIME_MAX {
             return Err(Error::new(Kind::InvalidInput));
@@ -102,8 +102,8 @@ impl Talk {
     /// Stops local audio I/O and sends one explicit channel-close request.
     ///
     /// # Errors
-    /// Returns a device, authentication or network error. A failed close is not
-    /// replayed by `Drop`, because the camera's outcome may be unknown.
+    /// Returns a device, authentication, or network error. `Drop` never replays a failed close
+    /// because the camera outcome may be unknown.
     pub fn close(mut self) -> Result<ResponseStatus, Error> {
         self.release()
     }

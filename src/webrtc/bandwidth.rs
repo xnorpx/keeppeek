@@ -193,7 +193,7 @@ pub(super) fn audio_reservation_bps(format: &crate::api::proto::MediaDataFormat)
     let Some(crate::api::proto::media_data_format::Format::Audio(audio)) = &format.format else {
         return 128_000;
     };
-    // G711 needs 64 kbps of payload; reserve overhead even when the source format is not yet known.
+    // G711 needs 64 kbps of payload. Reserve overhead even before the source format arrives.
     u64::from(audio.sample_rate_hz)
         .saturating_mul(u64::from(audio.channel_count))
         .saturating_mul(8)

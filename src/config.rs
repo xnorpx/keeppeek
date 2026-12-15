@@ -720,7 +720,7 @@ pub enum StorageProfile {
     LowMemory,
     /// Balances RAM usage, batched disk writes, and crash-loss exposure.
     Balanced,
-    /// Minimizes disk write frequency and SQLite commits by batching in RAM.
+    /// Minimizes disk write frequency and Turso catalog commits by batching in RAM.
     LowDiskWrites,
     /// Minimizes crash-loss exposure with direct GOP writes and full pre-roll budgets.
     HighDurability,
@@ -3099,7 +3099,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "storage"
             | "battery_wake"
             | "direct_card"
-            // Keep "desktop" reserved so legacy `[desktop]` tables from removed desktop builds are not parsed as cameras.
+            // Reserve "desktop" so KeepPeek never parses legacy `[desktop]` tables from removed desktop builds as cameras.
             | "desktop"
             | "updates"
             | "mcp"

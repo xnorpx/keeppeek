@@ -1,9 +1,8 @@
 //! Capture-correlated `traces.jsonl` streaming with RAII `trace_filter` boost.
 //!
-//! Subscribes directly to [`LoggingService`] during a bounded camera capture,
-//! temporarily boosts protocol tracing targets under a reentrant RAII guard,
-//! filters log records for the active capture window and camera, and writes
-//! bounded JSONL lines into `<capture-dir>/traces.jsonl`.
+//! Subscribes to [`LoggingService`] during a bounded camera capture and boosts protocol tracing
+//! targets under a reentrant RAII guard. Filters logs for the active capture window and camera,
+//! then writes bounded lines to `<capture-dir>/traces.jsonl`.
 
 use std::{
     fs::File,

@@ -47,7 +47,7 @@ impl RecordingCatalogHandle {
     ///
     /// # Errors
     /// Rejects unavailable, stale, cancelled, corrupt, changed, or competing selections.
-    /// A timeout may have committed reservations; retry the same job identity.
+    /// A timeout may have committed reservations. Retry the same job identity.
     pub fn recording_deletion_claims(&self, actor: &str, id: &str) -> anyhow::Result<Vec<Claim>> {
         self.deletion_claims(actor, id, false)
     }

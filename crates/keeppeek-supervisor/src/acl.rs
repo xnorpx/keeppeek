@@ -1,10 +1,10 @@
 //! Fail-closed filesystem ACL validation for supervisor root directories.
 //!
-//! Because a supervisor executes binaries from `<root>/versions` and
-//! `<root>/vision` and honors control/readiness files under `<root>/runtime`,
-//! write access to the supervisor root is equivalent to code execution under
-//! the supervisor's OS account. Elevated hosts (such as Windows `LocalSystem`)
-//! and `--allow-local` hosts validate directory permissions before launching.
+//! The supervisor runs binaries from `<root>/versions` and `<root>/vision` and reads control files
+//! under `<root>/runtime`.
+//! Write access to `<root>` therefore grants code execution under the supervisor OS account.
+//! Elevated hosts (such as Windows `LocalSystem`) and `--allow-local` hosts check directory ACLs
+//! before launching.
 
 use std::fmt;
 use std::fs;
@@ -48,13 +48,11 @@ impl fmt::Display for AclError {
 
 impl std::error::Error for AclError {}
 
-/// Validates that `root` and any existing supervisor subdirectories reject unprivileged writers.
+/// Validates that `root` and existing `versions`, `vision`, and `runtime` directories reject
+/// unprivileged writers.
 ///
-/// # Errors
-///
-/// Returns [`AclError`] if `root` or an existing `versions`, `vision`, or `runtime`
-/// subdirectory is a symlink, owned by an unexpected principal, or writable by
-/// group/world (Unix) or unprivileged broad groups such as Users/Everyone (Windows).
+/// Fails if any checked path is a symlink, has an unexpected owner, or allows group/world (Unix)
+/// or Users/Everyone (Windows) writes.
 pub fn verify_supervisor_root_acl(root: &Path) -> Result<(), AclError> {
     const MAX_CHECKED_SLOT_DIRS: usize = 64;
 
@@ -81,12 +79,8 @@ pub fn verify_supervisor_root_acl(root: &Path) -> Result<(), AclError> {
     Ok(())
 }
 
-/// Ensures `dir` exists and applies owner-only permissions (`0o700` on Unix, protected
-/// owner/SYSTEM/Administrators DACL on Windows) to every newly created directory component.
-///
-/// # Errors
-///
-/// Returns an I/O error if directory creation or Windows DACL tightening fails.
+/// Creates `dir` and applies owner-only permissions (`0o700` on Unix, protected
+/// owner/SYSTEM/Administrators DACL on Windows) to every new component.
 pub fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

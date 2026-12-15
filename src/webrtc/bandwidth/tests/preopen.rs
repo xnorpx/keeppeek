@@ -188,7 +188,7 @@ impl ApiHandshake {
         let socket = local_socket();
         let peer_socket = local_socket();
         let mut server = local_rtc(start, &socket, rtc_config().set_ice_lite(true));
-        // Mutual SNAP opens SCTP from SDP before ICE; this case needs the ordinary handshake.
+        // Mutual SNAP opens SCTP from SDP before ICE. This case needs the ordinary handshake.
         let mut peer = local_rtc(start, &peer_socket, rtc_config().set_snap_enabled(false));
         let channels = configure_session_channels(&mut server);
         let mut changes = peer.sdp_api();

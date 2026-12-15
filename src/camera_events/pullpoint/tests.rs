@@ -199,7 +199,7 @@ fn queue_pressure_unsubscribes_before_two_second_lease_expires() {
     let shutdown = producer.shutdown.clone();
     let slot = Arc::clone(&producer.slot);
     let handle = thread::spawn(move || producer.subscribe());
-    // Discovery precedes the lease; successful unsubscribe still proves cleanup before expiry.
+    // Discovery precedes the lease. Successful unsubscribe still proves cleanup before expiry.
     let pulled = fake.wait_for_pulls(1, Duration::from_secs(5));
     let (finished, result) = finish(handle, &shutdown, Duration::from_millis(2300));
 

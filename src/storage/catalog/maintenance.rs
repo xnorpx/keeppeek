@@ -1,8 +1,8 @@
 //! Read-only catalog inspection for recording-maintenance planning.
 //!
-//! Snapshots contain catalog observations, not authorization to delete. Callers must separately
-//! check permissions, filesystem identity and confinement, and all evidence relationships before
-//! proposing a destructive operation. No filesystem paths or confirmation tokens are returned.
+//! Snapshots contain catalog observations, not deletion authority. Callers must check
+//! permissions, filesystem identity, confinement, and evidence relationships before proposing a
+//! destructive operation. Responses omit filesystem paths and confirmation tokens.
 
 use super::{BUSY_TIMEOUT, RecordingCatalogHandle, SearchCommand, to_u64};
 use crate::storage::long_term::inspection::{IDENTITY_BYTES_MAX, Identity};
@@ -77,7 +77,7 @@ pub(super) fn read(connection: &turso::Connection, request: ReadRequest) {
 const MAX_IDENTIFIER_BYTES: usize = 512;
 /// Limits complete selections so future destructive previews remain inspectable.
 pub(super) const MAX_RECORDINGS: usize = 128;
-/// Bounds history inspection when old long-lived objects cannot be ruled out by time alone.
+/// Bounds history inspection when timestamps alone do not exclude long-lived objects.
 const MAX_SCAN_RECORDINGS: usize = 4_096;
 /// Limits requested wall-clock intervals to match existing catalog coverage windows.
 const MAX_RANGE_MS: i64 = 31 * 86_400_000;
@@ -162,7 +162,7 @@ pub struct Recording {
     pub ended_at_ms: Option<i64>,
     /// The last catalog byte count, not a fresh measurement of the file.
     pub catalog_bytes: u64,
-    /// Preserves the catalog identity observed at preparation; missing evidence stays unavailable.
+    /// Preserves the catalog identity observed at preparation. Missing evidence stays unavailable.
     pub file_identity: Option<FileIdentity>,
     pub finalized: bool,
     pub protected: bool,
@@ -173,7 +173,7 @@ pub struct Recording {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub scope: Scope,
-    /// This revision covers catalog state only; it does not fence filesystem or authorization changes.
+    /// Covers catalog state only and does not fence filesystem or authorization changes.
     pub revision: u64,
     pub recordings: Vec<Recording>,
     pub catalog_bytes: u64,
@@ -183,15 +183,13 @@ pub struct Snapshot {
 impl RecordingCatalogHandle {
     /// Inspects at most 128 recording objects without claiming or deleting them.
     ///
-    /// The caller must authorize access to the source before invoking this storage operation.
-    /// Active, protected, and cleanup-pending objects remain visible. An exact ID outside the
-    /// requested source/stream returns an empty selection.
+    /// Callers must authorize source access before calling. Active, protected, and cleanup-pending
+    /// objects stay visible. An exact ID outside the requested source or stream returns an empty
+    /// selection and skips the history scan.
     ///
     /// # Errors
-    ///
-    /// Rejects invalid identifiers/ranges, selections above 128 objects, a source history above
-    /// 4,096 inspected objects, catalog errors, an unavailable or full search queue, and replies
-    /// exceeding the catalog wait budget. An exact recording lookup avoids the history scan.
+    /// Rejects invalid identifiers or ranges, selections above 128 objects, histories above
+    /// 4,096 inspected objects, catalog errors, full or unavailable queues, and timeouts.
     pub fn recording_maintenance_snapshot(&self, scope: Scope) -> anyhow::Result<Snapshot> {
         scope.validate()?;
         let deadline = Instant::now() + BUSY_TIMEOUT;

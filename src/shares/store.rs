@@ -14,11 +14,10 @@ use uuid::Uuid;
 
 /// Serializes one runtime's durable grants and bounded ephemeral guest reservations.
 ///
-/// The database has one owner, enforced by a private sidecar lock. Restart invalidates
-/// sessions and pending reservations; committed views/downloads are never refunded.
-/// Callers must commit delivery after validating/buffering the first media chunk and
-/// immediately before returning its first positive read. A crash at that boundary may
-/// consume an undelivered view, but cannot refund one whose bytes were returned.
+/// A private sidecar lock enforces single-owner access to the database. Restart invalidates
+/// sessions and pending reservations without refunding committed views or downloads. Callers
+/// must commit delivery after buffering the first media chunk and before returning its first
+/// bytes. A crash at that boundary may consume an undelivered view, never refund delivered bytes.
 pub struct Store {
     database: Database,
     sessions: Sessions,
@@ -36,8 +35,8 @@ impl fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens a database inside an explicitly dedicated private parent directory.
-    /// The existing ancestor must be supported by the repository private-directory checks.
+    /// Opens a database inside a dedicated private parent directory whose existing ancestor
+    /// passes the repository private-directory checks.
     pub fn open(path: &Path, now_ms: i64) -> Result<Self, Error> {
         Ok(Self {
             database: Database::open(path, now_ms)?,
@@ -196,7 +195,7 @@ impl Store {
         self.sessions.reserve(session_id, &record, mode, clock)
     }
 
-    /// Commits exactly once immediately before the first positive media read is returned.
+    /// Commits exactly once right before returning the first positive media read.
     pub fn commit_delivery(
         &mut self,
         ticket: &Ticket,

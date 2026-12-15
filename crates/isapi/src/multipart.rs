@@ -16,11 +16,11 @@ const BOUNDARY_SIZE_BYTES_MAX: usize = 70;
 pub enum PartKind {
     /// XML alarm data, not yet parsed as an event.
     Xml,
-    /// JSON alarm data whose explicit event fields can be decoded independently.
+    /// JSON alarm data for independent event decoding.
     Json,
     /// JPEG attachment bytes, not decoded or implicitly associated with an event.
     Jpeg,
-    /// An unrecognized media type whose bytes are preserved.
+    /// Unrecognized media type with preserved bytes.
     Other,
 }
 
@@ -98,7 +98,7 @@ impl Part {
         self.headers.charset.as_deref()
     }
 
-    /// Returns the opaque Content-ID, which must not be interpreted as a filesystem path.
+    /// Returns the opaque Content-ID. Never interpret it as a filesystem path.
     pub fn content_id(&self) -> Option<&str> {
         self.headers.content_id.as_deref()
     }
@@ -141,11 +141,11 @@ enum Phase {
     Failed,
 }
 
-/// Incrementally decodes a bounded multipart stream without any I/O or internal queue.
+/// Incrementally decodes a bounded multipart stream without I/O or internal queues.
 ///
-/// Feed at most 64 KiB per [`Self::push`] and drain [`Self::next_part`] before
-/// feeding again. At most 1 MiB plus 72 KiB of input is buffered. XML/JSON bodies
-/// are capped at 256 KiB, other parts at 1 MiB, and headers at 8 KiB/32 fields.
+/// Feed at most 64 KiB per [`Self::push`] and drain [`Self::next_part`] before feeding again.
+/// Buffers at most 1 MiB plus 72 KiB.
+/// Caps XML/JSON parts at 256 KiB, other parts at 1 MiB, and headers at 8 KiB / 32 fields.
 pub struct Decoder {
     boundary: Vec<u8>,
     delimiter: Vec<u8>,
@@ -214,7 +214,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Returns one complete part, or `None` when more input is needed or the stream ended.
+    /// Returns one complete part, or `None` until more input arrives or the stream ends.
     ///
     /// # Errors
     /// Malformed framing, ambiguous headers, and resource exhaustion terminate this decoder.
@@ -242,7 +242,7 @@ impl Decoder {
         Err(Error::new(Kind::Protocol))
     }
 
-    /// Reports that the multipart closing delimiter was consumed.
+    /// Reports that the decoder consumed the multipart closing delimiter.
     pub const fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Done)
     }

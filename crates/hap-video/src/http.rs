@@ -1,75 +1,48 @@
 //! Bounded HTTP/1.1 parser, response encoder, and `EVENT/1.0` framing for HAP.
 //!
-//! Request parsing enforces strict header count, header byte, and body byte
-//! budgets, trims `Content-Length`, and rejects `Transfer-Encoding` and
-//! duplicate `Content-Length` headers.
+//! Enforces header count, header size, and body size limits.
+//! Trims `Content-Length` and rejects `Transfer-Encoding` and duplicate `Content-Length` headers.
 
 use std::{error::Error as StdError, fmt};
 
-/// Maximum number of HTTP headers accepted in one HAP request.
 pub const MAX_HEADERS: usize = 64;
-/// Maximum HTTP header block size in bytes.
 pub const MAX_HEADER_BYTES: usize = 32 * 1024;
-/// Maximum HTTP request body size in bytes.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
-/// Supported HAP HTTP request method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
-    /// HTTP `GET`.
     Get,
-    /// HTTP `POST`.
     Post,
-    /// HTTP `PUT`.
     Put,
 }
 
-/// HAP endpoint matched from the request target path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endpoint {
-    /// `/pair-setup`
     PairSetup,
-    /// `/pair-verify`
     PairVerify,
-    /// `/pairings`
     Pairings,
-    /// `/accessories`
     Accessories,
-    /// `/characteristics`
     Characteristics,
-    /// `/resource`
     Resource,
-    /// `/prepare`
     Prepare,
-    /// `/identify`
     Identify,
-    /// Any unrecognized route.
     Unknown,
 }
 
-/// One complete, owned HAP HTTP/1.1 request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
-    /// Request method.
     pub method: Method,
     /// Raw request target including any query string.
     pub target: String,
-    /// Parsed HAP endpoint route.
     pub endpoint: Endpoint,
-    /// Request body bytes.
     pub body: Vec<u8>,
 }
 
 impl Request {
     /// Parses one HTTP/1.1 request from the start of `input`.
     ///
-    /// Trailing bytes after `consumed` belong to subsequent pipelined requests
-    /// and remain owned by the caller.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HttpError`] when syntax is invalid, version is not HTTP/1.1,
-    /// header/body limits are exceeded, or framing headers are ambiguous.
+    /// Leaves trailing bytes after `consumed` for subsequent pipelined requests.
+    /// Rejects invalid syntax, non-HTTP/1.1 versions, limit overflows, and ambiguous framing.
     pub fn parse(input: &[u8]) -> Result<ParseResult, HttpError> {
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
@@ -168,36 +141,27 @@ impl Endpoint {
     }
 }
 
-/// Result of parsing the front of a plaintext HAP stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseResult {
-    /// More bytes are needed before one complete request is available.
+    /// Input lacks bytes for a complete request.
     NeedMore {
-        /// Total request length in bytes once headers have been parsed.
+        /// Total request length in bytes once headers parse completely.
         total_length: Option<usize>,
     },
-    /// One complete request was parsed.
     Complete {
-        /// Parsed HTTP/1.1 request.
         request: Request,
-        /// Number of input bytes consumed.
         consumed: usize,
     },
 }
 
-/// HAP HTTP response content type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentType {
-    /// `application/pairing+tlv8`
     PairingTlv8,
-    /// `application/hap+json`
     HapJson,
-    /// `image/jpeg`
     Jpeg,
 }
 
 impl ContentType {
-    /// Returns the MIME header value for this content type.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PairingTlv8 => "application/pairing+tlv8",
@@ -207,33 +171,21 @@ impl ContentType {
     }
 }
 
-/// HTTP status code used by HAP responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// `200 OK`
     Ok,
-    /// `204 No Content`
     NoContent,
-    /// `207 Multi-Status`
     MultiStatus,
-    /// `400 Bad Request`
     BadRequest,
-    /// `404 Not Found`
     NotFound,
-    /// `405 Method Not Allowed`
     MethodNotAllowed,
-    /// `422 Unprocessable Entity`
     UnprocessableEntity,
-    /// `470 Connection Authorization Required`
     ConnectionAuthorizationRequired,
-    /// `500 Internal Server Error`
     InternalServerError,
-    /// `503 Service Unavailable`
     ServiceUnavailable,
 }
 
 impl Status {
-    /// Returns the numeric HTTP status code.
     pub const fn code(self) -> u16 {
         match self {
             Self::Ok => 200,
@@ -249,7 +201,6 @@ impl Status {
         }
     }
 
-    /// Returns the HTTP reason phrase.
     pub const fn reason(self) -> &'static str {
         match self {
             Self::Ok => "OK",
@@ -266,19 +217,14 @@ impl Status {
     }
 }
 
-/// Complete plaintext HTTP/1.1 response ready for transport or record encryption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
-    /// HTTP response status.
     pub status: Status,
-    /// Optional `Content-Type` header value.
     pub content_type: Option<ContentType>,
-    /// Response body bytes.
     pub body: Vec<u8>,
 }
 
 impl Response {
-    /// Creates a response with an explicit content type and body.
     pub const fn new(status: Status, content_type: ContentType, body: Vec<u8>) -> Self {
         Self {
             status,
@@ -287,7 +233,6 @@ impl Response {
         }
     }
 
-    /// Creates a response with no content type and an empty body.
     pub const fn empty(status: Status) -> Self {
         Self {
             status,
@@ -301,7 +246,7 @@ impl Response {
         self.encode_with_connection_close(false)
     }
 
-    /// Encodes an HTTP/1.1 response and optionally adds `Connection: close`.
+    /// Encodes an HTTP/1.1 response and adds `Connection: close` when `close` is true.
     pub fn encode_with_connection_close(&self, close: bool) -> Vec<u8> {
         let mut response = format!(
             "HTTP/1.1 {} {}\r\nContent-Length: {}\r\n",
@@ -336,26 +281,16 @@ pub fn encode_event(body: &[u8]) -> Vec<u8> {
     event
 }
 
-/// Failure returned when parsing a HAP HTTP/1.1 request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {
-    /// Request line or headers were syntactically invalid.
     Malformed,
-    /// HTTP version was not `HTTP/1.1`.
     UnsupportedVersion,
-    /// Request method is not supported by HAP.
     UnsupportedMethod(String),
-    /// Header count exceeded [`MAX_HEADERS`].
     TooManyHeaders,
-    /// Header block exceeded [`MAX_HEADER_BYTES`].
     HeadersTooLarge(usize),
-    /// `Content-Length` was not a non-negative base-10 integer.
     InvalidContentLength,
-    /// Multiple `Content-Length` headers were present.
     DuplicateContentLength,
-    /// Declared body length exceeded [`MAX_BODY_BYTES`].
     BodyTooLarge(usize),
-    /// `Transfer-Encoding` header was present.
     TransferEncodingUnsupported,
 }
 

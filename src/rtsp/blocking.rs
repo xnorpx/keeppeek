@@ -3241,7 +3241,6 @@ mod tests {
         let mut talkback = super::HikvisionTalkback::default();
         let start = Instant::now();
 
-        // 1. Acquire via owner1 and verify channel 2 open/audioData + Stop closes peer upload.
         let owner1 = SessionId::from_u64(101);
         assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
         publisher.route_test_talkback_audio(owner1, test_pcm_frame());
@@ -3263,7 +3262,7 @@ mod tests {
         }
         assert!(fake.audio_uploads_closed_by_peer() >= 1);
 
-        // 2. Re-arm owner1, switch ownership to owner2 -> old session closes before owner2 sends, then shutdown closes.
+        // Switching ownership from owner1 to owner2 closes the old session before owner2 sends.
         assert!(publisher.arm_talkback(owner1, std::slice::from_ref(&source_id)));
         publisher.route_test_talkback_audio(owner1, test_pcm_frame());
         talkback.drive(&rtsp, start + Duration::from_millis(40));
@@ -3281,7 +3280,7 @@ mod tests {
         }
         assert!(fake.audio_uploads_closed_by_peer() >= 2);
 
-        // 3. Shutdown/drop path closes active speaker upload before `PUT .../close`.
+        // Drop closes the active speaker upload before `PUT .../close`.
         drop(talkback);
         let deadline = Instant::now() + Duration::from_secs(2);
         while (fake.audio_active() || fake.audio_uploads_closed_by_peer() < 3)
@@ -3563,7 +3562,7 @@ mod tests {
         let start = Instant::now();
         let mut watchdog = super::VideoProgressWatchdog::new(start);
         watchdog.note_accepted_frame(start + Duration::from_secs(1), true);
-        // Simulate continuous rejected frames after packet loss: note_accepted_frame is NOT called.
+        // Simulate continuous rejected frames after packet loss by omitting note_accepted_frame.
         assert_eq!(
             watchdog.expired_reason(start + Duration::from_secs(30)),
             None

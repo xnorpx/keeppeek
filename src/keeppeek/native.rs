@@ -173,7 +173,7 @@ impl KeepPeekLoop {
 
     /// Polls `expired` before staging a batch and between synchronous publications.
     /// Supply a monotonic stop predicate. Its first true result ends further work
-    /// and is retained for the shutdown report, even if the underlying clock changes.
+    /// and persists in the shutdown report even if the underlying clock changes.
     pub(super) fn drain_retired_native_events_until(
         &mut self,
         mut expired: impl FnMut() -> bool,

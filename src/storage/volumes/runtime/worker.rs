@@ -38,7 +38,7 @@ impl Handle {
     /// Wakes the journal scan after a recording finalizes its durable archive request.
     ///
     /// # Errors
-    /// Returns an error if the worker stopped; queued work remains in the catalog.
+    /// Returns an error if the worker stopped. Queued work stays in the catalog.
     pub fn scan(&self) -> anyhow::Result<()> {
         match self.sender.try_send(()) {
             Ok(()) => {}
@@ -66,7 +66,7 @@ impl std::fmt::Debug for Worker {
 }
 
 impl Worker {
-    /// Starts one worker; the thread owns no sender and cannot keep its queue alive.
+    /// Starts one worker thread without holding a queue sender, so it cannot keep the queue alive.
     ///
     /// # Errors
     /// Returns an error if the operating system refuses the thread.
@@ -168,7 +168,7 @@ impl SafetyCleanupTracker {
 fn run(manager: Manager, receiver: Receiver<()>, cancelled: &AtomicBool) {
     let mut scan = Scan::new();
     let mut cleanup = SafetyCleanupTracker::new();
-    // This worker runs until shutdown; each turn handles one wakeup and one journal item.
+    // Run until shutdown, handling one wakeup and one journal item per turn.
     while !cancelled.load(Ordering::Acquire) {
         let mut worked = false;
         if receiver.try_recv().is_ok()
@@ -623,7 +623,7 @@ mod tests {
         let fixture = fixture()?;
         let mut scan = Scan::new();
         assert_eq!(scan.next(&fixture.manager)?, Some(fixture.job_id.clone()));
-        // The job remains pending; a wake signals a state change behind the cursor.
+        // The job stays pending, and a wake signals a state change behind the cursor.
         scan.wake();
         assert_eq!(scan.next(&fixture.manager)?, None);
         assert_eq!(scan.after, None);
@@ -897,7 +897,7 @@ mod tests {
             scan.next.saturating_duration_since(before_defer)
         );
 
-        // Verify WARN is emitted on the first Unindexed failure and suppressed afterwards.
+        // Emit WARN on the first Unindexed failure and suppress repeats.
         let fixture = super::super::movement_tests::fixture()?;
         let object = crate::storage::catalog::locations::Object {
             kind: crate::storage::catalog::locations::Kind::Recording,

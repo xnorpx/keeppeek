@@ -106,7 +106,7 @@ impl Root {
         Ok(())
     }
     /// Opens each directory component without following symbolic links.
-    /// The two-second deadline is cooperative; it cannot interrupt filesystem calls.
+    /// The two-second deadline is cooperative and cannot interrupt filesystem calls.
     ///
     /// # Errors
     /// Rejects invalid, missing, linked, inaccessible, or unsupported roots.

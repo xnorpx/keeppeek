@@ -54,7 +54,7 @@ impl Error {
         matches!(self.kind, Kind::NotActivated)
     }
 
-    /// Reports a configured size or work limit being exceeded.
+    /// Reports that input or output exceeded a configured size or work limit.
     pub const fn is_limit(&self) -> bool {
         matches!(self.kind, Kind::Limit)
     }

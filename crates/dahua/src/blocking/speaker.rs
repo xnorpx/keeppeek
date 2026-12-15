@@ -72,10 +72,9 @@ impl<Inner: Transport> Connector<Inner> for CaptureAndAbort {
 
 /// Separate-connection G.711 talkback upload handle with mandatory close on stop or drop.
 ///
-/// Writes HTTP/1.1 chunked `audio.cgi?action=postAudio&httptype=singlepart` audio
-/// frames outside the ordinary HTTP connection pool. Call [`Self::close`] to observe
-/// server status and close errors; dropping the handle sends the final chunk and
-/// closes the underlying transport.
+/// Writes chunked `audio.cgi?action=postAudio&httptype=singlepart` frames outside the HTTP pool.
+/// Call [`Self::close`] to inspect server status and close errors.
+/// Dropping the handle sends the final chunk and closes the transport.
 pub struct Speaker {
     transport: Option<Box<dyn Transport>>,
     selection: TalkbackSelection,
@@ -163,7 +162,7 @@ impl Speaker {
 
     /// Sends 1..1600 G.711 samples as one chunked HTTP frame with sample-rate pacing.
     ///
-    /// A failed write closes the underlying connection immediately and is never retried.
+    /// Closes the connection on write failure without retrying.
     ///
     /// # Errors
     /// Rejects empty or oversized frames, budget exhaustion, cancellation, timeouts, and I/O errors.

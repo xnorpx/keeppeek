@@ -37,8 +37,8 @@ const RECORDING_BOX_BYTES_MAX: u64 = 1024 * 1024;
 const RECORDING_BOX_COUNT_MAX: usize = 16_384;
 const RECORDING_FRAGMENT_COUNT_MAX: usize = 4_096;
 
-// Rotate at the next keyframe once three quarters of a recovery budget is used.
-// The remaining quarter usually accommodates the entire next GOP at ordinary camera rates.
+// Rotate at the next keyframe once metadata reaches three quarters of a recovery budget.
+// The remaining quarter usually holds the entire next GOP at ordinary camera rates.
 const ROTATION_RESERVE_DIVISOR: u64 = 4;
 const fn recording_metadata_rotation_due(usage: mp4::FragmentedMetadataUsage) -> bool {
     const fn near_limit(used: u64, limit: u64) -> bool {

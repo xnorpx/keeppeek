@@ -99,18 +99,18 @@ pub struct McpConfig {
     /// Enables the embedded `POST /mcp` endpoint when set to `true`.
     #[serde(default)]
     pub enabled: bool,
-    /// Unix timestamp (seconds) when MCP access was most recently enabled.
+    /// Unix timestamp (seconds) of the latest MCP enable transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_at_unix_secs: Option<u64>,
-    /// Suppresses the 7-day enabled MCP health/UI warning until MCP is disabled or camera
-    /// debugging is expanded.
+    /// Suppresses the 7-day enabled MCP health/UI warning until MCP turns off or camera debugging
+    /// expands.
     #[serde(default, skip_serializing_if = "is_false")]
     pub long_enabled_warning_silenced: bool,
     /// Snapshot of `debug_camera_ids` acknowledged when silencing the camera-debugging warning.
     ///
-    /// `None` means the camera-debugging warning is not silenced. `Some(vec![])` means all
-    /// cameras were acknowledged. Expanding `debug_camera_ids` beyond this scope or enabling
-    /// `allow_camera_debugging` across a restart re-arms the warning automatically.
+    /// `None` leaves the warning active, and `Some(vec![])` acknowledges all cameras. Expanding
+    /// `debug_camera_ids` beyond this scope or enabling `allow_camera_debugging` across a restart
+    /// re-arms the warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_debugging_warning_silenced_ids: Option<Vec<String>>,
     /// Allows Administrator write tools through MCP when set to `true`.
@@ -201,7 +201,7 @@ impl McpConfig {
             && self.debug_camera_ids.is_empty()
     }
 
-    /// Returns `true` when `camera_id` is allowed under `debug_camera_ids`.
+    /// Returns `true` when `debug_camera_ids` permits `camera_id`.
     #[must_use]
     pub fn allows_debug_camera(&self, camera_id: &str) -> bool {
         self.debug_camera_ids.is_empty()
@@ -211,7 +211,7 @@ impl McpConfig {
                 .any(|allowed| allowed == camera_id)
     }
 
-    /// Returns elapsed seconds since MCP was enabled, or `0` when disabled or untimed.
+    /// Returns elapsed seconds since the latest MCP enable, or `0` when disabled or untimed.
     #[must_use]
     pub const fn enabled_duration_secs(&self, now_unix_secs: u64) -> u64 {
         if !self.enabled {
@@ -223,7 +223,7 @@ impl McpConfig {
         }
     }
 
-    /// Returns `true` when MCP has been enabled for at least 7 days and the warning is not silenced.
+    /// Returns `true` when MCP stays enabled for at least 7 days with an unsilenced warning.
     #[must_use]
     pub const fn long_enabled_warning_active(&self, now_unix_secs: u64) -> bool {
         self.enabled
@@ -231,7 +231,7 @@ impl McpConfig {
             && self.enabled_duration_secs(now_unix_secs) >= MCP_LONG_ENABLED_WARNING_AFTER_SECS
     }
 
-    /// Returns `true` when the camera-debugging warning is silenced for the current scope.
+    /// Returns `true` when the current camera-debugging scope silences its warning.
     #[must_use]
     pub fn camera_debugging_warning_silenced(&self) -> bool {
         self.enabled

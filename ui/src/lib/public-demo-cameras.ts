@@ -64,7 +64,7 @@ export function publicDemoCameraUpdate(camera: PublicDemoCamera): CameraSettings
 		onvif_port: null,
 		http_port: null,
 		main_rtsp_url: camera.rtspUrl,
-		// Public demo streams expose a single feed; keep sub_rtsp_url null so KeepPeek opens one RTSP session.
+		// Public demo streams expose one feed. Keep sub_rtsp_url null so KeepPeek opens one RTSP session.
 		sub_rtsp_url: null,
 		uid: null,
 		backend: 'retina',

@@ -1,16 +1,9 @@
-//! Phase 8 integration tests: Recording, storage & playback.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use arrayvec::ArrayString;
 use reo_proto::{magic::*, recording::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -37,8 +30,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     }
     result
 }
-
-// ── Test: SearchRecording command ────────────────────────────────────
 
 #[test]
 fn test_recording_search_command() {
@@ -83,8 +74,6 @@ fn test_recording_search_command() {
     assert!(body_str.contains("<RecordList"));
     assert!(body_str.contains("<year>2024</year>"));
 }
-
-// ── Test: SearchRecording response ──────────────────────────────────
 
 #[test]
 fn test_recording_search_response() {
@@ -136,8 +125,6 @@ fn test_recording_search_response() {
     }
 }
 
-// ── Test: Calendar round-trip ───────────────────────────────────────
-
 #[test]
 fn test_recording_calendar_round_trip() {
     let now = Instant::now();
@@ -158,7 +145,6 @@ fn test_recording_calendar_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_RECORDING_CALENDAR);
 
-    // Feed response with specific day bits
     let mask: u32 = (1 << 0) | (1 << 4) | (1 << 14) | (1 << 30);
     let xml = format!(
         "<body>\
@@ -194,8 +180,6 @@ fn test_recording_calendar_round_trip() {
     }
 }
 
-// ── Test: FileOpen command and response ─────────────────────────────
-
 #[test]
 fn test_recording_file_open_round_trip() {
     let now = Instant::now();
@@ -219,7 +203,6 @@ fn test_recording_file_open_round_trip() {
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<fileName>/mnt/sd/rec/clip.mp4</fileName>"));
 
-    // Feed response
     let xml = b"<body>\
         <FileInfo version=\"1.1\">\
             <handle>7</handle>\
@@ -245,8 +228,6 @@ fn test_recording_file_open_round_trip() {
     }
 }
 
-// ── Test: FileClose command and response ────────────────────────────
-
 #[test]
 fn test_recording_file_close_round_trip() {
     let now = Instant::now();
@@ -263,7 +244,6 @@ fn test_recording_file_close_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_FILE_CLOSE);
 
-    // Feed response
     let xml = b"<body><FileInfo version=\"1.1\"></FileInfo></body>";
     let resp = make_wire_message(
         COMMAND_FILE_CLOSE,
@@ -279,8 +259,6 @@ fn test_recording_file_close_round_trip() {
         other => panic!("expected Recording(FileClosed), got {other:?}"),
     }
 }
-
-// ── Test: RecordCfg round-trip ──────────────────────────────────────
 
 #[test]
 fn test_recording_cfg_round_trip() {
@@ -309,7 +287,6 @@ fn test_recording_cfg_round_trip() {
     assert!(body_str.contains("<preRecord>1</preRecord>"));
     assert!(body_str.contains("<postRecordTime>30</postRecordTime>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_RECORD_CFG_WRITE,
         b"<body><RecordCfg version=\"1.1\"></RecordCfg></body>",
@@ -324,8 +301,6 @@ fn test_recording_cfg_round_trip() {
         other => panic!("expected Recording(RecordCfgAck), got {other:?}"),
     }
 }
-
-// ── Test: RecordSchedule round-trip ─────────────────────────────────
 
 #[test]
 fn test_recording_schedule_round_trip() {
@@ -343,7 +318,6 @@ fn test_recording_schedule_round_trip() {
     let (header, _) = PacketHeader::parse(&wire).unwrap();
     assert_eq!(header.msg_id, COMMAND_RECORD_SCHEDULE_READ);
 
-    // Feed response
     let xml = b"<body>\
         <RecordSchedule version=\"1.1\">\
             <channelId>0</channelId>\
@@ -367,8 +341,6 @@ fn test_recording_schedule_round_trip() {
         other => panic!("expected Recording(RecordSchedule), got {other:?}"),
     }
 }
-
-// ── Test: HddInfoList response ──────────────────────────────────────
 
 #[test]
 fn test_recording_hdd_info_list() {
@@ -404,15 +376,12 @@ fn test_recording_hdd_info_list() {
     }
 }
 
-// ── Test: FileData binary event ─────────────────────────────────────
-
 #[test]
 fn test_recording_file_data_binary() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Simulate binary file data response (ID 6 with binary class)
     let file_data = b"\x00\x01\x02\x03\x04\x05\x06\x07";
     let wire = make_wire_message(
         COMMAND_FILE_READ,
@@ -433,15 +402,12 @@ fn test_recording_file_data_binary() {
     }
 }
 
-// ── Test: ThumbnailData binary event ────────────────────────────────
-
 #[test]
 fn test_recording_thumbnail_data_binary() {
     let now = Instant::now();
     let mut session = BcSession::default_client(now);
     session.set_state(SessionState::Connected);
 
-    // Simulate binary thumbnail response (ID 298 with binary class)
     let thumb_data = b"\xFF\xD8\xFF\xE0JFIF";
     let wire = make_wire_message(
         COMMAND_RECORD_THUMBNAIL,
@@ -461,8 +427,6 @@ fn test_recording_thumbnail_data_binary() {
     }
 }
 
-// ── Test: Recording commands wrong role ─────────────────────────────
-
 #[test]
 fn test_recording_commands_wrong_role() {
     let now = Instant::now();
@@ -473,8 +437,6 @@ fn test_recording_commands_wrong_role() {
     )));
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
-
-// ── Test: GetThumbnail command ──────────────────────────────────────
 
 #[test]
 fn test_recording_get_thumbnail_command() {
@@ -500,8 +462,6 @@ fn test_recording_get_thumbnail_command() {
     assert!(body_str.contains("<RecordThumbnail"));
     assert!(body_str.contains("<fileName>/mnt/sd/thumb.jpg</fileName>"));
 }
-
-// ── Test: MonthSearch response ──────────────────────────────────────
 
 #[test]
 fn test_recording_month_search_response() {

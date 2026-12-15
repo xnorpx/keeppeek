@@ -1,4 +1,4 @@
-//! End-to-end correctness, timezone/DST, failure-isolation, rebuild, and authorization tests for #137.
+//! End-to-end correctness, timezone/DST, failure-isolation, rebuild, and authorization tests for activity analytics.
 
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
@@ -316,7 +316,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     let t2 = utc_ms(2026, 5, 10, 12, 0, 0);
     let now_ms = utc_ms(2026, 5, 10, 12, 30, 0);
 
-    // 1. Point event (zero-length: excluded from average duration denominator).
+    // Point event (zero-length) does not count in the average duration denominator.
     let mut e_point = make_event(
         "e-point",
         1,
@@ -330,7 +330,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     e_point.zone = None;
     handle.insert_event(e_point.clone()).unwrap();
 
-    // 2. Closed interval event, later reclassified and moved to a new hour and zone.
+    // Closed interval event, later reclassified and moved to a new hour and zone.
     let mut e_moved = make_event(
         "e-moved",
         1,
@@ -356,7 +356,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     e_moved.zone = Some("Porch".to_owned());
     handle.insert_event(e_moved.clone()).unwrap();
 
-    // 3. Open interval event, later closed via close_event + thumbnail attached then detached.
+    // Open interval event closed via close_event with a thumbnail attached then detached.
     let e_closed_init = make_event(
         "e-close",
         1,
@@ -374,7 +374,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     handle.detach_event_thumbnail("e-close").unwrap();
     let e_closed_final = handle.event_by_id("e-close").unwrap().unwrap();
 
-    // 4. Open interval event left open at snapshot now_ms.
+    // Open interval event left open at snapshot now_ms.
     let mut e_open = make_event(
         "e-open",
         1,
@@ -387,7 +387,7 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     e_open.thumbnail_filename = Some("e-open.jpg".to_owned());
     handle.insert_event(e_open.clone()).unwrap();
 
-    // 5. Late-arriving historical event + deleted event.
+    // Late-arriving historical event and a deleted event.
     let e_late = make_event(
         "e-late",
         1,
@@ -431,10 +431,10 @@ fn incremental_rollups_match_oracle_across_revisions_mutations_and_rebuilds() {
     assert_eq!(incremental.totals, expected);
     assert_eq!(incremental.totals.event_count, 5);
     assert_eq!(incremental.totals.distinct_event_count, 5);
-    // Point event is excluded from interval denominator; 4 interval events (1 open, 3 closed).
+    // The point event stays out of the interval denominator, leaving 4 intervals (1 open, 3 closed).
     assert_eq!(incremental.totals.interval_event_count, 4);
     assert_eq!(incremental.totals.open_interval_event_count, 1);
-    // Retention deletion evidence is preserved for e-del.
+    // Keep retention deletion evidence for e-del.
     assert!(incremental.retention.partial_retention);
     assert_eq!(incremental.retention.deleted_event_count_in_range, 1);
     assert!(incremental.buckets[0].retention_partial);
@@ -539,7 +539,7 @@ fn hybrid_non_hour_timezone_long_range_matches_oracle_exactly() {
 fn sub_hour_timezone_hour_of_day_weekday_weekend_and_heatmap_match_oracle() {
     let (_dir, catalog) = temp_catalog("sub-hour-exact");
     let handle = catalog.handle();
-    // 2026-06-05 is Friday; 2026-06-07 is Sunday. Asia/Kolkata is UTC+05:30.
+    // 2026-06-05 is Friday and 2026-06-07 is Sunday. Asia/Kolkata is UTC+05:30.
     // 2026-06-05 10:40Z = Fri 16:10 IST (local hour 16, weekday).
     // 2026-06-05 18:40Z = Sat 00:10 IST (local hour 0, weekend!).
     // 2026-06-07 18:40Z = Mon 00:10 IST (local hour 0, weekday!).
@@ -771,7 +771,7 @@ fn authorization_principal_workflow_isolation_and_source_health_evidence() {
         ))
         .unwrap();
 
-    // Principal Alice reviews w-1; Principal Bob has NOT reviewed w-1.
+    // Principal Alice reviews w-1 while Principal Bob does not.
     handle
         .mutate_event_reviews(
             "alice",
@@ -1098,7 +1098,7 @@ fn benchmark_analytics_ingest_baseline_delta() {
 
     let (base_dir, base_catalog) = temp_catalog("perf-baseline");
     let base_handle = base_catalog.handle();
-    // Force rollups bypassed (`degraded`) via a 1-row quota so canonical-only ingest is measured.
+    // Force degraded rollups via a 1-row quota to measure canonical-only ingest.
     base_handle.set_analytics_max_rollup_rows(1).unwrap();
     base_handle
         .insert_event(seeded_benchmark_event(events + 1, base_ms, cameras))

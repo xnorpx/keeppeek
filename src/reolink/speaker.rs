@@ -131,8 +131,8 @@ impl Talkback {
                     "reolink talkback configured"
                 );
             }
-            // Reset is a reply to close(), which already discarded that route's audio.
-            // A late reply can arrive after a replacement route has been configured.
+            // Reset replies to close(), which already discarded that route's audio.
+            // A late reply can arrive after configuring a replacement route.
             TalkEvent::Reset => {
                 self.reset_deadline = None;
             }

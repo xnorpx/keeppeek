@@ -1,9 +1,9 @@
 //! Standalone cross-platform CLI host for the KeepPeek slim supervisor.
 //!
-//! Runs as a foreground supervisor (or under `systemd` / `launchd`), checks and
-//! downloads `release` or `main` (`master`) builds from GitHub Releases, stages
-//! local developer builds, signs Manifest v2 artifacts, and triggers live
-//! zero-friction apply/wait swaps across CLI and Windows service hosts.
+//! Supervises child processes in the foreground or under `systemd` / `launchd`.
+//! Checks and downloads `release` or `main` (`master`) builds from GitHub Releases.
+//! Stages local builds, signs Manifest v2 files, and triggers live apply/wait swaps across CLI and
+//! Windows service hosts.
 
 use std::ffi::OsString;
 use std::fs;
@@ -105,7 +105,7 @@ struct RunArgs {
     /// Optional path to `config.toml` forwarded to `keeppeek --config`.
     #[arg(short = 'c', long, value_name = "PATH")]
     config: Option<PathBuf>,
-    /// Fallback `keeppeek` executable used before any A/B slot is staged.
+    /// Fallback `keeppeek` executable to run before staging an A/B slot.
     #[arg(long, value_name = "PATH")]
     fallback_bin: Option<PathBuf>,
     /// Optional fallback `keeppeek-vision` executable to supervise independently.
@@ -175,7 +175,7 @@ struct StageArgs {
     /// Wait for the running supervisor to finish applying and pass probation.
     #[arg(long)]
     wait: bool,
-    /// Wait timeout in milliseconds when `--wait` is set.
+    /// Wait timeout in milliseconds with `--wait`.
     #[arg(long, default_value_t = DEFAULT_APPLY_WAIT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Emit machine-readable JSON output.
@@ -206,7 +206,7 @@ struct StageLocalArgs {
     /// Wait for the running supervisor to complete cutover and probation.
     #[arg(long)]
     wait: bool,
-    /// Wait timeout in milliseconds when `--wait` is set.
+    /// Wait timeout in milliseconds with `--wait`.
     #[arg(long, default_value_t = DEFAULT_APPLY_WAIT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Emit machine-readable JSON output.
@@ -225,7 +225,7 @@ struct CheckArgs {
     /// Target component (`core` or `vision`).
     #[arg(long, value_enum, default_value_t = ComponentArg::Core)]
     component: ComponentArg,
-    /// GitHub `owner/repo` override (defaults to `xnorpx/keeppeek` for core; required for vision).
+    /// GitHub `owner/repo` override (defaults to `xnorpx/keeppeek` for core, required for vision).
     #[arg(long, value_name = "OWNER/REPO")]
     repo: Option<String>,
     /// Print machine-readable JSON.
@@ -250,7 +250,7 @@ struct UpdateArgs {
     /// Optional package semver label when `--channel local`.
     #[arg(long, value_name = "X.Y.Z")]
     version: Option<String>,
-    /// GitHub `owner/repo` override (defaults to `xnorpx/keeppeek` for core; required for vision).
+    /// GitHub `owner/repo` override (defaults to `xnorpx/keeppeek` for core, required for vision).
     #[arg(long, value_name = "OWNER/REPO")]
     repo: Option<String>,
     /// Optional explicit signing key identifier override (testing only).
@@ -274,7 +274,7 @@ struct UpdateArgs {
     /// Wait for the running supervisor to complete cutover and probation.
     #[arg(long)]
     wait: bool,
-    /// Wait timeout in milliseconds when `--wait` is set.
+    /// Wait timeout in milliseconds with `--wait`.
     #[arg(long, default_value_t = DEFAULT_APPLY_WAIT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Emit machine-readable JSON output.
@@ -290,13 +290,13 @@ struct ApplyArgs {
     /// Target component (`core` or `vision`).
     #[arg(long, value_enum, default_value_t = ComponentArg::Core)]
     component: ComponentArg,
-    /// Force a clean restart even when no `pending` slot is staged.
+    /// Force a clean restart even with no staged `pending` slot.
     #[arg(long)]
     restart_if_no_pending: bool,
     /// Block until the running supervisor finishes the control request.
     #[arg(long)]
     wait: bool,
-    /// Wait timeout in milliseconds when `--wait` is set.
+    /// Wait timeout in milliseconds with `--wait`.
     #[arg(long, default_value_t = DEFAULT_APPLY_WAIT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Emit machine-readable JSON output.
@@ -408,7 +408,7 @@ struct RollbackArgs {
     /// Wait for the running supervisor to restart cleanly.
     #[arg(long)]
     wait: bool,
-    /// Wait timeout in milliseconds when `--wait` is set.
+    /// Wait timeout in milliseconds with `--wait`.
     #[arg(long, default_value_t = DEFAULT_APPLY_WAIT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Emit machine-readable JSON output.

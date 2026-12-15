@@ -181,8 +181,8 @@ async fn ensure_indexes(connection: &turso::Connection) -> Result<()> {
                 .await?;
         }
     }
-    // ponytail: Keep only object_id / destination_path as the index key because WHERE already fixes kind='recording'
-    // and Turso 0.8.4 otherwise picks the wrong (kind, ...) partial index and scans every active allocation.
+    // ponytail: Index only object_id / destination_path because WHERE fixes kind='recording'.
+    // Otherwise Turso 0.8.4 picks a (kind, ...) partial index and scans every active allocation.
     connection
         .execute_batch(
             "CREATE INDEX IF NOT EXISTS storage_active_recording_allocations

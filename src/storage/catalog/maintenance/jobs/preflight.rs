@@ -1,9 +1,8 @@
-//! Reports catalog and filesystem drift for a confirmed, non-executing deletion job.
+//! Reports catalog and filesystem drift for a confirmed deletion job without executing it.
 //!
-//! Catalog inputs share one read transaction. Filesystem observations follow that transaction
-//! and are not atomic with it or with one another. Reports neither reserve files nor prove
-//! content identity or deletion ownership. A missing catalog row leaves the file location unknown.
-//! Present files still require current authorization, evidence checks, and race-safe removal.
+//! Catalog inputs come from one read transaction. Filesystem checks run afterward and are not
+//! atomic with the catalog or one another. Reports never reserve files, prove content identity,
+//! or authorize deletion.
 
 use super::{Action, Failure, Job, State, load, validate_action};
 use crate::storage::catalog::maintenance::{
@@ -16,12 +15,12 @@ use std::{io::ErrorKind, path::PathBuf, sync::mpsc, time::Instant};
 /// Describes one observation or blocker, never a successful deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// Planned and current identifiers match observed metadata; immutable content ownership remains unproven.
+    /// Planned and current identifiers match observed metadata, without proving content ownership.
     Present,
     IdentityChanged,
     IdentityUnavailable,
     MissingFile,
-    /// No trusted path remains; the report makes no claim about whether a file exists.
+    /// No trusted path remains, so the report makes no claim about file existence.
     MissingCatalog,
     CatalogChanged,
     ActiveRecording,
@@ -67,17 +66,16 @@ enum Check {
 }
 
 impl RecordingCatalogHandle {
-    /// Inspects a confirmed job's current catalog rows and archive metadata without modifying them.
+    /// Inspects a confirmed job's catalog rows and archive metadata without modifying them.
     ///
-    /// The caller must authenticate and authorize the Administrator and supply a trusted archive.
-    /// The job must belong to that actor and remain queued at the catalog read. Work uses the
-    /// search worker, at most 128 files, and one cooperative two-second deadline. Filesystem I/O
-    /// runs on the caller after the read transaction closes. A changed catalog revision requires
-    /// another preview; even a matching revision and all-present report do not authorize deletion.
+    /// Callers must authorize the Administrator actor and supply a trusted archive for a queued
+    /// job owned by that actor. Inspection scans at most 128 files under a cooperative two-second
+    /// deadline. Filesystem I/O runs after the catalog read transaction closes. A changed catalog
+    /// revision requires a new preview, and an all-present report never authorizes deletion.
     ///
     /// # Errors
-    /// Rejects malformed identities, wrong owners, nonqueued or corrupt jobs, unavailable queues,
-    /// and expired work. Timeouts return no partial report. Individual file failures remain visible.
+    /// Rejects invalid identities, wrong owners, nonqueued or corrupt jobs, unavailable queues,
+    /// and timeouts. Timeouts return no partial report, while per-file failures stay visible.
     pub fn recording_deletion_preflight(
         &self,
         actor: impl AsRef<str>,

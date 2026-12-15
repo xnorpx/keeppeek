@@ -64,7 +64,7 @@ impl DeviceInfo {
     pub fn manufacturer(&self) -> Option<&str> {
         self.manufacturer.as_deref()
     }
-    /// Returns unknown identity extensions as well as the typed fields.
+    /// Returns unknown identity extensions and typed fields.
     pub const fn document(&self) -> &Document {
         &self.document
     }
@@ -586,8 +586,8 @@ impl Stream {
     }
     /// Sets the validated GOP length in frames (`Video/GovLength`) while preserving extensions.
     ///
-    /// When `Video/keyFrameInterval` and a non-zero `Video/maxFrameRate` already exist in the
-    /// retained document, `keyFrameInterval` (in milliseconds) is updated consistently.
+    /// Also updates `Video/keyFrameInterval` (in milliseconds) when the document already contains
+    /// `keyFrameInterval` and a non-zero `Video/maxFrameRate`.
     ///
     /// # Errors
     /// Rejects GOP lengths outside 1..=1000.

@@ -2053,7 +2053,7 @@ struct TalkbackSink {
     audio: AudioQueue,
 }
 
-// Live pooled MediaFrameData slots are bounded by FRAME_QUEUE_CAPACITY per subscriber plus one cached keyframe per source.
+// Pooled MediaFrameData slots never exceed FRAME_QUEUE_CAPACITY per subscriber plus one keyframe per source.
 struct FrameDataPool(Mutex<plurality::Pool<MediaFrameData>>);
 
 impl Default for FrameDataPool {
@@ -3280,7 +3280,7 @@ impl Publisher {
 
     /// Subscribes an internal consumer to encoded video frames from `source`.
     ///
-    /// Returns `None` when camera privacy is active or cannot be verified.
+    /// Returns `None` when camera privacy is active or privacy state fails verification.
     pub(crate) fn subscribe_video(&self, source: Source) -> Option<VideoSubscription> {
         if !self.is_camera_privacy_allowed(source.camera_ip) {
             return None;
@@ -3321,7 +3321,7 @@ impl Publisher {
 
     /// Subscribes an internal consumer to encoded audio frames from `source`.
     ///
-    /// Returns `None` when camera privacy is active or cannot be verified.
+    /// Returns `None` when camera privacy is active or privacy state fails verification.
     pub(crate) fn subscribe_audio(&self, source: Source) -> Option<AudioSubscription> {
         if !self.is_camera_privacy_allowed(source.camera_ip) {
             return None;
@@ -4582,8 +4582,8 @@ fn rtc_config() -> RtcConfig {
             ),
         )
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE));
-    // Chromium's FFmpeg H.264 decoder advertises High 4:4:4 Predictive (0xf4001f) rather than
-    // High (0x64001f); register it so 8-bit High-profile cameras negotiate cleanly without drops.
+    // Chromium's FFmpeg H.264 decoder advertises High 4:4:4 Predictive (0xf4001f) instead of
+    // High (0x64001f). Register it so 8-bit High-profile cameras negotiate without drops.
     config
         .codec_config()
         .add_h264(116.into(), Some(117.into()), true, 0xf4001f);
@@ -5795,7 +5795,7 @@ fn flush_api_control_outputs(
     control_runtime: &mut ApiControlRuntime,
     media: &mut ApiMediaRuntime,
 ) -> anyhow::Result<()> {
-    // Bandwidth feedback can arrive before the initial capabilities have been queued.
+    // Bandwidth feedback can arrive before queuing initial capabilities.
     if !control_runtime.control_output_ready {
         return Ok(());
     }
@@ -11017,8 +11017,8 @@ mod tests {
             .unwrap();
             assert!(!stale.wrote_media);
             assert!(stale.data_messages.is_empty());
-            // An unopened SCTP channel cannot accept a write. The stale chunk must be
-            // discarded before consulting it and must release its full queue reservation.
+            // An unopened SCTP channel cannot accept a write. Flush must discard the stale chunk
+            // before checking the channel and release its full queue reservation.
             media.flush_outbound(&mut rtc, channels).unwrap();
             assert!(media.outbound.is_empty());
             assert_eq!(media.outbound_bytes, 0);
@@ -11751,7 +11751,7 @@ mod tests {
         assert_eq!(spec.format.profile_level_id, Some(0xf4001f));
         assert_eq!(spec.format.packetization_mode, Some(1));
 
-        // 10-bit High10 (0x6e001f) must still be rejected rather than sent over 8-bit 0xf4001f.
+        // Reject 10-bit High10 (0x6e001f) rather than sending it over 8-bit 0xf4001f.
         assert_eq!(
             negotiated_video_payload_type(
                 &mut server,

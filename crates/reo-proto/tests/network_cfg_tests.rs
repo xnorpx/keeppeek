@@ -1,16 +1,9 @@
-//! Phase 6 integration tests: Network configuration.
-//!
-//! Tests cover command → TcpSend wire format and response → Event round-trips
-//! through the full BcSession state machine.
-
 use arrayvec::ArrayString;
 use reo_proto::{magic::*, network_cfg::*, *};
 use std::time::Instant;
 
 mod common;
 use common::make_header_bytes;
-
-// ── Wire message helpers ─────────────────────────────────────────────
 
 fn make_wire_message(
     msg_id: u32,
@@ -38,8 +31,6 @@ fn drain_tcp_sends(session: &mut BcSession) -> Vec<u8> {
     result
 }
 
-// ── Test: GetIp command ─────────────────────────────────────────────
-
 #[test]
 fn test_network_get_ip_command() {
     let now = Instant::now();
@@ -59,8 +50,6 @@ fn test_network_get_ip_command() {
     let body_str = std::str::from_utf8(body).unwrap();
     assert!(body_str.contains("<NetworkGeneral"));
 }
-
-// ── Test: IP response → Event::Network ──────────────────────────────
 
 #[test]
 fn test_network_ip_response() {
@@ -101,8 +90,6 @@ fn test_network_ip_response() {
     }
 }
 
-// ── Test: SetIp command ─────────────────────────────────────────────
-
 #[test]
 fn test_network_set_ip_command() {
     let now = Instant::now();
@@ -131,7 +118,6 @@ fn test_network_set_ip_command() {
     assert!(body_str.contains("<ip>10.0.0.100</ip>"));
     assert!(body_str.contains("<dhcp>0</dhcp>"));
 
-    // Feed ack
     let ack = make_wire_message(
         COMMAND_IP_WRITE,
         b"<body><NetworkGeneral version=\"1.1\"></NetworkGeneral></body>",
@@ -146,8 +132,6 @@ fn test_network_set_ip_command() {
         other => panic!("expected IpAck, got {other:?}"),
     }
 }
-
-// ── Test: LinkType response ─────────────────────────────────────────
 
 #[test]
 fn test_network_link_type_response() {
@@ -178,8 +162,6 @@ fn test_network_link_type_response() {
     }
 }
 
-// ── Test: WiFi signal response ──────────────────────────────────────
-
 #[test]
 fn test_network_wifi_signal_response() {
     let now = Instant::now();
@@ -209,8 +191,6 @@ fn test_network_wifi_signal_response() {
     }
 }
 
-// ── Test: CloudLoginKey response ────────────────────────────────────
-
 #[test]
 fn test_network_cloud_login_key_response() {
     let now = Instant::now();
@@ -239,8 +219,6 @@ fn test_network_cloud_login_key_response() {
         other => panic!("expected CloudLoginKey, got {other:?}"),
     }
 }
-
-// ── Test: CellularInfo response ─────────────────────────────────────
 
 #[test]
 fn test_network_cellular_info_response() {
@@ -273,8 +251,6 @@ fn test_network_cellular_info_response() {
     }
 }
 
-// ── Test: Network commands wrong role ───────────────────────────────
-
 #[test]
 fn test_network_commands_wrong_role() {
     let now = Instant::now();
@@ -283,8 +259,6 @@ fn test_network_commands_wrong_role() {
     let result = session.handle_input(Input::Command(Command::Network(NetworkCommand::GetIp)));
     assert!(matches!(result, Err(BcError::WrongRole)));
 }
-
-// ── Test: CloudBindInfo response ────────────────────────────────────
 
 #[test]
 fn test_network_cloud_bind_info_response() {

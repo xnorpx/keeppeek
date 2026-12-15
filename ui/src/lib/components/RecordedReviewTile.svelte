@@ -355,7 +355,7 @@
 		) {
 			for (let index = 0; index < video.buffered.length; index++) {
 				if (offset >= video.buffered.start(index) && offset < video.buffered.end(index)) {
-					// A seek may update currentTime before Chromium actually presents that picture.
+					// A seek may update currentTime before Chromium presents that picture.
 					if (Math.abs(currentDriftMs) > 1 || pausedCorrection) {
 						video.currentTime = offset;
 						if (reason !== 'load') correctionCount++;

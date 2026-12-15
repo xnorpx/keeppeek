@@ -1,8 +1,4 @@
-//! Authentication message construction and parsing.
-//!
-//! Pure functions for building and parsing the 4-step Baichuan login
-//! handshake. No state machine logic lives here -- that belongs in
-//! `session.rs`.
+//! Builds and parses messages for the 4-step Baichuan login handshake.
 
 use crate::{
     FIRMWARE_CAP, MODEL_CAP, NONCE_CAP, PASSWORD_CAP, SERIAL_CAP, USERNAME_CAP,
@@ -10,7 +6,6 @@ use crate::{
 };
 use arrayvec::ArrayString;
 
-/// Encryption mode for the Baichuan session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionMode {
     /// No encryption (`0xDC00`).
@@ -24,7 +19,7 @@ pub enum EncryptionMode {
 }
 
 impl EncryptionMode {
-    /// Encode as the status_class value for the modern login header.
+    /// Returns the `status_class` wire value for a modern login header.
     pub const fn to_class_value(self) -> u32 {
         match self {
             Self::None => 0xDC00,
@@ -34,7 +29,7 @@ impl EncryptionMode {
         }
     }
 
-    /// Decode from a status_class value in the header.
+    /// Decodes an encryption mode from a header `status_class` value.
     pub const fn from_class_value(class: u32) -> Option<Self> {
         match class {
             0xDC00 => Some(Self::None),
@@ -64,9 +59,7 @@ impl EncryptionMode {
     }
 }
 
-/// Negotiate the effective encryption mode.
-///
-/// Returns the minimum of the requested level and the camera's capability.
+/// Returns the lower encryption level between `requested` and `camera_max`.
 pub fn negotiate_encryption(
     requested: EncryptionMode,
     camera_max: EncryptionMode,
@@ -74,7 +67,6 @@ pub fn negotiate_encryption(
     EncryptionMode::from_level(requested.level().min(camera_max.level()))
 }
 
-/// Login parameters (all `Copy`).
 #[derive(Debug, Clone, Copy)]
 pub struct LoginParams {
     pub username: ArrayString<USERNAME_CAP>,
@@ -83,8 +75,7 @@ pub struct LoginParams {
 }
 
 impl LoginParams {
-    /// Create login params from string slices.
-    /// Truncates username/password if they exceed the fixed capacity.
+    /// Truncates `username` and `password` to their fixed wire capacities.
     pub fn new(username: &str, password: &str, encryption: EncryptionMode) -> Self {
         let mut u = ArrayString::<USERNAME_CAP>::new();
         let user_slice = if username.len() > USERNAME_CAP {
@@ -110,7 +101,6 @@ impl LoginParams {
     }
 }
 
-/// Device information extracted from login confirmation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CameraIdentity {
     pub model: ArrayString<MODEL_CAP>,
@@ -119,7 +109,6 @@ pub struct CameraIdentity {
     pub channel_count: u8,
 }
 
-/// Result of a successful login.
 #[derive(Debug, Clone, Copy)]
 pub struct LoginResult {
     pub user_id: u32,
@@ -127,17 +116,15 @@ pub struct LoginResult {
     pub encryption: EncryptionMode,
 }
 
-/// Parsed nonce from the camera's Step 2 response.
 #[derive(Debug, Clone, Copy)]
 pub struct NonceInfo {
     pub nonce: ArrayString<NONCE_CAP>,
     pub encryption: EncryptionMode,
 }
 
-/// Size of the legacy login binary body.
 pub const LEGACY_LOGIN_BODY_LEN: usize = 64;
 
-/// Build a legacy login body: 32-byte username + 32-byte password, null-padded.
+/// Builds a 64-byte legacy login body with null-padded 32-byte username and password fields.
 pub fn build_legacy_login(params: &LoginParams) -> [u8; LEGACY_LOGIN_BODY_LEN] {
     let mut body = [0u8; LEGACY_LOGIN_BODY_LEN];
     let user_bytes = params.username.as_bytes();
@@ -147,10 +134,7 @@ pub fn build_legacy_login(params: &LoginParams) -> [u8; LEGACY_LOGIN_BODY_LEN] {
     body
 }
 
-/// Parse the camera's nonce response XML.
-///
-/// Extracts the `<nonce>` value and determines the camera's maximum
-/// supported encryption from the `<type>` field.
+/// Extracts `<nonce>` and the camera's maximum encryption mode from `<type>`.
 pub fn parse_nonce_response(data: &[u8]) -> Result<NonceInfo, BcError> {
     let mut nonce = ArrayString::<NONCE_CAP>::new();
     let mut enc_type = ArrayString::<16>::new();
@@ -182,9 +166,7 @@ pub fn parse_nonce_response(data: &[u8]) -> Result<NonceInfo, BcError> {
     Ok(NonceInfo { nonce, encryption })
 }
 
-/// Build the modern login XML body with hashed credentials.
-///
-/// The username and password are hashed with `credential_hash(nonce, value)`.
+/// Writes modern login XML with `credential_hash` credentials into `buf` and returns bytes written.
 pub fn build_modern_login(
     params: &LoginParams,
     nonce: &str,
@@ -193,7 +175,7 @@ pub fn build_modern_login(
     let user_hash = credential_hash(nonce, params.username.as_str());
     let pass_hash = credential_hash(nonce, params.password.as_str());
 
-    // credential_hash always returns uppercase ASCII hex bytes
+    // `credential_hash` outputs uppercase ASCII hex bytes.
     let user_hash_str =
         core::str::from_utf8(&user_hash).map_err(|_| BcError::Encryption("invalid hash"))?;
     let pass_hash_str =
@@ -212,10 +194,7 @@ pub fn build_modern_login(
     })
 }
 
-/// Parse the login confirmation XML body.
-///
-/// Returns `LoginResult` on success, or `BcError::XmlParse` if userId
-/// is missing.
+/// Parses login confirmation XML, returning `BcError::XmlParse` when `<result>` rejects login.
 pub fn parse_login_confirmation(
     data: &[u8],
     encryption: EncryptionMode,
@@ -253,7 +232,6 @@ pub fn parse_login_confirmation(
         _ => {}
     })?;
 
-    // Explicit rejection from the camera
     if result_str.as_str() == "failed" || result_str.as_str() == "error" {
         return Err(BcError::XmlParse("login rejected by camera"));
     }
@@ -270,9 +248,7 @@ pub fn parse_login_confirmation(
     })
 }
 
-/// Parse a legacy login body (Step 1) and extract the username.
-///
-/// The body is 64 bytes: 32-byte null-padded username + 32-byte password.
+/// Extracts the null-padded username from a 64-byte legacy login body.
 pub fn parse_legacy_login(body: &[u8]) -> Result<ArrayString<USERNAME_CAP>, BcError> {
     if body.len() < LEGACY_LOGIN_BODY_LEN {
         return Err(BcError::Protocol("legacy login body too short"));
@@ -283,7 +259,7 @@ pub fn parse_legacy_login(body: &[u8]) -> Result<ArrayString<USERNAME_CAP>, BcEr
     ArrayString::try_from(name).map_err(|_| BcError::Protocol("legacy login username too long"))
 }
 
-/// Build the nonce response XML that the camera sends in Step 2.
+/// Writes the Step 2 nonce response XML into `buf` and returns bytes written.
 pub fn build_nonce_response(
     nonce: &str,
     enc_mode: EncryptionMode,
@@ -302,10 +278,7 @@ pub fn build_nonce_response(
     })
 }
 
-/// Parse the client's modern login XML (Step 3).
-///
-/// Returns `(user_hash, pass_hash)` as strings from the `<userName>` and
-/// `<password>` elements inside `<LoginUser>`.
+/// Extracts `(user_hash, pass_hash)` from `<LoginUser>` XML.
 pub fn parse_modern_login(body: &[u8]) -> Result<(ArrayString<64>, ArrayString<64>), BcError> {
     let mut user_hash = ArrayString::<64>::new();
     let mut pass_hash = ArrayString::<64>::new();
@@ -333,11 +306,7 @@ pub fn parse_modern_login(body: &[u8]) -> Result<(ArrayString<64>, ArrayString<6
     Ok((user_hash, pass_hash))
 }
 
-/// Validate received credential hashes against expected credentials.
-///
-/// Computes `credential_hash(nonce, expected_user)` and
-/// `credential_hash(nonce, expected_pass)`, then compares with the
-/// received hashes.
+/// Reports whether `received_user_hash` and `received_pass_hash` match `credential_hash` for `nonce`.
 pub fn validate_credentials(
     nonce: &str,
     expected_user: &str,
@@ -352,7 +321,7 @@ pub fn validate_credentials(
     expected_uh_str == received_user_hash && expected_ph_str == received_pass_hash
 }
 
-/// Build the login confirmation XML that the camera sends in Step 4.
+/// Writes the Step 4 login confirmation XML into `buf` and returns bytes written.
 pub fn build_login_confirmation(
     user_id: u32,
     info: &CameraIdentity,
@@ -442,7 +411,6 @@ mod tests {
         assert!(xml.contains("<LoginNet version=\"2\">"));
         assert!(xml.contains("<userVer>1</userVer>"));
         assert!(xml.contains("<type>LAN</type>"));
-        // Should contain hashed values, not plaintext
         assert!(!xml.contains("admin"));
         assert!(!xml.contains("password123"));
     }
@@ -579,7 +547,6 @@ mod tests {
     #[test]
     fn parse_legacy_login_full_32_byte_username() {
         let mut body = [b'A'; 64];
-        // 32-byte username with no null terminator
         body[32..].fill(0);
         let username = parse_legacy_login(&body).unwrap();
         assert_eq!(username.len(), 32);
@@ -609,7 +576,6 @@ mod tests {
         let mut buf = [0u8; 1024];
         let len = build_modern_login(&params, "NONCE1", &mut buf).unwrap();
         let (uh, ph) = parse_modern_login(&buf[..len]).unwrap();
-        // Verify they match credential_hash output
         let expected_uh = credential_hash("NONCE1", "admin");
         let expected_ph = credential_hash("NONCE1", "password123");
         assert_eq!(uh.as_str(), core::str::from_utf8(&expected_uh).unwrap());

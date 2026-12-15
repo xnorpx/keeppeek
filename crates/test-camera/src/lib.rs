@@ -222,25 +222,21 @@ impl TestCameraBuilder {
         self
     }
 
-    /// Adds an ONVIF metadata RTP track to both RTSP profiles.
+    /// Adds an ONVIF metadata RTP track to both RTSP profiles (disabled by default).
     ///
-    /// Documents are raw wire bytes. Supply compressed bytes for a gzip encoding;
-    /// this fixture does not compress or parse XML. Each PLAY session sends the
-    /// documents once, in order, with at least 100 ms between documents. Each
-    /// document uses one 90 kHz RTP timestamp and payload fragments below 1200 bytes.
-    /// Timestamps start at zero and advance by 9000 per document on both profiles.
-    /// Video playback does not repeat metadata. An empty list advertises an idle track.
+    /// Sends raw document bytes once per `PLAY` session in order over TCP interleaving.
+    /// Spaces documents by at least 100 ms with fragments under 1200 bytes.
+    /// Starts 90 kHz RTP timestamps at 0 and advances by 9000 per document on both profiles.
+    /// Supply pre-compressed bytes for gzip encodings.
+    /// The fixture skips XML parsing, does not repeat metadata on video loops, and serves an empty
+    /// list as an idle track.
     ///
-    /// Encodings include `vnd.onvif.metadata`, `vnd.onvif.metadata+gzip`, the legacy
-    /// `vnd.onvif.metadata.gzip`, `vnd.onvif.metadata.exi.onvif`, and
-    /// `vnd.onvif.metadata.exi.ext`. Other valid RTP encoding tokens are sent as given.
-    /// Keep the returned camera alive while clients run. Dropping it stops and joins
-    /// the metadata relays and their video servers.
+    /// Accepts `vnd.onvif.metadata`, `vnd.onvif.metadata+gzip`, `vnd.onvif.metadata.gzip`,
+    /// `vnd.onvif.metadata.exi.onvif`, `vnd.onvif.metadata.exi.ext`, or any valid RTP token.
+    /// Dropping the camera stops and joins the metadata relays and video servers.
     ///
-    /// [`Self::start`] rejects non-RTSP cameras, UDP transport, invalid encoding
-    /// tokens, more than 64 documents, documents over 1 MiB, or a combined payload
-    /// over 8 MiB. Metadata uses TCP interleaving.
-    /// Metadata is disabled unless this method is called.
+    /// [`Self::start`] rejects non-RTSP cameras, UDP transport, invalid tokens, >64 documents,
+    /// documents over 1 MiB, or combined payloads over 8 MiB.
     ///
     /// # Examples
     ///

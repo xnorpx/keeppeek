@@ -68,7 +68,7 @@ function resumeCoordinates(samples: Sample[], rank: number, target: bigint): big
 	return [...coordinates].slice(0, 32);
 }
 
-// A transfer belongs to one cursor generation and is replaced on seek, close or timeout.
+// A transfer belongs to one cursor generation. Seek, close, or timeout replaces it.
 export class StoredFrameWindow {
 	readonly samples: Sample[] = [];
 	#ranks = new Set<number>();

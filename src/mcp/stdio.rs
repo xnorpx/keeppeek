@@ -56,7 +56,7 @@ pub struct McpArgs {
     /// Target KeepPeek server URL, such as `http://127.0.0.1:8081`.
     #[arg(long, value_name = "URL")]
     pub server: Option<String>,
-    /// KeepPeek configuration file used to derive the local server URL.
+    /// KeepPeek configuration file for deriving the local server URL.
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// File containing a Bearer access key for remote MCP servers.
@@ -103,7 +103,7 @@ pub enum McpCommand {
         /// List available bundled skills with one-line descriptions.
         #[arg(long, conflicts_with_all = ["output", "name"])]
         list: bool,
-        /// Directory where `SKILL.md` should be written instead of `stdout`.
+        /// Output directory for `SKILL.md` instead of `stdout`.
         #[arg(long, value_name = "DIR")]
         output: Option<PathBuf>,
     },
@@ -111,7 +111,7 @@ pub enum McpCommand {
     PullCapture {
         /// Capture identifier to download.
         capture_id: String,
-        /// Local directory where downloaded artifact files will be written.
+        /// Local output directory for downloaded artifact files.
         #[arg(long, value_name = "DIR")]
         output: PathBuf,
         /// Specific artifact filenames to download (defaults to all capture artifacts).
@@ -157,10 +157,8 @@ impl McpHttpClient {
     /// Builds a validated MCP HTTP client and enforces transport and credential rules.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the server URL is invalid, when a non-loopback
-    /// server lacks credentials, or when credentials would be sent over
-    /// plaintext non-loopback HTTP.
+    /// Rejects invalid server URLs, non-loopback servers without credentials, and credentials
+    /// sent over plaintext non-loopback HTTP.
     pub fn new(
         base_url: &str,
         access_key: Option<String>,
@@ -364,11 +362,10 @@ pub fn run(args: McpArgs) -> anyhow::Result<()> {
 
 /// Processes newline-delimited JSON-RPC 2.0 lines from `reader` and writes compact replies to `writer`.
 ///
-/// Every non-empty line is checked against `MAX_REQUEST_BODY_BYTES`. Malformed
-/// lines produce a JSON-RPC error line on `writer` without aborting the session.
+/// Checks every non-empty line against `MAX_REQUEST_BODY_BYTES`. Writes a JSON-RPC error line
+/// for malformed input without stopping the session.
 ///
 /// # Errors
-///
 /// Returns an error when reading from `reader` or writing to `writer` fails.
 pub fn serve_stdio_loop<R, W, F>(
     mut reader: R,

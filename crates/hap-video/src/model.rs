@@ -1,10 +1,9 @@
 //! Standalone HAP IP camera accessory database and characteristic JSON models.
 //!
-//! This module builds a deterministic-IID HAP accessory database for one
-//! standalone IP camera at `aid = 1` with two concurrent
-//! `CameraRTPStreamManagement` slots, optional `Microphone` and `MotionSensor`
-//! services, and `CameraOperatingMode`. It also provides characteristic read
-//! and write JSON models and a SHA-256 database fingerprint for `c#` tracking.
+//! Builds a deterministic-IID HAP accessory database at `aid = 1` with two
+//! `CameraRTPStreamManagement` slots, optional `Microphone` and `MotionSensor` services, and
+//! `CameraOperatingMode`.
+//! Provides characteristic read/write JSON models and a SHA-256 database fingerprint for `c#`.
 
 use crate::{http::Status, tlv8::Tlv8Writer};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -16,154 +15,87 @@ const HAP_BASE_UUID_SUFFIX: &str = "-0000-1000-8000-0026BB765291";
 
 /// Standard HAP service and characteristic short type identifiers.
 pub mod hap_types {
-    /// `AccessoryInformation` service (`3E`).
     pub const SERVICE_ACCESSORY_INFORMATION: u32 = 0x003E;
-    /// `MotionSensor` service (`85`).
     pub const SERVICE_MOTION_SENSOR: u32 = 0x0085;
-    /// `CameraRTPStreamManagement` service (`110`).
     pub const SERVICE_CAMERA_RTP_STREAM_MANAGEMENT: u32 = 0x0110;
-    /// `Microphone` service (`112`).
     pub const SERVICE_MICROPHONE: u32 = 0x0112;
-    /// `CameraOperatingMode` service (`21A`).
     pub const SERVICE_CAMERA_OPERATING_MODE: u32 = 0x021A;
 
-    /// `Identify` characteristic (`14`).
     pub const CHAR_IDENTIFY: u32 = 0x0014;
-    /// `Manufacturer` characteristic (`20`).
     pub const CHAR_MANUFACTURER: u32 = 0x0020;
-    /// `Model` characteristic (`21`).
     pub const CHAR_MODEL: u32 = 0x0021;
-    /// `MotionDetected` characteristic (`22`).
     pub const CHAR_MOTION_DETECTED: u32 = 0x0022;
-    /// `Name` characteristic (`23`).
     pub const CHAR_NAME: u32 = 0x0023;
-    /// `SerialNumber` characteristic (`30`).
     pub const CHAR_SERIAL_NUMBER: u32 = 0x0030;
-    /// `FirmwareRevision` characteristic (`52`).
     pub const CHAR_FIRMWARE_REVISION: u32 = 0x0052;
-    /// `Active` characteristic (`B0`).
     pub const CHAR_ACTIVE: u32 = 0x00B0;
-    /// `SupportedVideoStreamConfiguration` characteristic (`114`).
     pub const CHAR_SUPPORTED_VIDEO_STREAM_CONFIGURATION: u32 = 0x0114;
-    /// `SupportedAudioStreamConfiguration` characteristic (`115`).
     pub const CHAR_SUPPORTED_AUDIO_STREAM_CONFIGURATION: u32 = 0x0115;
-    /// `SupportedRTPConfiguration` characteristic (`116`).
     pub const CHAR_SUPPORTED_RTP_CONFIGURATION: u32 = 0x0116;
-    /// `SelectedRTPStreamConfiguration` characteristic (`117`).
     pub const CHAR_SELECTED_RTP_STREAM_CONFIGURATION: u32 = 0x0117;
-    /// `SetupEndpoints` characteristic (`118`).
     pub const CHAR_SETUP_ENDPOINTS: u32 = 0x0118;
-    /// `Mute` characteristic (`11A`).
     pub const CHAR_MUTE: u32 = 0x011A;
-    /// `StreamingStatus` characteristic (`120`).
     pub const CHAR_STREAMING_STATUS: u32 = 0x0120;
-    /// `HomeKitCameraActive` characteristic (`21B`).
     pub const CHAR_HOMEKIT_CAMERA_ACTIVE: u32 = 0x021B;
-    /// `EventSnapshotsActive` characteristic (`223`).
     pub const CHAR_EVENT_SNAPSHOTS_ACTIVE: u32 = 0x0223;
-    /// `PeriodicSnapshotsActive` characteristic (`225`).
     pub const CHAR_PERIODIC_SNAPSHOTS_ACTIVE: u32 = 0x0225;
 }
 
 /// Deterministic instance IDs (IIDs) for standalone IP camera accessories.
 pub mod iids {
-    /// Standalone camera accessory ID (`aid`).
     pub const CAMERA_AID: u64 = 1;
 
-    /// `AccessoryInformation` service IID.
     pub const ACCESSORY_INFORMATION_SERVICE: u64 = 1;
-    /// `Identify` characteristic IID.
     pub const IDENTIFY: u64 = 2;
-    /// `Manufacturer` characteristic IID.
     pub const MANUFACTURER: u64 = 3;
-    /// `Model` characteristic IID.
     pub const MODEL: u64 = 4;
-    /// `Name` characteristic IID.
     pub const NAME: u64 = 5;
-    /// `SerialNumber` characteristic IID.
     pub const SERIAL_NUMBER: u64 = 6;
-    /// `FirmwareRevision` characteristic IID.
     pub const FIRMWARE_REVISION: u64 = 7;
 
-    /// Stream slot 0 `CameraRTPStreamManagement` service IID.
     pub const SLOT0_SERVICE: u64 = 10;
-    /// Stream slot 0 `SupportedVideoStreamConfiguration` IID.
     pub const SLOT0_SUPPORTED_VIDEO: u64 = 11;
-    /// Stream slot 0 `SupportedAudioStreamConfiguration` IID.
     pub const SLOT0_SUPPORTED_AUDIO: u64 = 12;
-    /// Stream slot 0 `SupportedRTPConfiguration` IID.
     pub const SLOT0_SUPPORTED_RTP: u64 = 13;
-    /// Stream slot 0 `StreamingStatus` IID.
     pub const SLOT0_STREAMING_STATUS: u64 = 14;
-    /// Stream slot 0 `SetupEndpoints` IID.
     pub const SLOT0_SETUP_ENDPOINTS: u64 = 15;
-    /// Stream slot 0 `SelectedRTPStreamConfiguration` IID.
     pub const SLOT0_SELECTED_RTP: u64 = 16;
-    /// Stream slot 0 `Active` IID.
     pub const SLOT0_ACTIVE: u64 = 17;
 
-    /// Stream slot 1 `CameraRTPStreamManagement` service IID.
     pub const SLOT1_SERVICE: u64 = 20;
-    /// Stream slot 1 `SupportedVideoStreamConfiguration` IID.
     pub const SLOT1_SUPPORTED_VIDEO: u64 = 21;
-    /// Stream slot 1 `SupportedAudioStreamConfiguration` IID.
     pub const SLOT1_SUPPORTED_AUDIO: u64 = 22;
-    /// Stream slot 1 `SupportedRTPConfiguration` IID.
     pub const SLOT1_SUPPORTED_RTP: u64 = 23;
-    /// Stream slot 1 `StreamingStatus` IID.
     pub const SLOT1_STREAMING_STATUS: u64 = 24;
-    /// Stream slot 1 `SetupEndpoints` IID.
     pub const SLOT1_SETUP_ENDPOINTS: u64 = 25;
-    /// Stream slot 1 `SelectedRTPStreamConfiguration` IID.
     pub const SLOT1_SELECTED_RTP: u64 = 26;
-    /// Stream slot 1 `Active` IID.
     pub const SLOT1_ACTIVE: u64 = 27;
 
-    /// `Microphone` service IID.
     pub const MICROPHONE_SERVICE: u64 = 30;
-    /// `Microphone` `Mute` characteristic IID.
     pub const MICROPHONE_MUTE: u64 = 31;
 
-    /// `MotionSensor` service IID.
     pub const MOTION_SENSOR_SERVICE: u64 = 40;
-    /// `MotionSensor` `MotionDetected` characteristic IID.
     pub const MOTION_DETECTED: u64 = 41;
 
-    /// `CameraOperatingMode` service IID.
     pub const CAMERA_OPERATING_MODE_SERVICE: u64 = 50;
-    /// `EventSnapshotsActive` characteristic IID.
     pub const EVENT_SNAPSHOTS_ACTIVE: u64 = 51;
-    /// `HomeKitCameraActive` characteristic IID.
     pub const HOMEKIT_CAMERA_ACTIVE: u64 = 52;
-    /// `PeriodicSnapshotsActive` characteristic IID.
     pub const PERIODIC_SNAPSHOTS_ACTIVE: u64 = 53;
 }
 
 /// HAP characteristic status codes defined by HAP R2 Table 6-12.
 pub mod hap_status {
-    /// Request succeeded.
     pub const SUCCESS: i32 = 0;
-    /// Request denied due to insufficient privileges.
     pub const INSUFFICIENT_PRIVILEGES: i32 = -70401;
-    /// Unable to communicate with requested service.
     pub const UNABLE_TO_COMMUNICATE: i32 = -70402;
-    /// Resource is busy; retry later.
     pub const RESOURCE_BUSY: i32 = -70403;
-    /// Cannot write to a read-only characteristic.
     pub const READ_ONLY: i32 = -70404;
-    /// Cannot read from a write-only characteristic.
     pub const WRITE_ONLY: i32 = -70405;
-    /// Notification is not supported for this characteristic.
     pub const NOTIFICATION_NOT_SUPPORTED: i32 = -70406;
-    /// Out of resources to process request.
     pub const OUT_OF_RESOURCE: i32 = -70407;
-    /// Operation timed out.
     pub const OPERATION_TIMED_OUT: i32 = -70408;
-    /// Resource does not exist.
     pub const RESOURCE_DOES_NOT_EXIST: i32 = -70409;
-    /// Accessory received an invalid value in a write request.
     pub const INVALID_VALUE: i32 = -70410;
-    /// Insufficient authorization.
     pub const INSUFFICIENT_AUTHORIZATION: i32 = -70411;
 }
 
@@ -201,29 +133,21 @@ pub fn parse_hap_type(uuid: &str) -> Option<u32> {
     None
 }
 
-/// Common identity characteristics for a HAP accessory.
+/// Identity characteristics for `AccessoryInformation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessoryInformation {
-    /// Human-readable accessory name.
     pub name: String,
-    /// Manufacturer string.
     pub manufacturer: String,
-    /// Model string.
     pub model: String,
-    /// Stable serial number string.
     pub serial_number: String,
     /// Firmware revision string (`x.y.z`).
     pub firmware_revision: String,
 }
 
-/// One advertised H.264 resolution and frame rate entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoResolution {
-    /// Frame width in pixels.
     pub width: u16,
-    /// Frame height in pixels.
     pub height: u16,
-    /// Maximum frame rate in frames per second.
     pub frame_rate: u8,
 }
 
@@ -251,16 +175,14 @@ pub const DEFAULT_VIDEO_RESOLUTIONS: [VideoResolution; 4] = [
     },
 ];
 
-/// Configuration for one standalone KeepPeek HAP IP camera accessory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraAccessoryConfig {
-    /// Identity characteristics for `AccessoryInformation`.
     pub information: AccessoryInformation,
     /// Advertised H.264 resolutions (uses [`DEFAULT_VIDEO_RESOLUTIONS`] if empty).
     pub resolutions: Vec<VideoResolution>,
-    /// Whether Opus audio and the `Microphone` service are enabled.
+    /// Enables Opus audio and the `Microphone` service.
     pub audio_enabled: bool,
-    /// Whether the `MotionSensor` service is enabled.
+    /// Enables the `MotionSensor` service.
     pub motion_enabled: bool,
 }
 
@@ -268,11 +190,8 @@ pub struct CameraAccessoryConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StreamingStatus {
-    /// Stream slot is available for a controller.
     Available = 0,
-    /// Stream slot is currently active.
     InUse = 1,
-    /// Stream slot is unavailable.
     Unavailable = 2,
 }
 
@@ -297,15 +216,10 @@ pub struct AccessoryDatabase {
 impl AccessoryDatabase {
     /// Builds one standalone IP camera accessory database at HAP `aid = 1`.
     ///
-    /// Includes `AccessoryInformation`, two concurrent
-    /// `CameraRTPStreamManagement` slots (IIDs `10..=17` and `20..=27`),
-    /// optional `Microphone` (`30..=31`), optional `MotionSensor` (`40..=41`),
-    /// and `CameraOperatingMode` (`50..=53`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ModelError`] if any configured resolution has zero width,
-    /// height, or frame rate, or if identity fields are empty.
+    /// Adds `AccessoryInformation`, two `CameraRTPStreamManagement` slots (`10..=17`, `20..=27`),
+    /// optional `Microphone` (`30..=31`), optional `MotionSensor` (`40..=41`), and
+    /// `CameraOperatingMode` (`50..=53`).
+    /// Rejects empty identity fields or resolutions with a zero dimension or frame rate.
     pub fn standalone_camera(config: &CameraAccessoryConfig) -> Result<Self, ModelError> {
         validate_camera_config(config)?;
         let resolutions = if config.resolutions.is_empty() {
@@ -335,33 +249,20 @@ impl AccessoryDatabase {
         })
     }
 
-    /// Returns the number of accessories in the database.
     pub const fn len(&self) -> usize {
         self.accessories.len()
     }
 
-    /// Returns whether the database contains no accessories.
     pub const fn is_empty(&self) -> bool {
         self.accessories.is_empty()
     }
 
     /// Encodes the `GET /accessories` JSON response body.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ModelError::Serialize`] if JSON serialization fails.
     pub fn to_json(&self) -> Result<Vec<u8>, ModelError> {
         serde_json::to_vec(self).map_err(|_| ModelError::Serialize)
     }
 
-    /// Computes a deterministic lowercase hex SHA-256 fingerprint of the database.
-    ///
-    /// Callers compare this fingerprint across restarts to decide whether to
-    /// increment the Bonjour `c#` configuration number.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ModelError::Serialize`] if canonical JSON serialization fails.
+    /// Computes a deterministic lowercase hex SHA-256 fingerprint for tracking Bonjour `c#` updates.
     pub fn fingerprint(&self) -> Result<String, ModelError> {
         let json = self.to_json()?;
         let digest = Sha256::digest(&json);
@@ -388,12 +289,7 @@ pub struct CharacteristicsQuery {
     pub ev: bool,
 }
 
-/// Parses a HAP `GET /characteristics?id=1.11,1.14&...` request target.
-///
-/// # Errors
-///
-/// Returns [`ModelError::InvalidQuery`] if `id` is missing, empty, exceeds 64
-/// entries, or contains malformed `aid.iid` pairs.
+/// Parses a HAP `GET /characteristics?id=1.11,1.14&...` target (1 to 64 `aid.iid` entries).
 pub fn parse_characteristics_query(target: &str) -> Result<CharacteristicsQuery, ModelError> {
     const MAX_QUERY_IDS: usize = 64;
     let query = target.split_once('?').map_or("", |(_, q)| q);
@@ -441,56 +337,43 @@ pub fn parse_characteristics_query(target: &str) -> Result<CharacteristicsQuery,
     })
 }
 
-/// Incoming `PUT /characteristics` JSON payload.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CharacteristicWriteRequest {
-    /// Characteristic updates requested by the controller.
     pub characteristics: Vec<CharacteristicWriteItem>,
 }
 
-/// One characteristic update inside `PUT /characteristics`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CharacteristicWriteItem {
-    /// Target accessory ID.
     pub aid: u64,
-    /// Target characteristic instance ID.
     pub iid: u64,
-    /// Optional new value to write.
     pub value: Option<serde_json::Value>,
-    /// Optional event notification subscription toggle.
+    /// Event notification subscription toggle.
     pub ev: Option<bool>,
-    /// Optional write-response request flag (`r: true`).
+    /// Write-response request flag (`r: true`).
     pub r: Option<bool>,
 }
 
-/// Outcome of processing one characteristic item in `PUT /characteristics`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CharacteristicWriteResult {
-    /// Target accessory ID.
     pub aid: u64,
-    /// Target characteristic instance ID.
     pub iid: u64,
     /// HAP status code (`0` on success).
     pub status: i32,
-    /// Optional write-response value when controller set `r: true`.
+    /// Write-response value when controller set `r: true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
 }
 
-/// One characteristic item returned by `GET /characteristics` or `EVENT/1.0`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CharacteristicReadItem {
-    /// Target accessory ID.
     pub aid: u64,
-    /// Target characteristic instance ID.
     pub iid: u64,
-    /// Characteristic value when readable and successful.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
-    /// Optional HAP status code (included in `207 Multi-Status` responses).
+    /// HAP status code included in `207 Multi-Status` responses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<i32>,
-    /// Optional event subscription status (`ev=1` query).
+    /// Event subscription status for `ev=1` queries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ev: Option<bool>,
 }
@@ -500,16 +383,10 @@ struct CharacteristicList<'a, T: Serialize> {
     characteristics: &'a [T],
 }
 
-/// Encodes a `PUT /characteristics` response, choosing `204 No Content` or
-/// `207 Multi-Status` per HAP R2 sections 6.7.2.3 and 6.7.2.4.
+/// Encodes a `PUT /characteristics` response per HAP R2 sections 6.7.2.3 and 6.7.2.4.
 ///
-/// Returns `(Status::NoContent, None)` when every write succeeded with
-/// `status == 0` and no write-response value is present. Otherwise returns
-/// `(Status::MultiStatus, Some(json_body))`.
-///
-/// # Errors
-///
-/// Returns [`ModelError::Serialize`] if JSON serialization fails.
+/// Returns `(Status::NoContent, None)` when every item has `status == 0` and no response value.
+/// Otherwise returns `(Status::MultiStatus, Some(json_body))`.
 pub fn encode_write_response(
     results: &[CharacteristicWriteResult],
 ) -> Result<(Status, Option<Vec<u8>>), ModelError> {
@@ -526,12 +403,7 @@ pub fn encode_write_response(
     Ok((Status::MultiStatus, Some(body)))
 }
 
-/// Encodes a `GET /characteristics` response, choosing `200 OK` or
-/// `207 Multi-Status` when any item carries a non-zero HAP status.
-///
-/// # Errors
-///
-/// Returns [`ModelError::Serialize`] if JSON serialization fails.
+/// Encodes a `GET /characteristics` response as `200 OK`, or `207 Multi-Status` on non-zero status.
 pub fn encode_read_response(
     items: &[CharacteristicReadItem],
 ) -> Result<(Status, Vec<u8>), ModelError> {
@@ -551,10 +423,6 @@ pub fn encode_read_response(
 }
 
 /// Encodes one HAP characteristic change notification JSON body for `EVENT/1.0`.
-///
-/// # Errors
-///
-/// Returns [`ModelError::Serialize`] if JSON serialization fails.
 pub fn encode_event_body(
     aid: u64,
     iid: u64,
@@ -640,16 +508,11 @@ impl Serialize for CharacteristicValue {
     }
 }
 
-/// Accessory database validation, query parsing, or serialization failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {
-    /// An identity string in `AccessoryInformation` was empty.
     EmptyIdentityField(&'static str),
-    /// A configured video resolution had zero width, height, or frame rate.
     InvalidResolution,
-    /// A `GET /characteristics` query string was malformed.
     InvalidQuery,
-    /// JSON serialization failed.
     Serialize,
 }
 

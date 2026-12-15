@@ -745,7 +745,7 @@ fn full_hap_lifecycle_pairing_events_snapshots_restart_pairings_and_factory_rese
     assert!(revealed.setup_uri.starts_with("X-HM://"));
     assert!(revealed.qr_svg.starts_with("<svg "));
 
-    // Unverified access to /accessories must be rejected with 470.
+    // Reject unverified access to /accessories with 470.
     let mut unverified = ControllerTransport::connect(port);
     let unauth = unverified
         .send_request("GET", "/accessories", None, &[])
@@ -898,7 +898,7 @@ fn full_hap_lifecycle_pairing_events_snapshots_restart_pairings_and_factory_rese
     let list_tlv = Tlv8Map::parse_bounded(&list_resp.body, 2048, 32).unwrap();
     assert_eq!(list_tlv.split_delimited().len(), 2);
 
-    // C2 connects via Pair Verify; non-admin /pairings list is rejected with ERROR_AUTHENTICATION.
+    // C2 connects via Pair Verify. Non-admin /pairings list returns ERROR_AUTHENTICATION.
     let mut c2 = ControllerTransport::connect(port);
     c2.pair_verify(c2_id, &c2_seed, [0x52_u8; 32]).unwrap();
     let c2_list_resp = c2
@@ -912,7 +912,7 @@ fn full_hap_lifecycle_pairing_events_snapshots_restart_pairings_and_factory_rese
     let c2_list_tlv = Tlv8Map::parse_bounded(&c2_list_resp.body, 512, 16).unwrap();
     assert_eq!(c2_list_tlv.get_u8(TLV_ERROR).unwrap(), Some(0x02));
 
-    // Admin removes C2 -> C2's active TCP connection is terminated immediately.
+    // Removing C2 disconnects C2's active TCP session immediately.
     let rem_c2 = encode_pairings_remove(c2_id);
     let rem_resp = c1
         .send_request(

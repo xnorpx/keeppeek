@@ -1,11 +1,10 @@
 //! Cross-platform child process lifecycle management and OS cleanup guards.
 //!
-//! On Windows, every spawned child is assigned to a Win32 Job Object with
-//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so children cannot outlive the parent
-//! supervisor, and transient Defender/linker sharing violations are retried
-//! with a strict bound before counting as a probation boot failure. On Unix,
-//! each child runs in its own process group so graceful `SIGTERM` and forced
-//! `SIGKILL` signals cover the entire child subtree.
+//! On Windows, assigns each child to a Win32 Job Object with
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so children exit with the supervisor.
+//! Retries transient Defender or linker sharing violations within a strict bound before counting a
+//! probation boot failure.
+//! On Unix, runs each child in its own process group so `SIGTERM` and `SIGKILL` cover the subtree.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -151,11 +150,6 @@ pub struct ManagedChild {
 
 impl ManagedChild {
     /// Spawns a child process under OS lifecycle guards and returns a [`ManagedChild`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProcessError`] when creating runtime directories, spawning the
-    /// executable, or attaching OS cleanup guards fails.
     pub fn spawn(spec: &ChildSpawnSpec) -> Result<Self, ProcessError> {
         create_private_dir_all(&spec.runtime_dir).map_err(|source| ProcessError::Spawn {
             path: spec.runtime_dir.clone(),
@@ -205,11 +199,7 @@ impl ManagedChild {
         self.pid
     }
 
-    /// Checks whether the child has exited without blocking.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProcessError::Wait`] if querying OS child status fails.
+    /// Checks whether the child exited without blocking.
     pub fn try_wait(&mut self) -> Result<Option<ChildExitStatus>, ProcessError> {
         if let Some(status) = self.last_status {
             return Ok(Some(status));
@@ -234,9 +224,9 @@ impl ManagedChild {
 
     /// Requests graceful shutdown and forces termination if `stop_grace_ms` expires.
     ///
-    /// Writes the stop sentinel file first so KeepPeek finalizes recordings cleanly.
-    /// On Unix, sends `SIGTERM` to the leader PID after half the grace window if it
-    /// has not exited yet, then escalates to process-group `SIGKILL` at the deadline.
+    /// Writes the stop sentinel file first so KeepPeek finalizes recordings.
+    /// On Unix, sends `SIGTERM` to the leader PID at half the grace window, then process-group
+    /// `SIGKILL` at the deadline.
     pub fn stop_and_wait(&mut self, stop_grace_ms: u64) -> ChildExitStatus {
         if let Some(status) = self.last_status {
             self.cleanup_after_exit();

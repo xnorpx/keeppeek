@@ -23,7 +23,6 @@ repo_dir=$(
         pwd
 )
 
-# Start in the repository root for Rust/Formatting checks
 cd "$repo_dir"
 
 if [ -n "${KEEPPEEK_PYTHON:-}" ]; then

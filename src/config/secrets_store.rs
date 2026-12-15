@@ -1,9 +1,8 @@
 //! Atomic storage helpers for KeepPeek `secrets.toml` files.
 //!
-//! This module validates secret key names and values, reads and mutates
-//! `secrets.toml` under a shared lock, zeroizes temporary secret buffers, and
-//! writes files atomically with owner-only permissions (`0600` on Unix and a
-//! protected owner-only DACL on Windows).
+//! Validates secret keys and values, reads and updates `secrets.toml` under a shared lock, and
+//! zeroizes temporary secret buffers. Writes files atomically with owner-only permissions
+//! (`0600` on Unix and a protected owner-only DACL on Windows).
 
 use super::{DEFAULT_SECRETS_TEMPLATE, Secrets};
 use anyhow::Context as _;
@@ -26,7 +25,7 @@ pub const SECRET_ENTRIES_MAX: usize = 1_024;
 /// Maximum size in bytes read from an existing `secrets.toml` file.
 pub const SECRETS_FILE_BYTES_MAX: u64 = 1024 * 1024;
 
-/// File metadata snapshot used to detect on-disk `secrets.toml` updates.
+/// File metadata snapshot for detecting on-disk `secrets.toml` updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecretsFileFingerprint {
     /// File length in bytes.
@@ -93,8 +92,8 @@ pub fn validate_secret_value(value: &str) -> anyhow::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error when `key` or `value` is invalid, the entry cap is
-/// exceeded, the existing file cannot be parsed, or the atomic write fails.
+/// Returns an error on invalid `key` or `value`, entry cap overflow, corrupt existing TOML, or
+/// atomic write failure.
 pub fn set_secret_entry(secrets_path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
     set_secret_entry_with_lock(secrets_path, shared_config_lock(), key, value)
 }
@@ -103,8 +102,8 @@ pub fn set_secret_entry(secrets_path: &Path, key: &str, value: &str) -> anyhow::
 ///
 /// # Errors
 ///
-/// Returns an error when `key` or `value` is invalid, the entry cap is
-/// exceeded, the existing file cannot be parsed, or the atomic write fails.
+/// Returns an error on invalid `key` or `value`, entry cap overflow, corrupt existing TOML, or
+/// atomic write failure.
 pub fn set_secret_entry_with_lock(
     secrets_path: &Path,
     config_lock: &Mutex<()>,
@@ -126,7 +125,7 @@ pub fn set_secret_entry_with_lock(
 ///
 /// # Errors
 ///
-/// Returns an error when `secrets_path` exists and cannot be read or parsed.
+/// Returns an error when `secrets_path` exists and fails to read or parse.
 pub fn list_secret_keys(secrets_path: &Path) -> anyhow::Result<Vec<String>> {
     list_secret_keys_with_lock(secrets_path, shared_config_lock())
 }
@@ -135,7 +134,7 @@ pub fn list_secret_keys(secrets_path: &Path) -> anyhow::Result<Vec<String>> {
 ///
 /// # Errors
 ///
-/// Returns an error when `secrets_path` exists and cannot be read or parsed.
+/// Returns an error when `secrets_path` exists and fails to read or parse.
 pub fn list_secret_keys_with_lock(
     secrets_path: &Path,
     config_lock: &Mutex<()>,
@@ -147,26 +146,24 @@ pub fn list_secret_keys_with_lock(
 
 /// Removes `key` from `secrets_path` atomically under the shared lock.
 ///
-/// Returns `Ok(true)` when the key existed and was removed, or `Ok(false)` when
-/// the key or file did not exist.
+/// Returns `Ok(true)` when this call removed an existing key, or `Ok(false)` when the key or
+/// file did not exist.
 ///
 /// # Errors
 ///
-/// Returns an error when `key` is invalid, the existing file cannot be parsed,
-/// or the atomic write fails.
+/// Returns an error on invalid `key`, corrupt existing TOML, or atomic write failure.
 pub fn remove_secret_entry(secrets_path: &Path, key: &str) -> anyhow::Result<bool> {
     remove_secret_entry_with_lock(secrets_path, shared_config_lock(), key)
 }
 
 /// Removes `key` from `secrets_path` atomically under `config_lock`.
 ///
-/// Returns `Ok(true)` when the key existed and was removed, or `Ok(false)` when
-/// the key or file did not exist.
+/// Returns `Ok(true)` when this call removed an existing key, or `Ok(false)` when the key or
+/// file did not exist.
 ///
 /// # Errors
 ///
-/// Returns an error when `key` is invalid, the existing file cannot be parsed,
-/// or the atomic write fails.
+/// Returns an error on invalid `key`, corrupt existing TOML, or atomic write failure.
 pub fn remove_secret_entry_with_lock(
     secrets_path: &Path,
     config_lock: &Mutex<()>,
@@ -377,8 +374,8 @@ fn temporary_secrets_path(parent: &Path, target: &Path) -> PathBuf {
 }
 
 fn write_and_sync_temp_file(temp_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // Reuse backup's owner-only file creator so Unix 0600 and Windows protected
-    // DACLs are applied before any secret bytes touch disk.
+    // Reuse backup's owner-only file creator so Unix 0600 and Windows protected DACLs apply
+    // before any secret bytes touch disk.
     let mut file = crate::backup::create_private_file(temp_path)?;
     #[cfg(unix)]
     {

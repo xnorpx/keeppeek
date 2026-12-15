@@ -480,8 +480,8 @@ pub struct TapoTlsPolicy;
 impl TapoTlsPolicy {
     /// Resolves `tls_mode` and `tls_sha256` into a [`TlsPolicy`].
     ///
-    /// Defaults to [`TlsPolicy::Strict`] unless a 64-hex pin is provided or
-    /// [`TapoTlsMode::InsecureLocal`] is selected explicitly.
+    /// Defaults to [`TlsPolicy::Strict`] unless the caller provides a 64-hex pin or selects
+    /// [`TapoTlsMode::InsecureLocal`].
     ///
     /// # Errors
     /// Rejects malformed pins, `pinned_sha256` without a pin, or `strict` combined with a pin.
@@ -596,7 +596,7 @@ impl TapoControlPool {
             .len()
     }
 
-    /// Returns true when no physical device clients are cached.
+    /// Returns `true` when the pool caches no physical device clients.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0

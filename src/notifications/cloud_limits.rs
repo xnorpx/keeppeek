@@ -1,7 +1,7 @@
 //! Non-configurable safety limits, GCRA pacing, exact rolling windows, and retry math.
 //!
 //! User rule cooldowns may be stricter than these bounds, but cannot raise them.
-//! All clock inputs are clamped against a monotonic floor so clock rollback cannot
+//! Every method clamps clock inputs to a monotonic floor so clock rollback cannot
 //! replenish capacity or extend intent lifetimes.
 
 use std::collections::VecDeque;
@@ -196,10 +196,10 @@ impl LocalPacingState {
         }
     }
 
-    /// Evaluates whether a production outbound attempt is allowed right now.
+    /// Reports whether local pacing permits a production outbound attempt now.
     ///
-    /// When `is_retry` is true, 30-second inter-intent spacing is not re-applied because the
-    /// same intent is already active; GCRA, service `Retry-After`, and hourly/daily caps apply.
+    /// Retries skip 30-second inter-intent spacing because the same intent stays active.
+    /// GCRA, service `Retry-After`, and hourly/daily caps still apply.
     pub fn check_production_attempt(&mut self, raw_now_ms: i64, is_retry: bool) -> PaceDecision {
         let now_ms = self.clamp_now(raw_now_ms);
         if let Some(until_ms) = self.service_retry_after_until_ms
@@ -473,7 +473,7 @@ pub fn parse_retry_after_ms(header_value: &str) -> Option<u64> {
 
 /// Computes the next retry timestamp using bounded full jitter or `Retry-After`.
 ///
-/// Returns `None` when the three-attempt ceiling or five-minute TTL would be exceeded.
+/// Returns `None` when the next retry exceeds the three-attempt ceiling or five-minute TTL.
 pub fn compute_next_retry_at_ms(
     now_ms: i64,
     attempt_ordinal: u32,

@@ -1,22 +1,16 @@
-//! Streaming and snapshot command builders and types.
-//!
-//! Provides XML body construction for stream start/stop and snapshot requests.
+//! XML builders and headers for stream start, stream stop, and snapshot requests.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 
-/// Stream type selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamType {
-    /// Main stream (high quality).
     Main,
-    /// Sub stream (lower quality).
     Sub,
-    /// External / third stream.
     Extern,
 }
 
 impl StreamType {
-    /// Wire name used in XML `<streamType>` elements.
+    /// Returns the XML `<streamType>` wire name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Main => "mainStream",
@@ -25,7 +19,7 @@ impl StreamType {
         }
     }
 
-    /// Decode stream type from Baichuan stream header wire id.
+    /// Decodes a stream type from its Baichuan header wire ID.
     pub const fn from_wire_id(id: u8) -> Option<Self> {
         match id {
             0 => Some(Self::Main),
@@ -36,18 +30,15 @@ impl StreamType {
     }
 }
 
-/// High-level stream subscription request (channel + stream type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSubscription {
     pub channel: u8,
     pub stream_type: StreamType,
-    /// Expected resolution — used for auto-learn disambiguation when
-    /// the camera doesn't differentiate streams in the BC header.
+    /// Expected frame width for disambiguating streams when the camera omits stream IDs in headers.
     pub expected_width: u32,
     pub expected_height: u32,
 }
 
-/// Parameters for a stream start request.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamRequest {
     pub channel: u8,
@@ -55,30 +46,18 @@ pub struct StreamRequest {
     pub stream_type: StreamType,
 }
 
-/// Parameters for a stream stop request.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamStop {
     pub channel: u8,
     pub handle: u32,
 }
 
-/// Parameters for a snapshot request.
 #[derive(Debug, Clone, Copy)]
 pub struct SnapshotRequest {
     pub channel: u8,
 }
 
-/// Build a stream start request XML body (msg_id 3).
-///
-/// ```xml
-/// <body>
-///   <Preview version="1.1">
-///     <channelId>0</channelId>
-///     <handle>0</handle>
-///     <streamType>mainStream</streamType>
-///   </Preview>
-/// </body>
-/// ```
+/// Writes a `<Preview>` stream start XML body (command 3) into `buf`.
 pub fn build_stream_request(req: &StreamRequest, buf: &mut [u8]) -> Result<usize, BcError> {
     xml::build_xml(buf, |b| {
         b.start_versioned("Preview", "1.1");
@@ -89,16 +68,7 @@ pub fn build_stream_request(req: &StreamRequest, buf: &mut [u8]) -> Result<usize
     })
 }
 
-/// Build a stream stop request XML body (msg_id 4).
-///
-/// ```xml
-/// <body>
-///   <Preview version="1.1">
-///     <channelId>0</channelId>
-///     <handle>0</handle>
-///   </Preview>
-/// </body>
-/// ```
+/// Writes a `<Preview>` stream stop XML body (command 4) into `buf`.
 pub fn build_stream_stop(stop: &StreamStop, buf: &mut [u8]) -> Result<usize, BcError> {
     xml::build_xml(buf, |b| {
         b.start_versioned("Preview", "1.1");
@@ -108,19 +78,7 @@ pub fn build_stream_stop(stop: &StreamStop, buf: &mut [u8]) -> Result<usize, BcE
     })
 }
 
-/// Build a snapshot request XML body (msg_id 109).
-///
-/// ```xml
-/// <body>
-///   <Snap version="1.1">
-///     <channelId>0</channelId>
-///     <logicChannel>0</logicChannel>
-///     <time>0</time>
-///     <fullFrame>0</fullFrame>
-///     <streamType>main</streamType>
-///   </Snap>
-/// </body>
-/// ```
+/// Writes a `<Snap>` snapshot request XML body (command 109) into `buf`.
 pub fn build_snapshot_request(req: &SnapshotRequest, buf: &mut [u8]) -> Result<usize, BcError> {
     xml::build_xml(buf, |b| {
         b.start_versioned("Snap", "1.1");
@@ -133,11 +91,9 @@ pub fn build_snapshot_request(req: &SnapshotRequest, buf: &mut [u8]) -> Result<u
     })
 }
 
-/// Build the header for a stream start request (modern XML, extended).
+/// Builds an extended modern header for a stream start request.
 ///
-/// Packs `channel`, `stream_type` and `msg_num` into `encryption_offset`
-/// (bytes 12-15) following the Baichuan convention:
-///   byte 12 = channel_id, byte 13 = stream_type, bytes 14-15 = msg_num.
+/// Packs `channel`, `stream_type`, and `msg_num` into `encryption_offset` bytes 12..16.
 pub const fn stream_request_header(
     body_len: usize,
     channel: u8,
@@ -160,7 +116,7 @@ pub const fn stream_request_header(
     }
 }
 
-/// Build the header for a stream stop request (modern XML, extended).
+/// Builds an extended modern header for a stream stop request.
 pub const fn stream_stop_header(body_len: usize) -> PacketHeader {
     PacketHeader {
         msg_id: crate::COMMAND_PREVIEW_STOP,
@@ -171,7 +127,7 @@ pub const fn stream_stop_header(body_len: usize) -> PacketHeader {
     }
 }
 
-/// Build the header for a snapshot request (modern XML, extended).
+/// Builds an extended modern header for a snapshot request.
 pub const fn snapshot_request_header(body_len: usize) -> PacketHeader {
     PacketHeader {
         msg_id: crate::COMMAND_SNAP,
@@ -238,7 +194,6 @@ mod tests {
         assert!(xml_str.contains("version=\"1.1\""));
         assert!(xml_str.contains("<channelId>0</channelId>"));
         assert!(xml_str.contains("<handle>0</handle>"));
-        // Should NOT contain streamType
         assert!(!xml_str.contains("streamType"));
     }
 
@@ -264,7 +219,6 @@ mod tests {
         assert!(hdr.is_modern());
         assert!(hdr.is_extended());
         assert!(!hdr.is_binary());
-        // channel=0, stream_type=0 (Main), msg_num=42
         assert_eq!(hdr.encryption_offset, 42 << 16);
     }
 

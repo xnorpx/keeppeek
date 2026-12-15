@@ -1,7 +1,4 @@
-//! Recording, storage & playback commands.
-//!
-//! Provides builders and parsers for recording search, file open/read/close,
-//! recording config, schedule, HDD info, thumbnails, and calendar queries.
+//! Recording search, storage, playback, and calendar commands.
 
 use crate::{error::BcError, header::PacketHeader, magic::*, xml};
 use arrayvec::ArrayString;
@@ -9,7 +6,7 @@ use arrayvec::ArrayString;
 const FILENAME_CAP: usize = 128;
 const TYPE_CAP: usize = 32;
 
-/// Recording date/time (no timezone).
+/// Wall-clock recording timestamp without timezone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecDateTime {
     pub year: u32,
@@ -20,7 +17,6 @@ pub struct RecDateTime {
     pub second: u32,
 }
 
-/// A single recording entry from a search result.
 #[derive(Debug, Clone)]
 pub struct RecordingEntry {
     pub start: RecDateTime,
@@ -29,17 +25,15 @@ pub struct RecordingEntry {
     pub record_type: ArrayString<TYPE_CAP>,
 }
 
-/// Recording calendar (which days in a month have recordings).
 #[derive(Debug, Clone, Copy)]
 pub struct RecordingCalendar {
     pub channel: u8,
     pub year: u32,
     pub month: u32,
-    /// Bitmask: bit 0 = day 1, bit 30 = day 31.
+    /// Day bitmask where bit 0 is day 1 and bit 30 is day 31.
     pub day_mask: u32,
 }
 
-/// Recording configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct RecordCfgData {
     pub channel: u8,
@@ -47,14 +41,12 @@ pub struct RecordCfgData {
     pub post_record_time: u32,
 }
 
-/// Recording schedule configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct RecordScheduleData {
     pub channel: u8,
     pub enabled: bool,
 }
 
-/// HDD information.
 #[derive(Debug, Clone, Copy)]
 pub struct HddInfoData {
     pub id: u32,
@@ -62,67 +54,59 @@ pub struct HddInfoData {
     pub free_space: u64,
 }
 
-/// Recording command (client → camera).
 #[derive(Debug, Clone)]
 pub enum RecordingCommand {
-    /// Search recordings by date range (ID 272).
     SearchRecording {
         channel: u8,
         start: RecDateTime,
         end: RecDateTime,
     },
-    /// Search recordings by month (ID 273).
-    SearchRecordingMonth { channel: u8, year: u32, month: u32 },
-    /// Get recording calendar (ID 274).
-    GetRecordingCalendar { channel: u8, year: u32, month: u32 },
-    /// Open a file for playback (ID 5).
+    SearchRecordingMonth {
+        channel: u8,
+        year: u32,
+        month: u32,
+    },
+    GetRecordingCalendar {
+        channel: u8,
+        year: u32,
+        month: u32,
+    },
     FileOpen {
         channel: u8,
         filename: ArrayString<FILENAME_CAP>,
     },
-    /// Read file data (ID 6).
-    FileRead { handle: u32 },
-    /// Close file (ID 7).
-    FileClose { handle: u32 },
-    /// Read recording config (ID 54).
-    GetRecordCfg { channel: u8 },
-    /// Write recording config (ID 55).
+    FileRead {
+        handle: u32,
+    },
+    FileClose {
+        handle: u32,
+    },
+    GetRecordCfg {
+        channel: u8,
+    },
     SetRecordCfg(RecordCfgData),
-    /// Read recording schedule (ID 81).
-    GetRecordSchedule { channel: u8 },
-    /// Write recording schedule (ID 82).
+    GetRecordSchedule {
+        channel: u8,
+    },
     SetRecordSchedule(RecordScheduleData),
-    /// Get HDD info list (ID 102).
     GetHddInfoList,
-    /// Get thumbnail for a recording (ID 298).
     GetThumbnail {
         channel: u8,
         filename: ArrayString<FILENAME_CAP>,
     },
 }
 
-/// Recording event (camera → client).
 #[derive(Debug, Clone)]
 pub enum RecordingEvent {
-    /// Search result (ID 272).
     SearchResult(Vec<RecordingEntry>),
-    /// Month search result (ID 273).
     MonthSearchResult(Vec<RecordingEntry>),
-    /// Calendar day bitmask (ID 274).
     Calendar(RecordingCalendar),
-    /// File opened with handle and size (ID 5).
     FileOpened { handle: u32, size: u64 },
-    /// File closed (ID 7).
     FileClosed,
-    /// Recording config response (ID 54).
     RecordCfg(RecordCfgData),
-    /// Recording config written ack (ID 55).
     RecordCfgAck,
-    /// Recording schedule response (ID 81).
     RecordSchedule(RecordScheduleData),
-    /// Recording schedule written ack (ID 82).
     RecordScheduleAck,
-    /// HDD info list (ID 102).
     HddInfoList(Vec<HddInfoData>),
 }
 
@@ -140,7 +124,6 @@ pub enum RecordingResponseKind {
     HddInfoList,
 }
 
-/// Classify an incoming msg_id as a recording response.
 pub const fn classify_response(msg_id: u32) -> Option<RecordingResponseKind> {
     match msg_id {
         crate::COMMAND_RECORDING_SEARCH => Some(RecordingResponseKind::SearchRecording),
@@ -421,7 +404,7 @@ fn parse_recording_entries(body: &[u8]) -> Result<Vec<RecordingEntry>, BcError> 
     };
     let mut seen_filename = false;
 
-    // Track nesting to distinguish startTime/endTime child elements
+    // Track whether child date tags belong to `<startTime>` or `<endTime>`.
     #[derive(PartialEq)]
     enum Section {
         None,
@@ -896,9 +879,7 @@ mod tests {
                 assert_eq!(cal.channel, 0);
                 assert_eq!(cal.year, 2024);
                 assert_eq!(cal.month, 3);
-                // bit 0 = day 1 should be set
                 assert!(cal.day_mask & 1 != 0);
-                // day 31 = bit 30
                 assert!(cal.day_mask & (1 << 30) != 0);
             }
             _ => panic!("wrong event"),
@@ -1021,11 +1002,6 @@ mod tests {
 
     #[test]
     fn calendar_day_bitmask_specific_days() {
-        // Verify specific day bits: days 1, 5, 15, 31
-        // day 1 = bit 0 = 1
-        // day 5 = bit 4 = 16
-        // day 15 = bit 14 = 16384
-        // day 31 = bit 30 = 1073741824
         let mask: u32 = (1 << 0) | (1 << 4) | (1 << 14) | (1 << 30);
         let xml_str = format!(
             "<body>\

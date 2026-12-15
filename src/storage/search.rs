@@ -317,7 +317,7 @@ pub struct EventSearchHit {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-/// One metadata page; `next_page_token` can be applied to the next query.
+/// One metadata page. Pass `next_page_token` to request the following page.
 pub struct EventSearchPage {
     pub hits: Vec<EventSearchHit>,
     pub next_page_token: Option<String>,

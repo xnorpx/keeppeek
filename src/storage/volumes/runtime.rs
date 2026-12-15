@@ -437,7 +437,7 @@ impl Manager {
             .conflicts(&job.object.id, &path.to_string_lossy())?)
     }
 
-    /// Opens and binds qualified roots; an unavailable root is isolated from placement.
+    /// Opens and binds qualified roots, isolating any unavailable root from placement.
     ///
     /// # Errors
     /// Rejects invalid configuration. Individual root failures leave that root offline.
@@ -515,7 +515,7 @@ impl Manager {
         Ok(())
     }
 
-    /// Reserves one configured destination; only an unmatched rule returns `None`.
+    /// Reserves one configured destination. Returns `None` only when no rule matches.
     ///
     /// # Errors
     /// Rejects unavailable configured policies, invalid objects, or refused admission.
@@ -721,7 +721,7 @@ impl Inner {
                     ),
                     Err(_) => (VolumeHealth::Offline, 0),
                 };
-                // Total capacity is unavailable; this probe reports only caller-available bytes.
+                // Total capacity is unavailable. This probe reports only caller-available bytes.
                 Ok(VolumeObservation {
                     id: volume.id.clone(),
                     health,
@@ -754,10 +754,10 @@ impl Reservation {
         &self.path
     }
 
-    /// Creates the exclusively owned file after its reservation has committed.
+    /// Creates the exclusively owned file after its reservation commits.
     ///
     /// # Errors
-    /// Rejects changed roots or conflicting leaves; ownership remains reserved on failure.
+    /// Rejects changed roots or conflicting leaves. Ownership stays reserved on failure.
     pub fn open(self) -> anyhow::Result<ReservedFile> {
         let file = self
             .inner
@@ -769,8 +769,8 @@ impl Reservation {
                 reservation, file, ..
             } = writer;
             drop(file);
-            // Clean up the newly created 0-byte leaf while the writer MoveLease stays alive so
-            // failed Materialize checkpoints do not orphan empty leaves for recovery to trip over.
+            // Remove the new 0-byte leaf while the writer MoveLease stays alive so failed
+            // Materialize checkpoints never leave empty leaves for recovery.
             if let Ok(root) = reservation.inner.writable_root(reservation.index)
                 && let Err(cleanup) = root.reclaim_empty_or_confirm_absent(&reservation.key)
             {

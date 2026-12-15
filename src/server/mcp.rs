@@ -1,8 +1,7 @@
 //! Embedded Streamable HTTP MCP route and core KeepPeek MCP tools.
 //!
-//! `POST /mcp` is disabled by default and returns `404` unless `[mcp].enabled`
-//! is `true`. Every request passes through Host/Origin checks, KeepPeek access
-//! control, bounded request/response budgets, RAII concurrency limits, and
+//! `POST /mcp` returns `404` by default unless `[mcp].enabled` is `true`. Every request passes
+//! through Host/Origin checks, access control, bounded budgets, RAII concurrency limits, and
 //! serialization-layer secret redaction.
 
 use super::{
@@ -3947,7 +3946,7 @@ display_name = "Front Door"
                 1_000,
             )
             .unwrap();
-        // Allowlisted Origin without Bearer token must be rejected even from loopback.
+        // Reject loopback requests that send an allowlisted Origin without a Bearer token.
         let allowlisted_unauth = mcp_post_request(
             &json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
             vec![("Origin".into(), "http://127.0.0.1:8081".into())],
@@ -4800,7 +4799,6 @@ display_name = "Front Door"
                 .unwrap()
                 .to_owned();
 
-        // Plaintext credentials and raw RTSP passwords must be rejected.
         for bad_args in [
             json!({
                 "action": "upsert",
@@ -5022,7 +5020,6 @@ display_name = "Front Door"
         );
         assert_eq!(restart_denied["error"]["code"], ERROR_FORBIDDEN);
 
-        // Overly long tracing filter > 512 bytes is rejected.
         let bad_limit = call_mcp_tool(
             &state,
             &router_tx,
@@ -5701,7 +5698,7 @@ display_name = "Front Door"
             "default-src 'none'"
         ));
 
-        // Origin: null (e.g. from no-referrer / sandboxed iframe) must still be rejected.
+        // Reject `Origin: null` from sandboxed iframes or no-referrer requests.
         let null_origin = Request::fake_http_from(
             "127.0.0.1:50000".parse().unwrap(),
             "POST",
@@ -5775,7 +5772,6 @@ display_name = "Front Door"
         assert!(successes[0].contains("NEW_CAM_PASS"));
         assert!(!successes[0].contains(secret_sentinel));
 
-        // Status is completed with zero secret values.
         let done_status = super::super::handle_request(
             &mcp_post_request(
                 &json!({
@@ -5808,7 +5804,6 @@ display_name = "Front Door"
             json!(["NEW_CAM_PASS", "NEW_CAM_USER"])
         );
 
-        // Replay must be rejected immediately.
         let replay = Request::fake_http_from(
             "127.0.0.1:50000".parse().unwrap(),
             "POST",
@@ -6083,7 +6078,6 @@ display_name = "Front Door"
             "BENCH-432-SENTINEL-887766",
         );
 
-        // 1. Measure >= 30 search_camera_catalog calls.
         let mut catalog_us = Vec::with_capacity(40);
         for iter in 0..40 {
             let query = if iter % 2 == 0 {
@@ -6122,7 +6116,6 @@ display_name = "Front Door"
         let catalog_p50_ms = catalog_us[catalog_us.len() / 2] as f64 / 1000.0;
         let catalog_p95_ms = catalog_us[(catalog_us.len() * 95) / 100] as f64 / 1000.0;
 
-        // 2. Measure >= 30 live secrets.toml reload cycles.
         let secrets_path = config::secrets_path(state.camera_config_path.as_deref().unwrap());
         let mut reload_us = Vec::with_capacity(30);
         for _ in 0..30 {
@@ -6141,7 +6134,6 @@ display_name = "Front Door"
         let reload_p50_ms = reload_us[reload_us.len() / 2] as f64 / 1000.0;
         let reload_p95_ms = reload_us[(reload_us.len() * 95) / 100] as f64 / 1000.0;
 
-        // 3. Real-time 5 s 30 fps H.264 ingest alongside 3 concurrent onboarding MCP workers.
         const FPS: u64 = 30;
         const FRAMES_SENT: usize = 150;
         const FRAME_INTERVAL_NS: u64 = 1_000_000_000 / FPS;
@@ -6968,7 +6960,6 @@ display_name = "Front Door"
         state.camera_config_path = Some(config_path.clone());
         state = state.with_access_manager(access_manager);
 
-        // 1. 8-day enabled MCP emits a warning HealthIssue with scope "mcp".
         let health = server_health(&router_tx, &state);
         assert!(
             health
@@ -6979,7 +6970,6 @@ display_name = "Front Door"
             health.issues
         );
 
-        // 1b. Non-admin User health omits scope "mcp" and does not report degraded status from it.
         let user_health_req = Request::fake_https_from(
             "198.51.100.10:50000".parse().unwrap(),
             "POST",
@@ -7025,7 +7015,6 @@ display_name = "Front Door"
         assert!(mcp_only_health.issues.is_empty());
         assert_eq!(mcp_only_health.status, "healthy");
 
-        // 2. Non-admin User credential cannot call disable_mcp_access.
         let disable_call = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -7055,7 +7044,6 @@ display_name = "Front Door"
         assert_eq!(user_body["error"]["code"], ERROR_FORBIDDEN);
         assert!(state.mcp_enabled());
 
-        // 3. Read-only header blocks disable_mcp_access.
         let ro_resp = handle_http(
             &mcp_post_request(
                 &disable_call,
@@ -7069,7 +7057,6 @@ display_name = "Front Door"
         assert_eq!(ro_body["error"]["code"], ERROR_FORBIDDEN);
         assert!(state.mcp_enabled());
 
-        // 4. confirm = false is rejected with ERROR_INVALID_PARAMS.
         let unconfirmed_call = json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -7089,7 +7076,6 @@ display_name = "Front Door"
             ERROR_INVALID_PARAMS
         );
 
-        // 5. Create a pending secret-entry handoff, then disable MCP even with allow_writes = false.
         let handoff_call = json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -7129,14 +7115,12 @@ display_name = "Front Door"
             true
         );
 
-        // 6. Persisted config has enabled = false, cleared timestamp & silence, preserved max_concurrent_requests.
         let persisted = config::load_config(&config_path).unwrap();
         assert!(!persisted.mcp.enabled);
         assert_eq!(persisted.mcp.enabled_at_unix_secs, None);
         assert!(!persisted.mcp.long_enabled_warning_silenced);
         assert_eq!(persisted.mcp.max_concurrent_requests, 6);
 
-        // 7. Very next POST /mcp and GET /mcp/secret-entry immediately return 404.
         let next_post = handle_http(
             &mcp_post_request(&disable_call, Vec::new(), "127.0.0.1:50000"),
             &router_tx,
@@ -7154,14 +7138,12 @@ display_name = "Front Door"
         );
         assert_eq!(next_handoff.status_code, 404);
 
-        // 8. Health issues no longer include the mcp warning after disable.
         let health_after = server_health(&router_tx, &state);
         assert!(
             !health_after.issues.iter().any(|issue| issue.scope == "mcp"),
             "mcp warning must disappear once disabled"
         );
 
-        // 9. No enable_mcp_access or silence tool exists in the catalog.
         let admin_tools = mcp_schemas::tool_definitions(true);
         assert!(
             !admin_tools

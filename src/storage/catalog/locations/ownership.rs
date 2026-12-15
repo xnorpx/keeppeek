@@ -36,7 +36,7 @@ impl fmt::Debug for Publication {
     }
 }
 
-/// One authoritative location; reservations never appear as readable locations.
+/// One authoritative location. Reservations never appear as readable locations.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Location {
     pub object: Object,
@@ -116,7 +116,7 @@ pub(super) fn recording_identity(identity: &str) -> anyhow::Result<String> {
         && file.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         let bytes = u128::from_str_radix(file, 16)?.to_be_bytes();
-        // NTFS uses a 64-bit file index; keep the full ID in the ownership ledger.
+        // NTFS uses a 64-bit file index. Keep the full ID in the ownership ledger.
         anyhow::ensure!(
             bytes[8..] == [0; 8],
             "maintenance requires an NTFS file index"

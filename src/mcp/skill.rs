@@ -85,8 +85,7 @@ pub const fn render_named_skill_markdown(skill: BundledSkill) -> &'static str {
 /// Writes `SKILL.md` for `skill` into `output_dir` and returns the file path.
 ///
 /// # Errors
-///
-/// Returns an error when the directory cannot be created or the file cannot be written.
+/// Returns an error when creating the directory or writing the file fails.
 pub fn write_named_skill_to_dir(skill: BundledSkill, output_dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(output_dir)?;
     let destination = output_dir.join(SKILL_FILE_NAME);
@@ -103,8 +102,7 @@ pub const fn render_skill_markdown() -> &'static str {
 /// Writes `SKILL.md` for `keeppeek-mcp` into `output_dir`, creating parent directories as needed.
 ///
 /// # Errors
-///
-/// Returns an error when the directory cannot be created or the file cannot be written.
+/// Returns an error when creating the directory or writing the file fails.
 pub fn write_skill_to_dir(output_dir: &Path) -> anyhow::Result<PathBuf> {
     write_named_skill_to_dir(BundledSkill::KeeppeekMcp, output_dir)
 }

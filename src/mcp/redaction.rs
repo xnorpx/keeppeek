@@ -1,10 +1,9 @@
 //! Serialization-layer secret redaction for KeepPeek MCP responses.
 //!
-//! Every JSON-RPC response and error passes through [`SecretRedactor`] before
-//! serialization. Raw secret values, URL-encoded secret variants, URL userinfo
-//! credentials, and values stored under sensitive keys are replaced with
-//! `[REDACTED]`, while `{secret:KEY}` and `{secret:KEY|url}` references remain
-//! untouched.
+//! Every JSON-RPC response and error passes through [`SecretRedactor`] before serialization.
+//! The redactor replaces raw secrets, URL-encoded variants, URL userinfo credentials, and
+//! values under sensitive keys with `[REDACTED]`. It preserves `{secret:KEY}` and
+//! `{secret:KEY|url}` references.
 
 use crate::{
     config::{Secrets, is_secret_reference},
@@ -17,9 +16,9 @@ pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 const DEPTH_LIMIT_PLACEHOLDER: &str = "[REDACTED:DEPTH_LIMIT]";
 const MAX_REDACTION_DEPTH: usize = 64;
 const MIN_RAW_SUBSTRING_SECRET_BYTES: usize = 4;
-// Require token boundaries only for short lowercase word-like identifiers so
-// configured usernames such as "admin" do not corrupt "local-administrator" or
-// "keeppeek.group-admin.v1", while never exempting passwords or mixed secrets.
+// Require token boundaries only for short lowercase word-like usernames so values such as
+// "admin" do not corrupt "local-administrator" or "keeppeek.group-admin.v1". Never exempt
+// passwords or mixed secrets.
 const MAX_BOUNDED_USERNAME_WORD_BYTES: usize = 8;
 
 const OPAQUE_ID_KEYS: &[&str] = &[

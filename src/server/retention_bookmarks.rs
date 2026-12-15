@@ -270,7 +270,6 @@ mod tests {
         let user_a = user_principal(&state, "Alice", &[cam_a]);
         let user_b = user_principal(&state, "Bob", &[cam_b]);
 
-        // Admin creates a pin on cam_b; user_a must be denied reading or deleting it.
         let control_ok::Result::RetentionBookmarkResult(proto::RetentionBookmarkResult {
             result: Some(BookmarkOk::Bookmark(admin_pin)),
         }) = dispatch(
@@ -354,7 +353,6 @@ mod tests {
         assert_eq!(list_a.total, 0);
         assert!(list_a.bookmarks.is_empty());
 
-        // Negative auth: user_a cannot delete cam_b's pin; user_b also cannot delete admin's pin.
         let denied_delete_cam = dispatch(
             &state,
             &user_a,
@@ -384,7 +382,6 @@ mod tests {
             "only the bookmark creator or an administrator can remove this retention pin"
         );
 
-        // Authorized user_a creates and deletes on cam_a; non-existent camera returns 404 for admin.
         let missing_cam = dispatch(
             &state,
             &admin,

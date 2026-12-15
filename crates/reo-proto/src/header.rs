@@ -1,46 +1,44 @@
 use crate::{error::BcError, magic::*};
 
-/// Parsed Baichuan message header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacketHeader {
-    /// Command identifier (see message IDs).
     pub msg_id: u32,
-    /// Size of payload in bytes.
+    /// Payload size in bytes.
     pub body_len: u32,
-    /// Bytes 12..16: packs channel_id (u8), stream_type (u8), msg_num (u16).
-    /// For most messages this is 0.
+    /// Bytes 12..16 packing `channel_id` (u8), `stream_type` (u8), and `msg_num` (u16).
     pub encryption_offset: u32,
-    /// Bytes 16..20: packs response_code (u16 LE) and class (u16 LE).
-    /// Use `make_status(class, response_code)` to build this value.
+    /// Bytes 16..20 packing `response_code` (u16 LE) and `class` (u16 LE).
+    ///
+    /// Build this field with [`make_status`].
     pub status_class: u32,
-    /// Extension field (present in 24-byte headers).
+    /// Optional extension field present in 24-byte headers.
     pub extension: Option<u32>,
 }
 
 impl PacketHeader {
-    /// Camera channel encoded in bytes 12 through 13.
+    /// Returns the camera channel from byte 12.
     pub const fn channel_id(&self) -> u8 {
         self.encryption_offset as u8
     }
 
-    /// Stream selector encoded in bytes 13 through 14.
+    /// Returns the stream selector from byte 13.
     pub const fn stream_type_id(&self) -> u8 {
         (self.encryption_offset >> 8) as u8
     }
 
-    /// Request handle encoded in bytes 14 through 16.
+    /// Returns the request handle from bytes 14..16.
     pub const fn message_number(&self) -> u16 {
         (self.encryption_offset >> 16) as u16
     }
 
-    /// Return this header with a request handle encoded in bytes 14 through 16.
+    /// Returns a copy with `message_number` in bytes 14..16.
     pub const fn with_message_number(mut self, message_number: u16) -> Self {
         self.encryption_offset =
             (self.encryption_offset & 0x0000_FFFF) | ((message_number as u32) << 16);
         self
     }
 
-    /// Total header length in bytes (20 or 24).
+    /// Returns the wire header length in bytes (20 or 24).
     pub const fn header_len(&self) -> usize {
         if self.extension.is_some() {
             HEADER_LEN_EXTENDED
@@ -49,22 +47,22 @@ impl PacketHeader {
         }
     }
 
-    /// The protocol class from the upper 16 bits of status_class.
+    /// Returns the protocol class from the upper 16 bits of `status_class`.
     pub const fn bc_class(&self) -> u16 {
         ((self.status_class >> 16) & 0xFFFF) as u16
     }
 
-    /// The response code from the lower 16 bits of status_class.
+    /// Returns the response code from the lower 16 bits of `status_class`.
     pub const fn response_code(&self) -> u16 {
         (self.status_class & 0xFFFF) as u16
     }
 
-    /// Whether the body is binary (legacy class).
+    /// Reports whether the payload uses the legacy binary class.
     pub const fn is_binary(&self) -> bool {
         self.bc_class() == BC_CLASS_LEGACY
     }
 
-    /// Whether this uses the modern (XML-based) protocol.
+    /// Reports whether the header uses a modern XML class.
     pub const fn is_modern(&self) -> bool {
         matches!(
             self.bc_class(),
@@ -72,16 +70,15 @@ impl PacketHeader {
         )
     }
 
-    /// Whether the 24-byte extended header is present.
+    /// Reports whether the header uses the 24-byte extended format.
     pub const fn is_extended(&self) -> bool {
         matches!(self.bc_class(), BC_CLASS_MODERN_EXT | 0x0000)
     }
 
-    /// Parse a header from a byte slice.
+    /// Parses a header and returns `(header, bytes_consumed)`.
     ///
-    /// Returns the parsed header and the number of bytes consumed.
-    /// Returns `Err(BcError::Incomplete)` if not enough bytes.
-    /// Returns `Err(BcError::BadMagic)` if magic doesn't match.
+    /// Returns `BcError::Incomplete` when `data` is too short, or `BcError::BadMagic`
+    /// when the magic bytes do not match.
     pub const fn parse(data: &[u8]) -> Result<(Self, usize), BcError> {
         if data.len() < HEADER_LEN_SHORT {
             return Err(BcError::Incomplete);
@@ -129,10 +126,7 @@ impl PacketHeader {
         }
     }
 
-    /// Serialize this header into a fixed-size buffer.
-    ///
-    /// Writes into the provided 24-byte buffer and returns the number of
-    /// bytes written (20 or 24).
+    /// Writes the wire header into `buf` and returns bytes written (20 or 24).
     pub fn serialize(&self, buf: &mut [u8; HEADER_LEN_EXTENDED]) -> usize {
         buf[0..4].copy_from_slice(&BC_MAGIC.to_le_bytes());
         buf[4..8].copy_from_slice(&self.msg_id.to_le_bytes());

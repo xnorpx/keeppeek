@@ -62,7 +62,7 @@ struct ObservedSpan {
     event_id: String,
 }
 
-/// Bounded index of primary camera events used to deduplicate `searchDetectionList` polls.
+/// Bounded index of primary camera events for deduplicating `searchDetectionList` polls.
 #[derive(Debug, Default)]
 pub struct PullPointDedupIndex {
     inner: Mutex<DedupInner>,

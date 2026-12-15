@@ -863,7 +863,6 @@ fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
         )),
     };
 
-    // 1. Ordinary viewer cannot start Hikvision talkback (0 ISAPI audio requests).
     let requests_before_viewer = fake.requests().len();
     let viewer_resp = handler.handle_for_session(viewer_sid, start_req.clone());
     assert!(matches!(
@@ -873,7 +872,6 @@ fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
     ));
     assert_eq!(fake.requests().len(), requests_before_viewer);
 
-    // 2. Admin 1 acquires talkback; busy Admin 2 gets rejected and its audio is isolated.
     let admin1_resp = handler.handle_for_session(admin_one_sid, start_req.clone());
     assert!(matches!(
         admin1_resp.response.result,
@@ -908,7 +906,6 @@ fn hikvision_talkback_requires_admin_and_isolates_busy_session() {
         "non-owner microphone audio must never reach Hikvision talkback"
     );
 
-    // 3. Disconnecting Admin 1 clears ownership so Admin 2 can acquire and stop.
     state
         .talkback
         .stop_for_session(admin_one_sid, &state.webrtc);

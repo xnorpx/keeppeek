@@ -27,11 +27,10 @@ impl Client {
 
     /// Executes an explicit command and requires a successful device ResponseStatus.
     ///
-    /// A transport error leaves the device outcome unknown. This method does not
-    /// automatically retry a failed write or reboot a camera.
+    /// A transport error leaves the device outcome unknown. Never retries a failed write or reboot.
     ///
     /// # Errors
-    /// Rejects HTTP or device failures, missing status bodies and malformed responses.
+    /// Rejects HTTP or device failures, missing status bodies, and malformed responses.
     pub fn command(&mut self, request: &Request) -> Result<ResponseStatus, Error> {
         self.command_until(request, Instant::now() + REQUEST_TIMEOUT)
     }

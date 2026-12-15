@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, ErrorKind};
 use crate::{MEDIA_PART_MAX, TS_RESYNC_BYTES_MAX};
 
-// ponytail: Implemented a bounded 188-byte PAT/PMT/PES parser directly in `src/ts.rs`
+// ponytail: Implemented a bounded 188-byte PAT/PMT/PES parser directly in `crates/tapo/src/ts.rs`
 // instead of pulling `mpeg2ts-reader`, avoiding extra dependency tree churn while enforcing
 // strict resync caps, Tapo 0x90/0x91/Opus detection, VPS/SPS/PPS injection, and silence checks.
 
@@ -85,7 +85,7 @@ pub struct DemuxedSample {
     pub discontinuity: bool,
     /// True for H.264 IDR or H.265 IRAP keyframes.
     pub is_keyframe: bool,
-    /// True when a video keyframe lacked VPS/SPS/PPS and none were cached yet.
+    /// True when a video keyframe lacked VPS/SPS/PPS with no cached parameter sets.
     pub missing_parameter_sets: bool,
     /// True if an audio packet contains only constant digital silence bytes.
     pub is_digital_silence: bool,
@@ -966,9 +966,9 @@ impl TsMuxer {
 
     /// Muxes one 960-byte PCMA hub-child frame into an 8-packet (1504-byte) MPEG-TS group.
     ///
-    /// Matches Tapo H200 firmware framing (per go2rtc #2013): resets continuity counters to 0,
-    /// repeats PAT + PMT (literal-zero CRC32, `PMT=66`, `ES=68`, `PCR=0x0100`), and writes
-    /// `PES_packet_length = 960`.
+    /// Matches Tapo H200 firmware framing (per go2rtc #2013).
+    /// Resets continuity counters to 0, repeats PAT and PMT (zero CRC32, `PMT=66`, `ES=68`,
+    /// `PCR=0x0100`), and writes `PES_packet_length = 960`.
     ///
     /// # Errors
     /// Returns [`ErrorKind::InvalidInput`] if `samples.len() != HUB_CHILD_TALKBACK_FRAME_BYTES`.

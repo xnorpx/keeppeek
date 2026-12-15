@@ -220,7 +220,7 @@ fn schedule_enforces_15m_startup_24h_interval_jitter_rollback_clamp_and_no_retry
     );
     assert_eq!(transport.put_calls.load(Ordering::Acquire), 1);
 
-    // Simulate process restart right after send: identity survives and 24h interval is respected.
+    // Restart right after send preserves identity and enforces the 24h interval.
     let restarted = UsageReportingController::open(
         state_path,
         clock.clone(),
@@ -378,7 +378,7 @@ port = 8081
     assert!(!loaded.usage_reporting.any_enabled());
     assert_eq!(loaded.usage_reporting.consented_disclosure_revision, 0);
 
-    // Enabling camera_compatibility without basic is rejected.
+    // Validation rejects enabling camera_compatibility without basic.
     let invalid_dep = UsageReportingConfig {
         basic: false,
         camera_compatibility: true,

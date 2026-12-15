@@ -216,7 +216,6 @@ mod tests {
         let session = SessionId::from_u64(42);
         let settings = proxy_settings();
 
-        // 1. Bearer session cannot plan an [external_auth] change via WebRTC ConfigurationCommand.
         let plan_err = dispatch_as(
             &state,
             session,
@@ -246,7 +245,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(plan_err._http_status, 403);
 
-        // 2. Even if a plan already exists (e.g., created by a human), Bearer cannot apply it.
         let human_plan = plan_configuration_change(
             &state,
             proto::PlanConfigurationChange {

@@ -66,12 +66,12 @@ const _: () = {
     assert!(MAX_WRITE_ITEMS > 0);
 };
 
-/// Reason a snapshot request to `/resource` could not be fulfilled.
+/// Reason `/resource` rejected or failed a snapshot request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotError {
-    /// Request parameters were malformed or unsupported (`422`).
+    /// Request parameters are malformed or unsupported (`422`).
     InvalidRequest,
-    /// Snapshot was unavailable, timed out, or blocked by privacy (`503`).
+    /// Snapshot is unavailable, timed out, or blocked by privacy (`503`).
     Unavailable,
 }
 

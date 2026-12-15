@@ -134,7 +134,7 @@ fn klap_v1_v2_fallback_replay_and_false_positive_text() {
     assert_eq!(hs1.len(), 48);
     let r_seed = &hs1[..16];
 
-    // Wrong (v1) handshake2 proof is rejected with 403.
+    // Server rejects wrong (v1) handshake2 proof with 403.
     let (bad_st, _, _) = http_post_raw(
         v2.klap_address(),
         "/app/handshake2",
@@ -190,7 +190,7 @@ fn klap_v1_v2_fallback_replay_and_false_positive_text() {
         "Tapo D100C"
     );
 
-    // Replay of same seq must be rejected.
+    // Server must reject a replayed sequence number.
     let (replay_st, _, _) = http_post_raw(v2.klap_address(), &req_path, sid.as_deref(), &frame);
     assert_eq!(replay_st, 403);
 

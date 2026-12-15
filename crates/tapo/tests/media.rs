@@ -516,13 +516,13 @@ fn digest_sha256_fallback_succeeds_without_encrypt_type_param() {
     let server = thread::spawn(move || {
         let (mut tcp, _) = listener.accept().unwrap();
         let mut buf = [0u8; 2048];
-        // 1. Initial unauthenticated request -> 401 without encrypt_type.
+        // Initial unauthenticated request returns 401 without encrypt_type.
         let _ = tcp.read(&mut buf).unwrap();
         tcp.write_all(
             b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"n1\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
         )
         .unwrap();
-        // 2. Client tries MD5 first -> server expects SHA-256 -> rejects with 401.
+        // Client tries MD5 first, and the server expects SHA-256 and rejects with 401.
         let n = tcp.read(&mut buf).unwrap();
         let req2 = std::str::from_utf8(&buf[..n]).unwrap();
         assert!(req2.to_ascii_lowercase().contains("authorization: digest"));
@@ -530,7 +530,7 @@ fn digest_sha256_fallback_succeeds_without_encrypt_type_param() {
             b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"tp-cam\", nonce=\"n2\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n",
         )
         .unwrap();
-        // 3. Client falls back to SHA-256 -> verified and accepted.
+        // Client falls back to SHA-256, and the server accepts it.
         let n = tcp.read(&mut buf).unwrap();
         let req3 = std::str::from_utf8(&buf[..n]).unwrap();
         let auth_line = req3

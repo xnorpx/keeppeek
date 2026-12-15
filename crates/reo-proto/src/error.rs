@@ -1,34 +1,33 @@
 use std::fmt;
 
-/// Errors produced by the Baichuan protocol implementation.
 #[derive(Debug)]
 pub enum BcError {
-    /// Not enough data yet (caller should feed more bytes).
+    /// Caller must feed more bytes to complete the frame.
     Incomplete,
-    /// Bad magic bytes in header.
     BadMagic([u8; 4]),
-    /// Header field out of range.
     InvalidHeader(&'static str),
-    /// Encryption error (wrong key, corrupt data).
     Encryption(&'static str),
-    /// XML parse error.
     XmlParse(&'static str),
-    /// Protocol error (unexpected message, wrong state).
     Protocol(&'static str),
-    /// Authentication failed with the given status code.
     AuthFailed(u32),
-    /// Command issued for the wrong role (client vs camera).
     WrongRole,
-    /// Caller-provided output buffer is too small.
-    BufferTooSmall { needed: usize, available: usize },
-    /// Internal buffer overflow (message exceeds configured max).
-    MessageTooLarge { size: usize, max: usize },
-    /// Camera-declared encoded video frame exceeds the accepted limit.
-    MediaFrameTooLarge { size: usize, max: usize },
-    /// Malformed Baichuan UDP datagram.
+    BufferTooSmall {
+        needed: usize,
+        available: usize,
+    },
+    MessageTooLarge {
+        size: usize,
+        max: usize,
+    },
+    MediaFrameTooLarge {
+        size: usize,
+        max: usize,
+    },
     InvalidUdpPacket(&'static str),
-    /// Baichuan UDP discovery payload failed its checksum.
-    UdpChecksumMismatch { expected: u32, actual: u32 },
+    UdpChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
 }
 
 impl fmt::Display for BcError {

@@ -1,14 +1,14 @@
 use crate::{error::BcError, header::PacketHeader, magic::*};
 
-/// A complete, raw Baichuan message (header + body bytes, before decryption).
+/// Complete raw Baichuan message before decryption.
 #[derive(Debug)]
 pub struct RawMessage {
     pub header: PacketHeader,
-    /// Body bytes (body_len bytes, still potentially encrypted).
+    /// Payload bytes, still encrypted when encryption is active.
     pub body: Vec<u8>,
 }
 
-/// Accumulates TCP byte stream and extracts complete Baichuan messages.
+/// Accumulates a TCP byte stream and extracts complete Baichuan messages.
 pub struct ReadBuffer {
     buf: Vec<u8>,
 }
@@ -18,42 +18,32 @@ impl ReadBuffer {
         Self { buf: Vec::new() }
     }
 
-    /// Number of buffered bytes.
     pub const fn len(&self) -> usize {
         self.buf.len()
     }
 
-    /// Whether the buffer is empty.
     pub const fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
 
-    /// Append incoming TCP bytes to the buffer.
     pub fn extend(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
-    /// Try to extract the next complete message.
-    ///
-    /// Returns `Ok(Some(msg))` if a complete message is available.
-    /// Returns `Ok(None)` if more data is needed.
-    /// Returns `Err` if the data is malformed.
+    /// Extracts the next complete message, or returns `Ok(None)` when input is incomplete.
     pub fn try_parse_message(&mut self) -> Result<Option<RawMessage>, BcError> {
         if self.buf.len() < HEADER_LEN_SHORT {
             return Ok(None);
         }
 
-        // Scan for magic if the first bytes don't match.
         if !has_header_magic(&self.buf) {
             if let Some(offset) = self.scan_for_magic() {
-                // Discard bytes before the magic.
                 self.buf.drain(..offset);
                 if self.buf.len() < HEADER_LEN_SHORT {
                     return Ok(None);
                 }
             } else {
-                // No magic found in the entire buffer. Keep the last 3 bytes
-                // (in case magic straddles the boundary) and discard the rest.
+                // Keep the last 3 bytes in case a 4-byte magic straddles the next read.
                 let keep = self.buf.len().min(3);
                 let drain_to = self.buf.len() - keep;
                 self.buf.drain(..drain_to);
@@ -61,7 +51,6 @@ impl ReadBuffer {
             }
         }
 
-        // Try to parse the header.
         let (header, header_len) = match PacketHeader::parse(&self.buf) {
             Ok(v) => v,
             Err(BcError::Incomplete) => return Ok(None),
@@ -82,18 +71,14 @@ impl ReadBuffer {
             return Ok(None);
         }
 
-        // Extract the body.
         let body = self.buf[header_len..total_len].to_vec();
-
-        // Compact: remove the consumed bytes.
         self.buf.drain(..total_len);
 
         Ok(Some(RawMessage { header, body }))
     }
 
-    /// Scan the buffer for the BC magic bytes. Returns the offset if found.
     fn scan_for_magic(&self) -> Option<usize> {
-        // Start from index 1 since index 0 was already checked.
+        // Skip index 0 because the caller already checked it.
         (1..self.buf.len().saturating_sub(3)).find(|&i| has_header_magic(&self.buf[i..]))
     }
 }

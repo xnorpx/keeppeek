@@ -1,8 +1,8 @@
 //! Shared process-wide UDP port 20005 listener for Tapo doorbell ring pulses.
 //!
-//! Only one shared UDP 20005 listener is started per process, and only when at least
-//! one Tapo camera configures `doorbell_listen_udp = Some(true)`. Emitted events and
-//! diagnostics are explicitly tagged `unauthenticated_best_effort`.
+//! Starts at most one UDP 20005 listener per process, and only when a Tapo camera sets
+//! `doorbell_listen_udp = Some(true)`. Tags emitted events and diagnostics as
+//! `unauthenticated_best_effort`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -216,8 +216,8 @@ impl DoorbellListener {
 
 /// Manages the lifecycle of the shared UDP 20005 listener for `KeepPeekLoop`.
 ///
-/// Starts the listener only when at least one camera opts in via `doorbell_listen_udp = Some(true)`
-/// and stops it immediately when all opted-in cameras are removed or stopped.
+/// Starts the listener only when a camera sets `doorbell_listen_udp = Some(true)`.
+/// Stops it as soon as all opted-in cameras stop or leave the inventory.
 pub struct DoorbellManager {
     bind_addr: Option<SocketAddr>,
     tx: SyncSender<KeepPeekEvent>,

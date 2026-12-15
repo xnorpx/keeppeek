@@ -1,8 +1,7 @@
-//! Core SANS-IO Baichuan session state machine.
+//! Sans-I/O Baichuan session state machine.
 //!
-//! `BcSession` never performs I/O, spawns threads, or calls `Instant::now()`.
-//! All time information comes from caller-provided `Instant` values.
-//! The caller drives the session with `handle_input()` / `poll_output()`.
+//! `BcSession` performs no I/O, spawns no threads, and never calls `Instant::now()`.
+//! Callers supply `Instant` values and drive the session through `handle_input` and `poll_output`.
 
 use crate::{
     NONCE_CAP,
@@ -22,31 +21,26 @@ const MAX_PENDING: usize = 128;
 const MAX_PENDING_COMMANDS: usize = 128;
 const MAX_MISSED_PINGS: u8 = 5;
 
-/// Media frames are padded to this alignment on the wire.
 const MEDIA_FRAME_ALIGNMENT: usize = 8;
 
-/// Session role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Client,
     Camera,
 }
 
-/// Session state (visible for testing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    // Client states
     Disconnected,
     AwaitingNonce,
     AwaitingLoginConfirm,
     Connected,
-    // Camera states
     AwaitingLogin,
     AwaitingModernLogin,
     Authenticated,
 }
 
-/// Session configuration. All buffer sizes are in bytes.
+/// Session configuration. Buffer sizes use bytes.
 #[derive(Debug, Clone)]
 pub struct BcSessionConfig {
     pub role: Role,
@@ -84,71 +78,63 @@ impl BcSessionConfig {
     }
 }
 
-/// Input to the session state machine.
 #[allow(clippy::large_enum_variant)]
 pub enum Input<'a> {
-    /// Time has advanced. Drives keepalive and watchdog timers.
+    /// Advances keepalive, watchdog, and re-login timers.
     Timeout(Instant),
-    /// Raw bytes arrived from the TCP socket.
+    /// Delivers raw bytes from the TCP socket.
     TcpData(Instant, &'a [u8]),
-    /// Application issues a command.
     Command(Command),
 }
 
-/// Output from the session state machine.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Output<'buf> {
-    /// Send these bytes over the TCP connection.
-    TcpSend { data: &'buf [u8] },
-    /// An event occurred.
+    /// Bytes ready to send over the TCP socket.
+    TcpSend {
+        data: &'buf [u8],
+    },
     Event(Event<'buf>),
-    /// Nothing more pending. Wake the session at this deadline.
+    /// Next deadline to call `handle_input(Input::Timeout)` when nothing else is pending.
     Timeout(Instant),
 }
 
-/// Commands that can be issued to the session.
 #[derive(Debug)]
 pub enum Command {
-    /// Send a keepalive ping.
     Ping,
-    /// Start the login handshake.
     Login(LoginParams),
-    /// Send a logout and disconnect.
     Logout,
-    /// Start a video stream.
     StartStream(crate::stream::StreamRequest),
-    /// Subscribe to a stream and receive a local stream id.
+    /// Subscribes to a stream and assigns a local stream ID.
     SubscribeStream(crate::stream::StreamSubscription),
-    /// Unsubscribe (stop) a stream by local stream id.
-    UnsubscribeStream { stream_id: u32 },
-    /// Stop a video stream.
+    /// Stops a stream by local stream ID.
+    UnsubscribeStream {
+        stream_id: u32,
+    },
     StopStream(crate::stream::StreamStop),
-    /// Request a JPEG snapshot.
     Snapshot(crate::stream::SnapshotRequest),
-    /// Open an external stream for talkback control and audio packets.
-    OpenTalkback { channel: u8 },
-    /// Reset talkback and close its external stream.
-    CloseTalkback { channel: u8 },
-    /// Send a talkback protocol command over an external stream.
+    /// Opens an external stream for talkback control and audio packets.
+    OpenTalkback {
+        channel: u8,
+    },
+    /// Resets talkback and closes its external stream.
+    CloseTalkback {
+        channel: u8,
+    },
+    /// Sends a talkback command over an external stream.
     Talk(crate::talk::TalkCommand),
-    /// Read the selected channel's ability without opening an external stream.
-    ReadTalkAbility { channel: u8 },
-    /// Device / system query or config command.
+    /// Queries talkback ability without opening an external stream.
+    ReadTalkAbility {
+        channel: u8,
+    },
     Device(crate::device::DeviceCommand),
-    /// Video / encoding query or config command.
     Video(crate::video_cfg::VideoCommand),
-    /// Network query or config command.
     Network(crate::network_cfg::NetworkCommand),
-    /// PTZ command.
     Ptz(crate::ptz::PtzCommand),
-    /// Alarm / detection command.
     Alarm(crate::alarm::AlarmCommand),
-    /// Recording / storage command.
     Recording(crate::recording::RecordingCommand),
-    /// Notification / output device command.
     Notification(crate::notification::NotificationCommand),
-    /// Raw XML command (for channel-scoped or untyped modern Baichuan reads/writes).
+    /// Sends an untyped modern Baichuan XML command.
     RawXml {
         msg_id: u32,
         channel: Option<u8>,
@@ -156,102 +142,89 @@ pub enum Command {
     },
 }
 
-/// Events emitted by the session.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "preserving existing Event variants without extra indirection"
 )]
 pub enum Event<'buf> {
-    /// Keepalive timer expired with no activity (stream watchdog).
+    /// Keepalive or stream watchdog timer expired without camera activity.
     SessionTimeout,
-    /// Received a ping response (keepalive acknowledged).
     Pong,
-    /// A tracked command completed successfully.
     CommandCompleted {
         msg_id: u32,
         msg_num: u16,
         status: u16,
     },
-    /// A tracked command was rejected by the camera.
     CommandFailed {
         msg_id: u32,
         msg_num: u16,
         status: u16,
     },
-    /// Received a message with no specific handler.
-    UnhandledMessage { msg_id: u32, body: &'buf [u8] },
-    /// Login handshake completed successfully.
+    UnhandledMessage {
+        msg_id: u32,
+        body: &'buf [u8],
+    },
     LoggedIn(LoginResult),
-    /// Login handshake failed (status from camera header).
     LoginFailed(u32),
-    /// Stream info header received (resolution, fps, timestamps).
     StreamMetadata {
         stream_id: u32,
         info: crate::media::StreamMetadata,
     },
-    /// A video frame was received. Data is NAL-normalized Annex B.
     VideoFrame {
         stream_id: u32,
         channel: u8,
         is_keyframe: bool,
         codec: crate::media::VideoCodec,
         data: &'buf [u8],
-        /// Zero-based timestamp with wire rollover already removed.
+        /// Zero-based timestamp with 32-bit wire rollover removed.
         timestamp: Duration,
     },
-    /// An audio frame was received.
     AudioFrame {
         stream_id: u32,
         codec: crate::media::AudioCodec,
         data: &'buf [u8],
-        /// Amount of media time represented by this frame.
+        /// Media playback duration of this frame.
         duration: Duration,
     },
-    /// JPEG snapshot data received.
-    SnapshotData { data: &'buf [u8] },
-    /// Snapshot transfer was rejected by the camera.
-    SnapshotFailed { status: u16 },
-    /// Talkback protocol event.
+    SnapshotData {
+        data: &'buf [u8],
+    },
+    SnapshotFailed {
+        status: u16,
+    },
     Talk(crate::talk::TalkEvent),
-    /// A read-only ability response matched its request number and selected channel.
+    /// Talkback ability reply matching the request number and channel.
     ReadTalkAbility(Box<crate::talk::TalkAbility>),
-    /// Stream started acknowledgement.
     StreamStarted,
-    /// Stream was subscribed and assigned a local stream id.
     StreamSubscribed {
         stream_id: u32,
         channel: u8,
         stream_type: crate::stream::StreamType,
     },
-    /// Stream was unsubscribed by local stream id.
-    StreamUnsubscribed { stream_id: u32 },
-    /// Stream stopped acknowledgement.
+    StreamUnsubscribed {
+        stream_id: u32,
+    },
     StreamStopped,
-    /// Device / system event from domain module.
     Device(crate::device::DeviceEvent),
-    /// Video / encoding event from domain module.
     Video(crate::video_cfg::VideoEvent),
-    /// Network event from domain module.
     Network(crate::network_cfg::NetworkEvent),
-    /// PTZ event from domain module.
     Ptz(crate::ptz::PtzEvent),
-    /// Alarm / detection event from domain module.
     Alarm(crate::alarm::AlertEvent),
-    /// Recording / storage event from domain module.
     Recording(crate::recording::RecordingEvent),
-    /// Notification / output device event from domain module.
     Notification(crate::notification::NotificationEvent),
-    /// Raw XML response payload correlated to a `Command::RawXml` request.
+    /// XML payload correlated to a `Command::RawXml` request.
     RawXml {
         msg_id: u32,
         msg_num: u16,
         body: &'buf [u8],
     },
-    /// Binary file data from recording playback.
-    FileData { data: &'buf [u8] },
-    /// Binary thumbnail data from recording thumbnail request.
-    ThumbnailData { data: &'buf [u8] },
+    FileData {
+        data: &'buf [u8],
+    },
+    ThumbnailData {
+        data: &'buf [u8],
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -259,11 +232,10 @@ struct PendingEvent {
     kind: EventKind,
     body_start: usize,
     body_len: usize,
-    /// When true, body_start/body_len reference `media_out` instead of `recv_buf`.
+    // When true, `body_start` and `body_len` index `media_out` instead of `recv_buf`.
     from_media: bool,
 }
 
-/// In-progress video frame being assembled from multiple BC messages.
 struct VideoAccum {
     stream_id: u32,
     channel: u8,
@@ -282,11 +254,11 @@ struct MicrosecondTimeline {
 
 impl MicrosecondTimeline {
     const fn advance(&mut self, timestamp: u32) -> Duration {
-        // Accept modular forward steps up to 60 s so normal frame cadence and true `u32::MAX`
-        // counter wraparounds stay continuous while mid-cycle resets (`>= 35.79 min`) re-anchor.
-        // Lowering risks false resets on >60 s stalls; raising leaks multi-minute resets as PTS gaps.
+        // Accept forward steps up to 60 s so normal cadence and `u32::MAX` wraparounds stay continuous.
+        // Mid-cycle resets (`>= 35.79 min`) re-anchor instead of leaking PTS gaps.
+        // Lower values risk false resets after 60 s stalls.
         const FORWARD_JUMP_RESET_THRESHOLD_US: u32 = 60_000_000;
-        // Ignore sub-second backward jitter (B-frames / encoder timer wobble); re-anchor resets >= 1 s.
+        // Ignore backward jitter under 1 s (B-frames or timer wobble). Re-anchor resets of 1 s or more.
         const BACKWARD_JITTER_TOLERANCE_US: u32 = 1_000_000;
 
         let Some(previous) = self.previous else {
@@ -307,7 +279,6 @@ impl MicrosecondTimeline {
     }
 }
 
-/// In-progress audio frame being assembled from multiple BC messages.
 struct AudioAccum {
     stream_id: u32,
     codec: crate::media::AudioCodec,
@@ -408,7 +379,6 @@ struct StreamSubscriptionEntry {
 }
 
 impl PendingEvent {
-    /// Create a PendingEvent referencing data in recv_buf.
     const fn new(kind: EventKind, body_start: usize, body_len: usize) -> Self {
         Self {
             kind,
@@ -418,7 +388,6 @@ impl PendingEvent {
         }
     }
 
-    /// Create a PendingEvent referencing data in media_out.
     const fn media(kind: EventKind, body_start: usize, body_len: usize) -> Self {
         Self {
             kind,
@@ -429,6 +398,7 @@ impl PendingEvent {
     }
 }
 
+// Domain `*Response` variants defer XML parsing until `poll_output`.
 #[derive(Debug, Clone, Copy)]
 enum EventKind {
     SessionTimeout,
@@ -450,12 +420,10 @@ enum EventKind {
     LoginFailed {
         status: u32,
     },
-    /// Stream info header (resolution, fps, etc).
     MediaInfo {
         stream_id: u32,
         info: crate::media::StreamMetadata,
     },
-    /// Video frame -- body_start/len point to raw video data in recv_buf.
     VideoFrame {
         stream_id: u32,
         channel: u8,
@@ -463,55 +431,38 @@ enum EventKind {
         codec: crate::media::VideoCodec,
         timestamp: Duration,
     },
-    /// Audio frame -- body_start/len point to raw audio data in recv_buf.
     AudioFrame {
         stream_id: u32,
         codec: crate::media::AudioCodec,
     },
-    /// JPEG snapshot data.
     SnapshotData,
     SnapshotFailed {
         status: u16,
     },
-    /// Talkback domain response (lazy-parsed at poll_output time).
     TalkResponse(crate::talk::TalkResponseKind),
     ReadTalkAbility,
-    /// Stream started ack (response to start request).
     StreamStarted,
-    /// Stream subscribed and assigned a local id.
     StreamSubscribed {
         stream_id: u32,
         channel: u8,
         stream_type: crate::stream::StreamType,
     },
-    /// Stream unsubscribed by local stream id.
     StreamUnsubscribed {
         stream_id: u32,
     },
-    /// Stream stopped ack (response to stop request).
     StreamStopped,
-    /// Device domain response (lazy-parsed at poll_output time).
     DeviceResponse(crate::device::DeviceResponseKind),
-    /// Video config domain response (lazy-parsed at poll_output time).
     VideoResponse(crate::video_cfg::VideoResponseKind),
-    /// Network domain response (lazy-parsed at poll_output time).
     NetworkResponse(crate::network_cfg::NetworkResponseKind),
-    /// PTZ domain response (lazy-parsed at poll_output time).
     PtzResponse(crate::ptz::PtzResponseKind),
-    /// Alarm domain response (lazy-parsed at poll_output time).
     AlarmResponse(crate::alarm::AlarmResponseKind),
-    /// Recording domain response (lazy-parsed at poll_output time).
     RecordingResponse(crate::recording::RecordingResponseKind),
-    /// Notification domain response (lazy-parsed at poll_output time).
     NotificationResponse(crate::notification::NotificationResponseKind),
-    /// Raw XML payload correlated to a `Command::RawXml` request.
     RawXml {
         msg_id: u32,
         msg_num: u16,
     },
-    /// Binary file data from recording playback.
     FileData,
-    /// Binary thumbnail data.
     ThumbnailData,
 }
 
@@ -524,73 +475,67 @@ enum PendingCommandKind {
     RawXml,
 }
 
-/// Diagnostic counters for tracking frame delivery and losses.
+/// Diagnostic counters for frame delivery and recovery.
 #[derive(Debug, Clone, Default)]
 pub struct SessionStats {
-    /// Total COMMAND_STREAM messages received.
+    /// Received `COMMAND_STREAM` messages.
     pub stream_messages: u64,
-    /// Video frames successfully emitted (single-message + accumulated).
+    /// Emitted video frames (single-message and accumulated).
     pub video_frames_emitted: u64,
-    /// Audio frames successfully emitted.
+    /// Emitted audio frames.
     pub audio_frames_emitted: u64,
-    /// Times a chunked video accumulation was started.
+    /// Started chunked video accumulations.
     pub video_accum_started: u64,
-    /// Times a chunked video accumulation completed successfully.
+    /// Completed chunked video accumulations.
     pub video_accum_completed: u64,
-    /// Times a chunked video accumulation was abandoned by a new frame.
+    /// Chunked video accumulations discarded when a new frame arrived.
     pub video_accum_abandoned: u64,
-    /// Times a chunked audio accumulation was started.
+    /// Started chunked audio accumulations.
     pub audio_accum_started: u64,
-    /// Times a chunked audio accumulation completed successfully.
+    /// Completed chunked audio accumulations.
     pub audio_accum_completed: u64,
-    /// Frame headers that straddled a message boundary and were carried over.
+    /// Frame headers split across message boundaries and carried over.
     pub split_headers: u64,
-    /// Continuation chunks appended to the video accumulator.
+    /// Continuation chunks appended to video accumulators.
     pub continuation_chunks: u64,
-    /// Frames/events dropped because the pending queue was full.
+    /// Frames or events dropped because the pending queue filled.
     pub pending_drops: u64,
-    /// Bytes skipped by the BC header resynchronisation scan.
+    /// Bytes skipped during Baichuan header resynchronization.
     pub resync_skipped_bytes: u64,
-    /// COMMAND_STREAM bodies that matched no media frame, accumulator, or XML.
+    /// `COMMAND_STREAM` bodies matching no media frame, accumulator, or XML.
     pub stream_bodies_unrecognized: u64,
-    /// Trailing bytes after a media frame that did not start a known frame.
+    /// Trailing bytes after a media frame that did not start another frame.
     pub trailing_bytes_unrecognized: u64,
-    /// Continuation chunks that could not be attributed to one accumulator.
+    /// Continuation chunks matching more than one active accumulator.
     pub continuation_ambiguous: u64,
-    /// Media bodies that began with the previous frame's alignment padding.
+    /// Media bodies prefixed with alignment padding from the previous frame.
     pub padded_media_bodies: u64,
 }
 
-/// The core SANS-IO Baichuan protocol session.
+/// Sans-I/O Baichuan protocol session.
 ///
-/// Preallocates all internal buffers on construction. At steady state,
-/// no heap allocations occur.
+/// Preallocates receive and send buffers on construction.
 pub struct BcSession {
     role: Role,
     state: SessionState,
 
-    // TCP receive buffer (preallocated)
     recv_buf: Box<[u8]>,
-    recv_start: usize, // start of unprocessed data
-    recv_end: usize,   // end of written data
+    recv_start: usize,
+    recv_end: usize,
 
-    // Send staging buffer (preallocated)
     send_buf: Box<[u8]>,
-    send_start: usize, // start of unsent data
-    send_end: usize,   // end of staged data
+    send_start: usize,
+    send_end: usize,
 
-    // Pending events (body data stays in recv_buf)
     pending: ArrayVec<PendingEvent, MAX_PENDING>,
     pending_idx: usize,
 
-    // Auth state
     login_params: Option<LoginParams>,
     nonce: ArrayString<NONCE_CAP>,
     encryption: EncryptionMode,
     aes_key: Option<[u8; 16]>,
     login_result: Option<LoginResult>,
 
-    // Timers
     last_recv: Instant,
     last_send: Instant,
     last_login: Option<Instant>,
@@ -609,37 +554,26 @@ pub struct BcSession {
     pending_subscribe_ids: VecDeque<u32>,
     stream_id_by_remote_handle: HashMap<u32, u32>,
     remote_handle_by_stream_id: HashMap<u32, u32>,
-    /// msg_num → stream_id mapping. Each outgoing stream request gets a
-    /// unique msg_num packed into encryption_offset bytes 14-15.  If the
-    /// camera echoes it back, we can route by msg_num.
+    // Maps outgoing `msg_num` (bytes 14..16 of `encryption_offset`) to local `stream_id` for echoed replies.
     stream_id_by_msg_num: HashMap<u16, u32>,
-    /// (channel, codec) → stream_id mapping. Used as fallback when the camera
-    /// doesn't differentiate streams in the BC header or video header hint.
-    /// Keyed on (media_channel, codec) so multi-channel cameras (e.g. Duo 3)
-    /// with the same codec on different channels are distinguished.
+    // Fallback `(media_channel, codec)` routing when the camera omits stream IDs and hints (supports multi-channel cameras like Duo 3).
     stream_id_by_channel_codec: HashMap<(u8, crate::media::VideoCodec), u32>,
-
-    /// Last parsed stream metadata (resolution/fps). Set when InfoV1/V2 frames
-    /// arrive. Used to match auto-learned stream IDs by resolution.
+    // Latest InfoV1/InfoV2 metadata for matching auto-learned stream IDs by resolution.
     last_stream_metadata: Option<crate::media::StreamMetadata>,
 
-    // Media frame accumulation for chunked video data from camera
     video_accums: HashMap<u32, VideoAccum>,
     video_timestamps: HashMap<u32, MicrosecondTimeline>,
     audio_accums: HashMap<u32, AudioAccum>,
     header_carry: HashMap<u32, Vec<u8>>,
-    /// Staging buffer for completed media and snapshot data (referenced by
-    /// PendingEvents that have from_media=true). Cleared when all pending events are drained.
+    // Staging buffer for completed media and snapshots (`from_media == true`), cleared when `pending` drains.
     media_out: Vec<u8>,
     snapshot_accum: Option<SnapshotAccum>,
     snapshot_in_flight: bool,
 
-    // Diagnostic counters
     stats: SessionStats,
 }
 
 impl BcSession {
-    /// Create a new session with the given configuration.
     pub fn new(config: BcSessionConfig, now: Instant) -> Self {
         let initial_state = match config.role {
             Role::Client => SessionState::Disconnected,
@@ -693,37 +627,30 @@ impl BcSession {
         }
     }
 
-    /// Create a client session with default configuration.
     pub fn default_client(now: Instant) -> Self {
         Self::new(BcSessionConfig::default_client(), now)
     }
 
-    /// Create a camera session with default configuration.
     pub fn default_camera(now: Instant) -> Self {
         Self::new(BcSessionConfig::default_camera(), now)
     }
 
-    /// Which role this session plays.
     pub const fn role(&self) -> Role {
         self.role
     }
 
-    /// Current session state.
     pub const fn state(&self) -> SessionState {
         self.state
     }
 
-    /// Number of active streams.
     pub const fn active_streams(&self) -> u8 {
         self.active_streams
     }
 
-    /// Diagnostic counters for frame delivery tracking.
     pub const fn stats(&self) -> &SessionStats {
         &self.stats
     }
 
-    /// Feed input into the state machine.
     pub fn handle_input(&mut self, input: Input) -> Result<(), BcError> {
         match input {
             Input::Timeout(now) => self.handle_timeout(now),
@@ -732,12 +659,10 @@ impl BcSession {
         }
     }
 
-    /// Poll the next output. The caller provides a buffer for payload data.
+    /// Polls the next output, copying payload bytes into `buf`.
     ///
-    /// Returns `Output::Timeout` when nothing more is pending.
-    /// All payload slices in the returned `Output<'buf>` borrow from `buf`.
+    /// Returns `Output::Timeout` when nothing is pending.
     pub fn poll_output<'buf>(&mut self, buf: &'buf mut [u8]) -> Result<Output<'buf>, BcError> {
-        // 1. Drain queued sends first
         if self.send_start < self.send_end {
             let available = self.send_end - self.send_start;
             let n = available.min(buf.len());
@@ -750,12 +675,10 @@ impl BcSession {
             return Ok(Output::TcpSend { data: &buf[..n] });
         }
 
-        // 2. Drain pending events
         if self.pending_idx < self.pending.len() {
             let ev = self.pending[self.pending_idx];
 
-            // Check buffer capacity BEFORE advancing the index, so the
-            // caller can retry with a larger buffer without losing the event.
+            // Check buffer capacity before advancing `pending_idx` so callers can retry with a larger buffer.
             let needs_buf = matches!(
                 ev.kind,
                 EventKind::Unhandled { .. }
@@ -948,7 +871,6 @@ impl BcSession {
                 }
             };
 
-            // If all pending events drained, clean up
             if self.pending_idx >= self.pending.len() {
                 self.pending.clear();
                 self.pending_idx = 0;
@@ -958,7 +880,6 @@ impl BcSession {
             return Ok(Output::Event(output_event));
         }
 
-        // 3. Nothing pending -- return next timeout deadline
         Ok(Output::Timeout(self.next_deadline()))
     }
 
@@ -972,10 +893,8 @@ impl BcSession {
     fn handle_tcp_data(&mut self, now: Instant, data: &[u8]) -> Result<(), BcError> {
         self.last_recv = now;
 
-        // Try to compact recv buffer to make room
         self.try_compact_recv();
 
-        // Check space
         if self.recv_end + data.len() > self.recv_buf.len() {
             return Err(BcError::MessageTooLarge {
                 size: self.recv_end + data.len(),
@@ -983,11 +902,9 @@ impl BcSession {
             });
         }
 
-        // Copy incoming data
         self.recv_buf[self.recv_end..self.recv_end + data.len()].copy_from_slice(data);
         self.recv_end += data.len();
 
-        // Parse complete messages
         self.parse_messages()
     }
 
@@ -1036,21 +953,19 @@ impl BcSession {
 
             let data = &self.recv_buf[self.recv_start..self.recv_end];
 
-            // Check for magic
             if !has_header_magic(data) {
                 if let Some(offset) = scan_for_magic(data) {
                     self.stats.resync_skipped_bytes += offset as u64;
                     self.recv_start += offset;
                     continue;
                 } else {
-                    // Keep last 3 bytes (partial magic match)
+                    // Keep the last 3 bytes in case a 4-byte magic straddles the next read.
                     let keep = data.len().min(3);
                     self.recv_start = self.recv_end - keep;
                     break;
                 }
             }
 
-            // Parse header
             let (header, header_len) = match PacketHeader::parse(data) {
                 Ok(v) => v,
                 Err(BcError::Incomplete) => break,
@@ -1059,14 +974,13 @@ impl BcSession {
 
             let total = header_len + header.body_len as usize;
             if data.len() < total {
-                break; // need more data
+                break;
             }
 
             let body_start = self.recv_start + header_len;
             let body_len = header.body_len as usize;
             self.recv_start += total;
 
-            // Dispatch the complete message
             self.dispatch_message(header, body_start, body_len)?;
         }
         Ok(())
@@ -1084,11 +998,8 @@ impl BcSession {
         let (payload_start, payload_len) = payload_range(header, body_start, body_len)?;
         let pending_command = self.take_pending_command(header);
 
-        // Check if the body starts with a media frame magic BEFORE decryption.
-        // Binary media frames are sent unencrypted even when the session uses
-        // BCEncrypt/AES for XML messages. Decrypting them would corrupt the data.
-        // The frame may be preceded by the previous frame's alignment padding when
-        // that padding spilled into this message.
+        // Detect binary media magic before decryption because non-FullAes sessions send media unencrypted.
+        // Alignment padding from the previous frame can precede the magic.
         let media_offset = media_frame_offset(&self.recv_buf[body_start..body_start + body_len]);
         let is_media_body = media_offset.is_some();
         if tracing::enabled!(tracing::Level::TRACE) {
@@ -1098,13 +1009,8 @@ impl BcSession {
             self.stats.padded_media_bodies += 1;
         }
 
-        // Skip decryption for:
-        // 1. Login messages (handled separately in dispatch_login)
-        // 2. Stream messages with media frame magic (binary video/audio data)
-        //    — UNLESS FullAes is negotiated, where media is also encrypted
-        // 3. Stream continuation chunks (raw video data while accumulating)
-        //    — same FullAes exception
-        // Note: stream XML ack responses ARE encrypted and must be decrypted.
+        // Login messages decrypt in `dispatch_login`. Binary media and continuation chunks stay plaintext
+        // unless the session negotiated `FullAes`, whereas stream XML acknowledgements arrive encrypted.
         let full_aes = matches!(self.encryption, EncryptionMode::FullAes);
         let stream_ext_len = if header.msg_id == crate::COMMAND_STREAM {
             header
@@ -1275,7 +1181,6 @@ impl BcSession {
                 ));
             }
             msg_id if header.is_modern() => {
-                // Try domain classifiers before falling through to Unhandled
                 if let Some(talk) = crate::talk::classify_response(msg_id) {
                     self.pending.push(PendingEvent::new(
                         EventKind::TalkResponse(talk),
@@ -1504,8 +1409,6 @@ impl BcSession {
         has_carry || has_video || has_audio
     }
 
-    /// Route a COMMAND_STREAM message body: detect media frames, XML acks,
-    /// or continuation data for an in-progress chunked video frame.
     fn dispatch_stream(
         &mut self,
         body_start: usize,
@@ -1534,16 +1437,13 @@ impl BcSession {
             }
         }
 
-        // A header that ran past the end of the previous message must be completed
-        // before anything else: the bytes in front of this body are its remainder.
+        // Finish a carried-over header before other checks because the leading bytes complete it.
         if let Some(carry_key) = self.header_carry_key(stream_id, body_start) {
             return self.resume_header_carry(carry_key, body_start, body_len, stream_id);
         }
 
-        // Check for media frame magic at start of body. A new frame outranks the
-        // continuation accumulator: alignment padding from the previous frame can
-        // precede it, and appending it as continuation data would corrupt whichever
-        // frame is still accumulating.
+        // Check for a new frame magic before continuing an accumulator.
+        // Otherwise a new frame (or its leading alignment padding) corrupts the in-progress frame.
         if let Some((offset, magic)) =
             media_frame_offset(&self.recv_buf[body_start..body_start + body_len])
         {
@@ -1555,9 +1455,7 @@ impl BcSession {
             );
         }
 
-        // If we're accumulating a chunked video frame, continuation data takes
-        // priority — raw H264 bytes can start with 0x3C ('<', NAL FU-A) which
-        // would otherwise be misidentified as XML.
+        // Prioritize active frame continuations over XML detection because raw H.264 bytes can start with `0x3C` (`<`).
         if let Some(key) = self.pending_audio_key() {
             return self.append_audio_continuation(key, body_start, body_len, stream_id);
         }
@@ -1581,13 +1479,11 @@ impl BcSession {
             return self.append_video_continuation(accum_key, body_start, body_len, stream_id);
         }
 
-        // Check for XML ack (e.g. stream started response) — only when NOT
-        // accumulating a chunked frame.
         if self.recv_buf[body_start] == b'<' {
             match self.maybe_update_stream_handle_mapping(body_start, body_len, payload_offset) {
                 Ok(()) => {}
                 Err(BcError::XmlParse(_)) => {
-                    // Camera may send Extension XML with binary payload — not fatal.
+                    // Cameras may send Extension XML with a binary payload, which is non-fatal.
                 }
                 Err(e) => return Err(e),
             }
@@ -1617,9 +1513,6 @@ impl BcSession {
         Ok(())
     }
 
-    /// Handle a COMMAND_STREAM body that starts with a known media frame magic.
-    /// Parses the frame header and either emits the frame immediately (if it fits
-    /// in this single message) or starts accumulation for chunked delivery.
     fn dispatch_media_start(
         &mut self,
         magic: crate::media::MediaMagic,
@@ -1649,7 +1542,6 @@ impl BcSession {
                         0,
                     ));
                 }
-                // Check for additional frames after the info header
                 let aligned = crate::media::align8(consumed);
                 if aligned < body_len {
                     self.dispatch_remaining_media(
@@ -1671,9 +1563,8 @@ impl BcSession {
                         Err(e) => return Err(e),
                     };
 
-                // parse_video_header only needs 24 bytes but reports a header that
-                // includes the variable-length extension, which can land in the next
-                // message. Consuming it here would splice header bytes into the payload.
+                // `parse_video_header` only requires 24 bytes, so the variable-length extension can spill into
+                // the next message. Carry it over instead of splicing header bytes into the payload.
                 if body_len < header_total {
                     self.stash_header_carry(stream_id, body_start, body_len);
                     return Ok(());
@@ -1691,7 +1582,6 @@ impl BcSession {
                 let available_after_header = body_len.saturating_sub(header_total);
 
                 if available_after_header >= data_len as usize {
-                    // Complete video frame fits in this single message
                     self.emit_video_frame(
                         resolved_stream_id,
                         channel,
@@ -1702,7 +1592,6 @@ impl BcSession {
                         data_len as usize,
                     );
 
-                    // Check for additional frames after this one in the same body
                     let frame_end =
                         header_total + data_len as usize + padding_len(data_len as usize);
                     if frame_end < body_len {
@@ -1713,9 +1602,7 @@ impl BcSession {
                         )?;
                     }
                 } else {
-                    // Partial video frame — start accumulating chunks.
-                    // The camera splits large frames across multiple BC messages.
-                    // Subsequent messages carry raw continuation bytes (no header).
+                    // Large frames span multiple Baichuan messages with headerless continuation chunks.
                     let data_start = body_start + header_total;
                     let data_avail = available_after_header;
                     let mut data = Vec::with_capacity(data_avail);
@@ -1768,8 +1655,7 @@ impl BcSession {
                         )?;
                     }
                 } else {
-                    // Audio frames span messages just like video frames; dropping the
-                    // partial frame would leave its tail to desynchronise the next message.
+                    // Accumulate partial audio frames across messages so trailing bytes do not desynchronize the next frame.
                     let mut data = Vec::with_capacity(data_len);
                     data.extend_from_slice(
                         &self.recv_buf[body_start + header_len..body_start + body_len],
@@ -1791,8 +1677,6 @@ impl BcSession {
         Ok(())
     }
 
-    /// Parse additional media frames from remaining bytes in a message body
-    /// after a complete frame has been consumed.
     fn dispatch_remaining_media(
         &mut self,
         body_start: usize,
@@ -1814,12 +1698,10 @@ impl BcSession {
         } else {
             self.stats.trailing_bytes_unrecognized += 1;
         }
-        // If no magic found, remaining bytes are padding or unknown data
 
         Ok(())
     }
 
-    /// Copy completed video frame data to media_out and push a PendingEvent.
     #[allow(clippy::too_many_arguments)]
     fn emit_video_frame(
         &mut self,
@@ -1909,7 +1791,7 @@ impl BcSession {
         self.stats.audio_frames_emitted += 1;
     }
 
-    /// A new frame magic means any partially received frame for that stream is lost.
+    // A new frame magic invalidates any partial frame for that stream.
     fn discard_accums(&mut self, key: u32) {
         if self.video_accums.remove(&key).is_some() {
             self.stats.video_accum_abandoned += 1;
@@ -1931,8 +1813,6 @@ impl BcSession {
         }
     }
 
-    /// Retain a frame header that ran past the end of its message so it can be
-    /// completed once the next message arrives.
     fn stash_header_carry(&mut self, stream_id: u32, body_start: usize, body_len: usize) {
         if body_len == 0 || body_len > MAX_MEDIA_HEADER {
             self.stats.stream_bodies_unrecognized += 1;
@@ -1944,8 +1824,6 @@ impl BcSession {
         self.stats.split_headers += 1;
     }
 
-    /// Complete a frame header that straddled a message boundary and route its
-    /// post-header bytes directly to the matching accumulator.
     fn resume_header_carry(
         &mut self,
         carry_key: u32,
@@ -2157,8 +2035,6 @@ impl BcSession {
         }
         self.try_complete_video_accum(accum_key)?;
 
-        // If the continuation chunk had more data than needed to complete
-        // the frame, the excess contains the next frame(s). Dispatch them.
         if to_copy < body_len {
             let padding_to_skip = padding.min(body_len - to_copy);
             let rest_start = body_start + to_copy + padding_to_skip;
@@ -2179,7 +2055,6 @@ impl BcSession {
         Ok(())
     }
 
-    /// Resolve which audio accumulation a headerless continuation chunk belongs to.
     fn pending_audio_key(&self) -> Option<u32> {
         if self.audio_accums.is_empty() {
             None
@@ -2190,8 +2065,6 @@ impl BcSession {
         }
     }
 
-    /// Append a headerless continuation chunk to a chunked audio frame, emitting
-    /// it once complete and dispatching whatever follows the frame's padding.
     fn append_audio_continuation(
         &mut self,
         key: u32,
@@ -2267,8 +2140,6 @@ impl BcSession {
         self.stats.audio_frames_emitted += 1;
     }
 
-    /// Check if the in-progress video frame accumulation is complete.
-    /// If so, emit it as a VideoFrame event and clear the accumulator.
     fn try_complete_video_accum(&mut self, accum_key: u32) -> Result<(), BcError> {
         let complete = self
             .video_accums
@@ -2355,8 +2226,7 @@ impl BcSession {
 
         self.login_params = Some(params);
 
-        // Step 1: LoginUpgrade — header-only, no body.
-        // class=LEGACY (0x6514), response_code=requested encryption mode.
+        // Step 1 (LoginUpgrade): header-only legacy packet carrying the requested encryption mode in `response_code`.
         let header = PacketHeader {
             msg_id: crate::COMMAND_LOGIN,
             body_len: 0,
@@ -2778,7 +2648,6 @@ impl BcSession {
     ) -> Result<Option<EventKind>, BcError> {
         match self.state {
             SessionState::AwaitingNonce => {
-                // Step 2: camera sends nonce response (BCEncrypt-encrypted body)
                 if body_len > 0 {
                     crate::encryption::bc_xor(
                         &mut self.recv_buf[body_start..body_start + body_len],
@@ -2793,8 +2662,7 @@ impl BcSession {
                     .login_params
                     .ok_or(BcError::Protocol("no login params"))?;
 
-                // Negotiate encryption: use header response_code if available,
-                // otherwise fall back to XML-parsed value.
+                // Prefer encryption mode from the header response code over the XML field.
                 let camera_enc = {
                     let rc = header.response_code();
                     if rc >> 8 == 0xDD {
@@ -2821,11 +2689,10 @@ impl BcSession {
                 );
                 self.login_params = Some(params);
 
-                // Step 3: build modern login with hashed credentials
                 let mut xml_buf = [0u8; crate::MAX_XML_BODY];
                 let xml_len = auth::build_modern_login(&params, self.nonce.as_str(), &mut xml_buf)?;
 
-                // BCEncrypt the body (login exchange always uses BCEncrypt)
+                // The login exchange always encrypts bodies with BCEncrypt.
                 crate::encryption::bc_xor(&mut xml_buf[..xml_len], 0);
 
                 let hdr = PacketHeader {
@@ -2853,7 +2720,6 @@ impl BcSession {
                     }));
                 }
 
-                // Step 4: parse login confirmation (BCEncrypt-encrypted body)
                 if body_len > 0 {
                     crate::encryption::bc_xor(
                         &mut self.recv_buf[body_start..body_start + body_len],
@@ -2869,7 +2735,6 @@ impl BcSession {
                     params.encryption,
                 ) {
                     Ok(result) => {
-                        // Set up post-login encryption state
                         self.encryption = params.encryption;
                         if matches!(
                             params.encryption,
@@ -2931,8 +2796,7 @@ impl BcSession {
         let stream_type_raw = ((encryption_offset >> 8) & 0xFF) as u8;
         let msg_num = ((encryption_offset >> 16) & 0xFFFF) as u16;
 
-        // Try msg_num routing first — most reliable when the camera echoes
-        // the msg_num we set in the outgoing stream request.
+        // Prefer `msg_num` routing when the camera echoes the request's `msg_num`.
         if msg_num != 0 {
             if let Some(&stream_id) = self.stream_id_by_msg_num.get(&msg_num) {
                 tracing::trace!(
@@ -2952,7 +2816,6 @@ impl BcSession {
             );
         }
 
-        // Fall back to stream_type routing
         if let Some(stream_type) = crate::stream::StreamType::from_wire_id(stream_type_raw) {
             let key = stream_key(channel, stream_type);
             if let Some(stream_id) = self.stream_ids_by_key.get(&key) {
@@ -2970,24 +2833,17 @@ impl BcSession {
         codec: crate::media::VideoCodec,
     ) -> u32 {
         let key = (media_channel, codec);
-        // 1. Header routing preserves main/sub identity when both streams use
-        //    the same channel and codec.
+        // Prefer header routing so main and sub streams on the same channel and codec stay distinct.
         if header_stream_id != 0 && self.stream_subs_by_id.contains_key(&header_stream_id) {
             self.pending_subscribe_ids
                 .retain(|&id| id != header_stream_id);
             self.last_stream_metadata = None;
             return header_stream_id;
         }
-        // 2. (channel, codec) mapping — most reliable when camera doesn't
-        //    differentiate streams via hint or encryption_offset.  Works for
-        //    multi-channel cameras (e.g. Duo 3) because channel is encoded
-        //    in the media magic bytes.
+        // Fall back to `(media_channel, codec)` when headers omit stream IDs (distinguishes multi-channel cameras like Duo 3).
         if let Some(&stream_id) = self.stream_id_by_channel_codec.get(&key) {
-            // Post-hoc correction: if an InfoV1/V2 arrived since the last
-            // video frame and its resolution contradicts the cached
-            // assignment, swap the (ch,codec)→stream_id cache entries.
-            // This handles cameras (e.g. Reolink RLC-811A) where InfoV1
-            // arrives AFTER the first IFrame rather than before it.
+            // Swap cached assignments when InfoV1/InfoV2 resolution contradicts them.
+            // Cameras such as Reolink RLC-811A send InfoV1 after the first I-frame.
             if let Some(info) = self.last_stream_metadata.take()
                 && info.width > 0
                 && info.height > 0
@@ -3029,41 +2885,30 @@ impl BcSession {
             last_info = ?self.last_stream_metadata,
             "resolve_video_stream_id: no cached (ch,codec) mapping",
         );
-        // 3. Known remote handle mapping (from XML ack)
-        // Ambiguous handles are already removed in maybe_update_stream_handle_mapping,
-        // so any mapping that survives here is reliable.
+        // `maybe_update_stream_handle_mapping` already strips ambiguous handles, so remaining entries are reliable.
         if let Some(&stream_id) = self.stream_id_by_remote_handle.get(&stream_handle_hint) {
             self.stream_id_by_channel_codec.insert(key, stream_id);
             return stream_id;
         }
-        // 4. Hint matches a local subscription directly
         if stream_handle_hint != 0 && self.stream_subs_by_id.contains_key(&stream_handle_hint) {
             return stream_handle_hint;
         }
-        // 5. Auto-learn: pop a pending subscribe ID, preferring one whose
-        //    (a) channel matches the arriving frame, AND
-        //    (b) expected resolution matches the last stream metadata header.
-        //    This handles cameras where InfoV1 precedes the IFrame in the
-        //    same BC body (the ideal case) or that don't echo msg_num.
+        // Auto-learn from pending subscriptions when cameras omit `msg_num`, preferring matching channel and resolution.
         let learned = self
             .pop_pending_for_channel_and_resolution(media_channel)
             .or_else(|| self.pop_pending_for_channel(media_channel))
             .or_else(|| self.pending_subscribe_ids.pop_front());
         if let Some(stream_id) = learned {
-            self.last_stream_metadata = None; // consumed
+            self.last_stream_metadata = None;
             self.stream_id_by_channel_codec.insert(key, stream_id);
             return stream_id;
         }
-        // 6. Fallback to header stream_id
         if header_stream_id != 0 {
             return header_stream_id;
         }
         0
     }
 
-    /// Pop a pending subscribe ID whose subscription channel matches
-    /// `media_channel`.  Used to prefer channel-matched auto-learning
-    /// on multi-channel cameras.
     fn pop_pending_for_channel(&mut self, media_channel: u8) -> Option<u32> {
         let pos = self.pending_subscribe_ids.iter().position(|&id| {
             self.stream_subs_by_id
@@ -3073,11 +2918,7 @@ impl BcSession {
         self.pending_subscribe_ids.remove(pos)
     }
 
-    /// Pop a pending subscribe ID matching both the media channel AND the
-    /// last-seen stream metadata resolution. This is the primary disambiguation
-    /// for cameras that share the same remote handle and encryption_offset
-    /// for all streams.  The caller must have seen an InfoV1/V2 before the
-    /// video frame for this to work (which is the normal camera behaviour).
+    // Primary disambiguation when a camera reuses one remote handle and `encryption_offset` across streams.
     fn pop_pending_for_channel_and_resolution(&mut self, media_channel: u8) -> Option<u32> {
         let info = self.last_stream_metadata.as_ref()?;
         if info.width == 0 && info.height == 0 {
@@ -3103,9 +2944,7 @@ impl BcSession {
     ) -> Result<(), BcError> {
         let full_body = &self.recv_buf[body_start..body_start + body_len];
 
-        // The BC body may have two parts: Extension XML (0..payload_offset)
-        // and Payload XML (payload_offset..body_len). The Preview ack
-        // (channelId, handle, streamType) is in the payload.
+        // Split Extension XML (`0..payload_offset`) from Payload XML (`payload_offset..`), which carries the Preview ack.
         let (ext_data, payload_data) = payload_offset.map_or((&[] as &[u8], full_body), |offset| {
             let offset = offset as usize;
             if offset > 0 && offset < body_len {
@@ -3133,9 +2972,7 @@ impl BcSession {
             }
         }
 
-        // Try parsing the Payload portion first (contains <body><Preview> with
-        // channelId, handle, streamType).  Fall back to full body if payload
-        // parse yields nothing.
+        // Parse the Payload slice first, then fall back to the full body if empty.
         let parsed = parse_stream_ack(payload_data).or_else(|| {
             if !ext_data.is_empty() {
                 parse_stream_ack(full_body)
@@ -3154,7 +2991,7 @@ impl BcSession {
                     .stream_ids_by_key
                     .get(&stream_key(channel, st))
                     .copied()?;
-                // Drain from pending since we positively identified via stream_type.
+                // Remove from pending after matching `stream_type`.
                 self.pending_subscribe_ids.retain(|&id| id != sid);
                 Some(sid)
             })
@@ -3168,9 +3005,7 @@ impl BcSession {
         );
 
         if let Some(stream_id) = local_stream_id {
-            // Detect shared/ambiguous remote handles: if a different stream
-            // was already mapped to this same remote_handle, the handle
-            // can't disambiguate — remove the mapping entirely.
+            // Drop the handle mapping when two different streams share the same `remote_handle`.
             if let Some(&existing) = self.stream_id_by_remote_handle.get(&remote_handle)
                 && existing != stream_id
             {
@@ -3192,8 +3027,7 @@ impl BcSession {
         if !body.is_empty() {
             self.send_buf[body_start..body_start + body.len()].copy_from_slice(body);
 
-            // Encrypt body for non-login messages using negotiated encryption.
-            // Login messages handle their own encryption in dispatch_login.
+            // Login messages handle their own encryption in `dispatch_login`.
             if header.msg_id != crate::COMMAND_LOGIN {
                 let channel_id = (header.encryption_offset & 0xFF) as u8;
                 self.encrypt_body(body_start, body.len(), channel_id, header.extension);
@@ -3292,7 +3126,6 @@ impl BcSession {
             .checked_add(body_len)
             .ok_or(BcError::Protocol("outgoing message length overflow"))?;
 
-        // Try to compact send buffer
         if self.send_end + total > self.send_buf.len() && self.send_start > 0 {
             let remaining = self.send_end - self.send_start;
             self.send_buf.copy_within(self.send_start..self.send_end, 0);
@@ -3314,11 +3147,7 @@ impl BcSession {
         Ok(body_start)
     }
 
-    /// Decrypt an incoming body region in recv_buf using the negotiated encryption.
-    ///
-    /// The body is split at `payload_offset`: Extension = `body[0..ext_len]`,
-    /// Payload = `body[ext_len..]`.  Each part is decrypted with a fresh cipher
-    /// state because each region starts with a fresh cipher state.
+    // Splits the body at `payload_offset` and decrypts each region with a fresh cipher state.
     fn decrypt_body(
         &mut self,
         body_start: usize,
@@ -3363,9 +3192,7 @@ impl BcSession {
         }
     }
 
-    /// Encrypt an outgoing body region in send_buf using the negotiated encryption.
-    ///
-    /// Splits at `payload_offset` with fresh cipher state per part.
+    // Splits the body at `payload_offset` and encrypts each region with a fresh cipher state.
     fn encrypt_body(
         &mut self,
         body_start: usize,
@@ -3411,7 +3238,7 @@ impl BcSession {
     }
 
     fn try_compact_recv(&mut self) {
-        // Only compact when no pending events reference the buffer
+        // Wait to compact until pending events no longer reference `recv_buf`.
         if self.recv_start > 0 && self.pending.is_empty() {
             let remaining = self.recv_end - self.recv_start;
             self.recv_buf.copy_within(self.recv_start..self.recv_end, 0);
@@ -3649,12 +3476,10 @@ impl BcSession {
         deadline
     }
 
-    /// Set the session state (for testing and advanced use).
     pub const fn set_state(&mut self, state: SessionState) {
         self.state = state;
     }
 
-    /// Set the active stream count (for testing and advanced use).
     pub const fn set_active_streams(&mut self, count: u8) {
         self.active_streams = count;
     }
@@ -3664,15 +3489,8 @@ const fn padding_len(payload_len: usize) -> usize {
     (8 - payload_len % 8) % 8
 }
 
-/// Locate a media frame magic at the start of a `COMMAND_STREAM` body.
-///
-/// Media frames are 8-byte aligned, so the trailing padding of one frame can spill
-/// into the next message and push the following frame's magic up to seven bytes in.
-/// Such a body is still media: it must not be decrypted, and it must not be treated
-/// as continuation data for a frame that is still accumulating.
-///
-/// Only leading zero bytes are skipped, so raw video continuation data cannot be
-/// misread as a frame start unless it literally contains a magic value.
+// Locates a media magic within the first 8 bytes of a `COMMAND_STREAM` body.
+// Skips only leading zero bytes from 8-byte alignment padding so continuation data cannot match.
 fn media_frame_offset(body: &[u8]) -> Option<(usize, crate::media::MediaMagic)> {
     for offset in 0..MEDIA_FRAME_ALIGNMENT {
         if offset + 4 > body.len() {
@@ -3706,8 +3524,6 @@ fn find_media_magic(data: &[u8]) -> Option<usize> {
     })
 }
 
-/// Scan for the Baichuan magic bytes in a data slice.
-/// Returns the offset of the first occurrence after position 0, or None.
 fn scan_for_magic(data: &[u8]) -> Option<usize> {
     (1..data.len().saturating_sub(3)).find(|&i| has_header_magic(&data[i..]))
 }
@@ -3729,9 +3545,7 @@ fn parse_stream_ack(data: &[u8]) -> Option<(u8, u32, Option<crate::stream::Strea
     let mut handle: Option<u32> = None;
     let mut stream_type: Option<crate::stream::StreamType> = None;
 
-    // Ignore XML parse errors — some cameras include binary Extension data
-    // that breaks the parser, but we may still extract useful fields before
-    // the error.
+    // Ignore XML parse errors because binary Extension data can break parsing after valid fields.
     let _ = crate::xml::parse_xml(data, |name, text| match name {
         "channelId" => {
             if let Ok(v) = text.parse::<u8>() {
@@ -3776,7 +3590,7 @@ mod tests {
 
         assert_eq!(timeline.advance(1_000_000), Duration::ZERO);
         assert_eq!(timeline.advance(1_040_000), Duration::from_millis(40));
-        // Small backward step (< 1 s) must not underflow u32::wrapping_sub into +71.58 minutes.
+        // Small backward steps (< 1 s) must not underflow `wrapping_sub` into +71.58 minutes.
         assert_eq!(timeline.advance(1_039_500), Duration::from_millis(40));
         assert_eq!(timeline.advance(1_080_000), Duration::from_millis(80));
     }
@@ -3787,7 +3601,7 @@ mod tests {
 
         assert_eq!(timeline.advance(5_000_000), Duration::ZERO);
         assert_eq!(timeline.advance(5_040_000), Duration::from_millis(40));
-        // Large backward jump (>= 1 s) re-anchors the clock without losing monotonicity.
+        // Large backward jumps (>= 1 s) re-anchor without breaking monotonicity.
         assert_eq!(timeline.advance(0), Duration::from_millis(40));
         assert_eq!(timeline.advance(40_000), Duration::from_millis(80));
     }
@@ -3796,7 +3610,7 @@ mod tests {
     fn microsecond_timeline_reanchors_mid_cycle_reset() {
         let mut timeline = MicrosecondTimeline::default();
 
-        // Past half of the u32 microsecond range (~41.67 min): wrapping_sub(2_500_000_000) < i32::MAX.
+        // Past half of the u32 range (~41.67 min), `wrapping_sub(2_500_000_000) < i32::MAX`.
         assert_eq!(timeline.advance(2_500_000_000), Duration::ZERO);
         assert_eq!(timeline.advance(2_500_040_000), Duration::from_millis(40));
         assert_eq!(timeline.advance(0), Duration::from_millis(40));
@@ -3946,7 +3760,7 @@ mod tests {
         session.recv_buf[..partial.len()].copy_from_slice(&partial);
         session.dispatch_stream(0, partial.len(), 1, None).unwrap();
 
-        // The previous frame's alignment padding spills in front of the next frame.
+        // Alignment padding from the previous frame spills in front of the next frame.
         let complete = video_body(crate::media::MEDIA_MAGIC_PFRAME_BASE, b"H265", b"sub!", 4);
         let mut padded = vec![0u8; 3];
         padded.extend_from_slice(&complete);
@@ -4012,14 +3826,10 @@ mod tests {
         let now = Instant::now();
         let mut session = BcSession::default_client(now);
 
-        // Mirrors the observed wire pattern: a short message carries an audio
-        // frame whose declared length overruns the message body.
         let head = aac_body(b"aac", 5);
         session.recv_buf[..head.len()].copy_from_slice(&head);
         session.dispatch_stream(0, head.len(), 1, None).unwrap();
 
-        // The next message opens with the audio tail plus its alignment padding,
-        // then continues with a complete video frame.
         let frame = video_body(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"H265", b"vid!", 4);
         let mut next = Vec::from(&b"io"[..]);
         let audio_total = 8 + 5;
@@ -4169,8 +3979,7 @@ mod tests {
         let now = Instant::now();
         let mut session = BcSession::default_client(now);
 
-        // Split at exactly 24 bytes: parse_video_header succeeds but the
-        // extension header still lies in the next message.
+        // Split at 24 bytes so `parse_video_header` succeeds while the extension stays in the next message.
         let frame =
             video_body_with_ext(crate::media::MEDIA_MAGIC_PFRAME_BASE, b"H265", b"abcd", 112);
         session.recv_buf[..24].copy_from_slice(&frame[..24]);
@@ -4215,8 +4024,6 @@ mod tests {
         ));
     }
 
-    /// A media stream exercising both header sizes seen on real cameras, mixed
-    /// video and audio, and payloads that need alignment padding.
     fn chunking_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
         let payloads: Vec<Vec<u8>> = vec![
             b"keyframe-payload-0123456789".to_vec(),
@@ -4276,8 +4083,7 @@ mod tests {
     fn frame_output_is_independent_of_message_chunking() {
         let (stream, expected) = chunking_fixture();
 
-        // Message bodies are always a multiple of the 8-byte frame alignment,
-        // so every such split must reproduce the same frames.
+        // Message bodies align to 8 bytes, so every 8-byte split must produce identical frames.
         for chunk in (8..=stream.len()).step_by(8) {
             let frames = frames_for_chunk_size(&stream, chunk);
             assert_eq!(
@@ -4396,7 +4202,6 @@ mod tests {
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
             Output::TcpSend { data } => {
-                // Should be a valid Baichuan header with msg_id = PING
                 assert!(data.len() >= HEADER_LEN_SHORT);
                 let (header, _) = PacketHeader::parse(data).unwrap();
                 assert_eq!(header.msg_id, crate::COMMAND_PING);
@@ -4405,7 +4210,6 @@ mod tests {
             other => panic!("expected TcpSend, got {other:?}"),
         }
 
-        // Next poll should be Timeout
         match s.poll_output(&mut buf).unwrap() {
             Output::Timeout(_) => {}
             other => panic!("expected Timeout, got {other:?}"),
@@ -4467,16 +4271,14 @@ mod tests {
         let mut s = BcSession::default_client(now);
         let wire = make_wire_message(9042, b"payload");
 
-        // Feed only first 10 bytes
         s.handle_input(Input::TcpData(now, &wire[..10])).unwrap();
 
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
-            Output::Timeout(_) => {} // no event yet
+            Output::Timeout(_) => {}
             other => panic!("expected Timeout, got {other:?}"),
         }
 
-        // Feed remaining bytes
         s.handle_input(Input::TcpData(now, &wire[10..])).unwrap();
 
         match s.poll_output(&mut buf).unwrap() {
@@ -4526,14 +4328,11 @@ mod tests {
         let now = Instant::now();
         let mut s = BcSession::default_client(now);
 
-        // Queue a send (ping)
         s.handle_input(Input::Command(Command::Ping)).unwrap();
-        // Feed a message
         let wire = make_wire_message(99, b"data");
         s.handle_input(Input::TcpData(now, &wire)).unwrap();
 
         let mut buf = [0u8; 256];
-        // First poll should be the TcpSend (sends drain first)
         match s.poll_output(&mut buf).unwrap() {
             Output::TcpSend { data } => {
                 let (h, _) = PacketHeader::parse(data).unwrap();
@@ -4541,7 +4340,6 @@ mod tests {
             }
             other => panic!("expected TcpSend, got {other:?}"),
         }
-        // Then the event
         match s.poll_output(&mut buf).unwrap() {
             Output::Event(Event::UnhandledMessage { msg_id, .. }) => {
                 assert_eq!(msg_id, 99);
@@ -4560,10 +4358,8 @@ mod tests {
             },
             now,
         );
-        // Force to Connected state
         s.set_state(SessionState::Connected);
 
-        // Advance time past keepalive interval
         let later = now + Duration::from_secs(6);
         s.handle_input(Input::Timeout(later)).unwrap();
 
@@ -4594,7 +4390,7 @@ mod tests {
 
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
-            Output::Timeout(_) => {} // no ping sent
+            Output::Timeout(_) => {}
             other => panic!("expected Timeout (no ping), got {other:?}"),
         }
     }
@@ -4617,17 +4413,13 @@ mod tests {
 
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
-            Output::TcpSend { .. } => {
-                // Keepalive ping might fire first (also past interval)
-                // Drain it, then check for SessionTimeout
-            }
-            Output::Event(Event::SessionTimeout) => return, // pass
+            Output::TcpSend { .. } => {}
+            Output::Event(Event::SessionTimeout) => return,
             other => panic!("expected ping or SessionTimeout, got {other:?}"),
         }
 
-        // Might need to drain the ping first, then get the event
         match s.poll_output(&mut buf).unwrap() {
-            Output::Event(Event::SessionTimeout) => {} // pass
+            Output::Event(Event::SessionTimeout) => {}
             other => panic!("expected SessionTimeout, got {other:?}"),
         }
     }
@@ -4638,20 +4430,19 @@ mod tests {
         let mut s = BcSession::new(
             BcSessionConfig {
                 stream_watchdog_interval: Duration::from_secs(10),
-                keepalive_interval: Duration::from_secs(999), // disable keepalive
+                keepalive_interval: Duration::from_secs(999),
                 ..BcSessionConfig::default_client()
             },
             now,
         );
         s.set_state(SessionState::Connected);
-        // active_streams = 0 (default)
 
         let later = now + Duration::from_secs(60);
         s.handle_input(Input::Timeout(later)).unwrap();
 
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
-            Output::Timeout(_) => {} // no watchdog fired
+            Output::Timeout(_) => {}
             other => panic!("expected Timeout, got {other:?}"),
         }
     }
@@ -4719,7 +4510,7 @@ mod tests {
         let now = Instant::now();
         let mut s = BcSession::new(
             BcSessionConfig {
-                tcp_recv_buf_size: 256, // small buffer to force compaction
+                tcp_recv_buf_size: 256,
                 ..BcSessionConfig::default_client()
             },
             now,
@@ -4728,7 +4519,6 @@ mod tests {
         let wire = make_wire_message(1, b"data");
         let msg_len = wire.len();
 
-        // Fill and drain multiple times to verify compaction works
         for _ in 0..10 {
             s.handle_input(Input::TcpData(now, &wire)).unwrap();
             let mut buf = [0u8; 256];
@@ -4739,13 +4529,9 @@ mod tests {
                 }
                 other => panic!("expected event, got {other:?}"),
             }
-            // After draining, buffer should have compacted
-            // (recv_start should be 0 or small, not accumulated)
         }
 
-        // If compaction wasn't working, the 256-byte buffer would overflow
-        // after a few iterations (each message is ~24 bytes)
-        assert!(msg_len < 256); // sanity check
+        assert!(msg_len < 256);
     }
 
     #[test]
@@ -4757,7 +4543,7 @@ mod tests {
         s.handle_input(Input::Command(Command::Ping)).unwrap();
 
         let mut buf = [0u8; 256];
-        // A second ping is suppressed until the first receives a reply.
+        // Suppresses a second ping until the first receives a reply.
         let mut total_send_bytes = 0;
         loop {
             match s.poll_output(&mut buf).unwrap() {
@@ -4773,12 +4559,11 @@ mod tests {
     fn buffer_too_small_does_not_lose_event() {
         let now = Instant::now();
         let mut s = BcSession::default_client(now);
-        let body = b"hello world"; // 11 bytes
+        let body = b"hello world";
         let wire = make_wire_message(9042, body);
 
         s.handle_input(Input::TcpData(now, &wire)).unwrap();
 
-        // First attempt with a buffer that's too small
         let mut tiny_buf = [0u8; 4];
         match s.poll_output(&mut tiny_buf) {
             Err(BcError::BufferTooSmall { needed, available }) => {
@@ -4788,7 +4573,6 @@ mod tests {
             other => panic!("expected BufferTooSmall, got {other:?}"),
         }
 
-        // Retry with a sufficiently large buffer -- event should still be there
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
             Output::Event(Event::UnhandledMessage { msg_id, body: b }) => {
@@ -4840,9 +4624,8 @@ mod tests {
             Output::TcpSend { data } => {
                 let (h, _hdr_len) = PacketHeader::parse(data).unwrap();
                 assert_eq!(h.msg_id, crate::COMMAND_LOGIN);
-                assert_eq!(h.body_len, 0); // header-only LoginUpgrade
-                assert!(h.is_binary()); // uses LEGACY class
-                // response_code encodes requested encryption mode
+                assert_eq!(h.body_len, 0);
+                assert!(h.is_binary());
                 assert_eq!(
                     h.response_code(),
                     EncryptionMode::Aes.to_class_value() as u16
@@ -4896,7 +4679,6 @@ mod tests {
         let params = test_login_params();
         s.handle_input(Input::Command(Command::Login(params)))
             .unwrap();
-        // Second login while AwaitingNonce should fail
         let result = s.handle_input(Input::Command(Command::Login(params)));
         assert!(result.is_err());
     }
@@ -4909,11 +4691,9 @@ mod tests {
         s.handle_input(Input::Command(Command::Login(params)))
             .unwrap();
 
-        // Drain login upgrade TcpSend
         let mut buf = [0u8; 256];
         s.poll_output(&mut buf).unwrap();
 
-        // Feed nonce response (camera → client), body BCEncrypt'd
         let nonce_xml = br#"<body><Encryption version="2"><type>aes</type><nonce>TESTNONCE</nonce></Encryption></body>"#;
         let mut enc_nonce = nonce_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_nonce, 0);
@@ -4922,7 +4702,6 @@ mod tests {
 
         assert_eq!(s.state(), SessionState::AwaitingLoginConfirm);
 
-        // Should produce a TcpSend with modern login XML (BCEncrypt'd)
         let mut buf = [0u8; 2048];
         match s.poll_output(&mut buf).unwrap() {
             Output::TcpSend { data } => {
@@ -4930,16 +4709,13 @@ mod tests {
                 assert_eq!(h.msg_id, crate::COMMAND_LOGIN);
                 assert!(h.is_modern());
                 assert!(h.is_extended());
-                // response_code is 0 in the modern login (Step 3)
                 assert_eq!(h.response_code(), 0);
                 assert_eq!(h.bc_class(), BC_CLASS_MODERN_EXT);
-                // Body is BCEncrypt'd — decrypt a copy to verify XML
                 let mut body = data[hdr_len..].to_vec();
                 crate::encryption::bc_xor(&mut body, 0);
                 let xml = core::str::from_utf8(&body).unwrap();
                 assert!(xml.contains("<LoginUser"));
                 assert!(xml.contains("<LoginNet"));
-                // Should NOT contain plaintext credentials
                 assert!(!xml.contains("admin"));
                 assert!(!xml.contains("secret"));
             }
@@ -4955,21 +4731,17 @@ mod tests {
         s.handle_input(Input::Command(Command::Login(params)))
             .unwrap();
 
-        // Drain login upgrade
         let mut buf = [0u8; 2048];
         s.poll_output(&mut buf).unwrap();
 
-        // Nonce response (BCEncrypt'd)
         let nonce_xml = br#"<body><Encryption version="2"><type>aes</type><nonce>NONCE1</nonce></Encryption></body>"#;
         let mut enc_nonce = nonce_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_nonce, 0);
         let nonce_wire = make_wire_ext(crate::COMMAND_LOGIN, &enc_nonce, make_status(0, 0xDD02));
         s.handle_input(Input::TcpData(now, &nonce_wire)).unwrap();
 
-        // Drain modern login send
         while let Ok(Output::TcpSend { .. }) = s.poll_output(&mut buf) {}
 
-        // Login confirmation (BCEncrypt'd)
         let confirm_xml = br#"<body><LoginUser version="2"><userName>admin</userName><result>ok</result><userId>99</userId></LoginUser><DeviceInfo version="2"><model>RLC-810A</model><serialNumber>SN001</serialNumber><firmVer>v3.0</firmVer><channelNum>2</channelNum></DeviceInfo></body>"#;
         let mut enc_confirm = confirm_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_confirm, 0);
@@ -4999,21 +4771,17 @@ mod tests {
         s.handle_input(Input::Command(Command::Login(params)))
             .unwrap();
 
-        // Drain login upgrade
         let mut buf = [0u8; 2048];
         s.poll_output(&mut buf).unwrap();
 
-        // Nonce response (BCEncrypt'd)
         let nonce_xml = br#"<body><Encryption version="2"><type>aes</type><nonce>N1</nonce></Encryption></body>"#;
         let mut enc_nonce = nonce_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_nonce, 0);
         let nonce_wire = make_wire_ext(crate::COMMAND_LOGIN, &enc_nonce, make_status(0, 0xDD02));
         s.handle_input(Input::TcpData(now, &nonce_wire)).unwrap();
 
-        // Drain modern login send
         while let Ok(Output::TcpSend { .. }) = s.poll_output(&mut buf) {}
 
-        // Camera rejects login: no userId in response (BCEncrypt'd)
         let reject_xml = br#"<body><LoginUser><result>failed</result></LoginUser></body>"#;
         let mut enc_reject = reject_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_reject, 0);
@@ -5073,16 +4841,14 @@ mod tests {
             .unwrap();
 
         let mut buf = [0u8; 2048];
-        s.poll_output(&mut buf).unwrap(); // drain login upgrade
+        s.poll_output(&mut buf).unwrap();
 
-        // Camera only supports BcEncrypt (BCEncrypt'd nonce body)
         let nonce_xml = br#"<body><Encryption version="1"><type>bc</type><nonce>ABC</nonce></Encryption></body>"#;
         let mut enc_nonce = nonce_xml.to_vec();
         crate::encryption::bc_xor(&mut enc_nonce, 0);
         let wire = make_wire_ext(crate::COMMAND_LOGIN, &enc_nonce, make_status(0, 0xDD01));
         s.handle_input(Input::TcpData(now, &wire)).unwrap();
 
-        // Modern login should use BcEncrypt (downgraded)
         match s.poll_output(&mut buf).unwrap() {
             Output::TcpSend { data } => {
                 let (h, _) = PacketHeader::parse(data).unwrap();
@@ -5119,34 +4885,30 @@ mod tests {
         let mut s = BcSession::new(
             BcSessionConfig {
                 relogin_interval: Duration::from_secs(10),
-                keepalive_interval: Duration::from_secs(999), // disable keepalive
+                keepalive_interval: Duration::from_secs(999),
                 ..BcSessionConfig::default_client()
             },
             now,
         );
         s.set_state(SessionState::Connected);
 
-        // Simulate login state
         s.login_params = Some(test_login_params());
         s.last_login = Some(now);
 
-        // Not yet time for re-login
         let later = now + Duration::from_secs(5);
         s.handle_input(Input::Timeout(later)).unwrap();
         assert_eq!(s.state(), SessionState::Connected);
 
-        // Now past re-login interval
         let much_later = now + Duration::from_secs(11);
         s.handle_input(Input::Timeout(much_later)).unwrap();
         assert_eq!(s.state(), SessionState::AwaitingNonce);
 
-        // Should have a login upgrade queued
         let mut buf = [0u8; 256];
         match s.poll_output(&mut buf).unwrap() {
             Output::TcpSend { data } => {
                 let (h, _) = PacketHeader::parse(data).unwrap();
                 assert_eq!(h.msg_id, crate::COMMAND_LOGIN);
-                assert_eq!(h.body_len, 0); // header-only LoginUpgrade
+                assert_eq!(h.body_len, 0);
             }
             other => panic!("expected TcpSend, got {other:?}"),
         }
@@ -5253,7 +5015,6 @@ mod tests {
 
         let mut out_buf = vec![0u8; 4096];
 
-        // 1. Plaintext InfoV2 ("1002") behind <Extension><binaryData>1</binaryData></Extension>.
         let mut info = vec![0u8; 32];
         info[..4].copy_from_slice(&crate::media::MEDIA_MAGIC_INFO_V2.to_le_bytes());
         info[4..8].copy_from_slice(&32u32.to_le_bytes());
@@ -5276,7 +5037,6 @@ mod tests {
             other => panic!("expected StreamMetadata, got {other:?}"),
         }
 
-        // 2. Partial encryptLen I-frame (<encryptLen>16</encryptLen>) + plaintext continuation.
         let iframe_hdr = video_body(
             crate::media::MEDIA_MAGIC_IFRAME_BASE,
             b"H264",
@@ -5318,17 +5078,15 @@ mod tests {
             }
         }
 
-        // 3. Split header_carry on stream 2 (32B header with additional=16 -> total 40B), interleaved
-        // with an encrypted AAC frame on stream 1, then stream 2 finishes its split header cleanly.
         let mut pframe = Vec::new();
         pframe.extend_from_slice(&crate::media::MEDIA_MAGIC_PFRAME_BASE.to_le_bytes());
         pframe.extend_from_slice(b"H264");
         pframe.extend_from_slice(&12u32.to_le_bytes());
-        pframe.extend_from_slice(&16u32.to_le_bytes()); // total header = 40
+        pframe.extend_from_slice(&16u32.to_le_bytes());
         pframe.extend_from_slice(&2_000u32.to_le_bytes());
         pframe.extend_from_slice(&0u32.to_le_bytes());
-        pframe.extend_from_slice(&[0x55; 16]); // additional header
-        pframe.extend_from_slice(&[0xcc; 12]); // H264 payload
+        pframe.extend_from_slice(&[0x55; 16]);
+        pframe.extend_from_slice(&[0xcc; 12]);
         let wire_p_head = make_full_aes_stream_msg(
             &cipher,
             b"<Extension version=\"1.1\"><encryptLen>32</encryptLen><binaryData>1</binaryData><checkPos>0</checkPos><checkValue>1667510576</checkValue></Extension>",
@@ -5505,7 +5263,6 @@ mod tests {
             .stream_id_by_channel_codec
             .insert((0, crate::media::VideoCodec::H265), 10);
 
-        // Active audio accum on stream 2 and two video accums on streams 20 and 30.
         let audio_head = aac_body(b"aa", 4);
         session.recv_buf[..audio_head.len()].copy_from_slice(&audio_head);
         session
@@ -5518,7 +5275,6 @@ mod tests {
         session.recv_buf[256..256 + v30.len()].copy_from_slice(&v30);
         session.dispatch_stream(256, v30.len(), 30, None).unwrap();
 
-        // Split video header on stream_id == 0 (resolved to stream 10).
         let frame = video_body_with_ext(
             crate::media::MEDIA_MAGIC_IFRAME_BASE,
             b"H265",
@@ -5530,8 +5286,6 @@ mod tests {
         session.dispatch_stream(512, split, 0, None).unwrap();
         assert!(session.header_carry.contains_key(&0));
 
-        // Remainder arrives on stream_id == 0 with trailing audio bytes that must NOT be
-        // misrouted or use stale payload_offset.
         let rest = &frame[split..];
         session.recv_buf[1024..1024 + rest.len()].copy_from_slice(rest);
         session
@@ -5558,7 +5312,6 @@ mod tests {
         let now = Instant::now();
         let mut session = BcSession::default_client(now);
 
-        // 1. Active video accum on stream 1: <Extension> followed by raw media starting with '<'.
         let start = video_body(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"H265", b"hd", 5);
         session.recv_buf[..start.len()].copy_from_slice(&start);
         session.dispatch_stream(0, start.len(), 1, None).unwrap();
@@ -5579,7 +5332,6 @@ mod tests {
             other => panic!("expected VideoFrame with '<' byte, got {other:?}"),
         }
 
-        // 2. Active split header on stream 1: XML packet on stream 0 must NOT hijack it.
         let frame =
             video_body_with_ext(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"H265", b"good", 80);
         let split = 40;
@@ -5619,7 +5371,6 @@ mod tests {
         let mut session = BcSession::default_client(now);
         session.set_state(SessionState::Connected);
 
-        // Video header with invalid codec bytes split across two messages.
         let mut bad = video_body_with_ext(crate::media::MEDIA_MAGIC_IFRAME_BASE, b"XXXX", b"z", 0);
         let split = 6;
         session.recv_buf[..split].copy_from_slice(&bad[..split]);
@@ -5632,7 +5383,6 @@ mod tests {
         assert!(!session.header_carry.contains_key(&1));
         assert_eq!(session.stats().stream_bodies_unrecognized, 1);
 
-        // InfoV1 with invalid header_size (< 8) split across two messages recovers cleanly.
         let mut bad_info = Vec::new();
         bad_info.extend_from_slice(&crate::media::MEDIA_MAGIC_INFO_V1.to_le_bytes());
         bad_info.extend_from_slice(&0u32.to_le_bytes());
@@ -5651,7 +5401,6 @@ mod tests {
         assert!(!session.header_carry.contains_key(&1));
         assert_eq!(session.stats().stream_bodies_unrecognized, 2);
 
-        // Verify channel >= 249 rejection in send_raw_xml_command.
         for ch in [249u8, 250, 255] {
             let res = session.handle_input(Input::Command(Command::RawXml {
                 msg_id: crate::COMMAND_PIR_READ,

@@ -1,9 +1,9 @@
 //! Durable Turso SQLite store for HomeKit accessory identity, ports, and pairings.
 //!
-//! Stores per-camera accessory identity, Ed25519 signing seeds, setup codes, allocated
-//! TCP ports, configuration numbers, lockout counters, and paired controller records in
-//! a dedicated `0600` database (`homekit.db`) under `storage_config.long_term_path`.
-//! Fails closed on symlinked paths, unsupported schema versions, or corrupt files.
+//! Stores per-camera identity, Ed25519 signing seeds, setup codes, TCP ports, configuration
+//! numbers, lockout counters, and paired controllers in a `0600` database (`homekit.db`) under
+//! `storage_config.long_term_path`. Fails closed on symlinks, unsupported schema versions, or
+//! corrupt files.
 
 use crate::homekit::config::{MAX_HOMEKIT_PORT_SPAN, MIN_HOMEKIT_PORT};
 use std::{
@@ -167,9 +167,9 @@ impl fmt::Debug for PairingRecord {
 /// Outcome returned when inserting or updating a controller pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddPairingOutcome {
-    /// A new controller pairing row was inserted.
+    /// Inserted a new controller pairing row.
     Added,
-    /// An existing controller with a matching public key had its permissions updated.
+    /// Updated permissions for an existing controller with a matching public key.
     Updated,
 }
 

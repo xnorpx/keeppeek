@@ -696,7 +696,7 @@ def test_exact_stream_waits_for_matching_active_variant_and_keyframe() -> None:
                 )
                 return pkt
 
-            # Startup frame while active_variant_id == "sub" is dropped.
+            # Drop startup frames while active_variant_id is "sub".
             await receiver._handle_rtp_packet(make_pkt(1, 90000, b"\x65", True, 0), 100)
             assert delivered == []
 
@@ -712,11 +712,11 @@ def test_exact_stream_waits_for_matching_active_variant_and_keyframe() -> None:
             client._on_control_message(envelope.SerializeToString())
             assert client._active_variant_id == "main"
 
-            # Trailing P-frame is dropped while awaiting the promoted variant's keyframe.
+            # Drop trailing P-frames until the promoted variant sends a keyframe.
             await receiver._handle_rtp_packet(make_pkt(2, 93000, b"\x41", False, 1), 133)
             assert delivered == []
 
-            # First keyframe on "main" is delivered cleanly.
+            # Deliver the first keyframe on "main".
             await receiver._handle_rtp_packet(make_pkt(3, 96000, b"\x65", True, 2), 166)
             assert len(delivered) == 1
             assert delivered[0].key_frame is True

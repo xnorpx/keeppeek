@@ -254,7 +254,7 @@ display_name = "Front Door"
         serde_json::json!(["CAMERA_PASSWORD", "KEEPPEEK_ACCESS_KEY", "LIVE_NEW_SECRET"])
     );
 
-    // Invalid key fails with usage exit code 2; remove cleans up cleanly.
+    // Invalid key fails with usage exit code 2. Remove cleans up the entry.
     let bad_key = Command::new(BIN)
         .args([
             "secret",

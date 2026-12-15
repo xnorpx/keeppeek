@@ -409,7 +409,7 @@ impl PrivacyRegistry {
         Ok(())
     }
 
-    /// Replaces profile privacy inputs; false values never weaken a schedule.
+    /// Replaces profile privacy inputs. False values never weaken a schedule.
     /// The bound holds both the old and new profile targets during a transition.
     pub fn replace_profile_overrides(
         &self,
@@ -714,7 +714,7 @@ impl PrivacyGate {
         self.set_active(true)
     }
 
-    /// Deactivates privacy and advances the epoch so stale media is rejected.
+    /// Deactivates privacy and advances the epoch to reject stale media.
     pub fn deactivate(&self) -> u64 {
         self.set_active(false)
     }
@@ -752,7 +752,7 @@ pub struct PrivacySchedule {
     /// Whether the schedule can activate privacy. Disabled schedules retain their configuration.
     #[serde(default = "default_privacy_enabled")]
     pub enabled: bool,
-    /// IANA timezone name used to interpret the weekly windows.
+    /// IANA timezone name for interpreting the weekly windows.
     pub timezone: String,
     #[serde(default)]
     pub windows: Vec<PrivacyWindow>,

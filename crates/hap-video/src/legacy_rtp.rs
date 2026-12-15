@@ -1,14 +1,13 @@
 //! Bounded TLV8 codecs for legacy HomeKit camera RTP negotiation.
 //!
-//! This module decodes and encodes `SetupEndpoints` and
-//! `SelectedRTPStreamConfiguration` TLV8 payloads for both video (H.264) and
-//! audio (Opus) streams.
+//! Decodes and encodes `SetupEndpoints` and `SelectedRTPStreamConfiguration` TLV8 payloads for
+//! H.264 video and Opus audio streams.
 //!
 //! SRTP key direction follows HAP R2 section 9.107:
-//! - Accessory-to-controller traffic (outgoing RTP video/audio and RTCP SR)
-//!   uses the keys and SSRCs returned in [`SetupEndpointsResponse`].
-//! - Controller-to-accessory traffic (incoming RTCP RR and return audio) uses
-//!   the keys supplied by the controller in [`SetupEndpointsRequest`].
+//! - Accessory-to-controller traffic (outgoing RTP media and RTCP SR) uses the keys and SSRCs in
+//!   [`SetupEndpointsResponse`].
+//! - Controller-to-accessory traffic (incoming RTCP RR and return audio) uses the keys in
+//!   [`SetupEndpointsRequest`].
 
 use crate::tlv8::{Tlv8Error, Tlv8Map, Tlv8Writer};
 use std::{error::Error as StdError, fmt, net::IpAddr};
@@ -30,12 +29,10 @@ const MAX_TLV_ITEMS: usize = 32;
 pub struct LegacySessionId([u8; 16]);
 
 impl LegacySessionId {
-    /// Creates an identifier from its 16-byte HAP wire representation.
     pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
-    /// Returns the 16-byte HAP wire representation.
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
@@ -44,20 +41,15 @@ impl LegacySessionId {
 /// RTP endpoints for the video and audio streams on one peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyRtpAddress {
-    /// IPv4 or IPv6 address reachable by the peer.
     pub ip: IpAddr,
-    /// UDP port carrying video RTP and RTCP packets.
     pub video_port: u16,
-    /// UDP port carrying audio RTP and RTCP packets.
     pub audio_port: u16,
 }
 
 /// AES-128 SRTP key material negotiated for one directional media stream.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LegacySrtpParameters {
-    /// 16-byte AES-128 master key.
     pub master_key: [u8; 16],
-    /// 14-byte SRTP master salt.
     pub master_salt: [u8; 14],
 }
 
@@ -99,107 +91,76 @@ impl LegacySrtpParameters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SetupEndpointsStatus {
-    /// Endpoints accepted and stream resources prepared.
     Success = 0,
-    /// Accessory cannot accept another stream right now.
     Busy = 1,
-    /// Request parameters were rejected.
     Error = 2,
 }
 
 /// Controller parameters decoded from a `SetupEndpoints` write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupEndpointsRequest {
-    /// Negotiated stream session identifier.
     pub session_id: LegacySessionId,
-    /// Controller UDP destination endpoints.
     pub controller: LegacyRtpAddress,
-    /// SRTP key material for controller-to-accessory video RTCP traffic.
+    /// Controller-to-accessory video RTCP SRTP keys.
     pub video_srtp: LegacySrtpParameters,
-    /// SRTP key material for controller-to-accessory audio and RTCP traffic.
+    /// Controller-to-accessory audio and RTCP SRTP keys.
     pub audio_srtp: LegacySrtpParameters,
 }
 
 /// Accessory parameters encoded for a `SetupEndpoints` response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupEndpointsResponse {
-    /// Negotiated stream session identifier.
     pub session_id: LegacySessionId,
     /// Accessory UDP endpoints receiving controller RTCP and return audio.
     pub accessory: LegacyRtpAddress,
-    /// SRTP key material for accessory-to-controller video RTP and RTCP SR.
+    /// Accessory-to-controller video RTP and RTCP SR keys.
     pub video_srtp: LegacySrtpParameters,
-    /// SRTP key material for accessory-to-controller audio RTP and RTCP SR.
+    /// Accessory-to-controller audio RTP and RTCP SR keys.
     pub audio_srtp: LegacySrtpParameters,
-    /// Accessory video SSRC used on accessory-to-controller video RTP/RTCP.
     pub video_ssrc: u32,
-    /// Accessory audio SSRC used on accessory-to-controller audio RTP/RTCP.
     pub audio_ssrc: u32,
 }
 
 /// Controller command carried by `SelectedRTPStreamConfiguration`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyStreamCommand {
-    /// Releases the prepared or active stream session.
     End,
-    /// Starts media delivery.
     Start,
-    /// Pauses media delivery while retaining the session.
     Suspend,
-    /// Resumes media delivery with the retained configuration.
     Resume,
-    /// Applies new media parameters to the active session.
     Reconfigure,
 }
 
-/// H.264 profile selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyH264Profile {
-    /// Constrained Baseline profile (`0`).
     ConstrainedBaseline,
-    /// Main profile (`1`).
     Main,
-    /// High profile (`2`).
     High,
 }
 
-/// H.264 level selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyH264Level {
-    /// H.264 Level 3.1 (`0`).
     Level31,
-    /// H.264 Level 3.2 (`1`).
     Level32,
-    /// H.264 Level 4.0 (`2`).
     Level40,
 }
 
-/// Audio codec selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioCodec {
-    /// AAC-ELD (`2`).
     AacEld,
-    /// Opus (`3`).
     Opus,
 }
 
-/// Audio bitrate mode selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioBitrateMode {
-    /// Variable bitrate (`0`).
     Variable,
-    /// Constant bitrate (`1`).
     Constant,
 }
 
-/// Audio sample rate selected by the HomeKit controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyAudioSampleRate {
-    /// 8 kHz (`0`).
     Khz8,
-    /// 16 kHz (`1`).
     Khz16,
-    /// 24 kHz (`2`).
     Khz24,
 }
 
@@ -217,98 +178,69 @@ impl LegacyAudioSampleRate {
 /// Selected stream command and optional video and audio parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectedStreamConfiguration {
-    /// Session identifier from `SetupEndpoints`.
     pub session_id: LegacySessionId,
-    /// Requested session transition.
     pub command: LegacyStreamCommand,
-    /// Full video parameters decoded for non-reconfigure commands (`Start`).
+    /// Full video parameters for non-reconfigure commands (`Start`).
     pub video: Option<LegacyVideoParameters>,
-    /// Full audio parameters decoded for non-reconfigure commands (`Start`).
+    /// Full audio parameters for non-reconfigure commands (`Start`).
     pub audio: Option<LegacyAudioParameters>,
-    /// Partial video parameter updates decoded for `Reconfigure` commands.
+    /// Partial video parameter updates for `Reconfigure` commands.
     pub reconfigure_video: Option<LegacyReconfigureVideoParameters>,
-    /// Partial audio parameter updates decoded for `Reconfigure` commands.
+    /// Partial audio parameter updates for `Reconfigure` commands.
     pub reconfigure_audio: Option<LegacyReconfigureAudioParameters>,
 }
 
 /// Controller-selected video RTP parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegacyVideoParameters {
-    /// Codec written by the controller (`0` = H.264, `1` = reserved H.265).
+    /// Codec tag (`0` = H.264, `1` = reserved H.265).
     pub codec: u8,
-    /// Selected H.264 profile.
     pub profile: LegacyH264Profile,
-    /// Selected H.264 level.
     pub level: LegacyH264Level,
-    /// Dynamic RTP payload type.
     pub payload_type: u8,
-    /// Video synchronization source identifier.
     pub ssrc: u32,
-    /// Maximum encoded bitrate in kilobits per second.
     pub maximum_bitrate_kbps: u16,
     /// Minimum RTCP sender-report interval in seconds.
     pub rtcp_interval_seconds: f32,
-    /// Maximum RTP packet size when supplied by the controller.
     pub maximum_mtu: Option<u16>,
-    /// Selected frame width in pixels.
     pub width: u16,
-    /// Selected frame height in pixels.
     pub height: u16,
-    /// Selected maximum frame rate.
     pub frame_rate: u8,
 }
 
 /// Controller-selected audio RTP parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegacyAudioParameters {
-    /// Negotiated audio codec.
     pub codec: LegacyAudioCodec,
     /// Channel count (`1` = mono).
     pub channels: u8,
-    /// Negotiated bitrate mode.
     pub bitrate_mode: LegacyAudioBitrateMode,
-    /// Negotiated sample rate (8, 16, or 24 kHz).
     pub sample_rate: LegacyAudioSampleRate,
-    /// Negotiated RTP packetization interval in milliseconds (typically 20 or 60).
+    /// RTP packetization interval in milliseconds (typically 20 or 60).
     pub packet_time_ms: u8,
-    /// Dynamic RTP payload type (typically 110).
     pub payload_type: u8,
-    /// Audio synchronization source identifier.
     pub ssrc: u32,
-    /// Maximum encoded bitrate in kilobits per second.
     pub maximum_bitrate_kbps: u16,
     /// Minimum RTCP sender-report interval in seconds.
     pub rtcp_interval_seconds: f32,
-    /// Optional comfort-noise RTP payload type.
     pub comfort_noise_payload_type: Option<u8>,
-    /// Whether comfort noise is enabled.
     pub comfort_noise: bool,
 }
 
 /// Partial video RTP parameters carried by a `Reconfigure` command.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LegacyReconfigureVideoParameters {
-    /// Codec written by the controller (`0` = H.264, `1` = reserved H.265).
+    /// Codec tag (`0` = H.264, `1` = reserved H.265).
     pub codec: Option<u8>,
-    /// Selected H.264 profile.
     pub profile: Option<LegacyH264Profile>,
-    /// Selected H.264 level.
     pub level: Option<LegacyH264Level>,
-    /// Dynamic RTP payload type.
     pub payload_type: Option<u8>,
-    /// Video synchronization source identifier.
     pub ssrc: Option<u32>,
-    /// Maximum encoded bitrate in kilobits per second.
     pub maximum_bitrate_kbps: Option<u16>,
-    /// Minimum RTCP sender-report interval in seconds.
     pub rtcp_interval_seconds: Option<f32>,
-    /// Maximum RTP packet size when supplied by the controller.
     pub maximum_mtu: Option<u16>,
-    /// Selected frame width in pixels.
     pub width: Option<u16>,
-    /// Selected frame height in pixels.
     pub height: Option<u16>,
-    /// Selected maximum frame rate.
     pub frame_rate: Option<u8>,
 }
 
@@ -354,27 +286,16 @@ impl LegacyReconfigureVideoParameters {
 /// Partial audio RTP parameters carried by a `Reconfigure` command.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LegacyReconfigureAudioParameters {
-    /// Negotiated audio codec.
     pub codec: Option<LegacyAudioCodec>,
-    /// Channel count (`1` = mono).
     pub channels: Option<u8>,
-    /// Negotiated bitrate mode.
     pub bitrate_mode: Option<LegacyAudioBitrateMode>,
-    /// Negotiated sample rate (8, 16, or 24 kHz).
     pub sample_rate: Option<LegacyAudioSampleRate>,
-    /// Negotiated RTP packetization interval in milliseconds.
     pub packet_time_ms: Option<u8>,
-    /// Dynamic RTP payload type.
     pub payload_type: Option<u8>,
-    /// Audio synchronization source identifier.
     pub ssrc: Option<u32>,
-    /// Maximum encoded bitrate in kilobits per second.
     pub maximum_bitrate_kbps: Option<u16>,
-    /// Minimum RTCP sender-report interval in seconds.
     pub rtcp_interval_seconds: Option<f32>,
-    /// Optional comfort-noise RTP payload type.
     pub comfort_noise_payload_type: Option<u8>,
-    /// Whether comfort noise is enabled.
     pub comfort_noise: Option<bool>,
 }
 
@@ -417,47 +338,30 @@ impl LegacyReconfigureAudioParameters {
     }
 }
 
-/// Failure while decoding legacy HomeKit camera TLV8.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LegacyRtpError {
-    /// Underlying TLV8 decoding error.
     Tlv8(Tlv8Error),
-    /// A required TLV8 field was absent.
     Missing(&'static str),
-    /// A field had an unexpected byte width.
     InvalidLength {
-        /// Field name.
         field: &'static str,
-        /// Expected width in bytes.
         expected: usize,
-        /// Actual width in bytes.
         actual: usize,
     },
-    /// Controller IP address string could not be parsed.
     InvalidIpAddress,
-    /// IP version tag did not match the parsed address family.
     UnsupportedIpVersion(u8),
-    /// SRTP crypto suite was not `AES_CM_128_HMAC_SHA1_80` (`0`).
+    /// SRTP crypto suite is not `AES_CM_128_HMAC_SHA1_80` (`0`).
     UnsupportedCryptoSuite(u8),
-    /// Video codec tag was unsupported.
     UnsupportedVideoCodec(u8),
-    /// H.264 profile tag was unsupported.
     UnsupportedH264Profile(u8),
-    /// H.264 level tag was unsupported.
     UnsupportedH264Level(u8),
-    /// H.264 packetization mode was not non-interleaved (`0`).
+    /// H.264 packetization mode is not non-interleaved (`0`).
     UnsupportedPacketizationMode(u8),
-    /// Audio codec tag was unsupported.
     UnsupportedAudioCodec(u8),
-    /// Audio bitrate mode tag was unsupported.
     UnsupportedAudioBitrateMode(u8),
-    /// Audio sample rate tag was unsupported.
     UnsupportedAudioSampleRate(u8),
-    /// Audio packet time was not a supported RTP interval (`20`, `30`, `40`, `60`).
+    /// Audio packet time is not `20`, `30`, `40`, or `60` ms.
     UnsupportedAudioPacketTime(u8),
-    /// Stream command tag was unsupported.
     UnsupportedCommand(u8),
-    /// Minimum RTCP interval float was NaN, infinite, or negative.
     InvalidRtcpInterval,
 }
 
@@ -528,11 +432,6 @@ impl From<Tlv8Error> for LegacyRtpError {
 }
 
 /// Decodes a controller `SetupEndpoints` write using bounded TLV8 parsing.
-///
-/// # Errors
-///
-/// Returns [`LegacyRtpError`] if the TLV8 payload is malformed, exceeds bounds,
-/// or omits required fields.
 pub fn decode_setup_endpoints(value: &[u8]) -> Result<SetupEndpointsRequest, LegacyRtpError> {
     let map = parse_bounded(value)?;
     Ok(SetupEndpointsRequest {
@@ -573,11 +472,6 @@ pub fn encode_setup_endpoints_status(
 }
 
 /// Decodes a `SelectedRTPStreamConfiguration` write using bounded TLV8 parsing.
-///
-/// # Errors
-///
-/// Returns [`LegacyRtpError`] if the TLV8 payload or nested video/audio
-/// sections are invalid.
 pub fn decode_selected_stream(value: &[u8]) -> Result<SelectedStreamConfiguration, LegacyRtpError> {
     let map = parse_bounded(value)?;
     let control = parse_bounded(required(&map, 1, "session control")?)?;

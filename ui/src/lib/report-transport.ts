@@ -43,7 +43,7 @@ async function reportStatus(response: Response): Promise<ReportState> {
 	throw new Error('Invalid report status.');
 }
 
-/** Grant creation is always supplied by the authenticated recorder, never by this service client. */
+/** The authenticated recorder supplies grant creation, never this service client. */
 export function createRemoteReportTransport(
 	serviceOrigin: string,
 	create: ReportTransport['create'],

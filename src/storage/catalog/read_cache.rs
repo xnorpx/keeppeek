@@ -58,7 +58,7 @@ struct TimelineCacheState {
 }
 
 /// Bounded in-memory read cache for catalog timelines, day availability, stats, and open alerts.
-/// All SQL queries run outside cache locks; mutations bump generation counters monotonically.
+/// All SQL queries run outside cache locks, and mutations bump generation counters monotonically.
 pub(super) struct CatalogReadCache {
     closed: AtomicBool,
     file_stats_generation: AtomicU64,
@@ -506,8 +506,8 @@ impl CatalogReadCache {
 
     pub(super) fn on_upsert_recording(&self, recording: &CatalogRecording) {
         if recording.finalized {
-            // Upsert uses ON CONFLICT DO UPDATE; finalized upserts are rare (backfill/tests)
-            // and can alter bounds or stream assignment, so invalidate cleanly.
+            // Upsert uses ON CONFLICT DO UPDATE. Finalized upserts are rare (backfill/tests) and
+            // can alter bounds or stream assignment, so invalidate cleanly.
             self.invalidate_all();
             return;
         }
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(updated.fragment_bytes, 1_500);
         assert_eq!(updated.newest_recording_at_ms, Some(3_000));
 
-        // Concurrent path: a search reader scans SQLite between begin and commit and stores N+1.
+        // Concurrent path: a search reader scans Turso between begin and commit and stores N+1.
         let concurrent_fence = cache.begin_fragment_stats_write();
         let mid_gen = cache.stats_generation();
         let post_commit_scan = CatalogStats {
