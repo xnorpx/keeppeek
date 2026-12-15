@@ -77,11 +77,25 @@ impl Drop for TempDir {
 }
 
 fn allocate_free_port_pool() -> (u16, u16) {
+    // Use an unclamped single ephemeral port so parallel test processes on Windows (whose
+    // ephemeral range 49152..=65535 previously clamped >= 60_000 to 60_000) never collide.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = listener.local_addr().unwrap().port();
+    let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let start = base.clamp(20_000, 60_000);
-    (start, start + 15)
+    assert!(port >= 1024, "ephemeral port {port} below MIN_HOMEKIT_PORT");
+    (port, port)
+}
+
+fn running_camera_port(cameras: &[keeppeek::homekit::HomeKitCameraStatus]) -> u16 {
+    let cam = &cameras[0];
+    assert_eq!(
+        cam.state,
+        HomeKitAccessoryState::Running,
+        "HomeKit camera failed to start on port {:?}: {:?}",
+        cam.port,
+        cam.last_error
+    );
+    cam.port.unwrap()
 }
 
 fn camera_target(profile_identity: &str, ip: &str, name: &str) -> HomeKitCameraTarget {
@@ -725,7 +739,7 @@ fn full_hap_lifecycle_pairing_events_snapshots_restart_pairings_and_factory_rese
     let initial_mdns = drain_mdns_packets(&mdns_rx, Duration::from_millis(200));
     assert!(mdns_contains_txt(&initial_mdns, b"sf=1"));
 
-    let port = handle.status().cameras[0].port.unwrap();
+    let port = running_camera_port(&handle.status().cameras);
     let revealed = handle.reveal_setup_payload(profile_id).unwrap();
     assert!(!revealed.paired);
     assert!(revealed.setup_uri.starts_with("X-HM://"));
@@ -931,7 +945,7 @@ fn full_hap_lifecycle_pairing_events_snapshots_restart_pairings_and_factory_rese
     );
     let handle2 = service2.handle();
     let mdns_rx2 = service2.take_offline_mdns_rx().unwrap();
-    assert_eq!(handle2.status().cameras[0].port, Some(port));
+    assert_eq!(running_camera_port(&handle2.status().cameras), port);
 
     let mut c1_reconnected = ControllerTransport::connect(port);
     c1_reconnected
@@ -1062,7 +1076,7 @@ fn legacy_rtp_srtp_streaming_delivers_stap_a_idr_rtcp_sr_and_preserves_state_acr
         shutdown.clone(),
     );
     let handle = service.handle();
-    let port = handle.status().cameras[0].port.unwrap();
+    let port = running_camera_port(&handle.status().cameras);
     let setup_code = handle.reveal_setup_payload(profile_id).unwrap().setup_code;
 
     let admin_id = b"rtp-controller";
