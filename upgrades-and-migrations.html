@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,17 +182,23 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="upgrades-and-migrations"><a class="header" href="#upgrades-and-migrations">Upgrades and migrations</a></h1>
-<p>This chapter covers upgrading KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, automatic startup migrations, deliberate storage relocation, and upgrade rollback. Host-operator privileges and <strong>Administrator</strong> access are required; background auto-updating stays disabled by default (<code>[updates].mode = "notify"</code>), standalone installs replace binaries or images manually, and supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support explicit update checks and live A/B slot updates across signed channels. Always perform application upgrades separately from storage moves or configuration imports, and rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
+<p>Upgrade KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, handle startup migrations, relocate storage deliberately, and roll back safely.</p>
+<p>Upgrades require host-operator privileges and <strong>Administrator</strong> access. Background auto-updating stays off by default (<code>[updates].mode = "notify"</code>). Standalone installs replace binaries or container images manually. Supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support explicit update checks and live A/B slot updates across signed channels.</p>
+<p>Always run application upgrades separately from storage moves or configuration imports. Rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
 <h2 id="pre-upgrade-checklist"><a class="header" href="#pre-upgrade-checklist">Pre-upgrade checklist</a></h2>
-<p><strong>Settings → System &amp; updates</strong> shows the current version, host, and uptime, and provides <strong>Restart</strong>. When KeepPeek runs under <code>keeppeek-supervisor</code>, <strong>Update channel</strong> shows the active channel (<code>release</code>, <code>main</code>, or CLI-only <code>local</code>) and mode (<code>notify</code> or <code>auto</code>), and Administrators can run a bounded on-demand <strong>Check for updates</strong> query; standalone and container installs report unsupervised manual-upgrade mode honestly. Before replacing the binary or container:</p>
+<p><strong>Settings → System &amp; updates</strong> shows the running version, host, uptime, and <strong>Restart</strong>. When <code>keeppeek-supervisor</code> runs KeepPeek, <strong>Update channel</strong> shows the active channel (<code>release</code>, <code>main</code>, or CLI-only <code>local</code>) and mode (<code>notify</code> or <code>auto</code>). Administrators can also run <strong>Check for updates</strong>. Standalone and container installs report unsupervised manual-upgrade mode.</p>
+<p>Before replacing the binary or container:</p>
 <ol>
-<li>Record the running version, install method, OS service account, listener address, and effective config, catalog, recording, and thumbnail paths (service accounts often use a different config directory than interactive logins).</li>
-<li>Review target release notes and <a href="./release-readiness.html">Release readiness and known limitations</a>; retain the exact previous package, installer, or container image digest for rollback.</li>
-<li>Export a private <a href="./configuration-export-import.html">configuration ZIP</a> and record any <code>KEEPPEEK_SECRET_*</code> environment overrides and external dependencies outside the ZIP.</li>
-<li>Capture a consistent offline <a href="./recording-archive-recovery.html">recording archive recovery copy</a> (catalog + state stores + media). A configuration ZIP cannot recover a failed disk or catalog migration.</li>
-<li>Finish any staged configuration apply, pending storage move, active exports, or maintenance jobs; save reports for unresolved work and notify users of the recording interruption.</li>
-<li>Stop KeepPeek via its service manager and confirm exit—<strong>never run two versions against the same directories</strong>, and <strong>never overwrite <code>config.toml</code> with a sample file</strong> (credentials, grants, dashboards, templates, profiles, and notification rules live there).</li>
+<li>Record the running version, install method, OS service account, and listener address.</li>
+<li>Record effective config, catalog, recording, and thumbnail paths (service accounts often use a different config directory than interactive logins).</li>
+<li>Review target release notes and <a href="./release-readiness.html">Release readiness and known limitations</a>.</li>
+<li>Keep the exact previous package, installer, or container image digest for rollback.</li>
+<li>Export a private <a href="./configuration-export-import.html">configuration ZIP</a>, and record <code>KEEPPEEK_SECRET_*</code> overrides and external dependencies outside the ZIP.</li>
+<li>Capture a consistent offline <a href="./recording-archive-recovery.html">recording archive recovery copy</a> (catalog, state stores, and media). A configuration ZIP cannot recover a failed disk or catalog migration.</li>
+<li>Finish staged configuration applies, pending storage moves, active exports, and maintenance jobs. Save reports for unresolved work and notify users of the recording pause.</li>
+<li>Stop KeepPeek through its service manager and check that the process exits.</li>
 </ol>
+<p><strong>Safety rules:</strong> Never run two KeepPeek versions against the same directories. Never overwrite <code>config.toml</code> with a sample file because credentials, grants, dashboards, templates, profiles, and notification rules live there.</p>
 <h2 id="replace-the-application"><a class="header" href="#replace-the-application">Replace the application</a></h2>
 <div class="table-wrapper">
 <table>
@@ -200,51 +206,62 @@
 <tr><th>Platform</th><th>Package / artifact</th><th>Service unit</th><th>Upgrade behavior &amp; watchouts</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Linux (Docker)</strong></td><td>Release image (pin digest)</td><td>Container runtime</td><td>Keep <code>/config</code> and media mounts; UID <code>65532</code> must keep write access; writable container layer is discarded.</td></tr>
-<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>arm64</code>) <code>.dmg</code> + <code>.sha256</code></td><td>Per-user <code>launchd</code> (<code>com.keeppeek</code>)</td><td>Opening new <code>KeepPeek.app</code> rewrites the LaunchAgent plist; recheck local service edits.</td></tr>
-<tr><td><strong>Windows</strong></td><td>Architecture installer</td><td>SCM (<code>KeepPeekService</code>)</td><td>Installer stops, deletes, and recreates the service; recheck custom SCM account/recovery/env settings.</td></tr>
-<tr><td><strong>Standalone binary</strong></td><td>Platform binary</td><td>Custom / manual</td><td>Pass identical <code>--config &lt;path&gt;</code> and environment; sibling <code>secrets.toml</code> follows <code>--config</code>.</td></tr>
+<tr><td><strong>Linux (Docker)</strong></td><td>Release image (pin digest)</td><td>Container runtime</td><td>Keep <code>/config</code> and media mounts. UID <code>65532</code> must keep write access. Container replacement discards the writable layer.</td></tr>
+<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>arm64</code>) <code>.dmg</code> + <code>.sha256</code></td><td>Per-user <code>launchd</code> (<code>com.keeppeek</code>)</td><td>Opening new <code>KeepPeek.app</code> rewrites the LaunchAgent plist. Recheck local service edits afterward.</td></tr>
+<tr><td><strong>Windows</strong></td><td>Architecture installer</td><td>SCM (<code>KeepPeekService</code>)</td><td>Installer stops, deletes, and recreates the service. Recheck custom SCM account, recovery, and env edits.</td></tr>
+<tr><td><strong>Standalone binary</strong></td><td>Platform binary</td><td>Custom / manual</td><td>Pass the same <code>--config &lt;path&gt;</code> and environment. Sibling <code>secrets.toml</code> follows <code>--config</code>.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="docker-on-linux"><a class="header" href="#docker-on-linux">Docker on Linux</a></h3>
-<p>Pull the target image (record its digest; <code>latest</code> is mutable), stop the existing container, and start the replacement with identical <code>/config</code> and media mounts, ports, user mapping, and environment variables. Do not remove named volumes or host recording directories during an upgrade; ensure UID <code>65532</code> retains write permissions on mounted directories. See <a href="./get-started.html#linux-with-docker">Get started</a> for the mount contract.</p>
+<ol>
+<li>Pull the target image and record its digest (<code>latest</code> is mutable).</li>
+<li>Stop the existing container.</li>
+<li>Start the replacement with the same <code>/config</code> and media mounts, ports, user mapping, and environment variables.</li>
+</ol>
+<p>Do not delete named volumes or host recording directories during an upgrade. Ensure UID <code>65532</code> keeps write access on mounted directories. See <a href="./get-started.html#linux-with-docker">Get started</a> for the mount contract.</p>
 <h3 id="macos"><a class="header" href="#macos">macOS</a></h3>
-<p>Download <code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code> (Apple Silicon <code>arm64</code> only) and its <code>.sha256</code> file, verify with <code>shasum -a 256 -c</code>, drag the new <code>KeepPeek.app</code> into <code>/Applications</code>, and open it once. The launcher reinstalls and starts the per-user <code>com.keeppeek</code> launch agent (starts at user login, not a system-wide boot daemon) while keeping <code>~/Library/Application Support/keeppeek</code>.</p>
-<p>Verify service state and logs, and reapply any deliberate local LaunchAgent customizations:</p>
+<ol>
+<li>Download <code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code> (Apple Silicon <code>arm64</code> only) and its <code>.sha256</code> file.</li>
+<li>Check the digest with <code>shasum -a 256 -c</code>.</li>
+<li>Drag the new <code>KeepPeek.app</code> into <code>/Applications</code> and open it once.</li>
+</ol>
+<p>The launcher reinstalls and starts the per-user <code>com.keeppeek</code> LaunchAgent (starts at user login, not system boot) while keeping <code>~/Library/Application Support/keeppeek</code>.</p>
+<p>Check service state and logs, and reapply any local LaunchAgent edits:</p>
 <pre><code class="language-sh">launchctl print gui/"$(id -u)"/com.keeppeek
 tail -n 100 ~/Library/Logs/KeepPeek/keeppeek.log ~/Library/Logs/KeepPeek/keeppeek-error.log
 </code></pre>
 <p>See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for signing and notarization details.</p>
 <h3 id="windows"><a class="header" href="#windows">Windows</a></h3>
-<p>Run the installer for your host architecture. When <code>KeepPeekService</code> exists, the service component is selected by default: the installer stops and removes the existing registration before replacing <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>, then recreates and starts <code>KeepPeekService</code>. Record custom SCM identity, startup, recovery, and environment settings before running the installer and verify them afterward, because service recreation does not preserve SCM customizations.</p>
-<p>From an elevated PowerShell prompt, inspect or manually control the service (poll <code>sc.exe query</code> between <code>stop</code> and <code>start</code>, because <code>sc.exe stop</code> returns before exit completes):</p>
+<p>Run the installer for your host architecture. When <code>KeepPeekService</code> exists, the installer selects the service component by default. It stops and deletes the old registration, replaces <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>, and recreates and starts <code>KeepPeekService</code>.</p>
+<p>Record custom SCM identity, startup, recovery, and environment settings before running the installer. Service recreation clears SCM customizations, so check and reapply them afterward.</p>
+<p>From an elevated PowerShell prompt, inspect or control the service. Poll <code>sc.exe query</code> between <code>stop</code> and <code>start</code> because <code>sc.exe stop</code> returns before exit finishes:</p>
 <pre><code class="language-powershell">sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 sc.exe stop KeepPeekService
 sc.exe start KeepPeekService
 </code></pre>
-<p>Resolve any failure to stop the old service before retrying the installer. Service logs default to <code>keeppeek-service.log</code> beside the service account’s <code>config.toml</code>; <code>[logging] service = "event_log"</code> writes to the Windows Application event log once the source is registered. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a>.</p>
+<p>Resolve any failure to stop the old service before retrying the installer. Service logs default to <code>keeppeek-service.log</code> beside the service account’s <code>config.toml</code>. <code>[logging] service = "event_log"</code> writes to the Windows Application event log once the source exists. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a>.</p>
 <h3 id="standalone-binary-and-slim-supervisor"><a class="header" href="#standalone-binary-and-slim-supervisor">Standalone binary and slim supervisor</a></h3>
-<p>Stop the running process, replace the executable, and start it with the same <code>--config &lt;path&gt;</code> flag and environment. <code>--config</code> selects both the TOML file and sibling <code>secrets.toml</code>. A fresh config initializes named storage beside itself; an existing metadata binding keeps its recorded owner.</p>
-<p>KeepPeek also provides the <code>keeppeek-supervisor</code> crate and two slim parent hosts (<code>keeppeek-supervisor</code> CLI and <code>keeppeek-service.exe</code> on Windows). The supervisor stores immutable content-addressed executables under <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> (and optional independent <code>&lt;supervisor_root&gt;/vision/&lt;slot_id&gt;/keeppeek-vision[.exe]</code>) alongside an atomic <code>supervisor-state.json</code> journal and <code>&lt;supervisor_root&gt;/runtime/</code> live control files (<code>supervisor.lock</code>, <code>supervisor-status.json</code>, <code>control-&lt;component&gt;.json</code>):</p>
+<p>Stop the running process, replace the executable, and start it with the same <code>--config &lt;path&gt;</code> flag and environment. <code>--config</code> selects both the TOML file and sibling <code>secrets.toml</code>. A fresh config creates named storage beside itself. An existing metadata binding keeps its recorded owner.</p>
+<p>KeepPeek also ships the <code>keeppeek-supervisor</code> crate and two slim parent hosts (<code>keeppeek-supervisor</code> CLI and <code>keeppeek-service.exe</code> on Windows). The supervisor stores immutable executables under <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> (and optional <code>&lt;supervisor_root&gt;/vision/&lt;slot_id&gt;/keeppeek-vision[.exe]</code>). It writes an atomic <code>supervisor-state.json</code> journal and <code>&lt;supervisor_root&gt;/runtime/</code> control files (<code>supervisor.lock</code>, <code>supervisor-status.json</code>, <code>control-&lt;component&gt;.json</code>):</p>
 <ul>
 <li><strong>Three explicit update channels:</strong>
 <ul>
-<li><code>release</code>: latest compatible SemVer release on GitHub Releases (<code>xnorpx/keeppeek</code>). Enforces Ed25519 Manifest v2 signatures pinned to the release channel key set.</li>
-<li><code>main</code>: rolling <code>main</code> branch builds published under the <code>master</code> prerelease tag. Uses Manifest v2 signatures pinned to a separate <code>main</code>-channel key set (or explicit dev-only <code>--allow-unsigned-sha256</code> + <code>--allow-unsigned-main</code> opt-in).</li>
-<li><code>local</code>: local developer builds staged directly from disk (<code>target/debug/keeppeek[.exe]</code> or <code>target/release/keeppeek[.exe]</code>). Requires explicit runtime opt-in (<code>--allow-local</code>) and is never persisted in <code>config.toml</code>.</li>
+<li><code>release</code>: Latest compatible SemVer release on GitHub Releases (<code>xnorpx/keeppeek</code>). Enforces Ed25519 Manifest v2 signatures pinned to the release channel key set.</li>
+<li><code>main</code>: Rolling <code>main</code> branch builds under the <code>master</code> prerelease tag. Uses Manifest v2 signatures pinned to a separate <code>main</code>-channel key set (or dev-only <code>--allow-unsigned-sha256</code> + <code>--allow-unsigned-main</code>).</li>
+<li><code>local</code>: Local developer builds staged from disk (<code>target/debug/keeppeek[.exe]</code> or <code>target/release/keeppeek[.exe]</code>). Requires <code>--allow-local</code> at runtime and never persists in <code>config.toml</code>.</li>
 </ul>
 </li>
 <li><strong>SemVer major-version fresh-install policy:</strong>
 <ul>
-<li>Pre-1.0 (<code>0.x.y</code>): breaking API/schema changes may land within <code>0.x.y</code>, and in-place updates are allowed across <code>0.x.y</code>.</li>
-<li>Post-1.0 (<code>&gt;= 1.0.0</code>): minor and patch updates are additive and allowed in place on the same major line.</li>
-<li>Any major version increment (<code>0.x -&gt; 1.0</code>, <code>1.x -&gt; 2.0</code>, etc.): blocked in place (<code>MajorUpgradeRequiresFreshInstall</code>) because the supervisor executable itself must be updated via a fresh install. <code>keeppeek-supervisor check</code> surfaces both the latest compatible in-place version and any newer major version requiring a fresh install.</li>
+<li>Pre-1.0 (<code>0.x.y</code>): Breaking API or schema changes may land within <code>0.x.y</code>. KeepPeek allows in-place updates across <code>0.x.y</code>.</li>
+<li>Post-1.0 (<code>&gt;= 1.0.0</code>): Minor and patch updates are additive and run in place on the same major line.</li>
+<li>Major version increments (<code>0.x -&gt; 1.0</code>, <code>1.x -&gt; 2.0</code>): Blocked in place (<code>MajorUpgradeRequiresFreshInstall</code>) because you must update the supervisor itself via fresh install. <code>keeppeek-supervisor check</code> reports both the latest compatible in-place version and any newer major version.</li>
 </ul>
 </li>
-<li><strong>Security and lifecycle guarantees:</strong> Every supervisor launch validates owner-only ACLs on <code>&lt;supervisor_root&gt;</code> (when <code>--enforce-root-acl</code> or <code>--allow-local</code> is active, and unconditionally in <code>keeppeek-service.exe</code>), re-verifies Manifest v2 Ed25519 signatures and binary digests at launch time (without expiry bricking), automatically rolls back across probation failures, and garbage-collects unreferenced slots down to the 2 most recent.</li>
-<li><strong>Host firewall rules on supervised upgrades:</strong> Because each applied version launches from a new <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> path, path-based firewalls (<strong>Windows Defender Firewall</strong> and <strong>macOS Application Firewall</strong>) can block incoming traffic on the new binary until updated (Linux <code>ufw</code>/<code>firewalld</code> rules remain unaffected because they filter by port). On Windows, once you apply the recommended permanent setup (<code>Private</code> network profile with <code>NotifyOnListen False</code> and version-independent <code>Program: Any</code> TCP/UDP rules), supervised upgrades survive automatically without per-version firewall edits; see <a href="./battery-cameras-and-push-ingest.html#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>.</li>
+<li><strong>Security and lifecycle guarantees:</strong> Every supervisor start checks owner-only ACLs on <code>&lt;supervisor_root&gt;</code> when <code>--enforce-root-acl</code> or <code>--allow-local</code> is set (and always in <code>keeppeek-service.exe</code>). It rechecks Manifest v2 Ed25519 signatures and binary digests before each slot launch without expiry bricking. It rolls back automatically on probation failure and keeps only the 2 most recent unreferenced slots.</li>
+<li><strong>Host firewall rules on supervised upgrades:</strong> Each applied version starts from a new <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> path. Path-based firewalls (<strong>Windows Defender Firewall</strong> and <strong>macOS Application Firewall</strong>) can block the new binary until updated, while Linux <code>ufw</code>/<code>firewalld</code> port rules stay unaffected. On Windows, apply the recommended <code>Private</code> profile setup (<code>NotifyOnListen False</code> and <code>Program: Any</code> TCP/UDP rules) so supervised upgrades pass without per-version firewall edits. See <a href="./battery-cameras-and-push-ingest.html#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>.</li>
 </ul>
 <pre><code class="language-sh"># Check for compatible updates (and surface newer major versions requiring fresh install)
 keeppeek-supervisor check --root &lt;dir&gt; --channel release --json
@@ -261,58 +278,67 @@ keeppeek-supervisor update --root &lt;dir&gt; --channel local --binary target/de
 keeppeek-supervisor status --root &lt;dir&gt; --json
 keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </code></pre>
-<p>Background auto-polling remains disabled by default (<code>[updates].mode = "notify"</code>). On Linux <code>systemd</code> deployments, retain the default <code>KillMode=control-group</code> so hard supervisor termination also cleans up supervised child processes.</p>
+<p>Background auto-polling stays off by default (<code>[updates].mode = "notify"</code>). On Linux <code>systemd</code>, keep the default <code>KillMode=control-group</code> so hard supervisor shutdown also stops child processes.</p>
 <h2 id="what-startup-migrates"><a class="header" href="#what-startup-migrates">What startup migrates</a></h2>
-<p>Startup automatically imports supported legacy sidecar files into <code>config.toml</code> when the corresponding current section is absent, writes <code>config.toml</code> atomically, and removes the retired input on success. Keep an offline pre-upgrade copy if you need original inputs.</p>
+<p>When a current <code>config.toml</code> section does not exist, startup imports supported legacy sidecar files, writes <code>config.toml</code> atomically, and deletes the retired input on success. Keep an offline pre-upgrade copy if you need original inputs.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Legacy / pre-upgrade input</th><th>Current location or startup behavior</th></tr>
 </thead>
 <tbody>
-<tr><td><code>access.toml</code></td><td>Moves identities, verifiers, roles, revisions, and grants into <code>[access_credentials]</code>; removes <code>access.toml</code>.</td></tr>
-<tr><td><code>peek-layouts.json</code></td><td>Moves layouts and per-user selections into <code>[peek_layouts]</code> (legacy private layouts become server-owned restricted dashboards); removes <code>peek-layouts.json</code>.</td></tr>
-<tr><td><code>configuration-templates.json</code></td><td>Moves templates into <code>[configuration_templates]</code>; removes <code>configuration-templates.json</code>.</td></tr>
-<tr><td><code>notifications.db</code> + sidecars</td><td>Moves rule drafts and active rules into <code>[notifications]</code> (delivery history and pending runtime work are <strong>not</strong> replayed); removes retired DB files.</td></tr>
-<tr><td><code>mqtt-forwarder.db</code> + sidecars</td><td>Retired and removed; current MQTT queues and deduplication live in memory and do not replay from this file.</td></tr>
-<tr><td>Legacy camera runtime-profile IP targets</td><td>Atomically assigns missing camera <code>profile_identity</code> UUIDs, converts targets (<code>missing-ip:&lt;address&gt;</code> if absent), preserves raw <code>{secret:...}</code> IPs, and writes <code>identity_schema = 1</code> in <code>[runtime_profiles]</code>.</td></tr>
+<tr><td><code>access.toml</code></td><td>Moves identities, verifiers, roles, revisions, and grants into <code>[access_credentials]</code>, then deletes <code>access.toml</code>.</td></tr>
+<tr><td><code>peek-layouts.json</code></td><td>Moves layouts and per-user selections into <code>[peek_layouts]</code> (legacy private layouts become server-owned restricted dashboards), then deletes <code>peek-layouts.json</code>.</td></tr>
+<tr><td><code>configuration-templates.json</code></td><td>Moves templates into <code>[configuration_templates]</code>, then deletes <code>configuration-templates.json</code>.</td></tr>
+<tr><td><code>notifications.db</code> + sidecars</td><td>Moves rule drafts and active rules into <code>[notifications]</code> without replaying delivery history or pending runtime work, then deletes the retired DB files.</td></tr>
+<tr><td><code>mqtt-forwarder.db</code> + sidecars</td><td>Retires and deletes the file. Current MQTT queues and deduplication live in memory and never replay from it.</td></tr>
+<tr><td>Legacy camera runtime-profile IP targets</td><td>Assigns missing camera <code>profile_identity</code> UUIDs atomically, converts targets (<code>missing-ip:&lt;address&gt;</code> if absent), keeps raw <code>{secret:...}</code> IPs, and writes <code>identity_schema = 1</code> in <code>[runtime_profiles]</code>.</td></tr>
 <tr><td>Recording catalog SQLite schema</td><td>Applies schema, index, and playable-summary migrations in place on open.</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>Migration boundaries:</strong> When a <code>config.toml</code> section already exists, it is authoritative—legacy files never merge into it, and recreating retired files has no effect. There is <strong>no general-purpose downgrade command</strong>: older binaries reject <code>identity_schema = 1</code> fail-closed and may be unable to open a migrated recording catalog. Keep pre-upgrade config, catalog, and media together if rollback might be required. See <a href="./configuration-reference.html">Configuration reference</a> and <a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>.</p>
+<p><strong>Migration boundaries:</strong> Existing <code>config.toml</code> sections stay authoritative. Legacy files never merge into them, and recreating retired files has no effect.</p>
+<p>KeepPeek has <strong>no general-purpose downgrade command</strong>. Older binaries reject <code>identity_schema = 1</code> fail-closed and may fail to open a migrated catalog. Keep pre-upgrade config, catalog, and media together whenever you may need rollback. See <a href="./configuration-reference.html">Configuration reference</a> and <a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>.</p>
 <h2 id="move-storage-deliberately"><a class="header" href="#move-storage-deliberately">Move storage deliberately</a></h2>
-<p>Use <strong>Settings → Storage &amp; retention → Named storage volumes</strong> to relocate media or metadata safely without manual SQL edits.</p>
+<p>Use <strong>Settings → Storage &amp; retention → Named storage volumes</strong> to relocate media or metadata without manual SQL edits.</p>
 <h3 id="1-add-a-destination-volume"><a class="header" href="#1-add-a-destination-volume">1. Add a destination volume</a></h3>
 <ol>
-<li>Create a private destination directory owned by the recorder account on a supported local filesystem (on Windows, local <strong>NTFS</strong> only; ReFS, FAT, and network shares are rejected for owned storage).</li>
-<li>Open <strong>Settings → Storage &amp; retention → Named storage volumes → Edit volume draft</strong>, add the volume’s stable ID, path, roles, byte limits, and placement rules, and save.</li>
-<li>Restart KeepPeek to activate the draft. Placement rules govern <strong>future</strong> objects only; existing objects keep their catalog owner.</li>
+<li>Create a private directory owned by the recorder account on a supported local filesystem. On Windows, use local <strong>NTFS</strong> only (KeepPeek rejects ReFS, FAT, and network shares for owned storage).</li>
+<li>Open <strong>Settings → Storage &amp; retention → Named storage volumes → Edit volume draft</strong>.</li>
+<li>Enter the volume’s stable ID, path, roles, byte limits, and placement rules, then save.</li>
+<li>Restart KeepPeek to activate the draft. Placement rules apply to <strong>future</strong> objects only. Existing objects keep their catalog owner.</li>
 </ol>
-<p>If migrating from separate legacy capture and archive roots and startup reports a pending journaled transfer, boot with the saved pre-migration configuration and both original roots mounted so KeepPeek completes the transfer, then reschedule the move.</p>
+<p>If startup reports a pending journaled transfer from separate legacy capture and archive roots, boot with the pre-migration config and both original roots mounted. Wait for KeepPeek to finish the transfer, then reschedule the move.</p>
 <h3 id="2-drain-and-move-stored-media"><a class="header" href="#2-drain-and-move-stored-media">2. Drain and move stored media</a></h3>
 <ol>
-<li>Select <strong>Stop new writes</strong> on the source volume (operator drain survives restart; active fragments finish writing normally).</li>
-<li>Under <strong>Move stored objects</strong>, select the source volume and choose <strong>Load stored objects</strong>, then select a compatible destination volume and role.</li>
-<li>Choose <strong>Preview move</strong> (one object) or <strong>Preview next 16 objects</strong> (batch up to 16), verify file count and total bytes, then select <strong>Confirm this move</strong> or <strong>Confirm batch of N moves</strong>.</li>
-<li>Track progress or cancel before authoritative publication under <strong>Move jobs</strong>. <strong>Stop after current request</strong> halts further batch confirmations while leaving already-admitted jobs running.</li>
+<li>Select <strong>Stop new writes</strong> on the source volume. Operator drain survives restart, and active fragments finish writing normally.</li>
+<li>Under <strong>Move stored objects</strong>, select the source volume and choose <strong>Load stored objects</strong>.</li>
+<li>Select a compatible destination volume and role.</li>
+<li>Select <strong>Preview move</strong> (one object) or <strong>Preview next 16 objects</strong> (batch up to 16), and check file count and total bytes.</li>
+<li>Select <strong>Confirm this move</strong> or <strong>Confirm batch of N moves</strong>.</li>
+<li>Track progress or cancel before authoritative publication under <strong>Move jobs</strong>. Select <strong>Stop after current request</strong> to pause further batch requests while admitted jobs finish.</li>
 </ol>
-<p>Each move copies into a confined temporary file, verifies byte length and SHA-256, publishes the new catalog owner, and retires the source copy only after active readers finish. Interrupted jobs resume from their durable journal, and lost confirmation replies reconcile against the original job ID. An expired or stale preview requires a fresh review. Removing a volume definition requires stopped writes, zero owned/reserved bytes, no unfinished jobs or cleanup receipts, and no active archive-policy references; removing a definition leaves its directory and unrelated files untouched.</p>
+<p>Each move copies into a confined temporary file, checks byte length and SHA-256, and publishes the new catalog owner. KeepPeek retires the source copy only after active readers finish.</p>
+<p>Interrupted jobs resume from their durable journal, and lost confirmation replies reconcile against the original job ID. Expired or stale previews require a fresh review.</p>
+<p>Before deleting a volume definition, stop writes. Ensure zero owned or reserved bytes, no unfinished jobs or cleanup receipts, and no active archive-policy references. Deleting a volume definition leaves its directory and unrelated files untouched.</p>
 <h3 id="3-relocate-metadata-catalog-and-export-history"><a class="header" href="#3-relocate-metadata-catalog-and-export-history">3. Relocate metadata (catalog and export history)</a></h3>
 <ol>
-<li>Create and save a <code>disabled</code> named volume assigned <strong>only</strong> the <code>metadata</code> role.</li>
+<li>Create and save a <code>disabled</code> named volume with <strong>only</strong> the <code>metadata</code> role.</li>
 <li>Under <strong>Catalog and export history</strong>, select that destination and choose <strong>Preview metadata move</strong> to review downtime and required bytes.</li>
-<li>Choose <strong>Confirm metadata move</strong> (locks storage settings until restart or <strong>Cancel pending metadata move</strong>), then trigger <strong>Restart and move storage</strong> or restart the service.</li>
+<li>Select <strong>Confirm metadata move</strong> (locks storage settings until restart or <strong>Cancel pending metadata move</strong>).</li>
+<li>Select <strong>Restart and move storage</strong>, or restart the service manually.</li>
 </ol>
-<p>Startup copies and verifies both the catalog snapshot and export history before media workers resume, retaining the previous files for recovery. A missing bound root stays offline and is <strong>never</strong> recreated. If activation fails, preserve both copies and the pending configuration—never edit journals, overwrite a conflicting destination, or clear fencing records. See <a href="./configuration-reference.html#named-storage-volumes">Named storage volumes</a>.</p>
+<p>Startup copies and checks both the catalog snapshot and export history before media workers resume. KeepPeek keeps the previous files for recovery. A missing bound root stays offline and KeepPeek <strong>never</strong> recreates it. If activation fails, preserve both copies and the pending configuration. Never edit journals, overwrite a conflicting destination, or clear fencing records. See <a href="./configuration-reference.html#named-storage-volumes">Named storage volumes</a>.</p>
 <h2 id="verify-and-roll-back"><a class="header" href="#verify-and-roll-back">Verify and roll back</a></h2>
 <p>After startup:</p>
 <ol>
-<li>Check server version, camera count, credentials/grants, dashboards, storage roots, and integration status.</li>
-<li>Test live playback, one newly finalized recording, and one known older recording; check <code>/recordings</code> integrity and any retained export/maintenance history.</li>
-<li>Reconnect remote clients (sessions and browser keys do not survive restart).</li>
+<li>Check server version, camera count, credentials, grants, dashboards, storage roots, and integration status.</li>
+<li>Test live playback, one newly finalized recording, and one known older recording.</li>
+<li>Check <code>/recordings</code> integrity and any retained export or maintenance history.</li>
+<li>Reconnect remote clients (sessions and browser keys reset on restart).</li>
 </ol>
-<p><strong>Rollback boundary:</strong> Configuration ZIP automatic rollback covers only <code>config.toml</code> and <code>secrets.toml</code>—never application binaries, catalog schema upgrades, or storage moves. If an upgrade fails, stop KeepPeek, preserve the failed directory state, restore an isolated complete pre-upgrade copy (binary + config + catalog + media), and verify it before replacing the failed deployment. <strong>Never run an older binary against the sole copy of a potentially migrated catalog.</strong> Record results and gaps in the <a href="./release-readiness.html#promotion-record">qualification record</a>.</p>
+<p><strong>Rollback boundary:</strong> Configuration ZIP automatic rollback covers only <code>config.toml</code> and <code>secrets.toml</code>. It never rolls back application binaries, catalog schema upgrades, or storage moves.</p>
+<p>If an upgrade fails, stop KeepPeek and preserve the failed directory state. Restore a complete pre-upgrade copy (binary, config, catalog, and media) in isolation and check it before replacing the failed host. <strong>Never run an older binary against the sole copy of a potentially migrated catalog.</strong> Record results and gaps in the <a href="./release-readiness.html#promotion-record">qualification record</a>.</p>
 
                     </main>
 

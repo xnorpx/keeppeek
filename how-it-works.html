@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,8 +182,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="how-keeppeek-works"><a class="header" href="#how-keeppeek-works">How KeepPeek works</a></h1>
-<p>This page explains KeepPeek’s runtime architecture, media and event pipelines, persistent state boundaries, and protocol surfaces. Use <a href="./users-and-design-choices.html">Users and design choices</a> for product rationale and <a href="./feature-guide.html">Feature guide and navigation</a> for UI navigation.</p>
-<p>KeepPeek runs recording, live media routing, event storage, and investigation in one local Rust service. Browsers are clients of that service: closing a browser tab ends viewing work without stopping the server’s configured recording policy.</p>
+<p>KeepPeek runs recording, live media routing, event storage, and investigation in one local Rust service. Browsers act as clients: closing a browser tab ends viewing work without stopping the server’s configured recording policy.</p>
+<p>See <a href="./users-and-design-choices.html">Users and design choices</a> for product rationale and <a href="./feature-guide.html">Feature guide and navigation</a> for UI navigation.</p>
 <h2 id="media-and-event-paths"><a class="header" href="#media-and-event-paths">Media and event paths</a></h2>
 <pre class="mermaid">flowchart TB
     Camera[IP camera] --&gt;|Encoded media| Core[KeepPeek]
@@ -192,38 +192,38 @@
     MP4 --&gt;|Playback via KeepPeek| Browser
 </pre>
 
-<p>Cameras supply encoded video (H.264 or H.265) and supported audio (AAC-LC, G.711 μ-law/A-law, or PCM). KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video in the core ingest path; browsers and external services perform their own video decoding.</p>
+<p>Cameras supply encoded video (H.264 or H.265) and supported audio (AAC-LC, G.711 μ-law/A-law, or PCM). KeepPeek parses codecs and timing to route, index, and write fragmented ISO MP4 segments without decoding or re-encoding video. Browsers and external services decode video themselves.</p>
 <p><strong>Transcoding boundaries:</strong></p>
 <ul>
-<li><strong>Video:</strong> No in-process video transcoding and zero FFmpeg dependency in live viewing, HomeKit, or recording. Use an H.264 stream (or <code>Auto</code> stream selection) for clients that require H.264, or run an external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) over the WebRTC API. (Optional silent MP4 timelapse export is the only feature that can invoke a user-installed external <code>ffmpeg</code> binary, outside the recording and live paths.)</li>
-<li><strong>Audio:</strong> Recordings keep original camera audio untouched. WebRTC browsers receive G.711 (PCMU/PCMA) directly over RTP with zero transcoding. When a consumer requires <strong>Opus</strong> (such as Apple HomeKit HAP RTP), KeepPeek runs its pure-Rust, zero-FFmpeg pipeline (<code>crates/audio-transcode</code>, backed by <code>crates/aac-lc</code>, <code>crates/g711</code>, and <code>crates/opus-rs</code>), skipping resampling when the camera’s sample rate already matches the target Opus rate (<code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, or <code>48</code> kHz) and resampling non-Opus rates (<code>11.025</code>, <code>22.05</code>, <code>32</code>, <code>44.1</code> kHz) with <code>rubato</code>.</li>
+<li><strong>Video:</strong> KeepPeek runs no in-process video transcoding and needs no FFmpeg for live viewing, HomeKit, or recording. Use an H.264 stream (or <code>Auto</code> stream selection) for clients that need H.264, or run an external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) over WebRTC. Optional silent MP4 timelapse export is the only feature that can run a user-installed <code>ffmpeg</code> binary outside the live and recording paths.</li>
+<li><strong>Audio:</strong> Recordings keep original camera audio untouched. WebRTC browsers receive G.711 (PCMU/PCMA) directly over RTP without transcoding. When a consumer needs <strong>Opus</strong> (such as Apple HomeKit HAP RTP), KeepPeek runs its pure-Rust pipeline (<code>crates/audio-transcode</code>, <code>crates/aac-lc</code>, <code>crates/g711</code>, and <code>crates/opus-rs</code>). It skips resampling when the camera matches an Opus rate (<code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, or <code>48</code> kHz). It resamples other rates (<code>11.025</code>, <code>22.05</code>, <code>32</code>, <code>44.1</code> kHz) with <code>rubato</code>.</li>
 </ul>
-<p>Camera control, native events, and media can use separate protocol connections, so health on one path does not prove the others are working. Native adapters (Reolink Baichuan, Hikvision/Annke ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo, ONVIF PullPoint, and RTSP metadata) and optional external WebRTC analysis services publish events into a separate pipeline:</p>
+<p>Camera control, native events, and media can use separate connections, so health on one path does not prove the others work. Native adapters and external WebRTC analysis services publish events into a separate pipeline. Native adapters cover Reolink Baichuan, Hikvision/Annke ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo, ONVIF PullPoint, and RTSP metadata:</p>
 <pre class="mermaid">flowchart TB
     Source[Camera or analysis service] --&gt; Events[Validate and store event]
     Events --&gt; Review[Review, search, and analytics]
     Events --&gt; Delivery[Rules, push signaling, and MQTT]
 </pre>
 
-<p>The server isolates camera ingest, storage writes, WebRTC sessions, and outbound notification or MQTT delivery. Bounded queues and explicit health states keep stalls visible; optional analysis, notifications, and MQTT never become prerequisites for ordinary recording.</p>
+<p>The server isolates camera ingest, storage writes, WebRTC sessions, and outbound notification or MQTT delivery. Bounded queues and explicit health states keep stalls visible. Optional analysis, notifications, and MQTT never block ordinary recording.</p>
 <h2 id="persistent-state-vs-runtime-memory"><a class="header" href="#persistent-state-vs-runtime-memory">Persistent state vs. runtime memory</a></h2>
-<p>KeepPeek keeps configuration in <code>config.toml</code> and reusable private strings in the companion <code>secrets.toml</code> using <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> references; do not create separate settings files for layouts or permissions. See <a href="./configuration-reference.html">Configuration reference</a> for exact schemas and <a href="./backup-and-restore.html#what-survives-a-restart">Backup and restore</a> for restart guarantees.</p>
+<p>KeepPeek stores configuration in <code>config.toml</code> and reusable private strings in <code>secrets.toml</code> via <code>{secret:KEY}</code> and <code>{secret:KEY|url}</code> references. Do not create separate settings files for layouts or permissions. See <a href="./configuration-reference.html">Configuration reference</a> for exact schemas and <a href="./backup-and-restore.html#what-survives-a-restart">Backup and restore</a> for restart guarantees.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Store or state</th><th>Owner and persistence</th><th>Operational consequence</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Persisted settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, Apple HomeKit opt-in settings, and usage-reporting consent.</td><td>Edit through validated saves or configuration ZIP apply; preserve across upgrades.</td></tr>
-<tr><td><strong>Reusable secrets</strong> (<code>secrets.toml</code>)</td><td>Companion store for named and URL-encoded secret references.</td><td>KeepPeek preserves references instead of writing resolved secrets into <code>config.toml</code>; protect ZIP exports and backups.</td></tr>
-<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, buffering profile (<a href="./storage.html">Storage</a>), storage pressure, and file integrity determine what remains playable.</td></tr>
-<tr><td><strong>Fourth-tier local archive</strong></td><td>Verified replica MP4s on an optional confined local destination.</td><td>Extends retention independently of ingest; recover catalog manifests and archive root together.</td></tr>
-<tr><td><strong>Recording and event catalog</strong> (<code>recordings.db</code>)</td><td>Indexed recording identity, playable coverage, events, bookmarks, activity rollups, and maintenance intent (<code>catalog-&lt;uuid&gt;.db</code> on named metadata volumes).</td><td>Back up and recover consistently with media files; see <a href="./recording-archive-recovery.html">Recording archive recovery</a>.</td></tr>
-<tr><td><strong>Export history and event images</strong></td><td>Metadata volume export history (<code>exports-&lt;uuid&gt;.json</code>), clip exports, timelapse MP4/manifest artifacts, and feature-owned event thumbnails under configured paths.</td><td>Playable recordings do not guarantee that thumbnails or expired export artifacts remain.</td></tr>
-<tr><td><strong>Guest review grants</strong> (<code>guest-review/grants.db</code>)</td><td>Private SQLite grant store on the metadata volume holding hashed guest link verifiers, revocations, and view/download counters.</td><td>Survives restart (active guest sessions end); neutralize historical backups before exposing restored hosts.</td></tr>
-<tr><td><strong>Auxiliary durable state</strong></td><td>Long-term storage SQLite databases (<code>state-store.db</code> runtime leases/docs, <code>cloud-notifications.db</code> Keeppeek Service signaling state, <code>0600</code> <code>homekit.db</code> HAP keys/pairings) plus <code>.keeppeek-usage-reporting-state.json</code> beside <code>config.toml</code>.</td><td>Excluded from configuration ZIPs; back up as stopped families alongside media and catalog files when preserving pairings or signaling budgets.</td></tr>
-<tr><td><strong>Notification, MQTT, and access runtime state</strong></td><td>Bounded process memory for notification inbox/history/retries, MQTT pending outbox/deduplication, active sessions, and access audit/last-use activity.</td><td><strong>Resets on restart</strong> without replaying pending deliveries; persisted rules, credentials, and <code>cloud-notifications.db</code> budgets remain durable.</td></tr>
-<tr><td><strong>Active connections and subscriptions</strong></td><td>Ephemeral server and client session state (WebRTC peers, camera workers, subscriptions).</td><td>Reconnect resolves current capabilities; a stored preference never proves a stream is live.</td></tr>
+<tr><td><strong>Application configuration</strong> (<code>config.toml</code>)</td><td>Settings, cameras, storage policies, runtime profiles, saved layouts, saved event searches (<code>[saved_event_searches]</code>), access policy, notification rules, HomeKit settings, and usage-reporting consent.</td><td>Edit via validated saves or configuration ZIP apply. Keep across upgrades.</td></tr>
+<tr><td><strong>Reusable secrets</strong> (<code>secrets.toml</code>)</td><td>Companion store for named and URL-encoded secret references.</td><td>KeepPeek keeps references instead of writing resolved secrets into <code>config.toml</code>. Protect ZIP exports and backups.</td></tr>
+<tr><td><strong>Encoded recordings</strong> (<code>.mp4</code>, <code>.mp4.active</code>)</td><td>Fragmented ISO MP4 files across configured storage paths and named storage volumes.</td><td>Retention, recording policy, buffering profile (<a href="./storage.html">Storage</a>), storage pressure, and file integrity control what stays playable.</td></tr>
+<tr><td><strong>Fourth-tier local archive</strong></td><td>Verified replica MP4s on an optional confined local destination.</td><td>Extends retention independently of ingest. Recover catalog manifests and archive root together.</td></tr>
+<tr><td><strong>Recording and event catalog</strong> (<code>recordings.db</code>)</td><td>Recording identity, playable coverage, events, bookmarks, activity rollups, and maintenance intent (<code>catalog-&lt;uuid&gt;.db</code> on named metadata volumes).</td><td>Back up and recover with media files. See <a href="./recording-archive-recovery.html">Recording archive recovery</a>.</td></tr>
+<tr><td><strong>Export history and event images</strong></td><td>Metadata volume export history (<code>exports-&lt;uuid&gt;.json</code>), clip exports, timelapse MP4/manifest artifacts, and feature-owned event thumbnails.</td><td>Playable recordings do not guarantee surviving thumbnails or expired export artifacts.</td></tr>
+<tr><td><strong>Guest review grants</strong> (<code>guest-review/grants.db</code>)</td><td>Private SQLite grant store on the metadata volume with hashed link verifiers, revocations, and view/download counters.</td><td>Survives restart while active guest sessions end. Neutralize historical backups before exposing restored hosts.</td></tr>
+<tr><td><strong>Auxiliary durable state</strong></td><td>Long-term SQLite databases (<code>state-store.db</code> runtime docs/leases, <code>cloud-notifications.db</code> Keeppeek Service signaling state, <code>0600</code> <code>homekit.db</code> HAP keys/pairings) plus <code>.keeppeek-usage-reporting-state.json</code> beside <code>config.toml</code>.</td><td>Excluded from configuration ZIPs. Back up as stopped families alongside media and catalog files to keep pairings or signaling budgets.</td></tr>
+<tr><td><strong>Notification, MQTT, and access runtime state</strong></td><td>Bounded process memory for notification inbox, history, retries, MQTT pending outbox, deduplication, active sessions, and access audit/last-use activity.</td><td><strong>Resets on restart</strong> without replaying pending deliveries. Persisted rules, credentials, and <code>cloud-notifications.db</code> budgets stay durable.</td></tr>
+<tr><td><strong>Active connections and subscriptions</strong></td><td>Ephemeral server and client session state (WebRTC peers, camera workers, subscriptions).</td><td>Reconnect resolves current capabilities. A stored preference never proves a stream is live.</td></tr>
 </tbody>
 </table>
 </div>
@@ -235,24 +235,24 @@
 </thead>
 <tbody>
 <tr><td><strong>WebRTC sessions</strong></td><td>RTP/UDP + SCTP data channels (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/webrtc.proto"><code>api/webrtc.proto</code></a>)</td><td>Live video/audio, stored playback, typed protobuf control, capability negotiation, event search/analytics, and external media/event subscriptions.</td></tr>
-<tr><td><strong>HTTP routes</strong></td><td>Dedicated REST endpoints (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/openapi.yaml"><code>api/openapi.yaml</code></a>)</td><td>Session and OIDC auth (<code>/auth/session</code>, <code>/auth/login</code>, <code>/auth/callback</code>, <code>/auth/logout</code>), WebRTC signaling (<code>/create</code>, <code>/delete</code>), config ZIP export/apply (<code>/config/export</code>, <code>/config/apply</code>), guest review (<code>/share</code>), embedded MCP (<code>/mcp</code>, <code>/mcp/secret-entry</code>), and Prometheus (<code>GET /metrics</code>). Live logs, log snapshots, recording coverage, and bug reporting live on the WebRTC control channel and MCP.</td></tr>
+<tr><td><strong>HTTP routes</strong></td><td>Dedicated REST endpoints (<a href="https://github.com/xnorpx/keeppeek/blob/main/api/openapi.yaml"><code>api/openapi.yaml</code></a>)</td><td>Session and OIDC auth (<code>/auth/session</code>, <code>/auth/login</code>, <code>/auth/callback</code>, <code>/auth/logout</code>), WebRTC signaling (<code>/create</code>, <code>/delete</code>), config ZIP export/apply (<code>/config/export</code>, <code>/config/apply</code>), guest review (<code>/share</code>), embedded MCP (<code>/mcp</code>, <code>/mcp/secret-entry</code>), and <code>GET /metrics</code>. Logs, coverage, and bug reporting run over WebRTC and MCP.</td></tr>
 <tr><td><strong>Operator clients</strong></td><td>Browser UI, foreground TUI</td><td>Static Svelte 5 app served by KeepPeek and foreground terminal health dashboard on interactive TTY runs.</td></tr>
 </tbody>
 </table>
 </div>
-<p>HTTP routes complement WebRTC rather than replacing the WebRTC control protocol. Clients must negotiate capabilities and source identities at runtime instead of assuming identical streams, codecs, controls, or events across cameras. The API is pre-1.0 and does not yet promise cross-version stability; start with the <a href="https://github.com/xnorpx/keeppeek/blob/main/api/README.md">API overview</a>.</p>
-<p>Authentication identifies the caller (local trusted network, named credential, or external OIDC provider); authorization enforces Administrator vs. User roles and per-camera/group grants uniformly across dashboards, deep links, WebRTC commands, and HTTP routes. A hidden UI control is never the security boundary (<a href="./authentication.html">Authentication</a>).</p>
+<p>HTTP routes complement WebRTC instead of replacing the WebRTC control protocol. Clients must negotiate capabilities and source identities at runtime rather than assuming uniform streams, codecs, controls, or events. The API is pre-1.0 and does not promise cross-version stability. Start with the <a href="https://github.com/xnorpx/keeppeek/blob/main/api/README.md">API overview</a>.</p>
+<p>Authentication identifies the caller via local trusted network, named credential, or external OIDC provider. Authorization enforces Administrator vs. User roles and per-camera/group grants across dashboards, deep links, WebRTC commands, and HTTP routes. A hidden UI control is never the security boundary (<a href="./authentication.html">Authentication</a>).</p>
 <h2 id="recording-truth-and-diagnostics"><a class="header" href="#recording-truth-and-diagnostics">Recording truth and diagnostics</a></h2>
 <p>Keep these four diagnostic layers separate so a browser playback issue does not trigger unnecessary storage repair:</p>
 <ol>
-<li><strong>Live stream health:</strong> Confirms camera transport and incoming frames, not disk writes.</li>
-<li><strong>Recorded coverage:</strong> Confirms cataloged MP4 intervals and gaps for a camera and UTC day.</li>
-<li><strong>Events and analytics:</strong> Confirms validated event metadata; a retained event can outlive its thumbnail or underlying video.</li>
-<li><strong>Stored integrity and exports:</strong> Confirms persisted MP4 containers, catalog alignment, and independently verifiable export bytes.</li>
+<li><strong>Live stream health:</strong> Proves camera transport and incoming frames, not disk writes.</li>
+<li><strong>Recorded coverage:</strong> Proves cataloged MP4 intervals and gaps for a camera and UTC day.</li>
+<li><strong>Events and analytics:</strong> Proves validated event metadata. A retained event can outlive its thumbnail or underlying video.</li>
+<li><strong>Stored integrity and exports:</strong> Proves persisted MP4 containers, catalog alignment, and independently verifiable export bytes.</li>
 </ol>
-<p>Start troubleshooting in <a href="./camera-health.html">Camera and stream health</a>, <a href="./recording-and-evidence.html">Recording and evidence</a>, and <a href="./events-and-activity.html">Events and activity analytics</a>; run <a href="./recording-maintenance.html">Recording maintenance</a> only when stored-data evidence warrants it.</p>
+<p>Start troubleshooting in <a href="./camera-health.html">Camera and stream health</a>, <a href="./recording-and-evidence.html">Recording and evidence</a>, and <a href="./events-and-activity.html">Events and activity analytics</a>. Run <a href="./recording-maintenance.html">Recording maintenance</a> only when stored-data evidence warrants it.</p>
 <h2 id="extension-boundaries-and-codebase-map"><a class="header" href="#extension-boundaries-and-codebase-map">Extension boundaries and codebase map</a></h2>
-<p>External analysis services subscribe to WebRTC media and publish normalized events without receiving camera credentials or direct access to SQLite or recording directories. The Home Assistant card connects the browser directly to KeepPeek instead of proxying video through Home Assistant. Declared protocol types without server handlers—such as live <a href="./groups.html">participant groups</a>—are unavailable until their runtime contract ships.</p>
+<p>External analysis services subscribe to WebRTC media and publish normalized events. They never receive camera credentials or direct access to SQLite or recording directories. The Home Assistant card connects the browser directly to KeepPeek instead of proxying video through Home Assistant. Declared protocol types without server handlers (such as live <a href="./groups.html">participant groups</a>) remain unavailable until their runtime contract ships.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -269,7 +269,7 @@
 </tbody>
 </table>
 </div>
-<p>For build, test, and contribution rules, see <a href="./contributing.html">Contributing</a>.</p>
+<p>See <a href="./contributing.html">Contributing</a> for build, test, and contribution rules.</p>
 
                     </main>
 

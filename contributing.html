@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,25 +182,25 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="contributing"><a class="header" href="#contributing">Contributing</a></h1>
-<p>This chapter defines KeepPeek’s product-scope bar, repository engineering policies (<code>AGENTS.md</code>), local formatting and validation commands (<code>scripts/fix.sh</code>/<code>scripts/fix.bat</code>, <code>scripts/check-fast.sh</code>/<code>scripts/check-fast.bat</code>, <code>scripts/check.sh</code>/<code>scripts/check.bat</code>), AI-assisted contribution rules, and pull-request workflow. Read <a href="./users-and-design-choices.html">Users and design choices</a> before proposing scope changes; file defects through <a href="./reporting-bugs.html">Reporting bugs</a> and ask questions or propose features in <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a>.</p>
+<p>Follow these scope rules, repository policies (<code>AGENTS.md</code>), local validation scripts (<code>scripts/fix.*</code>, <code>scripts/check-fast.*</code>, <code>scripts/check.*</code>), AI-contribution standards, and pull-request steps for every contribution. Read <a href="./users-and-design-choices.html">Users and design choices</a> before proposing scope changes. File defects through <a href="./reporting-bugs.html">Reporting bugs</a>, and use <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussions</a> for questions or feature proposals.</p>
 <h2 id="scope-boundaries-and-high-fit-work"><a class="header" href="#scope-boundaries-and-high-fit-work">Scope boundaries and high-fit work</a></h2>
-<p>KeepPeek guards its core feature set strictly—a completed implementation does not justify expanding scope. Open a <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussion</a> <strong>before</strong> implementing any change to product scope, the public API, storage format, platform contract, or long-term maintenance surface.</p>
-<p>Feature proposals are evaluated against five questions:</p>
+<p>KeepPeek guards its core feature set strictly. A completed implementation alone does not justify expanding scope. Open a <a href="https://github.com/xnorpx/keeppeek/discussions">GitHub Discussion</a> <strong>before</strong> implementing any change to product scope, the public API, storage format, platform contract, or maintenance surface.</p>
+<p>Maintainers evaluate feature proposals against five questions:</p>
 <ol>
 <li>Does this belong in a focused recorder and WebRTC media gateway?</li>
 <li>Can an independent external service provide it over the MIT-licensed public API instead?</li>
 <li>Which documented users need it, and does it degrade another user’s core workflow?</li>
 <li>What permanent maintenance, security, storage, resource, compatibility, and licensing cost does it add?</li>
-<li>Can it be tested deterministically without depending on one private device, account, or cloud service?</li>
+<li>Can tests cover it deterministically without depending on one private device, account, or cloud service?</li>
 </ol>
 <h3 id="contributions-that-fit-well"><a class="header" href="#contributions-that-fit-well">Contributions that fit well</a></h3>
 <ul>
-<li><strong>Bug fixes, diagnostics, tests, and docs</strong>: High-signal fixes with deterministic regression coverage that preserve existing boundaries.</li>
-<li><strong>Camera protocols &amp; RTSP interoperability</strong>: Narrow parser, transport, or adapter fixes backed by model/firmware/transport details, a sanitized minimal repro, and a deterministic fixture or fake-camera test. Never weaken validation globally for one camera quirk, never submit secrets/URLs/private captures, and validate real-device main/sub frames, keyframes, MP4 finalization, and independent decode when recording changes.</li>
-<li><strong>Protected <code>api/</code> contract</strong>: <code>api/</code> (OpenAPI, protobuf schemas, protocol docs, generated contract sources) is <strong>read-only by default</strong>. Contract changes require explicit approval for the task, must stay within approved scope, preserve unrelated contracts, and keep docs, generated bindings, and contract tests synchronized. New detectors, transcoders, and bridges belong outside core first.</li>
+<li><strong>Bug fixes, diagnostics, tests, and docs:</strong> High-signal fixes with deterministic regression coverage that preserve existing boundaries.</li>
+<li><strong>Camera protocols &amp; RTSP interoperability:</strong> Submit narrow parser, transport, or adapter fixes with model, firmware, and transport details. Include a sanitized repro and a deterministic fixture or fake-camera test. Never weaken rules globally for one camera quirk, and never submit secrets, URLs, or private captures. When recording changes, test real-device main/sub frames, keyframes, MP4 finalization, and independent decode.</li>
+<li><strong>Protected <code>api/</code> contract:</strong> <code>api/</code> (OpenAPI, protobuf schemas, protocol docs, generated contract sources) is <strong>read-only by default</strong>. Contract changes require explicit approval for the task, must stay within approved scope, preserve unrelated contracts, and sync docs, bindings, and tests. Build new detectors, transcoders, and bridges outside core first.</li>
 </ul>
 <h2 id="repository-policies-and-tooling"><a class="header" href="#repository-policies-and-tooling">Repository policies and tooling</a></h2>
-<p>Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/AGENTS.md"><code>AGENTS.md</code></a> and the language guidelines below for every contribution:</p>
+<p>Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/AGENTS.md"><code>AGENTS.md</code></a> and these guidelines for every contribution:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -208,15 +208,15 @@
 </thead>
 <tbody>
 <tr><td><strong>Rust</strong></td><td>Stable Rust, <code>cargo-nextest</code>, <code>cargo-machete</code>, public crates.io only (<code>.cargo/config.toml</code>). Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/instructions/rust_pragmatic_guidelines.md">Pragmatic Rust Guidelines</a>.</td></tr>
-<tr><td><strong>Frontend (<code>ui/</code>)</strong></td><td><strong>Bun only</strong> (pinned <code>1.4.5</code> in <code>ui/.bun-version</code>), public npm registry only (<code>.npmrc</code>, <code>ui/bunfig.toml</code>), <code>bun install --no-save</code>, <strong>no npm/pnpm/Yarn lockfiles</strong> and no committed JS lockfiles. Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/instructions/svelte5_pragmatic_guidelines.md">Pragmatic Svelte 5 Guidelines</a>.</td></tr>
-<tr><td><strong>Python</strong></td><td><strong>Python <code>3.12</code></strong> (<code>examples/object_detection_service/.python-version</code>). <strong>Never create or use a virtual environment (<code>.venv</code>)</strong>. Install <code>examples/object_detection_service/requirements.txt</code> directly into the resolved Python 3.12 interpreter (falling back to <code>--break-system-packages</code>). Requirements stay intentionally unpinned; fix upstream lint/type breaks instead of pinning. Override path via absolute <code>KEEPPEEK_PYTHON</code> (never a venv).</td></tr>
-<tr><td><strong>Configuration</strong></td><td>Store settings in <code>config.toml</code> and private strings in <code>secrets.toml</code> (<code>{secret:KEY}</code>, <code>{secret:KEY|url}</code>). Never add separate settings files; keep <a href="./configuration-reference.html">Configuration reference</a> synchronized.</td></tr>
-<tr><td><strong>Engineering style</strong></td><td>Apply TigerStyle safety/boundedness (excluding static allocation) and Ponytail minimal-diff discipline; write comments only for non-obvious constraints.</td></tr>
+<tr><td><strong>Frontend (<code>ui/</code>)</strong></td><td><strong>Bun only</strong> (pinned <code>1.4.5</code> in <code>ui/.bun-version</code>), public npm registry only (<code>.npmrc</code>, <code>ui/bunfig.toml</code>), <code>bun install --no-save</code>, <strong>no npm/pnpm/Yarn lockfiles</strong>, and no committed JS lockfiles. Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/instructions/svelte5_pragmatic_guidelines.md">Pragmatic Svelte 5 Guidelines</a>.</td></tr>
+<tr><td><strong>Python</strong></td><td><strong>Python <code>3.12</code></strong> (<code>examples/object_detection_service/.python-version</code>). <strong>Never create or use a virtual environment (<code>.venv</code>)</strong>. Install <code>examples/object_detection_service/requirements.txt</code> directly into the resolved Python 3.12 interpreter (falling back to <code>--break-system-packages</code>). Keep requirements unpinned and fix upstream lint/type breaks instead. Override with absolute <code>KEEPPEEK_PYTHON</code>.</td></tr>
+<tr><td><strong>Configuration</strong></td><td>Store settings in <code>config.toml</code> and private strings in <code>secrets.toml</code> (<code>{secret:KEY}</code>, <code>{secret:KEY|url}</code>). Never add separate settings files. Keep <a href="./configuration-reference.html">Configuration reference</a> synchronized.</td></tr>
+<tr><td><strong>Engineering style</strong></td><td>Follow <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/tiger-style/SKILL.md">TigerStyle</a> (excluding static allocation), <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/ponytail/SKILL.md">Ponytail</a> minimal-diff discipline, and <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/asd-ste100/SKILL.md">ASD-STE100</a> for docs and comments. Comment only non-obvious constraints.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="formatting-validation-and-ci-gates"><a class="header" href="#formatting-validation-and-ci-gates">Formatting, validation, and CI gates</a></h2>
-<p>Run the narrowest relevant test during development, then pass the canonical root validation before requesting review:</p>
+<p>Run the narrowest relevant test while coding, then pass the fast local check before requesting review:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -231,7 +231,14 @@
 </tbody>
 </table>
 </div>
-<p><code>scripts/check.sh</code> / <code>scripts/check.bat</code> builds the Rust workspace, runs <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), runs <code>cargo clippy --all --all-targets -- -D warnings</code>, <code>cargo machete</code>, <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, Python <code>black --check</code>, and in <code>ui/</code> runs <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code>. <code>scripts/fix.sh</code> / <code>scripts/fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
+<p>Both <code>scripts/check.sh</code> (<code>scripts/check.bat</code>) and <code>scripts/check-fast.sh</code> (<code>scripts/check-fast.bat</code>, backed by <a href="https://github.com/xnorpx/keeppeek/blob/main/scripts/check_fast.py"><code>scripts/check_fast.py</code></a>) run <a href="https://github.com/xnorpx/keeppeek/blob/main/scripts/godzilla.py"><code>scripts/godzilla.py</code></a> to reject <code>tokio</code>, <code>async</code>, and <code>ffmpeg</code> in Rust crates.</p>
+<p>Full <code>scripts/check.sh</code> / <code>scripts/check.bat</code> also runs:</p>
+<ul>
+<li>Rust workspace build, <code>cargo nextest</code> (<code>--features macos-test-aws-crypto</code> on macOS), <code>cargo clippy --all --all-targets -- -D warnings</code>, and <code>cargo machete</code></li>
+<li>Formatting checks: <code>cargo fmt --check</code>, <code>taplo fmt --check</code>, and Python <code>black --check</code></li>
+<li>UI suites in <code>ui/</code>: <code>bun run quality:check</code>, <code>bun run test:e2e</code>, and <code>bun run perf:playback:run</code></li>
+</ul>
+<p><code>scripts/fix.sh</code> / <code>scripts/fix.bat</code> upgrades Python requirements, formats Rust, TOML, Python, Markdown, and UI files, and runs <code>lint:fix</code>. Document any test you could not run locally in your PR.</p>
 <h3 id="ci-workflow-coverage"><a class="header" href="#ci-workflow-coverage">CI workflow coverage</a></h3>
 <div class="table-wrapper">
 <table>
@@ -239,39 +246,39 @@
 <tr><th>Workflow</th><th>Trigger</th><th>What runs</th></tr>
 </thead>
 <tbody>
-<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered jobs: Format, Book (mdBook + Mermaid + Wiki checks), Clippy, <code>cargo-machete</code>, doctests, Python object-detection example &amp; integration, macOS/Windows builds + service smoke checks, full Linux Rust suites via <code>nextest</code>, OS-targeted macOS &amp; Windows Rust core/durable-state subsets, and UI static/unit/coverage/Linux Playwright/Home Assistant Container.</td></tr>
-<tr><td><strong><code>CI</code> (push to <code>main</code>)</strong></td><td>Push to <code>main</code></td><td>Full Rust core &amp; durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.</td></tr>
+<tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered Format, Book (mdBook, Mermaid, Wiki), Clippy, <code>cargo-machete</code>, doctests, and Python object-detection integration. Also runs macOS/Windows builds and service smoke checks, Linux <code>nextest</code>, OS-targeted Rust subsets, UI unit/E2E, and HA Container.</td></tr>
+<tr><td><strong><code>CI</code> (push to <code>main</code>)</strong></td><td>Push to <code>main</code></td><td>Full Rust core and durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.</td></tr>
 <tr><td><strong><code>CodeQL</code></strong></td><td>PRs to <code>main</code>, push, merge group, weekly</td><td>Actions, JavaScript/TypeScript, Python, and Rust static analysis.</td></tr>
-<tr><td><strong><code>Main</code></strong></td><td>Push to <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 &amp; Windows x64/ARM64 builds/tests + NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>
+<tr><td><strong><code>Main</code></strong></td><td>Push to <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 and Windows x64/ARM64 builds/tests, NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="ai-assisted-contributions"><a class="header" href="#ai-assisted-contributions">AI-assisted contributions</a></h2>
-<p>AI tools are permitted under the exact same review bar as handwritten code—responsibility never transfers to the model. The submitter is the PR’s first reviewer and must:</p>
+<p>Contributors may use AI tools under the same review bar as handwritten code. Responsibility never transfers to the model. The submitter is the PR’s first reviewer and must:</p>
 <ul>
-<li>inspect, understand, and be able to explain every changed line (including tests and configuration);</li>
-<li>verify API, security, resource, failure, and compatibility assumptions directly against the repository;</li>
-<li>remove invented behavior, unnecessary abstractions, unrelated cleanup, and filler commentary;</li>
-<li>run validation locally and investigate failures rather than asking reviewers to debug raw model output.</li>
+<li>Inspect, understand, and explain every changed line, including tests and configuration.</li>
+<li>Check API, security, resource, failure, and compatibility assumptions directly against the repository.</li>
+<li>Delete invented behavior, unnecessary abstractions, unrelated cleanup, and filler commentary.</li>
+<li>Run local checks and investigate failures instead of asking reviewers to debug raw model output.</li>
 </ul>
-<p>“The AI wrote it” is not an acceptable design rationale; if the submitter cannot defend control flow, ownership, protocol behavior, or tests, the PR is not ready.</p>
+<p>“The AI wrote it” is not an acceptable design rationale. If you cannot defend control flow, ownership, protocol behavior, or tests, the PR is not ready.</p>
 <h2 id="pull-request-workflow-and-review-cadence"><a class="header" href="#pull-request-workflow-and-review-cadence">Pull request workflow and review cadence</a></h2>
 <p>Use <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/pull_request_template.md"><code>.github/pull_request_template.md</code></a> for every PR and complete all sections before requesting review:</p>
 <ol>
-<li><strong>Summary</strong>: Describe the user-visible outcome and link the feature Discussion or reproducible bug issue.</li>
-<li><strong>Acceptance criteria verification</strong>: Include one row per criterion from the linked context with observable outcome, verification method, and observed result.</li>
-<li><strong>Performance evidence</strong>: Provide reproducible before/after numbers (baseline, environment, workload, command, runs, median/p95), or <code>Performance: N/A</code> explaining which paths cannot change.</li>
-<li><strong>Validation &amp; Review evidence</strong>: Confirm canonical checks, slow tests, focused tests, and sanitized artifacts/CI links (zero secrets or private media).</li>
+<li><strong>Summary:</strong> Describe the user-visible outcome and link the feature Discussion or reproducible bug issue.</li>
+<li><strong>Acceptance criteria verification:</strong> Include one row per criterion with observable outcome, verification method, and observed result.</li>
+<li><strong>Performance evidence:</strong> Provide reproducible before/after numbers (baseline, environment, workload, command, runs, median/p95), or write <code>Performance: N/A</code> explaining which paths cannot change.</li>
+<li><strong>Validation &amp; Review evidence:</strong> Report fast local or full CI checks, slow tests, and focused tests. Include sanitized artifacts or CI links with zero secrets or private media.</li>
 </ol>
-<p>Keep each PR scoped to one coherent behavioral change with regression tests and synchronized docs; omit unrelated formatting or refactors. Use Draft PRs for early feedback once scope is agreed.</p>
-<p><strong>Review cadence</strong>: Pull requests are reviewed on <strong>Sundays</strong>. If a Sunday window passes without review, leave one short, polite ping on the existing PR—do not open duplicate PRs or Discussions.</p>
+<p>Scope each PR to one coherent behavioral change with regression tests and synced docs. Omit unrelated formatting or refactors. Open a Draft PR for early feedback once maintainers agree on scope.</p>
+<p><strong>Review cadence:</strong> Maintainers review pull requests on <strong>Sundays</strong>. If a Sunday window passes without review, leave one short, polite ping on the existing PR. Do not open duplicate PRs or Discussions.</p>
 <h2 id="book-wiki-and-paper-design-evidence"><a class="header" href="#book-wiki-and-paper-design-evidence">Book, Wiki, and Paper design evidence</a></h2>
 <ul>
-<li><strong>Single Markdown source</strong>: Edit documentation in <code>book/src/</code> (<code>SUMMARY.md</code> controls navigation) and selected <code>docs/</code> files via PR—never edit the <a href="https://github.com/xnorpx/keeppeek/wiki">GitHub Wiki</a> directly. Both the Wiki and the <a href="https://xnorpx.github.io/keeppeek/">mdBook site</a> are generated from repository Markdown (see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/wiki-publishing.md"><code>docs/wiki-publishing.md</code></a>). Update <a href="./feature-guide.html">Feature guide and navigation</a> when adding or moving screens, and verify live handlers before documenting a feature as available.</li>
-<li><strong>Paper design references</strong>: Versioned UI specs live under <a href="https://github.com/xnorpx/keeppeek/tree/main/ui/design/paper"><code>ui/design/paper/</code></a>. <code>keeppeek-nvr-alpha</code> is the active NVR reference; <code>keeppeek-nvr-v34</code> remains the historical input for the existing visual harness and Linux Loki baselines. A Paper export records design intent, not an approved baseline or proof of working behavior—keep unavailable, loading, denied, empty, and error states explicit.</li>
+<li><strong>Single Markdown source:</strong> Edit documentation in <code>book/src/</code> (<code>SUMMARY.md</code> controls navigation) and selected <code>docs/</code> files via PR. Never edit the <a href="https://github.com/xnorpx/keeppeek/wiki">GitHub Wiki</a> directly. CI generates both the Wiki and the <a href="https://xnorpx.github.io/keeppeek/">mdBook site</a> from repository Markdown (see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/wiki-publishing.md"><code>docs/wiki-publishing.md</code></a>). Update <a href="./feature-guide.html">Feature guide and navigation</a> when adding or moving screens, and check live handlers before documenting a feature as available.</li>
+<li><strong>Paper design references:</strong> Versioned UI specs live under <a href="https://github.com/xnorpx/keeppeek/tree/main/ui/design/paper"><code>ui/design/paper/</code></a>. <code>keeppeek-nvr-alpha</code> is the active NVR reference. <code>keeppeek-nvr-v34</code> stays the historical input for the visual harness and Linux Loki baselines. A Paper export records design intent, not an approved baseline or working behavior. Keep unavailable, loading, denied, empty, and error states explicit.</li>
 </ul>
 <h2 id="licensing"><a class="header" href="#licensing">Licensing</a></h2>
-<p>Contributions are accepted under the license of the area modified; see <a href="./open-source-and-licensing.html#licensing-model">Open source and licensing</a>. Submit only work you have the right to contribute under that license, including fixtures, generated files, and AI-assisted output.</p>
+<p>Maintainers accept contributions under the license of the modified area. See <a href="./open-source-and-licensing.html#licensing-model">Open source and licensing</a>. Submit only work you have the right to contribute under that license, including fixtures, generated files, and AI-assisted output.</p>
 
                     </main>
 

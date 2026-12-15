@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="reporting-bugs"><a class="header" href="#reporting-bugs">Reporting bugs</a></h1>
-<p>This chapter covers inspecting live logs, generating scrubbed diagnostics bundles, using Administrator in-app bug reporting, and filing reproducible defects through <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/ISSUE_TEMPLATE/bug.yml"><code>.github/ISSUE_TEMPLATE/bug.yml</code></a>. GitHub Issues are strictly for reproducible KeepPeek defects; route setup help, feature proposals, and security vulnerabilities to the appropriate channels below.</p>
+<p>Inspect live logs, export scrubbed diagnostics bundles, use Administrator in-app bug reporting, and file reproducible defects with <a href="https://github.com/xnorpx/keeppeek/blob/main/.github/ISSUE_TEMPLATE/bug.yml"><code>.github/ISSUE_TEMPLATE/bug.yml</code></a>. GitHub Issues track reproducible KeepPeek defects only. Use the channels below for setup help, feature proposals, and security vulnerabilities.</p>
 <h2 id="choose-the-right-channel"><a class="header" href="#choose-the-right-channel">Choose the right channel</a></h2>
 <div class="table-wrapper">
 <table>
@@ -197,33 +197,34 @@
 </tbody>
 </table>
 </div>
-<p>Search open and closed Issues before filing so evidence stays on one report. Duplicate, support, feature, or under-documented reports may be closed or marked <code>needs more info</code>.</p>
+<p>Search open and closed Issues before filing so evidence stays in one report. Maintainers may close duplicate, support, feature, or under-documented reports or mark them <code>needs more info</code>.</p>
 <h2 id="inspect-logs-and-download-diagnostics-settingslogs"><a class="header" href="#inspect-logs-and-download-diagnostics-settingslogs">Inspect logs and download diagnostics (<code>/settings/logs</code>)</a></h2>
-<p>Open <strong>Settings → Diagnostics → View logs</strong> or <strong>Settings → Logs &amp; diagnostics → Open logs</strong> (<code>/settings/logs</code>) to inspect live <strong>Server</strong> (WebRTC <code>LoggingCommand.subscribe_logs</code> notifications) and <strong>Browser / Svelte</strong> logs, update the <strong>Server capture filter</strong>, pause/clear the view, or export redacted JSONL.</p>
-<p>Immediately after reproducing a defect, select <strong>Download diagnostics</strong> (available in <strong>Settings → Logs &amp; diagnostics</strong> and on <code>/settings/logs</code>). KeepPeek builds <code>keeppeek-diagnostics-*.json.gz</code> from WebRTC <code>LoggingCommand.get_snapshot</code> (bounded retained server log buffer with a per-process <code>generation</code> epoch), current browser logs, health, runtime configuration, metrics, and collection metadata. The manifest marks <code>privacy: scrubbed</code>, but automated scrubbing can miss private data—always inspect the bundle before sharing. If a bundle cannot be generated, state the exact reason on the issue.</p>
+<p>Open <strong>Settings → Diagnostics → View logs</strong> or <strong>Settings → Logs &amp; diagnostics → Open logs</strong> (<code>/settings/logs</code>). You can inspect live <strong>Server</strong> (<code>LoggingCommand.subscribe_logs</code>) and <strong>Browser / Svelte</strong> logs, update the <strong>Server capture filter</strong>, pause or clear the view, or export redacted JSONL.</p>
+<p>Right after reproducing a defect, select <strong>Download diagnostics</strong> in <strong>Settings → Logs &amp; diagnostics</strong> or on <code>/settings/logs</code>. KeepPeek builds <code>keeppeek-diagnostics-*.json.gz</code> from WebRTC <code>LoggingCommand.get_snapshot</code> (bounded server log buffer with a per-process <code>generation</code> epoch), browser logs, health, runtime config, metrics, and collection metadata.</p>
+<p>The manifest marks <code>privacy: scrubbed</code>, but automated scrubbing can miss private data. Always inspect the bundle before sharing. If KeepPeek cannot generate a bundle, state the exact reason on the issue.</p>
 <h2 id="in-app-bug-reporting-administrators"><a class="header" href="#in-app-bug-reporting-administrators">In-app bug reporting (Administrators)</a></h2>
-<p>Administrators can start a bounded capture session from <strong>Settings</strong> (<code>/settings</code>) or <strong>Settings → Logs</strong> (<code>/settings/logs</code>) by selecting <strong>Report a bug</strong>:</p>
+<p>Administrators can start a bounded capture session from <strong>Settings</strong> (<code>/settings</code>) or <strong>Settings → Logs</strong> (<code>/settings/logs</code>) via <strong>Report a bug</strong>:</p>
 <ol>
-<li>Review what will be collected and choose <strong>Collect logs only</strong> or <strong>Record screen</strong>. Screen capture calls <code>getDisplayMedia({ video: true, audio: false })</code> and never requests a webcam, microphone, system audio, or tab audio.</li>
-<li>Reproduce the defect normally inside KeepPeek. A persistent status bar displays elapsed time, recorded bytes, <strong>Stop</strong>, and <strong>Cancel</strong>. Capture stops automatically at <strong>5 minutes</strong> or <strong>100 MiB</strong> of screen media.</li>
-<li>Review the scrubbed issue text, server/browser log counts, UTC window, evidence warnings (active filters, buffer eviction, stream gaps, or recorder restarts detected via <code>LogSnapshotResult.generation</code>), artifact sizes, retention window, and private video preview. You can exclude or discard the screen recording before sharing.</li>
-<li>Confirm once more to submit when <code>[reporting]</code> is configured in <code>config.toml</code>, or download the scrubbed diagnostics package, optional screen recording, and notes locally. Local download stays available whenever remote submission is unconfigured or fails.</li>
+<li>Review what KeepPeek collects and choose <strong>Collect logs only</strong> or <strong>Record screen</strong>. Screen capture calls <code>getDisplayMedia({ video: true, audio: false })</code> and never requests a webcam, microphone, system audio, or tab audio.</li>
+<li>Reproduce the defect normally inside KeepPeek. A persistent status bar shows elapsed time, recorded bytes, <strong>Stop</strong>, and <strong>Cancel</strong>. Capture stops automatically at <strong>5 minutes</strong> or <strong>100 MiB</strong> of screen media.</li>
+<li>Review the scrubbed issue text, log counts, UTC window, artifact sizes, retention window, and private video preview. Check evidence warnings (active filters, buffer eviction, stream gaps, or restarts detected via <code>LogSnapshotResult.generation</code>). You can exclude or discard the screen recording before sharing.</li>
+<li>Confirm once more to submit when <code>[reporting]</code> exists in <code>config.toml</code>, or download the diagnostics package, optional screen recording, and notes locally. Local download stays available when <code>[reporting]</code> is absent or remote submission fails.</li>
 </ol>
 <h3 id="recorder-reporting-commands-and-bounds"><a class="header" href="#recorder-reporting-commands-and-bounds">Recorder reporting commands and bounds</a></h3>
-<p>When <code>[reporting]</code> is configured in <code>config.toml</code> (canonical HTTPS <code>origin</code>, optional <code>credential = "{secret:KEY}"</code> in <code>secrets.toml</code>, <code>retention_days</code> <code>1..=30</code>, default <code>7</code>), the recorder exposes three Administrator-only actions under WebRTC <code>ReportingCommand</code>:</p>
+<p>Configure <code>[reporting]</code> in <code>config.toml</code> with a canonical HTTPS <code>origin</code>, optional <code>credential = "{secret:KEY}"</code> in <code>secrets.toml</code>, and <code>retention_days</code> <code>1..=30</code> (default <code>7</code>). The recorder then exposes three Administrator-only actions under WebRTC <code>ReportingCommand</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Action</th><th>Purpose &amp; bounds</th></tr>
 </thead>
 <tbody>
-<tr><td><code>ReportingCommand.get_status</code></td><td>Returns <code>{ configured, origin?, retention_days? }</code> without credentials or secret references (<code>{ configured: false }</code> when <code>[reporting]</code> is omitted).</td></tr>
-<tr><td><code>ReportingCommand.issue_grant</code></td><td>Accepts <code>&lt;= 128 KiB</code> <code>{ idempotencyKey, manifest }</code>, validates the v1 manifest (<code>diagnostics &lt;= 28 MiB</code> gzip, optional <code>screen &lt;= 100 MiB</code> WebM/MP4, combined <code>&lt;= 128 MiB</code>, max 4 in-flight grants), resolves <code>{secret:KEY}</code> on the recorder, calls <code>POST {origin}/v1/reports</code> over verified HTTPS (no redirects, 10s timeout), registers the returned 5-minute single-report grant for log redaction, audits <code>bug_report_submit</code>, and returns <code>{ id, grant, expires }</code>.</td></tr>
-<tr><td><code>ReportingCommand.record_audit</code></td><td>Accepts <code>&lt;= 512 B</code> closed-enum lifecycle events (<code>start</code>, <code>cancel</code>, <code>local_download</code>, <code>complete</code>, <code>failed</code>) with optional <code>mode</code> and opaque <code>report_id</code>; writes non-sensitive entries to the access audit log.</td></tr>
+<tr><td><code>ReportingCommand.get_status</code></td><td>Returns <code>{ configured, origin?, retention_days? }</code> without credentials or secret references (<code>{ configured: false }</code> when <code>[reporting]</code> is absent).</td></tr>
+<tr><td><code>ReportingCommand.issue_grant</code></td><td>Accepts <code>&lt;= 128 KiB</code> <code>{ idempotencyKey, manifest }</code> (max 4 in-flight) and rejects invalid v1 manifests. Resolves <code>{secret:KEY}</code> locally, calls <code>POST {origin}/v1/reports</code> over verified HTTPS (no redirects, 10s timeout), registers the 5-minute grant for log redaction, audits <code>bug_report_submit</code>, and returns <code>{ id, grant, expires }</code>.</td></tr>
+<tr><td><code>ReportingCommand.record_audit</code></td><td>Accepts <code>&lt;= 512 B</code> closed-enum lifecycle events (<code>start</code>, <code>cancel</code>, <code>local_download</code>, <code>complete</code>, <code>failed</code>) with optional <code>mode</code> and opaque <code>report_id</code>. Writes non-sensitive entries to the access audit log.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The browser uploads artifacts directly to the reporting service with the issued single-report bearer grant (<code>PUT /v1/reports/{id}/artifacts/{kind}</code>, <code>POST /v1/reports/{id}/finalize</code>, <code>GET</code>/<code>DELETE /v1/reports/{id}</code>). Recorder credentials never leave the recorder. See <a href="./configuration-reference.html">Configuration reference</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/reporting-service.md"><code>docs/reporting-service.md</code></a>.</p>
+<p>The recorder checks v1 manifest caps (<code>diagnostics &lt;= 28 MiB</code> gzip, optional <code>screen &lt;= 100 MiB</code> WebM/MP4, combined <code>&lt;= 128 MiB</code>) and rejects oversized manifests. The browser uploads artifacts directly with the single-report bearer grant (<code>PUT /v1/reports/{id}/artifacts/{kind}</code>, <code>POST /v1/reports/{id}/finalize</code>, <code>GET</code>/<code>DELETE /v1/reports/{id}</code>). Recorder credentials never leave the recorder. See <a href="./configuration-reference.html">Configuration reference</a> and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/reporting-service.md"><code>docs/reporting-service.md</code></a>.</p>
 <h3 id="browser-capability-matrix"><a class="header" href="#browser-capability-matrix">Browser capability matrix</a></h3>
 <div class="table-wrapper">
 <table>
@@ -231,62 +232,65 @@
 <tr><th>Capability</th><th>When supported</th><th>When unavailable or denied</th></tr>
 </thead>
 <tbody>
-<tr><td><code>navigator.mediaDevices.getDisplayMedia</code></td><td>Offers <strong>Record screen</strong> after explicit consent (video-only).</td><td><strong>Record screen</strong> disabled, or denial falls back to logs-only collection.</td></tr>
-<tr><td><code>MediaRecorder</code> + supported VP8/WebM or MP4 codec</td><td>Encodes bounded chunks up to 5 minutes / 100 MiB.</td><td><strong>Record screen</strong> disabled; logs-only reporting stays available.</td></tr>
-<tr><td><code>CompressionStream('gzip')</code></td><td>Produces gzip-compressed <code>keeppeek-diagnostics-*.json.gz</code>.</td><td>Discloses that the diagnostics package is unavailable while preserving report notes and recordings.</td></tr>
+<tr><td><code>navigator.mediaDevices.getDisplayMedia</code></td><td>Offers <strong>Record screen</strong> after explicit consent (video-only).</td><td>Disables <strong>Record screen</strong>, or falls back to logs-only collection on denial.</td></tr>
+<tr><td><code>MediaRecorder</code> + supported VP8/WebM or MP4 codec</td><td>Encodes bounded chunks up to 5 minutes / 100 MiB.</td><td>Disables <strong>Record screen</strong>. Logs-only reporting stays available.</td></tr>
+<tr><td><code>CompressionStream('gzip')</code></td><td>Produces gzip-compressed <code>keeppeek-diagnostics-*.json.gz</code>.</td><td>Reports that the diagnostics package is unavailable while keeping report notes and recordings.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="manual-real-browser-capture-smoke-check"><a class="header" href="#manual-real-browser-capture-smoke-check">Manual real-browser capture smoke check</a></h3>
 <p>When qualifying a release in a real desktop browser:</p>
 <ol>
-<li>Sign in as an Administrator over HTTPS or <code>localhost</code>, open <strong>Settings</strong>, and click <strong>Report a bug</strong>.</li>
-<li>Choose <strong>Record screen</strong>, select the current KeepPeek tab in the browser picker, and confirm no microphone, webcam, or audio prompt appears.</li>
-<li>Navigate to <strong>Settings → Logs</strong>, confirm the persistent bar stays visible with updating elapsed time and byte count, then end capture via <strong>Stop</strong> or the browser sharing banner.</li>
-<li>Confirm the review dialog opens with a playable preview, download the recording, and run <code>ffprobe</code> to verify <strong>one video stream and zero audio streams</strong>.</li>
+<li>Sign in as an Administrator over HTTPS or <code>localhost</code>.</li>
+<li>Open <strong>Settings</strong> and select <strong>Report a bug</strong>.</li>
+<li>Choose <strong>Record screen</strong> and pick the current KeepPeek tab. Check that no microphone, webcam, or audio prompt appears.</li>
+<li>Open <strong>Settings → Logs</strong> and check that the persistent bar updates elapsed time and byte count.</li>
+<li>End capture with <strong>Stop</strong> or the browser sharing banner.</li>
+<li>Check that the review dialog opens with a playable preview.</li>
+<li>Download the recording and run <code>ffprobe</code> to check for <strong>one video stream and zero audio streams</strong>.</li>
 </ol>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
-<p>This walkthrough covers the Appearance, System, and Logs viewer (<code>/settings/logs</code>), downloading a scrubbed diagnostics bundle, and the redacted Administrator <strong>Report a bug</strong> flow.</p>
+<p>Watch the Appearance, System, and Logs viewer (<code>/settings/logs</code>), scrubbed diagnostics download, and redacted Administrator <strong>Report a bug</strong> flow.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.mp4">Download the logs and diagnostics bug-reporting demo</a>.
 </video>
 <h2 id="privacy-preserving-usage-reporting-separate-from-bug-reports"><a class="header" href="#privacy-preserving-usage-reporting-separate-from-bug-reports">Privacy-preserving usage reporting (separate from bug reports)</a></h2>
-<p>KeepPeek also provides optional, Administrator-controlled <strong>Usage reporting</strong> under <strong>Settings → Usage reporting</strong> (<code>[usage_reporting]</code> in <code>config.toml</code>) to help prioritize OS, CPU, camera compatibility, and feature work. It is completely separate from bug reports and <strong>disabled by default</strong> on every fresh install and upgrade (never prompted during onboarding, generates no UUID, and sends zero requests unless enabled).</p>
+<p>KeepPeek provides optional, Administrator-controlled <strong>Usage reporting</strong> under <strong>Settings → Usage reporting</strong> (<code>[usage_reporting]</code> in <code>config.toml</code>) to help prioritize OS, CPU, camera compatibility, and feature work. It stays separate from bug reports and <strong>off by default</strong> on every fresh install and upgrade. KeepPeek never prompts during onboarding, creates no UUID, and sends zero requests unless enabled.</p>
 <ul>
-<li><strong>Hierarchical opt-in</strong>: <strong>Basic system data</strong> is required before enabling <strong>Camera compatibility data</strong> or <strong>Feature adoption data</strong>; disabled categories are omitted completely.</li>
-<li><strong>Privacy and payload bounds</strong>: Uses a dedicated pseudonymous UUID v4 + server-only proof token (separate from access keys, stored in <code>.keeppeek-usage-reporting-state.json</code> beside <code>config.toml</code>), caps uncompressed payloads at <code>64 KiB</code> of strictly allowlisted fields (never camera names, IPs, URLs, credentials, firmware, events, logs, or media), and lets Administrators <strong>Preview exact JSON payload</strong> locally before opting in.</li>
-<li><strong>Schedule, retention, and deletion</strong>: Sends over HTTPS at most once every 24 hours after a <code>&gt;= 15</code> minute startup delay. Raw rows expire within 60 days, source IPs are not stored, and public aggregates enforce <code>k &gt;= 10</code> installations with complementary suppression. Disabling or selecting <strong>Reset installation ID</strong> sends bounded deletion (<code>DELETE /v1/installations/{installation_id}</code>), with <strong>Retry deletion</strong> if offline.</li>
+<li><strong>Hierarchical opt-in:</strong> Enable <strong>Basic system data</strong> before enabling <strong>Camera compatibility data</strong> or <strong>Feature adoption data</strong>. KeepPeek omits disabled categories completely.</li>
+<li><strong>Identity and payload bounds:</strong> Usage reporting uses a pseudonymous UUID v4 and server-only proof token in <code>.keeppeek-usage-reporting-state.json</code> beside <code>config.toml</code>, separate from access keys. Payloads stay within <code>64 KiB</code> of allowlisted fields and exclude camera names, IPs, URLs, credentials, firmware, events, logs, and media. Administrators can select <strong>Preview exact JSON payload</strong> locally before opting in.</li>
+<li><strong>Schedule, retention, and deletion:</strong> KeepPeek sends over HTTPS at most once every 24 hours after a <code>&gt;= 15</code> minute startup delay. The receiver expires raw rows within 60 days, stores no source IPs, and enforces <code>k &gt;= 10</code> installations with complementary suppression in public aggregates. Disabling usage reporting or selecting <strong>Reset installation ID</strong> sends bounded deletion (<code>DELETE /v1/installations/{installation_id}</code>), with <strong>Retry deletion</strong> if offline.</li>
 </ul>
-<p>See <a href="./configuration-reference.html">Configuration reference</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/usage-reporting.md"><code>docs/usage-reporting.md</code></a>, and the open-source reference receiver in <a href="https://github.com/xnorpx/keeppeek/tree/main/examples/usage_reporting_receiver"><code>examples/usage_reporting_receiver/</code></a>.</p>
+<p>See <a href="./configuration-reference.html">Configuration reference</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/usage-reporting.md"><code>docs/usage-reporting.md</code></a>, and the reference receiver in <a href="https://github.com/xnorpx/keeppeek/tree/main/examples/usage_reporting_receiver"><code>examples/usage_reporting_receiver/</code></a>.</p>
 <h2 id="redaction-rules"><a class="header" href="#redaction-rules">Redaction rules</a></h2>
 <p>Redact at the source before publishing any issue text, log excerpt, screenshot, or diagnostics package. Never publish:</p>
 <ul>
-<li>credentials, access keys, tokens, cookies, or authorization headers;</li>
-<li>camera IP addresses, hostnames, private filesystem prefixes, or stream/snapshot URLs;</li>
-<li>faces, license plates, private recordings, notification text, or location details;</li>
-<li>unsanitized logs, screenshots, packet captures, or unreviewed diagnostics bundles.</li>
+<li>Credentials, access keys, tokens, cookies, or authorization headers</li>
+<li>Camera IP addresses, hostnames, private filesystem prefixes, or stream and snapshot URLs</li>
+<li>Faces, license plates, private recordings, notification text, or location details</li>
+<li>Unsanitized logs, screenshots, packet captures, or unreviewed diagnostics bundles</li>
 </ul>
-<p>Do not attach evidence that cannot be confidently sanitized; describe how a maintainer can build an equivalent synthetic fixture instead.</p>
+<p>Do not attach evidence that you cannot sanitize reliably. Describe how a maintainer can build an equivalent synthetic fixture instead.</p>
 <h2 id="complete-the-github-bug-form-bugyml"><a class="header" href="#complete-the-github-bug-form-bugyml">Complete the GitHub bug form (<code>bug.yml</code>)</a></h2>
-<p>Keep one issue focused on one observable defect and satisfy every required section of <code>.github/ISSUE_TEMPLATE/bug.yml</code>:</p>
+<p>Focus each issue on one observable defect and complete every required section of <code>.github/ISSUE_TEMPLATE/bug.yml</code>:</p>
 <ol>
-<li><strong>Before submitting</strong>: Confirm all 6 preflight checks truthfully (duplicate search, reproducible defect, current release or exact build, Health/diagnosis/log/console review, redaction, diagnostics package attached or unavailability explained).</li>
-<li><strong>Affected area</strong>: Select the primary failing user-visible workflow (one of: <code>Recording and ingest</code>, <code>Peek and live video</code>, <code>Events, search, and previews</code>, <code>Keep, timeline, and recorded playback</code>, <code>Export</code>, <code>Cameras, discovery, and configuration</code>, <code>Camera controls and vendor integration</code>, <code>Storage, retention, backup, and restore</code>, <code>Authentication, authorization, and privacy</code>, <code>Installation, upgrade, and service lifecycle</code>, <code>API, WebRTC, and external integrations</code>, <code>UI, mobile, and accessibility</code>, <code>Other</code>).</li>
-<li><strong>Bug description &amp; Reproduction steps</strong>: Give the smallest deterministic sequence from a known starting state plus frequency (<code>always</code>, <code>intermittent</code>, or <code>N of M attempts</code>).</li>
-<li><strong>Expected and actual behavior</strong>: State observable differences (state, HTTP/error code, file, timing, or resource value)—not “it does not work”.</li>
-<li><strong>Regression, frequency, and impact</strong>: Record prior working status (<code>yes</code>/<code>no</code>/<code>unknown</code>), last good / first bad builds if known, data-loss risk, and workarounds. Use <code>unknown</code> rather than guessing.</li>
-<li><strong>Environment</strong>: Fill all 9 fields (version/commit/build profile, OS/arch, install method, browser/client version, camera make/model/anonymized firmware, camera source, stream codec/resolution/FPS/audio, camera count &amp; catalog scale, storage type &amp; free space); use <code>N/A</code> only when inapplicable.</li>
-<li><strong>Diagnostics package and sanitized evidence</strong>: Drag in <code>keeppeek-diagnostics-*.json.gz</code> (or state why it is unavailable) plus correlated timestamps and focused excerpts.</li>
-<li><strong>Fix acceptance criteria and verification</strong>: Keep each criterion unchecked and pair one observable outcome with one concrete verification test or procedure:</li>
+<li><strong>Before submitting:</strong> Complete all 6 preflight checks truthfully (duplicate search, reproducible defect, current release or exact build, Health/diagnosis/log/console review, redaction, diagnostics attached or reason stated).</li>
+<li><strong>Affected area:</strong> Select the primary failing workflow: <code>Recording and ingest</code>, <code>Peek and live video</code>, <code>Events, search, and previews</code>, <code>Keep, timeline, and recorded playback</code>, <code>Export</code>, <code>Cameras, discovery, and configuration</code>, <code>Camera controls and vendor integration</code>, <code>Storage, retention, backup, and restore</code>, <code>Authentication, authorization, and privacy</code>, <code>Installation, upgrade, and service lifecycle</code>, <code>API, WebRTC, and external integrations</code>, <code>UI, mobile, and accessibility</code>, or <code>Other</code>.</li>
+<li><strong>Bug description &amp; Reproduction steps:</strong> Give the smallest deterministic steps from a known starting state, plus frequency (<code>always</code>, <code>intermittent</code>, or <code>N of M attempts</code>).</li>
+<li><strong>Expected and actual behavior:</strong> State observable differences (state, HTTP/error code, file, timing, or resource value), not “it does not work”.</li>
+<li><strong>Regression, frequency, and impact:</strong> Record prior working status (<code>yes</code>, <code>no</code>, or <code>unknown</code>), last good and first bad builds if known, data-loss risk, and workarounds. Write <code>unknown</code> instead of guessing.</li>
+<li><strong>Environment:</strong> Fill all 9 fields: version/commit/build profile, OS/arch, install method, browser/client version, and camera make/model/anonymized firmware. Include camera source, stream codec/resolution/FPS/audio, camera count and catalog scale, and storage type and free space. Write <code>N/A</code> only when inapplicable.</li>
+<li><strong>Diagnostics package and sanitized evidence:</strong> Attach <code>keeppeek-diagnostics-*.json.gz</code> (or state why it is unavailable) with correlated timestamps and focused excerpts.</li>
+<li><strong>Fix acceptance criteria and verification:</strong> Keep each box unchecked and pair one observable outcome with one concrete test or procedure:</li>
 </ol>
 <pre><code class="language-markdown">- [ ] AC-1: &lt;the reported reproduction produces the correct observable outcome&gt;
   - Expected outcome: &lt;exact state or result&gt;
   - Verification: &lt;regression test, command, or reproducible procedure&gt;
 </code></pre>
 <ol start="9">
-<li><strong>Performance evidence</strong>: For runtime, build, memory, storage, network, or latency defects, report metric + unit, baseline/current value, budget/target, workload/dataset, environment, exact command/harness, and run count + statistic (median/p95). For correctness-only defects, write <code>Performance: N/A</code> and state which performance paths cannot be affected.</li>
+<li><strong>Performance evidence:</strong> For runtime, build, memory, storage, network, or latency defects, report metric, unit, baseline/current value, and budget/target. Include workload/dataset, environment, command/harness, and run count with median/p95. For correctness-only defects, write <code>Performance: N/A</code> and state which performance paths cannot change.</li>
 </ol>
 
                     </main>

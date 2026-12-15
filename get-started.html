@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="get-started"><a class="header" href="#get-started">Get started</a></h1>
-<p>Install KeepPeek on Linux, macOS, or Windows, verify your local recording storage, and light up a live camera wall in minutes. You can connect your own local IP cameras right away—or try five built-in free public demo cameras in 60 seconds with zero camera hardware. First-run setup requires <strong>Administrator</strong> access (granted automatically from trusted local networks by default).</p>
+<p>Install KeepPeek on Linux, macOS, or Windows, verify local recording storage, and open a live camera wall. Connect local IP cameras right away, or try five built-in free public demo cameras in 60 seconds with no camera hardware. First-run setup requires <strong>Administrator</strong> access, which trusted local networks grant by default.</p>
 <blockquote>
 <p><strong>Pre-1.0.0:</strong> KeepPeek is pre-<code>1.0.0</code>, so the API and configuration can introduce breaking changes in minor releases. Review <a href="./release-readiness.html">Release readiness and known limitations</a> before deploying.</p>
 </blockquote>
@@ -203,11 +203,11 @@
 </div>
 <h3 id="browser-requirements-and-h265-hevc-playback"><a class="header" href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a></h3>
 <p>KeepPeek records and streams camera video without transcoding. Any modern browser plays <strong>H.264</strong> streams directly.</p>
-<p>If you have cameras that stream <strong>H.265 (HEVC)</strong>, you must use <strong>Google Chrome</strong> and make sure H.265 hardware decoding is enabled in Chrome (Microsoft Edge does not support live H.265 over WebRTC on Windows, and Firefox does not support live H.265 WebRTC):</p>
+<p>For cameras that stream <strong>H.265 (HEVC)</strong>, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled. Microsoft Edge on Windows and Firefox do not support live H.265 over WebRTC:</p>
 <ul>
-<li><strong>macOS:</strong> Works automatically in Google Chrome via Apple VideoToolbox—no extra codecs or browser flags are required.</li>
-<li><strong>Windows:</strong> Requires a GPU with hardware HEVC decode and Microsoft’s <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">HEVC Video Extensions</a> (or the OEM <a href="https://apps.microsoft.com/detail/9n4wgh0z6vhq">HEVC Video Extensions from Device Manufacturer</a> package) installed so Chrome can expose hardware H.265 decoding. Confirm <strong>Use graphics acceleration when available</strong> is enabled in Chrome settings and check <code>chrome://gpu</code> under <strong>Video Acceleration Information</strong> for <strong>HEVC</strong> decode support.</li>
-<li><strong>Linux:</strong> Requires working VA-API GPU drivers (with <code>vainfo</code> reporting <code>VAProfileHEVCMain</code>) and enabling hardware video acceleration in Chrome. Follow the <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Arch Wiki Chromium Hardware video acceleration guide</a> and the <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/vaapi.md">Chromium VA-API documentation</a>, then verify HEVC decode support in <code>chrome://gpu</code>.</li>
+<li><strong>macOS:</strong> Google Chrome decodes H.265 automatically via Apple VideoToolbox without extra codecs or flags.</li>
+<li><strong>Windows:</strong> Install Microsoft’s <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">HEVC Video Extensions</a> (or the OEM <a href="https://apps.microsoft.com/detail/9n4wgh0z6vhq">HEVC Video Extensions from Device Manufacturer</a> package) on a GPU with hardware HEVC decode. Enable <strong>Use graphics acceleration when available</strong> in Chrome settings. Then open <code>chrome://gpu</code> and verify <strong>HEVC</strong> under <strong>Video Acceleration Information</strong>.</li>
+<li><strong>Linux:</strong> Install working VA-API GPU drivers so <code>vainfo</code> reports <code>VAProfileHEVCMain</code>, and enable hardware video acceleration in Chrome. Follow the <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Arch Wiki Chromium Hardware video acceleration guide</a> and the <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/vaapi.md">Chromium VA-API documentation</a>. Then verify HEVC decode support in <code>chrome://gpu</code>.</li>
 </ul>
 <p>Keep an H.264 substream configured on H.265 cameras if you also need live playback in non-Chrome browsers.</p>
 <blockquote>
@@ -216,7 +216,7 @@
 <h2 id="linux-with-docker"><a class="header" href="#linux-with-docker">Linux with Docker</a></h2>
 <p>The container image supports <code>linux/amd64</code> and <code>linux/arm64</code>, runs KeepPeek as non-root user <code>65532</code>, and listens on port <code>8081</code>. Configuration, owner-only <code>secrets.toml</code>, recordings, <code>recordings.db</code>, thumbnails, and logging settings live under <code>/config/keeppeek</code>.</p>
 <ol>
-<li>Create a host data directory owned by UID/GID <code>65532</code> (for a new directory; adjust permissions if reusing existing storage):</li>
+<li>Create a host data directory owned by UID/GID <code>65532</code> (adjust permissions if reusing existing storage):</li>
 </ol>
 <pre><code class="language-sh">mkdir -p keeppeek-data
 sudo chown 65532:65532 keeppeek-data
@@ -231,59 +231,50 @@ sudo chown 65532:65532 keeppeek-data
 <ol start="3">
 <li>Open <code>http://localhost:8081</code>.</li>
 </ol>
-<p>Use an explicit release tag or digest instead of <code>latest</code> for reproducible deployments, and add a restart policy (such as <code>--restart unless-stopped</code>) for unattended operation. If the container cannot write configuration or recordings, verify host mount permissions for UID <code>65532</code>. For native Linux hosts without Docker, extract <code>keeppeek-&lt;version&gt;-linux-&lt;arch&gt;.tar.gz</code>, verify its <code>.sha256</code> file, and run <code>./keeppeek</code>.</p>
-<p>For ready-to-adapt Docker Compose (<code>examples/deploy/docker-compose.yml</code>, including the <code>hostnet</code> profile for Apple HomeKit mDNS and battery push ingest) and hardened <code>systemd</code> units (<code>examples/deploy/systemd/keeppeek.service</code>), see the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<p>Use an explicit release tag or digest instead of <code>latest</code> for reproducible deployments. Add a restart policy such as <code>--restart unless-stopped</code> for unattended operation. If the container cannot write configuration or recordings, verify host mount permissions for UID <code>65532</code>. For native Linux hosts without Docker, extract <code>keeppeek-&lt;version&gt;-linux-&lt;arch&gt;.tar.gz</code>, verify its <code>.sha256</code> file, and run <code>./keeppeek</code>.</p>
+<p>See the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a> for Docker Compose (<code>examples/deploy/docker-compose.yml</code>, including the <code>hostnet</code> profile for Apple HomeKit mDNS and battery push ingest) and hardened <code>systemd</code> units (<code>examples/deploy/systemd/keeppeek.service</code>).</p>
 <h2 id="macos"><a class="header" href="#macos">macOS</a></h2>
-<p>macOS releases require macOS 14.4 (Sonoma)+ on Apple Silicon (<code>arm64</code>) only.</p>
+<p>macOS releases require macOS 14.4 (Sonoma) or later on Apple Silicon (<code>arm64</code>) only.</p>
 <ol>
 <li>Download <code>keeppeek-&lt;version&gt;-macos-aarch64.dmg</code> and its <code>.sha256</code> file, then verify the checksum:</li>
 </ol>
 <pre><code class="language-sh">shasum -a 256 -c keeppeek-&lt;version&gt;-macos-aarch64.dmg.sha256
 </code></pre>
 <ol start="2">
-<li>Open the DMG, drag <code>KeepPeek.app</code> to <code>/Applications</code>, and launch it once. It installs and starts the per-user <code>com.keeppeek</code> <code>launchd</code> agent, which starts at user login.</li>
+<li>Open the DMG, drag <code>KeepPeek.app</code> to <code>/Applications</code>, and start it once. It installs and starts the per-user <code>com.keeppeek</code> <code>launchd</code> agent at login.</li>
 <li>Open <code>http://localhost:8081</code>.</li>
 </ol>
-<p>Official macOS DMGs are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (otherwise unsigned); verify the downloaded artifact’s <code>.sha256</code> checksum and signature rather than assuming both are present. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for service logs and <a href="./upgrades-and-migrations.html#macos">Upgrades and migrations</a> before replacing an existing app.</p>
+<p>The release workflow signs official macOS DMGs with Developer ID and notarizes them when Apple signing secrets exist (otherwise releases stay unsigned). Verify each artifact’s <code>.sha256</code> checksum and signature instead of assuming both are present. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for service logs and <a href="./upgrades-and-migrations.html#macos">Upgrades and migrations</a> before replacing an existing app.</p>
 <h2 id="windows"><a class="header" href="#windows">Windows</a></h2>
-<p>Official Windows releases publish Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> executables (including embedded <code>uninstall.exe</code> inside the unified installer), with a matching <code>.sha256</code> file for every downloadable release asset:</p>
+<p>Official Windows releases publish Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> executables (including <code>uninstall.exe</code> inside the unified installer) with a <code>.sha256</code> file per asset:</p>
 <ul>
-<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code> — select at least one of <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>) and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
+<li><strong>Unified installer:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;-installer.exe</code>. Select at least one of <strong>KeepPeek Server with TUI</strong> (<code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code>) and <strong>KeepPeek Windows Service</strong> (<code>keeppeek-service.exe</code> + <code>keeppeek.exe</code> + <code>keeppeek-supervisor.exe</code> / <code>KeepPeekService</code>).</li>
 <li><strong>Standalone assets:</strong> <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-service-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, <code>keeppeek-supervisor-&lt;version&gt;-windows-&lt;arch&gt;.exe</code>, and server archive <code>keeppeek-&lt;version&gt;-windows-&lt;arch&gt;.zip</code>.</li>
 </ul>
 <ol>
-<li>Download the unified installer for your host architecture and verify its <code>.sha256</code> hash and Authenticode signature (<code>Get-AuthenticodeSignature</code>).</li>
-<li>Run the installer and select your desired components. For silent installs, combine <code>/S</code> with <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code> (at least one component must remain enabled, or the installer exits with status <code>2</code>).</li>
+<li>Download the unified installer for your host architecture. Verify its <code>.sha256</code> hash and Authenticode signature (<code>Get-AuthenticodeSignature</code>).</li>
+<li>Run the installer and select your components. For silent installs, combine <code>/S</code> with <code>/SERVER</code>, <code>/SERVICE</code>, <code>/NO_SERVER</code>, or <code>/NO_SERVICE</code>. Keep at least one component enabled, or the installer exits with status <code>2</code>.</li>
 <li>Open <code>http://localhost:8081</code> after startup.</li>
 </ol>
 <p>Inspect the Windows service from PowerShell:</p>
 <pre><code class="language-powershell">sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 </code></pre>
-<p><code>KeepPeekService</code> reads configuration from its own service account’s profile, which may differ from your interactive <code>%APPDATA%</code>. Check the service identity and active data paths before migrating between standalone and service runs. See <a href="./upgrades-and-migrations.html#windows">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
+<p><code>KeepPeekService</code> reads configuration from its service account profile, which may differ from your interactive <code>%APPDATA%</code>. Verify the service identity and active data paths before migrating between standalone and service runs. See <a href="./upgrades-and-migrations.html#windows">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
 <h2 id="foreground-terminal-dashboard-tui"><a class="header" href="#foreground-terminal-dashboard-tui">Foreground terminal dashboard (TUI)</a></h2>
-<p>Running <code>keeppeek</code> in an interactive terminal opens a read-only live health dashboard by default (<code>--tui auto</code>). It polls server health every 2 seconds (marking samples <code>STALE</code> after 5 seconds and keeping the last snapshot if a check fails) and shows process CPU, RSS, viewer count, storage pressure, warnings, and per-stream rows (<code>Camera</code>, <code>Source</code> at &gt;=115 columns, <code>Stream</code>, <code>Health</code>, <code>Codec</code>/<code>Resolution</code>/<code>FPS</code>/<code>Recording</code> at &gt;=100 columns, <code>Recv kbit/s</code>, and <code>Age</code>) with a 4-line selected-stream detail pane.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Flag / environment</th><th>Behavior</th><th>Notes</th></tr>
-</thead>
-<tbody>
-<tr><td>Foreground TTY (Linux, macOS, Windows Terminal / PowerShell)</td><td>Dashboard</td><td>Default <code>--tui auto</code>; needs interactive stdin, stdout, stderr (<code>TERM != dumb</code>).</td></tr>
-<tr><td>Interactive SSH (<code>ssh -t</code>) or Docker (<code>docker run -it</code>)</td><td>Dashboard</td><td>Pass <code>--tui never</code> to emit plain logs instead.</td></tr>
-<tr><td>Non-TTY SSH/Docker, pipes, redirected stdio</td><td>Plain logs</td><td>No escape sequences emitted; <code>--tui always</code> logs one diagnostic and keeps logs.</td></tr>
-<tr><td><code>keeppeek config ...</code>, <code>--help</code>, <code>--version</code></td><td>Plain output</td><td>Subcommands and metadata flags never enter alternate screen, even <code>--tui always</code>.</td></tr>
-<tr><td><code>keeppeek-service</code> (Windows) and <code>com.keeppeek</code> (macOS)</td><td>Plain / service logs</td><td>Background service entry points never start the terminal dashboard.</td></tr>
-</tbody>
-</table>
-</div>
-<p><strong>Controls:</strong> <code>Up</code>/<code>Down</code> or <code>Page Up</code>/<code>Page Down</code> select a stream row; <code>q</code> detaches to plain logs while recording continues; <code>Ctrl+C</code> requests a graceful shutdown and finalizes active recordings. After a hard kill, open a new terminal or run <code>reset</code> on Unix.</p>
+<p>Running <code>keeppeek</code> in an interactive terminal opens a read-only live health dashboard by default (<code>--tui auto</code>). It polls server health every <code>2 s</code> and shows process CPU, memory, active viewers, storage pressure, warnings, and per-stream status.</p>
+<ul>
+<li>Pass <code>--tui never</code> to emit plain console logs in interactive TTYs (such as <code>ssh -t</code> or <code>docker run -it</code>).</li>
+<li>Non-TTY sessions, <code>keeppeek config ...</code>, <code>--help</code>, <code>--version</code>, and background services (<code>keeppeek-service</code>, <code>com.keeppeek</code>) always use plain output.</li>
+<li><strong>Controls:</strong> Use <code>Up</code>/<code>Down</code> or <code>Page Up</code>/<code>Page Down</code> to select a stream row. Press <code>q</code> to detach to plain logs while recording continues. Press <code>Ctrl+C</code> for a graceful shutdown that finalizes active recordings. After a hard kill, open a new terminal or run <code>reset</code> on Unix.</li>
+</ul>
+<p>See <a href="./camera-health.html">Camera and stream health</a> for all <code>--tui</code> modes, responsive column layouts, stale-sample handling, and detail fields.</p>
 <h2 id="first-run-setup-setup"><a class="header" href="#first-run-setup-setup">First-run setup (<code>/setup</code>)</a></h2>
-<p>Open <code>http://localhost:8081/setup</code> from a trusted-local browser to complete the evidence-based first-run check:</p>
+<p>Open <code>http://localhost:8081/setup</code> from a trusted-local browser to complete first-run setup:</p>
 <ol>
-<li><strong>Where footage goes:</strong> Confirm <code>storage.medium_term_path</code>, observed free capacity, and a <code>WRITE PROOF VERIFIED</code> status. Use <strong>Verify storage again</strong> to re-test or <strong>Change recording storage</strong> (<code>/settings?edit=storage#storage</code>) to pick another path.</li>
-<li><strong>What time it is here:</strong> Verify the browser-detected time zone. The server does not expose a timezone configuration command, so host OS time remains authoritative.</li>
-<li><strong>Remote Administrator credential:</strong> If you need remote access, select <strong>Retrieve initial key</strong>, save it with <strong>Copy</strong> or <strong>Download</strong> (<code>keeppeek-initial-administrator-key.txt</code>), then select <strong>Hide permanently</strong>. The key is displayed once and remote access stays unready until it is retrieved. Create named credentials per person or integration in <strong>Settings → Access</strong>; see <a href="./authentication.html#first-run">Authentication and access control</a>.</li>
+<li><strong>Where footage goes:</strong> Verify <code>storage.medium_term_path</code>, observed free capacity, and a <code>WRITE PROOF VERIFIED</code> status. Select <strong>Verify storage again</strong> to re-test or <strong>Change recording storage</strong> (<code>/settings?edit=storage#storage</code>) to pick another path.</li>
+<li><strong>What time it is here:</strong> Verify the browser-detected time zone. The server exposes no timezone configuration command, so host OS time remains authoritative.</li>
+<li><strong>Remote Administrator credential:</strong> If you need remote access, select <strong>Retrieve initial key</strong>. Save it with <strong>Copy</strong> or <strong>Download</strong> (<code>keeppeek-initial-administrator-key.txt</code>), then select <strong>Hide permanently</strong>. KeepPeek shows the key once, and remote access stays unready until you claim it. Create named credentials per person or integration in <strong>Settings → Access</strong> (<a href="./authentication.html#first-run">Authentication and access control</a>).</li>
 <li>Select <strong>Continue to camera setup</strong> (enabled once storage write proof passes) to open <code>/cameras/new</code> (or <code>/cameras</code> if cameras already exist).</li>
 </ol>
 <p>This walkthrough verifies first-run storage proof, browser time zone, and the one-time <strong>Initial Administrator</strong> key claim on <code>/setup</code>:</p>
@@ -294,25 +285,25 @@ sc.exe qc KeepPeekService
 </video>
 <h2 id="try-keeppeek-in-60-seconds-free-public-demo-cameras"><a class="header" href="#try-keeppeek-in-60-seconds-free-public-demo-cameras">Try KeepPeek in 60 seconds (Free public demo cameras)</a></h2>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/screens/06-camera-wizard-catalog.png" alt="KeepPeek Add Camera wizard and Free public demo cameras"><span class="img-wrapper"><img src="./images/screens/06-camera-wizard-catalog.png" alt="KeepPeek Add Camera wizard and Free public demo cameras"></span></label></p>
-<p>Want to test live WebRTC playback, multi-camera walls, and digital zoom before pointing KeepPeek at physical IP cameras? <strong>Add camera</strong> (<code>/cameras/new</code>) includes five curated, unauthenticated public H.264 RTSP demo streams:</p>
+<p>Test live WebRTC playback, multi-camera walls, and digital zoom before connecting physical IP cameras. <strong>Add camera</strong> (<code>/cameras/new</code>) includes five curated, unauthenticated public H.264 RTSP demo streams:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Demo camera</th><th>Region</th><th>Transport &amp; recording preset</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Strbske Pleso</strong></td><td>Slovakia</td><td>Retina RTSP over TCP, <code>main</code> + <code>sub</code> populated, <code>event-only</code> (disk-friendly)</td></tr>
-<tr><td><strong>UC San Diego</strong></td><td>USA</td><td>Retina RTSP over TCP, <code>main</code> + <code>sub</code> populated, <code>event-only</code> (disk-friendly)</td></tr>
-<tr><td><strong>Western Cape</strong></td><td>South Africa</td><td>Retina RTSP over TCP, <code>main</code> + <code>sub</code> populated, <code>event-only</code> (disk-friendly)</td></tr>
-<tr><td><strong>Vaison-La-Romaine</strong></td><td>France</td><td>Retina RTSP over TCP, <code>main</code> + <code>sub</code> populated, <code>event-only</code> (disk-friendly)</td></tr>
-<tr><td><strong>Wowza Demo</strong></td><td>Cloud</td><td>Retina RTSP over TCP, <code>main</code> + <code>sub</code> populated, <code>event-only</code> (disk-friendly)</td></tr>
+<tr><td><strong>Strbske Pleso</strong></td><td>Slovakia</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
+<tr><td><strong>UC San Diego</strong></td><td>USA</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
+<tr><td><strong>Western Cape</strong></td><td>South Africa</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
+<tr><td><strong>Vaison-La-Romaine</strong></td><td>France</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
+<tr><td><strong>Wowza Demo</strong></td><td>Cloud</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
 </tbody>
 </table>
 </div>
 <ol>
 <li>Open <strong>Cameras → Add camera</strong> (<code>/cameras/new</code>).</li>
-<li>Select <strong>Add 5 free demo cameras</strong> in the header bar—or scroll to <strong>Free public demo cameras</strong>, toggle individual streams (<strong>Select all</strong> / <strong>Clear</strong>), and choose <strong>Add selected (N)</strong>.</li>
-<li>KeepPeek saves each selected stream with <code>recording_mode = "event-only"</code> and <code>record_generic_motion_events = false</code> (skipping any already configured), then opens <code>/cameras</code>. Switch to <strong>Dashboard</strong> (<code>/</code>) to watch the live multi-camera WebRTC wall immediately.</li>
+<li>Select <strong>Add 5 free demo cameras</strong> in the header bar. Alternatively, scroll to <strong>Free public demo cameras</strong>, toggle individual streams (<strong>Select all</strong> / <strong>Clear</strong>), and select <strong>Add selected (N)</strong>.</li>
+<li>KeepPeek saves each camera as <code>main</code>-only (<code>sub_rtsp_url</code> unset) with <code>recording_mode = "event-only"</code>, <code>event_recording_duration_secs = 30</code>, and <code>record_generic_motion_events = false</code>. Each camera opens one RTSP session. KeepPeek skips already configured IPs and opens <code>/cameras</code>. Switch to <strong>Dashboard</strong> (<code>/</code>) to watch the live multi-camera WebRTC wall.</li>
 </ol>
 <blockquote>
 <p><strong>Public stream caveat:</strong> External internet RTSP feeds can occasionally go offline or throttle clients. Remove demo cameras from <code>/cameras</code> once you are ready to onboard your own hardware.</p>
@@ -324,24 +315,24 @@ sc.exe qc KeepPeekService
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the free public demo cameras walkthrough</a>.
 </video>
 <h2 id="configuration-secrets-and-recovery-backup"><a class="header" href="#configuration-secrets-and-recovery-backup">Configuration, secrets, and recovery backup</a></h2>
-<p>First startup creates <code>config.toml</code> and owner-only companion <code>secrets.toml</code> in the installation’s default directory. Passing <code>-c &lt;path&gt;</code> / <code>--config &lt;path&gt;</code> selects a custom <code>config.toml</code> and looks for <code>secrets.toml</code> beside it; omitted storage paths still fall back to the OS default KeepPeek directory.</p>
-<p>Never commit <code>secrets.toml</code> to source control or attach it to logs, screenshots, or support bundles. See <a href="./configuration-reference.html#passwords-and-secret-references">Passwords and secret references</a> for <code>{secret:KEY}</code> syntax, precedence, and full configuration schemas, and explore the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a> for starter configuration packs (<code>examples/configs/01-home-starter/</code>, <code>examples/configs/02-mixed-vendor-fleet/</code>, <code>examples/configs/03-battery-push-ingest/</code>, and <code>examples/configs/04-small-business-rbac/</code>).</p>
+<p>First startup creates <code>config.toml</code> and owner-only companion <code>secrets.toml</code> in the installation’s default directory. Passing <code>-c &lt;path&gt;</code> or <code>--config &lt;path&gt;</code> selects a custom <code>config.toml</code> and looks for <code>secrets.toml</code> beside it. Omitted storage paths still fall back to the OS default KeepPeek directory.</p>
+<p>Never commit <code>secrets.toml</code> to source control or attach it to logs, screenshots, or support bundles. See <a href="./configuration-reference.html#passwords-and-secret-references">Passwords and secret references</a> for <code>{secret:KEY}</code> syntax, precedence, and configuration schemas. Explore the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a> for starter packs (<code>01-home-starter</code>, <code>02-mixed-vendor-fleet</code>, <code>03-battery-push-ingest</code>, and <code>04-small-business-rbac</code>).</p>
 <p>Before relying on the recorder:</p>
 <ol>
-<li>Review <strong>Settings → Storage &amp; retention</strong> to confirm recording, catalog, and thumbnail paths, free space, and retention caps. Built-in defaults are starting values, not fleet sizing recommendations.</li>
-<li>Open <strong>Settings → Backup and restore</strong> as an Administrator and export a validated configuration ZIP (<code>GET /config/export</code>, or <code>keeppeek config export --output &lt;file&gt;</code>). Store the ZIP securely off-host—it contains exactly <code>config.toml</code> and plaintext <code>secrets.toml</code> and omits <code>recordings.db</code>, sessions, MP4 footage, and thumbnails.</li>
-<li>Verify restoration on an isolated instance (<code>POST /config/apply</code> or <code>keeppeek config apply &lt;file&gt; --confirm</code>). Apply validates files, capacity, and paths before staging; live files switch only on controlled restart. See <a href="./backup-and-restore.html">Backup and restore</a>.</li>
-<li>Set up a separate media and catalog backup if footage must survive disk loss; see <a href="./recording-archive-recovery.html">Recording archive recovery</a>.</li>
+<li>Review <strong>Settings → Storage &amp; retention</strong> to verify recording, catalog, and thumbnail paths, free space, and retention caps. Built-in defaults are starting values, not fleet sizing recommendations.</li>
+<li>Open <strong>Settings → Backup &amp; restore</strong> as an Administrator and export a configuration ZIP (<code>GET /config/export</code>, or <code>keeppeek config export --output &lt;file&gt;</code>). Store the ZIP securely off-host. It contains <code>config.toml</code> and plaintext <code>secrets.toml</code>, and omits <code>recordings.db</code>, sessions, MP4 footage, and thumbnails.</li>
+<li>Test restoration on an isolated instance (<code>POST /config/apply</code> or <code>keeppeek config apply &lt;file&gt; --confirm</code>). Apply verifies files, capacity, and paths before staging. Live files switch only on controlled restart (<a href="./backup-and-restore.html">Backup and restore</a>).</li>
+<li>Set up a separate media and catalog backup if footage must survive disk loss. See <a href="./recording-archive-recovery.html">Recording archive recovery</a>.</li>
 </ol>
 <h2 id="add-and-verify-the-first-camera"><a class="header" href="#add-and-verify-the-first-camera">Add and verify the first camera</a></h2>
 <p>With zero cameras configured, select <strong>Add camera</strong> from the Dashboard’s <strong>No cameras yet</strong> prompt, or open <strong>Cameras → Add camera</strong> (<code>/cameras/new</code>).</p>
 <ol>
-<li>Run subnet discovery, enter an IPv4 or <code>rtsp://</code> address manually, match your model in the embedded <strong>CCTV Database</strong> catalog, or try <strong>Free public demo cameras</strong> above.</li>
-<li>Provide camera credentials (or use server defaults) and run <strong>Verify streams</strong>—KeepPeek requires authenticated video and a keyframe on every stream needed by the selected recording policy before saving.</li>
-<li>Choose a recording policy that fits your workload (the default is <code>event-boost</code>, not continuous dual-stream recording) and save.</li>
-<li>Edit per-camera settings on its <strong>Camera</strong> page (<code>/camera</code>); reserve <strong>Settings</strong> (<code>/settings</code>) for server-wide configuration.</li>
+<li>Run subnet discovery, enter an IPv4 or <code>rtsp://</code> address, or match your model in the <strong>CCTV Database</strong> catalog. You can also use <strong>Free public demo cameras</strong>.</li>
+<li>Provide camera credentials (or use server defaults) and select <strong>Verify streams</strong>. Before saving, KeepPeek requires authenticated video and a keyframe on every stream needed by the selected recording policy.</li>
+<li>Choose a recording policy that fits your workload (default <code>event-boost</code>, not continuous dual-stream recording) and save.</li>
+<li>Edit per-camera settings on each camera’s <strong>Camera</strong> page (<code>/camera</code>). Reserve <strong>Settings</strong> (<code>/settings</code>) for server-wide configuration.</li>
 </ol>
-<p>See <a href="./camera-controls.html">Camera controls</a> for the full wizard and control details, <a href="./mcp.html">MCP server and LLM configuration</a> if you want an AI assistant (Claude, Codex, Cursor, or Gemini) to discover and set up cameras safely over MCP with zero passwords in chat, and <a href="./users-and-design-choices.html#cameras-brands-and-protocols">Cameras, brands, and protocols</a> for vendor paths and compatibility boundaries.</p>
+<p>See <a href="./camera-controls.html">Camera controls</a> for the full wizard and control details. Use <a href="./mcp.html">MCP server and LLM configuration</a> to let Claude, Codex, Cursor, or Gemini discover and configure cameras over MCP without passwords in chat. See <a href="./users-and-design-choices.html#cameras-brands-and-protocols">Cameras, brands, and protocols</a> for vendor paths and compatibility boundaries.</p>
 <p>This walkthrough shows adding and verifying a local camera through the production UI:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4" type="video/mp4">
@@ -349,12 +340,12 @@ sc.exe qc KeepPeekService
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4">Download the add-camera wizard demo</a>.
 </video>
 <h2 id="first-use-verification-checklist"><a class="header" href="#first-use-verification-checklist">First-use verification checklist</a></h2>
-<p>Before trusting an installation, verify all four checks:</p>
+<p>Before trusting an installation, complete all four verification steps:</p>
 <ol>
-<li><strong>Media and evidence:</strong> Confirm live playback, a newly finalized interval in <strong>Keep</strong> (<code>/keep</code>), and a small downloaded evidence export. Keep a browser-compatible H.264 substream available when main streams use unsupported codecs.</li>
-<li><strong>Remote access boundary:</strong> Test a disposable <strong>User</strong> credential from a non-local address across allowed cameras, denied cameras, and a shared dashboard audience.</li>
-<li><strong>Events and integrations:</strong> If you enabled native events, external analysis, notifications, or MQTT, trigger one controlled event and verify end-to-end delivery.</li>
-<li><strong>Restart durability:</strong> Restart KeepPeek once and confirm recording resumes, durable settings persist, and remote users can sign in again. Pending notification and MQTT deliveries do not survive a restart.</li>
+<li><strong>Media and evidence:</strong> Verify live playback, a newly finalized interval in <strong>Keep</strong> (<code>/keep</code>), and a small downloaded evidence export. Keep a browser-compatible H.264 substream available when main streams use unsupported codecs.</li>
+<li><strong>Remote access boundary:</strong> Test a disposable <strong>User</strong> credential from a non-local address. Test allowed cameras, denied cameras, and a shared dashboard audience.</li>
+<li><strong>Events and integrations:</strong> Trigger one controlled event and verify delivery if you enabled native events, external analysis, notifications, or MQTT.</li>
+<li><strong>Restart durability:</strong> Restart KeepPeek once and verify that recording resumes, durable settings persist, and remote users can sign in again. Pending notification and MQTT deliveries do not survive a restart.</li>
 </ol>
 <p>Next steps: <a href="./camera-health.html">Camera and stream health</a>, <a href="./recording-and-evidence.html">Recording and evidence</a>, <a href="./events-and-activity.html">Events and activity analytics</a>, and <a href="./release-readiness.html">Release readiness and known limitations</a>.</p>
 

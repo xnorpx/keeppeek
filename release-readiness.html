@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,12 +182,24 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="release-readiness-and-known-limitations"><a class="header" href="#release-readiness-and-known-limitations">Release readiness and known limitations</a></h1>
-<p>This page defines KeepPeek’s pre-<code>1.0.0</code> qualification bar, supply-chain and release checks, representative deployment evidence, soak criteria, and known current limitations. Use it before promoting or relying on a build; active promotion evidence is tracked in <a href="https://github.com/xnorpx/keeppeek/issues/145">release gate #145</a>, and later milestones live on the <a href="https://github.com/xnorpx/keeppeek/issues/147">roadmap</a>.</p>
-<p>KeepPeek is <strong>pre-<code>1.0.0</code></strong>, so the API and configuration can introduce breaking changes in minor releases. Closing individual tracking issues does not establish a feature freeze, and passing automated tests alone does not certify every host, disk, or camera combination.</p>
+<p>Use this pre-<code>1.0.0</code> qualification bar before promoting or relying on a build. Active promotion evidence lives in <a href="https://github.com/xnorpx/keeppeek/issues/145">release gate #145</a>, and later milestones live on the <a href="https://github.com/xnorpx/keeppeek/issues/147">roadmap</a>.</p>
+<p>KeepPeek is <strong>pre-<code>1.0.0</code></strong>, so minor releases can introduce breaking API or configuration changes. Closing tracking issues does not freeze features. Passing automated tests alone does not certify every host, disk, or camera combination.</p>
 <h2 id="what-automated-validation-proves"><a class="header" href="#what-automated-validation-proves">What automated validation proves</a></h2>
-<p>The repository validation gate builds the Rust workspace and browser UI; runs Rust (<code>cargo nextest</code>), TypeScript, Svelte, real-media, playback-performance, and Playwright E2E suites; checks formatting, Clippy, unused dependencies (<code>cargo-machete</code>), mdBook/Mermaid output, and Wiki link integrity; and validates versioned Paper storyboard and visual-harness manifests.</p>
-<p>Focused benchmarks under <code>benches/</code> (<code>event_preroll</code>, <code>event_keyframe_lookup</code>, <code>storage_safety</code>, <code>recording_coverage</code>, <code>advanced_event_search</code>, <code>cloud_notifications</code>, <code>timelapse</code>, <code>health_metrics_http.sh</code>) and <code>src/tui/benchmark.rs</code> test latency and memory budgets. Some are ignored tests or standalone Cargo benchmarks that require explicit runs—an ordinary green CI run does not prove their results. Always record the exact benchmark command, build, workload, host, and measurements with qualification evidence.</p>
-<p>Automated checks prove deterministic contracts and regression fixtures; they do not prove that a specific camera firmware, network, disk, browser, reverse proxy, push provider, or MQTT broker will hold up under sustained load. Paper integrity tests verify exported bundle assets, dimensions, hashes, and tokens rather than comparing every live page to every artboard; verify mobile Keep workflows directly on target devices.</p>
+<p>The repository validation gate runs these checks:</p>
+<ul>
+<li><code>scripts/godzilla.py</code> (blocks <code>tokio</code>, <code>async</code>, and <code>ffmpeg</code> in Rust crates)</li>
+<li>Rust workspace build, <code>cargo nextest</code>, Clippy, formatting, and <code>cargo-machete</code></li>
+<li>TypeScript, Svelte, real-media, playback-performance, and Playwright E2E suites</li>
+<li>mdBook/Mermaid builds, Wiki link integrity, and versioned Paper storyboard and visual-harness manifests</li>
+</ul>
+<p>Focused benchmarks under <code>benches/</code> and <code>src/tui/benchmark.rs</code> test latency and memory budgets:</p>
+<ul>
+<li><strong>Ingest, events, and search:</strong> <code>event_preroll</code>, <code>event_keyframe_lookup</code>, <code>advanced_event_search</code>, <code>cloud_notifications</code>, <code>timelapse</code></li>
+<li><strong>Storage, coverage, and retention:</strong> <code>storage_safety</code>, <code>recording_coverage</code>, <code>recording_legacy_bytes_query</code>, <code>recording_retention_cold</code>, <code>recording_retention_ingest</code>, <code>recording_retention_query</code>, <code>recording_retention_runtime</code>, <code>recording_retention_sql</code></li>
+<li><strong>Memory and HTTP telemetry:</strong> <code>memory_allocations</code>, <code>health_metrics_http.sh</code></li>
+</ul>
+<p>Some benchmarks run as <code>#[ignore]</code> tests or standalone Cargo benches that need explicit runs. A normal green CI run does not prove their results. Always record the exact benchmark command, build, workload, host, and measurements with qualification evidence.</p>
+<p>Automated checks prove deterministic contracts and regression fixtures. They do not prove that a specific camera firmware, network, disk, browser, proxy, push provider, or MQTT broker will hold up under sustained load. Paper tests check exported assets, dimensions, hashes, and tokens rather than comparing every live page to every artboard. Test mobile Keep workflows directly on target devices.</p>
 <h2 id="release-and-dependency-integrity"><a class="header" href="#release-and-dependency-integrity">Release and dependency integrity</a></h2>
 <div class="table-wrapper">
 <table>
@@ -195,29 +207,29 @@
 <tr><th>Surface</th><th>Integrity and audit policy</th><th>Scope and caveat</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Rust workspace (<code>Cargo.lock</code>)</strong></td><td>Tracked lockfile; build, test, benchmark, container, and release commands use <code>--locked</code>. Security workflow runs <code>cargo audit --deny warnings</code> with zero advisory exceptions.</td><td>Reproducible locked Rust resolution.</td></tr>
-<tr><td><strong>UI and visual harness (<code>ui/package.json</code>)</strong></td><td>No committed JS lockfiles; exact direct versions resolve from public npm using Bun <code>1.4.5</code>. Security workflow generates temporary <code>--lockfile-only --ignore-scripts</code> lockfiles and runs <code>bun audit --audit-level high</code>.</td><td>Surfaces upstream breakage quickly; transitive JS resolution is not pinned across clean runs.</td></tr>
-<tr><td><strong>Python example (<code>examples/object_detection_service/</code>)</strong></td><td>Python 3.12 with intentionally unpinned <code>requirements.txt</code>. Security workflow audits public PyPI resolution via <code>pip-audit</code> without installing model runtimes.</td><td>Tracks latest upstream packages by design.</td></tr>
-<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to release <code>v2.8.0</code>; <code>build_support/build.rs</code> verifies its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
-<tr><td><strong>Containers and signed releases</strong></td><td>Docker builds use Bun <code>1.4.5</code> and immutable base-image digests, followed by an HTTP listener probe. Windows <code>x86_64</code>/<code>aarch64</code> binaries and NSIS installer/uninstaller are Authenticode-signed and RFC 3161 timestamped; macOS <code>aarch64</code> bundles are signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured (verify the downloaded artifact rather than assuming both are present).</td><td>Version tags publish release artifacts only for commits on <code>main</code> with a matching <code>Cargo.toml</code> version and a successful <code>push</code> CI run.</td></tr>
+<tr><td><strong>Rust workspace (<code>Cargo.lock</code>)</strong></td><td>Tracked lockfile. Builds, tests, benchmarks, containers, and releases use <code>--locked</code>. Security CI runs <code>cargo audit --deny warnings</code> with zero exceptions.</td><td>Reproducible locked Rust resolution.</td></tr>
+<tr><td><strong>UI and visual harness (<code>ui/package.json</code>)</strong></td><td>No committed JS lockfiles. Exact direct versions resolve from public npm via Bun <code>1.4.5</code>. Security CI generates temporary <code>--lockfile-only --ignore-scripts</code> lockfiles and runs <code>bun audit --audit-level high</code>.</td><td>Surfaces upstream breakage quickly. Transitive JS resolution stays unpinned across clean runs.</td></tr>
+<tr><td><strong>Python example (<code>examples/object_detection_service/</code>)</strong></td><td>Python 3.12 with intentionally unpinned <code>requirements.txt</code>. Security CI audits public PyPI resolution with <code>pip-audit</code> without installing model runtimes.</td><td>Tracks latest upstream packages by design.</td></tr>
+<tr><td><strong>Embedded CCTV Camera Database</strong></td><td>Pinned to <code>v2.8.0</code>. <code>build_support/build.rs</code> checks its SHA-256 digest and ZIP entry safety before unpacking.</td><td>Deterministic embedded camera catalog.</td></tr>
+<tr><td><strong>Containers and signed releases</strong></td><td>Docker builds use Bun <code>1.4.5</code>, pinned base digests, and an HTTP probe. Windows <code>x86_64</code>/<code>aarch64</code> binaries and NSIS installer/uninstaller are Authenticode-signed and RFC 3161-timestamped. macOS <code>aarch64</code> signing and notarization depend on release secrets, so check downloaded bundles.</td><td>Version tags publish only for <code>main</code> commits with a matching <code>Cargo.toml</code> version and green <code>push</code> CI.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="representative-deployment-matrix"><a class="header" href="#representative-deployment-matrix">Representative deployment matrix</a></h2>
-<p>Record concrete deployment evidence across all dimensions below before promotion. This matrix documents tested configurations and is not a universal compatibility guarantee.</p>
+<p>Record concrete deployment evidence across every dimension below before promotion. This matrix documents tested configurations and is not a universal compatibility guarantee.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Dimension</th><th>Required qualification evidence</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Cameras and transports</strong></td><td>At least one direct RTSP/ONVIF camera and the established native camera path (e.g., Reolink <code>reo-proto</code>, Hikvision ISAPI, ONVIF PullPoint).</td></tr>
+<tr><td><strong>Cameras and transports</strong></td><td>At least one direct RTSP/ONVIF camera and the native camera path (such as Reolink <code>reo-proto</code>, Hikvision ISAPI, or ONVIF PullPoint).</td></tr>
 <tr><td><strong>Streams and codecs</strong></td><td>Main and sub streams, including both browser-compatible and browser-incompatible codec profiles.</td></tr>
-<tr><td><strong>Client surfaces</strong></td><td>Desktop and mobile browser workflows, plus the foreground TUI if used in the deployment.</td></tr>
+<tr><td><strong>Client surfaces</strong></td><td>Desktop and mobile browser workflows, plus the foreground TUI if deployed.</td></tr>
 <tr><td><strong>Network and access</strong></td><td>Local access, remote access through the intended VPN or reverse proxy, and bounded guest review links (<code>/share</code>).</td></tr>
 <tr><td><strong>Health transitions</strong></td><td>Healthy, stale, reconnecting, recording-failed, storage-pressure, and recovered states.</td></tr>
 <tr><td><strong>Events and analytics</strong></td><td>Events with and without images, revised events, a dense event day, boolean/hybrid search (<code>/events</code>), and temporal summaries (<code>/activity</code>).</td></tr>
-<tr><td><strong>Notifications and MQTT</strong></td><td>Pushover success, failure, and retry; optional Keeppeek Service signaling limits/backoff if enabled; MQTT success, outage, and recovery.</td></tr>
+<tr><td><strong>Notifications and MQTT</strong></td><td>Pushover success, failure, and retry. Optional Keeppeek Service signaling limits and backoff. MQTT success, outage, and recovery.</td></tr>
 <tr><td><strong>Exports and timelapse</strong></td><td>Normal, partial, failed, cancelled, retried, and independently decoded MP4 clip exports (plus silent timelapse MP4 export if used).</td></tr>
 </tbody>
 </table>
@@ -226,19 +238,21 @@
 <p>Run the final release build across segment finalization, catalog maintenance, camera reconnect, provider retry, and storage cleanup cycles:</p>
 <ol>
 <li><strong>Account for every unexpected gap</strong> using camera, writer, storage, or catalog evidence.</li>
-<li><strong>Verify primary recorded playback</strong> stays at source rate while timelines refresh and exports execute.</li>
-<li><strong>Confirm bounded resource growth</strong> across memory, SQLite databases, thumbnails, export jobs, in-memory notification and MQTT outboxes, logs, threads/tasks, file descriptors, sessions, and browser object URLs.</li>
-<li><strong>Restart and verify state contracts:</strong> confirm notification runtime state, MQTT outbox/deduplication, access audit/activity, and active sessions reset cleanly, while credentials, grants, durable events, export jobs, and catalog state recover as documented.</li>
+<li><strong>Check primary recorded playback</strong> stays at source rate while timelines refresh and exports run.</li>
+<li><strong>Check bounded resource growth</strong> across memory, SQLite databases, thumbnails, export jobs, notification and MQTT outboxes, logs, threads, file descriptors, sessions, and browser object URLs.</li>
+<li><strong>Restart and check state contracts.</strong> In-memory notification state, MQTT outboxes, access audit/activity, and sessions must reset cleanly. Credentials, grants, durable events, export jobs, and catalog state must recover as documented.</li>
 <li><strong>Rerun end-to-end workflows</strong> without manual database or recording-file edits.</li>
 </ol>
 <p>Stop qualification immediately on any silent recording-loss path, remote authentication bypass, secret leak, runaway job, or open release-blocking defect.</p>
 <h3 id="mqtt-restart-rehearsal"><a class="header" href="#mqtt-restart-rehearsal">MQTT restart rehearsal</a></h3>
 <ol>
-<li>Point an isolated installation at a disposable MQTT broker and emit a synthetic event after interrupting broker reachability.</li>
-<li>Confirm the pending outbox count increments, then restart KeepPeek.</li>
-<li>After restart, confirm the pending outbox is empty; restore broker access and verify the pre-restart pending publication is <strong>not</strong> replayed (QoS does not make the outbox durable across restarts).</li>
-<li>Emit a new event and verify delivery plus consumer deduplication by <code>(instance_id, event_id, revision)</code>.</li>
-<li>Confirm the original durable event remains in KeepPeek and recording continued uninterrupted.</li>
+<li>Point an isolated installation at a disposable MQTT broker.</li>
+<li>Interrupt broker reachability and emit a synthetic event.</li>
+<li>Check that the pending outbox count increments, then restart KeepPeek.</li>
+<li>After restart, check that the pending outbox is empty.</li>
+<li>Restore broker access and check that KeepPeek does <strong>not</strong> replay the pre-restart message (QoS does not make the outbox durable across restarts).</li>
+<li>Emit a new event and check delivery plus consumer deduplication by <code>(instance_id, event_id, revision)</code>.</li>
+<li>Check that the durable event stays in KeepPeek and recording continued uninterrupted.</li>
 </ol>
 <h2 id="current-limitations"><a class="header" href="#current-limitations">Current limitations</a></h2>
 <div class="table-wrapper">
@@ -247,18 +261,18 @@
 <tr><th>Area</th><th>Limitation and operational boundary</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Camera compatibility is evidence-based</strong></td><td>Discovery never proves authentication, stable frames, keyframes, or valid MP4s. Validate each stream through a finalized MP4 and independent decode; prefer <code>reo-proto</code>/TCP for Reolink after validation and RTSP/TCP by default for generic ONVIF.</td></tr>
-<tr><td><strong>Browser codec support varies</strong></td><td>KeepPeek stores and streams media without re-encoding, so a recorder can capture an H.265 stream a browser (such as Microsoft Edge or Firefox) cannot decode over WebRTC. For H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux setup) and retain an H.264 substream for universal browser viewing. Truthful codec incompatibility is distinct from missing footage, and automatic transcoding remains external.</td></tr>
-<tr><td><strong>Config ZIP excludes recording media</strong></td><td>Direct ZIP export/apply covers <code>config.toml</code> and plaintext <code>secrets.toml</code> with restart activation and startup recovery. <code>recordings.db</code>, MP4 files, and thumbnails are a separate backup/recovery responsibility (<a href="./backup-and-restore.html">Backup and restore</a>, <a href="./recording-archive-recovery.html">Archive recovery</a>). No foreign-archive importer, catalog downgrade, or automatic adoption of unknown MP4s exists; index rebuild applies only to eligible existing catalog recordings.</td></tr>
-<tr><td><strong>Restart resets runtime work</strong></td><td>Notification inbox/history/retries/counters, MQTT pending outbox/deduplication, and access sessions/audit/last-use are in-memory only and do not replay after restart (<a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>).</td></tr>
-<tr><td><strong>Maintenance filesystem boundaries</strong></td><td>Manual maintenance is destructive and operates on confirmed whole-recording selections. Windows mutation requires NTFS with persistent ACLs (ReFS is rejected). Structural checks do not certify full decodability or immutability; unknown files are never auto-adopted or auto-deleted (<a href="./recording-maintenance.html">Recording maintenance</a>).</td></tr>
-<tr><td><strong>Fixed access roles &amp; UI session race</strong></td><td>Only Administrator and User roles exist (no custom roles). Administrators scope User grants in <strong>Settings → Access</strong> (<strong>User access</strong>); default grants cover all current and future cameras, dashboard audiences never grant camera access, and saving grant changes closes affected User sessions (stale saves retain the draft and conflict). Trusted-local clients remain Administrators unless excluded from <code>access.local_networks</code> (<a href="./authentication.html#camera-and-dashboard-access">Camera and dashboard access</a>). <strong>Known UI race:</strong> an access change during dashboard initialization can leave an expired-session banner visible until reload while the server denies the invalid session; follow <a href="./authentication.html#session-expired-after-a-permission-change">reconnect steps</a> and verify grants after sign-in.</td></tr>
-<tr><td><strong>External AI, optional timelapse encoder &amp; unavailable controls</strong></td><td>Detection, models, zones/masks, and training remain external. Optional silent MP4 timelapse export requires a host-installed <code>ffmpeg</code> binary. Live participant groups, notification rule Forwarder action, event-source registry, background automatic update polling (supervised hosts still support explicit on-demand <strong>Check for updates</strong> and <code>keeppeek-supervisor update</code>, while standalone installs upgrade manually), and bulk erase remain unavailable (<a href="./feature-guide.html">Feature guide</a>, <a href="./upgrades-and-migrations.html">Upgrades and migrations</a>).</td></tr>
+<tr><td><strong>Camera compatibility is evidence-based</strong></td><td>Discovery never proves auth, frames, keyframes, or valid MP4s. Test finalized MP4s with independent decode. Prefer <code>reo-proto</code>/TCP for Reolink and RTSP/TCP for generic ONVIF.</td></tr>
+<tr><td><strong>Browser codec support varies</strong></td><td>KeepPeek never re-encodes video, so browsers like Edge or Firefox may not decode H.265 over WebRTC. Use <strong>Google Chrome</strong> with H.265 hardware decoding (<a href="./get-started.html#browser-requirements-and-h265-hevc-playback">browser setup</a>) and keep an H.264 substream for universal viewing. Transcoding stays external.</td></tr>
+<tr><td><strong>Config ZIP excludes recording media</strong></td><td>ZIP export/apply covers only <code>config.toml</code> and plaintext <code>secrets.toml</code>. Back up <code>recordings.db</code>, MP4s, and thumbnails separately (<a href="./backup-and-restore.html">Backup and restore</a>, <a href="./recording-archive-recovery.html">Archive recovery</a>). No foreign importer, catalog downgrade, or unknown-MP4 adoption exists.</td></tr>
+<tr><td><strong>Restart resets runtime work</strong></td><td>Notification inbox, history, retries, MQTT outbox/deduplication, and access sessions/audit live in memory and never replay after restart (<a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>).</td></tr>
+<tr><td><strong>Maintenance filesystem boundaries</strong></td><td>Manual maintenance destroys whole-recording selections after typed confirmation. Windows mutation requires NTFS with persistent ACLs (ReFS fails). Structural checks never certify full decode or immutability, and KeepPeek never adopts or deletes unknown files automatically (<a href="./recording-maintenance.html">Recording maintenance</a>).</td></tr>
+<tr><td><strong>Fixed access roles &amp; UI session race</strong></td><td>Only Administrator and User roles exist (<a href="./authentication.html#camera-and-dashboard-access">access model</a>). Trusted-local clients stay Administrators unless excluded from <code>access.local_networks</code>. Dashboard audiences never grant camera access, and saving <strong>User access</strong> edits closes affected User sessions. <strong>Known UI race:</strong> an access change during dashboard load can leave an expired-session banner visible until reload. The server still denies the invalid session (<a href="./authentication.html#session-expired-after-a-permission-change">reconnect steps</a>).</td></tr>
+<tr><td><strong>External AI, optional timelapse encoder &amp; unavailable controls</strong></td><td>Detection, models, zones, and training stay external. Silent MP4 timelapse needs host <code>ffmpeg</code>. Live participant groups, rule Forwarder action, event-source registry, background auto-update polling, and Bulk recording deletion stay unavailable (<a href="./feature-guide.html">Feature guide</a>). Supervised hosts still support explicit <strong>Check for updates</strong> and <code>keeppeek-supervisor update</code>, while standalone installs upgrade manually (<a href="./upgrades-and-migrations.html">Upgrades</a>).</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="promotion-record"><a class="header" href="#promotion-record">Promotion record</a></h2>
-<p>Record concrete results for the exact candidate build before signing off. Leave unverified items explicit—a green build never satisfies a deployment criterion silently.</p>
+<p>Record concrete results for the exact candidate build before signing off. Leave unchecked items explicit. A green build never satisfies a deployment criterion silently.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -266,11 +280,11 @@
 </thead>
 <tbody>
 <tr><td><strong>Build and deployment</strong></td><td>Exact version/commit or image digest, host architecture, filesystem, service identity, browser versions, and proxy/VPN topology.</td></tr>
-<tr><td><strong>Camera matrix</strong></td><td>Camera model and firmware, transport, main/sub codecs, finalized recording result, and independent decode verification.</td></tr>
+<tr><td><strong>Camera matrix</strong></td><td>Camera model and firmware, transport, main/sub codecs, finalized recording result, and independent decode evidence.</td></tr>
 <tr><td><strong>Access</strong></td><td>Allowed and denied camera checks, dashboard audiences, expired/revoked sessions, guest links, and local vs. remote classification.</td></tr>
 <tr><td><strong>Sustained operation</strong></td><td>Start/end timestamps, workload, every recording gap and its root cause, memory/storage growth, cleanup, and reconnect results.</td></tr>
 <tr><td><strong>Recovery</strong></td><td>Configuration ZIP apply, stopped catalog/media copy, restart, upgrade rehearsal, and recovered vs. missing intervals.</td></tr>
-<tr><td><strong>Integrations and evidence</strong></td><td>Provider/broker outage and restart behavior, completed/failed/cancelled exports, and verified downloaded bytes.</td></tr>
+<tr><td><strong>Integrations and evidence</strong></td><td>Provider/broker outage and restart behavior, completed/failed/cancelled exports, and checked downloaded bytes.</td></tr>
 <tr><td><strong>Decision</strong></td><td>Open issues, workarounds, evidence location, and an explicit promote or reject decision.</td></tr>
 </tbody>
 </table>

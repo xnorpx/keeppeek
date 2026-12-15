@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="home-assistant-card"><a class="header" href="#home-assistant-card">Home Assistant card</a></h1>
-<p>This chapter covers installing, configuring, securing, and testing <code>custom:keeppeek-card</code>, the direct browser-to-KeepPeek Lovelace live-video card (<code>ui/home-assistant/</code>). Home Assistant serves the card module and dashboard config while the viewer browser connects directly to KeepPeek over HTTPS and WebRTC—no Home Assistant backend integration, media proxy, or iframe is required.</p>
+<p>Install, configure, secure, and test <code>custom:keeppeek-card</code>, the direct browser-to-KeepPeek Lovelace live-video card (<code>ui/home-assistant/</code>). Home Assistant serves the card module and dashboard config while the browser connects directly to KeepPeek over HTTPS and WebRTC. You need no Home Assistant backend integration, media proxy, or iframe.</p>
 <pre class="mermaid">flowchart LR
     H[Home Assistant] --&gt;|Card module and configuration| B[Browser]
     B --&gt;|Authenticated session requests| K[KeepPeek]
@@ -196,16 +196,16 @@
 <tr><th>Scope</th><th>Details</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Supported</strong></td><td>Live video, visual editor (<strong>Load sources</strong>), camera selection, <code>grid</code> and <code>single</code> layouts, focus, shared connections, HA theme matching.</td></tr>
-<tr><td><strong>Not in this card</strong></td><td>Audio, PTZ, event ribbons, timeline playback, Home Assistant entity discovery. Use KeepPeek for playback (<a href="./recording-and-evidence.html">Recording and evidence</a>) and MQTT for automation events (<a href="./notifications-and-integrations.html">Notifications and integrations</a>).</td></tr>
+<tr><td><strong>Supported</strong></td><td>Live video, visual editor (<strong>Load sources</strong>), camera selection, <code>grid</code> and <code>single</code> layouts, focus, shared connections, and HA theme matching.</td></tr>
+<tr><td><strong>Not in this card</strong></td><td>Audio, PTZ, event ribbons, timeline playback, and Home Assistant entity discovery. Use KeepPeek for playback (<a href="./recording-and-evidence.html">Recording and evidence</a>) and MQTT for automation events (<a href="./notifications-and-integrations.html">Notifications and integrations</a>).</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="prepare-keeppeek"><a class="header" href="#prepare-keeppeek">Prepare KeepPeek</a></h2>
 <ol>
-<li>Verify the target cameras play in KeepPeek.</li>
-<li>Create a dedicated <strong>User</strong> credential with the intended camera grants in <strong>Settings → Access</strong> (<a href="./authentication.html">Authentication and access control</a>).</li>
-<li>Ensure both the KeepPeek HTTP endpoint and its advertised WebRTC addresses are reachable from the dashboard browser. Home Assistant Cloud does not relay card media; prefer a private VPN over public exposure.</li>
+<li>Verify that the target cameras play in KeepPeek.</li>
+<li>Create a dedicated <strong>User</strong> credential with the required camera grants in <strong>Settings → Access</strong> (<a href="./authentication.html">Authentication and access control</a>).</li>
+<li>Make the KeepPeek HTTP endpoint and its advertised WebRTC addresses reachable from the dashboard browser. Home Assistant Cloud does not relay card media, so prefer a private VPN over public exposure.</li>
 <li>Add every exact Home Assistant browser origin (<code>scheme://host[:port]</code>, no path or trailing slash) to <code>[direct_card]</code> in <code>config.toml</code>, then restart KeepPeek:</li>
 </ol>
 <pre><code class="language-toml">[direct_card]
@@ -214,9 +214,9 @@ allowed_origins = [
   "https://homeassistant.local:8123",
 ]
 </code></pre>
-<p>Use browser-trusted HTTPS in normal deployments—HTTP is permitted only for <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> development. Keep credentials out of endpoint URLs. KeepPeek enables credentialless CORS (<code>POST</code>, <code>OPTIONS</code>, <code>Authorization</code>, <code>Content-Type</code>, <code>Content-Encoding</code>; no cookies, never wildcard <code>*</code>) on <code>/create</code> and <code>/delete</code> for configured origins only. See <a href="./configuration-reference.html">Configuration reference</a>.</p>
+<p>Use browser-trusted HTTPS in normal deployments. KeepPeek allows HTTP only for <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> development. Keep credentials out of endpoint URLs. KeepPeek enables credentialless CORS (<code>POST</code>, <code>OPTIONS</code>, <code>Authorization</code>, <code>Content-Type</code>, <code>Content-Encoding</code>, no cookies, never wildcard <code>*</code>) on <code>/create</code> and <code>/delete</code> for configured origins only. See <a href="./configuration-reference.html">Configuration reference</a>.</p>
 <h2 id="install-upgrade-and-roll-back"><a class="header" href="#install-upgrade-and-roll-back">Install, upgrade, and roll back</a></h2>
-<p>Each release provides a self-contained ES module (<code>keeppeek.js</code> bundling Svelte, protobuf runtime, icons, and CSS with zero third-party runtime fetches) plus <code>keeppeek-card.json</code> (version, SHA-256 checksum, byte counts).</p>
+<p>Each release ships <code>keeppeek.js</code> (a self-contained ES module bundling Svelte, protobuf runtime, icons, and CSS with zero third-party runtime fetches) and <code>keeppeek-card.json</code> (version, SHA-256, and byte counts).</p>
 <h3 id="hacs-installation"><a class="header" href="#hacs-installation">HACS installation</a></h3>
 <ol>
 <li>Select a <a href="https://github.com/xnorpx/keeppeek/releases">KeepPeek release</a> that includes <code>keeppeek.js</code> and <code>keeppeek-card.json</code>.</li>
@@ -224,16 +224,16 @@ allowed_origins = [
 <li>Download the release. If HACS does not auto-register it, add <code>/hacsfiles/keeppeek/keeppeek.js</code> as a <strong>JavaScript module</strong> dashboard resource.</li>
 <li>Reload the dashboard and pick <strong>KeepPeek</strong> in the card picker.</li>
 </ol>
-<p><code>hacs.json</code> targets release assets and hides default-branch downloads; a local build is not installable through HACS, and custom-repository installation is distinct from HACS default-store inclusion.</p>
+<p><code>hacs.json</code> targets release assets and hides default-branch downloads. HACS cannot install a local build, and custom-repository installation differs from HACS default-store inclusion.</p>
 <h3 id="manual-installation"><a class="header" href="#manual-installation">Manual installation</a></h3>
 <ol>
-<li>Download <code>keeppeek.js</code> and <code>keeppeek-card.json</code> from a release, or build locally from the repo root with <code>bun run --cwd ui build:home-assistant</code> (outputs to <code>target/home-assistant-card/dist/</code>).</li>
+<li>Download <code>keeppeek.js</code> and <code>keeppeek-card.json</code> from a release, or build locally from the repo root with <code>bun run --cwd ui build:home-assistant</code> (writes to <code>target/home-assistant-card/dist/</code>).</li>
 <li>Verify <code>keeppeek.js</code> SHA-256 against <code>keeppeek-card.json</code>.</li>
-<li>Copy <code>keeppeek.js</code> into Home Assistant’s <code>www/</code> folder (restart Home Assistant if creating <code>www/</code> for the first time).</li>
+<li>Copy <code>keeppeek.js</code> into Home Assistant’s <code>www/</code> folder. Restart Home Assistant if you created <code>www/</code> for the first time.</li>
 <li>Register <code>/local/keeppeek.js?v=VERSION</code> as a <strong>JavaScript module</strong> resource and reload.</li>
 </ol>
 <h3 id="upgrade-and-rollback"><a class="header" href="#upgrade-and-rollback">Upgrade and rollback</a></h3>
-<p>Switch versions in HACS, or replace <code>www/keeppeek.js</code> and update the <code>?v=</code> query suffix, then reload all open dashboard tabs to release old sessions. Keep the card and KeepPeek server on compatible pre-1.0 releases, and never register two versions of the resource simultaneously.</p>
+<p>Switch versions in HACS, or replace <code>www/keeppeek.js</code> and update the <code>?v=</code> query suffix. Reload all open dashboard tabs to release old sessions. Keep the card and KeepPeek server on compatible pre-1.0 releases, and never register two resource versions together.</p>
 <h2 id="configure-the-card"><a class="header" href="#configure-the-card">Configure the card</a></h2>
 <p>In YAML-mode dashboards, store the dedicated key in Home Assistant’s <code>secrets.yaml</code> (distinct from KeepPeek’s <code>secrets.toml</code>) and reference it with <code>!secret</code>:</p>
 <pre><code class="language-yaml">type: custom:keeppeek-card
@@ -252,31 +252,31 @@ columns: 2
 aspect_ratio: "16:9"
 show_name: true
 </code></pre>
-<p>In the visual editor, enter the endpoint and key, then click <strong>Load sources</strong> to discover visible cameras without subscribing to video. For storage-mode dashboards, enter the key directly in the editor—the existing key is never read back (an empty field with a configured placeholder preserves it; enter a replacement or use the clear action to change it). Always use KeepPeek’s stable <code>source_id</code>, not display names or Home Assistant entity IDs.</p>
+<p>In the visual editor, enter the endpoint and key, then select <strong>Load sources</strong> to list visible cameras without subscribing to video. For storage-mode dashboards, enter the key directly in the editor. The editor never reads the existing key back. Leaving the placeholder field blank keeps it, while entering a new key or clearing updates it. Always use KeepPeek’s stable <code>source_id</code>, not camera titles or Home Assistant entity IDs.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Option</th><th>Default</th><th>Limits &amp; behavior</th></tr>
 </thead>
 <tbody>
-<tr><td><code>endpoint</code></td><td>Required</td><td>HTTPS base URL (<code>&lt;= 2,048</code> chars, no userinfo/query/fragment); HTTP allowed only on loopback dev hosts.</td></tr>
-<tr><td><code>token</code></td><td>Required</td><td>Resolved KeepPeek access key (<code>!secret</code> is resolved by Home Assistant, not the card).</td></tr>
-<tr><td><code>sources</code></td><td>Required</td><td>1 to 16 unique source objects. Start with 1 camera—16 valid entries do not guarantee 16-stream browser decode.</td></tr>
+<tr><td><code>endpoint</code></td><td>Required</td><td>HTTPS base URL (<code>&lt;= 2,048</code> chars, no userinfo/query/fragment). HTTP works only on loopback dev hosts.</td></tr>
+<tr><td><code>token</code></td><td>Required</td><td>Resolved KeepPeek access key. Home Assistant resolves <code>!secret</code>, not the card.</td></tr>
+<tr><td><code>sources</code></td><td>Required</td><td>1 to 16 unique source objects. Start with 1 camera, since 16 valid entries do not guarantee 16-stream decode.</td></tr>
 <tr><td><code>sources[].source_id</code></td><td>Required</td><td>Nonblank stable source ID (<code>&lt;= 160</code> chars).</td></tr>
 <tr><td><code>sources[].title</code></td><td>Camera name or ID</td><td>Optional nonblank label below video (<code>&lt;= 160</code> chars).</td></tr>
 <tr><td><code>sources[].quality</code></td><td><code>auto</code></td><td><code>auto</code>, <code>low</code>, or <code>high</code> from server-advertised variants.</td></tr>
 <tr><td><code>title</code></td><td><code>KeepPeek</code></td><td>Optional card heading (<code>&lt;= 160</code> chars).</td></tr>
-<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code> shows all selected sources; <code>single</code> adds a camera selector.</td></tr>
-<tr><td><code>columns</code></td><td><code>2</code></td><td>Integer <code>1..4</code>, capped at visible camera count; stacks to 1 column below <code>440 px</code>.</td></tr>
+<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code> renders all selected sources. <code>single</code> adds a camera selector.</td></tr>
+<tr><td><code>columns</code></td><td><code>2</code></td><td>Integer <code>1..4</code>, capped at visible camera count. Stacks to 1 column below <code>440 px</code>.</td></tr>
 <tr><td><code>aspect_ratio</code></td><td><code>16:9</code></td><td><code>16:9</code>, <code>4:3</code>, or <code>1:1</code> (contained, never cropped).</td></tr>
-<tr><td><code>show_name</code></td><td><code>true</code></td><td>Displays camera names below video.</td></tr>
-<tr><td><code>view</code></td><td><code>live</code></td><td>Only <code>live</code> is supported.</td></tr>
+<tr><td><code>show_name</code></td><td><code>true</code></td><td>Renders camera names below video.</td></tr>
+<tr><td><code>view</code></td><td><code>live</code></td><td>Supports <code>live</code> only.</td></tr>
 </tbody>
 </table>
 </div>
 <p>The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as <code>grid_options</code>). Ready-to-adapt Lovelace card and MQTT 5 automation examples (<code>examples/integrations/home-assistant/lovelace-card.yaml</code> and <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code>) live in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
-<p>This walkthrough demonstrates the Lovelace visual editor and live <code>custom:keeppeek-card</code> <code>grid</code>, <code>single</code>, and focus controls.</p>
+<p>Watch the Lovelace visual editor and live <code>custom:keeppeek-card</code> <code>grid</code>, <code>single</code>, and focus controls:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.vtt" kind="captions" srclang="en" label="English">
@@ -284,37 +284,37 @@ show_name: true
 </video>
 <h2 id="security-boundary"><a class="header" href="#security-boundary">Security boundary</a></h2>
 <ul>
-<li><strong>Browser trust boundary</strong>: The resolved key necessarily reaches the browser. YAML <code>!secret</code> organizes config but does not hide the key from dashboard editors, third-party frontend modules, or browser DevTools network headers. Use a dedicated <strong>User</strong> key, never an <strong>Administrator</strong> key, unless every viewer should hold admin rights.</li>
-<li><strong>Memory-only handling</strong>: The card keeps the key and its <code>SHA-256</code> connection fingerprint in memory only—never in URLs, browser storage, rendered HTML, console logs, or diagnostics.</li>
-<li><strong>Authorization lives on KeepPeek</strong>: <code>sources</code> is a display filter, not access control. KeepPeek’s trusted-local policy still grants <strong>Administrator</strong> access to browsers inside <code>access.local_networks</code> even when they send a User key—narrow <code>access.local_networks</code> and test restrictive grants from a remote-classified browser. CORS is not authentication.</li>
-<li><strong>Revocation</strong>: Rotating, disabling, revoking, or expiring the key invalidates active sessions per server policy; auth failures stop automatic card retries until the key is updated.</li>
+<li><strong>Browser trust boundary:</strong> The resolved key reaches the browser. YAML <code>!secret</code> organizes config but does not hide the key from dashboard editors, third-party frontend modules, or browser DevTools headers. Use a dedicated <strong>User</strong> key, never an <strong>Administrator</strong> key, unless every viewer should hold admin rights.</li>
+<li><strong>Memory-only handling:</strong> The card keeps the key and its <code>SHA-256</code> connection fingerprint in memory only. It never writes them to URLs, browser storage, rendered HTML, console logs, or diagnostics.</li>
+<li><strong>Authorization lives on KeepPeek:</strong> <code>sources</code> filters visible cameras and never enforces access control. KeepPeek’s trusted-local policy still grants <strong>Administrator</strong> access inside <code>access.local_networks</code> even with a User key. Narrow <code>access.local_networks</code> and test restrictive grants from a remote-classified browser. CORS is not authentication.</li>
+<li><strong>Revocation:</strong> Rotating, disabling, revoking, or expiring the key invalidates active sessions per server policy. Auth failures stop automatic card retries until you update the key.</li>
 </ul>
 <h2 id="connection-sharing-lifecycle-and-troubleshooting"><a class="header" href="#connection-sharing-lifecycle-and-troubleshooting">Connection sharing, lifecycle, and troubleshooting</a></h2>
-<p>Cards in the same browser document share one WebRTC session per normalized <code>(endpoint, SHA-256(token))</code> and share one media subscription for identical <code>(source_id, quality)</code> pairs. Different credentials never share media.</p>
+<p>Cards in one browser document share one WebRTC session per normalized <code>(endpoint, SHA-256(token))</code> and one media subscription per <code>(source_id, quality)</code>. Different credentials never share media.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Limit / lifecycle behavior</th><th>Bound / rule</th></tr>
 </thead>
 <tbody>
-<tr><td>Sharing bounds</td><td>Up to <strong>8</strong> connection identities/dashboard, <strong>64</strong> consumers/identity, <strong>16</strong> distinct source/quality subscriptions/connection.</td></tr>
-<tr><td>Operations &amp; retries</td><td><strong>10s</strong> timeout per HTTP/negotiation/RPC operation, max <strong>32</strong> pending RPCs, backoff <code>1→2→4→8→16→30s</code> (max <strong>8</strong> automatic attempts).</td></tr>
-<tr><td>Demand &amp; cleanup</td><td>Hidden tabs, offscreen/removed cards, and selection changes release demand; removing the final consumer closes the peer and calls <code>/delete</code>.</td></tr>
-<tr><td>Layout &amp; theme updates</td><td>Theme changes do not reconnect. Lovelace responsive column reflows can detach/reattach cards and trigger a clean reconnect.</td></tr>
+<tr><td>Sharing bounds</td><td>Up to <strong>8</strong> connection identities/dashboard, <strong>64</strong> consumers/identity, and <strong>16</strong> distinct source/quality subscriptions/connection.</td></tr>
+<tr><td>Operations &amp; retries</td><td><strong>10 s</strong> timeout per HTTP/negotiation/RPC call, max <strong>32</strong> pending RPCs, backoff <code>1→2→4→8→16→30 s</code> (max <strong>8</strong> automatic attempts).</td></tr>
+<tr><td>Demand &amp; cleanup</td><td>Hidden tabs, offscreen or removed cards, and selection changes release demand. Removing the final consumer closes the peer via <code>/delete</code>.</td></tr>
+<tr><td>Layout &amp; theme updates</td><td>Theme changes do not reconnect. Lovelace responsive column reflows can detach and reattach cards, triggering a clean reconnect.</td></tr>
 </tbody>
 </table>
 </div>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Symptom</th><th>What to check</th></tr>
+<tr><th>Symptom</th><th>What to inspect</th></tr>
 </thead>
 <tbody>
-<tr><td>Card missing from picker</td><td>Confirm module path and <strong>JavaScript module</strong> resource URL, then reload.</td></tr>
-<tr><td>Connection fails</td><td>Check endpoint, TLS cert, exact <code>allowed_origins</code>, and Chromium <strong>Local Network Access</strong> permission (browsers report all four as an indistinguishable fetch error; never disable browser security).</td></tr>
-<tr><td>Access denied</td><td>Verify the dedicated key is enabled and unexpired in KeepPeek.</td></tr>
-<tr><td>Unknown source ID</td><td>Click <strong>Load sources</strong> in the visual editor and select an ID visible to this credential.</td></tr>
-<tr><td>One camera offline</td><td>Inspect that camera in KeepPeek; other sources continue independently.</td></tr>
+<tr><td>Card missing from picker</td><td>Module path and <strong>JavaScript module</strong> resource URL, then reload.</td></tr>
+<tr><td>Connection fails</td><td>Endpoint, TLS cert, exact <code>allowed_origins</code>, and Chromium <strong>Local Network Access</strong> permission. Browsers report all four as one fetch error. Never disable browser security.</td></tr>
+<tr><td>Access denied</td><td>Verify that the dedicated key stays active and unexpired in KeepPeek.</td></tr>
+<tr><td>Unknown source ID</td><td>Select <strong>Load sources</strong> in the visual editor and pick an ID visible to this credential.</td></tr>
+<tr><td>One camera offline</td><td>Inspect that camera in KeepPeek. Other sources keep playing independently.</td></tr>
 <tr><td>Video does not play</td><td>Verify browser codec support and reachability of KeepPeek’s advertised WebRTC addresses.</td></tr>
 </tbody>
 </table>
@@ -323,15 +323,15 @@ show_name: true
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Check</th><th>Commands (from repository root)</th><th>Scope</th></tr>
+<tr><th>Suite</th><th>Commands (from repository root)</th><th>Scope</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Lightweight Lovelace harness preview</strong></td><td><code>bun run --cwd ui test:e2e:prepare</code> then <code>bun run --cwd ui demo:home-assistant</code></td><td>Real KeepPeek + 2 synthetic RTSP cameras in an emulated dashboard shell; zero impact on operator config.</td></tr>
-<tr><td><strong>Real Home Assistant container suite</strong></td><td><code>bun run --cwd ui test:home-assistant-container</code> (or <code>:run</code> to reuse artifacts)</td><td>Docker + Playwright Chromium against official HA <code>2026.9.1</code> (pinned multi-arch digest; 2 CPUs, 2 GiB, loopback-only, non-privileged, auto-cleanup). KeepPeek, cameras, and Chromium run on host to avoid Docker NAT.</td></tr>
+<tr><td><strong>Lightweight Lovelace harness preview</strong></td><td><code>bun run --cwd ui test:e2e:prepare</code> then <code>bun run --cwd ui demo:home-assistant</code></td><td>Real KeepPeek plus 2 synthetic RTSP cameras in an emulated dashboard shell with zero impact on operator config.</td></tr>
+<tr><td><strong>Real Home Assistant container suite</strong></td><td><code>bun run --cwd ui test:home-assistant-container</code> (or <code>:run</code> to reuse artifacts)</td><td>Docker plus Playwright Chromium against official HA <code>2026.9.1</code> (pinned multi-arch digest, 2 CPUs, 2 GiB, loopback-only, non-privileged, auto-cleanup). KeepPeek, cameras, and Chromium run on host to avoid NAT.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The <strong>Home Assistant Container</strong> Ubuntu CI job is required by the UI gate (normal <code>./scripts/check.sh</code> stays Docker-free and typechecks the suite). macOS ARM64 Docker Desktop works for local development testing only and is not a supported Home Assistant production deployment target. Local container tests do not replace post-release HACS install, upgrade, and rollback verification. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/home-assistant.md">detailed Home Assistant card reference</a> for full transport and test details.</p>
+<p>The <strong>Home Assistant Container</strong> Ubuntu CI job is mandatory for the UI gate, while <code>./scripts/check.sh</code> stays Docker-free and typechecks the suite. macOS ARM64 Docker Desktop supports local dev testing only and is not a production Home Assistant target. Local container tests do not replace post-release HACS install, upgrade, and rollback verification. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/home-assistant.md">detailed Home Assistant card reference</a> for transport and test details.</p>
 
                     </main>
 

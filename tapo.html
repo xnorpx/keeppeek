@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="tp-link-tapo-cameras"><a class="header" href="#tp-link-tapo-cameras">TP-Link Tapo cameras</a></h1>
-<p>KeepPeek supports TP-Link Tapo cameras, H100/H200 hubs, and doorbells locally on your LAN with no cloud runtime dependency. Wired RTSP-capable Tapo models work out of the box with a <strong>Camera Account</strong> over RTSP (<code>554</code>) and ONVIF (<code>2020</code>), while <code>[cameras.&lt;id&gt;.tapo]</code> adds optional Legacy HTTPS (<code>443</code>), KLAP v1/v2 (<code>80</code>), TCP <code>8800</code> encrypted media/talkback/<code>sdvod</code>, hub child routing, dual-lens probing, and TLS leaf certificate pinning.</p>
+<p>KeepPeek supports TP-Link Tapo cameras, H100/H200 hubs, and doorbells locally on your LAN with no cloud runtime dependency. Wired RTSP-capable Tapo models work with a <strong>Camera Account</strong> over RTSP (<code>554</code>) and ONVIF (<code>2020</code>).</p>
+<p>The optional <code>[cameras.&lt;id&gt;.tapo]</code> table adds Legacy HTTPS (<code>443</code>), KLAP v1/v2 (<code>80</code>), TCP <code>8800</code> encrypted media/talkback/<code>sdvod</code>, hub child routing, dual-lens probing, and TLS leaf certificate pinning.</p>
 <p>For wire-level protocol details, hardware quirks, and firmware verification tables, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a>.</p>
 <h2 id="two-separate-tapo-credentials"><a class="header" href="#two-separate-tapo-credentials">Two separate Tapo credentials</a></h2>
 <p>Tapo devices use two independent accounts:</p>
@@ -198,13 +199,14 @@
 </table>
 </div>
 <ul>
-<li><strong>Wired cameras without cloud credentials:</strong> Models such as the Tapo C121, C225, and C200 work with <strong>Camera Account</strong> credentials alone for Retina RTSP video, ONVIF PullPoint events, and ONVIF PTZ (on PTZ models).</li>
-<li><strong>Avoid <code>-40404</code> lockouts:</strong> Tapo port <code>443</code> counts failed login attempts (typically a 10-attempt budget) and temporarily suspends login with <code>-40404</code>. KeepPeek avoids unauthenticated port <code>443</code> probing during discovery and routes configured Tapo control through one serialized worker per physical device.</li>
+<li><strong>Wired cameras without cloud credentials:</strong> Models such as the Tapo C121, C225, and C200 work with <strong>Camera Account</strong> credentials alone. This covers Retina RTSP video, ONVIF PullPoint events, and ONVIF PTZ on PTZ models.</li>
+<li><strong>Avoid <code>-40404</code> lockouts:</strong> Tapo port <code>443</code> counts failed logins (commonly a 10-attempt budget) and suspends login temporarily with <code>-40404</code>. KeepPeek avoids unauthenticated port <code>443</code> probing during discovery and serializes configured Tapo control through one worker per physical device.</li>
 </ul>
 <h2 id="tls-pinning-for-port-443-control"><a class="header" href="#tls-pinning-for-port-443-control">TLS pinning for port 443 control</a></h2>
-<p>Tapo cameras serve self-signed certificates on port <code>443</code>, and some models (including Tapo C225) use TLS 1.2 with X.509 v1 leaf certificates. KeepPeek defaults to <code>"strict"</code> when <code>tls_sha256</code> is unset and <code>"pinned_sha256"</code> when <code>tls_sha256</code> is provided (<code>"insecure_local"</code> is an explicit LAN-only opt-in). See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md#tls-pinning-guide">the TLS pinning guide</a> for extracting and pinning the 64-character SHA-256 leaf fingerprint.</p>
+<p>Tapo cameras serve self-signed certificates on port <code>443</code>. Some models, including the Tapo C225, use TLS 1.2 with X.509 v1 leaf certificates.</p>
+<p>KeepPeek defaults to <code>"strict"</code> when you omit <code>tls_sha256</code> and <code>"pinned_sha256"</code> when you set <code>tls_sha256</code>. <code>"insecure_local"</code> is an explicit LAN-only opt-in. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md#tls-pinning-guide">the TLS pinning guide</a> to extract and pin the 64-character SHA-256 leaf fingerprint.</p>
 <h2 id="example-configuration-secretstoml--configtoml"><a class="header" href="#example-configuration-secretstoml--configtoml">Example configuration (<code>secrets.toml</code> + <code>config.toml</code>)</a></h2>
-<p>Keep passwords and cloud credentials in <code>secrets.toml</code> using <code>{secret:KEY}</code> references (never literal plaintext):</p>
+<p>Store passwords and cloud credentials in <code>secrets.toml</code> using <code>{secret:KEY}</code> references instead of literal plaintext:</p>
 <pre><code class="language-toml"># secrets.toml
 TAPO_CAM_USER = "replace-with-camera-account-user"
 TAPO_CAM_PASS = "replace-with-camera-account-password"
@@ -227,7 +229,8 @@ cloud_password = "{secret:TPLINK_CLOUD_PASS}"
 tls_mode = "pinned_sha256"
 tls_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 </code></pre>
-<p>See <a href="./configuration-reference.html#tapo-camera-settings">Tapo camera settings</a> for every field (<code>protocol</code>, <code>control_port</code>, <code>media_port</code>, <code>media_backend</code>, <code>child_device_id</code>, <code>dual_lens</code>, <code>doorbell_listen_udp</code>, <code>event_poll_interval_secs</code>, <code>ptz_step_ms</code>, and credential/TLS fields), <a href="./camera-controls.html">Camera controls</a>, <a href="./native-camera-events.html">Native camera events</a>, and the mixed-vendor starter config (<code>examples/configs/02-mixed-vendor-fleet/</code>) in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<p>For every <code>[cameras.&lt;id&gt;.tapo]</code> field (<code>protocol</code>, <code>control_port</code>, <code>media_port</code>, <code>media_backend</code>, <code>child_device_id</code>, <code>dual_lens</code>, <code>doorbell_listen_udp</code>, <code>event_poll_interval_secs</code>, <code>ptz_step_ms</code>, and credential/TLS fields), see <a href="./configuration-reference.html#tapo-camera-settings">Tapo camera settings</a>.</p>
+<p>Also see <a href="./camera-controls.html">Camera controls</a>, <a href="./native-camera-events.html">Native camera events</a>, and the mixed-vendor starter config (<code>examples/configs/02-mixed-vendor-fleet/</code>) in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 
                     </main>
 

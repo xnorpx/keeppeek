@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,12 +182,12 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="authentication-and-access-control"><a class="header" href="#authentication-and-access-control">Authentication and access control</a></h1>
-<p>Use KeepPeek immediately on your trusted home network while locking down remote access with named bearer keys, OIDC or identity-proxy sign-in, per-camera User grants, and HTTPS reverse proxies. Every HTTP endpoint and WebRTC command enforces your effective role and camera scope on the server. Configuring access requires <strong>Administrator</strong> privileges; external authentication is opt-in and never disables trusted-local recovery.</p>
+<p>Use KeepPeek immediately on your trusted home network. Lock down remote access with named bearer keys, OIDC or identity-proxy sign-in, per-camera User grants, and HTTPS reverse proxies. Every HTTP endpoint and WebRTC command enforces your effective role and camera scope on the server. Configuring access requires <strong>Administrator</strong> privileges. External authentication is opt-in and never disables trusted-local recovery.</p>
 <h2 id="access-model"><a class="header" href="#access-model">Access model</a></h2>
 <p>KeepPeek evaluates every request in two steps:</p>
 <ol>
 <li><strong>Network classification:</strong> Is the client’s effective IP address inside <code>access.local_networks</code>?</li>
-<li><strong>Remote identity:</strong> If not local, does the client present a valid named bearer credential or an active opt-in external authentication session (OIDC or identity-aware proxy)?</li>
+<li><strong>Remote identity:</strong> If remote, does the client send a valid bearer credential or active external auth session (OIDC or identity-aware proxy)?</li>
 </ol>
 <pre class="mermaid">flowchart TD
     R["Incoming HTTP or WebRTC request"] --&gt; P{"Peer in trusted_proxies?"}
@@ -211,7 +211,7 @@
 <tbody>
 <tr><td>Local</td><td>Inside <code>access.local_networks</code></td><td><strong>Administrator</strong> automatically, no sign-in prompt</td></tr>
 <tr><td>Remote</td><td>Outside <code>access.local_networks</code></td><td>Must authenticate with bearer key or configured external method</td></tr>
-<tr><td>Unknown / malformed</td><td>Missing or invalid forwarded IP / peer</td><td>Treated as remote; denied without a valid credential</td></tr>
+<tr><td>Unknown / malformed</td><td>Missing or invalid forwarded IP / peer</td><td>Treated as remote. Denied without a valid credential</td></tr>
 </tbody>
 </table>
 </div>
@@ -222,15 +222,15 @@
 <p>On first startup, KeepPeek generates a cryptographically random <strong>Initial Administrator</strong> key (UUID).</p>
 <ol>
 <li>From a trusted-local browser, open <code>/setup</code> (or <strong>Settings → Access</strong>).</li>
-<li>Select <strong>Retrieve initial key</strong>. The key is shown only for this operation and is never logged.</li>
+<li>Select <strong>Retrieve initial key</strong>. KeepPeek shows the key only during this operation and never logs it.</li>
 <li>Save it immediately using <strong>Copy</strong> or <strong>Download</strong> (<code>keeppeek-initial-administrator-key.txt</code>), then select <strong>Hide permanently</strong>.</li>
 </ol>
-<p>KeepPeek reports remote access as unready until the initial key is retrieved, while local camera setup remains available. If the key is lost, a local Administrator can rotate the <strong>Initial Administrator</strong> credential in <strong>Settings → Access</strong>.</p>
+<p>KeepPeek reports remote access as unready until you retrieve the initial key, while local camera setup remains available. If the key is lost, a local Administrator can rotate the <strong>Initial Administrator</strong> credential in <strong>Settings → Access</strong>.</p>
 <h2 id="local-networks-and-reverse-proxy-classification"><a class="header" href="#local-networks-and-reverse-proxy-classification">Local networks and reverse-proxy classification</a></h2>
-<p>Default <code>access.local_networks</code> covers IPv4/IPv6 loopback, RFC 1918 private ranges, IPv4/IPv6 link-local ranges, and IPv6 unique-local ranges. IPv4-mapped IPv6 addresses are normalized before matching.</p>
+<p>Default <code>access.local_networks</code> covers IPv4/IPv6 loopback, RFC 1918 private ranges, IPv4/IPv6 link-local ranges, and IPv6 unique-local ranges. KeepPeek normalizes IPv4-mapped IPv6 addresses before matching.</p>
 <ul>
-<li><strong>Docker caution:</strong> Container bridge ranges commonly fall inside <code>172.16.0.0/12</code> (local by default). Narrow <code>local_networks</code> if sibling containers must not get Administrator access.</li>
-<li><strong>Replacement semantics:</strong> Setting <code>local_networks</code> in <code>config.toml</code> replaces all defaults; include <code>127.0.0.0/8</code> and <code>::1/128</code> explicitly when customizing.</li>
+<li><strong>Docker caution:</strong> Container bridge ranges commonly fall inside <code>172.16.0.0/12</code> (local by default). Narrow <code>local_networks</code> if sibling containers must not receive Administrator access.</li>
+<li><strong>Replacement semantics:</strong> Setting <code>local_networks</code> in <code>config.toml</code> replaces all defaults. Include <code>127.0.0.0/8</code> and <code>::1/128</code> explicitly when customizing.</li>
 <li><strong>VPN policy:</strong> Include the VPN client CIDR in <code>local_networks</code> to grant all VPN clients Administrator access, or omit it to require individual credentials and roles.</li>
 <li><strong>Apply change:</strong> Restart KeepPeek after editing <code>[access]</code> network settings.</li>
 </ul>
@@ -248,7 +248,7 @@
 <tr><td>Use personal notification and event-review state</td><td style="text-align: center">Yes</td><td style="text-align: center">Granted cameras</td></tr>
 <tr><td>Use browser <strong>Talk</strong> and <strong>Broadcast talkback</strong></td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
 <tr><td>Add/configure cameras, storage, recording, runtime profiles, MQTT</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
-<tr><td>Export evidence, delete recordings, change retention or backups</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
+<tr><td>Export evidence, remove recordings, change retention or backups</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
 <tr><td>View logs, health diagnostics, <code>GET /metrics</code>, and security audit</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
 <tr><td>Manage credentials, camera grants, external auth, and sessions</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
 </tbody>
@@ -258,43 +258,43 @@
 <ol>
 <li>Open <strong>Settings → Access</strong> (<code>/settings#access</code>) as an Administrator.</li>
 <li>In <strong>Access credentials</strong>, select the person icon (<strong>User access</strong>) beside a <strong>User</strong> credential.</li>
-<li>Choose <strong>Everything</strong> (default; includes current and future groups and cameras) or <strong>Selected groups and cameras</strong>.</li>
-<li>When restricted, select camera groups, individual cameras, or both. Matching <strong>either</strong> an allowed group or an explicit camera ID grants access; selecting neither grants zero cameras.</li>
+<li>Choose <strong>Everything</strong> (default, including current and future groups and cameras) or <strong>Selected groups and cameras</strong>.</li>
+<li>When restricted, select camera groups, individual cameras, or both. Matching <strong>either</strong> an allowed group or an explicit camera ID grants access. Selecting neither grants zero cameras.</li>
 <li>Save. Saving camera grants immediately closes that User’s active sessions so they sign in again with updated scope. Stale concurrent saves return a revision conflict without discarding your draft.</li>
 </ol>
 <p>Key boundaries:</p>
 <ul>
 <li><strong>Camera groups</strong> come from configuration namespaces (for example, <code>[outdoor.front_door]</code> belongs to <code>outdoor</code>). Each credential supports up to 128 <code>group_ids</code> and 128 <code>camera_ids</code>, and cannot combine <code>all_cameras = true</code> with explicit IDs.</li>
 <li><strong>Server-wide enforcement</strong> covers live and recorded streams, event thumbnails/previews, notification inbox/history, recording coverage, and PTZ/motion-read APIs. Grants never unlock Administrator-only operations such as export or camera configuration.</li>
-<li><strong>Dashboard audiences are separate.</strong> Sharing a dashboard layout (<code>peek_layouts</code>) controls who can see that layout; it never grants access to denied cameras. A User sees only permitted camera tiles and cannot modify or share server-owned layouts, while the Administrator’s full layout stays intact.</li>
+<li><strong>Dashboard audiences are separate.</strong> Sharing a dashboard layout (<code>peek_layouts</code>) controls who can see that layout. It never grants access to denied cameras. A User sees only permitted camera tiles and cannot change or share server-owned layouts, while the Administrator’s full layout stays intact.</li>
 <li><strong>Trusted-local precedence.</strong> To restrict someone on your LAN or VPN, exclude their address from <code>access.local_networks</code> so they authenticate as a remote <strong>User</strong>.</li>
 </ul>
-<p>Camera grants persist in <code>access_credentials.credentials[].camera_access</code> and dashboards in <code>peek_layouts</code>; see <a href="./configuration-reference.html#credential-records">Credential records</a> for exact fields and limits.</p>
+<p>Camera grants persist in <code>access_credentials.credentials[].camera_access</code> and dashboards in <code>peek_layouts</code>. See <a href="./configuration-reference.html#credential-records">Credential records</a> for exact fields and limits.</p>
 <h2 id="http-authentication-endpoints"><a class="header" href="#http-authentication-endpoints">HTTP authentication endpoints</a></h2>
-<p>All <code>/auth/*</code> responses include <code>Cache-Control: no-store</code> and <code>Referrer-Policy: no-referrer</code>. Browser auth endpoints enforce HTTPS (or a configured trusted proxy) and same-origin <code>Sec-Fetch-Site</code> checks. Credentials are never accepted in URL query parameters.</p>
+<p>All <code>/auth/*</code> responses include <code>Cache-Control: no-store</code> and <code>Referrer-Policy: no-referrer</code>. Browser auth endpoints enforce HTTPS (or a configured trusted proxy) and same-origin <code>Sec-Fetch-Site</code> rules. KeepPeek never accepts credentials in URL query parameters.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Method &amp; path</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td><code>GET /auth/session</code></td><td>Reports <code>local</code>, <code>bearer_enabled</code>, configured external <code>methods</code>, active <code>identity</code>, and CSRF token; bootstraps proxy sessions and clears invalid cookies</td></tr>
+<tr><td><code>GET /auth/session</code></td><td>Reports <code>local</code>, <code>bearer_enabled</code>, configured external <code>methods</code>, active <code>identity</code>, and CSRF token. Bootstraps proxy sessions and clears invalid cookies</td></tr>
 <tr><td><code>POST /auth/login</code></td><td>Starts an OIDC authorization-code + PKCE S256 login flow for a configured provider</td></tr>
-<tr><td><code>GET /auth/callback</code></td><td>Completes the OIDC callback, validates tokens/claims, and issues the host-only session cookie</td></tr>
+<tr><td><code>GET /auth/callback</code></td><td>Completes the OIDC callback, confirms tokens and claims, and issues the host-only session cookie</td></tr>
 <tr><td><code>POST /auth/logout</code></td><td>Revokes the active browser session cookie and dependent WebRTC/control connections</td></tr>
 <tr><td><code>POST /create</code></td><td>Creates a WebRTC session (<code>Authorization: Bearer &lt;UUID&gt;</code> or valid external session cookie)</td></tr>
-<tr><td><code>POST /delete</code></td><td>Closes a WebRTC session (a client may delete only its own session; idempotent)</td></tr>
+<tr><td><code>POST /delete</code></td><td>Closes a WebRTC session (a client may close only its own session, idempotent)</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="bearer-credentials-and-remote-sign-in"><a class="header" href="#bearer-credentials-and-remote-sign-in">Bearer credentials and remote sign-in</a></h2>
 <h3 id="browser-and-api-sign-in"><a class="header" href="#browser-and-api-sign-in">Browser and API sign-in</a></h3>
 <ul>
-<li><strong>Browser:</strong> Open KeepPeek over HTTPS and enter the UUID in <strong>Remote sign-in</strong>. The browser keeps the key in memory only—never in the URL, logs, <code>localStorage</code>, or <code>sessionStorage</code>. Reloading or closing the tab discards the key.</li>
+<li><strong>Browser:</strong> Open KeepPeek over HTTPS and enter the UUID in <strong>Remote sign-in</strong>. The browser keeps the key in memory only, never in the URL, logs, <code>localStorage</code>, or <code>sessionStorage</code>. Reloading or closing the tab discards the key.</li>
 <li><strong>API clients:</strong> Send <code>Authorization: Bearer &lt;UUID&gt;</code> on HTTP requests. Never pass keys in query parameters, copied links, SDP payloads, or shell history.</li>
 </ul>
 <h3 id="credential-lifecycle-settings--access"><a class="header" href="#credential-lifecycle-settings--access">Credential lifecycle (<strong>Settings → Access</strong>)</a></h3>
-<p>Create a dedicated named credential for every person, browser, service, or integration (up to 128 credentials). Metadata, camera grants, and SHA-256 verifiers persist atomically under <code>[access_credentials]</code> in <code>config.toml</code>; raw keys are never stored there (the compatibility Initial Administrator key lives in owner-only <code>secrets.toml</code>).</p>
+<p>Create a dedicated named credential for every person, browser, service, or integration (up to 128 credentials). Metadata, camera grants, and SHA-256 verifiers persist atomically under <code>[access_credentials]</code> in <code>config.toml</code>. Raw keys never live in <code>config.toml</code> (the compatibility Initial Administrator key lives in owner-only <code>secrets.toml</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -303,8 +303,8 @@
 <tbody>
 <tr><td><strong>New credential</strong></td><td>Sets name (&lt;=64 B), optional description (&lt;=256 B), role, optional expiry (1–3,650 d). Key shown once.</td></tr>
 <tr><td><strong>Rotate credential</strong></td><td>Issues a replacement key once, increments revision, and closes sessions on the old key.</td></tr>
-<tr><td><strong>Disable / Enable</strong></td><td>Suspends without deleting history; disabling closes sessions; enabling bumps revision.</td></tr>
-<tr><td><strong>Revoke credential</strong></td><td>Permanent (requires <strong>Confirm revoke</strong>). Closes sessions; cannot be re-enabled/rotated.</td></tr>
+<tr><td><strong>Disable / Enable</strong></td><td>Suspends without losing history. Disabling closes sessions. Enabling bumps revision.</td></tr>
+<tr><td><strong>Revoke credential</strong></td><td>Permanent (requires <strong>Confirm revoke</strong>). Closes sessions and blocks re-enabling or rotation.</td></tr>
 </tbody>
 </table>
 </div>
@@ -313,37 +313,37 @@
 <ul>
 <li><strong>Cookies and tokens:</strong> Browser cookies are <code>Secure</code>, <code>HttpOnly</code>, host-only, and bound to a single allowed origin. Provider tokens never reach the web UI. Restarting KeepPeek invalidates all external browser sessions.</li>
 <li><strong>Secrets:</strong> Provider secrets remain <code>{secret:KEY}</code> references into <code>secrets.toml</code>.</li>
-<li><strong>Anti-lockout guard:</strong> Any change or configuration ZIP restore that alters or removes the last usable remote Administrator path requires fresh verification against the exact proposed candidate and explicit confirmation on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.</li>
+<li><strong>Anti-lockout guard:</strong> Changing or removing the last usable remote Administrator path (Settings or configuration ZIP) requires fresh proof against the exact proposed candidate. You must also approve it on the original control connection. Unavailable providers, stale proofs, or failed writes leave the active config untouched.</li>
 </ul>
 <p>See <a href="./configuration-reference.html#external-authentication-configuration">External authentication configuration</a> for TOML fields and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/external-authentication-operations.md">Operate external authentication</a> for reverse-proxy header sanitation, mixed-mode migration deadlines, and troubleshooting.</p>
 <h2 id="sessions-limits-and-audit"><a class="header" href="#sessions-limits-and-audit">Sessions, limits, and audit</a></h2>
-<p>Each WebRTC session uses a random opaque ID bound to its principal, role, effective address, classification, credential revision, and expiry; a session ID never authorizes a request alone.</p>
+<p>Each WebRTC session uses a random opaque ID bound to its principal, role, effective address, classification, credential revision, and expiry. A session ID never authorizes a request alone.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Control / limit</th><th>Default / bound</th></tr>
 </thead>
 <tbody>
-<tr><td>Session idle / absolute timeout</td><td>30 minutes (<code>1800</code> s) / 24 hours (<code>86400</code> s); credential expiry can shorten</td></tr>
+<tr><td>Session idle / absolute timeout</td><td>30 minutes (<code>1800</code> s) / 24 hours (<code>86400</code> s). Credential expiry can shorten it</td></tr>
 <tr><td>Concurrent session caps</td><td>64 per principal, 128 per effective address</td></tr>
 <tr><td>Failed bearer auth rate limit</td><td>5 failures per 60 s per effective address (up to 1,024 tracked addresses)</td></tr>
-<tr><td>External login/callback rate limit</td><td>30 attempts per 60 s per peer IP; 10 per 60 s per browser handle</td></tr>
-<tr><td>Expiration sweep &amp; graceful close</td><td>Swept every 100 ms; 1 s graceful WebRTC close before warning</td></tr>
+<tr><td>External login/callback rate limit</td><td>30 attempts per 60 s per peer IP, 10 per 60 s per browser handle</td></tr>
+<tr><td>Expiration sweep &amp; graceful close</td><td>Swept every 100 ms. 1 s graceful WebRTC close before warning</td></tr>
 <tr><td>Bounded security audit buffer</td><td>1,024 in-memory events (resets on restart)</td></tr>
 </tbody>
 </table>
 </div>
-<p>Rotating, disabling, revoking, or expiring a credential (or revoking a session in <strong>Settings → Access → Active sessions</strong>) terminates matching WebRTC sessions and log streams and releases owned PTZ movement, talkback, stored-media cursors, searches, discovery, and queued transfers.</p>
-<p><strong>Audit and metrics:</strong> <strong>Security audit</strong> records principal, role, action, target, result, client classification, and UTC timestamp—never raw keys, verifiers, <code>Authorization</code> headers, cookies, SDP, log text, or media. Audit history, active sessions, and last-use timestamps live in memory and reset on restart. For durable compliance evidence, collect audit records externally before eviction/restart and retain protected service logs off-host. <code>GET /metrics</code> exposes label-free auth/session counters and gauges and requires <strong>Administrator</strong>.</p>
+<p>Rotating, disabling, revoking, or expiring a credential terminates matching WebRTC sessions and log streams. Revoking a session in <strong>Settings → Access → Active sessions</strong> has the same effect. Termination releases owned PTZ movement, talkback, stored-media cursors, searches, discovery, and queued transfers.</p>
+<p><strong>Audit and metrics:</strong> <strong>Security audit</strong> records principal, role, action, target, result, client classification, and UTC timestamp. It never logs raw keys, verifiers, <code>Authorization</code> headers, cookies, SDP, log text, or media. Audit history, active sessions, and last-use timestamps live in memory and reset on restart. For durable compliance evidence, collect audit records externally before eviction or restart and retain protected service logs off-host. <code>GET /metrics</code> exposes label-free auth/session counters and gauges and requires <strong>Administrator</strong>.</p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
-<p>This walkthrough demonstrates creating named credentials, assigning roles, scoping per-user camera and group grants in <strong>User access</strong>, and revoking an active session in <strong>Settings → Access</strong>:</p>
+<p>Watch an Administrator create named credentials, assign roles, scope camera and group grants in <strong>User access</strong>, and revoke an active session in <strong>Settings → Access</strong>:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4">Download the access and roles demo</a>.
 </video>
 <h2 id="reverse-proxies-and-https"><a class="header" href="#reverse-proxies-and-https">Reverse proxies and HTTPS</a></h2>
-<p>Prefer a private VPN for remote access. If KeepPeek is exposed behind a reverse proxy, terminate HTTPS at the proxy, firewall port <code>8081</code> against direct remote bypass, and list only the proxy’s exact CIDR in <code>access.trusted_proxies</code>. With <code>require_secure_remote = true</code> (default), direct remote HTTP returns <code>HTTP 426</code>.</p>
+<p>Prefer a private VPN for remote access. If you expose KeepPeek behind a reverse proxy, terminate HTTPS at the proxy and firewall port <code>8081</code> against direct remote bypass. List only the proxy’s exact CIDR in <code>access.trusted_proxies</code>. With <code>require_secure_remote = true</code> (default), direct remote HTTP returns <code>HTTP 426</code>.</p>
 <p>KeepPeek accepts one strict forwarding contract: a single <code>X-Forwarded-For</code> header with comma-separated IPs (no ports or quotes), walked right-to-left to the first non-trusted IP. Strip <code>Forwarded</code>, <code>X-Real-IP</code>, <code>X-Forwarded-Host</code>, and <code>X-Forwarded-Proto</code> at the proxy:</p>
 <pre><code class="language-nginx">location / {
     proxy_pass http://127.0.0.1:8081;
@@ -359,7 +359,7 @@
 trusted_proxies = ["127.0.0.1/32"]
 require_secure_remote = true
 </code></pre>
-<p>Ready-to-adapt reverse-proxy configs (<code>examples/deploy/reverse-proxy/Caddyfile</code>, <code>examples/deploy/reverse-proxy/nginx.conf</code>, <code>examples/deploy/reverse-proxy/traefik.yml</code>) and a hardened RBAC starter configuration (<code>examples/configs/04-small-business-rbac/</code>) are available in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<p>See the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a> for reverse-proxy configs (<code>examples/deploy/reverse-proxy/Caddyfile</code>, <code>nginx.conf</code>, <code>traefik.yml</code>) and a hardened RBAC starter (<code>examples/configs/04-small-business-rbac/</code>).</p>
 <h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>
@@ -368,9 +368,9 @@ require_secure_remote = true
 </thead>
 <tbody>
 <tr><td>Local browser shows <strong>Remote sign-in</strong></td><td>Source IP is outside <code>local_networks</code>, or an untrusted peer sent a forwarding header. Fix <code>trusted_proxies</code> and strip non-<code>X-Forwarded-For</code> headers.</td></tr>
-<tr><td>Remote request returns <code>HTTP 426</code></td><td>Plain remote HTTP hit KeepPeek with <code>require_secure_remote = true</code>. Use HTTPS via a trusted proxy (a VPN alone does not satisfy TLS checks if kept outside <code>local_networks</code>).</td></tr>
-<tr><td>Remote sign-in rejected / rate limited</td><td>Exceeded 5 failed attempts in 60 s (or external login budget). Wait out the window and confirm credential is active and unexpired.</td></tr>
-<tr><td>Credential works for viewing, not <strong>Settings</strong></td><td>Credential has the <strong>User</strong> role. Issue an <strong>Administrator</strong> credential only for operators who manage config/security.</td></tr>
+<tr><td>Remote request returns <code>HTTP 426</code></td><td>Plain remote HTTP hit KeepPeek with <code>require_secure_remote = true</code>. Use HTTPS via a trusted proxy (a VPN alone does not satisfy TLS rules if kept outside <code>local_networks</code>).</td></tr>
+<tr><td>Remote sign-in rejected / rate limited</td><td>Exceeded 5 failed attempts in 60 s (or external login budget). Wait out the window and confirm the credential is active and unexpired.</td></tr>
+<tr><td>Credential works for viewing, not <strong>Settings</strong></td><td>Credential has the <strong>User</strong> role. Issue an <strong>Administrator</strong> credential only for operators who manage config and security.</td></tr>
 <tr><td>Shared dashboard is empty or missing tiles</td><td>Dashboard audience does not grant cameras. Update <strong>User access</strong> for that credential, save, and sign in again.</td></tr>
 <tr><td>Restricted person still has <strong>Administrator</strong></td><td>Their effective IP matched <code>access.local_networks</code>. Remove their subnet from <code>local_networks</code> while keeping local loopback recovery.</td></tr>
 <tr><td>Key was lost or exposed</td><td>From a local Administrator session, rotate that named credential, store the new key, and update only that client.</td></tr>
@@ -378,16 +378,16 @@ require_secure_remote = true
 </table>
 </div>
 <h3 id="session-expired-after-a-permission-change"><a class="header" href="#session-expired-after-a-permission-change">Session expired after a permission change</a></h3>
-<p>Saving <strong>User access</strong> camera grants deliberately closes that credential’s active sessions, as do rotation, disable, revoke, and expiry. If a browser tab opened during that transition stays on an expired-session error (such as <strong>Your session expired or was revoked</strong> or <strong>API session expired or was revoked</strong>), reload the page and sign in again with the current key.</p>
-<p>For rotated credentials, enter the replacement key. Disabled, expired, or revoked credentials will not reconnect after reload; ask an Administrator to verify the credential’s status in <strong>Settings → Access</strong>.</p>
+<p>Saving <strong>User access</strong> camera grants deliberately closes that credential’s active sessions, as do rotation, disable, revoke, and expiry. A browser tab open during that transition may stay on an expired-session error. Common messages are <strong>Your session expired or was revoked</strong> and <strong>API session expired or was revoked</strong>. Reload the page and sign in again with the current key.</p>
+<p>For rotated credentials, enter the replacement key. Disabled, expired, or revoked credentials will not reconnect after reload. Ask an Administrator to confirm the credential’s status in <strong>Settings → Access</strong>.</p>
 <h2 id="verify-access-before-deployment"><a class="header" href="#verify-access-before-deployment">Verify access before deployment</a></h2>
 <ol>
-<li>Create a disposable <strong>User</strong> credential and test from a genuinely remote-classified IP (local browser checks do not test remote boundaries).</li>
-<li>Verify allowed vs denied cameras across live view, <strong>Keep</strong>, event previews, PTZ, and a shared dashboard containing one denied camera, and confirm <strong>Settings</strong>, exports, and diagnostics are denied.</li>
-<li>Modify the User’s camera grants, confirm the old session closes, reconnect to verify the new scope, then revoke the disposable credential.</li>
+<li>Create a disposable <strong>User</strong> credential and test from a genuinely remote-classified IP. Local browser tests do not exercise remote boundaries.</li>
+<li>Confirm allowed versus denied cameras across live view, <strong>Keep</strong>, event previews, PTZ, and a shared dashboard containing one denied camera. Confirm that the server denies <strong>Settings</strong>, exports, and diagnostics.</li>
+<li>Change the User’s camera grants and confirm the old session closes. Reconnect to confirm the new scope, then revoke the disposable credential.</li>
 <li>Record your proxy/VPN topology in your <a href="./release-readiness.html#representative-deployment-matrix">release qualification evidence</a>.</li>
 </ol>
-<p>Configuration ZIPs include <code>[access_credentials]</code> and grants (but not active sessions, last-use times, or audit history). Ensure you retain a valid local recovery path before restoring a ZIP from another host; see <a href="./backup-and-restore.html#what-survives-a-restart">what survives a restart</a>.</p>
+<p>Configuration ZIPs include <code>[access_credentials]</code> and grants, but not active sessions, last-use times, or audit history. Keep a valid local recovery path before restoring a ZIP from another host. See <a href="./backup-and-restore.html#what-survives-a-restart">what survives a restart</a>.</p>
 
                     </main>
 

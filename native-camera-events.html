@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,8 +182,9 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="native-camera-events"><a class="header" href="#native-camera-events">Native camera events</a></h1>
-<p>This chapter covers ingesting detections and alarm transitions reported directly by cameras over Reolink Baichuan, Hikvision/Annke/HiWatch ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo (ONVIF PullPoint, optional <code>searchDetectionList</code> reconciliation, and opt-in UDP <code>20005</code> doorbell rings), generic ONVIF PullPoint, and RTSP ONVIF metadata tracks without an external inference service. Native event processing runs independently of media ingest—an event failure never restarts healthy video or audio—and KeepPeek never modifies camera detection rules, regions, or schedules automatically.</p>
-<p>Supported detections enter the same catalog as external events and flow to <strong>Events</strong> (<code>/events</code>), <strong>Activity</strong> (<code>/activity</code>), <strong>Keep</strong> (<code>/keep</code>), notification rules, and MQTT. See <a href="./events-and-activity.html">Events and activity analytics</a> for search and triage, and compare native event status separately from <a href="./camera-health.html">Camera and stream health</a>.</p>
+<p>KeepPeek ingests detections and alarm transitions directly from cameras without an external inference service. Supported transports include Reolink Baichuan, Hikvision/Annke/HiWatch ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo, generic ONVIF PullPoint, and RTSP ONVIF metadata tracks.</p>
+<p>Native event processing runs independently of media ingest. An event failure never restarts healthy video or audio, and KeepPeek never changes camera detection rules, regions, or schedules automatically.</p>
+<p>Supported detections enter the same catalog as external events and flow to <strong>Events</strong> (<code>/events</code>), <strong>Activity</strong> (<code>/activity</code>), <strong>Keep</strong> (<code>/keep</code>), notification rules, and MQTT. See <a href="./events-and-activity.html">Events and activity analytics</a> for search and triage. Inspect native event status separately from <a href="./camera-health.html">Camera and stream health</a>.</p>
 <h2 id="supported-adapters-and-capabilities"><a class="header" href="#supported-adapters-and-capabilities">Supported adapters and capabilities</a></h2>
 <div class="table-wrapper">
 <table>
@@ -191,34 +192,35 @@
 <tr><th>Adapter</th><th>Transport &amp; auth</th><th>Recognized event kinds</th><th>Images &amp; channel scope</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Reolink (Baichuan / <code>reo-proto</code>)</strong></td><td>Native Baichuan alarm push (<code>StartMotionAlarm</code> / <code>AlarmEventList</code>) over the camera session.</td><td><code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, <code>doorbell_press</code> (finite 5 s-deduplicated point event from <code>visitor</code> with serialized JPEG thumbnail), plus <code>motion</code> when <code>record_generic_motion_events = true</code>.</td><td>Scoped to the camera’s configured Baichuan channel. No automatic failover from a failing Baichuan media session.</td></tr>
-<tr><td><strong>Hikvision / Annke / HiWatch (ISAPI)</strong></td><td>Persistent <code>GET /ISAPI/Event/notification/alertStream</code> (multipart XML/JSON, HTTP Digest; no Basic downgrade) or opt-in <code>[isapi_callbacks]</code> HTTP push.</td><td><code>person</code>, <code>vehicle</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>tamper</code>, <code>alarm</code>, ANPR, named target collections, plus opt-in <code>motion</code> (VMD).</td><td>Up to 16 explicitly correlated JPEGs per event. Channel derived from matching <code>101/102</code> (ch 1) or <code>201/202</code> (ch 2) URLs; conflicting URLs fail.</td></tr>
-<tr><td><strong>Dahua / EmpireTech (HTTP CGI)</strong></td><td>Persistent <code>GET /cgi-bin/eventManager.cgi?action=attach&amp;codes=[All]</code> (multipart <code>Code=...</code> / <code>data={...}</code>, HTTP Digest; Basic off by default).</td><td><code>person</code> (<code>SmartMotionHuman</code>), <code>vehicle</code> (<code>SmartMotionVehicle</code>), <code>line_crossing</code>, <code>intrusion</code>, <code>face</code>, <code>tamper</code> (<code>VideoBlind</code>), <code>video_loss</code>, <code>audio_detected</code> (<code>AudioMutation</code>), <code>alarm</code> (<code>AlarmLocal</code>), VTO call/access (<code>Invite</code>, <code>CallNoAnswered</code>, <code>Hangup</code>, <code>BackKeyLight</code>, <code>AccessControl</code>), plus opt-in <code>motion</code> (<code>VideoMotion</code> / <code>VideoMotionInfo</code>).</td><td>Serialized <code>snapshot.cgi?channel=&lt;n&gt;</code> JPEG fetch (<code>&lt;= 1 MiB</code>). 1-based channel from <code>/cam/realmonitor?channel=&lt;n&gt;</code> mapped to 0-based event <code>index=0</code>.</td></tr>
-<tr><td><strong>TP-Link Tapo</strong></td><td>ONVIF PullPoint (<code>2020</code>, Camera Account), optional bounded <code>searchDetectionList</code> reconciliation (<code>event_poll_interval_secs</code> over Legacy HTTPS/KLAP with Cloud Account), and opt-in unauthenticated best-effort UDP <code>20005</code> doorbell ring listener (<code>doorbell_listen_udp</code>).</td><td><code>person</code>, <code>vehicle</code>, <code>pet</code>, <code>package</code>, <code>line_crossing</code>, <code>tamper</code>, audio events (<code>baby_cry</code>, <code>bark</code>, <code>meow</code>, <code>glass_break</code>), <code>doorbell_press</code>, <code>video_loss</code>, plus opt-in <code>motion</code> (<code>record_generic_motion_events = true</code>).</td><td>Single device or H200 hub child (<code>child_device_id</code>); deduplicated across ONVIF PullPoint and <code>searchDetectionList</code> polling by <code>(device_id, child_id, channel, kind, start_ms, end_ms)</code>.</td></tr>
-<tr><td><strong>Generic ONVIF PullPoint</strong></td><td>ONVIF Event Service subscription (WS-Security UsernameToken + HTTP Digest challenge; no Basic/token-free downgrade; 90s lease, 1–30s backoff).</td><td>18 namespace-aware kinds: <code>motion</code>, <code>tamper</code>, <code>digital_input</code>, <code>audio_detected</code>, <code>video_loss</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>loitering</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>face</code>, <code>license_plate</code>, <code>package</code>, <code>object_count</code>, <code>doorbell_press</code>.</td><td>0–1 optional JPEG snapshot (<code>&lt;= 1 MiB</code>, 2s budget). One subscription per device IP; narrow multi-channel devices with opaque <code>source_tokens</code>.</td></tr>
-<tr><td><strong>RTSP metadata (<code>rtsp-metadata</code>)</strong></td><td>ONVIF metadata tracks on existing RTSP workers (supports <code>vnd.onvif.metadata+gzip</code>; EXI unsupported). Does not contact an ONVIF Event Service.</td><td>Same namespace-aware ONVIF event and Profile T/M object mapping as PullPoint.</td><td>Uses one active main/sub metadata consumer with a 5-second inactivity handoff.</td></tr>
+<tr><td><strong>Reolink (Baichuan / <code>reo-proto</code>)</strong></td><td>Native Baichuan alarm push (<code>StartMotionAlarm</code> / <code>AlarmEventList</code>) over the camera session.</td><td><code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, <code>doorbell_press</code> (5 s-deduplicated point event from <code>visitor</code> with serialized JPEG thumbnail), and <code>motion</code> when <code>record_generic_motion_events = true</code>.</td><td>Scoped to the camera’s configured Baichuan channel. No automatic failover from a failing Baichuan media session.</td></tr>
+<tr><td><strong>Hikvision / Annke / HiWatch (ISAPI)</strong></td><td>Persistent <code>GET /ISAPI/Event/notification/alertStream</code> (multipart XML/JSON, HTTP Digest, no Basic downgrade) or opt-in <code>[isapi_callbacks]</code> HTTP push.</td><td><code>person</code>, <code>vehicle</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>tamper</code>, <code>alarm</code>, ANPR, named target collections, and opt-in <code>motion</code> (VMD).</td><td>Up to 16 explicitly matched JPEGs per event. Channel derives from matching <code>101/102</code> (ch 1) or <code>201/202</code> (ch 2) URLs. Conflicting URLs fail.</td></tr>
+<tr><td><strong>Dahua / EmpireTech (HTTP CGI)</strong></td><td>Persistent <code>GET /cgi-bin/eventManager.cgi?action=attach&amp;codes=[All]</code> (multipart <code>Code=...</code> / <code>data={...}</code>, HTTP Digest, Basic off by default).</td><td><code>person</code> (<code>SmartMotionHuman</code>), <code>vehicle</code> (<code>SmartMotionVehicle</code>), <code>line_crossing</code>, <code>intrusion</code>, <code>face</code>, <code>tamper</code> (<code>VideoBlind</code>), <code>video_loss</code>, <code>audio_detected</code> (<code>AudioMutation</code>), <code>alarm</code> (<code>AlarmLocal</code>), VTO call/access (<code>Invite</code>, <code>CallNoAnswered</code>, <code>Hangup</code>, <code>BackKeyLight</code>, <code>AccessControl</code>), and opt-in <code>motion</code> (<code>VideoMotion</code> / <code>VideoMotionInfo</code>).</td><td>Serialized <code>snapshot.cgi?channel=&lt;n&gt;</code> JPEG read (<code>&lt;= 1 MiB</code>). Maps 1-based <code>/cam/realmonitor?channel=&lt;n&gt;</code> to 0-based event <code>index=0</code>.</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>ONVIF PullPoint (<code>2020</code>, Camera Account), optional <code>searchDetectionList</code> polling (<code>event_poll_interval_secs</code> over HTTPS/KLAP with Cloud Account), and opt-in UDP <code>20005</code> doorbell listener (<code>doorbell_listen_udp</code>).</td><td><code>person</code>, <code>vehicle</code>, <code>pet</code>, <code>package</code>, <code>line_crossing</code>, <code>tamper</code>, audio events (<code>baby_cry</code>, <code>bark</code>, <code>meow</code>, <code>glass_break</code>), <code>doorbell_press</code>, <code>video_loss</code>, and opt-in <code>motion</code> (<code>record_generic_motion_events = true</code>).</td><td>Single device or H200 hub child (<code>child_device_id</code>). Deduplicates PullPoint and <code>searchDetectionList</code> polling by <code>(device_id, child_id, channel, kind, start_ms, end_ms)</code>.</td></tr>
+<tr><td><strong>Generic ONVIF PullPoint</strong></td><td>ONVIF Event Service subscription using WS-Security UsernameToken and HTTP Digest (no Basic or token-free downgrade). Uses a 90 s lease and 1–30 s backoff.</td><td>18 namespace-aware kinds: <code>motion</code>, <code>tamper</code>, <code>digital_input</code>, <code>audio_detected</code>, <code>video_loss</code>, <code>line_crossing</code>, <code>intrusion</code>, <code>region_entry</code>, <code>region_exit</code>, <code>loitering</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>face</code>, <code>license_plate</code>, <code>package</code>, <code>object_count</code>, <code>doorbell_press</code>.</td><td>0–1 optional JPEG snapshot (<code>&lt;= 1 MiB</code>, 2 s budget). Uses one subscription per device IP. Narrow multi-channel devices with opaque <code>source_tokens</code>.</td></tr>
+<tr><td><strong>RTSP metadata (<code>rtsp-metadata</code>)</strong></td><td>ONVIF metadata tracks on existing RTSP workers (supports <code>vnd.onvif.metadata+gzip</code>, not EXI). Never contacts an ONVIF Event Service.</td><td>Same namespace-aware ONVIF event and Profile T/M object mapping as PullPoint.</td><td>Uses one active main/sub metadata consumer with a 5-second inactivity handoff.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Unknown topics, arbitrary vendor namespaces, PTZ status, and heartbeats (<code>videoloss/inactive</code>, <code>heartBeat/active</code>) never become invented motion events. Hardware verification across non-fixture ONVIF models and smart-rule firmware dialects remains model- and firmware-dependent; fixture tests are not firmware certification.</p>
+<p>Unknown topics, arbitrary vendor namespaces, PTZ status, and heartbeats (<code>videoloss/inactive</code>, <code>heartBeat/active</code>) never become invented motion events. Hardware support across non-fixture ONVIF models and smart-rule firmware dialects depends on the model and firmware. Fixture tests are not firmware certification.</p>
 <h2 id="enable-and-verify-events"><a class="header" href="#enable-and-verify-events">Enable and verify events</a></h2>
 <ol>
 <li>Add the camera and verify live video and recording independently in <a href="./camera-health.html">Camera and stream health</a>.</li>
-<li>In the camera’s own web or app interface, enable the detection rule, schedule, detection region, and notification linkage. KeepPeek discovery never writes camera detector settings.</li>
-<li>Keep the default <code>[cameras.&lt;name&gt;.events]</code> <code>mode = "auto"</code> unless forcing a specific transport.</li>
-<li>If the camera emits only unclassified motion/VMD, enable <strong>Store generic motion events</strong> (<code>record_generic_motion_events = true</code>, default <code>false</code>) in its KeepPeek camera settings. Explicit <code>person</code> or <code>vehicle</code> classifications remain distinct.</li>
-<li>Trigger one known event, open <strong>Events</strong> (<code>/events</code>), select the camera and UTC date, and inspect kind, source, timestamp, and image. Verify matching footage in <strong>Keep</strong> (<code>/keep</code>) before enabling alert rules.</li>
+<li>Enable the detection rule, schedule, detection region, and notification linkage in the camera’s own web or app UI. KeepPeek discovery never writes camera detector settings.</li>
+<li>Keep the default <code>[cameras.&lt;name&gt;.events]</code> <code>mode = "auto"</code> unless you need a specific transport.</li>
+<li>If the camera emits only unclassified motion/VMD, enable <strong>Store generic motion events</strong> (<code>record_generic_motion_events = true</code>, default <code>false</code>) in camera settings. Explicit <code>person</code> or <code>vehicle</code> classifications stay distinct.</li>
+<li>Trigger one known event and open <strong>Events</strong> (<code>/events</code>). Select the camera and UTC date, then inspect kind, source, timestamp, and image.</li>
+<li>Verify matching footage in <strong>Keep</strong> (<code>/keep</code>) before enabling alert rules.</li>
 </ol>
-<p>A detector-enabled switch on the camera is not an activity indicator, and a camera motion rule with a human-only filter does not guarantee notifications carry an explicit <code>person</code> label. KeepPeek classifies strictly from explicit payload evidence.</p>
+<p>A detector-enabled switch on the camera does not indicate active motion. A camera motion rule with a human-only filter does not guarantee an explicit <code>person</code> label in notifications. KeepPeek classifies strictly from explicit payload evidence.</p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
-<p>This walkthrough demonstrates verifying camera-origin events in <strong>Events</strong> (<code>/events</code>) and <strong>Activity</strong> (<code>/activity</code>).</p>
+<p>Watch camera-origin event triage in <strong>Events</strong> (<code>/events</code>) and <strong>Activity</strong> (<code>/activity</code>):</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4">Download the Events and Activity review demo</a>.
 </video>
 <h2 id="transport-modes-and-file-only-configuration"><a class="header" href="#transport-modes-and-file-only-configuration">Transport modes and file-only configuration</a></h2>
-<p>Configure per-camera event overrides under <code>[cameras.&lt;name&gt;.events]</code> in <code>config.toml</code>. These fields are file-only—ordinary UI camera edits preserve them—and require the normal configuration apply/restart workflow. Replace <code>&lt;name&gt;</code> with the existing camera key; never duplicate a camera entry just to change its event path.</p>
+<p>Configure per-camera event overrides under <code>[cameras.&lt;name&gt;.events]</code> in <code>config.toml</code>. These fields are file-only, survive ordinary UI camera edits, and apply only after a restart. Replace <code>&lt;name&gt;</code> with the existing camera key, and never duplicate a camera entry just to change its event path.</p>
 <pre><code class="language-toml">[cameras.front.events]
 mode = "onvif-pullpoint"
 metadata_stream = "auto"
@@ -230,25 +232,25 @@ snapshots = true
 <tr><th><code>mode</code></th><th>Behavior</th></tr>
 </thead>
 <tbody>
-<tr><td><code>auto</code> (default)</td><td>Prefer an eligible Reolink, ISAPI, or Dahua CGI adapter; otherwise use generic ONVIF PullPoint (including Tapo Camera Account port <code>2020</code>) and permit RTSP metadata. Unsupported ISAPI or Dahua HTTP <code>404</code>/<code>405</code> hands over to generic ONVIF after vendor cleanup; configured <code>[cameras.&lt;name&gt;.tapo]</code> reconciliation and doorbell listeners run alongside PullPoint with deduplication.</td></tr>
-<tr><td><code>vendor</code></td><td>Use only the eligible vendor adapter without generic fallback.</td></tr>
-<tr><td><code>onvif-pullpoint</code></td><td>Force generic ONVIF PullPoint regardless of video backend; RTSP metadata remains permitted unless disabled.</td></tr>
-<tr><td><code>rtsp-metadata</code></td><td>Consume metadata from existing RTSP workers without contacting an ONVIF Event Service.</td></tr>
-<tr><td><code>disabled</code></td><td>Stop native event workers and exclude native event capabilities while leaving camera media running.</td></tr>
+<tr><td><code>auto</code> (default)</td><td>Prefer an eligible Reolink, ISAPI, or Dahua CGI adapter. Otherwise use generic ONVIF PullPoint (including Tapo port <code>2020</code>) and allow RTSP metadata. ISAPI or Dahua HTTP <code>404</code>/<code>405</code> hands off to ONVIF after cleanup. Tapo reconciliation and doorbell listeners run with PullPoint deduplication.</td></tr>
+<tr><td><code>vendor</code></td><td>Use only the eligible vendor adapter with no generic fallback.</td></tr>
+<tr><td><code>onvif-pullpoint</code></td><td>Force generic ONVIF PullPoint regardless of video backend. RTSP metadata stays allowed unless disabled.</td></tr>
+<tr><td><code>rtsp-metadata</code></td><td>Read metadata from existing RTSP workers without contacting an ONVIF Event Service.</td></tr>
+<tr><td><code>disabled</code></td><td>Stop native event workers and hide native event capabilities while camera media keeps running.</td></tr>
 </tbody>
 </table>
 </div>
 <ul>
 <li><code>metadata_stream</code>: <code>auto</code> (default), <code>enabled</code>, or <code>disabled</code>. Does not override <code>vendor</code> or <code>disabled</code>.</li>
 <li><code>event_service_url</code>: optional HTTP(S) URL restricted to the exact configured camera IP with no credentials, query, or fragment.</li>
-<li><code>source_tokens</code>: up to 32 exact camera-supplied opaque identifiers (<code>&lt;= 256</code> bytes each); never guess profile indexes.</li>
-<li><code>include_topics</code> / <code>exclude_topics</code>: up to 32 combined namespace-expanded XML topic paths (<code>&lt;= 1,024</code> bytes each), such as <code>{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm</code>; exclusions take precedence.</li>
-<li><code>snapshots</code>: <code>true</code> by default; controls optional ONVIF snapshot fetches.</li>
-<li><code>[isapi_callbacks]</code>: optional camera-to-server HTTP Digest callback listener in <code>config.toml</code> for eligible non-Reolink cameras. Configuring callbacks suppresses that camera’s pull worker to prevent duplicate events; store callback passwords in <code>secrets.toml</code> via <code>{secret:KEY}</code>.</li>
-<li><code>[camera_ingest]</code>: optional local FTP and SMTP push ingest listener for battery-powered or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and <code>sleep_when_idle</code> (“Peek”) mode. See <a href="./battery-cameras-and-push-ingest.html">Battery cameras and push ingest</a> for ports, firewall rules, and examples.</li>
-<li><code>[cameras.&lt;name&gt;.tapo]</code>: optional Tapo settings including <code>event_poll_interval_secs</code> (<code>searchDetectionList</code> reconciliation) and opt-in <code>doorbell_listen_udp</code> (unauthenticated best-effort UDP <code>20005</code> ring listener; keep <code>false</code> on untrusted LANs). See <a href="./tapo.html">TP-Link Tapo cameras</a> and <a href="./configuration-reference.html#tapo-camera-settings">Configuration reference</a>.</li>
+<li><code>source_tokens</code>: up to 32 exact camera-supplied opaque identifiers (<code>&lt;= 256</code> bytes each). Never guess profile indexes.</li>
+<li><code>include_topics</code> / <code>exclude_topics</code>: up to 32 combined namespace-expanded XML topic paths (<code>&lt;= 1,024</code> bytes each), such as <code>{http://www.onvif.org/ver10/topics}VideoSource/MotionAlarm</code>. Exclusions take precedence.</li>
+<li><code>snapshots</code>: <code>true</code> by default. Controls optional ONVIF snapshot downloads.</li>
+<li><code>[isapi_callbacks]</code>: optional camera-to-server HTTP Digest callback listener in <code>config.toml</code> for eligible non-Reolink cameras. Callbacks suppress that camera’s pull worker to prevent duplicates. Store callback passwords in <code>secrets.toml</code> via <code>{secret:KEY}</code>.</li>
+<li><code>[camera_ingest]</code>: optional local FTP and SMTP push ingest listener for battery or standalone IP cameras, supporting JPEG snapshots, MP4 clips, and <code>sleep_when_idle</code> (“Peek”) mode. See <a href="./battery-cameras-and-push-ingest.html">Battery cameras and push ingest</a>.</li>
+<li><code>[cameras.&lt;name&gt;.tapo]</code>: optional Tapo settings including <code>event_poll_interval_secs</code> (<code>searchDetectionList</code> reconciliation) and opt-in <code>doorbell_listen_udp</code> (unauthenticated UDP <code>20005</code> listener, keep <code>false</code> on untrusted LANs). See <a href="./tapo.html">TP-Link Tapo cameras</a> and <a href="./configuration-reference.html#tapo-camera-settings">Configuration reference</a>.</li>
 </ul>
-<p>Authentication failures are reported as terminal errors rather than downgraded or retried across policies. See <a href="./configuration-reference.html#native-camera-events">Configuration reference</a> for complete field limits and secret-reference rules.</p>
+<p>KeepPeek reports authentication failures as terminal errors instead of downgrading or retrying across auth policies. See <a href="./configuration-reference.html#native-camera-events">Configuration reference</a> for field limits and secret-reference rules.</p>
 <h2 id="event-lifecycle-timestamps-and-images"><a class="header" href="#event-lifecycle-timestamps-and-images">Event lifecycle, timestamps, and images</a></h2>
 <div class="table-wrapper">
 <table>
@@ -256,13 +258,13 @@ snapshots = true
 <tr><th>Behavior</th><th>Rule</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Coalescing</strong></td><td>Repeated active observations update one logical event; an explicit clear closes it. Matching ONVIF PullPoint and RTSP metadata observations deduplicate into one event.</td></tr>
-<tr><td><strong>ONVIF baselines</strong></td><td><code>Initialized</code> notifications establish a baseline without alerting; an already-active baseline must clear before opening a new interval.</td></tr>
-<tr><td><strong>Timestamps (ONVIF)</strong></td><td>Valid camera UTC from the preceding 5 minutes supplies event time; future, stale, missing, or invalid times fall back to receipt time with <code>timestamp_source</code> and <code>timestamp_reason</code> metadata.</td></tr>
-<tr><td><strong>Timestamps (ISAPI / Dahua)</strong></td><td>Recording timeline uses server receipt time; the camera’s original timestamp (<code>dateTime</code> / event time) is retained as <code>camera_time</code> metadata. Sync device clocks when investigating drift.</td></tr>
-<tr><td><strong>Inferred endings</strong></td><td>ISAPI or Dahua CGI disconnects or a 30-second active-observation timeout (ONVIF: 30s properties, 5s objects) close the span at its last evidence—not proof of physical motion stop.</td></tr>
-<tr><td><strong>Snapshots &amp; boxes</strong></td><td>Missing or failed snapshots never discard event metadata. Bounding boxes draw only on their explicitly matched image; unrelated footage is never substituted.</td></tr>
-<tr><td><strong>Observability</strong></td><td><code>/metrics</code> exports fixed-cardinality <code>keeppeek_camera_events_*</code> counters and gauges; topics, URLs, tokens, and raw XML are never metric labels.</td></tr>
+<tr><td><strong>Coalescing</strong></td><td>Repeated active observations update one logical event, and an explicit clear closes it. Matching ONVIF PullPoint and RTSP metadata observations deduplicate into one event.</td></tr>
+<tr><td><strong>ONVIF baselines</strong></td><td><code>Initialized</code> notifications set a baseline without alerting. An already-active baseline must clear before opening a new interval.</td></tr>
+<tr><td><strong>Timestamps (ONVIF)</strong></td><td>Valid camera UTC from the prior 5 minutes supplies event time. Future, stale, missing, or invalid times fall back to receipt time with <code>timestamp_source</code> and <code>timestamp_reason</code>.</td></tr>
+<tr><td><strong>Timestamps (ISAPI / Dahua)</strong></td><td>Recording timelines use server receipt time. KeepPeek keeps the camera’s original <code>dateTime</code> or event time as <code>camera_time</code> metadata. Sync device clocks when investigating drift.</td></tr>
+<tr><td><strong>Inferred endings</strong></td><td>ISAPI or Dahua disconnects or a 30-second timeout (ONVIF: 30 s properties, 5 s objects) close the span at its last evidence. This does not prove physical motion stopped.</td></tr>
+<tr><td><strong>Snapshots &amp; boxes</strong></td><td>Missing or failed snapshots never discard event metadata. Bounding boxes draw only on their matched image, and KeepPeek never substitutes unrelated footage.</td></tr>
+<tr><td><strong>Observability</strong></td><td><code>/metrics</code> exports fixed-cardinality <code>keeppeek_camera_events_*</code> counters and gauges. Topics, URLs, tokens, and raw XML never appear as metric labels.</td></tr>
 </tbody>
 </table>
 </div>
@@ -270,19 +272,19 @@ snapshots = true
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Symptom</th><th>What to check</th></tr>
+<tr><th>Symptom</th><th>What to inspect</th></tr>
 </thead>
 <tbody>
-<tr><td>Video works, events do not</td><td>Native event status, device event service, credentials, rule schedule, and channel selection (<code>101/102</code> vs <code>201/202</code>, <code>channel=&lt;n&gt;</code>, or <code>source_tokens</code>).</td></tr>
-<tr><td>Only heartbeats arrive</td><td>Enable the camera’s rule and notification linkage; enable <strong>Store generic motion events</strong> for unclassified VMD.</td></tr>
-<tr><td>Generic service is unsupported</td><td>Confirm the device exposes ONVIF Event Service or RTSP metadata; an ONVIF video profile alone is insufficient.</td></tr>
-<tr><td>Repeated authentication failure</td><td>Fix saved credentials and device permissions; KeepPeek does not downgrade Digest/WS-Security or repeatedly guess passwords.</td></tr>
-<tr><td>Events have no thumbnail</td><td>Check snapshot support and attachment state; metadata delivery succeeds independently of image capture.</td></tr>
-<tr><td>Duplicate-looking cards</td><td>Compare source, event ID, rule, object, and revision; similar text can represent distinct observations.</td></tr>
+<tr><td>Video works, events do not</td><td>Native event status, device event service, credentials, rule schedule, and channel selection (<code>101/102</code> vs. <code>201/202</code>, <code>channel=&lt;n&gt;</code>, or <code>source_tokens</code>).</td></tr>
+<tr><td>Only heartbeats arrive</td><td>Enable the camera’s rule and notification linkage. Enable <strong>Store generic motion events</strong> for unclassified VMD.</td></tr>
+<tr><td>Generic service unsupported</td><td>Verify the device exposes ONVIF Event Service or RTSP metadata. An ONVIF video profile alone is not enough.</td></tr>
+<tr><td>Repeated authentication failure</td><td>Fix saved credentials and device permissions. KeepPeek never downgrades Digest/WS-Security or guesses passwords.</td></tr>
+<tr><td>Events have no thumbnail</td><td>Inspect snapshot support and attachment state. Metadata delivery succeeds independently of image capture.</td></tr>
+<tr><td>Duplicate-looking cards</td><td>Compare source, event ID, rule, object, and revision. Similar text can represent distinct observations.</td></tr>
 </tbody>
 </table>
 </div>
-<p>For wire-level protocol limits and hardware diagnostics, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/onvif-events.md">ONVIF events</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo</a>. For model-based detections, see <a href="./external-analysis.html">External analysis</a>; for alerting and MQTT, see <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
+<p>For wire-level protocol limits and hardware diagnostics, see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/onvif-events.md">ONVIF events</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo</a>. For model-based detections, see <a href="./external-analysis.html">External analysis</a>. For alerting and MQTT, see <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
 
                     </main>
 

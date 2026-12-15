@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -184,34 +184,21 @@
                         <h1 id="demo-videos"><a class="header" href="#demo-videos">Demo videos</a></h1>
 <h2 id="featured-videos"><a class="header" href="#featured-videos">Featured videos</a></h2>
 <h3 id="keeppeek--own-your-cameras"><a class="header" href="#keeppeek--own-your-cameras">KeepPeek — Own Your Cameras</a></h3>
-<p>Watch the full KeepPeek product pitch and real-speed tour: zero-transcode MP4 recording in Rust, a
-9-camera shared WebRTC live wall, 1-click free public demo cameras, instant Viewer with <code>8.0x</code>
-browser-side digital zoom, boolean Events search with bounding-box inspection, isolated <code>/share</code>
-guest links, Home Assistant, pure-Rust Apple HomeKit, external AI over the MIT-licensed public API,
-and MCP.</p>
+<p>Watch the real-speed KeepPeek tour covering zero-transcode MP4 recording in Rust, a 9-camera shared WebRTC live wall, and 1-click free public demo cameras. It also covers Viewer with <code>8.0x</code> browser-side digital zoom, boolean Events search with bounding boxes, and isolated <code>/share</code> guest links. The tour finishes with Home Assistant, pure-Rust Apple HomeKit, external AI over the MIT-licensed API, and MCP.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4">Download the KeepPeek product tour movie</a>.
 </video>
 <h3 id="try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard"><a class="header" href="#try-keeppeek-in-60-seconds-public-rtsp-streams--camera-wizard">Try KeepPeek in 60 Seconds: Public RTSP Streams &amp; Camera Wizard</a></h3>
-<p>Go from an empty KeepPeek server to a live multi-camera WebRTC wall in under a minute with zero
-local hardware. Tour LAN subnet discovery, the embedded CCTV Database catalog, and manual RTSP
-keyframe verification in <code>/cameras/new</code>, then add verified global H.264 streams from <strong>Free public
-demo cameras</strong> (<code>Strbske Pleso</code>, <code>UC San Diego</code>, <code>Western Cape</code>, <code>Vaison-La-Romaine</code>, and <code>Wowza Demo</code>) and inspect live WebRTC stream telemetry on the Dashboard.</p>
+<p>Go from an empty KeepPeek server to a live multi-camera WebRTC wall in under a minute with no local hardware. Tour LAN subnet discovery, the embedded CCTV Database catalog, and manual RTSP keyframe testing in <code>/cameras/new</code>. Add five H.264 streams from <strong>Free public demo cameras</strong> (<code>Strbske Pleso</code>, <code>UC San Diego</code>, <code>Western Cape</code>, <code>Vaison-La-Romaine</code>, and <code>Wowza Demo</code>). Inspect live WebRTC telemetry on the Dashboard.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the public RTSP streams and camera wizard movie</a>.
 </video>
 <h3 id="plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz"><a class="header" href="#plug-in-your-own-ai-simple-python-detection-service--webrtc-ptz">Plug In Your Own AI: Simple Python Detection Service &amp; WebRTC PTZ</a></h3>
-<p>See KeepPeek’s modular AI architecture live: launch the simple Python reference example
-(<code>examples/object_detection_service/</code>, <code>AGPL-3.0-only</code> reference example code — not a production
-detector; Ultralytics YOLO carries its own upstream <code>AGPL-3.0</code> / <code>Enterprise</code> license, while
-KeepPeek’s public API under <code>api/</code> is <code>MIT</code>-licensed) to subscribe to encoded sub-stream video over
-WebRTC, publish bounding-box <code>person</code> and <code>vehicle</code> detections, emit bounded <code>ptz_mimic</code> pulses,
-jump from <code>/events</code> straight into <code>/keep</code> at the exact UTC moment, and stop the detector with
-<code>Ctrl+C</code> while KeepPeek recording never drops a frame (<code>+0 ms</code> recording impact).</p>
+<p>Start the Python reference example (<code>examples/object_detection_service/</code>) to subscribe to encoded sub-stream video over WebRTC and publish bounding-box <code>person</code> and <code>vehicle</code> detections. The detector emits bounded <code>ptz_mimic</code> pulses and links <code>/events</code> detections straight to <code>/keep</code> at the exact UTC timestamp. Stop the detector with <code>Ctrl+C</code> without dropping a recorded frame (<code>+0 ms</code> recording impact). This example is <code>AGPL-3.0-only</code> reference code, not a production detector. Ultralytics YOLO carries its own upstream <code>AGPL-3.0</code> or <code>Enterprise</code> license, while KeepPeek’s public API under <code>api/</code> uses the <code>MIT</code> license.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.python-ai-detection.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.python-ai-detection.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.python-ai-detection.vtt" kind="captions" srclang="en" label="English">
@@ -253,58 +240,49 @@ jump from <code>/events</code> straight into <code>/keep</code> at the exact UTC
 </table>
 </div>
 <h2 id="complete-first-run-setup"><a class="header" href="#complete-first-run-setup">Complete first-run setup</a></h2>
-<p>Verify storage write checks, inspect local timezone context, claim the one-time initial remote
-Administrator key, and enter the empty-fleet ready state at <code>/setup</code>.</p>
+<p>Validate storage write proofs, inspect local timezone context, claim the one-time initial remote Administrator key, and enter the empty-fleet ready state at <code>/setup</code>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/setup.desktop.first-run.mp4">Download the first-run setup demo</a>.
 </video>
 <h2 id="add-a-verified-camera"><a class="header" href="#add-a-verified-camera">Add a verified camera</a></h2>
-<p>Add and verify an H.264 RTSP camera in <code>/cameras/new</code>, confirming live video and keyframes before
-saving.</p>
+<p>Add an H.264 RTSP camera in <code>/cameras/new</code> and validate live video and keyframes before saving.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.add-wizard.mp4">Download the add-camera wizard demo</a>.
 </video>
 <h2 id="set-up-a-camera-with-catalog-context"><a class="header" href="#set-up-a-camera-with-catalog-context">Set up a camera with catalog context</a></h2>
-<p>Discover a model, review embedded CCTV Database catalog facts, open the outbound catalog link for
-deeper research, search a quiet camera manually, and review editable stream suggestions before the
-first configuration write.</p>
+<p>Discover a model, review embedded CCTV Database catalog facts, and open the outbound catalog link for model details. Search a quiet camera manually and review editable stream suggestions before the first configuration write.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.catalog-guided-setup.mp4">Download the catalog-guided camera setup demo</a>.
 </video>
 <h2 id="manage-credentials-camera-grants-and-sessions"><a class="header" href="#manage-credentials-camera-grants-and-sessions">Manage credentials, camera grants, and sessions</a></h2>
-<p>Create a named User credential in <strong>Settings &gt; Access</strong>, scope its access to selected groups and
-cameras, and revoke an active session.</p>
+<p>Create a named User credential in <strong>Settings → Access</strong>, scope its access to selected groups and cameras, and revoke an active session.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.access.mp4">Download the access control demo</a>.
 </video>
 <h2 id="operate-ptz-motion-detection-and-talk"><a class="header" href="#operate-ptz-motion-detection-and-talk">Operate PTZ, motion detection, and Talk</a></h2>
-<p>Drive continuous PTZ with explicit <strong>Stop PTZ</strong>, recall a saved preset, toggle camera motion
-detection with verified read-back, and inspect the Administrator <strong>Talk</strong> speaker boundary on
-<code>/camera</code>.</p>
+<p>Drive continuous PTZ with explicit <strong>Stop PTZ</strong> and recall a saved preset. Toggle camera motion detection with verified read-back and inspect the Administrator <strong>Talk</strong> speaker boundary on <code>/camera</code>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/camera.desktop.details-ptz.mp4">Download the camera controls demo</a>.
 </video>
 <h2 id="add-nine-cameras-and-watch-the-live-wall"><a class="header" href="#add-nine-cameras-and-watch-the-live-wall">Add nine cameras and watch the live wall</a></h2>
-<p>Configure nine RTSP cameras, watch all nine feeds join the shared WebRTC live wall, and inspect live
-stream diagnostics.</p>
+<p>Configure nine RTSP cameras, watch all nine feeds join the shared WebRTC live wall, and inspect live stream diagnostics.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.live-wall.mp4">Download the nine-camera live-wall demo</a>.
 </video>
 <h2 id="edit-dashboard-layouts-wall-display-and-audience-scope"><a class="header" href="#edit-dashboard-layouts-wall-display-and-audience-scope">Edit dashboard layouts, wall display, and audience scope</a></h2>
-<p>Apply a 12-column dashboard preset, pin a primary tile, place an unplaced camera, adjust wall
-display settings, and inspect dashboard audience scope.</p>
+<p>Apply a 12-column dashboard preset, pin a primary tile, place an unplaced camera, adjust wall display settings, and inspect dashboard audience scope.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.layout-editor.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.layout-editor.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.layout-editor.vtt" kind="captions" srclang="en" label="English">
@@ -318,120 +296,98 @@ display settings, and inspect dashboard audience scope.</p>
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/peek.desktop.history-keep.mp4">Download the Peek history demo</a>.
 </video>
 <h2 id="inspect-details-with-digital-zoom-and-pan"><a class="header" href="#inspect-details-with-digital-zoom-and-pan">Inspect details with digital zoom and pan</a></h2>
-<p>Zoom a live or recorded viewport from <code>1.0x</code> to <code>8.0x</code>, pan within picture bounds by drag and
-keyboard, and reset to <code>1.0x</code> without moving physical PTZ hardware.</p>
+<p>Zoom a live or recorded viewport from <code>1.0x</code> to <code>8.0x</code>, pan within picture bounds by drag and keyboard, and reset to <code>1.0x</code> without moving physical PTZ hardware.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/viewer.desktop.digital-zoom.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/viewer.desktop.digital-zoom.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/viewer.desktop.digital-zoom.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/viewer.desktop.digital-zoom.mp4">Download the digital zoom and pan demo</a>.
 </video>
 <h2 id="review-recorded-footage-and-export-evidence-in-keep"><a class="header" href="#review-recorded-footage-and-export-evidence-in-keep">Review recorded footage and export evidence in Keep</a></h2>
-<p>Inspect recorded spans and gaps on the UTC timeline, browse <strong>Stories &amp; Calendar</strong> and
-<strong>Swimlanes</strong>, create an evidence export with burn-in timestamps and SHA-256 verification, and
-inspect bounded <strong>Timelapse</strong> review and silent MP4 export.</p>
+<p>Inspect recorded spans and gaps on the UTC timeline, and browse <strong>Stories &amp; Calendar</strong> and <strong>Swimlanes</strong>. Create an evidence export with burn-in timestamps and SHA-256 verification. Inspect bounded <strong>Timelapse</strong> review and silent MP4 export.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/keep.desktop.timeline-export.mp4">Download the Keep timeline and export demo</a>.
 </video>
 <h2 id="filter-events-inspect-detail-evidence-and-review-activity"><a class="header" href="#filter-events-inspect-detail-evidence-and-review-activity">Filter events, inspect detail evidence, and review Activity</a></h2>
-<p>Build a structured boolean filter in <strong>Events</strong>, inspect a matched card’s canonical thumbnail,
-bounding box, and bookmark actions, then open <strong>Activity</strong> to inspect bucket charts, weekday×hour
-heatmaps, and CSV/JSON export.</p>
+<p>Build a structured boolean filter in <strong>Events</strong> and inspect a matched card’s canonical thumbnail, bounding box, and bookmark actions. Open <strong>Activity</strong> to inspect bucket charts, weekday×hour heatmaps, and CSV/JSON export.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4">Download the events search and activity demo</a>.
 </video>
 <h2 id="configure-issue-preview-and-revoke-a-guest-review-link"><a class="header" href="#configure-issue-preview-and-revoke-a-guest-review-link">Configure, issue, preview, and revoke a guest review link</a></h2>
-<p>Enable canonical HTTPS guest sharing policy, issue a one-time bounded link from a ready export,
-preview the isolated <code>/share</code> guest surface, and revoke the grant with an audit reason.</p>
+<p>Enable the canonical HTTPS guest sharing policy and issue a one-time bounded link from a ready export. Preview the isolated <code>/share</code> guest page and revoke the grant with an audit reason.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/share.desktop.guest-review.mp4">Download the guest review link demo</a>.
 </video>
 <h2 id="triage-fleet-health-and-diagnose-a-camera"><a class="header" href="#triage-fleet-health-and-diagnose-a-camera">Triage fleet health and diagnose a camera</a></h2>
-<p>Inspect fleet verdicts and evidence dimensions on <code>/system-health</code>, drill into an offline camera,
-and apply <strong>Switch to TCP</strong> on a UDP-degraded camera.</p>
+<p>Inspect fleet verdicts and evidence dimensions on <code>/system-health</code>, open an offline camera, and select <strong>Test TCP</strong> (<strong>Test TCP transport</strong> on mobile) on a UDP-degraded camera.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.mp4">Download the camera health diagnosis demo</a>.
 </video>
 <h2 id="manage-camera-templates-and-bulk-fleet-changes"><a class="header" href="#manage-camera-templates-and-bulk-fleet-changes">Manage camera templates and bulk fleet changes</a></h2>
-<p>Inspect inherited versus overridden camera fields on <code>/cameras</code>, review templates preserving
-<code>{secret:...}</code> references, preview a server-owned bulk diff, and apply it with per-camera results.</p>
+<p>Inspect inherited versus overridden camera fields on <code>/cameras</code>, review templates preserving <code>{secret:...}</code> references, preview a server-owned bulk diff, and apply it with per-camera results.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.fleet-config.mp4">Download the fleet configuration demo</a>.
 </video>
 <h2 id="export-stage-and-validate-a-configuration-zip"><a class="header" href="#export-stage-and-validate-a-configuration-zip">Export, stage, and validate a configuration ZIP</a></h2>
-<p>Export the two-file <code>config.toml</code> + <code>secrets.toml</code> ZIP archive, stage a verified upload pending
-explicit server restart, and observe rejection handling for an invalid archive.</p>
+<p>Export the two-file <code>config.toml</code> + <code>secrets.toml</code> ZIP archive, stage a verified upload pending explicit server restart, and observe rejection handling for an invalid archive.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.config-zip.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.config-zip.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.config-zip.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.config-zip.mp4">Download the configuration ZIP demo</a>.
 </video>
 <h2 id="preview-recording-deletion-and-reconcile-catalog-drift"><a class="header" href="#preview-recording-deletion-and-reconcile-catalog-drift">Preview recording deletion and reconcile catalog drift</a></h2>
-<p>Preview bounded whole-recording deletion with typed <code>DELETE N</code> confirmation and durable ledger
-tracking, then inspect and reconcile catalog drift on <code>/recordings/maintenance</code>.</p>
+<p>Preview bounded whole-recording deletion with typed <code>DELETE N</code> confirmation and durable ledger tracking, then inspect and reconcile catalog drift on <code>/recordings/maintenance</code>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4">Download the recording maintenance demo</a>.
 </video>
 <h2 id="configure-notification-rules-mobile-push-and-mqtt-5"><a class="header" href="#configure-notification-rules-mobile-push-and-mqtt-5">Configure notification rules, mobile push, and MQTT 5</a></h2>
-<p>Inspect notification rules, <strong>Inbox</strong>, and <strong>History</strong>, test bounded <strong>Keeppeek Service</strong> mobile
-push signaling, and inspect and test the <strong>MQTT</strong> 5 forwarder.</p>
+<p>Inspect notification rules, <strong>Inbox</strong>, and <strong>History</strong>, test bounded <strong>Keeppeek Service</strong> mobile push signaling, and inspect and test the <strong>MQTT</strong> 5 forwarder.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.notifications-mqtt.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.notifications-mqtt.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.notifications-mqtt.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.notifications-mqtt.mp4">Download the notifications and MQTT demo</a>.
 </video>
 <h2 id="configure-the-direct-home-assistant-lovelace-card"><a class="header" href="#configure-the-direct-home-assistant-lovelace-card">Configure the direct Home Assistant Lovelace card</a></h2>
-<p>Load camera sources in the Home Assistant visual card editor, switch grid columns and single-camera
-layout, and focus and unfocus a live tile.</p>
+<p>Load camera sources in the Home Assistant visual card editor, switch grid columns and single-camera layout, and focus and unfocus a live tile.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.mp4">Download the Home Assistant card demo</a>.
 </video>
 <h2 id="apple-homekit-hap-in-3-simple-steps"><a class="header" href="#apple-homekit-hap-in-3-simple-steps">Apple HomeKit (HAP) in 3 simple steps</a></h2>
-<p>Set up pure-Rust Apple HomeKit (HAP) camera export in three simple steps in <strong>Settings →
-Integrations → Apple HomeKit</strong>: enable HAP and opt in only the cameras you choose, reveal the
-60-second setup QR and 8-digit PIN, and scan in Apple Home for direct LAN H.264 + Opus live view—
-with zero FFmpeg and zero cloud relay. See <a href="./homekit.html">Apple HomeKit camera export</a>.</p>
+<p>Set up pure-Rust Apple HomeKit (HAP) camera export in three steps in <strong>Settings → Integrations → Apple HomeKit</strong>. Enable HAP, opt in selected cameras, and reveal the 60-second setup QR and 8-digit PIN. Scan the code in Apple Home for direct LAN H.264 and Opus live view without FFmpeg or cloud relays. See <a href="./homekit.html">Apple HomeKit camera export</a>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.homekit.mp4">Download the Apple HomeKit export demo</a>.
 </video>
 <h2 id="enable-and-manage-the-mcp-server"><a class="header" href="#enable-and-manage-the-mcp-server">Enable and manage the MCP server</a></h2>
-<p>Enable the embedded Streamable HTTP MCP endpoint (<code>POST /mcp</code>) as a human Administrator in
-<strong>Settings → Integrations → MCP server</strong>, inspect read-only and write-approval policy boundaries,
-review the 7-day enabled safety notice, and disable access cleanly without restarting KeepPeek.</p>
+<p>Enable the embedded Streamable HTTP MCP endpoint (<code>POST /mcp</code>) as a human Administrator in <strong>Settings → Integrations → MCP server</strong>. Inspect read-only and write-approval policy boundaries, review the 7-day enabled safety notice, and disable access without restarting KeepPeek.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.mcp.mp4">Download the MCP server management demo</a>.
 </video>
 <h2 id="set-up-keeppeek-with-an-ai-agent-and-mcp"><a class="header" href="#set-up-keeppeek-with-an-ai-agent-and-mcp">Set up KeepPeek with an AI agent and MCP</a></h2>
-<p>Set up KeepPeek end to end using Claude, Codex, Cursor, or Gemini over KeepPeek MCP: export the
-bundled <code>keeppeek-mcp</code> skill, connect the local <code>keeppeek mcp</code> stdio bridge, prompt your agent to
-discover and catalog-match a camera, enter the camera password over the single-use loopback
-<code>/mcp/secret-entry</code> handoff (zero passwords in chat), approve the redacted diff, and verify live
-recording. See <a href="./mcp.html">MCP server and LLM configuration</a>.</p>
+<p>Set up KeepPeek with Claude, Codex, Cursor, or Gemini over KeepPeek MCP. Export the bundled <code>keeppeek-mcp</code> skill, connect the local <code>keeppeek mcp</code> stdio bridge, and prompt the agent to discover and match a camera. Enter the camera password through the single-use loopback <code>/mcp/secret-entry</code> handoff (no passwords in chat), approve the redacted diff, and validate live recording. See <a href="./mcp.html">MCP server and LLM configuration</a>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup demo</a>.
 </video>
 <h2 id="inspect-appearance-live-logs-diagnostics-and-bug-reports"><a class="header" href="#inspect-appearance-live-logs-diagnostics-and-bug-reports">Inspect appearance, live logs, diagnostics, and bug reports</a></h2>
-<p>Switch browser-local appearance themes, filter and pause live logs, download diagnostics, and walk
-through the redacted Administrator <strong>Report a bug</strong> review flow.</p>
+<p>Switch browser-local appearance themes, filter and pause live logs, download diagnostics, and review the redacted Administrator <strong>Report a bug</strong> flow.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/settings.desktop.logs-diagnostics.vtt" kind="captions" srclang="en" label="English">
@@ -439,15 +395,8 @@ through the redacted Administrator <strong>Report a bug</strong> review flow.</p
 </video>
 <h2 id="media-attribution"><a class="header" href="#media-attribution">Media attribution</a></h2>
 <ul>
-<li><strong>Nine-camera live-wall virtual camera source:</strong> <em>Big Buck Bunny</em>, © 2008 Blender Foundation,
-<a href="https://creativecommons.org/licenses/by/3.0/">licensed under CC BY 3.0</a>.</li>
-<li><strong>Street, doorway, driveway, and object-detection camera fixtures:</strong> Intel IoT DevKit sample
-videos from
-<a href="https://github.com/intel-iot-devkit/sample-videos"><code>intel-iot-devkit/sample-videos</code></a> (pinned
-commit <code>57978890822836f2b4743852f04f62fc511757e4</code>),
-<a href="https://creativecommons.org/licenses/by/4.0/">licensed under CC-BY-4.0</a>. See
-<a href="./open-source-and-licensing.html">Open source and licensing</a> for complete fixture hashes and
-license boundaries.</li>
+<li><strong>Nine-camera live-wall virtual camera source:</strong> <em>Big Buck Bunny</em>, © 2008 Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">licensed under CC BY 3.0</a>.</li>
+<li><strong>Street, doorway, driveway, and object-detection camera fixtures:</strong> Intel IoT DevKit sample videos from <a href="https://github.com/intel-iot-devkit/sample-videos"><code>intel-iot-devkit/sample-videos</code></a> (pinned commit <code>57978890822836f2b4743852f04f62fc511757e4</code>), <a href="https://creativecommons.org/licenses/by/4.0/">licensed under CC-BY-4.0</a>. See <a href="./open-source-and-licensing.html">Open source and licensing</a> for complete fixture hashes and license boundaries.</li>
 </ul>
 
                     </main>

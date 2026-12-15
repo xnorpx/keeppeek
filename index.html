@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,12 +182,12 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="keeppeek"><a class="header" href="#keeppeek">KeepPeek</a></h1>
-<p>KeepPeek lets you record IP cameras locally as standard MP4 files, watch low-latency multi-camera live walls, search events, and bridge cameras to Home Assistant and Apple HomeKit—without vendor clouds, subscriptions, or bundled AI bloat. It runs natively on Linux, macOS, and Windows, and you can try it in 60 seconds with five built-in free public demo cameras even before connecting your own hardware.</p>
+<p>KeepPeek records IP cameras locally as standard MP4 files. Watch multi-camera live walls, search events, and connect cameras to Home Assistant and Apple HomeKit without vendor clouds, subscriptions, or bundled AI models. KeepPeek runs natively on Linux, macOS, and Windows. Try it in 60 seconds with five built-in free public demo cameras before connecting your own hardware.</p>
 <blockquote>
 <p><strong>Pre-1.0.0:</strong> KeepPeek is pre-<code>1.0.0</code>, so the API and configuration can introduce breaking changes in minor releases. See <a href="./release-readiness.html">Release readiness and known limitations</a> before relying on a build.</p>
 </blockquote>
 <h2 id="product-tour"><a class="header" href="#product-tour">Product tour</a></h2>
-<p>Watch the full KeepPeek tour—from multi-camera live walls, one-click public RTSP demos, and 8x browser-side digital zoom to Events search, guest review links, Home Assistant, Apple HomeKit, external AI, and MCP. See <a href="./demo-videos.html">Demo videos</a> for all narrated chapter walkthroughs.</p>
+<p>Watch the full KeepPeek tour covering live walls, public RTSP demos, 8x digital zoom, Events search, and guest review links. It also includes Home Assistant, Apple HomeKit, external AI, and MCP. See <a href="./demo-videos.html">Demo videos</a> for all narrated walkthroughs.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/overview.desktop.keeppeek-tour.vtt" kind="captions" srclang="en" label="English">
@@ -214,20 +214,20 @@
 <tr><th>Area</th><th>What KeepPeek provides</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Camera ingest and controls</strong></td><td>Discover and connect Reolink (<code>reo-proto</code>), Dahua/EmpireTech (ONVIF/RTSP + HTTP CGI), TP-Link Tapo (Camera Account RTSP/ONVIF, Legacy HTTPS/KLAP, TCP <code>8800</code>, and H100/H200 hubs), Hikvision/Annke (SADP/ISAPI), generic ONVIF/RTSP (Retina), battery cameras via local FTP/SMTP push ingest, manual RTSP, or 1-click <strong>Free public demo cameras</strong>. Supports advertised PTZ and Administrator browser <strong>Talk</strong> on confirmed speakers.</td></tr>
+<tr><td><strong>Camera ingest and controls</strong></td><td>Connect Reolink (<code>reo-proto</code>), Dahua/EmpireTech (ONVIF/RTSP and HTTP CGI), TP-Link Tapo (RTSP/ONVIF, Legacy HTTPS/KLAP, TCP <code>8800</code>, and H100/H200 hubs), and Hikvision/Annke (SADP/ISAPI). Also connect generic ONVIF/RTSP (Retina), battery push ingest (FTP/SMTP), manual RTSP, or 1-click <strong>Free public demo cameras</strong>. Operate advertised PTZ and Administrator browser <strong>Talk</strong> on verified speakers.</td></tr>
 <tr><td><strong>Zero-re-encode MP4 recording</strong></td><td>Write camera-native H.264/H.265 video and supported audio directly to fragmented ISO MP4 segments across named storage volumes and an optional fourth-tier local archive.</td></tr>
-<tr><td><strong>Live and recorded WebRTC</strong></td><td>Serve multi-camera live walls, kiosk display, focused single-camera viewing, UTC day timelines, exact frame stepping, synchronized multi-camera comparison, bounded timelapse review, bounded MP4 clip exports, and isolated guest review links (<code>/share</code>).</td></tr>
-<tr><td><strong>Events and analytics</strong></td><td>Store camera-native events (Reolink, Hikvision/Annke ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo, ONVIF PullPoint, RTSP metadata), battery push clips/snapshots, and external WebRTC AI detections; search with boolean expressions and hybrid semantic ranking (<code>/events</code>) and inspect bounded temporal summaries (<code>/activity</code>).</td></tr>
-<tr><td><strong>Alerts and integrations</strong></td><td>Evaluate server-owned notification rules (browser alerts, Pushover, webhooks, and opt-in bounded Keeppeek Service mobile push signaling), forward normalized metadata over MQTT 5, export cameras directly to <strong>Apple HomeKit</strong> (pure-Rust HAP/Opus, zero FFmpeg), expose Prometheus <code>GET /metrics</code>, embed cameras directly via the <strong>Home Assistant</strong> card, and connect AI assistants over <strong>MCP</strong>.</td></tr>
-<tr><td><strong>Operations and health</strong></td><td>Track authoritative camera, stream, storage, and server health across the web UI, foreground terminal dashboard (TUI), and metrics; manage durable state in <code>config.toml</code> and <code>secrets.toml</code> with validated ZIP export/apply, crash-safe restore, supervised upgrades, and recording maintenance.</td></tr>
+<tr><td><strong>Live and recorded WebRTC</strong></td><td>Serve multi-camera live walls, kiosk display, focused single-camera viewing, and UTC day timelines. Support exact frame stepping, synchronized multi-camera comparison, bounded timelapse review, MP4 clip exports, and isolated <code>/share</code> guest links.</td></tr>
+<tr><td><strong>Events and analytics</strong></td><td>Store camera-native events (Reolink, Hikvision/Annke ISAPI, Dahua/EmpireTech HTTP CGI, TP-Link Tapo, ONVIF PullPoint, and RTSP metadata), battery push media, and external WebRTC AI detections. Search with boolean expressions and hybrid semantic ranking (<code>/events</code>). Inspect bounded temporal summaries on <code>/activity</code>.</td></tr>
+<tr><td><strong>Alerts and integrations</strong></td><td>Evaluate server-owned notification rules for browser alerts, Pushover, webhooks, and opt-in bounded Keeppeek Service mobile push signaling. Forward normalized metadata over MQTT 5 and expose Prometheus <code>GET /metrics</code>. Export cameras to <strong>Apple HomeKit</strong> (pure-Rust HAP/Opus, no FFmpeg), embed the <strong>Home Assistant</strong> card, and connect AI assistants over <strong>MCP</strong>.</td></tr>
+<tr><td><strong>Operations and health</strong></td><td>Track camera, stream, storage, and server health in the web UI, terminal dashboard (TUI), and Prometheus metrics. Manage durable state in <code>config.toml</code> and <code>secrets.toml</code> with ZIP export/apply, crash-safe restore, supervised upgrades, and recording maintenance.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="architecture-and-development-principles"><a class="header" href="#architecture-and-development-principles">Architecture and development principles</a></h2>
 <ul>
-<li><strong>Compact native server, browser-decoded UI:</strong> The server is written in Rust for memory-safe, predictable concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web interface relies on the browser and OS media stack for decoding (use <strong>Google Chrome</strong> with H.265 support enabled for H.265 cameras; see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a>).</li>
+<li><strong>Compact native server, browser-decoded UI:</strong> KeepPeek runs a native Rust server for concurrent media handling without bundling video codecs or a desktop browser runtime. The Svelte 5 web UI uses the browser and OS media stack to decode video. Use <strong>Google Chrome</strong> with H.265 hardware decoding enabled for H.265 cameras. See <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a>.</li>
 <li><strong>Modular analytics and transcoding:</strong> Recording and playback do not depend on object detection, external AI services, or transcoders. Optional inference services, transcoders, and automation bridges connect through the open MIT-licensed API while the recorder remains independent.</li>
-<li><strong>Human-directed, AI-assisted engineering:</strong> KeepPeek uses AI tools for implementation, validation, documentation, and review; people remain accountable for architecture, security, and release decisions.</li>
+<li><strong>Human-directed, AI-assisted engineering:</strong> KeepPeek uses AI tools for implementation, testing, documentation, and review. People remain accountable for architecture, security, and release decisions.</li>
 </ul>
 <h2 id="book-map"><a class="header" href="#book-map">Book map</a></h2>
 <div class="table-wrapper">
@@ -237,10 +237,10 @@
 </thead>
 <tbody>
 <tr><td><strong>Overview</strong></td><td><a href="./feature-guide.html">Feature guide and navigation</a></td><td>Map every route, Settings section, workflow, and unavailable control to its owning page.</td></tr>
-<tr><td><strong>Getting started</strong></td><td><a href="./get-started.html">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows; review browser H.265 setup; complete <code>/setup</code>; try Free public demo cameras; add your first camera.</td></tr>
+<tr><td><strong>Getting started</strong></td><td><a href="./get-started.html">Get started</a></td><td>Install on Linux/Docker, macOS, or Windows, set up browser H.265, complete <code>/setup</code>, try Free public demo cameras, and add a camera.</td></tr>
 <tr><td></td><td><a href="./authentication.html">Authentication and access control</a></td><td>Configure local trust, named credentials, OIDC, roles, camera grants, reverse proxies, and session revocation.</td></tr>
 <tr><td></td><td><a href="./demo-videos.html">Demo videos</a></td><td>Watch walkthroughs of KeepPeek’s core workflows.</td></tr>
-<tr><td><strong>Cameras</strong></td><td><a href="./camera-controls.html">Camera controls</a></td><td>Run discovery, catalog matching, Free public demo cameras, stream verification, PTZ, browser <strong>Talk</strong>, and profiles.</td></tr>
+<tr><td><strong>Cameras</strong></td><td><a href="./camera-controls.html">Camera controls</a></td><td>Run discovery, catalog matching, Free public demo cameras, stream tests, PTZ, browser <strong>Talk</strong>, and profiles.</td></tr>
 <tr><td></td><td><a href="./tapo.html">TP-Link Tapo cameras</a></td><td>Configure Tapo Camera Account RTSP/ONVIF, optional HTTPS/KLAP/8800 control, hub children, and TLS leaf pinning.</td></tr>
 <tr><td></td><td><a href="./battery-cameras-and-push-ingest.html">Battery cameras and push ingest</a></td><td>Set up sleeping battery/solar cameras with local FTP/SMTP push ingest, <code>sleep_when_idle</code>, and firewall rules.</td></tr>
 <tr><td></td><td><a href="./camera-health.html">Camera and stream health</a></td><td>Diagnose camera, stream, storage, and recorder states via web UI, TUI, and Prometheus <code>/metrics</code>.</td></tr>
@@ -260,16 +260,16 @@
 <tr><td></td><td><a href="./configuration-reference.html">Configuration reference</a></td><td>Look up every <code>config.toml</code> section, field, default, bound, ownership rule, and <code>{secret:KEY}</code> pattern.</td></tr>
 <tr><td></td><td><a href="./backup-and-restore.html">Backup and restore</a></td><td>Understand backup lifecycles, restart durability, crash-safe staged activation, rollback, and private-file rules.</td></tr>
 <tr><td></td><td><a href="./configuration-export-import.html">Export and import configuration</a></td><td>Export and apply two-file format-3 configuration ZIP bundles through Settings, <code>keeppeek config</code> CLI, or HTTP.</td></tr>
-<tr><td></td><td><a href="./upgrades-and-migrations.html">Upgrades and migrations</a></td><td>Perform manual or <code>keeppeek-supervisor</code> upgrades, rollbacks, startup migrations, and deliberate storage relocation.</td></tr>
+<tr><td></td><td><a href="./upgrades-and-migrations.html">Upgrades and migrations</a></td><td>Run manual or <code>keeppeek-supervisor</code> upgrades, rollbacks, startup migrations, and deliberate storage relocation.</td></tr>
 <tr><td></td><td><a href="./storage.html">Storage, buffering, and disk tradeoffs</a></td><td>Compare buffering profiles, GOP batching, RAM vs. disk-write tradeoffs, and global memory caps.</td></tr>
-<tr><td></td><td><a href="./recording-maintenance.html">Recording maintenance</a></td><td>Inspect integrity (<code>/recordings</code>), run confirmed deletions and reconciliation, and manage local archive retention.</td></tr>
+<tr><td></td><td><a href="./recording-maintenance.html">Recording maintenance</a></td><td>Inspect integrity (<code>/recordings</code>), run scoped deletions and reconciliation, and manage local archive retention.</td></tr>
 <tr><td></td><td><a href="./recording-archive-recovery.html">Recording archive recovery</a></td><td>Recover offline or incomplete recording archives, catalogs, state stores, HomeKit pairings, and guest share grants.</td></tr>
 <tr><td><strong>Understanding &amp; contributing</strong></td><td><a href="./how-it-works.html">How KeepPeek works</a></td><td>Trace runtime media/event paths, persistence boundaries, HTTP/WebRTC surfaces, and code entry points.</td></tr>
 <tr><td></td><td><a href="./users-and-design-choices.html">Users and design choices</a></td><td>Review target users, brand/protocol support policy, architecture trade-offs, and product non-goals.</td></tr>
-<tr><td></td><td><a href="./release-readiness.html">Release readiness and known limitations</a></td><td>Check pre-1.0.0 qualification criteria, supply-chain policy, soak checks, and known limitations.</td></tr>
+<tr><td></td><td><a href="./release-readiness.html">Release readiness and known limitations</a></td><td>Review pre-1.0.0 qualification criteria, supply-chain policy, soak tests, and known limitations.</td></tr>
 <tr><td></td><td><a href="./reporting-bugs.html">Reporting bugs</a></td><td>Capture logs (<code>/settings/logs</code>), diagnostics packages, bug-reporting grants, usage reporting, and issue evidence.</td></tr>
 <tr><td></td><td><a href="./open-source-and-licensing.html">Open source and licensing</a></td><td>Review third-party credits and the AGPL server vs. MIT API licensing split.</td></tr>
-<tr><td></td><td><a href="./contributing.html">Contributing</a></td><td>Follow repository checks, API contract rules, tooling policies, and pull request workflow.</td></tr>
+<tr><td></td><td><a href="./contributing.html">Contributing</a></td><td>Follow repository tests, API contract rules, tooling policies, and pull request workflow.</td></tr>
 </tbody>
 </table>
 </div>

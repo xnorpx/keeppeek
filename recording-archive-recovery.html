@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,9 +182,15 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="recording-archive-recovery"><a class="header" href="#recording-archive-recovery">Recording archive recovery</a></h1>
-<p>This chapter is the host-operator and <strong>Administrator</strong> runbook for backing up, rehearsing, restoring, and diagnosing KeepPeek’s complete recording archive (catalog, state databases, media roots, and configuration). KeepPeek provides <strong>no recording-archive importer, no database merge tool, and no automatic adoption of unknown MP4 files</strong>—a configuration ZIP restores settings and file-backed secrets only, and arbitrary live filesystem copies are not guaranteed recoverable.</p>
+<p>Host operators and <strong>Administrators</strong> use this runbook to back up, rehearse, restore, and diagnose KeepPeek’s complete recording archive (catalog, state databases, media roots, and configuration).</p>
+<p>KeepPeek has <strong>no recording-archive importer, no database merge tool, and no automatic adoption of unknown MP4 files</strong>. A configuration ZIP restores settings and file-backed secrets only. Live filesystem copies do not guarantee recoverability.</p>
 <h2 id="inventory-the-recovery-set"><a class="header" href="#inventory-the-recovery-set">Inventory the recovery set</a></h2>
-<p>Sign in as an Administrator, open <strong>Settings → Storage &amp; retention → Named storage volumes</strong> (and <strong>Local archive</strong> if enabled), and record every configured root, its stable ID, and the OS account that runs KeepPeek. Do not rely on default paths if Settings defines overrides, and never treat exported evidence clips as a recording archive backup.</p>
+<ol>
+<li>Sign in as an Administrator.</li>
+<li>Open <strong>Settings → Storage &amp; retention → Named storage volumes</strong> (and <strong>Local archive</strong> if enabled).</li>
+<li>Record every configured root, its stable ID, and the OS account running KeepPeek.</li>
+</ol>
+<p>Do not rely on default paths when Settings defines overrides. Never treat exported evidence clips as a recording archive backup.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -194,62 +200,72 @@
 <tr><td><code>config.toml</code> + sibling <code>secrets.toml</code></td><td>Config directory (<code>--config</code>)</td><td>Yes (<strong>plaintext secrets</strong>)</td><td>Cameras, policies, grants, dashboards, templates, <code>[runtime_profiles]</code>, <code>[storage.archive]</code>, settings-backed <code>state_store</code>.</td></tr>
 <tr><td>Recording catalog + SQLite sidecars (<code>-wal</code>, <code>-shm</code>)</td><td>Metadata volume (<code>catalog-&lt;uuid&gt;.db</code>) or legacy <code>recordings.db</code></td><td>No</td><td>Recording identities, owned paths, playback indexes, events, coverage/deletion ledger, maintenance intent. Copy as one stopped family.</td></tr>
 <tr><td>Runtime state store + sidecars</td><td>Long-term storage (<code>state-store.db</code>)</td><td>No (only <code>state_store</code> config entries)</td><td>Desired-state docs, leases, namespace/entry revisions, byte counters. Copy and restore as one unit.</td></tr>
-<tr><td>Guest review grant store + sidecars</td><td>Metadata volume (<code>guest-review/grants.db</code>)</td><td>No</td><td>Guest link verifiers, revocations, view/download counters. Follow <a href="#recover-guest-links">Recover guest links</a> when restoring historical images.</td></tr>
+<tr><td>Guest review grant store + sidecars</td><td>Metadata volume (<code>guest-review/grants.db</code>)</td><td>No</td><td>Guest link verifiers, revocations, view/download counters. Follow <a href="#recover-guest-links">Recover guest links</a> on historical restores.</td></tr>
 <tr><td>Cloud mobile push state + sidecars</td><td>Long-term storage (<code>cloud-notifications.db</code>)</td><td>No</td><td>Event aliases, pending/claimed intents, rolling rate windows, monotonic clock floor. Copy as one stopped family.</td></tr>
-<tr><td>Apple HomeKit pairing store + sidecars</td><td>Long-term storage (<code>homekit.db</code>, mode <code>0600</code>)</td><td>No (<code>[homekit]</code> config only)</td><td>Accessory identities, Ed25519 keys, setup codes, allocated ports, and paired controllers. Copy as one stopped family to preserve Apple Home pairings.</td></tr>
-<tr><td>Usage reporting state (optional)</td><td>Config directory (<code>.keeppeek-usage-reporting-state.json</code>)</td><td>No (<code>[usage_reporting]</code> config only)</td><td>Created only when opt-in usage reporting is enabled; holds pseudonymous installation ID, proof token, sequence, and pending deletions.</td></tr>
-<tr><td>Active &amp; archive media volume roots</td><td><code>storage/media</code> or configured named volumes</td><td>No</td><td>Copy the <strong>entire</strong> root (including hidden/staging and <code>.active</code> files), not just <code>*.mp4</code>.</td></tr>
-<tr><td>Fourth-tier local archive root (optional)</td><td><code>[storage.archive] root</code></td><td>No (<code>[storage.archive]</code> config only)</td><td>Verified replica files and private staging; preserve paired with catalog manifests and target bindings.</td></tr>
+<tr><td>Apple HomeKit pairing store + sidecars</td><td>Long-term storage (<code>homekit.db</code>, mode <code>0600</code>)</td><td>No (<code>[homekit]</code> config only)</td><td>Accessory identities, Ed25519 keys, setup codes, allocated ports, paired controllers. Copy as one stopped family to preserve Apple Home pairings.</td></tr>
+<tr><td>Usage reporting state (optional)</td><td>Config directory (<code>.keeppeek-usage-reporting-state.json</code>)</td><td>No (<code>[usage_reporting]</code> config only)</td><td>Exists only when opt-in usage reporting runs. Holds pseudonymous installation ID, proof token, sequence, and pending deletions.</td></tr>
+<tr><td>Active &amp; archive media volume roots</td><td><code>storage/media</code> or configured named volumes</td><td>No</td><td>Copy the <strong>entire</strong> root, including hidden/staging directories and <code>.active</code> files, not just <code>*.mp4</code>.</td></tr>
+<tr><td>Fourth-tier local archive root (optional)</td><td><code>[storage.archive] root</code></td><td>No (<code>[storage.archive]</code> config only)</td><td>Verified replica files and private staging. Preserve paired with catalog manifests and target bindings.</td></tr>
 <tr><td>Thumbnail volume roots</td><td><code>storage/images</code> or configured roots</td><td>No</td><td>Event-image bytes referenced by catalog.</td></tr>
 <tr><td>Export volume roots + export history</td><td><code>storage/exports</code> + metadata volume (<code>exports-&lt;uuid&gt;.json</code>)</td><td>No</td><td>Export artifacts (independent expiry) and durable export history.</td></tr>
 <tr><td>Host &amp; operational dependencies</td><td>Service unit/SCM, <code>KEEPPEEK_SECRET_*</code>, TLS certs, sibling <code>log-filter</code>, logs</td><td>No</td><td>Preserve separately in your protected operations store.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Copying maintenance private staging preserves forensic evidence, <strong>not</strong> permission to retry destructive work on another disk: filesystem device/inode identities can change across copies.</p>
+<p>Copying maintenance private staging preserves forensic evidence, <strong>not</strong> permission to retry destructive work on another disk. Filesystem device and inode identities can change across copies.</p>
 <h2 id="create-a-consistent-offline-copy"><a class="header" href="#create-a-consistent-offline-copy">Create a consistent offline copy</a></h2>
 <ol>
-<li>Finish pending configuration applies or storage moves, export a private <a href="./configuration-export-import.html">configuration ZIP</a>, and finish or cancel active exports/maintenance jobs (retaining reports for unresolved work; if preserving a failure state instead, keep unfinished journals and mark the copy as forensic, not a clean recovery point).</li>
-<li>Stop KeepPeek through its service manager and confirm process exit so no writer touches the files. Recording pauses during this window.</li>
-<li>Copy the config directory (including <code>.keeppeek-usage-reporting-state.json</code> if present) and every inventoried volume root while stopped, including all SQLite sidecar files (<code>-wal</code>, <code>-shm</code>) for the catalog, <code>state-store.db</code>, <code>guest-review/grants.db</code>, <code>cloud-notifications.db</code>, and <code>homekit.db</code>. Never delete sidecars to simplify copying.</li>
-<li>Preserve ownership and owner-only permissions, record the exact KeepPeek build and source paths, verify copy integrity off the source disk, then restart the source recorder and confirm new recordings finalize normally.</li>
+<li>Finish pending configuration applies and storage moves.</li>
+<li>Export a private <a href="./configuration-export-import.html">configuration ZIP</a>.</li>
+<li>Finish or cancel active exports and maintenance jobs, and save reports for unresolved work. To capture a failure state instead, keep unfinished journals and mark the copy as forensic rather than a clean recovery point.</li>
+<li>Stop KeepPeek through its service manager and check that the process exits. Recording pauses during this window.</li>
+<li>Copy the config directory (including <code>.keeppeek-usage-reporting-state.json</code> if present) and every inventoried volume root while stopped.</li>
+<li>Include all SQLite sidecar files (<code>-wal</code>, <code>-shm</code>) for the catalog, <code>state-store.db</code>, <code>guest-review/grants.db</code>, <code>cloud-notifications.db</code>, and <code>homekit.db</code>. Never delete sidecars to simplify copying.</li>
+<li>Preserve file ownership and owner-only permissions, and record the exact KeepPeek build and source paths.</li>
+<li>Check copy integrity off the source disk.</li>
+<li>Restart the source recorder and check that new recordings finalize normally.</li>
 </ol>
-<p>A live copy of a SQLite file alone can disagree with its WAL or MP4 files, and KeepPeek’s configuration export lock does <strong>not</strong> snapshot databases or media. If you rely on filesystem/storage snapshots instead of stopping the service, design and test a multi-volume consistent snapshot procedure across every writer.</p>
+<p>A live copy of a SQLite file alone can disagree with its WAL or MP4 files. KeepPeek’s configuration export lock does <strong>not</strong> snapshot databases or media. If you use storage snapshots instead of stopping the service, design and test a multi-volume consistent snapshot across every writer.</p>
 <h2 id="recover-guest-links"><a class="header" href="#recover-guest-links">Recover guest links</a></h2>
-<p>Guest link verifiers, revocations, and consumed view/download counters live in <code>guest-review/grants.db</code> on the metadata volume (<code>[sharing]</code> in <code>config.toml</code> holds sharing policy). Restart terminates active guest sessions and transfers.</p>
-<p>Restoring a historical metadata volume image can resurrect revoked grants or reset consumed counters. Always neutralize old guest grants before exposing a restored recorder:</p>
+<p>Guest link verifiers, revocations, and view/download counters live in <code>guest-review/grants.db</code> on the metadata volume. <code>[sharing]</code> in <code>config.toml</code> holds sharing policy. Restart ends active guest sessions and transfers.</p>
+<p>Restoring a historical metadata volume image can resurrect revoked grants or reset consumed counters. Neutralize old guest grants before exposing a restored recorder:</p>
 <ol>
 <li>Keep the original backup unchanged offline.</li>
-<li>Before starting the restored working copy, set <code>enabled = false</code> in <code>[sharing]</code> in <code>config.toml</code> and keep the public guest origin offline.</li>
-<li>Delete the entire <code>guest-review/</code> directory (including <code>grants.db</code> and all SQLite sidecars) from the <strong>working copy</strong> of the metadata volume. Startup initializes a fresh, empty guest store.</li>
-<li>Start KeepPeek in isolation, verify recovered recordings and exports, then re-enable <code>[sharing]</code> and confirm the Administrator’s all-creators guest-link list is empty before restoring public access.</li>
+<li>Before you start the working copy, set <code>enabled = false</code> in <code>[sharing]</code> in <code>config.toml</code> and keep the public guest origin offline.</li>
+<li>Delete the entire <code>guest-review/</code> directory (<code>grants.db</code> and all SQLite sidecars) from the <strong>working copy</strong> of the metadata volume. Startup creates an empty guest store.</li>
+<li>Start KeepPeek in isolation and check recovered recordings and exports.</li>
+<li>Enable <code>[sharing]</code> and check that the Administrator’s all-creators guest-link list is empty before restoring public access.</li>
 <li>Issue fresh guest links only for recordings and completed exports an Administrator still authorizes.</li>
 </ol>
 <h2 id="restore-the-runtime-state-store-before-accepting-watches"><a class="header" href="#restore-the-runtime-state-store-before-accepting-watches">Restore the runtime state store before accepting watches</a></h2>
-<p>Restore <code>state-store.db</code> and its SQLite sidecars together so namespace revisions, entry revisions, and byte counters return as one consistent unit <strong>before</strong> KeepPeek accepts watches. Restoring entries without their counters lets new writes reuse previously consumed revisions, breaking compare-and-set ordering. After restore, clients open fresh watches and reconcile snapshots against current <code>ServerCapabilities</code> (no resume token crosses a restore). Restore <code>cloud-notifications.db</code> and its sidecars as a matching stopped family when mobile push signaling is enabled.</p>
+<p>Restore <code>state-store.db</code> and its SQLite sidecars together <strong>before</strong> KeepPeek accepts watches. That keeps namespace revisions, entry revisions, and byte counters consistent. Restoring entries without counters lets new writes reuse old revisions and breaks compare-and-set ordering.</p>
+<p>After restore, clients open fresh watches and reconcile snapshots against current <code>ServerCapabilities</code>. No resume token crosses a restore. When mobile push signaling runs, restore <code>cloud-notifications.db</code> and its sidecars as a matching stopped family.</p>
 <h2 id="rehearse-recovery-on-an-isolated-host"><a class="header" href="#rehearse-recovery-on-an-isolated-host">Rehearse recovery on an isolated host</a></h2>
 <ol>
-<li>Leave the original backup read-only; restore a working copy onto an isolated host with matching KeepPeek version, compatible local filesystem (NTFS on Windows), sufficient capacity, and service-account permissions.</li>
-<li>Block outbound access to real cameras, notification providers, and MQTT brokers until intentionally tested—imported credentials and rules are live and a duplicate recorder can otherwise trigger duplicate alerts or device contention.</li>
-<li>Restore the catalog family, state databases, and all media/archive/thumbnail/export roots together at their <strong>original configured paths</strong> (do not start with missing archive mounts, and do not edit catalog SQL—use <a href="./upgrades-and-migrations.html#move-storage-deliberately">Move storage deliberately</a> for intentional relocation). Restore <code>config.toml</code>, <code>secrets.toml</code>, and <code>KEEPPEEK_SECRET_*</code> env vars separately.</li>
-<li>Start KeepPeek and inspect startup logs immediately; stop and preserve logs on any catalog, path, or migration error.</li>
-<li>Verify cameras and access grants, open a known older interval in Keep, check coverage and event thumbnails, play a finalized recording, and create a small evidence export whose downloaded MP4 decodes independently (for example with FFmpeg).</li>
-<li>Run <strong>Recording integrity</strong> (<code>/recordings</code>) and <strong>Recording maintenance → Reconciliation</strong> (<code>Inspect catalog</code>) to verify missing, unknown, interrupted, and protected items before touching old maintenance jobs.</li>
+<li>Leave the original backup read-only.</li>
+<li>Restore a working copy onto an isolated host with the matching KeepPeek version, compatible local filesystem (NTFS on Windows), enough capacity, and service-account permissions.</li>
+<li>Block outbound access to real cameras, notification providers, and MQTT brokers until you test them. Imported credentials and rules are live, so a duplicate recorder can trigger duplicate alerts or device contention.</li>
+<li>Restore the catalog family, state databases, and all media, archive, thumbnail, and export roots together at their <strong>original configured paths</strong>. Do not boot with missing archive mounts, and do not edit catalog SQL. Use <a href="./upgrades-and-migrations.html#move-storage-deliberately">Move storage deliberately</a> for intentional relocation.</li>
+<li>Restore <code>config.toml</code>, <code>secrets.toml</code>, and <code>KEEPPEEK_SECRET_*</code> environment variables separately.</li>
+<li>Start KeepPeek and inspect startup logs immediately. Stop and preserve logs on any catalog, path, or migration error.</li>
+<li>Check cameras and access grants, open a known older interval in Keep, and play a finalized recording.</li>
+<li>Check coverage and event thumbnails, then create a small evidence export and decode the downloaded MP4 independently (for example with FFmpeg).</li>
+<li>Open <strong>Recording integrity</strong> (<code>/recordings</code>) and run <strong>Recording maintenance → Reconciliation</strong> (<code>Inspect catalog</code>). Review missing, unknown, interrupted, and protected items before touching old maintenance jobs.</li>
 </ol>
-<p>Repeat these checks on production cutover and retain the old copy until acceptance passes.</p>
+<p>Repeat these steps on production cutover. Keep the old copy until acceptance passes.</p>
 <h2 id="understand-startup-recovery"><a class="header" href="#understand-startup-recovery">Understand startup recovery</a></h2>
-<p>Startup reconciles narrow interrupted states automatically; it is <strong>not</strong> a full media scan or substitute for a consistent backup.</p>
+<p>Startup reconciles narrow interrupted states automatically. It is <strong>not</strong> a full media scan or substitute for a consistent backup.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Area</th><th>Automatic startup behavior</th><th>Operator boundary</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Interrupted recording finalization</strong></td><td>Reconnects eligible catalog rows to finalized siblings; preserves all existing <code>.active</code> files untouched.</td><td>Inspect preserved <code>.active</code> files rather than deleting by extension.</td></tr>
-<tr><td><strong>Missing bound named/archive root</strong></td><td>Retains catalog ownership and marks the bound volume/target offline; <strong>never</strong> recreates a missing directory.</td><td>Restore the original root identity; an empty replacement directory is rejected.</td></tr>
-<tr><td><strong>Interrupted or missing exports</strong></td><td>Marks running exports and missing ready artifacts as <code>failed</code> (retryable); cleans partial artifacts only inside owned export storage.</td><td>Retry requires source recordings to still exist.</td></tr>
-<tr><td><strong>Missing event thumbnails</strong></td><td>Preserves catalog references and unindexed/temp images; quota cleanup removes only catalog-referenced images in the configured root.</td><td>Restore thumbnail volume root to recover missing JPEGs.</td></tr>
-<tr><td><strong>Interrupted maintenance jobs</strong></td><td>Runs a 2-second recovery pass that settles completion only when staging-directory identity and absence checks prove unlink finished; leaves other claims <code>Failed</code> and reserved.</td><td>Copied files may change filesystem IDs, causing restored checkpoints to refuse retry properly. See <a href="./recording-maintenance.html">Recording maintenance</a>.</td></tr>
+<tr><td><strong>Interrupted recording finalization</strong></td><td>Reconnects eligible catalog rows to finalized siblings. Keeps all existing <code>.active</code> files untouched.</td><td>Inspect preserved <code>.active</code> files instead of deleting by extension.</td></tr>
+<tr><td><strong>Missing bound named/archive root</strong></td><td>Keeps catalog ownership and marks the bound volume or target offline. <strong>Never</strong> recreates a missing directory.</td><td>Restore the original root identity. KeepPeek rejects an empty replacement directory.</td></tr>
+<tr><td><strong>Interrupted or missing exports</strong></td><td>Marks running exports and missing ready artifacts as <code>failed</code> (retryable). Cleans partial artifacts only inside owned export storage.</td><td>Retry requires surviving source recordings.</td></tr>
+<tr><td><strong>Missing event thumbnails</strong></td><td>Keeps catalog references and unindexed or temp images. Quota cleanup deletes only catalog-referenced images in the configured root.</td><td>Restore the thumbnail volume root to recover missing JPEGs.</td></tr>
+<tr><td><strong>Interrupted maintenance jobs</strong></td><td>Runs a 2-second recovery pass that settles completion only when staging-directory identity and absence prove unlink finished. Leaves other claims <code>Failed</code> and reserved.</td><td>Copied files can change filesystem IDs, causing restored checkpoints to refuse retry safely. See <a href="./recording-maintenance.html">Recording maintenance</a>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -260,21 +276,30 @@
 <tr><th>Symptom</th><th>Next action</th></tr>
 </thead>
 <tbody>
-<tr><td>Settings returned, recordings did not</td><td>Restore the catalog and media roots together; a configuration ZIP excludes both.</td></tr>
-<tr><td>Settings returned, generic runtime state did not</td><td>Restore <code>state-store.db</code> with its sidecars/counters, then have clients open fresh watches.</td></tr>
-<tr><td>Recordings appear missing after a path change</td><td>Verify mount availability, service-account permissions, effective paths, and original catalog paths before modifying files.</td></tr>
-<tr><td>MP4 files exist on disk but are absent in Keep</td><td>Run <strong>Inspect catalog</strong> in Reconciliation. Unknown files are never auto-adopted, and <strong>Rebuild index</strong> applies only to existing cataloged recordings.</td></tr>
-<tr><td>Cataloged recording has a valid MP4 but broken playback index</td><td>Use the previewed <strong>Rebuild index</strong> remedy if offered (rebuilds indexes without altering media bytes).</td></tr>
-<tr><td>Reconciliation reports container corruption</td><td>Preserve the original file and downloaded report; structural fMP4 checks are not a full decode or content checksum.</td></tr>
-<tr><td>Copied maintenance job refuses retry</td><td>Preserve the job report and checkpoint evidence; never delete private staging or clear catalog reservations manually.</td></tr>
-<tr><td>Old ready export is unavailable</td><td>Check export expiry and artifact presence; export metadata can outlive bytes, and retry needs surviving source recordings.</td></tr>
-<tr><td>Both configuration activation and rollback fail</td><td>Preserve the complete configuration directory (<code>.backups/restore-journal.json</code>, <code>.staged</code>, <code>.rollback</code>) and service logs before manual recovery.</td></tr>
+<tr><td>Settings returned, recordings did not</td><td>Restore the catalog and media roots together. A configuration ZIP excludes both.</td></tr>
+<tr><td>Settings returned, generic runtime state did not</td><td>Restore <code>state-store.db</code> with its sidecars and counters, then have clients open fresh watches.</td></tr>
+<tr><td>Recordings appear missing after a path change</td><td>Check mount availability, service-account permissions, effective paths, and original catalog paths before editing files.</td></tr>
+<tr><td>MP4 files exist on disk but are absent in Keep</td><td>Run <strong>Inspect catalog</strong> in Reconciliation. KeepPeek never adopts unknown files automatically, and <strong>Rebuild index</strong> covers only cataloged recordings.</td></tr>
+<tr><td>Cataloged recording has a valid MP4 but broken playback index</td><td>Use the previewed <strong>Rebuild index</strong> remedy if offered. It rebuilds indexes without changing media bytes.</td></tr>
+<tr><td>Reconciliation reports container corruption</td><td>Preserve the original file and downloaded report. Structural fMP4 checks are not a full decode or content checksum.</td></tr>
+<tr><td>Copied maintenance job refuses retry</td><td>Preserve the job report and checkpoint evidence. Never delete private staging or clear catalog reservations manually.</td></tr>
+<tr><td>Old ready export is unavailable</td><td>Check export expiry and artifact presence. Export metadata can outlive bytes, and retry needs surviving source recordings.</td></tr>
+<tr><td>Both configuration activation and rollback fail</td><td>Preserve the full config directory (<code>.backups/restore-journal.json</code>, <code>.staged</code>, <code>.rollback</code>) and service logs before manual recovery.</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>Hard prohibitions:</strong> Never delete unknown media, SQLite sidecars, restore journals, or private maintenance staging to clear an error. <strong>Retain tombstone</strong> records catalog cleanup of missing media—it does <strong>not</strong> recover bytes. Quarantine, arbitrary archive import, and automatic adoption of unknown files are unsupported.</p>
+<p><strong>Hard prohibitions:</strong> Never delete unknown media, SQLite sidecars, restore journals, or private maintenance staging to clear an error. <strong>Retain tombstone</strong> records catalog cleanup of missing media and does <strong>not</strong> recover bytes. KeepPeek does not support quarantine, arbitrary archive import, or automatic adoption of unknown files.</p>
 <h2 id="record-the-recovery-result"><a class="header" href="#record-the-recovery-result">Record the recovery result</a></h2>
-<p>Archive a recovery report capturing: exact KeepPeek build, OS/filesystem, source and destination layouts, backup timestamp, downtime window, commands run, verification checksums, tested pre- and post-backup recording intervals, interrupted-work tests, and any discrepancies. Representative recovery and sustained-operation evidence remains part of the <a href="./release-readiness.html">pre-1.0.0 qualification matrix</a>.</p>
+<p>Archive a recovery report with these details:</p>
+<ul>
+<li>Exact KeepPeek build, OS, and filesystem</li>
+<li>Source and destination layouts</li>
+<li>Backup timestamp and downtime window</li>
+<li>Commands run and verification checksums</li>
+<li>Tested pre-backup and post-backup recording intervals</li>
+<li>Interrupted-work test results and any discrepancies</li>
+</ul>
+<p>Representative recovery and sustained-operation evidence remains part of the <a href="./release-readiness.html">pre-1.0.0 qualification matrix</a>.</p>
 
                     </main>
 

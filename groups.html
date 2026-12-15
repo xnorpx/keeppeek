@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="groups-and-two-way-audio-current-status"><a class="header" href="#groups-and-two-way-audio-current-status">Groups and two-way audio: current status</a></h1>
-<p><strong>Live participant groups are not operational in the current KeepPeek server and browser runtime.</strong> This page records that unavailability boundary, distinguishes the three different uses of “group” across KeepPeek, and separates planned client-to-client participant groups from shipped camera talkback.</p>
+<p><strong>Live participant groups are not operational in the current KeepPeek server and browser runtime.</strong> KeepPeek uses “group” in three distinct places and separates planned participant groups from shipped camera talkback.</p>
 <h2 id="current-status"><a class="header" href="#current-status">Current status</a></h2>
 <div class="table-wrapper">
 <table>
@@ -190,14 +190,14 @@
 <tr><th>Surface / layer</th><th>Current state</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Settings</strong> (<code>/settings</code>)</td><td>No live participant group controls exist in <code>/settings</code> (the unbuilt <code>#groups</code> placeholder section was removed).</td></tr>
-<tr><td>Protobuf wire contract (<code>api/webrtc.proto</code>)</td><td>Reserves legacy <code>GroupCommand</code> tags (no active group command, capability, or state messages).</td></tr>
-<tr><td>Running server &amp; browser runtime</td><td>Does <strong>not</strong> handle participant groups; no group names, participant counts, join sessions, or recordings exist.</td></tr>
+<tr><td><strong>Settings</strong> (<code>/settings</code>)</td><td>No live participant group controls exist in <code>/settings</code>.</td></tr>
+<tr><td>Protobuf wire contract (<code>api/webrtc.proto</code>)</td><td>Reserves legacy <code>GroupCommand</code> tags with no active group command, capability, or state messages.</td></tr>
+<tr><td>Running server &amp; browser runtime</td><td>Does <strong>not</strong> handle participant groups. No group names, participant counts, join sessions, or recordings exist.</td></tr>
 <tr><td><code>config.toml</code></td><td>No <code>[groups]</code> section exists. Do not invent one or infer runtime support from generated types.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Consult the <a href="./configuration-reference.html">configuration reference</a> for all supported <code>config.toml</code> sections.</p>
+<p>See the <a href="./configuration-reference.html">configuration reference</a> for all supported <code>config.toml</code> sections.</p>
 <h2 id="three-different-uses-of-grouping"><a class="header" href="#three-different-uses-of-grouping">Three different uses of grouping</a></h2>
 <div class="table-wrapper">
 <table>
@@ -205,7 +205,7 @@
 <tr><th>Concept</th><th style="text-align: center">Shipped today</th><th>Purpose</th><th>What it does <strong>not</strong> grant</th></tr>
 </thead>
 <tbody>
-<tr><td>Camera group labels and access grants</td><td style="text-align: center">Yes</td><td>Organize cameras via TOML namespaces (e.g. <code>outdoor</code>) and scope <strong>User</strong> access</td><td>Membership in any voice, walkie-talkie, or conference session</td></tr>
+<tr><td>Camera group labels and access grants</td><td style="text-align: center">Yes</td><td>Organize cameras with TOML namespaces (such as <code>outdoor</code>) and scope <strong>User</strong> access</td><td>Membership in any voice, walkie-talkie, or conference session</td></tr>
 <tr><td>Saved dashboards and their audience</td><td style="text-align: center">Yes</td><td>Share a live-wall layout (<code>peek_layouts</code>) with selected viewers</td><td>Access to cameras outside the viewer’s own camera grants</td></tr>
 <tr><td>Live participant groups</td><td style="text-align: center">No</td><td>Planned named camera collections with optional live participant audio/video fanout</td><td>Any working walkie-talkie, conference, or group admin UI today</td></tr>
 </tbody>
@@ -213,7 +213,7 @@
 </div>
 <p>Use <a href="./authentication.html#camera-and-dashboard-access">Authentication and access control</a> for camera group grants and <a href="./live-wall.html">Live wall</a> for saved dashboards. Both work independently of live participant groups.</p>
 <h2 id="camera-talkback-vs-live-participant-groups"><a class="header" href="#camera-talkback-vs-live-participant-groups">Camera talkback vs live participant groups</a></h2>
-<p>Support for one does not imply support for the other:</p>
+<p>Support for camera talkback does not imply support for live participant groups:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -227,13 +227,7 @@
 </table>
 </div>
 <h2 id="planned-group-design-contract"><a class="header" href="#planned-group-design-contract">Planned group design contract</a></h2>
-<p>The <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/groups.md">group client scenarios</a> document the intended protocol contract for a future implementation:</p>
-<ul>
-<li><strong>Server-owned definitions:</strong> Named collections of static camera streams (never client publications), optional join password (never returned in list/state responses), and optional live audio/video capability. Group definitions are intentionally excluded from <code>ServerCapabilities</code>.</li>
-<li><strong>Full-duplex media without floor control:</strong> All joined participants could publish simultaneously with no moderator or speaking-turn arbitration; push-to-talk would only gate local client microphone capture while keeping the publication warm.</li>
-<li><strong>Per-participant virtual sources and recording:</strong> Each joined participant would receive a server-assigned virtual <code>source_id</code> with independent audio/video recording policy (<code>DISABLED</code>, <code>INHERIT</code>, <code>REQUIRED</code>, <code>PROHIBITED</code>) without altering static camera recording policies.</li>
-</ul>
-<p>These scenarios specify intended contract behavior only—they are not evidence that the server handler, client capture path, directory, or participant recording pipeline is implemented or qualified.</p>
+<p>See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/groups.md">group client scenarios (<code>docs/groups.md</code>)</a> for the planned protocol design covering server-owned group definitions, full-duplex media without floor control, and per-participant virtual sources. That document defines intended future behavior only and does not represent shipped runtime support.</p>
 
                     </main>
 

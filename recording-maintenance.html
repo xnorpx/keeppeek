@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,7 +182,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="recording-maintenance"><a class="header" href="#recording-maintenance">Recording maintenance</a></h1>
-<p>Prove that every camera is actually recording as configured on <code>/recordings</code>, permanently delete scoped recordings with typed confirmation on <code>/recordings/maintenance</code>, reconcile catalog drift, and manage fourth-tier local archive retention safely. Reading <code>/recordings</code> requires <strong>User</strong> access, while all deletion, reconciliation, and archive-retention mutations require <strong>Administrator</strong> access and the relevant server capability. Never delete recording files directly on disk or manually clear catalog rows or private staging directories to force progress.</p>
+<p>Use <code>/recordings</code> to prove every camera records as configured. Use <code>/recordings/maintenance</code> for permanent, typed-confirmation deletion, catalog reconciliation, and fourth-tier local archive retention.</p>
+<p>Reading <code>/recordings</code> requires <strong>User</strong> access. All deletion, reconciliation, and archive-retention mutations require <strong>Administrator</strong> access and the matching server capability. Never delete recording files directly on disk. Never clear catalog rows or private staging directories manually.</p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
 <p>Watch Administrator recording deletion preview, typed <code>DELETE N</code> confirmation, durable ledger execution, and bounded catalog reconciliation on <code>/recordings/maintenance</code>.</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.jpg" style="width: 100%; height: auto">
@@ -191,45 +192,56 @@
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/recordings.desktop.maintenance.mp4">Download the recording maintenance demo</a>.
 </video>
 <h2 id="recording-integrity-and-coverage-recordings"><a class="header" href="#recording-integrity-and-coverage-recordings">Recording integrity and coverage (<code>/recordings</code>)</a></h2>
-<p><strong>Recording integrity</strong> (<code>/recordings</code>, backed by WebRTC <code>RecordingCoverageCommand</code>) joins effective camera policy, live writer telemetry, keyframe-indexed finalized fragments, and the deletion ledger to prove whether requested streams are actually recording. It auto-refreshes every 30 seconds while visible and links Administrators directly to <strong>Maintenance</strong> (<code>/recordings/maintenance</code>) and <strong>Open Keep</strong> (<code>/keep</code>).</p>
+<p><strong>Recording integrity</strong> (<code>/recordings</code>, backed by WebRTC <code>RecordingCoverageCommand</code>) joins camera policy, live writer telemetry, finalized fragments, and the deletion ledger. It proves whether requested streams actually record. The view refreshes every 30 seconds while visible and links Administrators to <strong>Maintenance</strong> (<code>/recordings/maintenance</code>) and <strong>Open Keep</strong> (<code>/keep</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Element</th><th>Current contract &amp; bounds</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Fleet states</strong></td><td><code>healthy</code>, <code>degraded</code>, <code>paused_by_policy</code>, <code>not_configured</code> (shown only when nonzero), <code>unknown</code>. Policy-disabled streams do not generate unexpected gaps.</td></tr>
-<tr><td><strong>Playable coverage</strong></td><td>Counts only finalized, random-access fragments with indexed keyframes (merges gaps ≤1 ms). Ongoing trailing gaps keep <code>end_ms: null</code> (<code>observed_end_ms</code> marks snapshot time).</td></tr>
+<tr><td><strong>Fleet states</strong></td><td><code>healthy</code>, <code>degraded</code>, <code>paused_by_policy</code>, <code>not_configured</code> (shown only when nonzero), <code>unknown</code>. Policy-disabled streams produce no unexpected gaps.</td></tr>
+<tr><td><strong>Playable coverage</strong></td><td>Counts <strong>only</strong> finalized, random-access fragments with indexed keyframes (merges gaps ≤1 ms). Ongoing trailing gaps keep <code>end_ms: null</code> (<code>observed_end_ms</code> marks snapshot time).</td></tr>
 <tr><td><strong>Filters &amp; intervals</strong></td><td><code>24h</code>, <code>7d</code>, <code>30d</code> (API max 31 days), camera search (≤128 chars), state, stream (<code>main</code>/<code>sub</code>), group, and minimum camera gap (<code>≥1m</code> to <code>≥1h</code>).</td></tr>
-<tr><td><strong>Pagination &amp; detail bounds</strong></td><td>25 cameras/page (API 1–50), bound to <code>catalog_revision</code> with 15-minute <code>page_token</code> expiry (HTTP <code>409</code> resets pagination). Up to 256 exact recent ranges and 256 deletion intervals per stream (10,000-entry ledger); aggregated strips use 15m / 1h / 6h buckets with exact totals.</td></tr>
+<tr><td><strong>Pagination &amp; detail bounds</strong></td><td>25 cameras/page (API 1–50), bound to <code>catalog_revision</code> with 15-minute <code>page_token</code> expiry (HTTP <code>409</code> resets pagination). Up to 256 exact ranges and 256 deletion intervals per stream (10,000-entry ledger). Strips use 15m/1h/6h buckets with exact totals.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="./recording-and-evidence.html#local-fourth-tier-archive-archive">Recording and evidence</a> for fourth-tier archive setup and playback, and <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md">recording integrity guide</a> for Prometheus <code>/metrics</code>.</p>
+<p>See <a href="./recording-and-evidence.html#local-fourth-tier-archive-archive">Recording and evidence</a> for fourth-tier archive setup and playback. See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/recording-integrity.md">recording integrity guide</a> for Prometheus <code>/metrics</code>.</p>
 <h2 id="storage-safety-invariants"><a class="header" href="#storage-safety-invariants">Storage safety invariants</a></h2>
 <ul>
-<li><strong>Manual vs. automatic retention:</strong> Automatic retention runs separately from manual deletion. Active manual claims exclude their recordings from automatic retention and new playback/export resolution until they reach a terminal state.</li>
-<li><strong>Named storage volumes:</strong> Deletion follows each recording’s current catalog owner (including relocated recordings), requires the bound root to be online and writable, and blocks while readers or unfinished moves hold the object. Interrupted jobs retain capacity ownership until durable checkpoints finish.</li>
-<li><strong>Active files (<code>.active</code>):</strong> Startup preserves <code>.active</code> files and catalog rows in every root without assuming temporary names authorize deletion. Writers create <code>.active</code> files exclusively and fail rather than truncating or replacing an existing path.</li>
-<li><strong>No side-effect removals:</strong> Workflow bookmarks do <strong>not</strong> protect footage from deletion (only explicit retention pins created via <code>keeppeek.bookmarks.v1</code> / <strong>Pin recording</strong> keep overlapping finalized segments protected until unpinned), ready exports are <strong>not</strong> deleted when source recordings are removed, and unknown files are <strong>never</strong> automatically adopted or deleted.</li>
+<li><strong>Manual vs. automatic retention:</strong> Automatic retention runs separately from manual deletion. Active manual claims exclude recordings from automatic retention and new playback or export resolution until a terminal state.</li>
+<li><strong>Named storage volumes:</strong> Deletion follows each recording’s catalog owner, including relocated recordings. The bound root must stay online and writable. Deletion blocks while readers or unfinished moves hold the object, and interrupted jobs keep capacity ownership until checkpoints finish.</li>
+<li><strong>Active files (<code>.active</code>):</strong> Startup keeps <code>.active</code> files and catalog rows in every root intact. Writers create <code>.active</code> files exclusively and fail instead of truncating or replacing an existing path.</li>
+<li><strong>No side-effect deletions:</strong> Workflow bookmarks do <strong>not</strong> protect footage. Only explicit retention pins (<code>keeppeek.bookmarks.v1</code> / <strong>Pin recording</strong>) protect overlapping finalized segments until unpinned. Deleting source recordings never deletes ready exports, and KeepPeek never adopts or deletes unknown files automatically.</li>
 </ul>
 <h2 id="plan-then-confirm-recording-deletion-recordingsmaintenance"><a class="header" href="#plan-then-confirm-recording-deletion-recordingsmaintenance">Plan-then-confirm recording deletion (<code>/recordings/maintenance</code>)</a></h2>
-<p>Requires <strong>Administrator</strong> access and <code>keeppeek.recording-maintenance.v1</code> over WebRTC. Before deleting irreplaceable footage, retain and independently verify an evidence export or <a href="./recording-archive-recovery.html">archive recovery copy</a>.</p>
+<p>This workflow requires <strong>Administrator</strong> access and <code>keeppeek.recording-maintenance.v1</code> over WebRTC. Before deleting irreplaceable footage, retain an evidence export or <a href="./recording-archive-recovery.html">archive recovery copy</a> and test it independently.</p>
 <h3 id="deletion-runbook"><a class="header" href="#deletion-runbook">Deletion runbook</a></h3>
 <ol>
-<li>Open <strong>Recording integrity → Maintenance</strong> (<code>/recordings/maintenance</code>, <strong>Recordings</strong> tab), or choose <strong>Review deletion</strong> from Keep’s export-range view to carry the camera, stream, and UTC interval over (closing Keep also releases its playback cursor).</li>
-<li>Select <strong>Camera</strong>, <strong>Stream</strong> (<code>Sub</code> or <code>Main</code>), <strong>Reason</strong> (<strong>Operator cleanup</strong> or <strong>Privacy request</strong>), and half-open UTC <strong>Start (UTC)</strong> / <strong>End (UTC)</strong> bounds (<code>[start, end)</code>), then choose <strong>Preview deletion</strong>.</li>
-<li>Review every listed whole-recording boundary, total bytes, catalog revision, gaps, bookmarks, related exports, and stated consequences. Selections containing active, protected, retention-pending, unknown-end, or identity-unavailable recordings cannot be confirmed.</li>
-<li>Close competing playback and wait for active exports, type the exact prompt text (for example <code>DELETE 1</code>), and choose <strong>Delete permanently</strong>. Choose <strong>Keep recordings</strong> to dismiss without starting, or <strong>Cancel job</strong> to cancel prepared/queued admission.</li>
-<li>Track per-object outcomes; use <strong>Refresh job</strong> after disconnects, <strong>Retry failed objects</strong> for recoverable failures, and <strong>Download report</strong> to save a redacted JSON record (contains no confirmation nonce or host paths).</li>
+<li>Open <strong>Recording integrity → Maintenance</strong> (<code>/recordings/maintenance</code>, <strong>Recordings</strong> tab). You can also select <strong>Review deletion</strong> in Keep’s export-range view to pass the camera, stream, and UTC interval.</li>
+<li>If you came from Keep, close it to release its playback cursor.</li>
+<li>Select <strong>Camera</strong>, <strong>Stream</strong> (<code>Sub</code> or <code>Main</code>), <strong>Reason</strong> (<strong>Operator cleanup</strong> or <strong>Privacy request</strong>), and half-open <strong>Start (UTC)</strong> / <strong>End (UTC)</strong> bounds (<code>[start, end)</code>).</li>
+<li>Select <strong>Preview deletion</strong>.</li>
+<li>Review every whole-recording boundary, byte total, catalog revision, gap, bookmark, related export, and stated consequence. You cannot proceed if the selection includes active, protected, retention-pending, unknown-end, or identity-unavailable recordings.</li>
+<li>Close competing playback and wait for active exports to finish.</li>
+<li>Type the exact prompt text (for example <code>DELETE 1</code>) and select <strong>Delete permanently</strong>. Select <strong>Keep recordings</strong> to dismiss, or <strong>Cancel job</strong> to cancel prepared or queued work.</li>
+<li>Track per-object outcomes. Use <strong>Refresh job</strong> after disconnects, <strong>Retry failed objects</strong> for recoverable failures, and <strong>Download report</strong> for a redacted JSON record without nonces or host paths.</li>
 </ol>
-<p>A failed confirmation consumes its server nonce—choose <strong>Refresh preview</strong>, review the fresh snapshot, and re-enter the confirmation text. Losing Administrator access or the capability immediately discards the active review and any late preview responses.</p>
+<p>A failed confirmation consumes its server nonce. Select <strong>Refresh preview</strong>, review the new snapshot, and enter the prompt text again. Losing Administrator access or the capability immediately discards the active review and any late preview responses.</p>
 <h3 id="scope-durability-and-crash-recovery-contract"><a class="header" href="#scope-durability-and-crash-recovery-contract">Scope, durability, and crash-recovery contract</a></h3>
 <ul>
-<li><strong>Whole-object scope &amp; hard limits:</strong> Maintenance addresses stable source/stream/recording IDs only (never display names or caller paths) and selects every <strong>whole recording</strong> overlapping <code>[start, end)</code> without trimming boundary files. Limits: <strong>≤128 objects/plan</strong>, <strong>≤31-day range</strong>, <strong>≤4,096 catalog rows inspected</strong> (exceeding limits fails explicitly rather than returning partial scope), <strong>10-minute</strong> plan expiry (wall + monotonic; restart invalidates prepared plans), <strong>≤128 prepared plans</strong>, and <strong>≤256 confirmed/cancelled jobs</strong> (expired/terminal records older than 30 days may be pruned; unresolved claims are never evicted).</li>
-<li><strong>Identity binding &amp; concurrency:</strong> Preparation locks an opaque device/file fingerprint, catalog revision, requester identity, and hashed nonce. One deletion worker runs at a time, shares the configuration-update lock with restore/access/export retries, and rechecks session authorization before filesystem mutations. Confirmation is idempotent across lost replies and restarts.</li>
-<li><strong>Restart recovery:</strong> Startup runs a <strong>2-second bounded recovery pass</strong> before recording pipelines start. It settles catalog completion <strong>only</strong> when staging-directory filesystem identity and absence checks prove unlink already finished—it never moves or deletes present media. Abandoned <code>Working</code> items report <code>Failed</code> and retain reservations for authenticated <strong>Retry failed objects</strong> (available even on cancelled jobs). Cancelling interrupted work never releases a claim unless the original selected file is positively identified.</li>
-<li><strong>Audit evidence:</strong> Access audit links outcomes to the durable job ID; structured <code>recording_maintenance</code> logs record requester, scope, expanded bounds, reason, revision, counts, and outcome (<code>hold_override</code> is always <code>false</code>; paths, nonces, and raw failures are redacted).</li>
+<li><strong>Whole-object scope:</strong> Maintenance addresses stable source, stream, and recording IDs only (never display names or caller paths). It selects every <strong>whole recording</strong> overlapping <code>[start, end)</code> without trimming boundary files.</li>
+<li><strong>Hard limits:</strong>
+<ul>
+<li><strong>≤128 objects/plan</strong> and <strong>≤31-day range</strong></li>
+<li><strong>≤4,096 catalog rows inspected</strong> (exceeding limits fails explicitly instead of returning partial scope)</li>
+<li><strong>10-minute</strong> plan expiry across wall and monotonic clocks (restart invalidates prepared plans)</li>
+<li><strong>≤128 prepared plans</strong> and <strong>≤256 confirmed/cancelled jobs</strong>. KeepPeek may prune expired or terminal records older than 30 days and never evicts unresolved claims.</li>
+</ul>
+</li>
+<li><strong>Identity binding &amp; concurrency:</strong> Preparation locks an opaque device/file fingerprint, catalog revision, requester identity, and hashed nonce. One deletion worker runs at a time, shares the configuration-update lock with restore/access/export retries, and re-evaluates session authorization before filesystem mutations. Confirmation stays idempotent across lost replies and restarts.</li>
+<li><strong>Restart recovery:</strong> Startup runs a <strong>2-second bounded recovery pass</strong> before recording pipelines start. It settles catalog completion <strong>only</strong> when staging-directory identity and absence prove unlink finished. It never moves or deletes present media. Abandoned <code>Working</code> items report <code>Failed</code> and keep reservations for authenticated <strong>Retry failed objects</strong> (even on cancelled jobs). Cancelling interrupted work never releases a claim without positive identification of the original file.</li>
+<li><strong>Audit evidence:</strong> Access audit links outcomes to the durable job ID. Structured <code>recording_maintenance</code> logs record requester, scope, expanded bounds, reason, revision, counts, and outcome (<code>hold_override</code> is always <code>false</code>). KeepPeek redacts paths, nonces, and raw failures.</li>
 </ul>
 <div class="table-wrapper">
 <table>
@@ -237,52 +249,53 @@
 <tr><th>Job / object state</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Prepared</code></td><td>Short-lived preview awaiting confirmation; no recordings reserved.</td></tr>
-<tr><td><code>Expired</code></td><td>Plan timed out or catalog restarted; repeat <strong>Preview deletion</strong>.</td></tr>
-<tr><td><code>Queued</code></td><td>Confirmation and per-object ledger committed atomically; ready for execution.</td></tr>
+<tr><td><code>Prepared</code></td><td>Short-lived preview waiting for confirmation. No recordings reserved.</td></tr>
+<tr><td><code>Expired</code></td><td>Plan timed out or catalog restarted. Repeat <strong>Preview deletion</strong>.</td></tr>
+<tr><td><code>Queued</code></td><td>Confirmation and per-object ledger committed atomically. Ready for execution.</td></tr>
 <tr><td><code>Working</code></td><td>Live deletion worker owns the object.</td></tr>
-<tr><td><code>Staged</code></td><td>File moved into private maintenance staging with durable directory-identity checkpoint.</td></tr>
-<tr><td><code>Deleted</code></td><td>Unlink verified and catalog completion recorded (irreversible).</td></tr>
-<tr><td><code>Failed</code></td><td>Removal did not finish; claim retained for inspection or <strong>Retry failed objects</strong>.</td></tr>
-<tr><td><code>Cancelled</code></td><td>Unstarted objects will not execute; already-deleted objects stay deleted; failed/staged items remain inspectable/retryable.</td></tr>
+<tr><td><code>Staged</code></td><td>Worker moved the file into private maintenance staging with a durable directory-identity checkpoint.</td></tr>
+<tr><td><code>Deleted</code></td><td>Unlink succeeded and catalog recorded completion (irreversible).</td></tr>
+<tr><td><code>Failed</code></td><td>Deletion did not finish. Claim stays active for inspection or <strong>Retry failed objects</strong>.</td></tr>
+<tr><td><code>Cancelled</code></td><td>Unstarted objects do not run. Already-deleted objects stay deleted. Failed or staged items stay inspectable and retryable.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="administrator-confirmed-local-archive-retention"><a class="header" href="#administrator-confirmed-local-archive-retention">Administrator-confirmed local archive retention</a></h2>
-<p>Fourth-tier local archive copies (<strong>Settings → Storage &amp; retention → Local archive</strong>, requiring <code>keeppeek.local-archive-retention.v1</code>) protect the <strong>last verified copy</strong> during retention deletion. Setting <strong>Archive retention days</strong> (<code>retention_days</code>; blank = indefinite) makes verified replicas eligible for preview only—<strong>expiry alone never deletes any archive copy</strong>.</p>
+<p>Fourth-tier local archive copies (<strong>Settings → Storage &amp; retention → Local archive</strong>, requiring <code>keeppeek.local-archive-retention.v1</code>) protect the <strong>last verified copy</strong> during retention deletion. Setting <strong>Archive retention days</strong> (<code>retention_days</code>, blank for indefinite) makes verified replicas eligible for preview only. <strong>Expiry alone never deletes any archive copy.</strong></p>
 <h3 id="archive-deletion-runbook"><a class="header" href="#archive-deletion-runbook">Archive deletion runbook</a></h3>
 <ol>
 <li>Open <strong>Settings → Storage &amp; retention → Local archive</strong>.</li>
-<li>Choose <strong>Preview archive deletion</strong> on one ready job, or <strong>Preview expired archive copies</strong> to preview one page of up to <strong>16</strong> retention-eligible jobs.</li>
+<li>Select <strong>Preview archive deletion</strong> on one ready job, or <strong>Preview expired archive copies</strong> for one page of up to <strong>16</strong> eligible jobs.</li>
 <li>Review the target ID, object IDs, bytes, verification timestamp, and per-item eligibility (<code>Eligible for deletion</code>, <code>Within retention period</code>, <code>Restore the primary copy first</code>, <code>Verified primary unavailable</code>, <code>Preservation hold or maintenance</code>, <code>An active reader is using this object</code>, <code>Awaiting fresh verification</code>).</li>
-<li>Choose <strong>Confirm archive deletion</strong> to queue removal for <strong>only</strong> the eligible items on that page (each additional page requires its own preview and confirmation). Use <strong>Cancel queued archive deletion</strong> before execution starts if needed.</li>
+<li>Select <strong>Confirm archive deletion</strong> to queue <strong>only</strong> the eligible items on that page. Preview and confirm each additional page separately.</li>
+<li>Select <strong>Cancel queued archive deletion</strong> before execution starts if you need to stop the job.</li>
 </ol>
 <h3 id="last-verified-copy-protection-rules"><a class="header" href="#last-verified-copy-protection-rules">Last-verified-copy protection rules</a></h3>
 <ul>
-<li><strong>Two-copy verification &amp; durable staging:</strong> Before claiming a job, the worker verifies both complete copies within one <code>operation_timeout_secs</code>, then records retirement intent, quarantines the archive, records staging, and re-verifies both the staged archive and protected primary in the same turn before unlinking. Restart resumes from the last durable step.</li>
-<li><strong>Evicted primaries &amp; expired exports:</strong> Evicted recordings require a completed <strong>Restore primary</strong> before archive deletion is allowed. Expired exports whose primary was already retired retain their archive copy. Holds, active readers, changed media, or unavailable primary storage block removal (<code>archive_deletion_blocked</code>).</li>
-<li><strong>Staged restore fence:</strong> Archive deletion claims are refused while a pending configuration restore would replace the database or change/disable the active <code>[storage.archive]</code> target ID or root.</li>
-<li><strong>Permanent catalog exclusion:</strong> Once acknowledged, KeepPeek records the deletion in the catalog and permanently excludes that recording or export from automatic archiving and the manual copy picker while that catalog is in use.</li>
+<li><strong>Two-copy proof &amp; durable staging:</strong> Before claiming a job, the worker checks both complete copies within one <code>operation_timeout_secs</code>. It records retirement intent, quarantines the archive, and records staging. It then re-checks the staged archive and protected primary in the same turn before unlinking. Restart resumes from the last durable step.</li>
+<li><strong>Evicted primaries &amp; expired exports:</strong> Evicted recordings require a completed <strong>Restore primary</strong> before archive deletion. Expired exports with retired primaries keep their archive copy. Holds, active readers, changed media, or unavailable primary storage block deletion (<code>archive_deletion_blocked</code>).</li>
+<li><strong>Staged restore fence:</strong> KeepPeek refuses archive deletion while a pending restore would replace the database or change or disable the active <code>[storage.archive]</code> target ID or root.</li>
+<li><strong>Permanent catalog exclusion:</strong> After acknowledgement, KeepPeek records the deletion in the catalog. It permanently excludes that recording or export from automatic archiving and the manual copy picker while that catalog remains active.</li>
 </ul>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Server platform</th><th>Surviving-primary protection requirement before archive removal</th></tr>
+<tr><th>Server platform</th><th>Surviving-primary protection requirement before archive deletion</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Windows (NTFS)</strong></td><td>KeepPeek holds a writer-excluding read handle on the primary throughout archive removal.</td></tr>
-<tr><td><strong>Linux</strong></td><td>Primary <strong>must</strong> have both <code>fs-verity</code> and the immutable inode flag (<code>chattr +i</code>); ordinary mutable Linux primaries retain both copies (<code>archive_primary_write_protection_required</code>). After the job reaches <code>acknowledged</code>, a host admin may verify catalog identity/digest and clear the immutable flag with <code>chattr -i -- &lt;path&gt;</code> if moves or retention must resume (never while queued, claimed, or pending acknowledgement).</td></tr>
-<tr><td><strong>macOS &amp; other platforms</strong></td><td>Both copies are retained; archive removal does not proceed.</td></tr>
+<tr><td><strong>Windows (NTFS)</strong></td><td>KeepPeek holds a writer-excluding read handle on the primary throughout archive deletion.</td></tr>
+<tr><td><strong>Linux</strong></td><td>Primary <strong>must</strong> have <code>fs-verity</code> and <code>chattr +i</code>. Mutable primaries keep both copies (<code>archive_primary_write_protection_required</code>). After the job reaches <code>acknowledged</code>, a host admin may check catalog identity and digest, then run <code>chattr -i -- &lt;path&gt;</code> if moves or retention must resume. Never run it while queued, claimed, or pending acknowledgement.</td></tr>
+<tr><td><strong>macOS &amp; other platforms</strong></td><td>KeepPeek keeps both copies. Archive deletion does not proceed.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="catalog-reconciliation-recordingsmaintenance--reconciliation"><a class="header" href="#catalog-reconciliation-recordingsmaintenance--reconciliation">Catalog reconciliation (<code>/recordings/maintenance</code> → Reconciliation)</a></h2>
-<p>Choose <strong>Inspect catalog</strong> to run a bounded read-only inventory comparing the catalog against archive roots:</p>
+<p>Select <strong>Inspect catalog</strong> to run a bounded read-only inventory comparing the catalog against archive roots:</p>
 <ul>
-<li><strong>Scan bounds:</strong> Reads at most <strong>4,096 catalog rows</strong> and <strong>4,096 archive entries</strong>, returning at most <strong>128 findings</strong>. Incomplete reports explicitly disable all remedies. Reports belong to the requesting Administrator, expire after <strong>10 minutes</strong>, and at most <strong>16</strong> live in server memory.</li>
-<li><strong>Findings reported:</strong> Missing/unknown files, duplicate paths or catalog file identities, size/identity mismatch, rejected paths, temporary files, interrupted work, corrupt containers, and playback-index mismatch. Protected recordings are not mislabeled as interrupted; active recordings are never parsed.</li>
-<li><strong>Bounded fMP4 validation:</strong> Finalized cataloged files verify box boundaries, decode times, track IDs, sample extents, and decoder metadata up to <strong>4,096 fragments</strong>, <strong>8 MiB metadata</strong>, <strong>2 tracks</strong>, and <strong>65,536 samples/track fragment</strong>. This is a structural check, not a full media decode or content checksum.</li>
-<li><strong>Reports &amp; remedies:</strong> Filter by category and save evidence via <strong>Download reconciliation report</strong>. Mutating remedies share storage coordination with deletion/restore and require a fresh scan afterward. Quarantine, content-checksum comparison, and previewed temp-file deletion are not implemented.</li>
+<li><strong>Scan bounds:</strong> Reads at most <strong>4,096 catalog rows</strong> and <strong>4,096 archive entries</strong>, returning at most <strong>128 findings</strong>. Incomplete reports disable all remedies. Reports belong to the requesting Administrator and expire after <strong>10 minutes</strong>. The server keeps at most <strong>16</strong> in memory.</li>
+<li><strong>Findings reported:</strong> Missing or unknown files, duplicate paths or catalog file identities, size or identity mismatch, and rejected paths. Also reports temporary files, interrupted work, corrupt containers, and playback-index mismatch. KeepPeek never mislabels protected recordings as interrupted and never parses active recordings.</li>
+<li><strong>Bounded fMP4 inspection:</strong> KeepPeek checks box boundaries, decode times, track IDs, sample extents, and decoder metadata of finalized cataloged files. Limits are <strong>4,096 fragments</strong>, <strong>8 MiB metadata</strong>, <strong>2 tracks</strong>, and <strong>65,536 samples/track fragment</strong>. This structural inspection is not a full media decode or content checksum.</li>
+<li><strong>Reports &amp; remedies:</strong> Filter by category and save evidence with <strong>Download reconciliation report</strong>. Mutating remedies share storage coordination with deletion and restore and require a fresh scan afterward. Quarantine, content-checksum comparison, and previewed temp-file deletion do not exist.</li>
 </ul>
 <div class="table-wrapper">
 <table>
@@ -290,14 +303,14 @@
 <tr><th>Remedy</th><th>Eligible finding</th><th>Effect &amp; preconditions</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Acknowledge</strong></td><td>Any finding</td><td>Marks ignored in the in-memory report only; touches neither catalog nor disk.</td></tr>
-<tr><td><strong>Retain tombstone</strong></td><td>Missing, unprotected cataloged file</td><td>Rechecks absence and catalog revision, removes stale row/playback indexes, preserves deletion-coverage tombstone; deletes <strong>no</strong> disk bytes. Rejected if file reappears or catalog changed.</td></tr>
-<tr><td><strong>Rebuild index</strong></td><td>Existing unprotected cataloged file with valid fMP4 and index mismatch</td><td>Rechecks revision, index fingerprint, and file identity, then rebuilds fragment/keyframe indexes and coverage in one transaction; media bytes untouched. Unavailable for unknown files.</td></tr>
+<tr><td><strong>Acknowledge</strong></td><td>Any finding</td><td>Marks the finding ignored in the in-memory report only. Touches neither catalog nor disk.</td></tr>
+<tr><td><strong>Retain tombstone</strong></td><td>Missing, unprotected cataloged file</td><td>Re-evaluates absence and catalog revision, clears stale rows and playback indexes, and keeps a deletion-coverage tombstone. Deletes <strong>no</strong> disk bytes. Fails if the file reappears or catalog changes.</td></tr>
+<tr><td><strong>Rebuild index</strong></td><td>Existing unprotected cataloged file with valid fMP4 and index mismatch</td><td>Re-evaluates revision, index fingerprint, and file identity, then rebuilds fragment/keyframe indexes and coverage in one transaction. Leaves media bytes untouched. Unavailable for unknown files.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="preflight-statuses-and-filesystem-trust-boundaries"><a class="header" href="#preflight-statuses-and-filesystem-trust-boundaries">Preflight statuses and filesystem trust boundaries</a></h2>
-<p>Internal preflight checks run an actor-owned queued job by taking one catalog read transaction first, closing it, and performing at most <strong>128 filesystem checks</strong> under a shared <strong>2-second cooperative deadline</strong> (paths bounded to <strong>4,096 bytes</strong> and <strong>16 components</strong>; timeouts return no partial report, and malformed persisted fingerprints fail with redacted errors).</p>
+<p>Internal preflight runs an actor-owned queued job. It takes one catalog read transaction, closes it, and runs at most <strong>128 filesystem probes</strong> under a <strong>2-second cooperative deadline</strong>. Paths stay within <strong>4,096 bytes</strong> and <strong>16 components</strong>. Timeouts return no partial report, and malformed persisted fingerprints fail with redacted errors.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -306,7 +319,7 @@
 <tbody>
 <tr><td><code>Present</code></td><td>Preparation fingerprint, current catalog ID, observed file identity, and byte size all match (contents not hashed).</td></tr>
 <tr><td><code>IdentityChanged</code></td><td>Preparation fingerprint, current catalog ID, and observed file disagree.</td></tr>
-<tr><td><code>IdentityUnavailable</code></td><td>Missing preparation or catalog identity evidence (path/size alone never match).</td></tr>
+<tr><td><code>IdentityUnavailable</code></td><td>Missing preparation or catalog identity evidence (path and size alone never match).</td></tr>
 <tr><td><code>MissingFile</code> / <code>MissingCatalog</code></td><td>File absent at resolved path, or catalog row absent (disk state unknown).</td></tr>
 <tr><td><code>CatalogChanged</code></td><td>Source, stream, time bounds, or recorded byte count changed since preview.</td></tr>
 <tr><td><code>ActiveRecording</code> / <code>ProtectedRecording</code> / <code>CleanupPending</code></td><td>Catalog state blocks manual maintenance (reported before filesystem inspection).</td></tr>
@@ -317,12 +330,12 @@
 </div>
 <h3 id="what-filesystem-checks-proveand-remaining-pre-100-boundaries"><a class="header" href="#what-filesystem-checks-proveand-remaining-pre-100-boundaries">What filesystem checks prove—and remaining pre-1.0.0 boundaries</a></h3>
 <ul>
-<li><strong>Path &amp; handle safety:</strong> Inspection pins the archive root and traverses descendant directories without following links, rejecting hidden directories, traversal, alternate data streams, symlinks, nonregular files, and multi-hardlink files both before and on the opened non-writable handle (nonblocking open on Unix; attribute open on Windows; never reads media bytes or requests write/truncate access).</li>
-<li><strong>Staging &amp; OS guarantees:</strong> Deletion moves files into owner-only private staging, revalidates identity, and syncs directories before catalog completion. Unix enforces process-owned directories, atomic no-replace rename, and post-unlink inode link-count verification. Native Windows requires <strong>NTFS</strong> with persistent ACLs, checked directory flushes, and handle-based rename/disposition—<strong>ReFS</strong> (which needs 128-bit identity and a separate durability contract), FAT, and network shares are rejected before mutation.</li>
-<li><strong>Explicit limits:</strong> A <code>Present</code> preflight is never standalone permission to delete (filesystem checks are not atomic with catalog reads or unlinks, and file IDs can be reused after handle drop). Checks do <strong>not</strong> isolate maintenance from another process running under the same OS user or <code>root</code>; do not treat retries after external staging tampering as qualified recovery.</li>
-<li><strong>Qualification status:</strong> Implementation <a href="https://github.com/xnorpx/keeppeek/issues/133">issue #133</a> passed native Windows/macOS/Linux synthetic checks, while deployment-specific qualification remains open under <a href="https://github.com/xnorpx/keeppeek/issues/145">release gate #145</a> (adversarial replacement at mutation boundaries, full NTFS/Linux runtime and unsupported-FS coverage, cross-feature coordination/audit, crash recovery across all file/catalog/tombstone states, remaining reconciliation remedies, browser retry/revocation flows, and final-commit performance evidence).</li>
+<li><strong>Path &amp; handle safety:</strong> Inspection pins the archive root and walks descendant directories without following links. It rejects hidden directories, traversal, alternate data streams, symlinks, nonregular files, and multi-hardlink files before and on the opened non-writable handle. Unix uses a nonblocking open, and Windows opens by attribute only. Neither platform reads media bytes or requests write or truncate access.</li>
+<li><strong>Staging &amp; OS guarantees:</strong> Deletion moves files into owner-only private staging, re-evaluates identity, and syncs directories before catalog completion. Unix enforces process-owned directories, atomic no-replace rename, and post-unlink link-count proofs. Native Windows requires <strong>NTFS</strong> with persistent ACLs, flushed directories, and handle-based rename and disposition. KeepPeek rejects <strong>ReFS</strong> (needs 128-bit identity and a separate durability contract), FAT, and network shares before mutation.</li>
+<li><strong>Explicit limits:</strong> A <code>Present</code> preflight is never standalone permission to delete. Filesystem probes are not atomic with catalog reads or unlinks, and the OS can reuse file IDs after handle drop. Probes do <strong>not</strong> isolate maintenance from another process under the same OS user or <code>root</code>. Never treat retries after external staging tampering as qualified recovery.</li>
+<li><strong>Qualification status:</strong> Implementation <a href="https://github.com/xnorpx/keeppeek/issues/133">issue #133</a> passed native Windows, macOS, and Linux synthetic tests. Deployment-specific qualification stays open under <a href="https://github.com/xnorpx/keeppeek/issues/145">release gate #145</a>. Open items cover adversarial replacement at mutation boundaries, full NTFS/Linux runtime and unsupported-FS coverage, and cross-feature coordination and audit. They also cover crash recovery across file/catalog/tombstone states, remaining reconciliation remedies, browser retry/revocation flows, and final-commit performance evidence.</li>
 </ul>
-<p>See <a href="./recording-archive-recovery.html#diagnose-incomplete-recovery">Diagnose incomplete recovery</a> when troubleshooting missing bytes vs. catalog drift, <a href="./backup-and-restore.html">Backup and restore</a> before changing storage, and <a href="./release-readiness.html">Release readiness and known limitations</a>.</p>
+<p>See <a href="./recording-archive-recovery.html#diagnose-incomplete-recovery">Diagnose incomplete recovery</a> for missing bytes vs. catalog drift. See <a href="./backup-and-restore.html">Backup and restore</a> before storage edits, and <a href="./release-readiness.html">Release readiness and known limitations</a> for open gates.</p>
 
                     </main>
 

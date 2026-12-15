@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,8 +182,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="users-and-design-choices"><a class="header" href="#users-and-design-choices">Users and design choices</a></h1>
-<p>This page explains who KeepPeek is built for, how it decides which cameras and protocols to support, and the architectural trade-offs and non-goals behind the recorder. It records product rationale and intended boundaries; use the <a href="./feature-guide.html">feature guide</a> for current screen availability, <a href="./how-it-works.html">How KeepPeek works</a> for runtime behavior, and <a href="./release-readiness.html">release readiness</a> for pre-<code>1.0.0</code> boundaries and known limitations.</p>
-<p>KeepPeek is a local-first network video recorder and WebRTC media gateway with a deliberately narrow center: ingest camera media, record it reliably as standard MP4, serve live and recorded streams, and provide a stable boundary for camera-native or external events. Inference frameworks, models, accelerators, and licensing change much faster than a recorder should, so KeepPeek exposes an open protocol instead of forcing one AI stack into every installation.</p>
+<p>KeepPeek is a local-first network video recorder and WebRTC media gateway with a narrow core. It ingests camera media, writes standard MP4 recordings, serves live and recorded streams, and exposes a stable boundary for camera-native or external events.</p>
+<p>Inference frameworks, models, accelerators, and licenses change faster than a recorder should. KeepPeek therefore exposes an open protocol instead of forcing one AI stack into every deployment. See <a href="./feature-guide.html">Feature guide and navigation</a> for screen availability, <a href="./how-it-works.html">How KeepPeek works</a> for runtime behavior, and <a href="./release-readiness.html">Release readiness and known limitations</a> for pre-<code>1.0.0</code> boundaries.</p>
 <h2 id="target-users"><a class="header" href="#target-users">Target users</a></h2>
 <div class="table-wrapper">
 <table>
@@ -206,8 +206,8 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."><span class="img-wrapper"><img src="./images/users/software-consumer.svg" alt="A relaxed capybara using a simple KeepPeek live and recording interface."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Install KeepPeek, run guided camera setup with safe defaults, watch live/recorded footage in the Svelte web UI, and act on clear diagnoses rather than raw protocol errors.</li>
-<li><strong>Product implication:</strong> Optional architecture stays out of the way until needed; core recording works without a cloud account, AI subscription, or accelerator setup. Start with <a href="./get-started.html">Get started</a>, then verify <a href="./camera-health.html">camera health</a> and <a href="./recording-and-evidence.html">recording coverage</a>.</li>
+<li><strong>Workflow:</strong> Install KeepPeek and run guided camera setup with safe defaults. Watch live or recorded video in the Svelte web UI and act on clear diagnoses rather than raw protocol errors.</li>
+<li><strong>Product implication:</strong> Optional subsystems stay out of the way until needed. Core recording works without a cloud account, AI subscription, or accelerator setup. Start with <a href="./get-started.html">Get started</a>, then verify <a href="./camera-health.html">camera health</a> and <a href="./recording-and-evidence.html">recording coverage</a>.</li>
 </ul>
 <h3 id="small-business-security"><a class="header" href="#small-business-security">Small Business Security</a></h3>
 <blockquote>
@@ -215,8 +215,8 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/small-business-security.svg" alt="A fox monitoring a small business with a tailored security event dashboard."><span class="img-wrapper"><img src="./images/users/small-business-security.svg" alt="A fox monitoring a small business with a tailored security event dashboard."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Run KeepPeek for local recording and portable MP4 evidence, attach an external inference service tuned to business-specific objects, zones, and schedules over WebRTC, and route resulting events into timelines, notifications, MQTT, or webhooks.</li>
-<li><strong>Product implication:</strong> Custom business logic lives in an external protocol plugin rather than a private recorder fork, keeping camera credentials and storage ownership inside KeepPeek while recording stays independent of model changes. Need a tailored deployment or custom inference integration? Contact KeepPeek to discuss business-specific requirements.</li>
+<li><strong>Workflow:</strong> Run KeepPeek for local recording and portable MP4 evidence. Attach an external inference service tuned to business-specific objects, zones, and schedules over WebRTC. Route those events into timelines, notifications, MQTT, or webhooks.</li>
+<li><strong>Product implication:</strong> Custom logic lives in an external protocol plugin instead of a private recorder fork. KeepPeek keeps camera credentials and storage ownership, while recording stays independent of model changes. Contact KeepPeek to discuss a tailored deployment or custom inference integration.</li>
 </ul>
 <h3 id="open-source-enthusiast"><a class="header" href="#open-source-enthusiast">Open Source Enthusiast</a></h3>
 <blockquote>
@@ -224,8 +224,8 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/open-source-enthusiast.svg" alt="A crow assembling KeepPeek from reusable open protocol and software components."><span class="img-wrapper"><img src="./images/users/open-source-enthusiast.svg" alt="A crow assembling KeepPeek from reusable open protocol and software components."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Deploy KeepPeek alongside existing self-hosted software, inspect the wire contract and generated bindings, and attach or swap independent detectors, transcoders, forwarders, or viewers.</li>
-<li><strong>Product implication:</strong> The <a href="./open-source-and-licensing.html#licensing-model">licensing model</a> (AGPL server, MIT API) protects server improvements while letting external clients and services choose their own licenses and business models.</li>
+<li><strong>Workflow:</strong> Deploy KeepPeek alongside existing self-hosted software and inspect the wire contract and generated bindings. Attach or swap independent detectors, transcoders, forwarders, or viewers.</li>
+<li><strong>Product implication:</strong> The <a href="./open-source-and-licensing.html#licensing-model">licensing model</a> (AGPL server, MIT API) protects server improvements while letting external clients and services pick their own licenses and business models.</li>
 </ul>
 <h3 id="home-automation-enthusiast"><a class="header" href="#home-automation-enthusiast">Home Automation Enthusiast</a></h3>
 <blockquote>
@@ -233,8 +233,8 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/home-automation-enthusiast.svg" alt="A gecko connecting camera events to lights, MQTT, Home Assistant, and HAP."><span class="img-wrapper"><img src="./images/users/home-automation-enthusiast.svg" alt="A gecko connecting camera events to lights, MQTT, Home Assistant, and HAP."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Embed direct WebRTC views in Home Assistant, trigger automations from normalized MQTT events or webhooks, optionally expose cameras to Apple Home through KeepPeek’s built-in opt-in local HomeKit (HAP) export, and monitor health via Prometheus.</li>
-<li><strong>Product implication:</strong> KeepPeek maintains stable source IDs, normalized event semantics, direct browser media, and explicit integration boundaries without trying to replace an automation hub.</li>
+<li><strong>Workflow:</strong> Embed direct WebRTC views in Home Assistant and trigger automations from normalized MQTT events or webhooks. Optionally expose cameras to Apple Home via local HomeKit (HAP) export, and monitor health with Prometheus.</li>
+<li><strong>Product implication:</strong> KeepPeek maintains stable source IDs, normalized event semantics, direct browser media, and explicit integration boundaries without replacing an automation hub.</li>
 </ul>
 <h3 id="residential-sysadmin"><a class="header" href="#residential-sysadmin">Residential Sysadmin</a></h3>
 <blockquote>
@@ -242,8 +242,8 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/residential-sysadmin.svg" alt="An owl monitoring a home server and KeepPeek health dashboard."><span class="img-wrapper"><img src="./images/users/residential-sysadmin.svg" alt="An owl monitoring a home server and KeepPeek health dashboard."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Run one native service or container, validate every camera before trusting it, monitor explicit server/storage/stream/WebRTC health evidence and bounded logs, and separate transport failures from storage issues.</li>
-<li><strong>Product implication:</strong> KeepPeek exposes stable health reason codes, structured logs, Prometheus metrics, and validated configuration/backup workflows in a predictable Rust binary.</li>
+<li><strong>Workflow:</strong> Run one native service or container and verify every camera before trusting it. Monitor server, storage, stream, and WebRTC health evidence plus bounded logs to separate transport failures from storage issues.</li>
+<li><strong>Product implication:</strong> KeepPeek exposes stable health reason codes, structured logs, Prometheus metrics, and verified configuration and backup workflows in one predictable Rust binary.</li>
 </ul>
 <h3 id="residential-power-optimization-engineer"><a class="header" href="#residential-power-optimization-engineer">Residential Power Optimization Engineer</a></h3>
 <blockquote>
@@ -251,11 +251,11 @@
 </blockquote>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/users/residential-power-optimization-engineer.svg" alt="A beaver balancing camera recording, edge compute, and household power usage."><span class="img-wrapper"><img src="./images/users/residential-power-optimization-engineer.svg" alt="A beaver balancing camera recording, edge compute, and household power usage."></span></label></p>
 <ul>
-<li><strong>Workflow:</strong> Place KeepPeek near cameras and disks, record camera-native encoded streams without local inference overhead, and subscribe to WebRTC media from whichever host (GPU box, desktop, or repurposed edge device) should decode or analyze it.</li>
-<li><strong>Product implication:</strong> The core stays observable and lightweight, and its media boundary never assumes decoding or inference runs on the recording host.</li>
+<li><strong>Workflow:</strong> Place KeepPeek near cameras and disks and record camera-native encoded streams without local inference overhead. Subscribe to WebRTC media from whichever GPU box, desktop, or edge device should decode or analyze it.</li>
+<li><strong>Product implication:</strong> The core stays observable and lightweight. Its media boundary never assumes decoding or inference runs on the recording host.</li>
 </ul>
 <h2 id="cameras-brands-and-protocols"><a class="header" href="#cameras-brands-and-protocols">Cameras, brands, and protocols</a></h2>
-<p>Mixed-vendor fleets are normal in homes and small businesses. Compatibility is therefore defined by verified protocols and validated media—never by a brand logo alone. A discovered device is a candidate, not proof that authentication, streaming, controls, or events work.</p>
+<p>Mixed-vendor fleets are normal in homes and small businesses. KeepPeek defines compatibility through verified protocols and media, never by a brand logo alone. A discovered device is a candidate, not proof that authentication, streaming, controls, or events work.</p>
 <h3 id="brand-integration-paths"><a class="header" href="#brand-integration-paths">Brand integration paths</a></h3>
 <div class="table-wrapper">
 <table>
@@ -263,21 +263,21 @@
 <tr><th>Camera family</th><th>Integration path</th><th>Current meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Reolink</strong></td><td>Dedicated <code>reo-proto</code> backend for Baichuan over TCP or UDP, with ONVIF and RTSP fallback paths</td><td>First-class discovery, authentication, main/sub media, supported controls (including confirmed-speaker <strong>Talk</strong>), and native camera events</td></tr>
-<tr><td><strong>Dahua and compatible OEM/rebrand models</strong></td><td>ONVIF discovery and profile queries, RTSP media through Retina, and a plain-Rust Dahua HTTP CGI adapter for capabilities, controls, talkback, and events</td><td>Supported family (including verified EmpireTech models) covering H.264/H.265/AAC/G.711 media, CGI events, PTZ, and capability-gated talkback; each OEM model and firmware still requires validation; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a></td></tr>
-<tr><td><strong>TP-Link Tapo</strong></td><td>Dedicated plain-Rust <code>crates/tapo</code> protocol support (Legacy HTTPS <code>443</code>, KLAP v1/v2 <code>80</code>, TCP <code>8800</code> media/talkback/<code>sdvod</code>, H100/H200 hubs, dual-lens <code>stream6</code>/<code>stream7</code>, and TLS leaf pinning) paired with Camera Account ONVIF (<code>2020</code> PTZ/PullPoint) and Retina RTSP (<code>554</code>)</td><td>First-class local integration covering wired RTSP models (such as C121, C225, and C200) without cloud credentials plus optional <code>[cameras.&lt;id&gt;.tapo]</code> control, non-RTSP <code>tapo-8800</code> battery/hub streams, and capability-gated talkback; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo integration notes</a></td></tr>
-<tr><td><strong>Hikvision / Annke</strong></td><td>SADP discovery, ONVIF/RTSP media, and a plain-Rust ISAPI event worker</td><td>Native event support depends on model, firmware, channel mapping, and enabled device rules; see <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a></td></tr>
-<tr><td><strong>Other ONVIF cameras</strong></td><td>ONVIF discovery and device/profile queries, then RTSP media</td><td>Support depends on the device’s standards implementation and must be validated per model</td></tr>
-<tr><td><strong>Generic or unknown cameras</strong></td><td>Explicit main and/or sub RTSP URLs</td><td>Recording works without a recognized brand; discovery, controls, metadata, and native events may be unavailable</td></tr>
+<tr><td><strong>Reolink</strong></td><td>Dedicated <code>reo-proto</code> backend for Baichuan over TCP or UDP, with ONVIF and RTSP fallbacks</td><td>First-class discovery, authentication, main/sub media, supported controls (including verified-speaker <strong>Talk</strong>), and native camera events.</td></tr>
+<tr><td><strong>Dahua and compatible OEM/rebrand models</strong></td><td>ONVIF discovery and profiles, Retina RTSP media, and a plain-Rust Dahua HTTP CGI adapter for capabilities, controls, talkback, and events</td><td>Supports Dahua-family cameras (including verified EmpireTech models) with H.264/H.265/AAC/G.711 media, CGI events, PTZ, and capability-gated talkback. Verify each OEM model and firmware. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/dahua-cgi.md">Dahua HTTP CGI</a>.</td></tr>
+<tr><td><strong>TP-Link Tapo</strong></td><td>Plain-Rust <code>crates/tapo</code> (HTTPS <code>443</code>, KLAP v1/v2 <code>80</code>, TCP <code>8800</code> media/talkback/<code>sdvod</code>, H100/H200 hubs, <code>stream6</code>/<code>stream7</code>, TLS pinning), ONVIF <code>2020</code>, and Retina RTSP <code>554</code></td><td>First-class local support for wired RTSP models (C121, C225, C200) without cloud credentials, optional <code>[cameras.&lt;id&gt;.tapo]</code>, <code>tapo-8800</code> battery/hub streams, and talkback. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/tapo.md">TP-Link Tapo</a>.</td></tr>
+<tr><td><strong>Hikvision / Annke</strong></td><td>SADP discovery, ONVIF/RTSP media, and a plain-Rust ISAPI event worker</td><td>Native event support depends on model, firmware, channel mapping, and enabled device rules. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/hikvision-isapi.md">Hikvision ISAPI</a>.</td></tr>
+<tr><td><strong>Other ONVIF cameras</strong></td><td>ONVIF discovery and device/profile queries, then RTSP media</td><td>Support depends on the camera’s standards behavior. Verify each model individually.</td></tr>
+<tr><td><strong>Generic or unknown cameras</strong></td><td>Explicit main and/or sub RTSP URLs</td><td>Recording works without a recognized brand. Discovery, controls, metadata, and native events may be unavailable.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="pragmatic-support-tiers"><a class="header" href="#pragmatic-support-tiers">Pragmatic support tiers</a></h3>
-<p>KeepPeek deliberately targets strong support for a well-known subset rather than claiming universal compatibility across every cloud-only or non-standard camera. New vendor support is added from measured evidence and maintainable protocol paths, not one-off device hacks:</p>
+<p>KeepPeek targets deep support for a well-known set of protocols rather than claiming universal compatibility with every cloud-only or non-standard camera. Maintainers add new vendor support from measured evidence and maintainable protocol paths, not one-off hacks:</p>
 <ol>
-<li><strong>Supported vendor and model:</strong> Documented firmware and config pass discovery/manual setup, authentication, main/sub streaming, keyframe detection, finalized MP4 recording, and independent playback validation.</li>
-<li><strong>Protocol-compatible camera:</strong> Exposes usable ONVIF/RTSP behavior, but the exact model has not yet earned a maintained compatibility claim.</li>
-<li><strong>Manual RTSP camera:</strong> Records a validated explicit stream URL even when discovery, controls, metadata, and native events are absent.</li>
+<li><strong>Supported vendor and model:</strong> Documented firmware and config pass discovery or manual setup, authentication, main/sub streaming, keyframe detection, finalized MP4 recording, and independent playback verification.</li>
+<li><strong>Protocol-compatible camera:</strong> Exposes usable ONVIF/RTSP behavior, but the exact model has no maintained compatibility claim yet.</li>
+<li><strong>Manual RTSP camera:</strong> Records a verified explicit stream URL even without discovery, controls, metadata, or native events.</li>
 </ol>
 <h3 id="protocol-responsibilities-and-media-policy"><a class="header" href="#protocol-responsibilities-and-media-policy">Protocol responsibilities and media policy</a></h3>
 <div class="table-wrapper">
@@ -290,22 +290,28 @@
 <tr><td><strong>Device queries and control</strong></td><td>ONVIF SOAP plus supported Reolink HTTP/Baichuan, Hikvision ISAPI, Dahua HTTP CGI, and Tapo HTTPS/KLAP/8800 commands</td><td>Read device info, profiles, capabilities, imaging state, PTZ, and supported speaker talkback</td></tr>
 <tr><td><strong>Generic media ingest</strong></td><td>RTSP/RTP through Retina (TCP or UDP)</td><td>Receive standards-based media, including explicit main/sub URLs</td></tr>
 <tr><td><strong>Reolink / Tapo media ingest</strong></td><td>Baichuan through <code>reo-proto</code> (TCP or UDP) and Tapo TCP <code>8800</code> (<code>tapo-8800</code>)</td><td>Receive complete Reolink or non-RTSP Tapo battery/hub video and audio frames without RTSP</td></tr>
-<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, Dahua HTTP CGI, Tapo (<code>searchDetectionList</code> / UDP <code>20005</code>), ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored/live events using explicit event evidence</td></tr>
-<tr><td><strong>Viewer and service delivery</strong></td><td>WebRTC (RTP/UDP + SCTP data channels)</td><td>Deliver live/recorded media, protobuf control, and events without exposing camera credentials</td></tr>
+<tr><td><strong>Native camera events</strong></td><td>Reolink Baichuan, Hikvision/Annke ISAPI, Dahua HTTP CGI, Tapo (<code>searchDetectionList</code> / UDP <code>20005</code>), ONVIF PullPoint, and RTSP metadata</td><td>Normalize camera alarms into stored and live events using explicit event evidence</td></tr>
+<tr><td><strong>Viewer and service delivery</strong></td><td>WebRTC (RTP/UDP + SCTP data channels)</td><td>Deliver live and recorded media, protobuf control, and events without camera credentials</td></tr>
 </tbody>
 </table>
 </div>
-<p>KeepPeek accepts H.264 and H.265 video plus AAC, G.711 A-law, G.711 mu-law, and ADPCM audio, recording camera-native main and sub streams without re-encoding. Automatic backend selection picks <code>reo-proto</code> for Reolink and Retina otherwise; TCP is the conservative default, UDP remains available when validated, and explicit RTSP URLs override ONVIF-discovered URLs. Camera setup verifies credentials, incoming keyframes, finalized MP4 output, and independent decode before recommending a live configuration.</p>
+<p>KeepPeek accepts H.264 and H.265 video plus AAC, G.711 A-law, G.711 mu-law, and ADPCM audio. It records camera-native main and sub streams without re-encoding. Automatic backend selection picks <code>reo-proto</code> for Reolink and Retina otherwise. TCP is the default, UDP works when verified, and explicit RTSP URLs override ONVIF-discovered URLs. Camera setup verifies credentials, keyframes, finalized MP4 output, and independent decode before recommending a live config.</p>
 <h2 id="key-design-choices"><a class="header" href="#key-design-choices">Key design choices</a></h2>
 <h3 id="keep-inference-outside-the-server"><a class="header" href="#keep-inference-outside-the-server">Keep inference outside the server</a></h3>
-<p>KeepPeek does not bundle object detection, face recognition, license-plate recognition, or model management. Installations choose independently among three modes: <strong>recording only</strong> (no analytics), <strong>camera-native analytics</strong> (device alarms stored alongside media), or <strong>external analytics</strong> (separate service subscribing over WebRTC and publishing normalized events). The repository’s <a href="https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service">Python object-detection example</a> demonstrates the external path using <code>aiortc</code> and a user-installed FFmpeg binary as a CI reference, not a supported detector product.</p>
+<p>KeepPeek does not bundle object detection, face recognition, license-plate recognition, or model management. Each deployment picks one of three independent modes:</p>
+<ul>
+<li><strong>Recording only:</strong> No analytics.</li>
+<li><strong>Camera-native analytics:</strong> Device alarms stored alongside media.</li>
+<li><strong>External analytics:</strong> A separate service subscribes over WebRTC and publishes normalized events.</li>
+</ul>
+<p>The repository’s <a href="https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service">Python object-detection example</a> demonstrates the external path with <code>aiortc</code> and a host-installed FFmpeg binary as a CI reference, not a supported detector product.</p>
 <p>KeepPeek forwards <strong>encoded streams rather than per-frame inference JPEGs</strong>:</p>
 <pre><code class="language-text">Snapshot polling (rejected):  camera -&gt; KeepPeek decode -&gt; JPEG encode -&gt; HTTP upload -&gt; detector decode -&gt; model
 KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; detector decode &amp; sample -&gt; model
 </code></pre>
-<p>Avoided snapshot polling removes video decoding, pixel conversion, JPEG allocation, and repeated decode/encode hops from the core recorder. External detectors keep one hardware-appropriate decoder beside the model, choose their own sampling rate, and drop stale frames. JPEG remains useful strictly as bounded post-inference event evidence attached to a durable event.</p>
+<p>Skipping snapshot polling removes video decoding, pixel conversion, JPEG allocation, and extra decode/encode hops from the core recorder. External detectors keep one hardware-appropriate decoder beside the model, choose their own sampling rate, and drop stale frames. JPEG remains strictly post-inference evidence attached to a durable event.</p>
 <h3 id="keep-recording-and-media-routing-at-the-center"><a class="header" href="#keep-recording-and-media-routing-at-the-center">Keep recording and media routing at the center</a></h3>
-<p>KeepPeek owns the slow-changing, durable responsibilities: ingest, MP4 recording, stable source identities, timelines, health evidence, authorization, and event validation. External inference and transcoding services consume media through the gateway rather than opening camera sessions or touching SQLite or recording directories directly, ensuring recording continues even if optional services stall or go offline.</p>
+<p>KeepPeek owns slow-changing, durable responsibilities: ingest, MP4 recording, stable source identities, timelines, health evidence, authorization, and event enforcement. External inference and transcoding services consume media through the gateway instead of opening camera sessions or reading SQLite and recording directories directly. Recording continues even when optional services stall or go offline.</p>
 <h3 id="use-webrtc-as-the-client-and-service-gateway"><a class="header" href="#use-webrtc-as-the-client-and-service-gateway">Use WebRTC as the client and service gateway</a></h3>
 <pre class="mermaid">flowchart LR
   C1[Supported camera] --&gt;|Encoded stream| K[KeepPeek&lt;br/&gt;Record, route, validate]
@@ -317,7 +323,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
   K --&gt;|Normalized events| A[Home automation]
 </pre>
 
-<p>WebRTC is the downstream gateway protocol, not a requirement imposed on cameras. It is built into browsers and has interoperable libraries across major service languages—Rust (<a href="https://github.com/algesten/str0m">str0m</a>, used by KeepPeek), Python (<a href="https://github.com/aiortc/aiortc">aiortc</a>), C++ (<a href="https://webrtc.googlesource.com/src/">libwebrtc</a>), and Node/TypeScript (<a href="https://github.com/shinyoshiaki/werift-webrtc">werift</a>)—so clients and detectors can pick the stack and hardware (server, GPU host, or repurposed mobile/edge device) that fits them without ever receiving camera credentials. Inside one session, <strong>RTP over UDP</strong> carries low-latency media while <strong>SCTP data channels</strong> carry ordered protobuf control and binary payloads.</p>
+<p>WebRTC is the downstream gateway protocol, not a camera requirement. Browsers support WebRTC natively, and major service languages offer interoperable libraries: Rust (<a href="https://github.com/algesten/str0m">str0m</a>, used by KeepPeek), Python (<a href="https://github.com/aiortc/aiortc">aiortc</a>), C++ (<a href="https://webrtc.googlesource.com/src/">libwebrtc</a>), and Node/TypeScript (<a href="https://github.com/shinyoshiaki/werift-webrtc">werift</a>). Clients and detectors pick their own stack and host (server, GPU box, or edge device) without receiving camera credentials. Inside one session, <strong>RTP over UDP</strong> carries low-latency media while <strong>SCTP data channels</strong> carry ordered protobuf control and binary payloads.</p>
 <h3 id="fit-into-home-automation-instead-of-replacing-it"><a class="header" href="#fit-into-home-automation-instead-of-replacing-it">Fit into home automation instead of replacing it</a></h3>
 <div class="table-wrapper">
 <table>
@@ -325,25 +331,25 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Integration</th><th>Connection boundary</th><th>Status and role</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Home Assistant</strong></td><td>Lovelace card connects the browser directly to KeepPeek over WebRTC</td><td><strong>Shipped card</strong> for live cameras without proxying video through Home Assistant; optional entity integration remains separate</td></tr>
-<tr><td><strong>MQTT</strong></td><td>Built-in metadata-only MQTT 5 event forwarder configured in <strong>Settings → Integrations</strong></td><td><strong>Shipped</strong>; publishes normalized JSON event metadata and attachment descriptors (never image bytes) to an existing broker without decoding video</td></tr>
-<tr><td><strong>Prometheus</strong></td><td>Monitoring stack scrapes <code>GET /metrics</code></td><td><strong>Shipped</strong>; exposes server, storage, camera, stream, recording, and WebRTC telemetry</td></tr>
-<tr><td><strong>HomeKit (HAP)</strong></td><td>Built-in opt-in local HAP IP camera accessories in <strong>Settings → Integrations</strong></td><td><strong>Shipped</strong>; pure-Rust <code>crates/hap-video</code> + zero-FFmpeg audio pipeline (<code>aac-lc</code>, <code>g711</code>, <code>opus-rs</code>, <code>rubato</code>); no cloud relay</td></tr>
+<tr><td><strong>Home Assistant</strong></td><td>Lovelace card connects the browser directly to KeepPeek over WebRTC</td><td><strong>Shipped card</strong> for live cameras without proxying video through Home Assistant. Optional entity integration stays separate.</td></tr>
+<tr><td><strong>MQTT</strong></td><td>Built-in metadata-only MQTT 5 event forwarder configured in <strong>Settings → Integrations</strong></td><td><strong>Shipped.</strong> Publishes normalized JSON event metadata and attachment descriptors (never image bytes) to an existing broker without decoding.</td></tr>
+<tr><td><strong>Prometheus</strong></td><td>Monitoring stack scrapes <code>GET /metrics</code></td><td><strong>Shipped.</strong> Exposes server, storage, camera, stream, recording, and WebRTC telemetry.</td></tr>
+<tr><td><strong>HomeKit (HAP)</strong></td><td>Built-in opt-in local HAP IP camera accessories in <strong>Settings → Integrations</strong></td><td><strong>Shipped.</strong> Uses pure-Rust <code>crates/hap-video</code> and zero-FFmpeg audio (<code>aac-lc</code>, <code>g711</code>, <code>opus-rs</code>, <code>rubato</code>) with no cloud relay.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="store-recordings-as-standard-mp4"><a class="header" href="#store-recordings-as-standard-mp4">Store recordings as standard MP4</a></h3>
-<p>Recordings use fragmented ISO MP4 (<code>.mp4.active</code> while recording, finalized to <code>.mp4</code> without remuxing). Initialization metadata followed by keyframe-aligned fragments allows safe flushing, exact byte-range timeline seeks, and direct playback or inspection in VLC, FFmpeg, and <code>ffprobe</code> without KeepPeek installed. The SQLite catalog indexes metadata and fragments for fast lookup, while encoded footage stays in ordinary files on disk. MP4 is a container, not a codec: playing an H.265 <code>.mp4</code> still requires an H.265-capable player.</p>
-<h3 id="keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed"><a class="header" href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">Keep video transcoding out of core; use pure-Rust audio transcoding only where needed</a></h3>
+<p>Recordings use fragmented ISO MP4 (<code>.mp4.active</code> while recording, finalized to <code>.mp4</code> without remuxing). Initialization metadata followed by keyframe-aligned fragments allows safe flushing, exact byte-range timeline seeks, and direct playback in VLC, FFmpeg, and <code>ffprobe</code> without KeepPeek installed. The SQLite catalog indexes metadata and fragments for fast lookup while encoded footage stays in ordinary disk files. MP4 is a container, not a codec: playing an H.265 <code>.mp4</code> still needs an H.265-capable player.</p>
+<h3 id="keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed"><a class="header" href="#keep-video-transcoding-out-of-core-use-pure-rust-audio-transcoding-only-where-needed">Keep video transcoding out of core: use pure-Rust audio transcoding only where needed</a></h3>
 <p>KeepPeek never bundles FFmpeg or video encoders/decoders in its live-streaming or recording paths:</p>
 <ul>
-<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder configuration, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent/licensing entanglement, large native C attack surfaces, and unnecessary CPU/memory overhead. On desktop and mobile, the Svelte UI queries browser/OS codec support and selects a compatible stream—for H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS; see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux setup). Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an independent external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>) that publishes a derived variant through the gateway. Optional silent MP4 timelapse export remains capability-gated on a host-installed external <code>ffmpeg</code> binary outside the live/recording path.</li>
-<li><strong>Recordings (never re-encoded):</strong> Fragmented ISO MP4 recordings store the camera’s original encoded video and audio tracks untouched.</li>
-<li><strong>Audio (zero-FFmpeg pure-Rust pipeline):</strong> Because Apple HomeKit requires <strong>Opus</strong> (or AAC-ELD) and browsers cannot receive AAC over WebRTC RTP directly, KeepPeek ships a self-contained, <code>#![forbid(unsafe_code)]</code> pure-Rust audio pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) with no FFmpeg or C codec dependencies:
+<li><strong>Video (passthrough only):</strong> KeepPeek parses H.264/H.265 framing, decoder metadata, and keyframes without decoding or re-encoding video. Excluding video codec packs avoids patent issues, large native C attack surfaces, and unnecessary CPU and memory overhead. The Svelte UI queries browser codec support and picks a compatible stream. For H.265 cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS, see <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for Windows and Linux). Keep an H.264 substream for universal playback and legacy HomeKit live view, or attach an external transcoding service (<a href="https://github.com/xnorpx/keeppeek/blob/main/docs/transcoding.md"><code>docs/transcoding.md</code></a>). Optional silent MP4 timelapse export stays capability-gated on a host-installed <code>ffmpeg</code> binary outside the live and recording paths.</li>
+<li><strong>Recordings (never re-encoded):</strong> Fragmented ISO MP4 recordings keep the camera’s original encoded video and audio tracks untouched.</li>
+<li><strong>Audio (zero-FFmpeg pure-Rust pipeline):</strong> Apple HomeKit needs <strong>Opus</strong> (or AAC-ELD), and browsers cannot play AAC directly over WebRTC RTP. KeepPeek therefore ships a <code>#![forbid(unsafe_code)]</code> pure-Rust audio pipeline (<code>crates/aac-lc</code>, <code>crates/g711</code>, <code>crates/opus-rs</code>, and <code>crates/audio-transcode</code>) with no FFmpeg or C dependencies:
 <ul>
 <li><strong>G.711 (PCMU / PCMA) to WebRTC browsers:</strong> Forwarded directly over RTP with zero transcoding.</li>
-<li><strong>AAC-LC / G.711 / PCM to Opus (for HomeKit and Opus consumers):</strong> Decodes baseline <strong>AAC-LC</strong> (whose core patents have expired; pure-Rust <code>MPL-2.0</code> fork of Symphonia) and ITU-T <strong>G.711</strong> in-process, then encodes royalty-free <strong>Opus</strong> (<code>BSD-3-Clause</code> pure-Rust fork of <code>opus-rs</code>).</li>
-<li><strong>Sample-rate policy (<code>rubato</code> only when needed):</strong> Opus natively supports <code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, and <code>48</code> kHz. When the camera’s sample rate already matches the target Opus rate, resampling is bypassed completely (<code>PassThrough</code>). When a camera outputs a non-Opus rate (<code>11.025</code>, <code>22.05</code>, <code>32</code>, or <code>44.1</code> kHz) or a different target rate is negotiated (such as <code>8 kHz → 16/24 kHz</code> for HomeKit), KeepPeek resamples with <code>rubato</code> (<code>MIT OR Apache-2.0</code>, anti-aliased FFT/sinc).</li>
+<li><strong>AAC-LC / G.711 / PCM to Opus (HomeKit and Opus consumers):</strong> Decodes baseline <strong>AAC-LC</strong> (core patents expired, <code>MPL-2.0</code> pure-Rust Symphonia fork) and ITU-T <strong>G.711</strong> in-process. Encodes royalty-free <strong>Opus</strong> (<code>BSD-3-Clause</code> pure-Rust fork of <code>opus-rs</code>).</li>
+<li><strong>Sample-rate policy (<code>rubato</code> only when needed):</strong> Opus supports <code>8</code>, <code>12</code>, <code>16</code>, <code>24</code>, and <code>48</code> kHz natively. When the camera matches the target Opus rate, KeepPeek bypasses resampling (<code>PassThrough</code>). When a camera uses <code>11.025</code>, <code>22.05</code>, <code>32</code>, or <code>44.1</code> kHz, or negotiates another rate (such as <code>8 kHz → 16/24 kHz</code> for HomeKit), KeepPeek resamples with <code>rubato</code> (<code>MIT OR Apache-2.0</code>, anti-aliased FFT/sinc).</li>
 </ul>
 </li>
 </ul>
@@ -354,10 +360,10 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><th>Decision</th><th>Rationale</th><th>Trade-off / boundary</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Rust server</strong></td><td>Memory-safe, GC-free concurrent parsing of untrusted network/media streams across Linux, macOS, and Windows.</td><td>Steeper contribution curve and longer compile times accepted for runtime reliability.</td></tr>
-<tr><td><strong>Small, focused core</strong></td><td>Keeps inference runtimes, weights, codec packs, and an Electron browser out of the server binary.</td><td>Baseline RAM stays modest, while the configurable <strong>encoded pre-event cache</strong> scales intentionally with stream count, bitrates, profiles, and pre-event duration; no hard total-RAM guarantee is published without workload measurements.</td></tr>
-<tr><td><strong>Svelte 5 static UI</strong></td><td>Compiled reactivity and generated TypeScript protobuf bindings with no second web application server.</td><td>Adds a frontend toolchain, but isolates UI work from the media process and works identically across host OSes.</td></tr>
-<tr><td><strong>AI-assistable setup</strong></td><td>Structured config, stable reason codes, and the repo’s Camera Setup Skill make discovery/validation scriptable by humans or assistants.</td><td>Running the recorder never requires AI; setup skills keep secrets out of chat, stage config, validate MP4s, and require human approval before modifying camera settings.</td></tr>
+<tr><td><strong>Rust server</strong></td><td>Memory-safe, GC-free concurrent parsing of untrusted network and media streams across Linux, macOS, and Windows.</td><td>Steeper contribution curve and longer compile times accepted for runtime reliability.</td></tr>
+<tr><td><strong>Small, focused core</strong></td><td>Keeps inference runtimes, weights, codec packs, and an Electron browser out of the server binary.</td><td>Baseline RAM stays modest. The configurable <strong>encoded pre-event cache</strong> scales with stream count, bitrates, profiles, and pre-event duration. KeepPeek publishes no hard total-RAM cap without workload measurements.</td></tr>
+<tr><td><strong>Svelte 5 static UI</strong></td><td>Compiled reactivity and generated TypeScript protobuf bindings without a second web server.</td><td>Adds a frontend toolchain, but isolates UI work from the media process and runs identically across host OSes.</td></tr>
+<tr><td><strong>AI-assistable setup</strong></td><td>Structured config, stable reason codes, and the repo’s Camera Setup Skill make discovery and verification scriptable.</td><td>Running the recorder never requires AI. Setup skills keep secrets out of chat, stage config, verify MP4s, and require human approval before changing camera settings.</td></tr>
 </tbody>
 </table>
 </div>
@@ -369,8 +375,8 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 </thead>
 <tbody>
 <tr><td><strong>Linux</strong></td><td>Multi-arch GHCR Docker image (<code>linux/amd64</code>, <code>linux/arm64</code>) with a persistent configuration volume (primary Linux path), plus native <code>linux-x86_64</code> and <code>linux-aarch64</code> archives.</td></tr>
-<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service (signed with Developer ID and notarized when the release workflow’s Apple signing and notarization secrets are configured).</td></tr>
-<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>) and a unified signed NSIS installer registering/upgrading <code>KeepPeekService</code>.</td></tr>
+<tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>aarch64</code>) <code>KeepPeek.app</code> DMG with a per-user <code>launchd</code> service. Signed with Developer ID and notarized when the release workflow has Apple signing and notarization secrets.</td></tr>
+<tr><td><strong>Windows</strong></td><td>Authenticode-signed, RFC 3161 timestamped <code>x86_64</code> and <code>aarch64</code> binaries (<code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, <code>keeppeek-supervisor.exe</code>) and a signed NSIS installer managing <code>KeepPeekService</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -394,14 +400,14 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <ul>
 <li>KeepPeek is not a model host, training environment, detector marketplace, or GPU manager.</li>
 <li>KeepPeek does not expose periodic server-generated JPEGs as its inference API.</li>
-<li>Camera-native analytics must work without an external AI service; recording and viewing must not require camera AI, external AI, or cloud services.</li>
+<li>Camera-native analytics must work without an external AI service. Recording and viewing never require camera AI, external AI, or cloud services.</li>
 <li>External services and plugins never receive camera credentials or direct access to SQLite databases or recording directories.</li>
 <li>The core service does not bundle a video decoder, encoder, codec pack, or packaged browser runtime.</li>
 <li>MP4 storage guarantees container portability, not that every player can decode every camera codec.</li>
-<li>No fixed total-RAM limit is promised before representative workload benchmarks; total memory includes the configured encoded pre-event cache.</li>
-<li>The MIT-licensed API permits independent commercial clients and services; it does not exempt private modifications to the AGPL server.</li>
+<li>KeepPeek promises no fixed total-RAM limit before representative workload benchmarks. Total memory includes the configured encoded pre-event cache.</li>
+<li>The MIT-licensed API permits independent commercial clients and services. It does not exempt private changes to the AGPL server.</li>
 <li>KeepPeek does not replace Home Assistant, an MQTT broker, HomeKit, or a monitoring system.</li>
-<li>AI-assisted setup must remain reproducible by a person, protect secrets, and never modify camera settings silently.</li>
+<li>AI-assisted setup must stay reproducible by a person, protect secrets, and never change camera settings silently.</li>
 </ul>
 
                     </main>

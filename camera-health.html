@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b47cb292.js";
+            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -182,11 +182,12 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="camera-and-stream-health"><a class="header" href="#camera-and-stream-health">Camera and stream health</a></h1>
-<p>Spot offline cameras, stalled frames, missing keyframes, and storage pressure from one server-authoritative view in the web UI (<code>/system-health</code>), foreground terminal dashboard (<code>--tui</code>), or Prometheus metrics (<code>GET /metrics</code>). Drill into any single camera on <code>/system-health/camera/[cameraId]</code> to run login checks, switch UDP streams to TCP, and jump straight to scrubbed logs. For historical footage coverage see <a href="./recording-and-evidence.html">Recording and evidence</a>; for alert delivery see <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
-<p>KeepPeek computes camera and stream health once on the server (contract version <code>1</code>). Peek, Cameras, Health, camera diagnosis, fleet counts, the foreground TUI, the control API, and <code>/metrics</code> all project that same state. Clients never infer health from display text, local video decode, or alert severity, and must map unknown future states or reason codes to <code>unknown</code>—never <code>healthy</code>.</p>
+<p>Spot offline cameras, stalled frames, missing keyframes, and storage pressure from one server-authoritative view. Inspect health in the web UI (<code>/system-health</code>), the foreground terminal dashboard (<code>--tui</code>), or Prometheus metrics (<code>GET /metrics</code>).</p>
+<p>Open <code>/system-health/camera/[cameraId]</code> to test camera logins, switch UDP streams to TCP, and jump to redacted logs. For historical footage coverage, see <a href="./recording-and-evidence.html">Recording and evidence</a>. For alert delivery, see <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
+<p>KeepPeek computes camera and stream health once on the server (contract version <code>1</code>). Peek, Cameras, Health, camera diagnosis, fleet counts, <code>--tui</code>, the control API, and <code>/metrics</code> all read that same state. Clients never infer health from UI text, local video decode, or alert severity. Clients must map unknown future states or reason codes to <code>unknown</code>, never <code>healthy</code>.</p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/screens/08-system-health-diagnosis.png" alt="KeepPeek Camera and stream health triage and per-camera diagnosis"><span class="img-wrapper"><img src="./images/screens/08-system-health-diagnosis.png" alt="KeepPeek Camera and stream health triage and per-camera diagnosis"></span></label></p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
-<p>Watch triaging prioritized fleet findings on <strong>Health</strong> (<code>/system-health</code>), opening single-camera diagnosis (<code>/system-health/camera/[cameraId]</code>), and switching an affected camera to TCP transport:</p>
+<p>Watch prioritized fleet triage on <strong>Health</strong> (<code>/system-health</code>), single-camera diagnosis (<code>/system-health/camera/[cameraId]</code>), and switching an affected camera to TCP transport:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.mp4" type="video/mp4">
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/health.desktop.triage-diagnosis.vtt" kind="captions" srclang="en" label="English">
@@ -194,38 +195,41 @@
 </video>
 <h2 id="investigate-an-unhealthy-camera"><a class="header" href="#investigate-an-unhealthy-camera">Investigate an unhealthy camera</a></h2>
 <ol>
-<li>Open <strong>Cameras</strong> (<code>/cameras</code>) and filter by <strong>Not healthy</strong> (every state except <code>healthy</code>) to narrow affected devices, or open <strong>Health</strong> (<code>/system-health</code>) for prioritized fleet findings and refresh on demand.</li>
-<li>On <code>/system-health</code>, switch between the <strong>Server</strong> tab (fleet counts, camera/stream dimensions, host CPU/memory/disks, WebRTC sources including <code>live_audio</code>) and the <strong>Client</strong> tab (this browser’s WebRTC session, ICE state, inbound tracks, receive bitrate, packet loss, jitter, RTT, and decoder implementation).</li>
-<li>Select a camera finding to open <strong>Camera diagnosis</strong> (<code>/system-health/camera/[cameraId]</code>), which presents server-observed <strong>TRANSPORT</strong>, <strong>FRAMES</strong>, <strong>DECODABLE</strong>, and <strong>RECORDING</strong> evidence, stream drop/error counters, <strong>Pre-recording</strong> buffer history/memory state, and an ordered checklist:
+<li>Open <strong>Cameras</strong> (<code>/cameras</code>) and filter <strong>Not healthy</strong> (every state except <code>healthy</code>), or open <strong>Health</strong> (<code>/system-health</code>) for prioritized fleet findings.</li>
+<li>On <code>/system-health</code>, inspect the <strong>Server</strong> tab for fleet counts, camera/stream dimensions, host CPU/memory/disks, and WebRTC sources including <code>live_audio</code>.</li>
+<li>Switch to the <strong>Client</strong> tab to inspect this browser’s WebRTC session, ICE state, inbound tracks, receive bitrate, packet loss, jitter, RTT, and decoder.</li>
+<li>Select a camera finding to open <strong>Camera diagnosis</strong> (<code>/system-health/camera/[cameraId]</code>). Review <strong>TRANSPORT</strong>, <strong>FRAMES</strong>, <strong>DECODABLE</strong>, <strong>RECORDING</strong>, drop/error counters, and <strong>Pre-recording</strong> memory state, then follow the checklist:
 <ol>
-<li><strong>Open the camera on this network</strong> (<code>http://&lt;ip&gt;</code>) to verify power and reachability.</li>
-<li><strong>Test login</strong> (administrator-only): test the saved camera credentials on the server via <code>ProbeCameraLogin</code> without accepting, returning, or logging plaintext credentials.</li>
-<li><strong>Test TCP</strong> (available when configured transport is UDP and <code>keeppeek.runtime-config.v1</code> is supported) to switch RTSP transport to TCP without changing other settings.</li>
-<li><strong>Open logs</strong> (<code>/settings/logs</code>) for redacted server diagnostics.</li>
+<li>Select <strong>Open the camera on this network</strong> (<code>http://&lt;ip&gt;</code>) to check power and reachability.</li>
+<li>Select <strong>Test login</strong> (Administrator only) to test saved credentials on the server via <code>ProbeCameraLogin</code>. KeepPeek never accepts, returns, or logs plaintext credentials.</li>
+<li>Select <strong>Test TCP</strong> (when transport is UDP and the server advertises <code>keeppeek.runtime-config.v1</code>) to switch RTSP transport to TCP without editing other settings.</li>
+<li>Select <strong>Open logs</strong> (<code>/settings/logs</code>) for redacted server diagnostics.</li>
 </ol>
 </li>
-<li>Compare transport, advancing frames, keyframes, and recording progress separately: a connected socket can carry stale/undecodable media, and a live browser picture never proves recording. Check <strong>Recording integrity</strong> (<code>/recordings</code>) for retained historical coverage.</li>
-<li>Inspect native camera events and external analysis services separately—their failures never mark healthy camera media or recording offline.</li>
+<li>Inspect transport, advancing frames, keyframes, and recording progress separately. A connected socket can carry stale or undecodable media, and a live browser picture never proves recording. Open <strong>Recording integrity</strong> (<code>/recordings</code>) to check retained coverage.</li>
+<li>Inspect native camera events and external analysis services separately. Their failures never mark healthy camera media or recording offline.</li>
 </ol>
-<p>Health findings are live snapshot evidence and clear automatically once positive evidence recovers; they have no dismiss action (alert acknowledgement belongs to the notification inbox). Health panels also follow role permissions—if a User can view video but cannot load fleet health, check <a href="./authentication.html">Authentication and access control</a>. A failed refresh marks the view unavailable without rewriting the last server state.</p>
+<p>Health findings reflect live snapshots and clear automatically when positive evidence recovers. They have no dismiss action (acknowledging alerts belongs to the notification inbox). Health views enforce role permissions: if a User can watch video but cannot load fleet health, check <a href="./authentication.html">Authentication and access control</a>. A failed refresh marks the view unavailable without replacing the last server state.</p>
 <h2 id="foreground-terminal-dashboard---tui"><a class="header" href="#foreground-terminal-dashboard---tui">Foreground terminal dashboard (<code>--tui</code>)</a></h2>
-<p>Running KeepPeek in the foreground supports a read-only, non-blocking terminal dashboard controlled by <code>--tui</code>:</p>
+<p>When KeepPeek runs in the foreground, <code>--tui</code> controls a read-only, non-blocking terminal dashboard:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Mode</th><th>Behavior</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--tui auto</code></td><td>Default. Starts the TUI when stdin, stdout, and stderr are interactive terminals with screen support; otherwise logs plain text.</td></tr>
-<tr><td><code>--tui always</code></td><td>Requests the TUI; prints a notice and continues with plain logs if no interactive terminal is attached.</td></tr>
+<tr><td><code>--tui auto</code></td><td>Default. Starts the TUI when stdin, stdout, and stderr are interactive terminals with screen support. Otherwise logs text.</td></tr>
+<tr><td><code>--tui always</code></td><td>Requests the TUI. Prints a notice and falls back to plain logs if no interactive terminal exists.</td></tr>
 <tr><td><code>--tui never</code></td><td>Runs with plain console logs only.</td></tr>
 </tbody>
 </table>
 </div>
 <ul>
-<li><strong>Bounded collection:</strong> Samples server health single-flight every <code>2 s</code> and derives camera warnings from live camera state rather than querying stored event history. If a sample is <code>&gt;= 5 s</code> old or collection fails, the header retains the last successful snapshot with a <code>STALE</code> badge and sample/failure age.</li>
-<li><strong>Columns and detail:</strong> Displays host process CPU %, RSS MiB, active viewers, connected/recording video counts, KeepPeek storage usage/pressure, and per-stream rows (camera name plus source ID on terminals <code>&gt;= 115</code> columns wide or on name collisions, Main/Sub video or audio kind, canonical state, decimal <code>kbit/s</code> bitrate retaining stale values with a stale label, and report/frame age). Selecting a row shows source ID, media type, recording progress age, counters, and health reason. <code>0</code> is a measured value; <code>—</code> means unavailable or not applicable.</li>
-<li><strong>Controls:</strong> <code>Up</code>/<code>Down</code> move selection, <code>PageUp</code>/<code>PageDown</code> page rows, <code>q</code> exits to plain logs (server keeps running), and <code>Ctrl+C</code> stops the server.</li>
+<li><strong>Bounded collection:</strong> Samples server health single-flight every <code>2 s</code> and derives warnings from live camera state instead of querying event history. If a sample reaches <code>&gt;= 5 s</code> old or collection fails, the header keeps the last snapshot with a <code>STALE</code> badge and failure age.</li>
+<li><strong>Header summary:</strong> Shows host process CPU %, RSS MiB, active viewers, connected and recording video counts, and KeepPeek storage usage and pressure.</li>
+<li><strong>Per-stream rows:</strong> Shows camera name (plus source ID at <code>&gt;= 115</code> columns or on name collisions), Main/Sub video or audio kind, and canonical state. Also shows decimal <code>kbit/s</code> bitrate (retaining stale values with a stale label) and report/frame age.</li>
+<li><strong>Row detail:</strong> Selecting a row shows source ID, media type, recording progress age, counters, and health reason. <code>0</code> is a measured value. <code>—</code> means unavailable or not applicable.</li>
+<li><strong>Controls:</strong> Press <code>Up</code> or <code>Down</code> to move selection, <code>PageUp</code> or <code>PageDown</code> to page rows, <code>q</code> to switch to plain logs while the server keeps running, and <code>Ctrl+C</code> to stop the server.</li>
 </ul>
 <h2 id="authoritative-health-model"><a class="header" href="#authoritative-health-model">Authoritative health model</a></h2>
 <h3 id="evidence-dimensions"><a class="header" href="#evidence-dimensions">Evidence dimensions</a></h3>
@@ -253,23 +257,23 @@
 <tr><th>State</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>starting</code></td><td>Inside initial startup evidence grace period (<code>20 s</code>).</td></tr>
+<tr><td><code>starting</code></td><td>Inside the <code>20 s</code> process-startup grace or per-camera session grace on runtime starts and wakes.</td></tr>
 <tr><td><code>healthy</code></td><td>Only healthy state. Required transport, report, frame, keyframe, FPS, and recording evidence is current.</td></tr>
 <tr><td><code>degraded</code></td><td>Media is current, but partial transport, keyframes, recording, FPS, errors, drops, or reconnects failed.</td></tr>
-<tr><td><code>stale</code></td><td>Stream report is missing/stale, or frame counters stopped advancing.</td></tr>
-<tr><td><code>reconnecting</code></td><td>Transport is reconnecting while recent media evidence remains within the offline threshold.</td></tr>
-<tr><td><code>offline</code></td><td>Transport is disconnected/reconnecting without recent media evidence.</td></tr>
+<tr><td><code>stale</code></td><td>Stream report is missing or stale, or frame counters stopped advancing.</td></tr>
+<tr><td><code>reconnecting</code></td><td>Transport is reconnecting while recent media evidence stays within the offline threshold.</td></tr>
+<tr><td><code>offline</code></td><td>Transport lost connection or keeps reconnecting without recent media evidence.</td></tr>
 <tr><td><code>stopped</code></td><td>Media is not expected, shutting down, stopped, or a registered battery camera is sleeping.</td></tr>
 <tr><td><code>unknown</code></td><td>Server or client lacks authoritative evidence (never counted as connected, fresh, decodable, or healthy).</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="precedence-order"><a class="header" href="#precedence-order">Precedence order</a></h3>
-<p>The server evaluates rules in strict order; the first match supplies canonical <code>state</code> and primary <code>reason</code>:</p>
+<p>The server evaluates rules in strict order. The first match sets canonical <code>state</code> and primary <code>reason</code>:</p>
 <pre class="mermaid">flowchart TD
     E["Evaluate stream evidence"] --&gt; Q1{"Expected and running?"}
     Q1 --&gt;|"No or battery sleeping"| ST["stopped"]
-    Q1 --&gt;|"Yes"| Q2{"Startup grace (&lt; 20s) and incomplete?"}
+    Q1 --&gt;|"Yes"| Q2{"Startup or session grace (&lt; 20s) and incomplete?"}
     Q2 --&gt;|"Yes"| SG["starting"]
     Q2 --&gt;|"No"| Q3{"Transport reconnecting?"}
     Q3 --&gt;|"Report &lt;= 90s"| RC["reconnecting"]
@@ -284,37 +288,43 @@
 <ol>
 <li>Not expected, shutting down, or stopped → <code>stopped</code> (<code>not_expected</code>).</li>
 <li>Fresh battery registration with no connected transport and no pending wake → <code>stopped</code> (<code>battery_sleeping</code>). An accepted wake stays pending until connected media clears it, so wake failures become <code>reconnecting</code> or <code>offline</code>.</li>
-<li>Startup grace (<code>&lt; 20 s</code> uptime) with incomplete or transiently unhealthy evidence → <code>starting</code> (<code>starting</code>); a complete healthy snapshot promotes immediately.</li>
-<li>Reconnecting transport → <code>reconnecting</code> (<code>transport_reconnecting</code>) while report age <code>&lt;= 90 s</code>, else <code>offline</code> (<code>transport_disconnected</code>).</li>
-<li>Missing lifecycle and report → <code>unknown</code> (<code>evidence_unavailable</code>); missing report (<code>no_stream_report</code>), stale report (<code>stream_report_stale</code>), or non-advancing frames (<code>frames_not_arriving</code>) → <code>stale</code>.</li>
-<li>Any degraded condition → <code>degraded</code>, choosing primary <code>reason</code> in order: <code>transport_partially_connected</code>, <code>keyframes_missing</code>, <code>recording_not_progressing</code>, <code>frames_below_expected</code>, <code>ingress_errors</code>, <code>ingress_drops</code>, <code>ingress_reconnects</code> (all matching codes appear in <code>reason_codes</code>).</li>
+<li>Process-startup grace (<code>&lt; 20 s</code> uptime) or per-camera session grace (<code>&lt; 20 s</code> after a runtime RTSP/Reolink start or battery wake) with incomplete or transiently unhealthy evidence → <code>starting</code> (<code>starting</code>). Starting a session also clears pre-sleep stream reports so waking cameras do not project <code>stale</code> before their first report. A complete healthy snapshot promotes to <code>healthy</code> immediately.</li>
+<li>Reconnecting transport → <code>reconnecting</code> (<code>transport_reconnecting</code>) while report age is <code>&lt;= 90 s</code>, else <code>offline</code> (<code>transport_disconnected</code>).</li>
+<li>Missing lifecycle and report → <code>unknown</code> (<code>evidence_unavailable</code>). Missing report (<code>no_stream_report</code>), stale report (<code>stream_report_stale</code>), or non-advancing frames (<code>frames_not_arriving</code>) → <code>stale</code>.</li>
+<li>Any degraded condition → <code>degraded</code>, selecting primary <code>reason</code> in order: <code>transport_partially_connected</code>, <code>keyframes_missing</code>, <code>recording_not_progressing</code>, <code>frames_below_expected</code>, <code>ingress_errors</code>, <code>ingress_drops</code>, <code>ingress_reconnects</code>. All matching codes appear in <code>reason_codes</code>.</li>
 <li>Missing required evidence dimension → <code>unknown</code> (<code>evidence_unavailable</code>).</li>
 <li>All required evidence current → <code>healthy</code> (<code>healthy</code>).</li>
 </ol>
-<p>A connected socket never overrides stale frames, missing keyframes, or stalled recording; a decoded browser frame or fresh capability snapshot never promotes server health.</p>
+<p>A connected socket never overrides stale frames, missing keyframes, or stalled recording. A decoded browser frame or fresh capability snapshot never promotes server health.</p>
 <h3 id="thresholds-jitter-and-recovery"><a class="header" href="#thresholds-jitter-and-recovery">Thresholds, jitter, and recovery</a></h3>
-<p>All evidence ages use <strong>server monotonic clocks</strong> (wall timestamps are for display only; clock jumps never make stale evidence fresh).</p>
+<p>All evidence ages use <strong>server monotonic clocks</strong>. Wall timestamps exist for UI formatting only, so clock jumps never mark stale evidence fresh.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Signal</th><th>Threshold / rule</th></tr>
 </thead>
 <tbody>
-<tr><td>Ingress report cadence</td><td>Published every <code>10 s</code> (first report establishes baseline for cumulative reconnect/drop/error counters).</td></tr>
-<tr><td>Startup grace</td><td><code>20 s</code> (two ingress report intervals).</td></tr>
+<tr><td>Ingress report cadence</td><td>Published every <code>10 s</code>. The first report sets the baseline for cumulative reconnect, drop, and error counters.</td></tr>
+<tr><td>Startup &amp; session grace</td><td><code>20 s</code> (two ingress report intervals) after process start, or per camera after a runtime RTSP/Reolink start or battery wake.</td></tr>
 <tr><td>Stream report stale</td><td><code>&gt; 30 s</code> (tolerates one missed <code>10 s</code> report without flapping).</td></tr>
 <tr><td>Reconnecting → <code>offline</code></td><td>Latest stream report age <code>&gt; 90 s</code>.</td></tr>
-<tr><td>Frame freshness</td><td><code>max(20 s, 3 / expected_fps)</code>, capped at <code>120 s</code>; also requires a fresh stream report.</td></tr>
+<tr><td>Frame freshness</td><td><code>max(20 s, 3 / expected_fps)</code>, capped at <code>120 s</code>. Also requires a fresh stream report.</td></tr>
 <tr><td>Keyframe freshness</td><td><code>3 × configured GOP</code> (or <code>3 × observed keyframe interval</code>), clamped to <code>30</code>–<code>120 s</code>.</td></tr>
 <tr><td>Recording progress fresh</td><td><code>short_term_buffer + flush_interval + 30 s</code>.</td></tr>
-<tr><td>Minimum frame rate</td><td><code>&gt;= 40%</code> of <code>expected_fps</code> (accommodates automatic half-rate night shutter).</td></tr>
-<tr><td>Frame-arrival jitter (P99)</td><td>Absolute deviation from configured frame interval over <code>10 s</code> window (not WebRTC jitter); diagnostic only. Max observed frame gap <code>&gt; 2 s</code> remains actionable.</td></tr>
+<tr><td>Minimum frame rate</td><td><code>&gt;= 40%</code> of <code>expected_fps</code> (allows automatic half-rate night shutter).</td></tr>
+<tr><td>Frame-arrival jitter (P99)</td><td>Absolute deviation from configured frame interval over a <code>10 s</code> window (not WebRTC jitter). Diagnostic only. Max observed frame gap <code>&gt; 2 s</code> stays actionable.</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>Asymmetric recovery:</strong> Failing states wait through the bounded debounce thresholds above, while positive evidence recovers immediately—an advancing frame or keyframe counter refreshes age, a successful MP4 append clears a bounded writer error, per-report deltas clear prior drop/error/reconnect penalties, and a fresh report clears stale state.</p>
+<p><strong>Asymmetric recovery:</strong> Failing states wait through the bounded debounce thresholds above, while positive evidence recovers immediately:</p>
+<ul>
+<li>An advancing frame or keyframe counter refreshes its age.</li>
+<li>A successful MP4 append clears a bounded writer error.</li>
+<li>Per-report deltas clear prior drop, error, and reconnect penalties.</li>
+<li>A fresh report clears <code>stale</code> state.</li>
+</ul>
 <h2 id="operational-outage-intervals"><a class="header" href="#operational-outage-intervals">Operational outage intervals</a></h2>
-<p>KeepPeek projects four independent durable event kinds from the health dimensions:</p>
+<p>KeepPeek projects four independent durable event kinds from health dimensions:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -328,22 +338,22 @@
 </tbody>
 </table>
 </div>
-<p>Candidate intervals begin immediately on evidence loss and use monotonic elapsed time for hold-downs and recovery debounce (defaults under <code>[operational_events]</code>: <code>warning_hold_down_secs = 15</code>, <code>outage_hold_down_secs = 60</code>, <code>recovery_debounce_secs = 10</code>, <code>record_short_flaps = false</code>; per-camera overrides by ID or IP inherit omitted globals; bounds <code>0 s</code>–<code>24 h</code> with <code>warning &lt;= outage</code>). See <a href="./configuration-reference.html#operational-events">Operational events</a>.</p>
+<p>Candidate intervals start immediately on evidence loss and track hold-downs and recovery debounce with monotonic time. Under <code>[operational_events]</code>, defaults are <code>warning_hold_down_secs = 15</code>, <code>outage_hold_down_secs = 60</code>, <code>recovery_debounce_secs = 10</code>, and <code>record_short_flaps = false</code>. Per-camera overrides by ID or IP inherit omitted globals, with bounds <code>0 s</code>–<code>24 h</code> and <code>warning &lt;= outage</code>. See <a href="./configuration-reference.html#operational-events">Operational events</a>.</p>
 <ul>
-<li>Recovery before warning hold-down discards the candidate unless <code>record_short_flaps = true</code>.</li>
-<li>Visible intervals keep one stable event ID; severity/cause changes and stable recovery increment <code>revision</code>, recording recovery time and total duration from initial evidence loss.</li>
-<li>Open intervals restore from the recording catalog after restart, render alongside recording coverage on the timeline, and link from Health findings. Catalog persistence precedes notification delivery, so provider failures never alter or close health intervals.</li>
+<li>Recovery before the warning hold-down discards the candidate unless <code>record_short_flaps = true</code>.</li>
+<li>Visible intervals keep one stable event ID. Severity changes, cause changes, and stable recovery increment <code>revision</code> and record total duration from initial evidence loss.</li>
+<li>Open intervals restore from the recording catalog after restart, render alongside recording coverage on the timeline, and link from Health findings. KeepPeek persists to the catalog before sending alerts, so provider failures never change or close health intervals.</li>
 </ul>
 <h2 id="session-durations-fleet-counts-api-and-metrics"><a class="header" href="#session-durations-fleet-counts-api-and-metrics">Session durations, fleet counts, API, and <code>/metrics</code></a></h2>
-<p><strong>Current-process session durations</strong> reset on server restart or registry replacement and do not claim retained archive coverage:</p>
+<p><strong>Current-process session durations</strong> reset on server restart or registry replacement and never claim retained archive coverage:</p>
 <ul>
 <li><code>session_duration_ms</code>: longest observed ingress-worker duration across the camera’s expected video streams.</li>
-<li><code>recorded_main_duration_ms</code> / <code>recorded_sub_duration_ms</code>: video sample durations accumulated only after successful MP4 appends during the current run.</li>
+<li><code>recorded_main_duration_ms</code> / <code>recorded_sub_duration_ms</code>: video sample durations added only after successful MP4 appends during the current run.</li>
 <li><code>recorded_total_duration_ms</code>: sum across requested streams (can exceed elapsed wall time when Main and Sub record concurrently).</li>
 </ul>
-<p><strong>Fleet counts</strong> aggregate expected video streams separately per dimension (<code>configured</code>, <code>connected</code>, <code>fresh</code>, <code>decodable</code>, <code>recording_requested</code>, <code>recording</code>, <code>unknown</code>). Audio freshness stays on each stream snapshot and is never folded into video totals.</p>
-<p><strong>Stable API fields:</strong> Every camera and stream exposes <code>state</code>, primary <code>reason</code>, ordered <code>reason_codes</code>, bounded human-readable <code>detail</code>, and raw <code>dimensions</code>. Automate on <code>state</code> and <code>reason</code>/<code>reason_codes</code>, not display text. <code>HealthCommand</code> (version <code>1</code>) returns the protobuf snapshot including <code>WebRtcSourceHealthSnapshot.live_audio</code> timing occupancy and drop counters; see <a href="./recording-and-evidence.html#calibrating-live-audio">Calibrating live audio</a>.</p>
-<p><strong>Prometheus <code>GET /metrics</code></strong> exposes the identical projection (with no legacy <code>online</code> or <code>degraded</code> gauge—use <code>camera_info</code> state labels and explicit dimension gauges):</p>
+<p><strong>Fleet counts</strong> aggregate expected video streams separately per dimension (<code>configured</code>, <code>connected</code>, <code>fresh</code>, <code>decodable</code>, <code>recording_requested</code>, <code>recording</code>, <code>unknown</code>). Audio freshness stays on each stream snapshot and never folds into video totals.</p>
+<p><strong>Stable API fields:</strong> Every camera and stream exposes <code>state</code>, primary <code>reason</code>, ordered <code>reason_codes</code>, bounded human-readable <code>detail</code>, and raw <code>dimensions</code>. Automate on <code>state</code>, <code>reason</code>, and <code>reason_codes</code>, not label text. <code>HealthCommand</code> (version <code>1</code>) returns the protobuf snapshot, including <code>WebRtcSourceHealthSnapshot.live_audio</code> timing occupancy and drop counters. See <a href="./recording-and-evidence.html#calibrating-live-audio">Calibrating live audio</a>.</p>
+<p><strong>Prometheus <code>GET /metrics</code></strong> exposes the identical projection. KeepPeek exposes no legacy <code>online</code> or <code>degraded</code> gauge. Use <code>camera_info</code> state labels and explicit dimension gauges instead:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -358,7 +368,7 @@
 </tbody>
 </table>
 </div>
-<p>For a ready-to-adapt Prometheus scrape and alert rules template (<code>examples/deploy/monitoring/prometheus-alerts.yml</code>), see the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<p>For a Prometheus scrape and alert rules template (<code>examples/deploy/monitoring/prometheus-alerts.yml</code>), see the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 
                     </main>
 
