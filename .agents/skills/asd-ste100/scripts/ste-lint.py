@@ -1315,8 +1315,8 @@ HTML_BLOCK_KINDS = [
         re.compile(r"^ {0,3}<(?:script|pre|style|textarea)(?:[ \t]|>|$)", re.I),
         re.compile(r"</(?:script|pre|style|textarea)>", re.I),
     ),
-    # HTML5 also permits --!> as a comment terminator.
-    (re.compile(r"^ {0,3}<!--"), re.compile(r"--!?>")),
+    # CommonMark 4.6 type-2 HTML comment blocks close only on literal "-->" (not "--!>").
+    (re.compile(r"^ {0,3}<!--"), "-->"),
     (re.compile(r"^ {0,3}<\?"), re.compile(r"\?>")),
     (re.compile(r"^ {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
     (re.compile(r"^ {0,3}<![A-Za-z]"), re.compile(r">")),
@@ -1350,9 +1350,10 @@ SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 def _html_block_step(block, line, in_paragraph):
     """Return (in_html_block, open_block) for LINE.
 
-    BLOCK is None, False (an HTML block that ends at a blank line), or the pattern
-    that ends the open block. IN_PARAGRAPH: a paragraph is open before LINE. A ">"
-    in an HTML block is text, so it opens no fence.
+    BLOCK is None, False (an HTML block that ends at a blank line), a literal
+    closer string, or the pattern that ends the open block. IN_PARAGRAPH: a
+    paragraph is open before LINE. A ">" in an HTML block is text, so it opens
+    no fence.
     """
     if block is None:
         for start, end in HTML_BLOCK_KINDS:
@@ -1365,7 +1366,8 @@ def _html_block_step(block, line, in_paragraph):
             block = False
     if block is False:
         return bool(line.strip()), (block if line.strip() else None)
-    return True, (None if block.search(line) else block)
+    closed = (block in line) if isinstance(block, str) else bool(block.search(line))
+    return True, (None if closed else block)
 
 
 # GitHub shows the text of an HTML block of type 6 or 7. It also shows the text of a
@@ -1829,11 +1831,12 @@ def _dangling_conjunction_findings(text, filename):
                 # GitHub hides the text from "<!--" up to "-->", also over the end of the
                 # item and over the next items. The text after "-->" joins this item. No
                 # item, block or fence starts in the comment.
-                end = HTML_COMMENT_END.search(candidate)
-                if end:
+                pos = candidate.find(HTML_COMMENT_END)
+                if pos != -1:
+                    end_col = pos + len(HTML_COMMENT_END)
                     item_html = None
                     # spaces keep the columns
-                    item_lines.append((next_index, " " * end.end() + candidate[end.end() :]))
+                    item_lines.append((next_index, " " * end_col + candidate[end_col:]))
                 item_paragraph = False
                 next_index += 1
                 continue
@@ -2965,6 +2968,8 @@ def selftest():
             [],
         ),
         ("- Run tests and\n  <!-- pending\n- Next\n", [1]),
+        # CommonMark type-2 comments in list items ignore "--!>" and close only at "-->"
+        ("- a\n  <!--\n  x --!>\n- b and\n  -->\n", []),
         # also the first line of such a block, when the block stays open
         ("- Change summary:\n  <!-- Explain the change and\n  include test results.\n", []),
         ("- <pre>Expected an expression after and\n  at parser.py:12\n", []),
@@ -3287,6 +3292,8 @@ def selftest():
         ("<div>\n> ```\n> Prose; here.\n> ```\n</div>", [3]),
         ("<custom>\n> ```\n> Prose; here.\n> ```\n</custom>", [3]),
         ("<!--\n> ```\n> Prose; here.\n> ```\n-->", [3]),
+        # CommonMark 4.6 type-2 comments close only at "-->", not "--!>"
+        ("<!--\nx --!>\n```\n-->\n\nProse; here.\n", [6]),
         ("<div>\n\n> ```\n> x; y\n> ```\n\nProse; here.", [7]),
         ("<details>\n\n> ```\n> a; b\n> ```\n\n</details>\n\nProse; here.", [9]),
         ("<pre>\n> ```\n> Prose; here.\n> ```\n</pre>", [3]),
