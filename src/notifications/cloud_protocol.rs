@@ -1,8 +1,8 @@
-//! Compact 109-byte signed wire protocol for Keeppeek Service NVR event signals.
+//! Compact wire protocols for Keeppeek Service NVR event signals.
 //!
-//! Each outbound signal contains only the protocol version, opaque 16-byte NVR ID,
-//! random 16-byte `cloud_event_id`, whole-second Unix timestamp, signing key version,
-//! and Ed25519 signature. No camera, event, media, or credential metadata can enter the body.
+//! Supports both the canonical 109-byte Ed25519-signed binary format and the bounded
+//! (`<= 256`-byte) media-free JSON relay format. Neither format can carry camera, event, media,
+//! or credential metadata in the body.
 
 use std::fmt;
 

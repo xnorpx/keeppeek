@@ -1,8 +1,8 @@
 //! Configuration for optional bounded Keeppeek Service mobile push signaling.
 //!
 //! Settings live under `[cloud_notifications]` in `config.toml` and default to off.
-//! Signing keys remain `{secret:KEY}` references in configuration and are resolved only when
-//! signing an outbound signal.
+//! Signing keys and bearer relay tokens remain `{secret:KEY}` references in configuration and are
+//! resolved only when authenticating an outbound signal.
 
 use std::fmt;
 
@@ -13,6 +13,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Maximum serialized length for the canonical HTTPS service origin.
 pub const MAX_SERVICE_ORIGIN_BYTES: usize = 512;
@@ -63,6 +64,25 @@ pub enum PairingAuth {
     BearerToken { token_reference: String },
 }
 
+impl fmt::Debug for PairingAuth {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ed25519 {
+                signing_key_version,
+                ..
+            } => formatter
+                .debug_struct("Ed25519")
+                .field("signing_key_version", signing_key_version)
+                .field("signing_key_reference", &"[redacted]")
+                .finish(),
+            Self::BearerToken { .. } => formatter
+                .debug_struct("BearerToken")
+                .field("token_reference", &"[redacted]")
+                .finish(),
+        }
+    }
+}
+
 /// Validated pairing fields extracted from `Settings` without exposing raw secret bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingReference {
@@ -88,26 +108,24 @@ impl fmt::Debug for PairingReference {
 
 /// Resolved bearer token kept in memory only while sending a relay signal.
 #[derive(Clone)]
-pub struct RelayBearerToken(String);
+pub struct RelayBearerToken(Zeroizing<String>);
 
 impl RelayBearerToken {
-    /// Validates a resolved bearer relay token (non-empty, bounded, no ASCII whitespace/controls).
+    /// Validates a resolved bearer relay token (non-empty, bounded, visible US-ASCII only).
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
-        let trimmed = raw.trim();
+        let trimmed = raw.trim_ascii();
         anyhow::ensure!(
             !trimmed.is_empty()
                 && trimmed.len() <= MAX_RELAY_TOKEN_BYTES
-                && !trimmed
-                    .bytes()
-                    .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()),
-            "cloud notification relay_token is empty, oversized, or contains whitespace"
+                && trimmed.bytes().all(|byte| byte.is_ascii_graphic()),
+            "cloud notification relay_token is empty, oversized, or contains invalid characters"
         );
-        Ok(Self(trimmed.to_owned()))
+        Ok(Self(Zeroizing::new(trimmed.to_owned())))
     }
 
     /// Returns the raw token text for `Authorization: Bearer` headers.
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
@@ -398,6 +416,9 @@ mod tests {
             "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 0\nsigning_key = \"{secret:K}\"",
             "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"private-canary\"",
             "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K|url}\"",
+            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"private-canary\"",
+            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"{secret:K|url}\"",
+            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nrelay_token = \"{secret:K}\"",
             "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"not-a-uuid\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
             "service_origin = \"https://service.keeppeek.example\"",
         ] {
@@ -485,7 +506,36 @@ mod tests {
         let parsed_token = RelayBearerToken::parse(canary).unwrap();
         assert_eq!(parsed_token.as_str(), canary);
         assert!(format!("{parsed_token:?}").contains("redacted"));
-        assert!(RelayBearerToken::parse("token with spaces").is_err());
+        for invalid in [
+            "",
+            "   ",
+            "token with spaces",
+            "token\r\nX-Injected: 1",
+            "tok\u{200B}en",
+            "\u{FEFF}token",
+            "tok\u{00A0}en",
+            &"a".repeat(MAX_RELAY_TOKEN_BYTES + 1),
+        ] {
+            assert!(RelayBearerToken::parse(invalid).is_err());
+        }
+
+        let pairing = config
+            .cloud_notifications
+            .pairing_reference()
+            .unwrap()
+            .unwrap();
+        let auth_debug = format!("{:?}", pairing.auth);
+        assert!(auth_debug.contains("redacted"));
+        assert!(!auth_debug.contains("PUSH_RELAY_TOKEN"));
+        let ed_auth_debug = format!(
+            "{:?}",
+            PairingAuth::Ed25519 {
+                signing_key_version: 2,
+                signing_key_reference: "{secret:CLOUD_KEY}".to_owned(),
+            }
+        );
+        assert!(ed_auth_debug.contains("redacted"));
+        assert!(!ed_auth_debug.contains("CLOUD_KEY"));
 
         // Mixing signing_key and relay_token must fail validation.
         let mixed = toml::from_str(

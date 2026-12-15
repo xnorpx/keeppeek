@@ -9,15 +9,15 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use keeppeek::{
-    config::cloud_notifications::Settings,
+    config::cloud_notifications::{RelayBearerToken, Settings},
     notifications::{
         cloud::{CloudSignalRuntime, HttpsSignalTransport, SignalTransport},
         cloud_limits::{
             CloudFailureCode, CloudState, INTENT_TTL_MS, ROLLING_DAY_MS, ROLLING_HOUR_MS,
         },
         cloud_protocol::{
-            CANONICAL_BODY_BYTES, SignalEnvelope, parse_and_verify_signal, public_key_from_seed,
-            sign_signal,
+            CANONICAL_BODY_BYTES, PRE_PARSE_CEILING_BYTES, SignalEnvelope,
+            encode_json_relay_signal, parse_and_verify_signal, public_key_from_seed, sign_signal,
         },
         cloud_state::SignalDeliveryOutcome,
     },
@@ -706,54 +706,140 @@ fn hostile_client_simulator_enforces_endpoint_account_rotation_replay_and_lease_
 
 #[test]
 fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_http() {
-    let dir = std::env::temp_dir().join(format!(
-        "keeppeek-bearer-relay-http-{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    let config_path = dir.join("config.toml");
     let token_value = "eyJhbGciOiJFUzI1NiJ9.payload.signature";
+    let token = RelayBearerToken::parse(token_value).unwrap();
+    let (origin, captured, server) = spawn_fake_http_server(vec![
+        (202, vec![], r#"{"status":"accepted"}"#.to_owned()),
+        (
+            302,
+            vec![(
+                "Location".to_owned(),
+                "https://evil.example/redirect".to_owned(),
+            )],
+            String::new(),
+        ),
+        (
+            429,
+            vec![("Retry-After".to_owned(), "30".to_owned())],
+            String::new(),
+        ),
+        (401, vec![], String::new()),
+    ]);
+
+    let transport = HttpsSignalTransport::with_timeout(Duration::from_secs(3), true);
+    let encoded = encode_json_relay_signal(TEST_NVR_ID, [0x22_u8; 16], 1_756_728_000).unwrap();
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &encoded),
+        SignalDeliveryOutcome::Accepted
+    );
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &encoded),
+        SignalDeliveryOutcome::DependencyFailure
+    );
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &encoded),
+        SignalDeliveryOutcome::RateLimited {
+            retry_after_ms: Some(30_000)
+        }
+    );
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &encoded),
+        SignalDeliveryOutcome::CredentialRejected
+    );
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &[]),
+        SignalDeliveryOutcome::BadRequest
+    );
+    assert_eq!(
+        transport.send_bearer_json_signal(&origin, &token, &[b'a'; PRE_PARSE_CEILING_BYTES + 1]),
+        SignalDeliveryOutcome::BadRequest
+    );
+    assert_eq!(
+        HttpsSignalTransport::new().send_bearer_json_signal(&origin, &token, &encoded),
+        SignalDeliveryOutcome::BadRequest
+    );
+    server.join().unwrap();
+
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].request_line, "POST /api/v1/nvr/events HTTP/1.1");
+    assert_eq!(
+        requests[0].headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some(format!("Bearer {token_value}").as_str())
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(parsed["v"], 1);
+    assert_eq!(parsed["nvr_id"], TEST_NVR_ID_STR);
+    assert_eq!(parsed["issued_at"], 1_756_728_000);
+    assert_eq!(parsed.as_object().unwrap().len(), 4);
+}
+
+struct CapturingBearerTransport {
+    outcomes: Mutex<VecDeque<SignalDeliveryOutcome>>,
+    calls: Mutex<Vec<(String, String, Vec<u8>)>>,
+}
+
+impl SignalTransport for CapturingBearerTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        _body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        panic!("bearer mode must not send Ed25519 binary signals");
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        service_origin: &str,
+        bearer_token: &RelayBearerToken,
+        body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        self.calls.lock().unwrap().push((
+            service_origin.to_owned(),
+            bearer_token.as_str().to_owned(),
+            body.to_vec(),
+        ));
+        self.outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(SignalDeliveryOutcome::DependencyFailure)
+    }
+}
+
+#[test]
+fn bearer_runtime_delivers_retries_and_sends_test_signals_end_to_end() {
+    let dir =
+        std::env::temp_dir().join(format!("keeppeek-bearer-runtime-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let token_value = "eyJhbGciOiJFUzI1NiJ9.payload.runtime-sig";
     std::fs::write(
         dir.join("secrets.toml"),
         format!("PUSH_RELAY_TOKEN = \"{token_value}\"\n"),
     )
     .unwrap();
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let received_body = Arc::new(Mutex::new(Vec::new()));
-    let received_headers = Arc::new(Mutex::new(String::new()));
-    let body_slot = Arc::clone(&received_body);
-    let headers_slot = Arc::clone(&received_headers);
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0_u8; 4_096];
-        let count = stream.read(&mut buf).unwrap();
-        let text = String::from_utf8_lossy(&buf[..count]).into_owned();
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            *headers_slot.lock().unwrap() = head.to_owned();
-            *body_slot.lock().unwrap() = body.as_bytes().to_vec();
-        }
-        stream
-            .write_all(
-                b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"status\":\"accepted\"}",
-            )
-            .unwrap();
+    let transport = Arc::new(CapturingBearerTransport {
+        outcomes: Mutex::new(VecDeque::from([
+            SignalDeliveryOutcome::ServiceUnavailable {
+                retry_after_ms: Some(1_000),
+            },
+            SignalDeliveryOutcome::Accepted,
+            SignalDeliveryOutcome::Accepted,
+        ])),
+        calls: Mutex::new(Vec::new()),
     });
-
-    let transport = Arc::new(HttpsSignalTransport::with_timeout(
-        Duration::from_secs(3),
-        true,
-    ));
     let settings = Settings {
         revision: 1,
         enabled: true,
-        image_previews_enabled: false,
         service_origin: Some("https://relay.example".to_owned()),
         nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
-        signing_key_version: None,
-        signing_key: None,
         relay_token: Some("{secret:PUSH_RELAY_TOKEN}".to_owned()),
+        ..Settings::default()
     };
     let runtime = CloudSignalRuntime::open_with_transport(
         config_path,
@@ -763,7 +849,8 @@ fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_
         1_756_728_000_000,
     )
     .unwrap();
-    let _ = runtime
+
+    runtime
         .enqueue_logical_event(
             "logical-1",
             "rule-1",
@@ -773,31 +860,26 @@ fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_
             1_756_728_000_000,
         )
         .unwrap();
+    assert!(runtime.step_once(1_756_728_000_000, 0.5).unwrap());
+    assert!(runtime.step_once(1_756_728_001_000, 0.5).unwrap());
+    assert!(
+        runtime
+            .send_test_signal(1_756_728_002_000)
+            .unwrap()
+            .accepted
+    );
 
-    // Exercise the live loopback transport directly with the encoded media-free JSON payload.
-    let encoded = keeppeek::notifications::cloud_protocol::encode_json_relay_signal(
-        TEST_NVR_ID,
-        [0x22_u8; 16],
-        1_756_728_000,
-    )
-    .unwrap();
-    let outcome =
-        transport.send_bearer_json_signal(&format!("http://{addr}"), token_value, &encoded);
-    assert_eq!(outcome, SignalDeliveryOutcome::Accepted);
-    server.join().unwrap();
-
-    let raw_headers = received_headers.lock().unwrap().to_ascii_lowercase();
-    assert!(raw_headers.contains("post /api/v1/nvr/events http/1.1"));
-    assert!(raw_headers.contains("content-type: application/json"));
-    assert!(raw_headers.contains(&format!(
-        "authorization: bearer {}",
-        token_value.to_ascii_lowercase()
-    )));
-    let parsed: serde_json::Value = serde_json::from_slice(&received_body.lock().unwrap()).unwrap();
+    let calls = transport.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].0, "https://relay.example");
+    assert_eq!(calls[0].1, token_value);
+    let parsed: serde_json::Value = serde_json::from_slice(&calls[2].2).unwrap();
     assert_eq!(parsed["v"], 1);
     assert_eq!(parsed["nvr_id"], TEST_NVR_ID_STR);
-    assert_eq!(parsed["issued_at"], 1_756_728_000);
     assert_eq!(parsed.as_object().unwrap().len(), 4);
+    assert_eq!(runtime.status(1_756_728_002_000).accepted_last_hour, 1);
 
+    drop(runtime);
     std::fs::remove_dir_all(dir).unwrap();
 }
