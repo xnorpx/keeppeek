@@ -23,9 +23,10 @@ use keeppeek_supervisor::fetch::{
     ComponentReleaseSource, RemoteUpdateOptions, check_remote_channel, fetch_and_stage_remote,
 };
 use keeppeek_supervisor::manifest::{
-    ComponentKind, DEFAULT_STORAGE_SCHEMA, MANIFEST_SCHEMA_VERSION_V2, ReleaseManifestPayload,
-    SchemaCompatibility, TrustedSigningKey, current_platform, decode_public_key_hex,
-    decode_seed_hex, hash_binary_file, pinned_keys_for_channel, read_manifest_file, sign_manifest,
+    CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind, DEFAULT_STORAGE_SCHEMA,
+    MANIFEST_SCHEMA_VERSION_V2, ReleaseManifestPayload, SchemaCompatibility, TrustedSigningKey,
+    current_platform, decode_public_key_hex, decode_seed_hex, hash_binary_file,
+    pinned_keys_for_channel, read_manifest_file, sign_manifest,
 };
 use keeppeek_supervisor::slots::{
     DEFAULT_MAX_BOOT_ATTEMPTS, LaunchPolicy, SlotStore, StageOptions, SupervisorState,
@@ -324,6 +325,12 @@ struct SignArgs {
     /// Storage schema revision encoded into the manifest.
     #[arg(long, default_value_t = DEFAULT_STORAGE_SCHEMA)]
     storage_schema: u32,
+    /// Runner/supervisor contract revision required by this executable (defaults to `1`).
+    #[arg(long, default_value_t = CURRENT_RUNNER_PROTOCOL_VERSION)]
+    runner_protocol_version: u32,
+    /// Optional minimum installed supervisor semantic version required to run this executable.
+    #[arg(long, value_name = "X.Y.Z")]
+    min_supervisor_version: Option<String>,
     /// Target `<os>-<arch>` platform string (defaults to current host).
     #[arg(long, value_name = "OS-ARCH")]
     platform: Option<String>,
@@ -372,8 +379,23 @@ enum Command {
     },
     /// Roll a component's active slot back to its recorded previous slot.
     Rollback(RollbackArgs),
+    /// Clear active/pending slots so the next supervisor start boots the installed fallback binary.
+    ResetFallback(ResetFallbackArgs),
     /// Generate and sign a Manifest v2 JSON file for a release or `main` binary.
     Sign(SignArgs),
+}
+
+#[derive(Debug, Args)]
+struct ResetFallbackArgs {
+    /// Supervisor root directory.
+    #[arg(long, value_name = "DIR")]
+    root: PathBuf,
+    /// Target component (`core` or `vision`).
+    #[arg(long, value_enum, default_value_t = ComponentArg::Core)]
+    component: ComponentArg,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -447,6 +469,7 @@ fn execute(cli: Cli) -> Result<(), String> {
         Command::Apply(args) => run_apply(&args),
         Command::Status { root, json } => run_status(&root, json),
         Command::Rollback(args) => run_rollback(&args),
+        Command::ResetFallback(args) => run_reset_fallback(&args),
         Command::Sign(args) => run_sign(&args),
     }
 }
@@ -477,6 +500,7 @@ fn run_supervisor(args: RunArgs) -> Result<(), String> {
     }
 
     if let Some(path) = args.config {
+        supervisor_config.auto_update.config_path = Some(path.clone());
         supervisor_config.core.args.push(OsString::from("--config"));
         supervisor_config.core.args.push(path.into_os_string());
     }
@@ -541,6 +565,7 @@ fn run_stage(args: &StageArgs) -> Result<(), String> {
                 expected_channel: channel,
                 expected_platform: current_platform(),
                 supervisor_version: current_supervisor_version(),
+                runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
                 now_unix_secs,
                 allow_breaking: args.allow_breaking,
                 max_boot_attempts: args.max_boot_attempts,
@@ -624,11 +649,25 @@ fn run_check(args: &CheckArgs) -> Result<(), String> {
             "  compatible_tag: {}",
             report.compatible_tag.as_deref().unwrap_or("none")
         );
+        if let Some(seq) = report.compatible_build_seq {
+            println!("  compatible_build_seq: {seq}");
+        }
+        if let Some(sha) = report.compatible_commit_sha.as_deref() {
+            println!("  compatible_commit_sha: {sha}");
+        }
         println!("  signed_manifest: {}", report.signed_manifest_available);
         println!(
             "  standalone_binary: {}",
             report.standalone_binary_available
         );
+        if let Some(reason) = report.breaking_runner_reason.as_deref() {
+            println!("  breaking_runner_reason: {reason}");
+        }
+        if let Some(url) = report.installer_url.as_deref()
+            && report.requires_fresh_install
+        {
+            println!("  installer_url: {url}");
+        }
         if let Some(newer) = report.newer_major_available {
             println!(
                 "  newer_major_available: {newer} (requires fresh install to upgrade supervisor)"
@@ -677,6 +716,7 @@ fn run_update(args: &UpdateArgs) -> Result<(), String> {
             source,
             platform: current_platform(),
             supervisor_version: current_supervisor_version(),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
             trusted_keys,
             allow_unsigned_sha256: args.allow_unsigned_sha256,
             allow_breaking: args.allow_breaking,
@@ -865,10 +905,37 @@ fn run_rollback(args: &RollbackArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn run_reset_fallback(args: &ResetFallbackArgs) -> Result<(), String> {
+    let component: ComponentKind = args.component.into();
+    let store = SlotStore::new(&args.root);
+    let state = store
+        .reset_to_fallback(component)
+        .map_err(|e| e.to_string())?;
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Cleared active and pending slots for `{component}`; next boot will launch the fallback binary"
+        );
+    }
+    Ok(())
+}
+
 fn run_sign(args: &SignArgs) -> Result<(), String> {
     if !(1..=365).contains(&args.valid_days) {
         return Err("`--valid-days` must be between 1 and 365".to_owned());
     }
+    if args.runner_protocol_version == 0 {
+        return Err("`--runner-protocol-version` must be >= 1".to_owned());
+    }
+    let min_supervisor_version = args
+        .min_supervisor_version
+        .as_deref()
+        .map(|raw| ReleaseVersion::from_str(raw.trim()).map_err(|e| e.to_string()))
+        .transpose()?;
     let channel: UpdateChannel = args.channel.into();
     let component: ComponentKind = args.component.into();
     let version = ReleaseVersion::from_str(args.version.trim()).map_err(|e| e.to_string())?;
@@ -888,6 +955,8 @@ fn run_sign(args: &SignArgs) -> Result<(), String> {
         build_seq: args.build_seq,
         commit_sha: args.commit_sha.trim().to_ascii_lowercase(),
         storage_schema: args.storage_schema,
+        runner_protocol_version: args.runner_protocol_version,
+        min_supervisor_version,
         platform,
         binary_name,
         sha256_hex,
@@ -1145,6 +1214,41 @@ mod tests {
                 "--public-key-hex",
                 &"ab".repeat(32),
                 "--allow-breaking",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "keeppeek-supervisor",
+                "reset-fallback",
+                "--root",
+                "sup",
+                "--json",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "keeppeek-supervisor",
+                "sign",
+                "--channel",
+                "main",
+                "--version",
+                "0.1.0",
+                "--build-seq",
+                "42",
+                "--commit-sha",
+                "0123456789abcdef",
+                "--runner-protocol-version",
+                "1",
+                "--min-supervisor-version",
+                "0.1.0",
+                "--binary",
+                "keeppeek.exe",
+                "--key-id",
+                "keeppeek-main-2026",
+                "--output",
+                "manifest.json",
             ])
             .is_ok()
         );

@@ -3,7 +3,9 @@ import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 import { numeric, serverHealth, SystemControlClient } from './control-client-system';
 import {
+	ApplyUpdateResultSchema,
 	CameraHealthSnapshotSchema,
+	CheckForUpdatesResultSchema,
 	PreRecordingDiagnosticsSchema,
 	PreRecordingReason,
 	EventRecordingStream,
@@ -15,11 +17,13 @@ import {
 	ProcessHealthSnapshotSchema,
 	RecordingDemandHealthSnapshotSchema,
 	ServerHealthSnapshotSchema,
+	SetUpdateSettingsResultSchema,
 	StorageHealthSnapshotSchema,
 	StorageSafetyHealthSnapshotSchema,
 	SupervisorStatusSnapshotSchema,
 	SupervisorUpdateChannel,
 	SupervisorUpdateMode,
+	SupervisorUpdateState,
 	SystemHealthSnapshotSchema,
 	WebRtcHealthSnapshotSchema,
 	WebRtcSessionQueueHealthSnapshotSchema
@@ -397,8 +401,7 @@ describe('control client system mapping', () => {
 			if (command.case === 'serverCommand' && command.value.action.case === 'checkForUpdates') {
 				return {
 					case: 'checkForUpdatesResult',
-					value: {
-						$typeName: 'keeppeek.webrtc.v1.CheckForUpdatesResult',
+					value: create(CheckForUpdatesResultSchema, {
 						channel: SupervisorUpdateChannel.RELEASE,
 						currentVersion: '0.1.0',
 						notModified: false,
@@ -410,6 +413,13 @@ describe('control client system mapping', () => {
 						requiresFreshInstall: true,
 						checkedAtUnixMs: 1_750_000_050_000n,
 						updateAvailable: true,
+						compatibleBuildSeq: 420n,
+						compatibleCommitSha: 'abcdef0123456789',
+						upToDate: false,
+						breakingRunnerReason: 'Runner protocol bumped to v2.',
+						installerUrl: 'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0',
+						currentCommitSha: '8b742a161c06b165',
+						currentBuildSeq: 410n,
 						supervisor: create(SupervisorStatusSnapshotSchema, {
 							supervised: true,
 							activeChannel: SupervisorUpdateChannel.RELEASE,
@@ -417,9 +427,24 @@ describe('control client system mapping', () => {
 							updateMode: SupervisorUpdateMode.NOTIFY,
 							updateCheckSupported: true,
 							runningVersion: '0.1.0',
-							lastCheckedUnixMs: 1_750_000_050_000n
+							lastCheckedUnixMs: 1_750_000_050_000n,
+							buildCommitSha: '8b742a161c06b165',
+							buildSeq: 410n,
+							buildChannel: 'release',
+							supervisorVersion: '0.1.0',
+							runnerProtocolVersion: 1,
+							upToDate: false,
+							updateAvailable: true,
+							remoteTag: '0.1.2',
+							remoteVersion: '0.1.2',
+							remoteBuildSeq: 420n,
+							remoteCommitSha: 'abcdef0123456789',
+							requiresFreshInstall: true,
+							breakingRunnerReason: 'Runner protocol bumped to v2.',
+							installerUrl: 'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0',
+							updateState: SupervisorUpdateState.IDLE
 						})
-					}
+					})
 				};
 			}
 			throw new Error(`unexpected command ${command.case}`);
@@ -444,10 +469,166 @@ describe('control client system mapping', () => {
 			newer_major_version: '1.0.0',
 			requires_fresh_install: true,
 			update_available: true,
-			checked_at_unix_ms: 1_750_000_050_000
+			checked_at_unix_ms: 1_750_000_050_000,
+			compatible_build_seq: 420,
+			compatible_commit_sha: 'abcdef0123456789',
+			up_to_date: false,
+			breaking_runner_reason: 'Runner protocol bumped to v2.',
+			installer_url: 'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0',
+			current_commit_sha: '8b742a161c06b165',
+			current_build_seq: 410
 		});
-		expect(check.supervisor?.last_checked_unix_ms).toBe(1_750_000_050_000);
+		expect(check.supervisor).toMatchObject({
+			last_checked_unix_ms: 1_750_000_050_000,
+			build_commit_sha: '8b742a161c06b165',
+			build_seq: 410,
+			build_channel: 'release',
+			supervisor_version: '0.1.0',
+			runner_protocol_version: 1,
+			up_to_date: false,
+			update_available: true,
+			remote_tag: '0.1.2',
+			remote_version: '0.1.2',
+			remote_build_seq: 420,
+			remote_commit_sha: 'abcdef0123456789',
+			requires_fresh_install: true,
+			breaking_runner_reason: 'Runner protocol bumped to v2.',
+			installer_url: 'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0',
+			update_state: 'idle',
+			last_update_error: null
+		});
 		expect(seenTimeouts.at(-1)).toBe(35_000);
+	});
+
+	it('sends setUpdateSettings and applyUpdate commands and maps all lifecycle states', async () => {
+		const seenCommands: Request['command'][] = [];
+		const seenTimeouts: Array<number | undefined> = [];
+		const states = [
+			SupervisorUpdateState.IDLE,
+			SupervisorUpdateState.CHECKING,
+			SupervisorUpdateState.DOWNLOADING,
+			SupervisorUpdateState.STAGED,
+			SupervisorUpdateState.APPLYING,
+			SupervisorUpdateState.ERROR
+		];
+		let stateIndex = 0;
+
+		const client = new SystemControlClient(async (command, _signal, timeoutMs) => {
+			seenCommands.push(command);
+			seenTimeouts.push(timeoutMs);
+			if (command.case === 'serverCommand' && command.value.action.case === 'setUpdateSettings') {
+				const req = command.value.action.value;
+				return {
+					case: 'setUpdateSettingsResult',
+					value: create(SetUpdateSettingsResultSchema, {
+						supervisor: create(SupervisorStatusSnapshotSchema, {
+							supervised: true,
+							activeChannel: req.channel,
+							configuredChannel: req.channel,
+							updateMode: req.mode,
+							updateCheckSupported: true,
+							buildCommitSha: '0123456789abcdef',
+							buildSeq: BigInt(Number.MAX_SAFE_INTEGER) + 10n,
+							buildChannel: 'main',
+							supervisorVersion: '0.4.2',
+							runnerProtocolVersion: 2,
+							upToDate: true,
+							updateAvailable: false,
+							updateState: states[stateIndex++ % states.length],
+							lastUpdateError: stateIndex === states.length ? 'Signature check failed' : undefined
+						})
+					})
+				};
+			}
+			if (command.case === 'serverCommand' && command.value.action.case === 'applyUpdate') {
+				const req = command.value.action.value;
+				return {
+					case: 'applyUpdateResult',
+					value: create(ApplyUpdateResultSchema, {
+						channel:
+							req.channel === SupervisorUpdateChannel.UNSPECIFIED
+								? SupervisorUpdateChannel.MAIN
+								: req.channel,
+						queued: true,
+						detail: 'Update queued for slot swap.',
+						supervisor: create(SupervisorStatusSnapshotSchema, {
+							supervised: true,
+							activeChannel: SupervisorUpdateChannel.MAIN,
+							configuredChannel: SupervisorUpdateChannel.MAIN,
+							updateMode: SupervisorUpdateMode.MANUAL,
+							updateCheckSupported: true,
+							updateState: SupervisorUpdateState.DOWNLOADING,
+							remoteTag: 'main-1235',
+							remoteVersion: '0.4.2-main.1235',
+							remoteBuildSeq: 1235n,
+							remoteCommitSha: 'fedcba9876543210'
+						})
+					})
+				};
+			}
+			throw new Error(`unexpected command ${command.case}`);
+		}, unusedEventMapper);
+
+		const manualResult = await client.setUpdateSettings(undefined, 'manual');
+		expect(manualResult.supervisor).toMatchObject({
+			active_channel: null,
+			configured_channel: null,
+			update_mode: 'manual',
+			build_seq: Number.MAX_SAFE_INTEGER,
+			build_channel: 'main',
+			supervisor_version: '0.4.2',
+			runner_protocol_version: 2,
+			up_to_date: true,
+			update_available: false,
+			update_state: 'idle'
+		});
+
+		const remainingStates = [];
+		for (let idx = 1; idx < states.length; idx += 1) {
+			const next = await client.setUpdateSettings('release', idx % 2 === 0 ? 'auto' : 'notify');
+			remainingStates.push(next.supervisor.update_state);
+			if (idx === states.length - 1) {
+				expect(next.supervisor.last_update_error).toBe('Signature check failed');
+			}
+		}
+		expect(remainingStates).toEqual(['checking', 'downloading', 'staged', 'applying', 'error']);
+
+		const applyResult = await client.applyUpdate('main');
+		expect(applyResult).toMatchObject({
+			channel: 'main',
+			queued: true,
+			detail: 'Update queued for slot swap.',
+			supervisor: {
+				update_mode: 'manual',
+				update_state: 'downloading',
+				remote_tag: 'main-1235',
+				remote_build_seq: 1235,
+				remote_commit_sha: 'fedcba9876543210'
+			}
+		});
+		expect(seenTimeouts.at(-1)).toBe(35_000);
+
+		const firstSent = seenCommands[0];
+		if (
+			firstSent?.case !== 'serverCommand' ||
+			firstSent.value.action.case !== 'setUpdateSettings'
+		) {
+			throw new Error('Expected setUpdateSettings command');
+		}
+		expect(firstSent.value.action.value.channel).toBe(SupervisorUpdateChannel.UNSPECIFIED);
+		expect(firstSent.value.action.value.mode).toBe(SupervisorUpdateMode.MANUAL);
+
+		const applySent = seenCommands.at(-1);
+		if (applySent?.case !== 'serverCommand' || applySent.value.action.case !== 'applyUpdate') {
+			throw new Error('Expected applyUpdate command');
+		}
+		expect(applySent.value.action.value.channel).toBe(SupervisorUpdateChannel.MAIN);
+
+		const invalid = new SystemControlClient(async () => ({ case: undefined }), unusedEventMapper);
+		await expect(invalid.setUpdateSettings('release', 'auto')).rejects.toThrow(
+			'unexpected update settings response'
+		);
+		await expect(invalid.applyUpdate()).rejects.toThrow('unexpected apply update response');
 	});
 
 	it('keeps restart and access key server commands on the default control timeout', async () => {

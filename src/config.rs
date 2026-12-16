@@ -616,6 +616,8 @@ pub enum UpdatesChannel {
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdatesMode {
+    /// Disable background checks and downloads; only explicit operator actions run.
+    Manual,
     /// Check and notify operators without applying updates automatically.
     #[default]
     Notify,
@@ -636,7 +638,7 @@ pub struct UpdatesConfig {
     /// Configured remote update channel (`"release"` or `"main"`). Never accepts `"local"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<UpdatesChannel>,
-    /// Update mode (`"notify"` default, or `"auto"`).
+    /// Update mode (`"manual"`, `"notify"` default, or `"auto"`).
     #[serde(default, skip_serializing_if = "UpdatesMode::is_default_ref")]
     pub mode: UpdatesMode,
 }
@@ -2041,6 +2043,39 @@ impl From<toml::ser::Error> for UpdateHomeKitError {
     fn from(error: toml::ser::Error) -> Self {
         Self::Other(error.into())
     }
+}
+
+/// Validates and atomically updates `[updates]` in `config.toml` while preserving all other sections.
+///
+/// # Errors
+/// Returns an error if reading, parsing, validating, or atomically writing `path` fails.
+pub fn update_updates_settings(
+    path: &Path,
+    channel: Option<UpdatesChannel>,
+    mode: UpdatesMode,
+) -> anyhow::Result<Config> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut root: toml::Table = toml::from_str(&text)?;
+    let secrets = load_secrets(path)?;
+    if let Some(existing) = root.get("updates")
+        && !existing.is_table()
+    {
+        anyhow::bail!("updates is not a configuration table");
+    }
+    let settings = UpdatesConfig { channel, mode };
+    if settings.is_empty() {
+        root.remove("updates");
+    } else {
+        root.insert("updates".to_owned(), toml::Value::try_from(&settings)?);
+    }
+    let updated = config_from_table(&root, &secrets)?;
+    let serialized = toml::to_string_pretty(&root)?;
+    write_private_file_atomically(path, serialized.as_bytes())?;
+    Ok(updated)
 }
 
 /// Validates and atomically updates `[homekit]` in `config.toml` while preserving all other sections.
@@ -6351,6 +6386,15 @@ mod tests {
         assert_eq!(release.channel, Some(UpdatesChannel::Release));
         assert_eq!(release.mode, UpdatesMode::Notify);
 
+        let manual: UpdatesConfig = toml::from_str(r#"mode = "manual""#).unwrap();
+        assert_eq!(manual.channel, None);
+        assert_eq!(manual.mode, UpdatesMode::Manual);
+        assert!(!manual.is_empty());
+        assert_eq!(
+            toml::to_string(&manual).unwrap().trim(),
+            r#"mode = "manual""#
+        );
+
         assert!(toml::from_str::<UpdatesConfig>(r#"channel = "local""#).is_err());
         assert!(toml::from_str::<UpdatesConfig>(r#"unexpected = true"#).is_err());
 
@@ -6381,6 +6425,78 @@ mode = "notify"
         let saved = update_settings(&config_path, &loaded).unwrap();
         assert_eq!(saved.port, 8082);
         assert_eq!(saved.updates.channel, Some(UpdatesChannel::Main));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_updates_settings_persists_atomically_and_preserves_other_sections_and_secrets() {
+        let root =
+            std::env::temp_dir().join(format!("keeppeek-updates-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config_path = root.join("config.toml");
+        write_private_file(
+            &secrets_path(&config_path),
+            b"CAM_PASS = \"super-secret-value\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &config_path,
+            r#"host = "127.0.0.1"
+port = 8091
+
+[cameras.front]
+ip = "192.0.2.44"
+username = "admin"
+password = "{secret:CAM_PASS}"
+
+[custom_plugin]
+enabled = true
+"#,
+        )
+        .unwrap();
+
+        let updated =
+            update_updates_settings(&config_path, Some(UpdatesChannel::Main), UpdatesMode::Auto)
+                .unwrap();
+        assert_eq!(updated.port, 8091);
+        assert_eq!(updated.updates.channel, Some(UpdatesChannel::Main));
+        assert_eq!(updated.updates.mode, UpdatesMode::Auto);
+
+        let raw = std::fs::read_to_string(&config_path).unwrap();
+        assert!(raw.contains("{secret:CAM_PASS}"));
+        assert!(!raw.contains("super-secret-value"));
+        assert!(raw.contains("[custom_plugin]"));
+        assert!(raw.contains("mode = \"auto\""));
+        assert!(raw.contains("channel = \"main\""));
+
+        let manual = update_updates_settings(&config_path, None, UpdatesMode::Manual).unwrap();
+        assert_eq!(manual.updates.channel, None);
+        assert_eq!(manual.updates.mode, UpdatesMode::Manual);
+        let raw_manual = std::fs::read_to_string(&config_path).unwrap();
+        assert!(raw_manual.contains("mode = \"manual\""));
+        assert!(!raw_manual.contains("channel ="));
+        assert!(raw_manual.contains("{secret:CAM_PASS}"));
+
+        let reset = update_updates_settings(&config_path, None, UpdatesMode::Notify).unwrap();
+        assert!(reset.updates.is_empty());
+        let raw_reset = std::fs::read_to_string(&config_path).unwrap();
+        assert!(!raw_reset.contains("[updates]"));
+        assert!(raw_reset.contains("{secret:CAM_PASS}"));
+
+        std::fs::write(&config_path, "updates = \"not-a-table\"\n").unwrap();
+        assert!(
+            update_updates_settings(
+                &config_path,
+                Some(UpdatesChannel::Release),
+                UpdatesMode::Auto
+            )
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "updates = \"not-a-table\"\n"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

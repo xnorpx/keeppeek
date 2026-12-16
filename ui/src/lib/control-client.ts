@@ -310,6 +310,7 @@ import type {
 	NotificationTestResult
 } from './notifications';
 import type {
+	ApplyUpdateResult,
 	CameraBackend,
 	CameraCatalogCamera,
 	CameraCatalogInfo,
@@ -352,8 +353,10 @@ import type {
 	SanitizedConfig,
 	ServerHealthResponse,
 	ServerLogEntry,
+	SetUpdateSettingsResult,
 	SettingsConfigUpdate,
 	SettingsConfigUpdateResponse,
+	SupervisorUpdateMode,
 	UpdateCheckResult
 } from './types';
 import type { StorageWriteProbe } from './first-run';
@@ -2860,6 +2863,17 @@ export class ControlClient {
 
 	async checkForUpdates(channel?: 'release' | 'main'): Promise<UpdateCheckResult> {
 		return this.#system.checkForUpdates(channel);
+	}
+
+	async setUpdateSettings(
+		channel: 'release' | 'main' | undefined,
+		mode: SupervisorUpdateMode
+	): Promise<SetUpdateSettingsResult> {
+		return this.#system.setUpdateSettings(channel, mode);
+	}
+
+	async applyUpdate(channel?: 'release' | 'main'): Promise<ApplyUpdateResult> {
+		return this.#system.applyUpdate(channel);
 	}
 
 	async revealAccessKey(): Promise<string> {

@@ -483,6 +483,321 @@ test('Board 20 triggers bounded supervisor update checks and hides maintenance l
 	await expect(section).toContainText('Update available on release: v0.5.0 (current 0.4.1-test).');
 });
 
+test('About panel shows build provenance, switches Master builds, Releases, and Manual policy, and triggers Update now', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const controls = await mockControlPeer(page, {
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 0,
+			storage,
+			recording_estimate: recordingEstimate
+		},
+		health: {
+			version: '0.4.2',
+			uptime_seconds: 900,
+			system: {
+				host_name: 'win-nvr.local',
+				os_name: 'Windows',
+				os_version: 'Windows 11',
+				timezone_name: 'UTC',
+				timezone_offset_seconds: 0,
+				config_file_path: 'C:\\ProgramData\\KeepPeek\\config.toml',
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					running_slot: 'release-0.4.2-a',
+					running_version: '0.4.2',
+					allow_local: false,
+					build_commit_sha: '8b742a161c06b165',
+					build_seq: 1234,
+					build_channel: 'release',
+					supervisor_version: '0.4.2',
+					runner_protocol_version: 2,
+					up_to_date: true,
+					update_available: false,
+					update_state: 'idle'
+				},
+				disks: []
+			},
+			storage: { long_term_max_bytes: 0, catalog: null }
+		},
+		updateCheckResult: {
+			channel: 'main',
+			current_version: '0.4.2',
+			compatible_tag: 'main-1240',
+			compatible_version: '0.4.2-main.1240',
+			compatible_build_seq: 1240,
+			compatible_commit_sha: 'abcdef0123456789',
+			update_available: true,
+			up_to_date: false,
+			checked_at_unix_ms: 1_750_000_050_000
+		},
+		applyUpdateResult: {
+			channel: 'main',
+			queued: true,
+			detail: 'Signed update queued for live slot swap.',
+			supervisor: {
+				supervised: true,
+				active_channel: 'main',
+				configured_channel: 'main',
+				update_mode: 'manual',
+				update_check_supported: true,
+				running_slot: 'release-0.4.2-a',
+				running_version: '0.4.2',
+				update_state: 'staged',
+				pending_version: '0.4.2-main.1240',
+				up_to_date: false,
+				update_available: true
+			}
+		}
+	});
+
+	await page.goto('/settings#system');
+
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
+	const about = section.locator('[data-about-keeppeek]');
+	await expect(about).toBeVisible();
+	await expect(about).toContainText('0.4.2');
+	await expect(about).toContainText('Release');
+	await expect(about).toContainText('8b742a16');
+	await expect(about).toContainText('#1234');
+	await expect(about).toContainText('release-0.4.2-a');
+	await expect(about).toContainText('v2');
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Up to date');
+	await expect(section.getByText('Stable', { exact: true })).toHaveCount(0);
+
+	const policyGroup = section.getByRole('group', { name: 'Update policy' });
+	await expect(policyGroup.getByRole('button', { name: 'Releases', exact: true })).toHaveAttribute(
+		'aria-pressed',
+		'true'
+	);
+
+	await policyGroup.getByRole('button', { name: 'Master builds', exact: true }).click();
+	await expect.poll(() => controls.updateSettings.length).toBe(1);
+	expect(controls.updateSettings[0]).toEqual({ channel: 'main', mode: 'auto' });
+	await expect(section).toContainText('main (auto)');
+
+	await policyGroup.getByRole('button', { name: 'Manual', exact: true }).click();
+	await expect.poll(() => controls.updateSettings.length).toBe(2);
+	expect(controls.updateSettings[1]).toEqual({ channel: null, mode: 'manual' });
+	await expect(section).toContainText('main (manual)');
+
+	await section.getByRole('button', { name: 'Check for updates' }).click();
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Update available');
+	const updateNow = section.getByRole('button', { name: 'Update now', exact: true });
+	await expect(updateNow).toBeEnabled();
+	await updateNow.click();
+	await expect.poll(() => controls.applyUpdates.length).toBe(1);
+	expect(controls.applyUpdates[0]).toBe('main');
+	await expect(section).toContainText('Signed update queued for live slot swap.');
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Staged');
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect
+		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+		.toBe(true);
+});
+
+test('Update now polls health after an idle queued response, blocks double-submit, and clears stale checks once the new build runs', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const baseSystem = {
+		host_name: 'win-nvr.local',
+		os_name: 'Windows',
+		os_version: 'Windows 11',
+		timezone_name: 'UTC',
+		timezone_offset_seconds: 0,
+		config_file_path: 'C:\\ProgramData\\KeepPeek\\config.toml',
+		disks: []
+	};
+	const preSwapSupervisor = {
+		supervised: true,
+		active_channel: 'main' as const,
+		configured_channel: 'main' as const,
+		update_mode: 'manual' as const,
+		update_check_supported: true,
+		running_slot: 'main-1234',
+		running_version: '0.4.2',
+		allow_local: false,
+		build_commit_sha: '8b742a161c06b165',
+		build_seq: 1234,
+		build_channel: 'main',
+		supervisor_version: '0.4.2',
+		runner_protocol_version: 1,
+		up_to_date: false,
+		update_available: false,
+		update_state: 'idle' as const
+	};
+	const controls = await mockControlPeer(page, {
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 0,
+			storage,
+			recording_estimate: recordingEstimate
+		},
+		health: {
+			version: '0.4.2',
+			uptime_seconds: 900,
+			system: {
+				...baseSystem,
+				supervisor: preSwapSupervisor
+			},
+			storage: { long_term_max_bytes: 0, catalog: null }
+		},
+		updateCheckResult: {
+			channel: 'main',
+			current_version: '0.4.2',
+			current_commit_sha: '8b742a161c06b165',
+			current_build_seq: 1234,
+			compatible_tag: 'main-1240',
+			compatible_version: '0.4.3',
+			compatible_build_seq: 1240,
+			compatible_commit_sha: 'fedcba9876543210',
+			update_available: true,
+			up_to_date: false,
+			checked_at_unix_ms: 1_750_000_050_000
+		},
+		// Mirror real server apply_update: returns queued:true while update_state is still idle.
+		applyUpdateResult: {
+			channel: 'main',
+			queued: true,
+			detail: 'Update queued for supervisor.',
+			supervisor: {
+				...preSwapSupervisor,
+				update_available: true,
+				update_state: 'idle'
+			}
+		},
+		healthAfterApply: [
+			{
+				version: '0.4.2',
+				uptime_seconds: 902,
+				system: {
+					...baseSystem,
+					supervisor: {
+						...preSwapSupervisor,
+						update_available: true,
+						update_state: 'downloading',
+						remote_tag: 'main-1240'
+					}
+				},
+				storage: { long_term_max_bytes: 0, catalog: null }
+			},
+			{
+				version: '0.4.3',
+				uptime_seconds: 8,
+				system: {
+					...baseSystem,
+					supervisor: {
+						...preSwapSupervisor,
+						running_slot: 'main-1240',
+						running_version: '0.4.3',
+						build_commit_sha: 'fedcba9876543210',
+						build_seq: 1240,
+						up_to_date: true,
+						update_available: false,
+						update_state: 'idle',
+						last_checked_unix_ms: 1_750_000_050_000
+					}
+				},
+				storage: { long_term_max_bytes: 0, catalog: null }
+			}
+		]
+	});
+
+	await page.goto('/settings#system');
+
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
+	const about = section.locator('[data-about-keeppeek]');
+	await section.getByRole('button', { name: 'Check for updates' }).click();
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Update available');
+	await expect(section).toContainText('Update available on main: main-1240 (current 0.4.2).');
+
+	await section.getByRole('button', { name: 'Update now', exact: true }).click();
+	await expect.poll(() => controls.applyUpdates.length).toBe(1);
+	// Even with an idle apply response, Update now stays disabled until polling resolves.
+	await expect(
+		section.getByRole('button', { name: 'Applying update', exact: true })
+	).toBeDisabled();
+
+	await expect.poll(() => controls.healthAfterApplyPolls).toBeGreaterThanOrEqual(2);
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Up to date');
+	await expect(about).toContainText('0.4.3');
+	await expect(about).toContainText('fedcba98');
+	await expect(about).toContainText('#1240');
+	await expect(section).not.toContainText('Update available on main');
+	await expect(section.getByRole('button', { name: 'Update now' })).toHaveCount(0);
+	await expect(section.getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+	expect(controls.applyUpdates).toHaveLength(1);
+});
+
+test('About panel shows Installer required notice with verified GitHub link and hides Update now on breaking runner updates', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockControlPeer(page, {
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 0,
+			storage,
+			recording_estimate: recordingEstimate
+		},
+		health: {
+			version: '0.4.2',
+			uptime_seconds: 600,
+			system: {
+				host_name: 'win-nvr.local',
+				os_name: 'Windows',
+				os_version: 'Windows 11',
+				timezone_name: 'UTC',
+				timezone_offset_seconds: 0,
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					running_slot: 'release-0.4.2',
+					running_version: '0.4.2',
+					allow_local: false,
+					update_available: true,
+					requires_fresh_install: true,
+					breaking_runner_reason: 'Supervisor protocol v2 requires the Windows installer.',
+					installer_url:
+						'https://github.com/xnorpx/keeppeek/releases/download/v1.0.0/keeppeek-1.0.0-windows-x86_64-installer.exe',
+					update_state: 'idle'
+				},
+				disks: []
+			},
+			storage: { long_term_max_bytes: 0, catalog: null }
+		}
+	});
+
+	await page.goto('/settings#system');
+
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
+	const about = section.locator('[data-about-keeppeek]');
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Installer required');
+	await expect(about).toContainText('Supervisor protocol v2 requires the Windows installer.');
+	const link = about.getByRole('link', { name: 'Download Windows installer' });
+	await expect(link).toHaveAttribute(
+		'href',
+		'https://github.com/xnorpx/keeppeek/releases/download/v1.0.0/keeppeek-1.0.0-windows-x86_64-installer.exe'
+	);
+	await expect(link).toHaveAttribute('target', '_blank');
+	await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+	await expect(section.getByRole('button', { name: 'Update now' })).toHaveCount(0);
+});
+
 test('Board 13 shows measured storage evidence without presenting projected retention as history', async ({
 	page
 }) => {

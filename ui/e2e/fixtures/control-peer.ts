@@ -84,6 +84,7 @@ import {
 	AccessRole as ProtoAccessRole,
 	AccessSessionResultSchema,
 	AccessSessionSchema,
+	ApplyUpdateResultSchema,
 	CatalogHealthSnapshotSchema,
 	CheckForUpdatesResultSchema,
 	StorageVolumeResultSchema,
@@ -209,6 +210,7 @@ import {
 	SavedEventSearchResultSchema,
 	ServerCapabilitiesSchema,
 	ServerHealthSnapshotSchema,
+	SetUpdateSettingsResultSchema,
 	SourceSessionSchema,
 	MediaStreamCapabilitySchema,
 	MediaVariantCapabilitySchema,
@@ -254,6 +256,7 @@ import {
 	SupervisorStatusSnapshotSchema,
 	SupervisorUpdateChannel as ProtoSupervisorUpdateChannel,
 	SupervisorUpdateMode as ProtoSupervisorUpdateMode,
+	SupervisorUpdateState as ProtoSupervisorUpdateState,
 	SystemHealthSnapshotSchema,
 	TemperatureHealthSnapshotSchema,
 	CpuHealthSnapshotSchema,
@@ -272,6 +275,7 @@ import {
 	type SubscriptionResult
 } from '../../src/lib/proto/webrtc_pb';
 import type {
+	ApplyUpdateResult,
 	CameraSettings,
 	CameraSettingsUpdate,
 	CameraSettingsUpdateResponse,
@@ -295,6 +299,7 @@ import type {
 	SettingsConfigUpdateResponse,
 	SupervisorUpdateChannel,
 	SupervisorUpdateMode,
+	SupervisorUpdateState,
 	SupervisorUpdateStatus,
 	UpdateCheckResult
 } from '../../src/lib/types';
@@ -454,6 +459,9 @@ export type ControlRequests = {
 	loggingFilters: string[];
 	restarts: number;
 	updateChecks: Array<'release' | 'main' | 'default'>;
+	updateSettings: Array<{ channel: 'release' | 'main' | null; mode: SupervisorUpdateMode }>;
+	applyUpdates: Array<'release' | 'main' | 'default'>;
+	healthAfterApplyPolls: number;
 	accessKeyReveals: number;
 	accessKeyRotations: number;
 	accessCredentialCreates: number;
@@ -548,6 +556,7 @@ export type MockControlPeerOptions = {
 	metadataPendingVolumeId?: string;
 	health?: HealthFixture;
 	healthSequence?: readonly HealthFixture[];
+	healthAfterApply?: readonly HealthFixture[];
 	healthError?: string;
 	mediaAdmissionError?: (subscription: SubscribeMedia) => string | null | Promise<string | null>;
 	motionDetection?: MotionDetection;
@@ -555,7 +564,10 @@ export type MockControlPeerOptions = {
 	runtimeUpdateResult?: SettingsConfigUpdateResponse;
 	runtimeUpdateError?: string;
 	runtimeUpdateGate?: Promise<void>;
-	updateCheckResult?: Partial<UpdateCheckResult>;
+	updateCheckResult?: DeepPartial<UpdateCheckResult>;
+	applyUpdateResult?: DeepPartial<ApplyUpdateResult>;
+	updateSettingsError?: string;
+	applyUpdateError?: string;
 	mqttIntegration?: MqttIntegration;
 	mqttIntegrationSequence?: readonly MqttIntegration[];
 	mqttUpdateResult?: MqttIntegration;
@@ -1266,6 +1278,9 @@ export async function mockControlPeer(
 		loggingFilters: [],
 		restarts: 0,
 		updateChecks: [],
+		updateSettings: [],
+		applyUpdates: [],
+		healthAfterApplyPolls: 0,
 		accessKeyReveals: 0,
 		accessKeyRotations: 0,
 		accessCredentialCreates: 0,
@@ -1372,6 +1387,13 @@ export async function mockControlPeer(
 	const storedOpenGates = [...(options.storedOpenGates ?? [])];
 	const healthSequence = [...(options.healthSequence ?? [])];
 	let healthSequenceIndex = 0;
+	const healthAfterApply = [...(options.healthAfterApply ?? [])];
+	let applyTriggered = false;
+	let healthAfterApplyIndex = 0;
+	let supervisorOverride: DeepPartial<SupervisorUpdateStatus> | null = options.health?.system
+		?.supervisor
+		? { ...options.health.system.supervisor }
+		: null;
 	const exportFile = options.exportFile ?? Uint8Array.from([0, 0, 0, 8, 102, 116, 121, 112]);
 	const exportFileHash = createHash('sha256').update(exportFile).digest('hex');
 	const exportJobs = new Map<string, ExportJob>();
@@ -3034,10 +3056,30 @@ export async function mockControlPeer(
 		if (request.command.case === 'healthCommand' && request.command.value.action.case === 'get') {
 			await options.healthGate;
 			if (options.healthError) return encodedError(request.requestId, options.healthError);
-			const health =
+			if (applyTriggered && healthAfterApply.length > 0) {
+				const next =
+					healthAfterApply[Math.min(healthAfterApplyIndex, healthAfterApply.length - 1)]!;
+				healthAfterApplyIndex += 1;
+				requests.healthAfterApplyPolls += 1;
+				return encodedOk(request.requestId, {
+					case: 'healthResult',
+					value: protoHealthSnapshot(next)
+				});
+			}
+			const baseHealth =
 				healthSequence[Math.min(healthSequenceIndex, healthSequence.length - 1)] ??
 				options.health ??
 				{};
+			const health: HealthFixture =
+				supervisorOverride && healthSequence.length === 0
+					? {
+							...baseHealth,
+							system: {
+								...baseHealth.system,
+								supervisor: supervisorOverride
+							}
+						}
+					: baseHealth;
 			healthSequenceIndex += 1;
 			return encodedOk(request.requestId, {
 				case: 'healthResult',
@@ -3400,7 +3442,8 @@ export async function mockControlPeer(
 				result?.channel === 'main' || requestedChannel === ProtoSupervisorUpdateChannel.MAIN
 					? ProtoSupervisorUpdateChannel.MAIN
 					: ProtoSupervisorUpdateChannel.RELEASE;
-			const supervisor = result?.supervisor ?? options.health?.system?.supervisor ?? undefined;
+			const supervisor =
+				result?.supervisor ?? supervisorOverride ?? options.health?.system?.supervisor ?? undefined;
 			return encodedOk(request.requestId, {
 				case: 'checkForUpdatesResult',
 				value: create(CheckForUpdatesResultSchema, {
@@ -3415,7 +3458,91 @@ export async function mockControlPeer(
 					requiresFreshInstall: result?.requires_fresh_install ?? false,
 					checkedAtUnixMs: fixtureBigInt(result?.checked_at_unix_ms ?? 1_750_000_000_000),
 					updateAvailable: result?.update_available ?? false,
+					compatibleBuildSeq: optionalFixtureBigInt(result?.compatible_build_seq),
+					compatibleCommitSha: result?.compatible_commit_sha ?? undefined,
+					upToDate: result?.up_to_date ?? !(result?.update_available ?? false),
+					breakingRunnerReason: result?.breaking_runner_reason ?? undefined,
+					installerUrl: result?.installer_url ?? undefined,
+					currentCommitSha: result?.current_commit_sha ?? undefined,
+					currentBuildSeq: optionalFixtureBigInt(result?.current_build_seq),
 					supervisor: supervisor ? protoSupervisorStatus(supervisor) : undefined
+				})
+			});
+		}
+		if (
+			request.command.case === 'serverCommand' &&
+			request.command.value.action.case === 'setUpdateSettings'
+		) {
+			if (options.updateSettingsError) {
+				return encodedError(request.requestId, options.updateSettingsError);
+			}
+			const req = request.command.value.action.value;
+			const channel: 'release' | 'main' | null =
+				req.channel === ProtoSupervisorUpdateChannel.MAIN
+					? 'main'
+					: req.channel === ProtoSupervisorUpdateChannel.RELEASE
+						? 'release'
+						: null;
+			const mode: SupervisorUpdateMode =
+				req.mode === ProtoSupervisorUpdateMode.AUTO
+					? 'auto'
+					: req.mode === ProtoSupervisorUpdateMode.MANUAL
+						? 'manual'
+						: 'notify';
+			requests.updateSettings.push({ channel, mode });
+			const baseSupervisor: DeepPartial<SupervisorUpdateStatus> = supervisorOverride ??
+				options.health?.system?.supervisor ?? { supervised: false };
+			supervisorOverride = {
+				...baseSupervisor,
+				configured_channel: channel ?? baseSupervisor.configured_channel,
+				active_channel:
+					channel && baseSupervisor.supervised ? channel : baseSupervisor.active_channel,
+				update_mode: mode
+			};
+			return encodedOk(request.requestId, {
+				case: 'setUpdateSettingsResult',
+				value: create(SetUpdateSettingsResultSchema, {
+					supervisor: protoSupervisorStatus(supervisorOverride)
+				})
+			});
+		}
+		if (
+			request.command.case === 'serverCommand' &&
+			request.command.value.action.case === 'applyUpdate'
+		) {
+			if (options.applyUpdateError) {
+				return encodedError(request.requestId, options.applyUpdateError);
+			}
+			const requestedChannel = request.command.value.action.value.channel;
+			requests.applyUpdates.push(
+				requestedChannel === ProtoSupervisorUpdateChannel.RELEASE
+					? 'release'
+					: requestedChannel === ProtoSupervisorUpdateChannel.MAIN
+						? 'main'
+						: 'default'
+			);
+			const result = options.applyUpdateResult;
+			const baseSupervisor: DeepPartial<SupervisorUpdateStatus> = supervisorOverride ??
+				options.health?.system?.supervisor ?? { supervised: true };
+			const nextSupervisor: DeepPartial<SupervisorUpdateStatus> = result?.supervisor
+				? { ...baseSupervisor, ...result.supervisor }
+				: {
+						...baseSupervisor,
+						update_state: 'applying'
+					};
+			supervisorOverride = nextSupervisor;
+			applyTriggered = true;
+			const channel = protoSupervisorChannel(
+				result?.channel ??
+					(requestedChannel === ProtoSupervisorUpdateChannel.MAIN ? 'main' : 'release')
+			);
+			return encodedOk(request.requestId, {
+				case: 'applyUpdateResult',
+				value: create(ApplyUpdateResultSchema, {
+					channel,
+					queued: result?.queued ?? true,
+					detail: result?.detail ?? 'Update queued with supervisor.',
+					supervisor: protoSupervisorStatus(nextSupervisor)
 				})
 			});
 		}
@@ -4919,7 +5046,30 @@ function protoSupervisorChannel(
 }
 
 function protoSupervisorMode(mode: SupervisorUpdateMode | undefined): ProtoSupervisorUpdateMode {
-	return mode === 'auto' ? ProtoSupervisorUpdateMode.AUTO : ProtoSupervisorUpdateMode.NOTIFY;
+	if (mode === 'auto') return ProtoSupervisorUpdateMode.AUTO;
+	if (mode === 'manual') return ProtoSupervisorUpdateMode.MANUAL;
+	return ProtoSupervisorUpdateMode.NOTIFY;
+}
+
+function protoSupervisorUpdateState(
+	state: SupervisorUpdateState | undefined
+): ProtoSupervisorUpdateState {
+	switch (state) {
+		case 'checking':
+			return ProtoSupervisorUpdateState.CHECKING;
+		case 'downloading':
+			return ProtoSupervisorUpdateState.DOWNLOADING;
+		case 'staged':
+			return ProtoSupervisorUpdateState.STAGED;
+		case 'applying':
+			return ProtoSupervisorUpdateState.APPLYING;
+		case 'error':
+			return ProtoSupervisorUpdateState.ERROR;
+		case 'idle':
+			return ProtoSupervisorUpdateState.IDLE;
+		default:
+			return ProtoSupervisorUpdateState.UNSPECIFIED;
+	}
 }
 
 function protoSupervisorStatus(status: DeepPartial<SupervisorUpdateStatus>) {
@@ -4936,7 +5086,23 @@ function protoSupervisorStatus(status: DeepPartial<SupervisorUpdateStatus>) {
 		pendingVersion: status.pending_version ?? undefined,
 		lastCheckedUnixMs: optionalFixtureBigInt(status.last_checked_unix_ms),
 		allowLocal: status.allow_local ?? false,
-		statusDetail: status.status_detail ?? undefined
+		statusDetail: status.status_detail ?? undefined,
+		buildCommitSha: status.build_commit_sha ?? undefined,
+		buildSeq: optionalFixtureBigInt(status.build_seq),
+		buildChannel: status.build_channel ?? undefined,
+		supervisorVersion: status.supervisor_version ?? undefined,
+		runnerProtocolVersion: status.runner_protocol_version ?? 0,
+		upToDate: status.up_to_date ?? undefined,
+		updateAvailable: status.update_available ?? undefined,
+		remoteTag: status.remote_tag ?? undefined,
+		remoteVersion: status.remote_version ?? undefined,
+		remoteBuildSeq: optionalFixtureBigInt(status.remote_build_seq),
+		remoteCommitSha: status.remote_commit_sha ?? undefined,
+		requiresFreshInstall: status.requires_fresh_install ?? false,
+		breakingRunnerReason: status.breaking_runner_reason ?? undefined,
+		installerUrl: status.installer_url ?? undefined,
+		updateState: protoSupervisorUpdateState(status.update_state),
+		lastUpdateError: status.last_update_error ?? undefined
 	});
 }
 

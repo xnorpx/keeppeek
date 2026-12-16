@@ -2193,14 +2193,38 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).
-- **System metadata & supervisor updates (`SystemHealthSnapshot` tags `20..23`, `ServerCommand.check_for_updates` tag `14`)**:
+- **System metadata & supervisor updates (`SystemHealthSnapshot` tags `20..23`, `ServerCommand.check_for_updates` tag `14`, `ServerCommand.set_update_settings` tag `15`, `ServerCommand.apply_update` tag `16`)**:
   - `SystemHealthSnapshot` includes additive server metadata: `timezone_name` (host IANA zone when
     known), `timezone_offset_seconds` (current UTC offset in seconds), `config_file_path`
     (sanitized active `config.toml` path), and `supervisor` (`SupervisorStatusSnapshot` reporting
-    supervised vs standalone mode, active/configured channel, `[updates].mode`, running/pending
-    slot versions, last check timestamp, and update-check availability). Non-admin MCP
+    supervised vs standalone mode, active and configured channel, `[updates].mode`, running and
+    pending slot versions, last check timestamp, and update-check availability). Non-admin MCP
     `get_server_health` omits `system` as before.
-  - `ServerCommand.check_for_updates` requires `AccessRole::Administrator`, validates a remote
-    channel (`release` or `main`), fails closed (`UNAVAILABLE`) when running standalone or on a
-    `local` developer slot without a remote channel, runs a bounded GitHub Releases check through
-    `keeppeek-supervisor`, and returns `Ok.check_for_updates_result` (tag `65`).
+  - `SupervisorUpdateMode` supports `SUPERVISOR_UPDATE_MODE_NOTIFY` (`1`),
+    `SUPERVISOR_UPDATE_MODE_AUTO` (`2`), and `SUPERVISOR_UPDATE_MODE_MANUAL` (`3`).
+    `SupervisorUpdateState` reports lifecycle status as `IDLE` (`1`), `CHECKING` (`2`),
+    `DOWNLOADING` (`3`), `STAGED` (`4`), `APPLYING` (`5`), or `ERROR` (`6`).
+  - `SupervisorStatusSnapshot` includes additive provenance, status, and breaking-runner fields
+    (tags `14..=29`): `build_commit_sha` (`14`), `build_seq` (`15`), `build_channel` (`16`),
+    `supervisor_version` (`17`), `runner_protocol_version` (`18`), `up_to_date` (`19`),
+    `update_available` (`20`), `remote_tag` (`21`), `remote_version` (`22`), `remote_build_seq`
+    (`23`), `remote_commit_sha` (`24`), `requires_fresh_install` (`25`), `breaking_runner_reason`
+    (`26`), `installer_url` (`27`), `update_state` (`28`), and `last_update_error` (`29`).
+  - `ServerCommand.check_for_updates` (tag `14`) requires `AccessRole::Administrator`, validates a
+    remote channel (`release` or `main`), fails closed (`UNAVAILABLE`) when running standalone or
+    on a `local` developer slot without a remote channel, runs a bounded GitHub Releases check
+    through `keeppeek-supervisor`, and returns `Ok.check_for_updates_result` (tag `65`).
+    `CheckForUpdatesResult` adds tags `13..=19`: `compatible_build_seq` (`13`),
+    `compatible_commit_sha` (`14`), `up_to_date` (`15`), `breaking_runner_reason` (`16`),
+    `installer_url` (`17`), `current_commit_sha` (`18`), and `current_build_seq` (`19`).
+  - `ServerCommand.set_update_settings` (tag `15`, `SetUpdateSettings` carrying `channel` and
+    `mode`) requires `AccessRole::Administrator`, persists `[updates].channel` and `[updates].mode`
+    in `config.toml`, updates the supervisor runtime policy, and returns
+    `Ok.set_update_settings_result` (tag `68`, `SetUpdateSettingsResult` carrying `supervisor`).
+    `channel = SUPERVISOR_UPDATE_CHANNEL_UNSPECIFIED` is accepted only when
+    `mode = SUPERVISOR_UPDATE_MODE_MANUAL` and preserves the currently configured channel.
+  - `ServerCommand.apply_update` (tag `16`, `ApplyUpdate` carrying `channel`) requires
+    `AccessRole::Administrator`, fails closed when running standalone or when the candidate update
+    requires a fresh installer, requests an on-demand supervised update through
+    `keeppeek-supervisor`, and returns `Ok.apply_update_result` (tag `69`, `ApplyUpdateResult`
+    carrying `channel`, `queued`, `detail`, and `supervisor`).

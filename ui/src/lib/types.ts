@@ -1048,7 +1048,9 @@ export interface HealthIssue {
 }
 
 export type SupervisorUpdateChannel = 'release' | 'main' | 'local';
-export type SupervisorUpdateMode = 'notify' | 'auto';
+export type SupervisorUpdateMode = 'notify' | 'auto' | 'manual';
+export type SupervisorUpdateState =
+	'idle' | 'checking' | 'downloading' | 'staged' | 'applying' | 'error';
 
 export interface SupervisorUpdateStatus {
 	supervised: boolean;
@@ -1064,6 +1066,22 @@ export interface SupervisorUpdateStatus {
 	last_checked_unix_ms: number | null;
 	allow_local: boolean;
 	status_detail: string | null;
+	build_commit_sha?: string | null;
+	build_seq?: number | null;
+	build_channel?: string | null;
+	supervisor_version?: string | null;
+	runner_protocol_version?: number;
+	up_to_date?: boolean | null;
+	update_available?: boolean | null;
+	remote_tag?: string | null;
+	remote_version?: string | null;
+	remote_build_seq?: number | null;
+	remote_commit_sha?: string | null;
+	requires_fresh_install?: boolean;
+	breaking_runner_reason?: string | null;
+	installer_url?: string | null;
+	update_state?: SupervisorUpdateState;
+	last_update_error?: string | null;
 }
 
 export interface UpdateCheckResult {
@@ -1079,6 +1097,26 @@ export interface UpdateCheckResult {
 	checked_at_unix_ms: number;
 	update_available: boolean;
 	supervisor: SupervisorUpdateStatus | null;
+	compatible_build_seq?: number | null;
+	compatible_commit_sha?: string | null;
+	up_to_date?: boolean;
+	breaking_runner_reason?: string | null;
+	installer_url?: string | null;
+	current_commit_sha?: string | null;
+	current_build_seq?: number | null;
+}
+
+export type SupervisorUpdateCheckResult = UpdateCheckResult;
+
+export interface SetUpdateSettingsResult {
+	supervisor: SupervisorUpdateStatus;
+}
+
+export interface ApplyUpdateResult {
+	channel: SupervisorUpdateChannel | null;
+	queued: boolean;
+	detail: string;
+	supervisor: SupervisorUpdateStatus;
 }
 
 export interface SystemHealth {

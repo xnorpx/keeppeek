@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,9 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::acl::create_private_dir_all;
-use crate::manifest::ComponentKind;
-use crate::slots::write_atomically;
+use crate::manifest::{CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind};
+use crate::slots::{CachedUpdateCheck, write_atomically};
 use crate::supervisor::{ComponentPhase, ComponentSnapshot};
+use crate::version::{SlotId, UpdateChannel, current_supervisor_version};
 
 /// Schema version for `runtime/supervisor-status.json` and `runtime/control-*.json`.
 pub const CONTROL_SCHEMA_VERSION_V1: u32 = 1;
@@ -32,6 +34,9 @@ pub const MAX_CONTROL_FILE_BYTES: u64 = 4 * 1024;
 /// Maximum length of a `request_id` string in bytes.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
 
+/// Maximum `config.toml` size read by the lightweight `[updates]` policy loader (2 MiB).
+pub const MAX_CONFIG_POLICY_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
 const SUPERVISOR_LOCK_FILE: &str = "supervisor.lock";
 const LIVE_STATUS_FILE: &str = "supervisor-status.json";
 const WAIT_POLL_INTERVAL_MS: u64 = 40;
@@ -44,6 +49,270 @@ const _: () = {
     assert!(MAX_REQUEST_ID_BYTES >= 16);
 };
 
+/// Configured background update policy mode read from `[updates].mode` in `config.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePolicyMode {
+    /// Disable background checks and downloads; only explicit operator actions run.
+    Manual,
+    /// Periodically check for updates and cache metadata without staging or restarting.
+    #[default]
+    Notify,
+    /// Periodically check, verify, stage, and apply compatible signed updates automatically.
+    Auto,
+}
+
+impl UpdatePolicyMode {
+    /// Returns the canonical lowercase mode identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Notify => "notify",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl fmt::Display for UpdatePolicyMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for UpdatePolicyMode {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        match input.trim() {
+            "manual" => Ok(Self::Manual),
+            "notify" => Ok(Self::Notify),
+            "auto" => Ok(Self::Auto),
+            other => Err(format!(
+                "invalid update policy mode `{other}` (expected `manual`, `notify`, or `auto`)"
+            )),
+        }
+    }
+}
+
+/// Supervisor update policy parsed from `[updates]` in `config.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePolicy {
+    /// Configured remote update channel (`release` or `main`), or `None` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<UpdateChannel>,
+    /// Configured update automation mode (`manual`, `notify`, or `auto`).
+    #[serde(default)]
+    pub mode: UpdatePolicyMode,
+}
+
+impl UpdatePolicy {
+    /// Resolves the remote update channel to poll for `running_slot`, or `None` for unmanaged
+    /// `local` developer slots without an explicit remote channel override.
+    #[must_use]
+    pub const fn effective_remote_channel(
+        &self,
+        running_slot: Option<&SlotId>,
+    ) -> Option<UpdateChannel> {
+        if let Some(channel) = self.channel
+            && channel.is_remote()
+        {
+            return Some(channel);
+        }
+        if let Some(slot) = running_slot {
+            return match slot.channel() {
+                UpdateChannel::Release => Some(UpdateChannel::Release),
+                UpdateChannel::Main => Some(UpdateChannel::Main),
+                UpdateChannel::Local => None,
+            };
+        }
+        Some(UpdateChannel::Release)
+    }
+}
+
+/// Loads `[updates]` policy from `config_path`, returning defaults when the file does not exist.
+///
+/// # Errors
+/// Returns an I/O error if reading fails or the file exceeds [`MAX_CONFIG_POLICY_FILE_BYTES`].
+pub fn load_update_policy_from_config(config_path: &Path) -> std::io::Result<UpdatePolicy> {
+    let file = match File::open(config_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UpdatePolicy::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_POLICY_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CONFIG_POLICY_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("config file exceeds {MAX_CONFIG_POLICY_FILE_BYTES} bytes"),
+        ));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(parse_update_policy_toml(&content))
+}
+
+/// Parses the minimal `[updates]` `channel` and `mode` keys from a TOML configuration document.
+///
+/// Rejects `"local"` for `channel` so remote policy never activates local unsigned slots.
+#[must_use]
+pub fn parse_update_policy_toml(content: &str) -> UpdatePolicy {
+    // ponytail: Minimal stdlib `[updates]` reader keeps zero extra crates in `keeppeek-supervisor`;
+    // upgrade to workspace `toml` if `[updates]` ever grows nested tables or arrays.
+    let mut policy = UpdatePolicy::default();
+    let mut in_updates_table = false;
+    let mut multiline_delim: Option<&'static str> = None;
+
+    for raw_line in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
+        let line = raw_line.trim();
+        if let Some(delim) = multiline_delim {
+            if line.contains(delim) {
+                multiline_delim = None;
+            }
+            continue;
+        }
+        let cleaned = strip_toml_comment(line).trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(delim) = opens_unclosed_multiline_string(cleaned) {
+            multiline_delim = Some(delim);
+            continue;
+        }
+        if cleaned.starts_with('[') && cleaned.ends_with(']') {
+            let header = cleaned.trim_start_matches('[').trim_end_matches(']').trim();
+            in_updates_table = !cleaned.starts_with("[[") && header == "updates";
+            continue;
+        }
+        let Some((raw_key, raw_value)) = cleaned.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let target_key = if in_updates_table {
+            Some(key)
+        } else {
+            key.strip_prefix("updates.").map(str::trim)
+        };
+        let Some(field) = target_key else {
+            continue;
+        };
+        let Some(value) = parse_toml_basic_string(raw_value.trim()) else {
+            continue;
+        };
+        apply_policy_field(&mut policy, field, value);
+    }
+    policy
+}
+
+fn apply_policy_field(policy: &mut UpdatePolicy, field: &str, value: &str) {
+    match field {
+        "channel" => match value {
+            "release" => policy.channel = Some(UpdateChannel::Release),
+            "main" => policy.channel = Some(UpdateChannel::Main),
+            _ => {}
+        },
+        "mode" => {
+            if let Ok(mode) = UpdatePolicyMode::from_str(value) {
+                policy.mode = mode;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn opens_unclosed_multiline_string(line: &str) -> Option<&'static str> {
+    for delim in ["\"\"\"", "'''"] {
+        if let Some(pos) = line.find(delim)
+            && !line[pos + 3..].contains(delim)
+        {
+            return Some(delim);
+        }
+    }
+    None
+}
+
+fn parse_toml_basic_string(raw: &str) -> Option<&str> {
+    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(inner.trim());
+    }
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return Some(inner.trim());
+    }
+    None
+}
+
+/// Live state of the supervisor background runtime auto-update engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorUpdateState {
+    /// No check, download, or slot cutover is active.
+    #[default]
+    Idle,
+    /// Querying the remote release feed and verifying the signed manifest.
+    Checking,
+    /// Downloading and verifying a signed executable binary.
+    Downloading,
+    /// A verified update is staged in an A/B slot awaiting cutover.
+    Staged,
+    /// Draining and restarting the child process onto the staged slot.
+    Applying,
+    /// The most recent check, download, or cutover attempt failed.
+    Error,
+}
+
+impl SupervisorUpdateState {
+    /// Returns the canonical lowercase state name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Checking => "checking",
+            Self::Downloading => "downloading",
+            Self::Staged => "staged",
+            Self::Applying => "applying",
+            Self::Error => "error",
+        }
+    }
+}
+
+impl fmt::Display for SupervisorUpdateState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+fn default_supervisor_version_string() -> String {
+    current_supervisor_version().to_string()
+}
+
+const fn default_runner_protocol_version() -> u32 {
+    CURRENT_RUNNER_PROTOCOL_VERSION
+}
+
 /// External live action delivered to a running supervisor via `<root>/runtime/control-<component>.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +321,13 @@ pub enum ControlAction {
     ApplyPending,
     /// Unconditionally drain and restart the target component.
     Restart,
+    /// Check, download, verify, stage, and apply a signed remote update for `channel`.
+    ApplyUpdate {
+        /// Remote release channel (`release` or `main`) to install.
+        channel: UpdateChannel,
+    },
+    /// Reload `[updates]` policy from `config.toml` and trigger a prompt check when `auto`.
+    ReloadPolicy,
 }
 
 /// Bounded command payload written by CLI tools and consumed once by the live supervisor.
@@ -75,10 +351,28 @@ pub struct LiveSupervisorStatus {
     pub schema_version: u32,
     /// Operating system process identifier of the owning supervisor host.
     pub supervisor_pid: u32,
+    /// Compiled semantic version of the running supervisor host (`CARGO_PKG_VERSION`).
+    #[serde(default = "default_supervisor_version_string")]
+    pub supervisor_version: String,
+    /// Runner/supervisor contract revision supported by the running supervisor host.
+    #[serde(default = "default_runner_protocol_version")]
+    pub runner_protocol_version: u32,
     /// True when the running supervisor host opted into `--allow-local`.
     pub allow_local: bool,
     /// Unix timestamp in milliseconds when the supervisor persisted this snapshot.
     pub updated_at_unix_ms: u64,
+    /// Active `[updates]` policy currently enforced by the supervisor.
+    #[serde(default)]
+    pub update_policy: UpdatePolicy,
+    /// Live state of the background runtime auto-update engine.
+    #[serde(default)]
+    pub update_state: SupervisorUpdateState,
+    /// Most recent error reported by the background update engine, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_error: Option<String>,
+    /// Most recent remote update check metadata observed by the supervisor, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<CachedUpdateCheck>,
     /// Core `keeppeek` component runtime status.
     pub core: ComponentSnapshot,
     /// Optional `keeppeek-vision` component runtime status.
@@ -454,4 +748,89 @@ fn is_valid_request_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::ReleaseVersion;
+
+    #[test]
+    fn parses_updates_policy_toml_safely_and_rejects_local_channel() {
+        let toml = "\u{feff}\
+            [server]\n\
+            note = \"\"\"\n\
+            [updates]\n\
+            channel = \"release\"\n\
+            mode = \"manual\"\n\
+            \"\"\"\n\
+            \n\
+            [updates] # policy section\n\
+            channel = \"main\" # master builds\n\
+            mode = 'auto'\n\
+            \n\
+            [logging]\n\
+            mode = \"manual\"\n";
+        let policy = parse_update_policy_toml(toml);
+        assert_eq!(policy.channel, Some(UpdateChannel::Main));
+        assert_eq!(policy.mode, UpdatePolicyMode::Auto);
+
+        let local_rejected =
+            parse_update_policy_toml("[updates]\nchannel = \"local\"\nmode = \"manual\"\n");
+        assert_eq!(local_rejected.channel, None);
+        assert_eq!(local_rejected.mode, UpdatePolicyMode::Manual);
+
+        let dotted =
+            parse_update_policy_toml("updates.channel = \"release\"\nupdates.mode = \"notify\"\n");
+        assert_eq!(dotted.channel, Some(UpdateChannel::Release));
+        assert_eq!(dotted.mode, UpdatePolicyMode::Notify);
+
+        let empty = parse_update_policy_toml("");
+        assert_eq!(empty.channel, None);
+        assert_eq!(empty.mode, UpdatePolicyMode::Notify);
+    }
+
+    #[test]
+    fn control_actions_and_effective_channels_round_trip() {
+        for action in [
+            ControlAction::ApplyPending,
+            ControlAction::Restart,
+            ControlAction::ReloadPolicy,
+            ControlAction::ApplyUpdate {
+                channel: UpdateChannel::Main,
+            },
+            ControlAction::ApplyUpdate {
+                channel: UpdateChannel::Release,
+            },
+        ] {
+            let json = serde_json::to_string(&action).unwrap();
+            let decoded: ControlAction = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, action);
+        }
+
+        let local_slot = SlotId::new(
+            UpdateChannel::Local,
+            ReleaseVersion::new(0, 1, 0),
+            None,
+            &"ab".repeat(32),
+        )
+        .unwrap();
+        let unset_policy = UpdatePolicy::default();
+        assert_eq!(
+            unset_policy.effective_remote_channel(Some(&local_slot)),
+            None
+        );
+        assert_eq!(
+            unset_policy.effective_remote_channel(None),
+            Some(UpdateChannel::Release)
+        );
+        let main_policy = UpdatePolicy {
+            channel: Some(UpdateChannel::Main),
+            mode: UpdatePolicyMode::Auto,
+        };
+        assert_eq!(
+            main_policy.effective_remote_channel(Some(&local_slot)),
+            Some(UpdateChannel::Main)
+        );
+    }
 }

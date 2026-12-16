@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod process;
 pub mod slots;
 pub mod supervisor;
+mod updater;
 pub mod version;
 
 use std::fs;
@@ -45,6 +46,12 @@ pub const ENV_STOP_FILE: &str = "KEEPPEEK_SUPERVISOR_STOP_FILE";
 
 /// Environment variable passing the active slot semantic version string to a child process.
 pub const ENV_ACTIVE_VERSION: &str = "KEEPPEEK_SUPERVISOR_VERSION";
+
+/// Environment variable passing the host supervisor binary semantic version to a child process.
+pub const ENV_HOST_SUPERVISOR_VERSION: &str = "KEEPPEEK_SUPERVISOR_HOST_VERSION";
+
+/// Environment variable passing the supported runner protocol revision to a child process.
+pub const ENV_RUNNER_PROTOCOL_VERSION: &str = "KEEPPEEK_RUNNER_PROTOCOL_VERSION";
 
 /// Environment variable passing the active content-addressed `SlotId` to a child process.
 pub const ENV_ACTIVE_SLOT: &str = "KEEPPEEK_SUPERVISOR_SLOT";
@@ -102,6 +109,20 @@ pub fn active_slot_from_env() -> Option<SlotId> {
 pub fn active_version_from_env() -> Option<ReleaseVersion> {
     let raw = std::env::var(ENV_ACTIVE_VERSION).ok()?;
     ReleaseVersion::from_str(raw.trim()).ok()
+}
+
+/// Returns the running host supervisor [`ReleaseVersion`] passed to the child process, if valid.
+#[must_use]
+pub fn host_supervisor_version_from_env() -> Option<ReleaseVersion> {
+    let raw = std::env::var(ENV_HOST_SUPERVISOR_VERSION).ok()?;
+    ReleaseVersion::from_str(raw.trim()).ok()
+}
+
+/// Returns the runner protocol version passed by the running supervisor, if present and valid.
+#[must_use]
+pub fn runner_protocol_version_from_env() -> Option<u32> {
+    let raw = std::env::var(ENV_RUNNER_PROTOCOL_VERSION).ok()?;
+    raw.trim().parse::<u32>().ok().filter(|&value| value >= 1)
 }
 
 /// Returns the stop sentinel path configured for the current child process, if any.

@@ -109,6 +109,7 @@ mod service {
         );
         info!(
             root = %supervisor_config.root.display(),
+            config_path = %config_path.display(),
             fallback = ?supervisor_config.core.fallback_binary,
             vision_enabled = supervisor_config.vision.is_some(),
             allow_local,
@@ -231,6 +232,7 @@ mod service {
             .unwrap_or_else(|| Path::new("."))
             .join("supervisor");
         let mut supervisor = SupervisorConfig::new(&root);
+        supervisor.auto_update.config_path = Some(config_path.to_path_buf());
         supervisor.launch_policy.allow_local = allow_local;
         supervisor.launch_policy.allow_unsigned_main = allow_unsigned_main;
         supervisor.enforce_root_acl = true;

@@ -12,6 +12,7 @@ import type {
 	SupervisorStatusSnapshot
 } from './proto/webrtc_pb';
 import {
+	ApplyUpdateSchema,
 	CheckForUpdatesSchema,
 	GetAccessKeySchema,
 	GetHealthSchema,
@@ -28,11 +29,14 @@ import {
 	PreRecordingReason,
 	ServerCommandSchema,
 	SetLoggingFilterSchema,
+	SetUpdateSettingsSchema,
 	SupervisorUpdateChannel as ProtoSupervisorUpdateChannel,
 	SupervisorUpdateMode as ProtoSupervisorUpdateMode,
+	SupervisorUpdateState as ProtoSupervisorUpdateState,
 	UpdateRuntimeConfigurationSchema
 } from './proto/webrtc_pb';
 import type {
+	ApplyUpdateResult,
 	CameraHealth,
 	CameraHealthDimensions,
 	CameraHealthReason,
@@ -43,12 +47,14 @@ import type {
 	RecordingEvent,
 	SanitizedConfig,
 	ServerHealthResponse,
+	SetUpdateSettingsResult,
 	SettingsConfigUpdate,
 	SettingsConfigUpdateResponse,
 	StreamHealth,
 	StreamHealthDimensions,
 	SupervisorUpdateChannel,
 	SupervisorUpdateMode,
+	SupervisorUpdateState,
 	SupervisorUpdateStatus,
 	UpdateCheckResult
 } from './types';
@@ -178,16 +184,10 @@ export class SystemControlClient {
 	}
 
 	async checkForUpdates(channel?: 'release' | 'main'): Promise<UpdateCheckResult> {
-		const protoChannel =
-			channel === 'release'
-				? ProtoSupervisorUpdateChannel.RELEASE
-				: channel === 'main'
-					? ProtoSupervisorUpdateChannel.MAIN
-					: ProtoSupervisorUpdateChannel.UNSPECIFIED;
 		const command = create(ServerCommandSchema, {
 			action: {
 				case: 'checkForUpdates',
-				value: create(CheckForUpdatesSchema, { channel: protoChannel })
+				value: create(CheckForUpdatesSchema, { channel: protoRemoteUpdateChannel(channel) })
 			}
 		});
 		const result = await this.sendRequest(
@@ -211,7 +211,57 @@ export class SystemControlClient {
 			requires_fresh_install: result.value.requiresFreshInstall,
 			checked_at_unix_ms: numeric(result.value.checkedAtUnixMs),
 			update_available: result.value.updateAvailable,
-			supervisor: result.value.supervisor ? supervisorStatus(result.value.supervisor) : null
+			supervisor: result.value.supervisor ? supervisorStatus(result.value.supervisor) : null,
+			compatible_build_seq: optionalNumber(result.value.compatibleBuildSeq),
+			compatible_commit_sha: result.value.compatibleCommitSha ?? null,
+			up_to_date: result.value.upToDate,
+			breaking_runner_reason: result.value.breakingRunnerReason ?? null,
+			installer_url: result.value.installerUrl ?? null,
+			current_commit_sha: result.value.currentCommitSha ?? null,
+			current_build_seq: optionalNumber(result.value.currentBuildSeq)
+		};
+	}
+
+	async setUpdateSettings(
+		channel: 'release' | 'main' | undefined,
+		mode: SupervisorUpdateMode
+	): Promise<SetUpdateSettingsResult> {
+		const command = create(ServerCommandSchema, {
+			action: {
+				case: 'setUpdateSettings',
+				value: create(SetUpdateSettingsSchema, {
+					channel: protoRemoteUpdateChannel(channel),
+					mode: protoUpdateMode(mode)
+				})
+			}
+		});
+		const result = await this.sendRequest({ case: 'serverCommand', value: command });
+		if (result.case !== 'setUpdateSettingsResult' || !result.value.supervisor) {
+			throw new Error('Server returned an unexpected update settings response.');
+		}
+		return { supervisor: supervisorStatus(result.value.supervisor) };
+	}
+
+	async applyUpdate(channel?: 'release' | 'main'): Promise<ApplyUpdateResult> {
+		const command = create(ServerCommandSchema, {
+			action: {
+				case: 'applyUpdate',
+				value: create(ApplyUpdateSchema, { channel: protoRemoteUpdateChannel(channel) })
+			}
+		});
+		const result = await this.sendRequest(
+			{ case: 'serverCommand', value: command },
+			undefined,
+			updateCheckTimeoutMs
+		);
+		if (result.case !== 'applyUpdateResult' || !result.value.supervisor) {
+			throw new Error('Server returned an unexpected apply update response.');
+		}
+		return {
+			channel: supervisorChannel(result.value.channel),
+			queued: result.value.queued,
+			detail: result.value.detail,
+			supervisor: supervisorStatus(result.value.supervisor)
 		};
 	}
 
@@ -952,6 +1002,18 @@ function optionalUndefinedNumber(value: bigint | undefined): number | undefined 
 	return value === undefined ? undefined : numeric(value);
 }
 
+function protoRemoteUpdateChannel(channel?: 'release' | 'main'): ProtoSupervisorUpdateChannel {
+	if (channel === 'release') return ProtoSupervisorUpdateChannel.RELEASE;
+	if (channel === 'main') return ProtoSupervisorUpdateChannel.MAIN;
+	return ProtoSupervisorUpdateChannel.UNSPECIFIED;
+}
+
+function protoUpdateMode(mode: SupervisorUpdateMode): ProtoSupervisorUpdateMode {
+	if (mode === 'auto') return ProtoSupervisorUpdateMode.AUTO;
+	if (mode === 'manual') return ProtoSupervisorUpdateMode.MANUAL;
+	return ProtoSupervisorUpdateMode.NOTIFY;
+}
+
 function supervisorChannel(channel: ProtoSupervisorUpdateChannel): SupervisorUpdateChannel | null {
 	if (channel === ProtoSupervisorUpdateChannel.RELEASE) return 'release';
 	if (channel === ProtoSupervisorUpdateChannel.MAIN) return 'main';
@@ -960,7 +1022,26 @@ function supervisorChannel(channel: ProtoSupervisorUpdateChannel): SupervisorUpd
 }
 
 function supervisorMode(mode: ProtoSupervisorUpdateMode): SupervisorUpdateMode {
-	return mode === ProtoSupervisorUpdateMode.AUTO ? 'auto' : 'notify';
+	if (mode === ProtoSupervisorUpdateMode.AUTO) return 'auto';
+	if (mode === ProtoSupervisorUpdateMode.MANUAL) return 'manual';
+	return 'notify';
+}
+
+function supervisorUpdateState(state: ProtoSupervisorUpdateState): SupervisorUpdateState {
+	switch (state) {
+		case ProtoSupervisorUpdateState.CHECKING:
+			return 'checking';
+		case ProtoSupervisorUpdateState.DOWNLOADING:
+			return 'downloading';
+		case ProtoSupervisorUpdateState.STAGED:
+			return 'staged';
+		case ProtoSupervisorUpdateState.APPLYING:
+			return 'applying';
+		case ProtoSupervisorUpdateState.ERROR:
+			return 'error';
+		default:
+			return 'idle';
+	}
 }
 
 function supervisorStatus(status: SupervisorStatusSnapshot): SupervisorUpdateStatus {
@@ -978,6 +1059,22 @@ function supervisorStatus(status: SupervisorStatusSnapshot): SupervisorUpdateSta
 		pending_version: status.pendingVersion ?? null,
 		last_checked_unix_ms: optionalNumber(status.lastCheckedUnixMs),
 		allow_local: status.allowLocal,
-		status_detail: status.statusDetail ?? null
+		status_detail: status.statusDetail ?? null,
+		build_commit_sha: status.buildCommitSha ?? null,
+		build_seq: optionalNumber(status.buildSeq),
+		build_channel: status.buildChannel ?? null,
+		supervisor_version: status.supervisorVersion ?? null,
+		runner_protocol_version: status.runnerProtocolVersion,
+		up_to_date: status.upToDate ?? null,
+		update_available: status.updateAvailable ?? null,
+		remote_tag: status.remoteTag ?? null,
+		remote_version: status.remoteVersion ?? null,
+		remote_build_seq: optionalNumber(status.remoteBuildSeq),
+		remote_commit_sha: status.remoteCommitSha ?? null,
+		requires_fresh_install: status.requiresFreshInstall,
+		breaking_runner_reason: status.breakingRunnerReason ?? null,
+		installer_url: status.installerUrl ?? null,
+		update_state: supervisorUpdateState(status.updateState),
+		last_update_error: status.lastUpdateError ?? null
 	};
 }

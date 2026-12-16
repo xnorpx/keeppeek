@@ -11,6 +11,8 @@
 		SanitizedConfig,
 		ServerHealthResponse,
 		SettingsConfigUpdate,
+		SupervisorUpdateMode,
+		SupervisorUpdateStatus,
 		UpdateCheckResult
 	} from '$lib/types';
 	import * as Card from '$lib/components/ui/card/index.js';
@@ -54,6 +56,21 @@
 		port: string;
 	};
 
+	type UpdateActionFeedback = {
+		tone: 'success' | 'error';
+		message: string;
+	};
+
+	type AwaitingUpdateBaseline = {
+		version: string | null;
+		commitSha: string | null;
+		buildSeq: number | null;
+	};
+
+	const updatePollInitialDelayMs = 500;
+	const updatePollIntervalMs = 2_000;
+	const updatePollAttemptsMax = 60;
+
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
 	const appearance = useOptionalAppearanceState();
@@ -76,6 +93,22 @@
 	let savingRuntimeSettings = $state(false);
 	let downloadingDiagnostics = $state(false);
 	let diagnosticsError = $state<string | null>(null);
+	let updatePolicyBusy = $state(false);
+	let applyUpdateBusy = $state(false);
+	let awaitingUpdate = $state<AwaitingUpdateBaseline | null>(null);
+	let updatePollTimedOut = $state(false);
+	let updatePolicyFeedback = $state<UpdateActionFeedback | null>(null);
+	let applyUpdateFeedback = $state<UpdateActionFeedback | null>(null);
+	let activeUpdateState = $derived(serverHealth?.system?.supervisor?.update_state);
+	let isTransitionalUpdateState = $derived(
+		activeUpdateState === 'checking' ||
+			activeUpdateState === 'downloading' ||
+			activeUpdateState === 'applying'
+	);
+	let pollingUpdateHealth = $derived(
+		!updatePollTimedOut && (isTransitionalUpdateState || awaitingUpdate !== null)
+	);
+	let effectiveApplyUpdateBusy = $derived(applyUpdateBusy || awaitingUpdate !== null);
 	let runtimeSettingsError = $state<string | null>(null);
 	let runtimeSettingsForm = $state<RuntimeSettingsForm>(emptyRuntimeSettingsForm());
 	let restartTargetOrigin = $state<string | null>(null);
@@ -124,6 +157,113 @@
 		);
 		for (const el of targets) observer.observe(el);
 		return () => observer.disconnect();
+	});
+
+	function isTransitionalState(state: SupervisorUpdateStatus['update_state']): boolean {
+		return state === 'checking' || state === 'downloading' || state === 'applying';
+	}
+
+	function hasBuildIdentityChanged(
+		baseline: AwaitingUpdateBaseline,
+		supervisor: SupervisorUpdateStatus | null | undefined,
+		healthVersion: string | null | undefined
+	): boolean {
+		const nextVersion = supervisor?.running_version?.trim() || healthVersion?.trim() || null;
+		const nextCommit = supervisor?.build_commit_sha?.trim() || null;
+		const nextSeq = supervisor?.build_seq ?? null;
+		if (baseline.version !== null && nextVersion !== null && nextVersion !== baseline.version) {
+			return true;
+		}
+		if (baseline.commitSha !== null && nextCommit !== null && nextCommit !== baseline.commitSha) {
+			return true;
+		}
+		if (baseline.buildSeq !== null && nextSeq !== null && nextSeq !== baseline.buildSeq) {
+			return true;
+		}
+		return false;
+	}
+
+	function reconcilePolledHealth(
+		nextHealth: ServerHealthResponse,
+		seenTransitional: boolean
+	): { done: boolean; transitional: boolean } {
+		serverHealth = nextHealth;
+		serverHealthError = null;
+		const nextSupervisor = nextHealth.system?.supervisor;
+		const transitional = isTransitionalState(nextSupervisor?.update_state);
+		if (awaitingUpdate !== null) {
+			if (hasBuildIdentityChanged(awaitingUpdate, nextSupervisor, nextHealth.version)) {
+				const nextVersion = nextSupervisor?.running_version ?? nextHealth.version;
+				awaitingUpdate = null;
+				updatePollTimedOut = false;
+				applyUpdateFeedback = {
+					tone: 'success',
+					message: `KeepPeek updated to ${nextVersion}.`
+				};
+				return { done: !transitional, transitional };
+			}
+			if (
+				nextSupervisor?.update_state === 'error' ||
+				nextSupervisor?.requires_fresh_install ||
+				(seenTransitional && nextSupervisor?.update_state === 'idle' && nextSupervisor?.up_to_date)
+			) {
+				awaitingUpdate = null;
+				updatePollTimedOut = false;
+				return { done: true, transitional: false };
+			}
+			return { done: false, transitional };
+		}
+		if (!transitional) {
+			updatePollTimedOut = false;
+			return { done: true, transitional: false };
+		}
+		return { done: false, transitional };
+	}
+
+	$effect(() => {
+		if (!pollingUpdateHealth) return;
+		let cancelled = false;
+		let timer: number | null = null;
+		let attempts = 0;
+		let seenTransitional = false;
+		const controller = new AbortController();
+
+		const scheduleNext = (delayMs: number) => {
+			timer = window.setTimeout(() => void pollOnce(), delayMs);
+		};
+
+		const pollOnce = async () => {
+			if (cancelled || attempts >= updatePollAttemptsMax) return;
+			attempts += 1;
+			try {
+				const nextHealth = await controlClient.getHealth(controller.signal);
+				if (cancelled) return;
+				const outcome = reconcilePolledHealth(nextHealth, seenTransitional);
+				seenTransitional ||= outcome.transitional;
+				if (outcome.done) return;
+			} catch {
+				// Transient disconnect is expected while the supervisor restarts into a new slot.
+				if (cancelled) return;
+			}
+			if (cancelled) return;
+			if (attempts >= updatePollAttemptsMax) {
+				awaitingUpdate = null;
+				updatePollTimedOut = true;
+				applyUpdateFeedback = {
+					tone: 'error',
+					message: 'Update status timed out; reload to refresh.'
+				};
+				return;
+			}
+			scheduleNext(updatePollIntervalMs);
+		};
+
+		scheduleNext(updatePollInitialDelayMs);
+		return () => {
+			cancelled = true;
+			controller.abort();
+			if (timer !== null) window.clearTimeout(timer);
+		};
 	});
 
 	onMount(() => {
@@ -210,18 +350,96 @@
 		}
 	}
 
+	function applySupervisorSnapshot(supervisor: SupervisorUpdateStatus): void {
+		if (!serverHealth) return;
+		serverHealth = {
+			...serverHealth,
+			system: {
+				...serverHealth.system,
+				supervisor
+			}
+		};
+	}
+
 	async function checkForUpdates(): Promise<UpdateCheckResult> {
+		updatePollTimedOut = false;
 		const result = await controlClient.checkForUpdates();
-		if (result.supervisor && serverHealth) {
-			serverHealth = {
-				...serverHealth,
-				system: {
-					...serverHealth.system,
-					supervisor: result.supervisor
-				}
-			};
+		if (result.supervisor) {
+			applySupervisorSnapshot(result.supervisor);
 		}
 		return result;
+	}
+
+	async function saveUpdatePolicy(
+		channel: 'release' | 'main' | undefined,
+		mode: SupervisorUpdateMode
+	): Promise<void> {
+		if (updatePolicyBusy) return;
+		updatePolicyBusy = true;
+		updatePollTimedOut = false;
+		updatePolicyFeedback = null;
+		try {
+			const result = await controlClient.setUpdateSettings(channel, mode);
+			applySupervisorSnapshot(result.supervisor);
+			updatePolicyFeedback = {
+				tone: 'success',
+				message:
+					mode === 'manual'
+						? 'Update policy saved: Manual (background auto-updates disabled).'
+						: `Update policy saved: ${channel === 'main' ? 'Master builds' : 'Releases'} (automatic).`
+			};
+		} catch (cause) {
+			updatePolicyFeedback = {
+				tone: 'error',
+				message: cause instanceof Error ? cause.message : 'Unable to save update policy.'
+			};
+		} finally {
+			updatePolicyBusy = false;
+		}
+	}
+
+	async function applyPendingUpdate(channel?: 'release' | 'main'): Promise<boolean> {
+		if (effectiveApplyUpdateBusy) return false;
+		const baseline: AwaitingUpdateBaseline = {
+			version:
+				serverHealth?.system?.supervisor?.running_version?.trim() ||
+				serverHealth?.version?.trim() ||
+				null,
+			commitSha: serverHealth?.system?.supervisor?.build_commit_sha?.trim() || null,
+			buildSeq: serverHealth?.system?.supervisor?.build_seq ?? null
+		};
+		applyUpdateBusy = true;
+		updatePollTimedOut = false;
+		applyUpdateFeedback = null;
+		try {
+			const result = await controlClient.applyUpdate(channel);
+			applySupervisorSnapshot(result.supervisor);
+			if (
+				result.queued &&
+				!hasBuildIdentityChanged(baseline, result.supervisor, serverHealth?.version) &&
+				result.supervisor.update_state !== 'error' &&
+				!result.supervisor.requires_fresh_install
+			) {
+				awaitingUpdate = baseline;
+			}
+			applyUpdateFeedback = {
+				tone: 'success',
+				message:
+					result.detail.trim() ||
+					(result.queued
+						? 'Update queued with supervisor. KeepPeek will restart into the new slot once verified.'
+						: 'Update request acknowledged.')
+			};
+			return true;
+		} catch (cause) {
+			applyUpdateFeedback = {
+				tone: 'error',
+				message: cause instanceof Error ? cause.message : 'Unable to start the update.'
+			};
+			return false;
+		} finally {
+			applyUpdateBusy = false;
+		}
 	}
 
 	async function exportDiagnostics(): Promise<void> {
@@ -691,9 +909,17 @@
 						recordingMaintenanceSupported={capabilities.supports(
 							'keeppeek.recording-maintenance.v1'
 						)}
+						canManageAccess={administrator}
+						{updatePolicyBusy}
+						applyUpdateBusy={effectiveApplyUpdateBusy}
+						{updatePollTimedOut}
+						{updatePolicyFeedback}
+						{applyUpdateFeedback}
 						onrestart={() => void restartRecorder()}
 						ondownloaddiagnostics={exportDiagnostics}
 						oncheckupdates={checkForUpdates}
+						onSetUpdatePolicy={saveUpdatePolicy}
+						onApplyUpdate={applyPendingUpdate}
 					/>
 					{#if administrator && capabilities.supports(usageReportingCapability)}
 						<div class="mt-6">
