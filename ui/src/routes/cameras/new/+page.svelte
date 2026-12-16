@@ -1237,7 +1237,7 @@
 									{/if}
 								</div>
 								<div
-									class="grid gap-2 lg:grid-cols-5 sm:grid-cols-2"
+									class="grid gap-2 lg:grid-cols-4 sm:grid-cols-2"
 									role="group"
 									aria-label="Free public demo cameras"
 								>

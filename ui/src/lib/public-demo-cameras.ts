@@ -47,12 +47,6 @@ export const PUBLIC_DEMO_CAMERAS: readonly PublicDemoCamera[] = [
 		ip: '176.139.87.16',
 		rtspUrl: 'rtsp://176.139.87.16/axis-media/media.amp',
 		location: 'France'
-	},
-	{
-		name: 'Wowza Demo',
-		ip: '77.113.226.235',
-		rtspUrl: 'rtsp://9627b0bf2a7b.entrypoint.cloud.wowza.com:1935/app-p5260J38/66abe4b9_stream1',
-		location: 'Cloud'
 	}
 ] as const;
 

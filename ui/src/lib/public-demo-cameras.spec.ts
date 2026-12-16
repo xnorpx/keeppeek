@@ -8,7 +8,7 @@ import {
 
 describe('public demo cameras', () => {
 	test('defines unique IPv4 addresses and rtsp URLs for every demo camera', () => {
-		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(5);
+		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(4);
 		const ips = new Set<string>();
 		for (const camera of PUBLIC_DEMO_CAMERAS) {
 			expect(camera.name.trim().length).toBeGreaterThan(0);

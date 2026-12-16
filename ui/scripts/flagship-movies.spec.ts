@@ -332,20 +332,20 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 
 	it('uses live public streams at or above the 2-stream reachability boundary', () => {
 		expect(MIN_REACHABLE_PUBLIC_DEMO_CAMERAS).toBe(2);
-		expect(PUBLIC_DEMO_CAMERAS).toHaveLength(5);
+		expect(PUBLIC_DEMO_CAMERAS).toHaveLength(4);
 
 		const atBoundary = evaluatePublicDemoReachability(makeSamples(2), {
 			offlineFallbackAllowed: false
 		});
 		expect(atBoundary.mode).toBe('live-public-streams');
 		expect(atBoundary.reachableCameras).toHaveLength(2);
-		expect(atBoundary.unreachableCameras).toHaveLength(3);
+		expect(atBoundary.unreachableCameras).toHaveLength(2);
 
-		const allLive = evaluatePublicDemoReachability(makeSamples(5), {
+		const allLive = evaluatePublicDemoReachability(makeSamples(4), {
 			offlineFallbackAllowed: false
 		});
 		expect(allLive.mode).toBe('live-public-streams');
-		expect(allLive.reachableCameras).toHaveLength(5);
+		expect(allLive.reachableCameras).toHaveLength(4);
 	});
 
 	it('switches cleanly to offline fallback when allowed or forced, and fails clearly when disallowed', () => {
@@ -355,7 +355,7 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		expect(fallback.mode).toBe('offline-fallback');
 		expect(fallback.reachableCameras).toHaveLength(1);
 
-		const forced = evaluatePublicDemoReachability(makeSamples(5), {
+		const forced = evaluatePublicDemoReachability(makeSamples(4), {
 			offlineFallbackAllowed: true,
 			forceOfflineFallback: true
 		});
@@ -366,7 +366,7 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		).toThrow('--offline-fallback');
 
 		expect(() =>
-			evaluatePublicDemoReachability(makeSamples(5), {
+			evaluatePublicDemoReachability(makeSamples(4), {
 				offlineFallbackAllowed: true,
 				minimumReachable: 0
 			})
