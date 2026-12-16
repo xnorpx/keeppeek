@@ -3706,6 +3706,26 @@ impl ServerControlHandler {
                 )?,
                 Box::new(|| {}),
             )),
+            Some(server_command::Action::SetUpdateSettings(request)) => Ok((
+                supervisor_updates::dispatch_set_update_settings(
+                    &self.state,
+                    principal,
+                    classification,
+                    &request,
+                    now_ms,
+                )?,
+                Box::new(|| {}),
+            )),
+            Some(server_command::Action::ApplyUpdate(request)) => Ok((
+                supervisor_updates::dispatch_apply_update(
+                    &self.state,
+                    principal,
+                    classification,
+                    &request,
+                    now_ms,
+                )?,
+                Box::new(|| {}),
+            )),
             None => Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,

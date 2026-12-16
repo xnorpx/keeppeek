@@ -533,8 +533,21 @@ pub enum SupervisorChannelStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupervisorModeStatus {
+    Manual,
     Notify,
     Auto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisorUpdateStateStatus {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    Staged,
+    Applying,
+    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -552,6 +565,22 @@ pub struct SupervisorUpdateStatus {
     pub last_checked_unix_ms: Option<u64>,
     pub allow_local: bool,
     pub status_detail: Option<String>,
+    pub build_commit_sha: Option<String>,
+    pub build_seq: Option<u64>,
+    pub build_channel: Option<String>,
+    pub supervisor_version: Option<String>,
+    pub runner_protocol_version: u32,
+    pub up_to_date: Option<bool>,
+    pub update_available: Option<bool>,
+    pub remote_tag: Option<String>,
+    pub remote_version: Option<String>,
+    pub remote_build_seq: Option<u64>,
+    pub remote_commit_sha: Option<String>,
+    pub requires_fresh_install: bool,
+    pub breaking_runner_reason: Option<String>,
+    pub installer_url: Option<String>,
+    pub update_state: SupervisorUpdateStateStatus,
+    pub last_update_error: Option<String>,
 }
 
 pub(crate) const MAX_TIMEZONE_NAME_BYTES: usize = 128;
