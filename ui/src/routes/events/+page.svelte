@@ -2,8 +2,18 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { navigating, page } from '$app/state';
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { useControlClient } from '$lib/control-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		civilDateForTimestamp,
+		civilDayBounds,
+		formatFullTimestamp,
+		formatTimeZoneBadge,
+		isUtcTimeZone,
+		parseCivilDateYmd
+	} from '$lib/display-timezone';
+	import DisplayTimeZonePill from '$lib/components/DisplayTimeZonePill.svelte';
 	import { capabilityActions } from '$lib/capability-actions';
 	import {
 		CANONICAL_DETECTION_TYPES,
@@ -75,7 +85,6 @@
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
 
-	const today = new Date().toISOString().slice(0, 10);
 	const LIVE_REFRESH_INTERVAL_MS = 5_000;
 	const SEARCH_DEBOUNCE_MS = 250;
 	const MAX_EVENT_KEYFRAME_BYTES = 4 * 1_048_576;
@@ -88,6 +97,8 @@
 		{ value: 'without', label: 'No image' }
 	];
 	const controlClient = useControlClient();
+	const appearance = useOptionalAppearanceState();
+	let activeTimeZone = $derived(appearance?.displayTimeZone ?? 'UTC');
 	const capabilities = useCapabilityState();
 	const workflow = new EventWorkflow(controlClient);
 	let workflowIdentity = $state.raw<EventWorkflowIdentity | null>(null);
@@ -113,7 +124,9 @@
 	let resultsScroll = $state<HTMLDivElement | null>(null);
 	let restoredHref: string | null = null;
 
-	const initialFilters = parseEventBrowserFilters(page.url.searchParams, today);
+	const initialTimeZone = untrack(() => activeTimeZone);
+	const initialToday = civilDateForTimestamp(Date.now(), initialTimeZone);
+	const initialFilters = parseEventBrowserFilters(page.url.searchParams, initialToday);
 	let cameras = $state.raw<CameraListItem[]>([]);
 	let records = $state.raw<EventBrowserRecord[]>([]);
 	let filters = $state.raw<EventBrowserFilters>(initialFilters);
@@ -123,8 +136,16 @@
 	let refreshing = $state(false);
 	let mobileFiltersOpen = $state(false);
 	let refreshDelayed = $state(false);
-	let currentDate = $state(today);
 	let nowMs = $state(Date.now());
+	let currentDate = $derived(civilDateForTimestamp(nowMs, activeTimeZone));
+	let previousActiveTimeZone: string | null = null;
+	let filterZoneBadge = $derived.by(() => {
+		if (isUtcTimeZone(activeTimeZone)) return 'UTC';
+		const referenceMs = parseCivilDateYmd(filters.date)
+			? civilDayBounds(filters.date, activeTimeZone).startMs
+			: nowMs;
+		return formatTimeZoneBadge(referenceMs, activeTimeZone);
+	});
 	let liveRollingPreset = $state<Exclude<EventBrowserWindowPreset, 'day'> | null>(
 		(() => {
 			const preset = activeEventBrowserPreset(initialFilters, nowMs);
@@ -245,6 +266,21 @@
 			active = false;
 		};
 	});
+	$effect(() => {
+		const tz = activeTimeZone;
+		if (previousActiveTimeZone === null) {
+			previousActiveTimeZone = tz;
+			return;
+		}
+		if (previousActiveTimeZone === tz) return;
+		previousActiveTimeZone = tz;
+		untrack(() => {
+			if (!destroyed && cameras.length > 0 && !hasExplicitRange) {
+				void loadFirstPage();
+			}
+		});
+	});
+
 	let availableTypes = $derived(
 		[...new Set(records.map((record) => record.event.kind.toLocaleLowerCase()))].toSorted()
 	);
@@ -261,15 +297,20 @@
 		return [
 			hasExplicitRange
 				? {
-						label: `range:${new Date(filters.rangeStartMs!).toISOString()}..${new Date(filters.rangeEndMs!).toISOString()}`,
+						label: isUtcTimeZone(activeTimeZone)
+							? `range:${new Date(filters.rangeStartMs!).toISOString()}..${new Date(filters.rangeEndMs!).toISOString()}`
+							: `range:${formatFullTimestamp(filters.rangeStartMs!, activeTimeZone)}..${formatFullTimestamp(filters.rangeEndMs!, activeTimeZone)}`,
 						constraining: constrains('rangeStartMs')
 					}
 				: null,
 			!hasExplicitRange && filters.startTime
-				? { label: `from:${filters.startTime} UTC`, constraining: constrains('startTime') }
+				? {
+						label: `from:${filters.startTime} ${filterZoneBadge}`,
+						constraining: constrains('startTime')
+					}
 				: null,
 			!hasExplicitRange && filters.endTime
-				? { label: `to:${filters.endTime} UTC`, constraining: constrains('endTime') }
+				? { label: `to:${filters.endTime} ${filterZoneBadge}`, constraining: constrains('endTime') }
 				: null,
 			filters.cameraId
 				? {
@@ -326,7 +367,6 @@
 			if (destroyed) return;
 			const now = Date.now();
 			nowMs = now;
-			currentDate = new Date(now).toISOString().slice(0, 10);
 			if (!document.hidden) void refreshRecentEvents();
 		}, LIVE_REFRESH_INTERVAL_MS);
 		let liveEventRefreshTimer: number | undefined;
@@ -349,7 +389,6 @@
 			if (destroyed || document.hidden) return;
 			const now = Date.now();
 			nowMs = now;
-			currentDate = new Date(now).toISOString().slice(0, 10);
 			void refreshRecentEvents();
 		};
 		const handlePopState = () => {
@@ -689,7 +728,14 @@
 		pageSize = EVENT_BROWSER_PAGE_SIZE,
 		eventIds: readonly string[] = []
 	): Promise<EventPreviewPage> {
-		const bounds = eventBrowserQueryBounds(queryFilters);
+		let bounds: { startMs: number; endMs: number };
+		try {
+			bounds = eventBrowserQueryBounds(queryFilters, Date.now(), activeTimeZone);
+		} catch (cause) {
+			return Promise.reject(
+				cause instanceof Error ? cause : new Error('Event time range is invalid.')
+			);
+		}
 		if (
 			!workflowIdentity &&
 			((queryFilters.review && queryFilters.review !== 'all') ||
@@ -1711,6 +1757,7 @@
 		</div>
 		<div class="min-w-2 flex-1"></div>
 		<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+			<DisplayTimeZonePill referenceMs={nowMs} />
 			{#if capabilities.supports('keeppeek.activity-analytics.v1')}<a
 					href={resolve('/activity')}
 					class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-border px-2.5 text-xs whitespace-nowrap hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:gap-2 sm:px-3"
@@ -1830,7 +1877,7 @@
 				: 'hidden'} gap-2 md:grid md:grid-cols-2 xl:grid-cols-[8rem_8rem_10rem_9rem_9rem]"
 		>
 			<label class="grid gap-1 font-mono text-2xs tracking-caps text-text-faint">
-				<span>From (UTC)</span>
+				<span>From ({filterZoneBadge})</span>
 				<input
 					type="time"
 					value={filters.startTime ?? ''}
@@ -1839,7 +1886,7 @@
 				/>
 			</label>
 			<label class="grid gap-1 font-mono text-2xs tracking-caps text-text-faint">
-				<span>To (UTC)</span>
+				<span>To ({filterZoneBadge})</span>
 				<input
 					type="time"
 					value={filters.endTime ?? ''}
@@ -2077,7 +2124,7 @@
 		<span class="min-w-0 break-words"
 			>{activeExpression
 				? normalizedSummary || summarizeEventExpression(activeExpression)
-				: eventFilterSummary(filters, nowMs)}</span
+				: eventFilterSummary(filters, nowMs, activeTimeZone)}</span
 		>
 		{#if workflowCounts}<span data-workflow-count class="ml-auto shrink-0 font-mono"
 				>{workflowCounts.total} matching</span
@@ -2117,7 +2164,7 @@
 				<EventNoResultsState
 					clauses={noResultsClauses}
 					title="No events found."
-					description={`No events found for ${eventFilterSummary(filters, nowMs)}.`}
+					description={`No events found for ${eventFilterSummary(filters, nowMs, activeTimeZone)}.`}
 					suggestionLabel={noResultsSuggestion?.label}
 					onloosen={noResultsSuggestion
 						? () => updateFilters(noResultsSuggestion!.update)
@@ -2141,6 +2188,7 @@
 					<div class="flex min-w-0 flex-col">
 						<EventResultCard
 							{record}
+							timeZone={activeTimeZone}
 							previewState={previewStates[eventBrowserRecordKey(record)] ?? 'idle'}
 							selected={selectedKey === eventBrowserRecordKey(record)}
 							mobileVariant={index === 0 ? 'hero' : 'row'}
@@ -2260,6 +2308,7 @@
 		rangeSharing={workflowIdentity.administrator &&
 			capabilities.supports(capabilityActions.shareRecordingRange.capability)}
 		date={filters.date}
+		timeZone={activeTimeZone}
 		{cameras}
 		{workflow}
 		identity={workflowIdentity}
@@ -2280,6 +2329,7 @@
 				? controlClient
 				: undefined}
 			record={workflowRecord(selectedRecord)}
+			timeZone={activeTimeZone}
 			{workflow}
 			{workflowIdentity}
 			onworkflowchanged={workflowChanged}

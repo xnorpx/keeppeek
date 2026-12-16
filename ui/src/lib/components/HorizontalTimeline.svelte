@@ -1,5 +1,12 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		formatAxisTick,
+		formatTimeZoneBadge,
+		generateTimelineTicks,
+		sanitizeTimeZone
+	} from '$lib/display-timezone';
 	import type { RecordingEvent, RecordingSegment } from '$lib/types';
 	import type { TimelineViewport } from '$lib/timeline-repository.svelte';
 	import { buildTimelineAvailability } from '$lib/timeline-availability';
@@ -21,12 +28,6 @@
 	] as const;
 	const TICK_EXTENT_PX = 12;
 	const EVENT_CLUSTER_GAP_PX = 140;
-	const timeFormatter = new Intl.DateTimeFormat(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		hour12: false,
-		timeZone: 'UTC'
-	});
 
 	type Props = {
 		segments: RecordingSegment[];
@@ -35,6 +36,8 @@
 		playheadMs: number | null;
 		exactPicture?: boolean;
 		dayStartMs: number;
+		dayEndMs?: number;
+		timeZone?: string;
 		nowMs?: number;
 		followRequest?: number;
 		loading?: boolean;
@@ -54,6 +57,8 @@
 		playheadMs,
 		exactPicture = false,
 		dayStartMs,
+		dayEndMs: providedDayEndMs,
+		timeZone,
 		nowMs,
 		followRequest = 0,
 		loading = false,
@@ -66,6 +71,10 @@
 		onViewportChange
 	}: Props = $props();
 
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let zoomIndex = $state(0);
 	let clockNowMs = $state(Date.now());
 	let scroller: HTMLDivElement | null = $state(null);
@@ -78,7 +87,12 @@
 	let centeredDayStartMs: number | null = null;
 	let zoomLevel = $derived(ZOOM_LEVELS[zoomIndex]);
 	let effectiveNowMs = $derived(nowMs ?? clockNowMs);
-	let dayEndMs = $derived(dayStartMs + DAY_MS);
+	let dayEndMs = $derived(
+		providedDayEndMs !== undefined && providedDayEndMs > dayStartMs
+			? providedDayEndMs
+			: dayStartMs + DAY_MS
+	);
+	let isFoldDay = $derived(dayEndMs - dayStartMs > DAY_MS);
 	let timelineEndMs = $derived(
 		effectiveNowMs >= dayStartMs && effectiveNowMs < dayEndMs ? effectiveNowMs : dayEndMs
 	);
@@ -103,18 +117,20 @@
 	let availability = $derived(
 		buildTimelineAvailability(segments, renderStartMs, Math.max(renderStartMs + 1, renderEndMs))
 	);
-	let ticks = $derived.by(() => {
-		const first = Math.ceil(renderStartMs / zoomLevel.tickMs) * zoomLevel.tickMs;
-		const values: Array<{ timestampMs: number; left: number; major: boolean }> = [];
-		for (let timestampMs = first; timestampMs <= renderEndMs; timestampMs += zoomLevel.tickMs) {
-			values.push({
-				timestampMs,
-				left: timestampLeft(timestampMs),
-				major: Math.floor(timestampMs / zoomLevel.tickMs) % 4 === 0
-			});
-		}
-		return values;
-	});
+	let ticks = $derived.by(() =>
+		generateTimelineTicks(
+			renderStartMs,
+			renderEndMs,
+			zoomLevel.tickMs,
+			4,
+			effectiveTimeZone,
+			isFoldDay
+		).map((entry) => ({
+			timestampMs: entry.timestampMs,
+			left: timestampLeft(entry.timestampMs),
+			major: entry.major
+		}))
+	);
 	let visibleEvents = $derived(
 		events.filter(
 			(event) => event.start_time_ms <= renderEndMs && eventRangeEnd(event) >= renderStartMs
@@ -255,8 +271,7 @@
 	}
 
 	function formatTime(timestampMs: number): string {
-		if (timestampMs === dayEndMs) return '24:00';
-		return timeFormatter.format(new Date(timestampMs));
+		return formatAxisTick(timestampMs, dayEndMs, effectiveTimeZone, isFoldDay);
 	}
 
 	function eventLabel(kind: string): string {
@@ -288,7 +303,7 @@
 			!scroller ||
 			selectedMs === null ||
 			selectedMs < selectedDayStartMs ||
-			selectedMs >= selectedDayStartMs + DAY_MS ||
+			selectedMs >= dayEndMs ||
 			viewportExtentPx <= 0 ||
 			centeredDayStartMs === selectedDayStartMs
 		) {
@@ -341,7 +356,8 @@
 		<div class="flex min-w-0 items-center gap-2">
 			<span class="text-xs font-semibold">Timeline</span>
 			<span class="font-mono text-[10px] text-muted-foreground tabular-nums">
-				{formatTime(markerTimestampMs)} UTC
+				{formatTime(markerTimestampMs)}
+				{formatTimeZoneBadge(markerTimestampMs, effectiveTimeZone)}
 			</span>
 		</div>
 		<div class="flex items-center gap-1">
@@ -393,7 +409,7 @@
 			aria-valuemax={timelineEndMs}
 			aria-valuenow={markerTimestampMs}
 			data-recording-timeline-playhead-ms={markerTimestampMs}
-			aria-valuetext={`${formatTime(markerTimestampMs)} UTC`}
+			aria-valuetext={`${formatTime(markerTimestampMs)} ${formatTimeZoneBadge(markerTimestampMs, effectiveTimeZone)}`}
 			onscroll={(event) => syncViewport(event.currentTarget)}
 			onpointerdown={beginDrag}
 			onpointermove={moveDrag}

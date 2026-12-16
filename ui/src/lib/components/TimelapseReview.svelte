@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatFullTimestamp, formatTimeOfDay, sanitizeTimeZone } from '$lib/display-timezone';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { unsupportedCapabilityDiagnostic } from '$lib/capabilities';
 	import { useControlClient } from '$lib/control-context';
@@ -36,11 +38,16 @@
 		sourceName: string;
 		streamId: 'main' | 'sub';
 		anchorMs?: number | null;
+		timeZone?: string;
 		onseek: (timestampMs: number) => void;
 	};
 
-	let { sourceId, sourceName, streamId, anchorMs = null, onseek }: Props = $props();
+	let { sourceId, sourceName, streamId, anchorMs = null, timeZone, onseek }: Props = $props();
 
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
 
@@ -149,16 +156,16 @@
 		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 	}
 
-	function formatUtc(ms: number): string {
-		return new Date(ms)
-			.toISOString()
-			.replace('T', ' ')
-			.replace('.000Z', ' UTC')
-			.replace('Z', ' UTC');
+	function formatDisplayTimestamp(ms: number): string {
+		return formatFullTimestamp(ms, effectiveTimeZone);
 	}
 
-	function formatUtcTime(ms: number): string {
-		return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+	function formatDisplayTime(ms: number): string {
+		return formatTimeOfDay(ms, effectiveTimeZone, {
+			seconds: true,
+			includeZone: true,
+			includeFoldOffset: true
+		});
 	}
 
 	function currentCadence():
@@ -635,7 +642,7 @@
 			>
 				<div class="mb-2 flex items-center justify-between text-xs">
 					<span class="font-medium">
-						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatUtcTime(
+						Frame {activeSampleIndex + 1} / {sampleItems.length} · {formatDisplayTime(
 							activeSample.actualTimeMs
 						)}
 					</span>
@@ -646,7 +653,7 @@
 				{#if thumbUrls[activeSample.tokenKey]}
 					<img
 						src={thumbUrls[activeSample.tokenKey]}
-						alt={`Sampled frame at ${formatUtc(activeSample.actualTimeMs)}`}
+						alt={`Sampled frame at ${formatDisplayTimestamp(activeSample.actualTimeMs)}`}
 						class="aspect-video w-full rounded-sm bg-black object-contain"
 					/>
 				{:else}
@@ -678,7 +685,7 @@
 							{#if thumbUrls[entry.tokenKey]}
 								<img
 									src={thumbUrls[entry.tokenKey]}
-									alt={`Recorded frame at ${formatUtc(entry.actualTimeMs)}`}
+									alt={`Recorded frame at ${formatDisplayTimestamp(entry.actualTimeMs)}`}
 									class="h-full w-full object-cover"
 								/>
 							{:else if thumbErrors[entry.tokenKey]}
@@ -695,8 +702,11 @@
 							{/if}
 						</div>
 						<div class="flex items-center justify-between gap-2 px-2.5 py-2 text-xs">
-							<span class="font-mono font-medium" title={formatUtc(entry.actualTimeMs)}>
-								{formatUtcTime(entry.actualTimeMs)}
+							<span
+								class="font-mono font-medium"
+								title={formatDisplayTimestamp(entry.actualTimeMs)}
+							>
+								{formatDisplayTime(entry.actualTimeMs)}
 							</span>
 							<span class="text-2xs text-text-muted">
 								{entry.codec} · {entry.width}×{entry.height}
@@ -714,7 +724,7 @@
 							<span>{timelapseGapLabel(entry.reason)}</span>
 						</div>
 						<p class="mt-2 font-mono text-2xs text-text-muted">
-							{formatUtcTime(entry.startMs)} – {formatUtcTime(entry.endMs)}
+							{formatDisplayTime(entry.startMs)} – {formatDisplayTime(entry.endMs)}
 						</p>
 						<p class="mt-1 text-2xs text-text-muted">
 							Omitted interval ({formatDurationCompact(Math.max(0, entry.endMs - entry.startMs))});
@@ -762,7 +772,9 @@
 				<div>
 					<dt class="text-2xs text-text-muted">Actual range</dt>
 					<dd class="font-mono text-2xs">
-						{formatUtc(plan.requestedStartMs)} – {formatUtc(plan.requestedEndMs)}
+						{formatDisplayTimestamp(plan.requestedStartMs)} – {formatDisplayTimestamp(
+							plan.requestedEndMs
+						)}
 					</dd>
 				</div>
 				<div>

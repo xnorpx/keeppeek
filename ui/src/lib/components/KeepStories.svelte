@@ -1,4 +1,11 @@
 <script lang="ts">
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		formatCivilDate,
+		formatTimeOfDay,
+		formatTimeZoneBadge,
+		sanitizeTimeZone
+	} from '$lib/display-timezone';
 	import { storyEvents } from '$lib/keep-modes';
 	import type { RecordingEvent } from '$lib/types';
 	import CalendarDaysIcon from '@lucide/svelte/icons/calendar-days';
@@ -17,6 +24,7 @@
 		onseek: (timestampMs: number) => void;
 		panel?: 'all' | 'stories' | 'calendar';
 		paperFrame?: boolean;
+		timeZone?: string;
 		workflow?: EventWorkflow;
 		workflowIdentity?: EventWorkflowIdentity | null;
 		onopen?: (event: RecordingEvent) => void;
@@ -37,33 +45,19 @@
 		onseek,
 		panel = 'all',
 		paperFrame = false,
+		timeZone,
 		workflow,
 		workflowIdentity = null,
 		onopen
 	}: Props = $props();
-	const dateFormatter = new Intl.DateTimeFormat(undefined, {
-		weekday: 'long',
-		month: 'long',
-		day: 'numeric',
-		year: 'numeric',
-		timeZone: 'UTC'
-	});
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const paperDateFormatter = new Intl.DateTimeFormat('en-GB', {
 		weekday: 'long',
 		day: 'numeric',
 		month: 'long',
-		timeZone: 'UTC'
-	});
-	const monthFormatter = new Intl.DateTimeFormat(undefined, {
-		month: 'long',
-		year: 'numeric',
-		timeZone: 'UTC'
-	});
-	const timeFormatter = new Intl.DateTimeFormat(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hour12: false,
 		timeZone: 'UTC'
 	});
 	const weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const;
@@ -98,11 +92,23 @@
 	});
 
 	function formatDate(date: string): string {
-		return dateFormatter.format(new Date(`${date}T12:00:00Z`));
+		return formatCivilDate(date, 'long');
 	}
 
 	function formatPaperDate(date: string): string {
 		return paperDateFormatter.format(new Date(`${date}T12:00:00Z`));
+	}
+
+	function formatStoryTime(timestampMs: number): string {
+		return formatTimeOfDay(timestampMs, effectiveTimeZone, { seconds: true });
+	}
+
+	function formatStoryRange(startMs: number, endMs: number | null): string {
+		const startText = formatStoryTime(startMs);
+		const rangeText = endMs === null ? startText : `${startText} – ${formatStoryTime(endMs)}`;
+		return paperFrame
+			? rangeText
+			: `${rangeText} ${formatTimeZoneBadge(startMs, effectiveTimeZone)}`;
 	}
 
 	function sourceLabel(source: RecordingEvent['source']): string {
@@ -168,7 +174,7 @@
 							<button
 								type="button"
 								class="flex h-14 w-[403px] shrink-0 gap-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-								aria-label={`Review story at ${timeFormatter.format(new Date(story.start_time_ms))} UTC`}
+								aria-label={`Review story at ${formatStoryTime(story.start_time_ms)} ${formatTimeZoneBadge(story.start_time_ms, effectiveTimeZone)}`}
 								onclick={() => onseek(story.start_time_ms)}
 							>
 								{#each Array.from({ length: 4 }) as _, index (index)}
@@ -185,9 +191,7 @@
 								Story event. Summary and additional frames were not reported by this server.
 							</p>
 							<p class="font-mono text-[10px] leading-3 tracking-[0.08em] text-text-faint">
-								{timeFormatter.format(new Date(story.start_time_ms))}{story.end_time_ms === null
-									? ''
-									: ` – ${timeFormatter.format(new Date(story.end_time_ms))}`} · {sourceLabel(
+								{formatStoryRange(story.start_time_ms, story.end_time_ms)} · {sourceLabel(
 									story.source
 								)}
 							</p>
@@ -200,7 +204,7 @@
 							<button
 								type="button"
 								class="grid w-full gap-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:grid-cols-[9rem_minmax(0,1fr)]"
-								aria-label={`Review story at ${timeFormatter.format(new Date(story.start_time_ms))} UTC`}
+								aria-label={`Review story at ${formatStoryTime(story.start_time_ms)} ${formatTimeZoneBadge(story.start_time_ms, effectiveTimeZone)}`}
 								onclick={() => {
 									onseek(story.start_time_ms);
 									onopen?.(story);
@@ -223,9 +227,7 @@
 								{/if}
 								<span class="min-w-0 self-center">
 									<span class="block font-mono text-2xs text-text-muted">
-										{timeFormatter.format(new Date(story.start_time_ms))}{story.end_time_ms === null
-											? ''
-											: ` – ${timeFormatter.format(new Date(story.end_time_ms))}`}
+										{formatStoryRange(story.start_time_ms, story.end_time_ms)}
 									</span>
 									<span class="mt-1 flex items-center gap-2 text-sm font-medium"
 										>Story event{#if story.workflow?.bookmark?.active}<BookmarkIcon
@@ -291,7 +293,7 @@
 			<header class="flex h-12 items-center gap-2 border-b border-hairline px-4">
 				<CalendarDaysIcon class="size-4 text-primary-soft" />
 				<h2 class="text-sm font-semibold">
-					{monthFormatter.format(new Date(`${calendarAnchor}T12:00:00Z`))}
+					{formatCivilDate(calendarAnchor, 'month')}
 				</h2>
 			</header>
 			<div class={paperFrame ? 'flex h-[204px] flex-col gap-3.5 p-4' : 'space-y-3 p-4'}>

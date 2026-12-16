@@ -142,4 +142,119 @@ describe('KeepExportPanel', () => {
 
 		expect(view.container.querySelector('[data-export-job="export-stale"]')).toBeNull();
 	});
+
+	it('formats and parses local evening ranges crossing UTC midnight and rejects nonexistent spring-forward times', async () => {
+		const createExport = vi.fn().mockResolvedValue(makeJob());
+		context.control.mockReturnValue({
+			listExports: vi.fn().mockResolvedValue([]),
+			getExport: vi.fn(),
+			createExport,
+			cancelExport: vi.fn(),
+			retryExport: vi.fn(),
+			downloadExport: vi.fn()
+		});
+
+		// Evening PDT on 2026-08-18 (22:00..22:05 PDT = 2026-08-19T05:00..05:05Z)
+		const eveningStartMs = Date.parse('2026-08-19T05:00:00Z');
+		const eveningEndMs = Date.parse('2026-08-19T05:05:00Z');
+		const eveningSegment: RecordingSegment = {
+			...segment,
+			date: '2026-08-19',
+			hour: '05',
+			start_time_ms: eveningStartMs,
+			end_time_ms: eveningEndMs,
+			duration_ms: eveningEndMs - eveningStartMs
+		};
+
+		const eveningView = await render(KeepExportPanel, {
+			props: {
+				sourceId: 'cam-1',
+				sourceName: 'Front Door',
+				segment: eveningSegment,
+				bitrateKbps: 2048,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+
+		const fromInput = page.getByLabelText(/FROM \(PDT \/ UTC-7\)/i);
+		const toInput = page.getByLabelText(/TO \(PDT \/ UTC-7\)/i);
+		await expect.element(fromInput).toHaveValue('22:00:00');
+		await expect.element(toInput).toHaveValue('22:02:00');
+
+		await fromInput.fill('22:01:00');
+		await expect
+			.element(eveningView.container.querySelector('[data-keep-export]') as HTMLElement)
+			.toHaveAttribute('data-export-start-ms', String(Date.parse('2026-08-19T05:01:00Z')));
+		await eveningView.unmount();
+
+		// Spring-forward day 2026-03-08 America/Los_Angeles: 02:30 does not exist!
+		const springSegment: RecordingSegment = {
+			...segment,
+			date: '2026-03-08',
+			hour: '09',
+			start_time_ms: Date.parse('2026-03-08T09:00:00Z'), // 01:00 PST
+			end_time_ms: Date.parse('2026-03-08T11:00:00Z'), // 04:00 PDT
+			duration_ms: 2 * 3_600_000
+		};
+		const springView = await render(KeepExportPanel, {
+			props: {
+				sourceId: 'cam-1',
+				sourceName: 'Front Door',
+				segment: springSegment,
+				bitrateKbps: 2048,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+		const springFrom = page.getByLabelText(/FROM \(/i);
+		await springFrom.fill('02:30:00');
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(
+				'02:30:00 does not exist on 2026-03-08 in America/Los_Angeles due to daylight saving time.'
+			);
+		await springView.unmount();
+
+		// Fall-back day 2026-11-01 America/Los_Angeles: repeated 01:xx exposes -07:00 and -08:00 disambiguation!
+		const foldSegment: RecordingSegment = {
+			...segment,
+			date: '2026-11-01',
+			hour: '08',
+			start_time_ms: Date.parse('2026-11-01T08:00:00Z'), // 01:00 -07:00
+			end_time_ms: Date.parse('2026-11-01T09:30:00Z'), // 01:30 -08:00
+			duration_ms: 90 * 60_000
+		};
+		const foldView = await render(KeepExportPanel, {
+			props: {
+				sourceId: 'cam-1',
+				sourceName: 'Front Door',
+				segment: foldSegment,
+				rangeStartMs: Date.parse('2026-11-01T08:59:30Z'), // 01:59:30 -07:00
+				rangeEndMs: Date.parse('2026-11-01T09:00:30Z'), // 01:00:30 -08:00 (60s across the fold!)
+				bitrateKbps: 2048,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+		const fromGroup = page.getByRole('group', { name: 'FROM DST occurrence' });
+		const toGroup = page.getByRole('group', { name: 'TO DST occurrence' });
+		await expect.element(fromGroup).toBeVisible();
+		await expect.element(toGroup).toBeVisible();
+		await expect
+			.element(fromGroup.getByRole('button', { name: '-07:00', exact: true }))
+			.toHaveAttribute('aria-pressed', 'true');
+		await expect
+			.element(toGroup.getByRole('button', { name: '-08:00', exact: true }))
+			.toHaveAttribute('aria-pressed', 'true');
+
+		const foldFrom = page.getByLabelText(/FROM \(/i);
+		await foldFrom.fill('01:00:10 -08:00');
+		await expect
+			.element(foldView.container.querySelector('[data-keep-export]') as HTMLElement)
+			.toHaveAttribute('data-export-start-ms', String(Date.parse('2026-11-01T09:00:10Z')));
+
+		await fromGroup.getByRole('button', { name: '-07:00', exact: true }).click();
+		await expect
+			.element(foldView.container.querySelector('[data-keep-export]') as HTMLElement)
+			.toHaveAttribute('data-export-start-ms', String(Date.parse('2026-11-01T08:00:10Z')));
+		await foldView.unmount();
+	});
 });

@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatTimeOfDay, sanitizeTimeZone } from '$lib/display-timezone';
 	import { useControlClient } from '$lib/control-context';
 	import type { RecordedReviewRequests } from '$lib/recorded-review-requests';
 	import { formatCodecLabel, reviewAudioStatusLabel } from '$lib/recorded-review-requests';
@@ -36,6 +38,7 @@
 		isAudioSource = false,
 		audioMuted = false,
 		focused = false,
+		timeZone,
 		status
 	}: {
 		onremove: () => void;
@@ -57,8 +60,13 @@
 		isAudioSource?: boolean;
 		audioMuted?: boolean;
 		focused?: boolean;
+		timeZone?: string;
 		status: string;
 	} = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const client = useControlClient();
 	const frames = new RecordedFramePlayer();
 	let video = $state<HTMLVideoElement>();
@@ -382,7 +390,12 @@
 		<h2 class="text-sm font-semibold">{name}</h2>
 		{#if presented !== null}
 			<time class="font-mono text-xs text-text-muted" datetime={new Date(presented).toISOString()}>
-				{new Date(presented).toISOString().slice(11, 23)} UTC
+				{formatTimeOfDay(presented, effectiveTimeZone, {
+					seconds: true,
+					milliseconds: 'always',
+					includeZone: true,
+					includeFoldOffset: true
+				})}
 			</time>
 		{/if}
 		{#if correctionMs !== null}

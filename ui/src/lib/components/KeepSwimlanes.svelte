@@ -1,5 +1,12 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		civilDayBounds,
+		formatTimeOfDay,
+		formatTimeZoneBadge,
+		sanitizeTimeZone
+	} from '$lib/display-timezone';
 	import { useControlClient } from '$lib/control-context';
 	import { createSwimlaneWindow, MAX_SWIMLANE_CAMERAS } from '$lib/keep-modes';
 	import type { CameraListItem, RecordingEvent, RecordingSegment } from '$lib/types';
@@ -14,6 +21,7 @@
 		playheadMs?: number | null;
 		lanes?: readonly LaneData[];
 		paperFrame?: boolean;
+		timeZone?: string;
 		onselect: (cameraId: string, timestampMs: number) => void;
 	};
 
@@ -31,8 +39,13 @@
 		playheadMs = null,
 		lanes,
 		paperFrame = false,
+		timeZone,
 		onselect
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const controlClient = useControlClient();
 	const maxLanes = untrack(() => (paperFrame ? 8 : MAX_SWIMLANE_CAMERAS));
 	const initialCameraIds = untrack(() => cameras.slice(0, maxLanes).map((camera) => camera.id));
@@ -52,18 +65,20 @@
 			maxLanes
 		)
 	);
-	const timeFormatter = new Intl.DateTimeFormat(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		hour12: false,
-		timeZone: 'UTC'
-	});
 	let ticks = $derived(
 		Array.from({ length: 5 }, (_, index) => ({
 			leftPercent: index * 25,
 			timestampMs: window.startMs + index * 15 * 60_000
 		}))
 	);
+	let windowZoneBadge = $derived(formatTimeZoneBadge(window.startMs, effectiveTimeZone));
+
+	function formatTickTime(timestampMs: number): string {
+		return formatTimeOfDay(timestampMs, effectiveTimeZone, {
+			seconds: false,
+			includeFoldOffset: !paperFrame
+		});
+	}
 
 	function cameraLabel(camera: CameraListItem): string {
 		return camera.name ?? camera.id;
@@ -100,11 +115,13 @@
 		cameraList: readonly CameraListItem[],
 		selectedDate: string,
 		anchorTimestampMs: number,
+		tz: string,
 		signal: AbortSignal,
 		version: number
 	): Promise<void> {
-		const dayStartMs = Date.parse(`${selectedDate}T00:00:00Z`);
-		const dayEndMs = dayStartMs + 86_400_000;
+		const bounds = civilDayBounds(selectedDate, tz);
+		const dayStartMs = bounds.startMs;
+		const dayEndMs = bounds.endMs;
 		const requestedWindow = createSwimlaneWindow([], anchorTimestampMs, maxLanes);
 		const startMs = Math.max(dayStartMs, requestedWindow.startMs);
 		const endMs = Math.min(dayEndMs, requestedWindow.endMs);
@@ -175,6 +192,7 @@
 		const cameraList = selectedCameras;
 		const selectedDate = date;
 		const selectedAnchorMs = anchorMs;
+		const tz = effectiveTimeZone;
 		const providedLanes = lanes;
 		const version = ++requestVersion;
 		if (providedLanes !== undefined) {
@@ -193,7 +211,7 @@
 		const controller = new AbortController();
 		loading = true;
 		loadError = null;
-		void loadLanes(cameraList, selectedDate, selectedAnchorMs, controller.signal, version)
+		void loadLanes(cameraList, selectedDate, selectedAnchorMs, tz, controller.signal, version)
 			.catch((cause: unknown) => {
 				if (controller.signal.aborted || version !== requestVersion) return;
 				if (cause instanceof DOMException && cause.name === 'AbortError') return;
@@ -233,7 +251,7 @@
 				<Rows3Icon class="size-4 text-primary-soft" />
 				<h2 class="text-sm font-semibold">Swimlanes</h2>
 				<span class="font-mono text-2xs tracking-caps text-text-faint">
-					{selectedCameras.length} OF {Math.min(cameras.length, maxLanes)} LANES
+					{selectedCameras.length} OF {Math.min(cameras.length, maxLanes)} LANES · {windowZoneBadge}
 				</span>
 			</div>
 			<div class="min-w-2 flex-1"></div>
@@ -292,7 +310,7 @@
 							class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 font-mono text-2xs text-text-faint first:translate-x-0 last:-translate-x-full"
 							style:left={`${tick.leftPercent}%`}
 						>
-							{timeFormatter.format(new Date(tick.timestampMs))}
+							{formatTickTime(tick.timestampMs)}
 						</span>
 					{/each}
 				</div>
@@ -336,7 +354,7 @@
 										class="absolute inset-y-0 rounded-[2px] bg-availability hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 										style:left={`${leftPercent(range.startMs)}%`}
 										style:width={`${widthPercent(range.startMs, range.endMs)}%`}
-										aria-label={`Review ${cameraLabel(lane.camera)} at ${timeFormatter.format(new Date((range.startMs + range.endMs) / 2))} UTC`}
+										aria-label={`Review ${cameraLabel(lane.camera)} at ${formatTickTime((range.startMs + range.endMs) / 2)} ${formatTimeZoneBadge((range.startMs + range.endMs) / 2, effectiveTimeZone)}`}
 										onclick={() => onselect(lane.camera.id, (range.startMs + range.endMs) / 2)}
 									></button>
 								{/each}
@@ -346,7 +364,7 @@
 										class="pointer-events-none absolute inset-y-0 border-x border-dashed border-hairline-strong bg-ground"
 										style:left={`${leftPercent(gap.startMs)}%`}
 										style:width={`${widthPercent(gap.startMs, gap.endMs)}%`}
-										title={`No footage ${timeFormatter.format(new Date(gap.startMs))}–${timeFormatter.format(new Date(gap.endMs))}`}
+										title={`No footage ${formatTickTime(gap.startMs)}–${formatTickTime(gap.endMs)} ${formatTimeZoneBadge(gap.startMs, effectiveTimeZone)}`}
 									></span>
 								{/each}
 							{/if}
@@ -363,7 +381,7 @@
 									data-swimlane-event={event.id}
 									class="absolute top-1/2 z-20 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 									style:left={`${leftPercent(event.start_time_ms)}%`}
-									aria-label={`${cameraLabel(lane.camera)} ${event.kind} event at ${timeFormatter.format(new Date(event.start_time_ms))} UTC`}
+									aria-label={`${cameraLabel(lane.camera)} ${event.kind} event at ${formatTickTime(event.start_time_ms)} ${formatTimeZoneBadge(event.start_time_ms, effectiveTimeZone)}`}
 									onclick={() => onselect(lane.camera.id, event.start_time_ms)}
 								></button>
 							{/each}

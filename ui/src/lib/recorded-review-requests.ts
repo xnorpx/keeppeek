@@ -59,7 +59,8 @@ export async function loadReviewDayEvents(
 	client: Pick<ControlClient, 'searchEventMetadata'>,
 	sourceIds: readonly string[],
 	dayStartMs: number,
-	signal: AbortSignal
+	signal: AbortSignal,
+	dayEndMs = dayStartMs + 86_400_000
 ): Promise<ReviewDayEventsResult> {
 	const streams = ['main', 'sub'] as const;
 	const outcomes = await Promise.allSettled(
@@ -73,7 +74,7 @@ export async function loadReviewDayEvents(
 					sourceIds,
 					streamId,
 					startMs: dayStartMs,
-					endMs: dayStartMs + 86_400_000,
+					endMs: dayEndMs,
 					pageSize: reviewEventPageSize,
 					...(pageToken ? { pageToken } : {}),
 					signal

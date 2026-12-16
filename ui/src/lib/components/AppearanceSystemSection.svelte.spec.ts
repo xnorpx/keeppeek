@@ -286,4 +286,60 @@ describe('AppearanceSystemSection', () => {
 		expect(document.documentElement.dataset.colorScheme).toBe('high-contrast');
 		expect(localStorage.getItem('keeppeek-color-scheme')).toBe('high-contrast');
 	});
+
+	it('switches Display time zone between UTC, Site, and Browser, persists to localStorage, and fails safe when server timezone is absent', async () => {
+		localStorage.clear();
+		const view = await render(AppearanceSystemSection, {
+			health: makeHealth({
+				timezone_name: 'America/Los_Angeles',
+				timezone_offset_seconds: -25_200
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'Asia/Tokyo',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn()
+		});
+
+		const group = page.getByRole('group', { name: 'Display time zone' });
+		await expect.element(group).toBeVisible();
+		const utcButton = group.getByRole('button', { name: 'UTC', exact: true });
+		const siteButton = group.getByRole('button', { name: 'Site', exact: true });
+		const browserButton = group.getByRole('button', { name: 'Browser', exact: true });
+
+		await expect.element(utcButton).toHaveAttribute('aria-pressed', 'true');
+		await siteButton.click();
+		await expect.element(siteButton).toHaveAttribute('aria-pressed', 'true');
+		expect(localStorage.getItem('keeppeek-display-timezone')).toBe('site');
+		expect(view.container.querySelector('[data-display-timezone-summary]')?.textContent).toContain(
+			'America/Los_Angeles'
+		);
+
+		await browserButton.click();
+		await expect.element(browserButton).toHaveAttribute('aria-pressed', 'true');
+		expect(localStorage.getItem('keeppeek-display-timezone')).toBe('browser');
+		expect(view.container.querySelector('[data-display-timezone-summary]')?.textContent).toContain(
+			'Asia/Tokyo'
+		);
+
+		await view.unmount();
+
+		// When server timezone is missing, Site falls back safely to UTC with an explicit notice.
+		localStorage.setItem('keeppeek-display-timezone', 'site');
+		const fallbackView = await render(AppearanceSystemSection, {
+			health: makeHealth({
+				timezone_name: null,
+				timezone_offset_seconds: null
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'Asia/Tokyo',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn()
+		});
+		const summary = fallbackView.container.querySelector('[data-display-timezone-summary]');
+		expect(summary?.textContent).toContain('UTC (site unavailable)');
+		expect(summary?.textContent).toContain('Server time zone is unavailable. Displaying UTC.');
+		localStorage.clear();
+	});
 });

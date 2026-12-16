@@ -3615,6 +3615,130 @@ describe('ControlClient', () => {
 		expect(result.ranges).toHaveLength(1);
 	});
 
+	it('queries cross-UTC-midnight recording ranges without clamping to UTC midnight and coalesces 15-minute availability buckets', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValue({
+			session_id: 'session-cross-utc-midnight',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		// Prime the connection with an initial availability range query.
+		const availabilityRanges = await client.getRecordingAvailabilityRanges('front-door');
+		const control = FakePeerConnection.latest?.channels.find(
+			(channel) => channel.label === 'control-channel'
+		);
+		const reliable = FakePeerConnection.latest?.channels.find(
+			(channel) => channel.label === 'reliable-data'
+		);
+		if (!control || !reliable) {
+			throw new Error('Expected fake control and reliable channels');
+		}
+		const availabilityQuery = control.storedTimelineQueries[0]!;
+		expect(availabilityQuery.availabilityBucket).toEqual(durationFromMs(900_000));
+		expect(availabilityRanges).toEqual([
+			{
+				startMs: Date.parse('2026-08-20T01:00:00Z'),
+				endMs: Date.parse('2026-08-20T01:01:00Z')
+			}
+		]);
+
+		// Intercept the next queryTimeline so it emits a range AFTER UTC midnight (2026-08-21T02:00..02:30Z)
+		// inside a Pacific civil day window (2026-08-20T07:00Z..2026-08-21T07:00Z).
+		const origSend = control.send.bind(control);
+		control.send = (data: ArrayBuffer) => {
+			const env = fromBinary(ControlEnvelopeSchema, new Uint8Array(data));
+			if (
+				env.message.case === 'request' &&
+				env.message.value.command.case === 'storedMediaCommand' &&
+				env.message.value.command.value.action.case === 'queryTimeline'
+			) {
+				const query = env.message.value.command.value.action.value;
+				control.storedTimelineQueries.push(query);
+				const delivery = create(StoredMediaQueryDeliverySchema, {
+					queryId: query.queryId,
+					channel: DataChannelKind.RELIABLE_DATA
+				});
+				const response = create(ControlEnvelopeSchema, {
+					message: {
+						case: 'response',
+						value: create(ResponseSchema, {
+							requestId: env.message.value.requestId,
+							result: {
+								case: 'ok',
+								value: create(OkSchema, {
+									result: { case: 'storedMediaQueryDelivery', value: delivery }
+								})
+							}
+						})
+					}
+				});
+				const page = create(MessageSchema, {
+					message: {
+						case: 'storedMediaQuery',
+						value: create(StoredMediaQueryMessageSchema, {
+							message: {
+								case: 'page',
+								value: create(StoredMediaQueryPageSchema, {
+									queryId: query.queryId,
+									sequence: 0n,
+									availability: [
+										create(StoredMediaRangeSchema, {
+											sourceId: 'front-door',
+											streamId: 'main',
+											startTime: timestampFromDate(new Date('2026-08-21T02:00:00Z')),
+											endTime: timestampFromDate(new Date('2026-08-21T02:30:00Z'))
+										})
+									],
+									events: []
+								})
+							}
+						})
+					}
+				});
+				const end = create(MessageSchema, {
+					message: {
+						case: 'storedMediaQuery',
+						value: create(StoredMediaQueryMessageSchema, {
+							message: {
+								case: 'end',
+								value: create(StoredMediaQueryEndSchema, {
+									queryId: query.queryId,
+									pageCount: 1n,
+									attachmentCount: 0n
+								})
+							}
+						})
+					}
+				});
+				queueMicrotask(() => {
+					control.onmessage?.({
+						data: toBinary(ControlEnvelopeSchema, response).buffer
+					} as MessageEvent);
+					reliable.onmessage?.({ data: toBinary(MessageSchema, page).buffer } as MessageEvent);
+					reliable.onmessage?.({ data: toBinary(MessageSchema, end).buffer } as MessageEvent);
+				});
+				return;
+			}
+			origSend(data);
+		};
+
+		const pacificStartMs = Date.parse('2026-08-20T07:00:00Z');
+		const pacificEndMs = Date.parse('2026-08-21T07:00:00Z');
+		const crossDay = await client.getRecordingsInRange(
+			['front-door'],
+			'2026-08-20',
+			pacificStartMs,
+			pacificEndMs
+		);
+		const crossDayQuery = control.storedTimelineQueries[1]!;
+		expect(timestampDate(crossDayQuery.startTime!).getTime()).toBe(pacificStartMs);
+		expect(timestampDate(crossDayQuery.endTime!).getTime()).toBe(pacificEndMs);
+		expect(crossDay[0]?.segments).toHaveLength(1);
+		expect(crossDay[0]?.segments[0]?.start_time_ms).toBe(Date.parse('2026-08-21T02:00:00Z'));
+		expect(crossDay[0]?.segments[0]?.end_time_ms).toBe(Date.parse('2026-08-21T02:30:00Z'));
+		await client.close();
+	});
+
 	it('loads legacy event metadata without full-day attachments', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		api.createSession.mockResolvedValue({

@@ -1,6 +1,7 @@
 import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { civilDayBounds } from '$lib/display-timezone';
 import type { RecordingEvent, RecordingSegment } from '$lib/types';
 import VerticalTimeline from './VerticalTimeline.svelte';
 
@@ -627,5 +628,112 @@ describe('VerticalTimeline', () => {
 		await expect.element(page.getByRole('button', { name: 'Zoom timeline out' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Zoom timeline in' })).toBeVisible();
 		await paper.unmount();
+	});
+
+	it('renders DST-safe 23h spring-forward, 25h fall-back fold markers, and half-hour offset ticks', async () => {
+		const pacific = 'America/Los_Angeles';
+		const springBounds = civilDayBounds('2026-03-08', pacific);
+		const springView = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: springBounds.startMs + 4 * 3_600_000,
+				dayStartMs: springBounds.startMs,
+				dayEndMs: springBounds.endMs,
+				timeZone: pacific,
+				onSeek: vi.fn()
+			}
+		});
+		const springScroller = page
+			.getByRole('region', { name: /recording timeline scroll/i })
+			.element();
+		Object.defineProperty(springScroller, 'clientHeight', { configurable: true, value: 3_000 });
+		springScroller.dispatchEvent(new Event('scroll'));
+		await vi.waitFor(() =>
+			expect(springView.container.querySelectorAll('[data-timeline-tick]').length).toBeGreaterThan(
+				10
+			)
+		);
+		const springLabels = [...springView.container.querySelectorAll('[data-timeline-tick]')].map(
+			(el) => el.textContent?.trim() ?? ''
+		);
+		expect(springLabels).toContain('01:00');
+		expect(springLabels).not.toContain('02:00');
+		expect(springLabels).toContain('03:00');
+		expect(springView.container.textContent).toMatch(/PST|PDT/);
+		await springView.unmount();
+
+		const fallBounds = civilDayBounds('2026-11-01', pacific);
+		const fallView = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: fallBounds.startMs + 2 * 3_600_000,
+				dayStartMs: fallBounds.startMs,
+				dayEndMs: fallBounds.endMs,
+				timeZone: pacific,
+				onSeek: vi.fn()
+			}
+		});
+		const fallScroller = page.getByRole('region', { name: /recording timeline scroll/i }).element();
+		Object.defineProperty(fallScroller, 'clientHeight', { configurable: true, value: 3_000 });
+		fallScroller.dispatchEvent(new Event('scroll'));
+		await vi.waitFor(() =>
+			expect(fallView.container.querySelectorAll('[data-timeline-tick]').length).toBeGreaterThan(10)
+		);
+		const fallLabels = [...fallView.container.querySelectorAll('[data-timeline-tick]')].map(
+			(el) => el.textContent?.trim() ?? ''
+		);
+		expect(fallLabels).toContain('01:00 (-07)');
+		expect(fallLabels).toContain('01:00 (-08)');
+		await fallView.unmount();
+
+		const kolkata = 'Asia/Kolkata';
+		const kolkataBounds = civilDayBounds('2026-08-18', kolkata);
+		const kolkataView = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: kolkataBounds.startMs + 2 * 3_600_000,
+				dayStartMs: kolkataBounds.startMs,
+				dayEndMs: kolkataBounds.endMs,
+				timeZone: kolkata,
+				onSeek: vi.fn()
+			}
+		});
+		const kolkataScroller = page
+			.getByRole('region', { name: /recording timeline scroll/i })
+			.element();
+		Object.defineProperty(kolkataScroller, 'clientHeight', { configurable: true, value: 3_000 });
+		kolkataScroller.dispatchEvent(new Event('scroll'));
+		await vi.waitFor(() =>
+			expect(kolkataView.container.querySelectorAll('[data-timeline-tick]').length).toBeGreaterThan(
+				10
+			)
+		);
+		const kolkataLabels = [...kolkataView.container.querySelectorAll('[data-timeline-tick]')].map(
+			(el) => el.textContent?.trim() ?? ''
+		);
+		expect(kolkataLabels).toContain('00:00');
+		expect(kolkataLabels).toContain('01:00');
+		expect(kolkataView.container.textContent).toContain('UTC+5:30');
+		await kolkataView.unmount();
+
+		// Paper frame stays pinned to UTC even when a non-UTC timeZone prop is passed.
+		const paperView = await render(VerticalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: Date.UTC(2026, 7, 10, 6, 37),
+				dayStartMs: Date.UTC(2026, 7, 10),
+				timeZone: pacific,
+				paperFrame: true,
+				onSeek: vi.fn()
+			}
+		});
+		expect(paperView.container.textContent).toContain('06:37');
+		expect(paperView.container.textContent).not.toContain('23:37');
+		expect(paperView.container.textContent).not.toContain('PDT');
+		await paperView.unmount();
 	});
 });

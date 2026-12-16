@@ -1,6 +1,7 @@
 import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { civilDayBounds } from '$lib/display-timezone';
 import HorizontalTimeline from './HorizontalTimeline.svelte';
 
 function pointer(type: string, pointerId: number, clientX: number): PointerEvent {
@@ -309,5 +310,29 @@ describe('HorizontalTimeline', () => {
 		for (let i = 1; i < cards.length; i++) {
 			expect(cards[i]!.left).toBeGreaterThanOrEqual(cards[i - 1]!.right - 1);
 		}
+	});
+
+	it('supports 25-hour fall-back days and labels aria-valuetext with the active time zone badge', async () => {
+		const pacific = 'America/Los_Angeles';
+		const fallBounds = civilDayBounds('2026-11-01', pacific);
+		expect(fallBounds.durationMs).toBe(25 * 3_600_000);
+		// Hour 24.5 of the 25-hour day = 23:30 PST (past 24h after dayStartMs!).
+		const latePlayheadMs = fallBounds.startMs + 24 * 3_600_000 + 30 * 60_000;
+		const view = await render(HorizontalTimeline, {
+			props: {
+				segments: [],
+				selectedUrl: null,
+				playheadMs: latePlayheadMs,
+				exactPicture: true,
+				dayStartMs: fallBounds.startMs,
+				dayEndMs: fallBounds.endMs,
+				timeZone: pacific,
+				onSeek: vi.fn()
+			}
+		});
+		const slider = page.getByRole('slider', { name: /recording timeline scrubber/i });
+		await expect.element(slider).toHaveAttribute('aria-valuemax', String(fallBounds.endMs));
+		expect(slider.element().getAttribute('aria-valuetext')).toMatch(/^23:30 .*UTC-8$/);
+		await view.unmount();
 	});
 });

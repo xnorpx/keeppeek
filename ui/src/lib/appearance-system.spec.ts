@@ -4,10 +4,14 @@ import { describe, expect, it } from 'vitest';
 import {
 	appearanceSystemEvidence,
 	COLOR_SCHEME_OPTIONS,
+	DISPLAY_TIMEZONE_OPTIONS,
+	DISPLAY_TIMEZONE_STORAGE_KEY,
 	formatServerTimeZone,
 	formatUtcOffset,
 	normalizeColorScheme,
+	normalizeDisplayTimeZonePreference,
 	normalizeThemePreference,
+	resolveDisplayTimeZone,
 	resolveEffectiveTheme,
 	type ColorScheme,
 	type EffectiveTheme
@@ -309,5 +313,57 @@ describe('appearance and system evidence', () => {
 		expect(evidence.timeZone).toBeNull();
 		expect(evidence.configFilePath).toBeNull();
 		expect(evidence.supervisor).toBeNull();
+	});
+
+	it('normalizes display time zone preferences and fails safe to UTC when site or browser zones are unavailable', () => {
+		expect(DISPLAY_TIMEZONE_STORAGE_KEY).toBe('keeppeek-display-timezone');
+		expect(DISPLAY_TIMEZONE_OPTIONS.map((option) => option.id)).toEqual(['utc', 'site', 'browser']);
+		expect(normalizeDisplayTimeZonePreference('utc')).toBe('utc');
+		expect(normalizeDisplayTimeZonePreference('site')).toBe('site');
+		expect(normalizeDisplayTimeZonePreference('browser')).toBe('browser');
+		expect(normalizeDisplayTimeZonePreference('unexpected')).toBe('utc');
+		expect(normalizeDisplayTimeZonePreference(null)).toBe('utc');
+
+		const refMs = Date.parse('2026-08-18T12:00:00Z');
+		expect(resolveDisplayTimeZone('utc', 'America/Los_Angeles', 'Asia/Tokyo', refMs)).toMatchObject(
+			{
+				mode: 'utc',
+				timeZone: 'UTC',
+				shortLabel: 'UTC',
+				fallbackReason: null
+			}
+		);
+		expect(
+			resolveDisplayTimeZone('site', 'America/Los_Angeles', 'Asia/Tokyo', refMs)
+		).toMatchObject({
+			mode: 'site',
+			timeZone: 'America/Los_Angeles',
+			fallbackReason: null
+		});
+		expect(resolveDisplayTimeZone('site', null, 'Asia/Tokyo', refMs)).toMatchObject({
+			mode: 'site',
+			timeZone: 'UTC',
+			shortLabel: 'UTC'
+		});
+		expect(resolveDisplayTimeZone('site', null, 'Asia/Tokyo', refMs).fallbackReason).toBeTruthy();
+		expect(resolveDisplayTimeZone('site', 'Mars/Olympus_Mons', 'Asia/Tokyo', refMs)).toMatchObject({
+			mode: 'site',
+			timeZone: 'UTC',
+			shortLabel: 'UTC'
+		});
+		expect(
+			resolveDisplayTimeZone('browser', 'America/Los_Angeles', 'Asia/Tokyo', refMs)
+		).toMatchObject({
+			mode: 'browser',
+			timeZone: 'Asia/Tokyo',
+			fallbackReason: null
+		});
+		expect(
+			resolveDisplayTimeZone('browser', 'America/Los_Angeles', 'Invalid/Zone', refMs)
+		).toMatchObject({
+			mode: 'browser',
+			timeZone: 'UTC',
+			shortLabel: 'UTC'
+		});
 	});
 });

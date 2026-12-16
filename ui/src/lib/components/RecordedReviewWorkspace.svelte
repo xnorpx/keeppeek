@@ -1,7 +1,19 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		civilDateForTimestamp,
+		civilDayBounds,
+		formatDateTimeInputValue,
+		formatFullTimestamp,
+		formatTimeZoneBadge,
+		isUtcTimeZone,
+		parseDateTimeInputInTimeZone,
+		sanitizeTimeZone
+	} from '$lib/display-timezone';
 	import CopyMomentLink from './CopyMomentLink.svelte';
+	import DisplayTimeZonePill from './DisplayTimeZonePill.svelte';
 	import { MAX_EXPORT_DURATION_MS, segmentForExportRange } from '$lib/keep-modes';
 	import { recordedPlaybackRates } from './RecordedPlaybackControls.svelte';
 	import { GridPlaybackSession, maximumReviewCameras } from '$lib/grid-playback-session';
@@ -45,6 +57,7 @@
 		preferences,
 		returnHref = null,
 		eventId = null,
+		timeZone,
 		updateLink,
 		openExport,
 		single
@@ -56,6 +69,7 @@
 		preferences: PlaybackPreferenceDocument;
 		returnHref?: string | null;
 		eventId?: string | null;
+		timeZone?: string;
 		updateLink: (at: number, focus: string, selection: KeepReviewSelection) => void;
 		openExport: (
 			at: number,
@@ -65,6 +79,10 @@
 		) => void;
 		single: (at: number, focus: string) => void;
 	} = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const workspaceId = $props.id();
 	let optionsOpen = $state(false);
 	let optionsButton = $state<HTMLButtonElement>();
@@ -103,7 +121,36 @@
 	let loadedWindow = $state<number | null>(null);
 	let unavailable = $state(false);
 	let retry = $state(0);
-	let seekInput = $state(untrack(() => new Date(startMs).toISOString().slice(0, 23)));
+	let seekInput = $state(untrack(() => formatDateTimeInputValue(startMs, effectiveTimeZone, true)));
+	let seekError = $state('');
+	let lastSeekTimeZone: string | null = null;
+	$effect(() => {
+		const tz = effectiveTimeZone;
+		if (lastSeekTimeZone === null) {
+			lastSeekTimeZone = tz;
+			return;
+		}
+		if (lastSeekTimeZone === tz) return;
+		lastSeekTimeZone = tz;
+		seekInput = formatDateTimeInputValue(
+			untrack(() => epoch),
+			tz,
+			true
+		);
+		seekError = '';
+	});
+	let epochZoneBadge = $derived(formatTimeZoneBadge(epoch, effectiveTimeZone));
+	function formatReviewEpoch(ms: number): string {
+		if (isUtcTimeZone(effectiveTimeZone)) {
+			return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
+		}
+		return formatFullTimestamp(ms, effectiveTimeZone, { milliseconds: true });
+	}
+	function formatMarkedTimestamp(ms: number): string {
+		return isUtcTimeZone(effectiveTimeZone)
+			? new Date(ms).toISOString()
+			: formatFullTimestamp(ms, effectiveTimeZone, { milliseconds: true });
+	}
 	let groupNotice = $state('');
 	let reviewEvents = $state.raw<readonly { startMs: number }[]>([]);
 	let eventNotice = $state('');
@@ -120,7 +167,8 @@
 	// Refresh halfway through each minute of coverage so a continuing camera stays admitted.
 	const refreshMs = 30_000;
 	const bucket = $derived(Math.floor(epoch / refreshMs) * refreshMs);
-	const utcDay = $derived(Math.floor(epoch / 86_400_000));
+	const reviewDayDate = $derived(civilDateForTimestamp(epoch, effectiveTimeZone));
+	const reviewDayBounds = $derived(civilDayBounds(reviewDayDate, effectiveTimeZone));
 	const moment = () => Math.floor(clock.positionAt(performance.now()));
 	const previousEventMs = $derived(adjacentReviewEvent(reviewEvents, epoch, -1));
 	const nextEventMs = $derived(adjacentReviewEvent(reviewEvents, epoch, 1));
@@ -256,7 +304,8 @@
 
 	$effect(() => {
 		if (!foreground) return;
-		const dayStart = utcDay * 86_400_000;
+		const { startMs: dayStart, endMs: dayEnd } = reviewDayBounds;
+		const tz = effectiveTimeZone;
 		const sources = authorized.map((camera) => camera.id);
 		if (!sources.length) {
 			reviewEvents = [];
@@ -265,17 +314,20 @@
 		}
 		const controller = new AbortController();
 		eventNotice = '';
-		void loadReviewDayEvents(client, sources, dayStart, controller.signal).then((result) => {
-			if (controller.signal.aborted) return;
-			reviewEvents = result.events;
-			if (result.truncated) {
-				eventNotice = `Event jumps use the first ${result.events.length} events of this UTC day.`;
-			} else if (result.failed) {
-				eventNotice = 'Events for this UTC day could not be loaded.';
-			} else {
-				eventNotice = '';
+		const dayLabel = isUtcTimeZone(tz) ? 'UTC day' : `${tz} day`;
+		void loadReviewDayEvents(client, sources, dayStart, controller.signal, dayEnd).then(
+			(result) => {
+				if (controller.signal.aborted) return;
+				reviewEvents = result.events;
+				if (result.truncated) {
+					eventNotice = `Event jumps use the first ${result.events.length} events of this ${dayLabel}.`;
+				} else if (result.failed) {
+					eventNotice = `Events for this ${dayLabel} could not be loaded.`;
+				} else {
+					eventNotice = '';
+				}
 			}
-		});
+		);
 		return () => controller.abort();
 	});
 
@@ -357,18 +409,20 @@
 	function seekTo(at: number) {
 		const valid = parseMomentTimestamp(String(Math.floor(at)));
 		if (valid === null) return;
+		seekError = '';
 		clock.seek(valid, performance.now());
 		epoch = moment();
-		seekInput = new Date(valid).toISOString().slice(0, 23);
+		seekInput = formatDateTimeInputValue(valid, effectiveTimeZone, true);
 		revision++;
 		persist();
 	}
 	function stepFocusedTo(at: number) {
 		const valid = parseMomentTimestamp(String(Math.floor(at)));
 		if (valid === null) return;
+		seekError = '';
 		clock.seek(valid, performance.now());
 		epoch = valid;
-		seekInput = new Date(valid).toISOString().slice(0, 23);
+		seekInput = formatDateTimeInputValue(valid, effectiveTimeZone, true);
 		// This updates sibling tiles to the stepped timestamp without reopening the focused frame canvas.
 		const next = { ...stepRevisionById };
 		for (const id of ids) {
@@ -464,6 +518,7 @@
 			{/if}
 			<h1 class="text-xl font-semibold">Compare recordings</h1>
 		</div>
+		<DisplayTimeZonePill referenceMs={epoch} />
 		<CopyMomentLink getLink={comparisonLink} />
 		<button type="button" class="h-11 px-3 underline" onclick={() => single(moment(), focus)}
 			>Single camera</button
@@ -492,7 +547,7 @@
 			aria-label="Forward five seconds">+5 s</button
 		>
 		<time class="font-mono text-sm" datetime={new Date(epoch).toISOString()}
-			>{new Date(epoch).toISOString().replace('T', ' ').replace('Z', ' UTC')}</time
+			>{formatReviewEpoch(epoch)}</time
 		>
 		<button
 			type="button"
@@ -509,13 +564,22 @@
 				class="flex flex-wrap items-center gap-2"
 				onsubmit={(event) => {
 					event.preventDefault();
-					seekTo(Date.parse(seekInput + 'Z'));
+					const resolved = parseDateTimeInputInTimeZone(seekInput, effectiveTimeZone);
+					if (!resolved.ok) {
+						seekError =
+							resolved.reason === 'nonexistent_dst_gap'
+								? `That local time does not exist in ${effectiveTimeZone} due to daylight saving time.`
+								: `Enter a valid ${epochZoneBadge} date and time.`;
+						return;
+					}
+					seekTo(resolved.utcMs);
 				}}
 			>
 				<label
-					>Seek to UTC <input
+					>Seek to {epochZoneBadge}
+					<input
 						class="min-h-11 max-w-full"
-						aria-label="Seek to UTC"
+						aria-label={`Seek to ${epochZoneBadge}`}
 						type="datetime-local"
 						step="0.001"
 						min="1970-01-01T00:00:00"
@@ -651,6 +715,7 @@
 			{/if}
 		</div>
 	</div>
+	{#if seekError}<p role="alert" class="text-xs text-destructive">{seekError}</p>{/if}
 	{#if groupNotice}<p role="status" class="text-xs text-text-muted">{groupNotice}</p>{/if}
 	{#if eventNotice}<p role="status" class="text-xs text-text-muted">{eventNotice}</p>{/if}
 	{#if focusedStep.notice}<p role="status" class="text-xs text-text-muted">{focusedStep.notice}</p
@@ -663,13 +728,13 @@
 			>Set range start</button
 		>
 		{#if rangeStart !== null}<time datetime={new Date(rangeStart).toISOString()}
-				>{new Date(rangeStart).toISOString()}</time
+				>{formatMarkedTimestamp(rangeStart)}</time
 			>{/if}
 		<button type="button" class="min-h-11 px-2" onclick={() => markRange('end')}
 			>Set range end</button
 		>
 		{#if rangeEnd !== null}<time datetime={new Date(rangeEnd).toISOString()}
-				>{new Date(rangeEnd).toISOString()}</time
+				>{formatMarkedTimestamp(rangeEnd)}</time
 			>{/if}
 		<button
 			type="button"
@@ -711,6 +776,7 @@
 				isAudioSource={cameraId === audio}
 				audioMuted={muted}
 				focused={cameraId === focus}
+				timeZone={effectiveTimeZone}
 				status={status(cameraId)}
 			/>
 		{/each}

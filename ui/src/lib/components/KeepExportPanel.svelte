@@ -1,6 +1,19 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		civilDateForTimestamp,
+		civilTimeToUtcMs,
+		formatOffsetColon,
+		formatShortDayMonth,
+		formatTimeOfDay,
+		formatTimeZoneBadge,
+		isFoldInstant,
+		sanitizeTimeZone,
+		timeZoneOffsetMs,
+		type CivilTimeCandidate
+	} from '$lib/display-timezone';
 	import { capabilityActions } from '$lib/capability-actions';
 	import { useCapabilityState } from '$lib/capability-context';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
@@ -38,6 +51,7 @@
 		rangeStartMs?: number | null;
 		rangeEndMs?: number | null;
 		event?: RecordingEvent | null;
+		timeZone?: string;
 	};
 	type AvailabilitySection = { kind: 'available' | 'missing'; percent: number };
 	type TrimTarget = { startMs: number; endMs: number; label: string };
@@ -51,8 +65,13 @@
 		paperFrame = false,
 		rangeStartMs = null,
 		rangeEndMs = null,
-		event = null
+		event = null,
+		timeZone
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
 	const initialRange = untrack(() => createExportRange(segment, bitrateKbps));
@@ -67,6 +86,47 @@
 	let rangeError = $state<string | null>(null);
 	let startDraft = $state<string | null>(null);
 	let endDraft = $state<string | null>(null);
+	let startFoldCandidates = $state.raw<CivilTimeCandidate[]>([]);
+	let endFoldCandidates = $state.raw<CivilTimeCandidate[]>([]);
+	let startFoldOffsetMs = $state<number | null>(null);
+	let endFoldOffsetMs = $state<number | null>(null);
+	let startZoneBadge = $derived(
+		formatTimeZoneBadge(range?.startMs ?? segment?.start_time_ms ?? Date.now(), effectiveTimeZone)
+	);
+	let endZoneBadge = $derived(
+		formatTimeZoneBadge(range?.endMs ?? segment?.end_time_ms ?? Date.now(), effectiveTimeZone)
+	);
+	let activeStartFoldCandidates = $derived(
+		startFoldCandidates.length > 1
+			? startFoldCandidates
+			: range
+				? foldCandidatesForInstant(range.startMs)
+				: []
+	);
+	let activeEndFoldCandidates = $derived(
+		endFoldCandidates.length > 1
+			? endFoldCandidates
+			: range
+				? foldCandidatesForInstant(range.endMs)
+				: []
+	);
+	let lastObservedTimeZone: string | null = null;
+	$effect(() => {
+		const tz = effectiveTimeZone;
+		if (lastObservedTimeZone === null) {
+			lastObservedTimeZone = tz;
+			return;
+		}
+		if (lastObservedTimeZone === tz) return;
+		lastObservedTimeZone = tz;
+		startDraft = null;
+		endDraft = null;
+		startFoldCandidates = [];
+		endFoldCandidates = [];
+		startFoldOffsetMs = null;
+		endFoldOffsetMs = null;
+		rangeError = null;
+	});
 	let loadedExportKey: string | null = null;
 	let appliedRangeOverride = '';
 	let exportSupported = $derived(capabilities.supports(capabilityActions.createExport.capability));
@@ -154,10 +214,14 @@
 	});
 
 	function formatTimeInput(timestampMs: number): string {
-		return new Date(timestampMs)
-			.toISOString()
-			.slice(11, 23)
-			.replace(/\.000$/, '');
+		const base = formatTimeOfDay(timestampMs, effectiveTimeZone, {
+			seconds: true,
+			milliseconds: true
+		});
+		if (!paperFrame && isFoldInstant(timestampMs, effectiveTimeZone)) {
+			return `${base} ${formatOffsetColon(timeZoneOffsetMs(timestampMs, effectiveTimeZone))}`;
+		}
+		return base;
 	}
 
 	function formatDuration(durationMs: number, padSeconds = false): string {
@@ -185,22 +249,20 @@
 	}
 
 	function formatDate(timestampMs: number): string {
-		return new Intl.DateTimeFormat('en-GB', {
-			day: 'numeric',
-			month: 'short',
-			timeZone: 'UTC'
-		}).format(timestampMs);
+		return formatShortDayMonth(timestampMs, effectiveTimeZone);
 	}
 
 	function formatTime(timestampMs: number): string {
-		return new Date(timestampMs)
-			.toISOString()
-			.slice(11, 23)
-			.replace(/\.000$/, '');
+		return formatTimeOfDay(timestampMs, effectiveTimeZone, {
+			seconds: true,
+			milliseconds: true,
+			includeFoldOffset: !paperFrame
+		});
 	}
 
 	function formatRange(startMs: number, endMs: number): string {
-		return `${formatDate(startMs)} ${formatTime(startMs)} → ${formatTime(endMs)}`;
+		const base = `${formatDate(startMs)} ${formatTime(startMs)} → ${formatTime(endMs)}`;
+		return paperFrame ? base : `${base} ${formatTimeZoneBadge(startMs, effectiveTimeZone)}`;
 	}
 
 	function formatChecksum(checksum: string | null): string {
@@ -403,21 +465,50 @@
 		operationError = null;
 	}
 
-	function timestampFromTime(value: string): number | null {
-		if (segment === null) return null;
-		if (!/^\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(value)) return null;
-		const [hour, minute, seconds = 0] = value.split(':').map(Number);
-		if (hour > 23 || minute > 59 || seconds >= 60) return null;
-		const date = new Date(segment.start_time_ms);
-		return Date.UTC(
-			date.getUTCFullYear(),
-			date.getUTCMonth(),
-			date.getUTCDate(),
-			hour,
-			minute,
-			0,
-			Math.round(seconds * 1_000)
+	function parseExportTimestamp(
+		value: string,
+		referenceMs: number,
+		foldOffsetMs: number | null
+	):
+		| { ok: true; utcMs: number; ambiguous: boolean; candidates: CivilTimeCandidate[] }
+		| { ok: false; reason: 'nonexistent_dst_gap' | 'invalid_format'; dateYmd: string } {
+		if (segment === null) return { ok: false, reason: 'invalid_format', dateYmd: '' };
+		const trimmed = value.trim();
+		const primaryDate = civilDateForTimestamp(referenceMs, effectiveTimeZone);
+		const foldPreference = foldOffsetMs ?? 'earlier';
+		const primary = civilTimeToUtcMs(primaryDate, trimmed, effectiveTimeZone, foldPreference);
+		const segmentStartDate = civilDateForTimestamp(segment.start_time_ms, effectiveTimeZone);
+		const segmentEndDate = civilDateForTimestamp(
+			Math.max(segment.start_time_ms, segment.end_time_ms - 1),
+			effectiveTimeZone
 		);
+		if (primary.ok) {
+			const inSegment =
+				primary.utcMs >= segment.start_time_ms && primary.utcMs <= segment.end_time_ms;
+			if (!inSegment && segmentStartDate !== segmentEndDate) {
+				const alternateDate = primaryDate === segmentStartDate ? segmentEndDate : segmentStartDate;
+				const alternate = civilTimeToUtcMs(
+					alternateDate,
+					trimmed,
+					effectiveTimeZone,
+					foldPreference
+				);
+				if (
+					alternate.ok &&
+					alternate.utcMs >= segment.start_time_ms &&
+					alternate.utcMs <= segment.end_time_ms
+				) {
+					return alternate;
+				}
+			}
+			return primary;
+		}
+		if (segmentStartDate !== segmentEndDate) {
+			const alternateDate = primaryDate === segmentStartDate ? segmentEndDate : segmentStartDate;
+			const alternate = civilTimeToUtcMs(alternateDate, trimmed, effectiveTimeZone, foldPreference);
+			if (alternate.ok) return alternate;
+		}
+		return { ok: false, reason: primary.reason, dateYmd: primaryDate };
 	}
 
 	function clampToSegment(timestampMs: number): number {
@@ -428,23 +519,37 @@
 	function applyDraftRange(
 		nextStartValue: string,
 		nextEndValue: string,
-		commitDraft: boolean
+		commitDraft: boolean,
+		nextStartFoldOffsetMs = startFoldOffsetMs,
+		nextEndFoldOffsetMs = endFoldOffsetMs
 	): void {
 		if (range === null) return;
-		const parsedStart = timestampFromTime(nextStartValue.trim());
-		const parsedEnd = timestampFromTime(nextEndValue.trim());
-		if (parsedStart === null || parsedEnd === null) {
-			rangeError = 'Enter valid 24-hour UTC times (HH:MM or HH:MM:SS).';
+		const parsedStart = parseExportTimestamp(nextStartValue, range.startMs, nextStartFoldOffsetMs);
+		const parsedEnd = parseExportTimestamp(nextEndValue, range.endMs, nextEndFoldOffsetMs);
+		startFoldCandidates = parsedStart.ok && parsedStart.ambiguous ? parsedStart.candidates : [];
+		endFoldCandidates = parsedEnd.ok && parsedEnd.ambiguous ? parsedEnd.candidates : [];
+		if (!parsedStart.ok) {
+			rangeError =
+				parsedStart.reason === 'nonexistent_dst_gap'
+					? `${nextStartValue.trim()} does not exist on ${parsedStart.dateYmd} in ${effectiveTimeZone} due to daylight saving time.`
+					: `Enter valid 24-hour ${startZoneBadge} times (HH:MM or HH:MM:SS).`;
 			return;
 		}
-		if (parsedStart >= parsedEnd) {
-			rangeError = 'Start time (FROM) must be before end time (TO) in UTC.';
+		if (!parsedEnd.ok) {
+			rangeError =
+				parsedEnd.reason === 'nonexistent_dst_gap'
+					? `${nextEndValue.trim()} does not exist on ${parsedEnd.dateYmd} in ${effectiveTimeZone} due to daylight saving time.`
+					: `Enter valid 24-hour ${endZoneBadge} times (HH:MM or HH:MM:SS).`;
 			return;
 		}
-		const boundedStart = clampToSegment(parsedStart);
-		const boundedEnd = clampToSegment(parsedEnd);
+		if (parsedStart.utcMs >= parsedEnd.utcMs) {
+			rangeError = `Start time (FROM) must be before end time (TO) in ${startZoneBadge}.`;
+			return;
+		}
+		const boundedStart = clampToSegment(parsedStart.utcMs);
+		const boundedEnd = clampToSegment(parsedEnd.utcMs);
 		if (boundedStart >= boundedEnd) {
-			rangeError = 'Selected UTC range must be longer than 0 seconds within this recording.';
+			rangeError = `Selected ${startZoneBadge} range must be longer than 0 seconds within this recording.`;
 			return;
 		}
 		rangeError = null;
@@ -467,6 +572,46 @@
 		endDraft = value;
 		if (range === null) return;
 		applyDraftRange(startDraft ?? formatTimeInput(range.startMs), value, event.type === 'change');
+	}
+
+	function foldCandidatesForInstant(timestampMs: number): CivilTimeCandidate[] {
+		if (paperFrame || !isFoldInstant(timestampMs, effectiveTimeZone)) return [];
+		const dateYmd = civilDateForTimestamp(timestampMs, effectiveTimeZone);
+		const wallClock = formatTimeOfDay(timestampMs, effectiveTimeZone, {
+			seconds: true,
+			milliseconds: true
+		});
+		const parsed = civilTimeToUtcMs(dateYmd, wallClock, effectiveTimeZone, 'earlier');
+		return parsed.ok && parsed.ambiguous ? parsed.candidates : [];
+	}
+
+	function stripTrailingOffset(value: string): string {
+		return value.replace(/\s*[+-]\d{2}:\d{2}$/, '').trim();
+	}
+
+	function selectFoldOffset(boundary: 'start' | 'end', offsetMs: number): void {
+		if (range === null) return;
+		if (boundary === 'start') {
+			startFoldOffsetMs = offsetMs;
+			const baseStart = stripTrailingOffset(startDraft ?? formatTimeInput(range.startMs));
+			applyDraftRange(
+				baseStart,
+				endDraft ?? formatTimeInput(range.endMs),
+				true,
+				offsetMs,
+				endFoldOffsetMs
+			);
+		} else {
+			endFoldOffsetMs = offsetMs;
+			const baseEnd = stripTrailingOffset(endDraft ?? formatTimeInput(range.endMs));
+			applyDraftRange(
+				startDraft ?? formatTimeInput(range.startMs),
+				baseEnd,
+				true,
+				startFoldOffsetMs,
+				offsetMs
+			);
+		}
 	}
 </script>
 
@@ -903,7 +1048,7 @@
 							? 'gap-[5px]'
 							: 'gap-1.5'}"
 					>
-						{paperFrame ? 'FROM' : 'FROM (UTC)'}
+						{paperFrame ? 'FROM' : `FROM (${startZoneBadge})`}
 						<input
 							type="text"
 							inputmode="numeric"
@@ -923,7 +1068,7 @@
 							? 'gap-[5px]'
 							: 'gap-1.5'}"
 					>
-						{paperFrame ? 'TO' : 'TO (UTC)'}
+						{paperFrame ? 'TO' : `TO (${endZoneBadge})`}
 						<input
 							type="text"
 							inputmode="numeric"
@@ -940,13 +1085,61 @@
 					</label>
 				</div>
 
+				{#if !paperFrame && (activeStartFoldCandidates.length > 1 || activeEndFoldCandidates.length > 1)}
+					<div
+						data-export-dst-fold
+						class="flex flex-wrap items-center gap-3 rounded-sm border border-activity/45 bg-activity/5 px-3 py-2 text-xs text-text-muted"
+					>
+						{#if activeStartFoldCandidates.length > 1}
+							{@const selectedStartOffset =
+								startFoldOffsetMs ?? timeZoneOffsetMs(range.startMs, effectiveTimeZone)}
+							<div class="flex items-center gap-1.5" role="group" aria-label="FROM DST occurrence">
+								<span class="font-mono text-2xs text-text-faint">FROM offset</span>
+								{#each activeStartFoldCandidates as candidate (candidate.offsetMs)}
+									<button
+										type="button"
+										class="rounded-xs border px-2 py-0.5 font-mono text-2xs {selectedStartOffset ===
+										candidate.offsetMs
+											? 'border-primary bg-primary text-on-primary'
+											: 'border-hairline-strong bg-raised text-foreground'}"
+										aria-pressed={selectedStartOffset === candidate.offsetMs}
+										onclick={() => selectFoldOffset('start', candidate.offsetMs)}
+									>
+										{candidate.offsetLabel}
+									</button>
+								{/each}
+							</div>
+						{/if}
+						{#if activeEndFoldCandidates.length > 1}
+							{@const selectedEndOffset =
+								endFoldOffsetMs ?? timeZoneOffsetMs(range.endMs, effectiveTimeZone)}
+							<div class="flex items-center gap-1.5" role="group" aria-label="TO DST occurrence">
+								<span class="font-mono text-2xs text-text-faint">TO offset</span>
+								{#each activeEndFoldCandidates as candidate (candidate.offsetMs)}
+									<button
+										type="button"
+										class="rounded-xs border px-2 py-0.5 font-mono text-2xs {selectedEndOffset ===
+										candidate.offsetMs
+											? 'border-primary bg-primary text-on-primary'
+											: 'border-hairline-strong bg-raised text-foreground'}"
+										aria-pressed={selectedEndOffset === candidate.offsetMs}
+										onclick={() => selectFoldOffset('end', candidate.offsetMs)}
+									>
+										{candidate.offsetLabel}
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				{/if}
+
 				{#if rangeError || range.durationMs <= 0}
 					<div
 						class="flex items-start gap-2 rounded-sm border border-live/40 bg-live/5 px-3 py-2 text-xs text-live-text"
 						role="alert"
 					>
 						<TriangleAlertIcon class="mt-0.5 size-3.5 shrink-0" />
-						<p>{rangeError ?? 'Selected UTC range must be longer than 0 seconds.'}</p>
+						<p>{rangeError ?? `Selected ${startZoneBadge} range must be longer than 0 seconds.`}</p>
 					</div>
 				{/if}
 
