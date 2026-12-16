@@ -31,6 +31,7 @@ use crate::version::{ReleaseVersion, SlotId, UpdateChannel};
 
 const MAX_PENDING_UPDATE_COMMANDS: usize = 8;
 const BACKOFF_MULTIPLIER: u32 = 3;
+const UPDATE_IN_PROGRESS_RETRY_MSG: &str = "update in progress, retry";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateRuntimeSnapshot {
@@ -125,10 +126,13 @@ impl SharedUpdateState {
 
     pub fn mark_apply_succeeded(&self) {
         self.update(|runtime| {
+            let busy_rejection = runtime.state == SupervisorUpdateState::Error
+                && runtime.last_error.as_deref() == Some(UPDATE_IN_PROGRESS_RETRY_MSG);
             if matches!(
                 runtime.state,
                 SupervisorUpdateState::Applying | SupervisorUpdateState::Staged
-            ) {
+            ) || busy_rejection
+            {
                 runtime.state = SupervisorUpdateState::Idle;
                 runtime.last_error = None;
             }
@@ -315,7 +319,7 @@ fn run_auto_update_loop(args: UpdaterSpawnArgs) {
         production_client: HttpClient::github_production(),
     };
     let initial_policy = ctx.update_shared.snapshot().policy;
-    let mut next_periodic = schedule_initial_check(initial_policy.mode, ctx.config.startup_delay);
+    let mut next_periodic = schedule_initial_check(initial_policy.mode, &ctx.config);
     let mut consecutive_errors: u32 = 0;
     let mut backoff_until: Option<Instant> = None;
 
@@ -352,24 +356,35 @@ fn handle_command(
 ) {
     match command {
         UpdateCommand::ReloadPolicy { request_id } => {
+            let prev_mode = ctx.update_shared.snapshot().policy.mode;
             let policy = ctx.reload_policy_from_disk();
             ctx.core_shared.complete_control_without_restart(request_id);
-            *next_periodic = match policy.mode {
-                UpdatePolicyMode::Manual => None,
-                UpdatePolicyMode::Auto => {
-                    let now = Instant::now();
-                    Some(backoff_until.filter(|&until| until > now).unwrap_or(now))
-                }
-                UpdatePolicyMode::Notify => {
-                    let now = Instant::now();
-                    Some(next_periodic.unwrap_or(now + ctx.config.check_interval))
-                }
-            };
+            *next_periodic = schedule_after_policy_reload(
+                &ctx.config,
+                prev_mode,
+                policy.mode,
+                *next_periodic,
+                *backoff_until,
+            );
         }
         UpdateCommand::ApplyUpdate {
             channel,
             request_id,
         } => {
+            let prev_mode = ctx.update_shared.snapshot().policy.mode;
+            let policy = ctx.reload_policy_from_disk();
+            let core_snap = ctx.core_shared.snapshot();
+            if is_phase_busy_for_update(core_snap.phase) || has_probation_pending(&ctx.store) {
+                record_update_error(ctx, UPDATE_IN_PROGRESS_RETRY_MSG.to_owned(), request_id);
+                *next_periodic = schedule_after_policy_reload(
+                    &ctx.config,
+                    prev_mode,
+                    policy.mode,
+                    *next_periodic,
+                    *backoff_until,
+                );
+                return;
+            }
             let outcome =
                 execute_update_cycle(ctx, channel, ApplyBehavior::ExplicitApply, request_id);
             update_backoff_after_cycle(
@@ -391,17 +406,12 @@ fn run_periodic_tick(
 ) {
     let policy = ctx.reload_policy_from_disk();
     if policy.mode == UpdatePolicyMode::Manual {
-        *next_periodic = None;
+        *next_periodic = schedule_manual_policy_poll(&ctx.config);
         return;
     }
     let core_snap = ctx.core_shared.snapshot();
-    if matches!(
-        core_snap.phase,
-        ComponentPhase::Starting
-            | ComponentPhase::Probation
-            | ComponentPhase::Restarting
-            | ComponentPhase::RollingBack
-    ) && policy.mode == UpdatePolicyMode::Auto
+    if (is_phase_busy_for_update(core_snap.phase) || has_probation_pending(&ctx.store))
+        && policy.mode == UpdatePolicyMode::Auto
     {
         *next_periodic =
             Some(Instant::now() + ctx.config.check_interval.min(Duration::from_secs(30)));
@@ -439,7 +449,7 @@ fn update_backoff_after_cycle(
             *consecutive_errors = 0;
             *backoff_until = None;
             *next_periodic = if mode == UpdatePolicyMode::Manual {
-                None
+                schedule_manual_policy_poll(&ctx.config)
             } else {
                 Some(Instant::now() + ctx.config.check_interval)
             };
@@ -453,9 +463,11 @@ fn update_backoff_after_cycle(
             );
             let target = Instant::now() + delay;
             *backoff_until = Some(target);
-            if mode != UpdatePolicyMode::Manual {
-                *next_periodic = Some(target);
-            }
+            *next_periodic = if mode == UpdatePolicyMode::Manual {
+                schedule_manual_policy_poll(&ctx.config)
+            } else {
+                Some(target)
+            };
         }
     }
 }
@@ -497,7 +509,8 @@ fn execute_update_cycle(
                 return Err(());
             }
         };
-    let cached = report.to_cached_check(now_unix_secs);
+    let cached = report
+        .to_cached_check_with_runner_protocol(now_unix_secs, ctx.config.runner_protocol_version);
     ctx.update_shared.update(|runtime| {
         runtime.last_check = Some(cached);
     });
@@ -629,7 +642,9 @@ fn download_stage_and_trigger_swap(
             return Err(());
         }
     };
-    let cached = outcome.check.to_cached_check(now_unix_secs);
+    let cached = outcome
+        .check
+        .to_cached_check_with_runner_protocol(now_unix_secs, ctx.config.runner_protocol_version);
     let has_pending = outcome
         .staged
         .as_ref()
@@ -714,10 +729,60 @@ fn candidate_slot_from_report(
     SlotId::new(channel, version, build_seq, sha).ok()
 }
 
-fn schedule_initial_check(mode: UpdatePolicyMode, startup_delay: Duration) -> Option<Instant> {
+const fn is_phase_busy_for_update(phase: ComponentPhase) -> bool {
+    matches!(
+        phase,
+        ComponentPhase::Starting
+            | ComponentPhase::Probation
+            | ComponentPhase::Restarting
+            | ComponentPhase::RollingBack
+    )
+}
+
+fn has_probation_pending(store: &SlotStore) -> bool {
+    store
+        .load_state()
+        .ok()
+        .and_then(|state| state.core.pending)
+        .is_some_and(|pending| pending.boot_attempts > 0)
+}
+
+fn schedule_manual_policy_poll(config: &AutoUpdateConfig) -> Option<Instant> {
+    config.config_path.as_ref().map(|_| {
+        Instant::now()
+            + config
+                .manual_policy_poll_interval
+                .max(Duration::from_millis(10))
+    })
+}
+
+fn schedule_initial_check(mode: UpdatePolicyMode, config: &AutoUpdateConfig) -> Option<Instant> {
     match mode {
-        UpdatePolicyMode::Manual => None,
-        UpdatePolicyMode::Notify | UpdatePolicyMode::Auto => Some(Instant::now() + startup_delay),
+        UpdatePolicyMode::Manual => schedule_manual_policy_poll(config),
+        UpdatePolicyMode::Notify | UpdatePolicyMode::Auto => {
+            Some(Instant::now() + config.startup_delay)
+        }
+    }
+}
+
+fn schedule_after_policy_reload(
+    config: &AutoUpdateConfig,
+    prev_mode: UpdatePolicyMode,
+    next_mode: UpdatePolicyMode,
+    current_deadline: Option<Instant>,
+    backoff_until: Option<Instant>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    match next_mode {
+        UpdatePolicyMode::Manual => schedule_manual_policy_poll(config),
+        UpdatePolicyMode::Auto => Some(backoff_until.filter(|&until| until > now).unwrap_or(now)),
+        UpdatePolicyMode::Notify => {
+            if prev_mode == UpdatePolicyMode::Manual {
+                Some(backoff_until.filter(|&until| until > now).unwrap_or(now))
+            } else {
+                Some(current_deadline.unwrap_or(now + config.check_interval))
+            }
+        }
     }
 }
 
@@ -751,9 +816,9 @@ pub fn load_initial_policy(config: &AutoUpdateConfig) -> UpdatePolicy {
                     warn!(
                         path = %path.display(),
                         %error,
-                        "unable to read [updates] policy from config.toml; using default policy"
+                        "unable to read [updates] policy from config.toml; failing closed to default policy"
                     );
-                    UpdatePolicy::default()
+                    config.default_policy
                 }
             },
         )

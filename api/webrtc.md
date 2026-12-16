@@ -2221,6 +2221,8 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
     `mode`) requires `AccessRole::Administrator`, persists `[updates].channel` and `[updates].mode`
     in `config.toml`, updates the supervisor runtime policy, and returns
     `Ok.set_update_settings_result` (tag `68`, `SetUpdateSettingsResult` carrying `supervisor`).
+    `channel = SUPERVISOR_UPDATE_CHANNEL_UNSPECIFIED` is accepted only when
+    `mode = SUPERVISOR_UPDATE_MODE_MANUAL` and preserves the currently configured channel.
   - `ServerCommand.apply_update` (tag `16`, `ApplyUpdate` carrying `channel`) requires
     `AccessRole::Administrator`, fails closed when running standalone or when the candidate update
     requires a fresh installer, requests an on-demand supervised update through

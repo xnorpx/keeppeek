@@ -12,6 +12,7 @@ import {
 	formatShortCommitSha,
 	formatSupervisorChannelSummary,
 	formatUtcOffset,
+	isCheckResultCurrent,
 	normalizeColorScheme,
 	normalizeDisplayTimeZonePreference,
 	normalizeThemePreference,
@@ -413,20 +414,12 @@ describe('appearance and system evidence', () => {
 		expect(resolveUpdatePolicyChoice({ ...baseSupervisor, update_mode: 'manual' })).toBe('manual');
 		expect(resolveUpdatePolicyChoice({ ...baseSupervisor, update_mode: 'notify' })).toBeNull();
 
-		expect(updateSettingsForPolicy('main', 'release')).toEqual({ channel: 'main', mode: 'auto' });
-		expect(updateSettingsForPolicy('release', 'main')).toEqual({
+		expect(updateSettingsForPolicy('main')).toEqual({ channel: 'main', mode: 'auto' });
+		expect(updateSettingsForPolicy('release')).toEqual({
 			channel: 'release',
 			mode: 'auto'
 		});
-		expect(updateSettingsForPolicy('manual', 'main')).toEqual({ channel: 'main', mode: 'manual' });
-		expect(updateSettingsForPolicy('manual', 'release')).toEqual({
-			channel: 'release',
-			mode: 'manual'
-		});
-		expect(updateSettingsForPolicy('manual', null)).toEqual({
-			channel: 'release',
-			mode: 'manual'
-		});
+		expect(updateSettingsForPolicy('manual')).toEqual({ channel: undefined, mode: 'manual' });
 
 		expect(
 			resolveRemoteUpdateChannel({
@@ -607,7 +600,9 @@ describe('appearance and system evidence', () => {
 
 		const freshCheck: UpdateCheckResult = {
 			channel: 'main',
-			current_version: '0.4.1',
+			current_version: '0.4.1-main.1234',
+			current_commit_sha: '8b742a161c06b165',
+			current_build_seq: 1234,
 			not_modified: false,
 			compatible_tag: 'main-1240',
 			compatible_version: '0.4.1-main.1240',
@@ -628,5 +623,41 @@ describe('appearance and system evidence', () => {
 		);
 		expect(fromCheck.badge.kind).toBe('update-available');
 		expect(fromCheck.targetSummary).toBe('main-1240 (#1240 · 11223344)');
+
+		// Stale local checks are ignored once running version, commit SHA, or build seq changes.
+		const swappedVersionHealth = makeHealthWithSupervisor({
+			running_version: '0.4.1-main.1240',
+			build_commit_sha: '1122334455667788',
+			build_seq: 1240,
+			up_to_date: true,
+			update_available: false
+		});
+		expect(isCheckResultCurrent(freshCheck, swappedVersionHealth.system.supervisor!)).toBe(false);
+		const afterVersionSwap = deriveAboutSystemStatus(swappedVersionHealth, freshCheck);
+		expect(afterVersionSwap.badge.kind).toBe('up-to-date');
+		expect(afterVersionSwap.shortCommitSha).toBe('11223344');
+		expect(afterVersionSwap.buildSeq).toBe(1240);
+
+		const swappedCommitHealth = makeHealthWithSupervisor({
+			running_version: '0.4.1-main.1234',
+			build_commit_sha: '9988776655443322',
+			build_seq: 1234,
+			up_to_date: true,
+			update_available: false
+		});
+		expect(isCheckResultCurrent(freshCheck, swappedCommitHealth.system.supervisor!)).toBe(false);
+		expect(deriveAboutSystemStatus(swappedCommitHealth, freshCheck).shortCommitSha).toBe(
+			'99887766'
+		);
+
+		const swappedSeqHealth = makeHealthWithSupervisor({
+			running_version: '0.4.1-main.1234',
+			build_commit_sha: '8b742a161c06b165',
+			build_seq: 1235,
+			up_to_date: true,
+			update_available: false
+		});
+		expect(isCheckResultCurrent(freshCheck, swappedSeqHealth.system.supervisor!)).toBe(false);
+		expect(deriveAboutSystemStatus(swappedSeqHealth, freshCheck).buildSeq).toBe(1235);
 	});
 });

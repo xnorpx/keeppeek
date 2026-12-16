@@ -217,16 +217,13 @@ export function resolveUpdatePolicyChoice(
 	return null;
 }
 
-export function updateSettingsForPolicy(
-	policy: UpdatePolicyChoice,
-	currentChannel?: 'release' | 'main' | null
-): { channel: 'release' | 'main'; mode: 'auto' | 'manual' } {
+export function updateSettingsForPolicy(policy: UpdatePolicyChoice): {
+	channel: 'release' | 'main' | undefined;
+	mode: 'auto' | 'manual';
+} {
 	if (policy === 'main') return { channel: 'main', mode: 'auto' };
 	if (policy === 'release') return { channel: 'release', mode: 'auto' };
-	return {
-		channel: currentChannel === 'main' ? 'main' : 'release',
-		mode: 'manual'
-	};
+	return { channel: undefined, mode: 'manual' };
 }
 
 export function formatSupervisorChannelSummary(
@@ -421,13 +418,43 @@ function deriveAboutBadge(input: AboutBadgeInput): AboutUpdateBadge {
 	);
 }
 
+export function isCheckResultCurrent(
+	checkResult: UpdateCheckResult | null,
+	supervisor: SupervisorUpdateStatus | null
+): checkResult is UpdateCheckResult {
+	if (checkResult === null) return false;
+	if (!supervisor) return true;
+	if (
+		supervisor.last_checked_unix_ms != null &&
+		checkResult.checked_at_unix_ms < supervisor.last_checked_unix_ms
+	) {
+		return false;
+	}
+	const runningVersion = supervisor.running_version?.trim();
+	const checkedVersion = checkResult.current_version.trim();
+	if (runningVersion && checkedVersion && checkedVersion !== runningVersion) {
+		return false;
+	}
+	const runningCommit = supervisor.build_commit_sha?.trim();
+	const checkedCommit = checkResult.current_commit_sha?.trim();
+	if (runningCommit && checkedCommit && checkedCommit !== runningCommit) {
+		return false;
+	}
+	const runningSeq = positiveInteger(supervisor.build_seq);
+	const checkedSeq = positiveInteger(checkResult.current_build_seq);
+	if (runningSeq !== null && checkedSeq !== null && checkedSeq !== runningSeq) {
+		return false;
+	}
+	return true;
+}
+
 function aboutBuildIdentity(
 	health: ServerHealthResponse | null | undefined,
 	supervisor: SupervisorUpdateStatus | null,
 	activeCheck: UpdateCheckResult | null
 ) {
 	const commitSha =
-		activeCheck?.current_commit_sha?.trim() || supervisor?.build_commit_sha?.trim() || null;
+		supervisor?.build_commit_sha?.trim() || activeCheck?.current_commit_sha?.trim() || null;
 	return {
 		runningVersion: supervisor?.running_version?.trim() || health?.version?.trim() || null,
 		buildChannelLabel: formatBuildChannelLabel(
@@ -435,7 +462,7 @@ function aboutBuildIdentity(
 		),
 		commitSha,
 		shortCommitSha: formatShortCommitSha(commitSha),
-		buildSeq: positiveInteger(activeCheck?.current_build_seq ?? supervisor?.build_seq),
+		buildSeq: positiveInteger(supervisor?.build_seq ?? activeCheck?.current_build_seq),
 		supervisorVersion: supervisor?.supervised
 			? supervisor.supervisor_version?.trim() || null
 			: null,
@@ -450,12 +477,7 @@ export function deriveAboutSystemStatus(
 	checking = false
 ): AboutSystemStatus {
 	const supervisor = health?.system?.supervisor ?? null;
-	const activeCheck =
-		checkResult !== null &&
-		(supervisor?.last_checked_unix_ms == null ||
-			checkResult.checked_at_unix_ms >= supervisor.last_checked_unix_ms)
-			? checkResult
-			: null;
+	const activeCheck = isCheckResultCurrent(checkResult, supervisor) ? checkResult : null;
 	const requiresFreshInstall = Boolean(
 		activeCheck ? activeCheck.requires_fresh_install : supervisor?.requires_fresh_install
 	);

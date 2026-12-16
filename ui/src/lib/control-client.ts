@@ -2866,7 +2866,7 @@ export class ControlClient {
 	}
 
 	async setUpdateSettings(
-		channel: 'release' | 'main',
+		channel: 'release' | 'main' | undefined,
 		mode: SupervisorUpdateMode
 	): Promise<SetUpdateSettingsResult> {
 		return this.#system.setUpdateSettings(channel, mode);

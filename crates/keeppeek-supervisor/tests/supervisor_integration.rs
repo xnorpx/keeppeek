@@ -1368,3 +1368,220 @@ fn runtime_autoupdate_manual_notify_auto_apply_breaking_and_installer_upgrade_wo
     drop(server);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn apply_update_rejected_during_probation_and_manual_disk_poll_heals_missed_reload() {
+    let dir = temp_dir("probation-guard-and-manual-poll");
+    let root = dir.join("supervisor");
+    let config_path = dir.join("config.toml");
+    let fallback_bin = copy_test_exe_with_unique_tag(&dir, "fallback-base");
+    let build_201_bin = copy_test_exe_with_unique_tag(&dir, "master-201-probation");
+    let build_202_bin = copy_test_exe_with_unique_tag(&dir, "master-202-during-probation");
+
+    let (main_seed, main_key) = test_signing_material(0x99, "main-probation-key");
+    let server = LoopbackReleaseServer::start();
+    let _ = publish_master_build_on_server(
+        &server,
+        &build_201_bin,
+        &main_seed,
+        "main-probation-key",
+        201,
+        "2010101010abcdef",
+        CURRENT_RUNNER_PROTOCOL_VERSION,
+    );
+
+    // Start in `manual` mode with a 1-hour network check interval and fast 40ms local policy poll.
+    fs::write(
+        &config_path,
+        "[updates]\nchannel = \"main\"\nmode = \"manual\"\n",
+    )
+    .unwrap();
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.poll_interval_ms = 20;
+    cfg.launch_policy.main_keys = vec![main_key];
+    cfg.core.fallback_binary = Some(fallback_bin);
+    cfg.core.args = child_helper_args();
+    cfg.core
+        .extra_env
+        .push((CHILD_MODE_ENV.to_owned(), "healthy".to_owned()));
+    cfg.core.readiness_timeout_ms = 5_000;
+    cfg.core.probation_ms = 1_500;
+    cfg.core.stop_grace_ms = 2_000;
+    cfg.auto_update.config_path = Some(config_path.clone());
+    cfg.auto_update.startup_delay = Duration::from_millis(20);
+    cfg.auto_update.check_interval = Duration::from_secs(3_600);
+    cfg.auto_update.manual_policy_poll_interval = Duration::from_millis(40);
+    cfg.auto_update.backend = UpdateBackend::custom(server.transport());
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start");
+    let _ = handle
+        .wait_until_running(ComponentKind::Core, 8_000)
+        .expect("fallback child must reach running");
+
+    // 1. Even with 40ms local disk policy polling, `manual` mode makes ZERO network requests.
+    thread::sleep(Duration::from_millis(160));
+    assert_eq!(
+        server.hit_count("/repos/xnorpx/keeppeek/releases/tags/master"),
+        0,
+        "manual local disk poll must never hit the network"
+    );
+
+    // 2. Stage build 201 via `ApplyUpdate` and wait until core enters `Probation` (1.5s window).
+    let apply_201 = write_control_request(
+        &root,
+        ComponentKind::Core,
+        ControlAction::ApplyUpdate {
+            channel: UpdateChannel::Main,
+        },
+    )
+    .unwrap();
+    let probation_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let snap = handle.snapshot();
+        if snap.core.phase == ComponentPhase::Probation {
+            assert_eq!(
+                snap.core
+                    .pending_slot
+                    .as_ref()
+                    .and_then(keeppeek_supervisor::version::SlotId::build_seq),
+                Some(201)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < probation_deadline,
+            "timed out waiting for build 201 to enter probation: {snap:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(server.hit_count("/binary"), 1);
+
+    // Publish build 202 while build 201 is actively probating, and issue another `ApplyUpdate`.
+    let _ = publish_master_build_on_server(
+        &server,
+        &build_202_bin,
+        &main_seed,
+        "main-probation-key",
+        202,
+        "2020202020abcdef",
+        CURRENT_RUNNER_PROTOCOL_VERSION,
+    );
+    let _ = write_control_request(
+        &root,
+        ComponentKind::Core,
+        ControlAction::ApplyUpdate {
+            channel: UpdateChannel::Main,
+        },
+    )
+    .unwrap();
+
+    // S2: The second `ApplyUpdate` must be rejected without downloading or overwriting pending 201.
+    let reject_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = handle.snapshot();
+        if snap.last_update_error.as_deref() == Some("update in progress, retry") {
+            assert_eq!(server.hit_count("/binary"), 1);
+            assert_eq!(
+                snap.core
+                    .pending_slot
+                    .as_ref()
+                    .and_then(keeppeek_supervisor::version::SlotId::build_seq),
+                Some(201)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < reject_deadline,
+            "timed out waiting for busy probation rejection: {snap:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // Build 201 finishes probation cleanly and promotes to active, clearing the transient error.
+    let promoted =
+        wait_for_control_completion(&root, ComponentKind::Core, &apply_201.request_id, 8_000)
+            .expect("build 201 probation must commit cleanly");
+    assert_eq!(
+        promoted
+            .active_slot
+            .as_ref()
+            .and_then(keeppeek_supervisor::version::SlotId::build_seq),
+        Some(201)
+    );
+    assert_eq!(server.hit_count("/binary"), 1);
+    let after_commit = handle.snapshot();
+    assert_eq!(after_commit.update_state, SupervisorUpdateState::Idle);
+    assert_eq!(after_commit.last_update_error, None);
+
+    // 3. S3: Edit config.toml to `notify` WITHOUT sending `ReloadPolicy` IPC; the 40ms local disk
+    // poll must pick up the change and immediately run a `notify` check for build 202 (even with a
+    // 1-hour `check_interval`).
+    fs::write(
+        &config_path,
+        "[updates]\nchannel = \"main\"\nmode = \"notify\"\n",
+    )
+    .unwrap();
+    let notify_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let live = read_live_status(&root).unwrap().expect("live status");
+        if live
+            .last_check
+            .as_ref()
+            .and_then(|item| item.remote_build_seq)
+            == Some(202)
+        {
+            assert_eq!(
+                live.update_policy.mode,
+                keeppeek_supervisor::control::UpdatePolicyMode::Notify
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < notify_deadline,
+            "timed out waiting for manual disk poll to pick up notify mode and check build 202"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        server.hit_count("/binary"),
+        1,
+        "notify mode discovered via disk poll must not download binary"
+    );
+
+    // 4. NIT: Switching `notify -> manual -> notify` via `ReloadPolicy` triggers a prompt check
+    // without waiting the 1-hour `check_interval`.
+    fs::write(
+        &config_path,
+        "[updates]\nchannel = \"main\"\nmode = \"manual\"\n",
+    )
+    .unwrap();
+    let to_manual =
+        write_control_request(&root, ComponentKind::Core, ControlAction::ReloadPolicy).unwrap();
+    let _ = wait_for_control_completion(&root, ComponentKind::Core, &to_manual.request_id, 5_000)
+        .expect("reload to manual");
+    let checks_before = server.hit_count("/repos/xnorpx/keeppeek/releases/tags/master");
+    fs::write(
+        &config_path,
+        "[updates]\nchannel = \"main\"\nmode = \"notify\"\n",
+    )
+    .unwrap();
+    let to_notify =
+        write_control_request(&root, ComponentKind::Core, ControlAction::ReloadPolicy).unwrap();
+    let _ = wait_for_control_completion(&root, ComponentKind::Core, &to_notify.request_id, 5_000)
+        .expect("reload to notify");
+    let prompt_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if server.hit_count("/repos/xnorpx/keeppeek/releases/tags/master") > checks_before {
+            break;
+        }
+        assert!(
+            Instant::now() < prompt_deadline,
+            "Manual -> Notify reload must check promptly instead of waiting 1 hour"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    handle.stop();
+    drop(server);
+    let _ = fs::remove_dir_all(&dir);
+}

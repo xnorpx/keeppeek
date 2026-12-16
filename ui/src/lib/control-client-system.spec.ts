@@ -569,10 +569,10 @@ describe('control client system mapping', () => {
 			throw new Error(`unexpected command ${command.case}`);
 		}, unusedEventMapper);
 
-		const manualResult = await client.setUpdateSettings('main', 'manual');
+		const manualResult = await client.setUpdateSettings(undefined, 'manual');
 		expect(manualResult.supervisor).toMatchObject({
-			active_channel: 'main',
-			configured_channel: 'main',
+			active_channel: null,
+			configured_channel: null,
 			update_mode: 'manual',
 			build_seq: Number.MAX_SAFE_INTEGER,
 			build_channel: 'main',
@@ -615,7 +615,7 @@ describe('control client system mapping', () => {
 		) {
 			throw new Error('Expected setUpdateSettings command');
 		}
-		expect(firstSent.value.action.value.channel).toBe(SupervisorUpdateChannel.MAIN);
+		expect(firstSent.value.action.value.channel).toBe(SupervisorUpdateChannel.UNSPECIFIED);
 		expect(firstSent.value.action.value.mode).toBe(SupervisorUpdateMode.MANUAL);
 
 		const applySent = seenCommands.at(-1);

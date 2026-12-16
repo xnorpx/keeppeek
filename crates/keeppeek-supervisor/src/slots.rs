@@ -137,6 +137,12 @@ pub struct CachedUpdateCheck {
     /// Highest newer major release version observed, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer_major_version: Option<ReleaseVersion>,
+    /// Supervisor semantic version that evaluated this cached check result, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_supervisor_version: Option<ReleaseVersion>,
+    /// Runner/supervisor contract revision that evaluated this cached check result, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_runner_protocol: Option<u32>,
 }
 
 /// Persisted HTTP caching and last-observed channel metadata for remote update checks.
@@ -446,6 +452,8 @@ pub enum SlotError {
     },
     /// Candidate requires a newer supervisor runner protocol or supervisor version via fresh installer.
     RunnerUpgradeRequiresFreshInstall { detail: String },
+    /// Another pending upgrade is already booting/probating and cannot be replaced safely yet.
+    ProbationInProgress { slot_id: SlotId },
     /// Target slot digest failed probation earlier and remains quarantined.
     SlotQuarantined(SlotId),
     /// Target release version is strictly lower than `release_floor`.
@@ -502,6 +510,10 @@ impl fmt::Display for SlotError {
                 "candidate version {candidate} crosses major line {current_major}.x; upgrade the supervisor via a fresh install"
             ),
             Self::RunnerUpgradeRequiresFreshInstall { detail } => formatter.write_str(detail),
+            Self::ProbationInProgress { slot_id } => write!(
+                formatter,
+                "pending upgrade {slot_id} is still in probation; retry after it settles"
+            ),
             Self::SlotQuarantined(slot_id) => {
                 write!(
                     formatter,
@@ -1489,6 +1501,32 @@ fn validate_signed_stage_policy(
     slot_id: &SlotId,
     options: &StageOptions,
 ) -> Result<(), SlotError> {
+    if let Some(pending) = slot.pending.as_ref()
+        && pending.boot_attempts > 0
+    {
+        return Err(SlotError::ProbationInProgress {
+            slot_id: pending.slot.clone(),
+        });
+    }
+    validate_stage_major_line(slot, payload, options)?;
+    if let Err(detail) = check_runner_compatibility(
+        payload,
+        options.supervisor_version,
+        options.runner_protocol_version,
+    ) {
+        return Err(SlotError::RunnerUpgradeRequiresFreshInstall { detail });
+    }
+    if slot.quarantined.contains(slot_id) {
+        return Err(SlotError::SlotQuarantined(slot_id.clone()));
+    }
+    validate_stage_floors_and_schema(slot, payload, options)
+}
+
+const fn validate_stage_major_line(
+    slot: &ComponentSlotState,
+    payload: &crate::manifest::ReleaseManifestPayload,
+    options: &StageOptions,
+) -> Result<(), SlotError> {
     match payload.component {
         ComponentKind::Core => {
             if !options
@@ -1514,16 +1552,14 @@ fn validate_signed_stage_policy(
             }
         }
     }
-    if let Err(detail) = check_runner_compatibility(
-        payload,
-        options.supervisor_version,
-        options.runner_protocol_version,
-    ) {
-        return Err(SlotError::RunnerUpgradeRequiresFreshInstall { detail });
-    }
-    if slot.quarantined.contains(slot_id) {
-        return Err(SlotError::SlotQuarantined(slot_id.clone()));
-    }
+    Ok(())
+}
+
+fn validate_stage_floors_and_schema(
+    slot: &ComponentSlotState,
+    payload: &crate::manifest::ReleaseManifestPayload,
+    options: &StageOptions,
+) -> Result<(), SlotError> {
     match payload.channel {
         UpdateChannel::Release => {
             if let Some(floor) = slot.release_floor
@@ -2115,6 +2151,79 @@ mod tests {
         assert_eq!(reset.core.active, None);
         assert_eq!(reset.core.pending, None);
         assert_eq!(reset.core.last_fallback_sha256, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_signed_binary_refuses_to_overwrite_pending_slot_in_probation() {
+        let dir = test_root("probation-in-progress");
+        let store = SlotStore::new(dir.join("supervisor"));
+        let bin1 = dir.join("core-1.exe");
+        let bin2 = dir.join("core-2.exe");
+        fs::write(&bin1, b"signed-core-build-1").unwrap();
+        fs::write(&bin2, b"signed-core-build-2").unwrap();
+
+        let seed = [0x61_u8; 32];
+        let trusted = TrustedSigningKey {
+            key_id: "probation-test-key".to_owned(),
+            public_key_bytes: public_key_from_seed(&seed).unwrap(),
+        };
+        let make_manifest = |path: &Path, build_seq: u64| {
+            let (size_bytes, sha256_hex) = hash_binary_file(path).unwrap();
+            sign_manifest(
+                ReleaseManifestPayload {
+                    schema_version: MANIFEST_SCHEMA_VERSION_V2,
+                    channel: UpdateChannel::Main,
+                    component: ComponentKind::Core,
+                    version: ReleaseVersion::new(0, 1, 0),
+                    build_seq,
+                    commit_sha: format!("{build_seq:012x}"),
+                    storage_schema: DEFAULT_STORAGE_SCHEMA,
+                    runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+                    min_supervisor_version: None,
+                    platform: current_platform(),
+                    binary_name: ComponentKind::Core.current_binary_file_name().to_owned(),
+                    sha256_hex,
+                    size_bytes,
+                    schema_compatibility: SchemaCompatibility::ExpandContract,
+                    issued_at_unix_secs: 1_750_000_000,
+                    expires_at_unix_secs: 1_760_000_000,
+                    signing_key_id: "probation-test-key".to_owned(),
+                },
+                &seed,
+            )
+            .unwrap()
+        };
+        let opts = StageOptions {
+            expected_channel: UpdateChannel::Main,
+            expected_platform: current_platform(),
+            supervisor_version: ReleaseVersion::new(0, 1, 0),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            allow_breaking: false,
+            now_unix_secs: 1_750_000_100,
+            max_boot_attempts: 2,
+        };
+
+        let m1 = make_manifest(&bin1, 10);
+        let staged1 = store
+            .stage_signed_binary(&m1, &bin1, std::slice::from_ref(&trusted), &opts)
+            .unwrap();
+        // Simulate supervisor booting pending slot 1 (`boot_attempts` becomes 1).
+        let mut state = store.load_state().unwrap();
+        state.core.pending.as_mut().unwrap().boot_attempts = 1;
+        store.save_state(&state).unwrap();
+
+        let m2 = make_manifest(&bin2, 11);
+        let err = store.stage_signed_binary(&m2, &bin2, std::slice::from_ref(&trusted), &opts);
+        assert!(matches!(
+            err,
+            Err(SlotError::ProbationInProgress { slot_id }) if slot_id == staged1.slot_id
+        ));
+        assert_eq!(
+            store.load_state().unwrap().core.pending.unwrap().slot,
+            staged1.slot_id
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

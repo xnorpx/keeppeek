@@ -585,7 +585,7 @@ test('About panel shows build provenance, switches Master builds, Releases, and 
 
 	await policyGroup.getByRole('button', { name: 'Manual', exact: true }).click();
 	await expect.poll(() => controls.updateSettings.length).toBe(2);
-	expect(controls.updateSettings[1]).toEqual({ channel: 'main', mode: 'manual' });
+	expect(controls.updateSettings[1]).toEqual({ channel: null, mode: 'manual' });
 	await expect(section).toContainText('main (manual)');
 
 	await section.getByRole('button', { name: 'Check for updates' }).click();
@@ -602,6 +602,141 @@ test('About panel shows build provenance, switches Master builds, Releases, and 
 	await expect
 		.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 		.toBe(true);
+});
+
+test('Update now polls health after an idle queued response, blocks double-submit, and clears stale checks once the new build runs', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const baseSystem = {
+		host_name: 'win-nvr.local',
+		os_name: 'Windows',
+		os_version: 'Windows 11',
+		timezone_name: 'UTC',
+		timezone_offset_seconds: 0,
+		config_file_path: 'C:\\ProgramData\\KeepPeek\\config.toml',
+		disks: []
+	};
+	const preSwapSupervisor = {
+		supervised: true,
+		active_channel: 'main' as const,
+		configured_channel: 'main' as const,
+		update_mode: 'manual' as const,
+		update_check_supported: true,
+		running_slot: 'main-1234',
+		running_version: '0.4.2',
+		allow_local: false,
+		build_commit_sha: '8b742a161c06b165',
+		build_seq: 1234,
+		build_channel: 'main',
+		supervisor_version: '0.4.2',
+		runner_protocol_version: 1,
+		up_to_date: false,
+		update_available: false,
+		update_state: 'idle' as const
+	};
+	const controls = await mockControlPeer(page, {
+		runtimeConfiguration: {
+			host: '0.0.0.0',
+			port: 3000,
+			camera_count: 0,
+			storage,
+			recording_estimate: recordingEstimate
+		},
+		health: {
+			version: '0.4.2',
+			uptime_seconds: 900,
+			system: {
+				...baseSystem,
+				supervisor: preSwapSupervisor
+			},
+			storage: { long_term_max_bytes: 0, catalog: null }
+		},
+		updateCheckResult: {
+			channel: 'main',
+			current_version: '0.4.2',
+			current_commit_sha: '8b742a161c06b165',
+			current_build_seq: 1234,
+			compatible_tag: 'main-1240',
+			compatible_version: '0.4.3',
+			compatible_build_seq: 1240,
+			compatible_commit_sha: 'fedcba9876543210',
+			update_available: true,
+			up_to_date: false,
+			checked_at_unix_ms: 1_750_000_050_000
+		},
+		// Mirror real server apply_update: returns queued:true while update_state is still idle.
+		applyUpdateResult: {
+			channel: 'main',
+			queued: true,
+			detail: 'Update queued for supervisor.',
+			supervisor: {
+				...preSwapSupervisor,
+				update_available: true,
+				update_state: 'idle'
+			}
+		},
+		healthAfterApply: [
+			{
+				version: '0.4.2',
+				uptime_seconds: 902,
+				system: {
+					...baseSystem,
+					supervisor: {
+						...preSwapSupervisor,
+						update_available: true,
+						update_state: 'downloading',
+						remote_tag: 'main-1240'
+					}
+				},
+				storage: { long_term_max_bytes: 0, catalog: null }
+			},
+			{
+				version: '0.4.3',
+				uptime_seconds: 8,
+				system: {
+					...baseSystem,
+					supervisor: {
+						...preSwapSupervisor,
+						running_slot: 'main-1240',
+						running_version: '0.4.3',
+						build_commit_sha: 'fedcba9876543210',
+						build_seq: 1240,
+						up_to_date: true,
+						update_available: false,
+						update_state: 'idle',
+						last_checked_unix_ms: 1_750_000_050_000
+					}
+				},
+				storage: { long_term_max_bytes: 0, catalog: null }
+			}
+		]
+	});
+
+	await page.goto('/settings#system');
+
+	const section = page.getByRole('region', { name: 'Appearance, system, and diagnostics' });
+	const about = section.locator('[data-about-keeppeek]');
+	await section.getByRole('button', { name: 'Check for updates' }).click();
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Update available');
+	await expect(section).toContainText('Update available on main: main-1240 (current 0.4.2).');
+
+	await section.getByRole('button', { name: 'Update now', exact: true }).click();
+	await expect.poll(() => controls.applyUpdates.length).toBe(1);
+	// Even with an idle apply response, Update now stays disabled until polling resolves.
+	await expect(
+		section.getByRole('button', { name: 'Applying update', exact: true })
+	).toBeDisabled();
+
+	await expect.poll(() => controls.healthAfterApplyPolls).toBeGreaterThanOrEqual(2);
+	await expect(about.locator('[data-update-status-badge]')).toHaveText('Up to date');
+	await expect(about).toContainText('0.4.3');
+	await expect(about).toContainText('fedcba98');
+	await expect(about).toContainText('#1240');
+	await expect(section).not.toContainText('Update available on main');
+	await expect(section.getByRole('button', { name: 'Update now' })).toHaveCount(0);
+	await expect(section.getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+	expect(controls.applyUpdates).toHaveLength(1);
 });
 
 test('About panel shows Installer required notice with verified GitHub link and hides Update now on breaking runner updates', async ({

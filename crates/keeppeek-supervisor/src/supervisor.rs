@@ -64,6 +64,11 @@ pub const DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS: u64 = 30;
 /// Default interval between periodic background update checks (1 hour).
 pub const DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS: u64 = 3_600;
 
+/// Default local-only disk policy re-read interval while in `manual` mode (60 seconds).
+///
+/// Heals any missed `ReloadPolicy` IPC without performing any network requests in `manual` mode.
+pub const DEFAULT_MANUAL_POLICY_POLL_INTERVAL_SECS: u64 = 60;
+
 /// Default initial backoff after a failed remote update check or download (5 minutes).
 pub const DEFAULT_AUTO_UPDATE_BACKOFF_INITIAL_SECS: u64 = 5 * 60;
 
@@ -122,6 +127,8 @@ pub struct AutoUpdateConfig {
     pub startup_delay: Duration,
     /// Interval between periodic background update checks.
     pub check_interval: Duration,
+    /// Local-only disk policy re-read interval while in `manual` mode (zero network requests).
+    pub manual_policy_poll_interval: Duration,
     /// Initial error backoff delay after a failed network check or download.
     pub error_backoff_initial: Duration,
     /// Maximum error backoff delay after repeated failures.
@@ -145,6 +152,9 @@ impl Default for AutoUpdateConfig {
             core_source: ComponentReleaseSource::keeppeek_core(),
             startup_delay: Duration::from_secs(DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS),
             check_interval: Duration::from_secs(DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS),
+            manual_policy_poll_interval: Duration::from_secs(
+                DEFAULT_MANUAL_POLICY_POLL_INTERVAL_SECS,
+            ),
             error_backoff_initial: Duration::from_secs(DEFAULT_AUTO_UPDATE_BACKOFF_INITIAL_SECS),
             error_backoff_max: Duration::from_secs(DEFAULT_AUTO_UPDATE_BACKOFF_MAX_SECS),
             runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
@@ -563,13 +573,17 @@ impl SharedWorkerState {
 
     pub(crate) fn begin_external_control(&self, request_id: String) {
         self.update(|snapshot| {
-            snapshot.active_control_id = Some(request_id);
+            if snapshot.active_control_id.is_none() {
+                snapshot.active_control_id = Some(request_id);
+            }
         });
     }
 
     pub(crate) fn complete_control_without_restart(&self, request_id: String) {
         self.update(|snapshot| {
-            snapshot.active_control_id = None;
+            if snapshot.active_control_id.as_deref() == Some(request_id.as_str()) {
+                snapshot.active_control_id = None;
+            }
             snapshot.last_control_id = Some(request_id);
             snapshot.last_control_rolled_back = false;
         });
@@ -1752,5 +1766,22 @@ mod tests {
         assert_eq!(snap.phase, ComponentPhase::Starting);
         assert_eq!(snap.last_error, None);
         assert!(shared.restart_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn load_initial_policy_fails_closed_to_default_manual_on_read_error() {
+        let bad_path = std::env::temp_dir().join(format!(
+            "keeppeek-supervisor-invalid-utf8-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&bad_path, [0xff_u8, 0xfe_u8, 0x00_u8]).unwrap();
+        let cfg = AutoUpdateConfig {
+            config_path: Some(bad_path.clone()),
+            ..Default::default()
+        };
+        let policy = load_initial_policy(&cfg);
+        assert_eq!(policy.mode, UpdatePolicyMode::Manual);
+        assert_eq!(policy, cfg.default_policy);
+        let _ = std::fs::remove_file(&bad_path);
     }
 }

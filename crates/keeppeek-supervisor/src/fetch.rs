@@ -160,9 +160,24 @@ pub struct ChannelCheckReport {
 }
 
 impl ChannelCheckReport {
-    /// Converts this discovery report into a persisted [`CachedUpdateCheck`].
+    /// Converts this discovery report into a persisted [`CachedUpdateCheck`] using the compiled
+    /// [`CURRENT_RUNNER_PROTOCOL_VERSION`].
     #[must_use]
     pub fn to_cached_check(&self, checked_at_unix_secs: u64) -> CachedUpdateCheck {
+        self.to_cached_check_with_runner_protocol(
+            checked_at_unix_secs,
+            CURRENT_RUNNER_PROTOCOL_VERSION,
+        )
+    }
+
+    /// Converts this discovery report into a persisted [`CachedUpdateCheck`] tagged with the
+    /// exact `runner_protocol_version` that evaluated compatibility.
+    #[must_use]
+    pub fn to_cached_check_with_runner_protocol(
+        &self,
+        checked_at_unix_secs: u64,
+        runner_protocol_version: u32,
+    ) -> CachedUpdateCheck {
         CachedUpdateCheck {
             channel: self.channel,
             checked_at_unix_secs,
@@ -177,6 +192,8 @@ impl ChannelCheckReport {
             breaking_runner_reason: self.breaking_runner_reason.clone(),
             installer_url: self.installer_url.clone(),
             newer_major_version: self.newer_major_available,
+            checked_supervisor_version: Some(self.supervisor_version),
+            checked_runner_protocol: Some(runner_protocol_version),
         }
     }
 }
@@ -504,11 +521,17 @@ pub fn check_remote_channel_with_transport(
     let state = store.load_state()?;
     let fetch_cache = &state.component(options.component).fetch_cache;
     let cached_check = fetch_cache.cached_check_for(options.channel).cloned();
-    // Only send `If-None-Match` when cached manifest metadata exists so upgrades from older state
-    // files hydrate full version/commit/digest metadata once.
-    let cached_etag = cached_check
-        .as_ref()
-        .and_then(|_| fetch_cache.etag_for(options.channel))
+    // Only reuse `If-None-Match` when cached manifest metadata exists, does not flag a fresh
+    // install, and was evaluated by the exact same supervisor version and runner protocol revision
+    // so an installer upgrade never gets stuck on a stale HTTP 304 `requires_fresh_install`.
+    let can_reuse_etag = cached_check.as_ref().is_some_and(|cached| {
+        !cached.requires_fresh_install
+            && cached.checked_supervisor_version == Some(options.supervisor_version)
+            && cached.checked_runner_protocol == Some(options.runner_protocol_version)
+    });
+    let cached_etag = can_reuse_etag
+        .then(|| fetch_cache.etag_for(options.channel))
+        .flatten()
         .map(str::to_owned);
     let (report, _) = inspect_remote_channel(
         transport,
@@ -516,7 +539,10 @@ pub fn check_remote_channel_with_transport(
         cached_etag.as_deref(),
         cached_check.as_ref(),
     )?;
-    let cached = report.to_cached_check(options.now_unix_secs);
+    let cached = report.to_cached_check_with_runner_protocol(
+        options.now_unix_secs,
+        options.runner_protocol_version,
+    );
     let _ = store.record_fetch_check_result(
         options.component,
         options.channel,
@@ -573,7 +599,10 @@ pub fn fetch_and_stage_with_transport(
                 options.component,
                 options.channel,
                 check.etag.clone(),
-                check.to_cached_check(options.now_unix_secs),
+                check.to_cached_check_with_runner_protocol(
+                    options.now_unix_secs,
+                    options.runner_protocol_version,
+                ),
             );
             return Err(FetchError::MajorUpgradeRequiresFreshInstall {
                 current_major: options.supervisor_version.major,
@@ -584,7 +613,10 @@ pub fn fetch_and_stage_with_transport(
             options.component,
             options.channel,
             check.etag.clone(),
-            check.to_cached_check(options.now_unix_secs),
+            check.to_cached_check_with_runner_protocol(
+                options.now_unix_secs,
+                options.runner_protocol_version,
+            ),
         );
         return Err(FetchError::AssetNotFound {
             detail: format!("no published `{}` release found", options.channel),
@@ -611,7 +643,10 @@ pub fn fetch_and_stage_with_transport(
                 options.component,
                 options.channel,
                 check.etag.clone(),
-                check.to_cached_check(options.now_unix_secs),
+                check.to_cached_check_with_runner_protocol(
+                    options.now_unix_secs,
+                    options.runner_protocol_version,
+                ),
             );
             return Ok(RemoteUpdateOutcome {
                 check,
@@ -623,7 +658,10 @@ pub fn fetch_and_stage_with_transport(
                 options.component,
                 options.channel,
                 check.etag.clone(),
-                check.to_cached_check(options.now_unix_secs),
+                check.to_cached_check_with_runner_protocol(
+                    options.now_unix_secs,
+                    options.runner_protocol_version,
+                ),
             );
             return Err(error);
         }
@@ -651,7 +689,10 @@ pub fn fetch_and_stage_with_transport(
         options.component,
         options.channel,
         check.etag.clone(),
-        check.to_cached_check(options.now_unix_secs),
+        check.to_cached_check_with_runner_protocol(
+            options.now_unix_secs,
+            options.runner_protocol_version,
+        ),
     );
     Ok(RemoteUpdateOutcome {
         check,
@@ -1755,18 +1796,23 @@ fn resolve_installer_url(
                 .iter()
                 .find(|asset| asset.name == expected_name)
         {
-            return Some(asset.browser_download_url.clone());
+            return validate_github_download_url(&asset.browser_download_url)
+                .is_ok()
+                .then(|| asset.browser_download_url.clone());
         }
     }
-    if let Some(html_url) = release.html_url.as_deref()
-        && validate_github_download_url(html_url).is_ok()
-    {
-        return Some(html_url.to_owned());
+    if let Some(html_url) = release.html_url.as_deref() {
+        return validate_github_download_url(html_url)
+            .is_ok()
+            .then(|| html_url.to_owned());
     }
-    Some(format!(
+    let fallback = format!(
         "https://github.com/{}/{}/releases/tag/{}",
         source.owner, source.repo, release.tag_name
-    ))
+    );
+    validate_github_download_url(&fallback)
+        .is_ok()
+        .then_some(fallback)
 }
 
 fn not_modified_report(
@@ -2020,7 +2066,7 @@ mod tests {
             ),
         );
         routes.insert("/bin-final".to_owned(), (200, Vec::new(), binary_bytes));
-        let server_thread = spawn_bound_mock_server(listener, routes, 9);
+        let server_thread = spawn_bound_mock_server(listener, routes, 10);
 
         let client = HttpClient::for_loopback_test(base);
         let store = SlotStore::new(&dir);
@@ -2048,16 +2094,18 @@ mod tests {
             now_unix_secs: options.now_unix_secs,
         };
 
-        // Check caches the ETag and verified manifest metadata, so HTTP 304 preserves them.
+        // Because `1.0.0` sets `requires_fresh_install = true`, S1 skips `If-None-Match` on `check2`
+        // so an installer upgrade never gets stuck on a stale HTTP 304 fresh-install state.
         let check1 = check_remote_channel_with_transport(&client, &store, &check_options).unwrap();
         assert!(!check1.not_modified);
         assert!(check1.signed_manifest_available);
+        assert!(check1.requires_fresh_install);
         assert_eq!(
             check1.compatible_commit_sha.as_deref(),
             Some("abcdef1234567")
         );
         let check2 = check_remote_channel_with_transport(&client, &store, &check_options).unwrap();
-        assert!(check2.not_modified);
+        assert!(!check2.not_modified);
         assert_eq!(
             check2.compatible_version,
             Some(ReleaseVersion::new(0, 2, 0))
@@ -2495,5 +2543,152 @@ mod tests {
             Some(&"bb".repeat(32)),
             &release_report
         ));
+    }
+
+    #[test]
+    fn upgraded_supervisor_bypasses_stale_304_requires_fresh_install_and_validates_installer_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-upgraded-304-{}-{}",
+            std::process::id(),
+            DOWNLOAD_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let platform = current_platform();
+        let ext = if platform.starts_with("windows-") {
+            ".exe"
+        } else {
+            ""
+        };
+        let installer_name = if platform.starts_with("windows-") {
+            format!("keeppeek-master-{platform}-installer.exe")
+        } else if platform.starts_with("macos-") {
+            format!("keeppeek-master-{platform}.dmg")
+        } else {
+            format!("keeppeek-master-{platform}.tar.gz")
+        };
+        let binary_bytes = b"upgraded-runner-v2-binary";
+        let sha = encode_hex(&Sha256::digest(binary_bytes));
+        let seed = [0x93_u8; 32];
+        let trusted = TrustedSigningKey {
+            key_id: "upgrade-304-key".to_owned(),
+            public_key_bytes: public_key_from_seed(&seed).unwrap(),
+        };
+        let manifest_v2 = serde_json::to_vec(
+            &sign_manifest(
+                ReleaseManifestPayload {
+                    schema_version: MANIFEST_SCHEMA_VERSION_V2,
+                    channel: UpdateChannel::Main,
+                    component: ComponentKind::Core,
+                    version: ReleaseVersion::new(0, 2, 0),
+                    build_seq: 120,
+                    commit_sha: "cafebabe1234".to_owned(),
+                    storage_schema: DEFAULT_STORAGE_SCHEMA,
+                    runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION + 1,
+                    min_supervisor_version: Some(ReleaseVersion::new(0, 2, 0)),
+                    platform: platform.clone(),
+                    binary_name: ComponentKind::Core.current_binary_file_name().to_owned(),
+                    sha256_hex: sha,
+                    size_bytes: u64::try_from(binary_bytes.len()).unwrap(),
+                    schema_compatibility: SchemaCompatibility::ExpandContract,
+                    issued_at_unix_secs: 1_750_000_000,
+                    expires_at_unix_secs: 1_760_000_000,
+                    signing_key_id: "upgrade-304-key".to_owned(),
+                },
+                &seed,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let master_release = serde_json::json!({
+            "tag_name": "master",
+            "html_url": "https://github.com/xnorpx/keeppeek/releases/tag/master",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                { "name": format!("keeppeek-master-{platform}.manifest.json"), "browser_download_url": format!("{base}/manifest") },
+                { "name": format!("keeppeek-master-{platform}{ext}"), "browser_download_url": format!("{base}/bin") },
+                { "name": installer_name, "browser_download_url": "https://evil.example/fake-installer.exe" }
+            ]
+        });
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/repos/xnorpx/keeppeek/releases/tags/master".to_owned(),
+            (
+                200,
+                vec![("ETag".to_owned(), "\"same-etag-v2\"".to_owned())],
+                serde_json::to_vec(&master_release).unwrap(),
+            ),
+        );
+        routes.insert("/manifest".to_owned(), (200, Vec::new(), manifest_v2));
+        // 1st check (old supervisor: 2 reqs), 2nd check (upgraded supervisor: 2 reqs, no 304),
+        // 3rd check (same upgraded supervisor: 1 req, 304!), 4th check (minor bump: 2 reqs, no 304).
+        let server_thread = spawn_bound_mock_server(listener, routes, 7);
+
+        let client = HttpClient::for_loopback_test(base);
+        let store = SlotStore::new(&dir);
+        let old_opts = ChannelCheckOptions {
+            component: ComponentKind::Core,
+            channel: UpdateChannel::Main,
+            source: ComponentReleaseSource::keeppeek_core(),
+            platform,
+            supervisor_version: ReleaseVersion::new(0, 1, 0),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            trusted_keys: vec![trusted],
+            now_unix_secs: 1_750_000_000,
+        };
+        let before_upgrade =
+            check_remote_channel_with_transport(&client, &store, &old_opts).unwrap();
+        assert!(!before_upgrade.not_modified);
+        assert!(before_upgrade.requires_fresh_install);
+        assert!(before_upgrade.breaking_runner_reason.is_some());
+        assert_eq!(
+            before_upgrade.installer_url, None,
+            "poisoned non-GitHub installer URL must be rejected at source"
+        );
+        let persisted_old = store
+            .load_state()
+            .unwrap()
+            .core
+            .fetch_cache
+            .main_last_check
+            .unwrap();
+        assert_eq!(
+            persisted_old.checked_supervisor_version,
+            Some(ReleaseVersion::new(0, 1, 0))
+        );
+        assert_eq!(
+            persisted_old.checked_runner_protocol,
+            Some(CURRENT_RUNNER_PROTOCOL_VERSION)
+        );
+
+        // After installer upgrades host supervisor to 0.2.0 / protocol v2, same ETag MUST NOT 304.
+        let mut upgraded_opts = old_opts;
+        upgraded_opts.supervisor_version = ReleaseVersion::new(0, 2, 0);
+        upgraded_opts.runner_protocol_version = CURRENT_RUNNER_PROTOCOL_VERSION + 1;
+        let after_upgrade =
+            check_remote_channel_with_transport(&client, &store, &upgraded_opts).unwrap();
+        assert!(!after_upgrade.not_modified);
+        assert!(!after_upgrade.requires_fresh_install);
+        assert_eq!(after_upgrade.breaking_runner_reason, None);
+        assert_eq!(after_upgrade.compatible_build_seq, Some(120));
+
+        // Now that the upgraded supervisor cached a compatible result, repeat check CAN use 304.
+        let steady_304 =
+            check_remote_channel_with_transport(&client, &store, &upgraded_opts).unwrap();
+        assert!(steady_304.not_modified);
+        assert!(!steady_304.requires_fresh_install);
+        assert_eq!(steady_304.compatible_build_seq, Some(120));
+
+        // Another supervisor version bump skips ETag reuse cleanly.
+        upgraded_opts.supervisor_version = ReleaseVersion::new(0, 2, 1);
+        let bumped = check_remote_channel_with_transport(&client, &store, &upgraded_opts).unwrap();
+        assert!(!bumped.not_modified);
+        assert!(!bumped.requires_fresh_install);
+
+        server_thread.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -223,7 +223,7 @@ export class SystemControlClient {
 	}
 
 	async setUpdateSettings(
-		channel: 'release' | 'main',
+		channel: 'release' | 'main' | undefined,
 		mode: SupervisorUpdateMode
 	): Promise<SetUpdateSettingsResult> {
 		const command = create(ServerCommandSchema, {

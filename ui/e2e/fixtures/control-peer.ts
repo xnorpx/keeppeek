@@ -459,8 +459,9 @@ export type ControlRequests = {
 	loggingFilters: string[];
 	restarts: number;
 	updateChecks: Array<'release' | 'main' | 'default'>;
-	updateSettings: Array<{ channel: 'release' | 'main'; mode: SupervisorUpdateMode }>;
+	updateSettings: Array<{ channel: 'release' | 'main' | null; mode: SupervisorUpdateMode }>;
 	applyUpdates: Array<'release' | 'main' | 'default'>;
+	healthAfterApplyPolls: number;
 	accessKeyReveals: number;
 	accessKeyRotations: number;
 	accessCredentialCreates: number;
@@ -555,6 +556,7 @@ export type MockControlPeerOptions = {
 	metadataPendingVolumeId?: string;
 	health?: HealthFixture;
 	healthSequence?: readonly HealthFixture[];
+	healthAfterApply?: readonly HealthFixture[];
 	healthError?: string;
 	mediaAdmissionError?: (subscription: SubscribeMedia) => string | null | Promise<string | null>;
 	motionDetection?: MotionDetection;
@@ -1278,6 +1280,7 @@ export async function mockControlPeer(
 		updateChecks: [],
 		updateSettings: [],
 		applyUpdates: [],
+		healthAfterApplyPolls: 0,
 		accessKeyReveals: 0,
 		accessKeyRotations: 0,
 		accessCredentialCreates: 0,
@@ -1384,6 +1387,9 @@ export async function mockControlPeer(
 	const storedOpenGates = [...(options.storedOpenGates ?? [])];
 	const healthSequence = [...(options.healthSequence ?? [])];
 	let healthSequenceIndex = 0;
+	const healthAfterApply = [...(options.healthAfterApply ?? [])];
+	let applyTriggered = false;
+	let healthAfterApplyIndex = 0;
 	let supervisorOverride: DeepPartial<SupervisorUpdateStatus> | null = options.health?.system
 		?.supervisor
 		? { ...options.health.system.supervisor }
@@ -3050,6 +3056,16 @@ export async function mockControlPeer(
 		if (request.command.case === 'healthCommand' && request.command.value.action.case === 'get') {
 			await options.healthGate;
 			if (options.healthError) return encodedError(request.requestId, options.healthError);
+			if (applyTriggered && healthAfterApply.length > 0) {
+				const next =
+					healthAfterApply[Math.min(healthAfterApplyIndex, healthAfterApply.length - 1)]!;
+				healthAfterApplyIndex += 1;
+				requests.healthAfterApplyPolls += 1;
+				return encodedOk(request.requestId, {
+					case: 'healthResult',
+					value: protoHealthSnapshot(next)
+				});
+			}
 			const baseHealth =
 				healthSequence[Math.min(healthSequenceIndex, healthSequence.length - 1)] ??
 				options.health ??
@@ -3461,8 +3477,12 @@ export async function mockControlPeer(
 				return encodedError(request.requestId, options.updateSettingsError);
 			}
 			const req = request.command.value.action.value;
-			const channel: 'release' | 'main' =
-				req.channel === ProtoSupervisorUpdateChannel.MAIN ? 'main' : 'release';
+			const channel: 'release' | 'main' | null =
+				req.channel === ProtoSupervisorUpdateChannel.MAIN
+					? 'main'
+					: req.channel === ProtoSupervisorUpdateChannel.RELEASE
+						? 'release'
+						: null;
 			const mode: SupervisorUpdateMode =
 				req.mode === ProtoSupervisorUpdateMode.AUTO
 					? 'auto'
@@ -3474,8 +3494,9 @@ export async function mockControlPeer(
 				options.health?.system?.supervisor ?? { supervised: false };
 			supervisorOverride = {
 				...baseSupervisor,
-				configured_channel: channel,
-				active_channel: baseSupervisor.supervised ? channel : baseSupervisor.active_channel,
+				configured_channel: channel ?? baseSupervisor.configured_channel,
+				active_channel:
+					channel && baseSupervisor.supervised ? channel : baseSupervisor.active_channel,
 				update_mode: mode
 			};
 			return encodedOk(request.requestId, {
@@ -3510,6 +3531,7 @@ export async function mockControlPeer(
 						update_state: 'applying'
 					};
 			supervisorOverride = nextSupervisor;
+			applyTriggered = true;
 			const channel = protoSupervisorChannel(
 				result?.channel ??
 					(requestedChannel === ProtoSupervisorUpdateChannel.MAIN ? 'main' : 'release')

@@ -10,8 +10,8 @@ use crate::{
 };
 use keeppeek_supervisor::{
     control::{
-        ControlAction, LiveSupervisorStatus, SupervisorUpdateState, read_live_status,
-        write_control_request,
+        ControlAction, LiveSupervisorStatus, SupervisorUpdateState, UpdatePolicy, UpdatePolicyMode,
+        control_file_path, read_live_status, write_control_request,
     },
     fetch::{
         ChannelCheckReport, ComponentReleaseSource, check_remote_channel,
@@ -113,6 +113,12 @@ struct CachedCheckProjection {
 }
 
 #[derive(Clone)]
+struct PolicyState {
+    config: UpdatesConfig,
+    updated_at_unix_ms: Option<u64>,
+}
+
+#[derive(Clone)]
 pub(super) struct SupervisorRuntime {
     supervised: bool,
     supervisor_root: Option<PathBuf>,
@@ -121,9 +127,10 @@ pub(super) struct SupervisorRuntime {
     host_supervisor_version: Option<ReleaseVersion>,
     runner_protocol_version: u32,
     build_provenance: BuildProvenance,
-    policy: Arc<Mutex<UpdatesConfig>>,
+    policy: Arc<Mutex<PolicyState>>,
     checker: Arc<dyn UpdateChecker>,
     check_lock: Arc<Mutex<()>>,
+    control_lock: Arc<Mutex<()>>,
 }
 
 impl SupervisorRuntime {
@@ -143,9 +150,13 @@ impl SupervisorRuntime {
             host_supervisor_version,
             runner_protocol_version,
             build_provenance: BuildProvenance::compiled(),
-            policy: Arc::new(Mutex::new(updates.clone())),
+            policy: Arc::new(Mutex::new(PolicyState {
+                config: updates.clone(),
+                updated_at_unix_ms: None,
+            })),
             checker,
             check_lock: Arc::new(Mutex::new(())),
+            control_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -162,24 +173,56 @@ impl SupervisorRuntime {
             host_supervisor_version: None,
             runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
             build_provenance: BuildProvenance::compiled(),
-            policy: Arc::new(Mutex::new(updates.clone())),
+            policy: Arc::new(Mutex::new(PolicyState {
+                config: updates.clone(),
+                updated_at_unix_ms: None,
+            })),
             checker,
             check_lock: Arc::new(Mutex::new(())),
+            control_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    const fn is_supervised(&self) -> bool {
+        self.supervised
     }
 
     fn current_policy(&self) -> UpdatesConfig {
         self.policy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .config
             .clone()
     }
 
-    fn set_policy(&self, policy: UpdatesConfig) {
-        *self
+    fn effective_policy(&self, live: Option<&LiveSupervisorStatus>) -> UpdatesConfig {
+        let local = self
             .policy
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if !self.supervised {
+            return local.config;
+        }
+        let Some(live_status) = live else {
+            return local.config;
+        };
+        if local
+            .updated_at_unix_ms
+            .is_some_and(|updated_at| live_status.updated_at_unix_ms < updated_at)
+        {
+            return local.config;
+        }
+        updates_config_from_live_policy(live_status.update_policy)
+    }
+
+    fn set_policy(&self, config: UpdatesConfig, updated_at_unix_ms: u64) {
+        let mut guard = self
+            .policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.config = config;
+        guard.updated_at_unix_ms = Some(updated_at_unix_ms);
     }
 
     fn standalone_status(&self, policy: &UpdatesConfig) -> SupervisorUpdateStatus {
@@ -285,11 +328,11 @@ impl SupervisorRuntime {
 
     #[must_use]
     pub(super) fn status(&self) -> SupervisorUpdateStatus {
-        let policy = self.current_policy();
         if !self.supervised {
-            return self.standalone_status(&policy);
+            return self.standalone_status(&self.current_policy());
         }
         let (state, live) = self.load_disk_snapshots();
+        let policy = self.effective_policy(live.as_ref());
         let running_slot = self.active_slot.clone().or_else(|| {
             live.as_ref()
                 .and_then(|status| status.core.running_slot.clone())
@@ -383,7 +426,8 @@ impl SupervisorRuntime {
         let root = self.require_supervised_root(
             "update checks require KeepPeek to run under a KeepPeek supervisor",
         )?;
-        let policy = self.current_policy();
+        let (_, live_before) = self.load_disk_snapshots();
+        let policy = self.effective_policy(live_before.as_ref());
         let status_before = self.status();
         let target_channel = resolve_remote_target_channel(
             requested_channel,
@@ -447,14 +491,14 @@ impl SupervisorRuntime {
         let root = self.require_supervised_root(
             "applying updates requires KeepPeek to run under a KeepPeek supervisor",
         )?;
-        let policy = self.current_policy();
+        let (state, live) = self.load_disk_snapshots();
+        let policy = self.effective_policy(live.as_ref());
         let status_before = self.status();
         let target_channel = resolve_remote_target_channel(
             requested_channel,
             status_before.active_channel,
             policy.channel,
         )?;
-        let (state, live) = self.load_disk_snapshots();
         let running_slot = self.active_slot.clone().or_else(|| {
             live.as_ref()
                 .and_then(|status| status.core.running_slot.clone())
@@ -480,6 +524,17 @@ impl SupervisorRuntime {
                 ));
             }
         }
+        let _control_guard = self
+            .control_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if control_file_path(root, ComponentKind::Core).exists() {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                409,
+                "supervisor request pending, retry",
+            ));
+        }
         write_control_request(
             root,
             ComponentKind::Core,
@@ -494,6 +549,7 @@ impl SupervisorRuntime {
                 format!("failed to queue supervisor update: {error}"),
             )
         })?;
+        drop(_control_guard);
         Ok(proto::ApplyUpdateResult {
             channel: proto_channel(Some(channel_from_supervisor(target_channel))),
             queued: true,
@@ -529,6 +585,16 @@ impl SupervisorRuntime {
         let Some(root) = self.supervisor_root.as_deref() else {
             return;
         };
+        let _control_guard = self
+            .control_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if control_file_path(root, ComponentKind::Core).exists() {
+            tracing::warn!(
+                "saved [updates] settings, but skipped supervisor reload signal because a supervisor control request is already pending"
+            );
+            return;
+        }
         if let Err(error) =
             write_control_request(root, ComponentKind::Core, ControlAction::ReloadPolicy)
         {
@@ -588,9 +654,25 @@ pub(super) fn dispatch_set_update_settings(
     now_ms: i64,
 ) -> Result<control_ok::Result, ControlCommandError> {
     require_administrator(principal, "change update settings")?;
-    let current_policy = state.supervisor_runtime.current_policy();
-    let next_policy = match parse_update_settings_request(request, &current_policy) {
-        Ok(policy) => policy,
+    match apply_update_settings_locked(state, request) {
+        Ok((next_policy, updated)) => {
+            let target = format_policy_audit_target(&next_policy);
+            record_access_audit(
+                state,
+                now_ms,
+                Some(&principal.id()),
+                Some(principal.role),
+                "server_update_settings",
+                Some(&target),
+                "success",
+                classification,
+            );
+            Ok(control_ok::Result::SetUpdateSettingsResult(
+                proto::SetUpdateSettingsResult {
+                    supervisor: Some(proto_supervisor_status(&updated)),
+                },
+            ))
+        }
         Err(error) => {
             record_access_audit(
                 state,
@@ -602,55 +684,51 @@ pub(super) fn dispatch_set_update_settings(
                 "failed",
                 classification,
             );
-            return Err(error);
-        }
-    };
-    if let Some(config_path) = state.camera_config_path.as_deref() {
-        let _config_lock = state
-            .config_update
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(error) = crate::config::update_updates_settings(
-            config_path,
-            next_policy.channel,
-            next_policy.mode,
-        ) {
-            record_access_audit(
-                state,
-                now_ms,
-                Some(&principal.id()),
-                Some(principal.role),
-                "server_update_settings",
-                None,
-                "failed",
-                classification,
-            );
-            return Err(ControlCommandError::new(
-                proto::ErrorCode::Internal,
-                500,
-                format!("unable to save update settings: {error}"),
-            ));
+            Err(error)
         }
     }
-    state.supervisor_runtime.set_policy(next_policy.clone());
+}
+
+fn apply_update_settings_locked(
+    state: &ServerState,
+    request: &proto::SetUpdateSettings,
+) -> Result<(UpdatesConfig, SupervisorUpdateStatus), ControlCommandError> {
+    let _config_lock = state
+        .config_update
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current_policy = state.supervisor_runtime.current_policy();
+    let next_policy = parse_update_settings_request(request, &current_policy)?;
+    match state.camera_config_path.as_deref() {
+        Some(config_path) => {
+            crate::config::update_updates_settings(
+                config_path,
+                next_policy.channel,
+                next_policy.mode,
+            )
+            .map_err(|error| {
+                ControlCommandError::new(
+                    proto::ErrorCode::Internal,
+                    500,
+                    format!("unable to save update settings: {error}"),
+                )
+            })?;
+        }
+        None if state.supervisor_runtime.is_supervised() => {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                409,
+                "changing update settings on a supervised server requires a persisted configuration file",
+            ));
+        }
+        None => {}
+    }
+    state
+        .supervisor_runtime
+        .set_policy(next_policy.clone(), unix_time_ms());
     state.supervisor_runtime.signal_reload_policy();
     let updated = state.supervisor_runtime.status();
-    let target = format_policy_audit_target(&next_policy);
-    record_access_audit(
-        state,
-        now_ms,
-        Some(&principal.id()),
-        Some(principal.role),
-        "server_update_settings",
-        Some(&target),
-        "success",
-        classification,
-    );
-    Ok(control_ok::Result::SetUpdateSettingsResult(
-        proto::SetUpdateSettingsResult {
-            supervisor: Some(proto_supervisor_status(&updated)),
-        },
-    ))
+    Ok((next_policy, updated))
 }
 
 pub(super) fn dispatch_apply_update(
@@ -805,6 +883,20 @@ const fn mode_from_config(mode: UpdatesMode) -> SupervisorModeStatus {
         UpdatesMode::Notify => SupervisorModeStatus::Notify,
         UpdatesMode::Auto => SupervisorModeStatus::Auto,
     }
+}
+
+const fn updates_config_from_live_policy(policy: UpdatePolicy) -> UpdatesConfig {
+    let channel = match policy.channel {
+        Some(UpdateChannel::Release) => Some(UpdatesChannel::Release),
+        Some(UpdateChannel::Main) => Some(UpdatesChannel::Main),
+        Some(UpdateChannel::Local) | None => None,
+    };
+    let mode = match policy.mode {
+        UpdatePolicyMode::Manual => UpdatesMode::Manual,
+        UpdatePolicyMode::Notify => UpdatesMode::Notify,
+        UpdatePolicyMode::Auto => UpdatesMode::Auto,
+    };
+    UpdatesConfig { channel, mode }
 }
 
 const fn update_state_from_supervisor(state: SupervisorUpdateState) -> SupervisorUpdateStateStatus {
@@ -1190,10 +1282,7 @@ mod tests {
     use crate::server::{health_snapshot::proto_health_snapshot, server_health};
     use crate::webrtc::ControlRequestHandler as _;
     use keeppeek_supervisor::{
-        control::{
-            CONTROL_SCHEMA_VERSION_V1, UpdatePolicy, UpdatePolicyMode, take_control_request,
-            write_live_status,
-        },
+        control::{CONTROL_SCHEMA_VERSION_V1, take_control_request, write_live_status},
         slots::PendingUpgrade,
         supervisor::{ComponentPhase, ComponentSnapshot},
     };
@@ -1244,9 +1333,13 @@ mod tests {
             host_supervisor_version: Some(ReleaseVersion::new(0, 1, 0)),
             runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
             build_provenance,
-            policy: Arc::new(Mutex::new(updates)),
+            policy: Arc::new(Mutex::new(PolicyState {
+                config: updates,
+                updated_at_unix_ms: None,
+            })),
             checker,
             check_lock: Arc::new(Mutex::new(())),
+            control_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -1882,26 +1975,24 @@ mod tests {
         );
 
         let store = SlotStore::new(&root);
+        let breaking_check = ChannelCheckReport {
+            compatible_tag: Some("master".to_owned()),
+            compatible_version: Some(ReleaseVersion::new(0, 2, 0)),
+            compatible_build_seq: Some(200),
+            compatible_commit_sha: Some("abcdef012345".to_owned()),
+            compatible_sha256_hex: None,
+            requires_fresh_install: true,
+            breaking_runner_reason: Some("Requires runner protocol v2.".to_owned()),
+            installer_url: Some("https://github.com/xnorpx/keeppeek/releases".to_owned()),
+            ..sample_check_report(UpdateChannel::Main)
+        }
+        .to_cached_check(1_750_000_999);
         store
             .record_fetch_check_result(
                 ComponentKind::Core,
                 UpdateChannel::Main,
                 None,
-                CachedUpdateCheck {
-                    channel: UpdateChannel::Main,
-                    checked_at_unix_secs: 1_750_000_999,
-                    remote_tag: Some("master".to_owned()),
-                    remote_version: Some(ReleaseVersion::new(0, 2, 0)),
-                    remote_build_seq: Some(200),
-                    remote_commit_sha: Some("abcdef012345".to_owned()),
-                    remote_sha256_hex: None,
-                    signed_manifest_available: true,
-                    standalone_binary_available: true,
-                    requires_fresh_install: true,
-                    breaking_runner_reason: Some("Requires runner protocol v2.".to_owned()),
-                    installer_url: Some("https://github.com/xnorpx/keeppeek/releases".to_owned()),
-                    newer_major_version: None,
-                },
+                breaking_check,
             )
             .unwrap();
         let blocked = handler.handle_for_session(
@@ -2000,25 +2091,22 @@ mod tests {
     #[test]
     fn live_status_and_protobuf_round_trip_preserve_all_additive_fields() {
         let root = temp_supervisor_root("proto-roundtrip");
-        let live_check = CachedUpdateCheck {
-            channel: UpdateChannel::Main,
-            checked_at_unix_secs: 1_750_000_500,
-            remote_tag: Some("master".to_owned()),
-            remote_version: Some(ReleaseVersion::new(0, 1, 0)),
-            remote_build_seq: Some(88),
-            remote_commit_sha: Some("fedcba987654".to_owned()),
-            remote_sha256_hex: Some(
+        let live_check = ChannelCheckReport {
+            compatible_tag: Some("master".to_owned()),
+            compatible_version: Some(ReleaseVersion::new(0, 1, 0)),
+            compatible_build_seq: Some(88),
+            compatible_commit_sha: Some("fedcba987654".to_owned()),
+            compatible_sha256_hex: Some(
                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
             ),
-            signed_manifest_available: true,
-            standalone_binary_available: true,
             requires_fresh_install: true,
             breaking_runner_reason: Some("Host supervisor 0.1.0 is too old.".to_owned()),
             installer_url: Some(
                 "https://github.com/xnorpx/keeppeek/releases/tag/master".to_owned(),
             ),
-            newer_major_version: None,
-        };
+            ..sample_check_report(UpdateChannel::Main)
+        }
+        .to_cached_check(1_750_000_500);
         let live_status = LiveSupervisorStatus {
             schema_version: CONTROL_SCHEMA_VERSION_V1,
             supervisor_pid: 4242,
@@ -2153,6 +2241,270 @@ mod tests {
         let decoded_apply =
             proto::ApplyUpdateResult::decode(apply_res.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded_apply, apply_res);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pending_control_file_blocks_second_apply_and_is_not_overwritten_by_settings_reload() {
+        let root = temp_supervisor_root("pending-control");
+        let config_path = root.join("config.toml");
+        std::fs::write(&config_path, "host = \"127.0.0.1\"\nport = 8081\n").unwrap();
+        let runtime = make_supervised_runtime(
+            root.clone(),
+            None,
+            Some(ReleaseVersion::new(0, 1, 0)),
+            UpdatesConfig {
+                channel: Some(UpdatesChannel::Main),
+                mode: UpdatesMode::Notify,
+            },
+            BuildProvenance::default(),
+            Arc::new(RealUpdateChecker {
+                supervisor_version: current_supervisor_version(),
+            }),
+        );
+        let state = super::super::tests::secured_test_state()
+            .with_camera_config_path(config_path.clone())
+            .with_supervisor_runtime(runtime);
+        let admin_sid = crate::webrtc::SessionId::from_u64(401);
+        insert_test_session(&state, admin_sid, AccessRole::Administrator);
+        let handler = super::super::tests::test_control_handler(state);
+
+        let apply_req = proto::Request {
+            request_id: 11,
+            command: Some(control_request::Command::ServerCommand(
+                proto::ServerCommand {
+                    action: Some(crate::api::proto::server_command::Action::ApplyUpdate(
+                        proto::ApplyUpdate {
+                            channel: proto::SupervisorUpdateChannel::Main as i32,
+                        },
+                    )),
+                },
+            )),
+        };
+        let first_apply = handler.handle_for_session(admin_sid, apply_req.clone());
+        assert!(matches!(
+            first_apply.response.result,
+            Some(crate::api::proto::response::Result::Ok(_))
+        ));
+
+        let second_apply = handler.handle_for_session(admin_sid, apply_req);
+        assert!(matches!(
+            second_apply.response.result,
+            Some(crate::api::proto::response::Result::Error(err))
+                if err.code == proto::ErrorCode::Unavailable as i32
+                    && err.message.contains("supervisor request pending")
+        ));
+
+        let settings_req = proto::Request {
+            request_id: 12,
+            command: Some(control_request::Command::ServerCommand(
+                proto::ServerCommand {
+                    action: Some(
+                        crate::api::proto::server_command::Action::SetUpdateSettings(
+                            proto::SetUpdateSettings {
+                                channel: proto::SupervisorUpdateChannel::Release as i32,
+                                mode: proto::SupervisorUpdateMode::Auto as i32,
+                            },
+                        ),
+                    ),
+                },
+            )),
+        };
+        let settings_res = handler.handle_for_session(admin_sid, settings_req);
+        assert!(matches!(
+            settings_res.response.result,
+            Some(crate::api::proto::response::Result::Ok(_))
+        ));
+        let reloaded = crate::config::load_config(&config_path).unwrap();
+        assert_eq!(reloaded.updates.channel, Some(UpdatesChannel::Release));
+        assert_eq!(reloaded.updates.mode, UpdatesMode::Auto);
+
+        let preserved = take_control_request(&root, ComponentKind::Core)
+            .expect("expected pending ApplyUpdate control request to stay intact");
+        assert_eq!(
+            preserved.action,
+            ControlAction::ApplyUpdate {
+                channel: UpdateChannel::Main
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn supervised_set_update_settings_requires_config_path() {
+        let root = temp_supervisor_root("supervised-no-config");
+        let runtime = make_supervised_runtime(
+            root.clone(),
+            None,
+            Some(ReleaseVersion::new(0, 1, 0)),
+            UpdatesConfig {
+                channel: Some(UpdatesChannel::Release),
+                mode: UpdatesMode::Notify,
+            },
+            BuildProvenance::default(),
+            Arc::new(RealUpdateChecker {
+                supervisor_version: current_supervisor_version(),
+            }),
+        );
+        let state = super::super::tests::secured_test_state().with_supervisor_runtime(runtime);
+        let admin_sid = crate::webrtc::SessionId::from_u64(402);
+        insert_test_session(&state, admin_sid, AccessRole::Administrator);
+        let handler = super::super::tests::test_control_handler(state.clone());
+
+        let req = proto::Request {
+            request_id: 13,
+            command: Some(control_request::Command::ServerCommand(
+                proto::ServerCommand {
+                    action: Some(
+                        crate::api::proto::server_command::Action::SetUpdateSettings(
+                            proto::SetUpdateSettings {
+                                channel: proto::SupervisorUpdateChannel::Main as i32,
+                                mode: proto::SupervisorUpdateMode::Auto as i32,
+                            },
+                        ),
+                    ),
+                },
+            )),
+        };
+        let res = handler.handle_for_session(admin_sid, req);
+        assert!(matches!(
+            res.response.result,
+            Some(crate::api::proto::response::Result::Error(err))
+                if err.code == proto::ErrorCode::Unavailable as i32
+        ));
+        assert_eq!(
+            state.supervisor_runtime.status().update_mode,
+            SupervisorModeStatus::Notify
+        );
+        assert!(take_control_request(&root, ComponentKind::Core).is_none());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn status_prefers_live_supervisor_policy_and_reflects_recent_settings_save() {
+        let root = temp_supervisor_root("live-policy");
+        let config_path = root.join("config.toml");
+        std::fs::write(&config_path, "host = \"127.0.0.1\"\nport = 8081\n").unwrap();
+
+        let make_live = |updated_at_unix_ms: u64, policy: UpdatePolicy| LiveSupervisorStatus {
+            schema_version: CONTROL_SCHEMA_VERSION_V1,
+            supervisor_pid: 4242,
+            supervisor_version: "0.1.0".to_owned(),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            allow_local: false,
+            updated_at_unix_ms,
+            update_policy: policy,
+            update_state: SupervisorUpdateState::Idle,
+            last_update_error: None,
+            last_check: None,
+            core: ComponentSnapshot {
+                component: ComponentKind::Core,
+                phase: ComponentPhase::Running,
+                pid: Some(9001),
+                running_slot: None,
+                running_version: Some(ReleaseVersion::new(0, 1, 0)),
+                active_slot: None,
+                active_version: None,
+                previous_slot: None,
+                previous_version: None,
+                pending_slot: None,
+                pending_version: None,
+                restart_count: 0,
+                rollback_count: 0,
+                active_control_id: None,
+                last_control_id: None,
+                last_control_rolled_back: false,
+                last_error: None,
+            },
+            vision: None,
+        };
+
+        write_live_status(
+            &root,
+            &make_live(
+                1_750_000_000_000,
+                UpdatePolicy {
+                    channel: None,
+                    mode: UpdatePolicyMode::Manual,
+                },
+            ),
+        )
+        .unwrap();
+
+        let runtime = make_supervised_runtime(
+            root.clone(),
+            None,
+            Some(ReleaseVersion::new(0, 1, 0)),
+            UpdatesConfig {
+                channel: Some(UpdatesChannel::Release),
+                mode: UpdatesMode::Auto,
+            },
+            BuildProvenance::default(),
+            Arc::new(RealUpdateChecker {
+                supervisor_version: current_supervisor_version(),
+            }),
+        );
+        let initial = runtime.status();
+        assert_eq!(initial.update_mode, SupervisorModeStatus::Manual);
+        assert_eq!(initial.configured_channel, None);
+
+        let state = super::super::tests::secured_test_state()
+            .with_camera_config_path(config_path)
+            .with_supervisor_runtime(runtime);
+        let admin_sid = crate::webrtc::SessionId::from_u64(403);
+        insert_test_session(&state, admin_sid, AccessRole::Administrator);
+        let handler = super::super::tests::test_control_handler(state.clone());
+
+        let req = proto::Request {
+            request_id: 14,
+            command: Some(control_request::Command::ServerCommand(
+                proto::ServerCommand {
+                    action: Some(
+                        crate::api::proto::server_command::Action::SetUpdateSettings(
+                            proto::SetUpdateSettings {
+                                channel: proto::SupervisorUpdateChannel::Main as i32,
+                                mode: proto::SupervisorUpdateMode::Auto as i32,
+                            },
+                        ),
+                    ),
+                },
+            )),
+        };
+        let saved = handler.handle_for_session(admin_sid, req);
+        let Some(crate::api::proto::response::Result::Ok(ok)) = saved.response.result else {
+            panic!("expected Ok response");
+        };
+        let Some(control_ok::Result::SetUpdateSettingsResult(res)) = ok.result else {
+            panic!("expected SetUpdateSettingsResult");
+        };
+        let snap = res.supervisor.unwrap();
+        assert_eq!(snap.update_mode, proto::SupervisorUpdateMode::Auto as i32);
+        assert_eq!(
+            snap.configured_channel,
+            proto::SupervisorUpdateChannel::Main as i32
+        );
+
+        let future_ts = unix_time_ms().saturating_add(10_000);
+        write_live_status(
+            &root,
+            &make_live(
+                future_ts,
+                UpdatePolicy {
+                    channel: Some(UpdateChannel::Release),
+                    mode: UpdatePolicyMode::Notify,
+                },
+            ),
+        )
+        .unwrap();
+        let after_live_refresh = state.supervisor_runtime.status();
+        assert_eq!(after_live_refresh.update_mode, SupervisorModeStatus::Notify);
+        assert_eq!(
+            after_live_refresh.configured_channel,
+            Some(SupervisorChannelStatus::Release)
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

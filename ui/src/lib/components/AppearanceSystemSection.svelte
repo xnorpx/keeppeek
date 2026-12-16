@@ -7,6 +7,7 @@
 		COLOR_SCHEME_OPTIONS,
 		deriveAboutSystemStatus,
 		formatSupervisorChannelSummary,
+		isCheckResultCurrent,
 		resolveDisplayTimeZone,
 		resolveRemoteUpdateChannel,
 		resolveUpdatePolicyChoice,
@@ -51,16 +52,17 @@
 		canManageAccess?: boolean;
 		updatePolicyBusy?: boolean;
 		applyUpdateBusy?: boolean;
+		updatePollTimedOut?: boolean;
 		updatePolicyFeedback?: UpdateActionFeedback | null;
 		applyUpdateFeedback?: UpdateActionFeedback | null;
 		onrestart: () => void;
 		ondownloaddiagnostics?: () => void | Promise<void>;
 		oncheckupdates?: () => Promise<UpdateCheckResult>;
 		onSetUpdatePolicy?: (
-			channel: 'release' | 'main',
+			channel: 'release' | 'main' | undefined,
 			mode: SupervisorUpdateMode
 		) => void | Promise<void>;
-		onApplyUpdate?: (channel?: 'release' | 'main') => void | Promise<void>;
+		onApplyUpdate?: (channel?: 'release' | 'main') => boolean | void | Promise<boolean | void>;
 	};
 
 	let {
@@ -76,6 +78,7 @@
 		canManageAccess = true,
 		updatePolicyBusy = false,
 		applyUpdateBusy = false,
+		updatePollTimedOut = false,
 		updatePolicyFeedback = null,
 		applyUpdateFeedback = null,
 		onrestart,
@@ -156,17 +159,36 @@
 	}
 
 	async function selectUpdatePolicy(policy: UpdatePolicyChoice): Promise<void> {
-		if (!onSetUpdatePolicy || !canManageAccess || updatePolicyBusy || applyUpdateBusy) return;
-		const next = updateSettingsForPolicy(policy, currentRemoteChannel);
+		if (
+			!onSetUpdatePolicy ||
+			!canManageAccess ||
+			updatePolicyBusy ||
+			applyUpdateBusy ||
+			policy === selectedUpdatePolicy
+		) {
+			return;
+		}
+		const next = updateSettingsForPolicy(policy);
 		updateCheckResult = null;
 		updateCheckError = null;
 		await onSetUpdatePolicy(next.channel, next.mode);
 	}
 
 	async function triggerApplyUpdate(): Promise<void> {
-		if (!onApplyUpdate || !canManageAccess || applyUpdateBusy || !canApplyUpdate) return;
+		if (
+			!onApplyUpdate ||
+			!canManageAccess ||
+			applyUpdateBusy ||
+			updatePolicyBusy ||
+			!canApplyUpdate
+		) {
+			return;
+		}
 		updateCheckError = null;
-		await onApplyUpdate(currentRemoteChannel);
+		const applied = await onApplyUpdate(currentRemoteChannel);
+		if (applied !== false) {
+			updateCheckResult = null;
+		}
 	}
 
 	const themeOptions: Array<{ value: ThemePreference; label: string }> = [
@@ -194,7 +216,11 @@
 			?.querySelector<HTMLButtonElement>(`[data-color-scheme-option="${nextOption.id}"]`)
 			?.focus();
 	}
-	let about = $derived(deriveAboutSystemStatus(health, updateCheckResult, checkingUpdates));
+	let activeUpdateCheckResult = $derived(
+		isCheckResultCurrent(updateCheckResult, evidence.supervisor) ? updateCheckResult : null
+	);
+	let about = $derived(deriveAboutSystemStatus(health, activeUpdateCheckResult, checkingUpdates));
+	let controlsLockedByTransition = $derived(about.isTransitioning && !updatePollTimedOut);
 	let channelDisplay = $derived(formatSupervisorChannelSummary(evidence.supervisor));
 	let currentRemoteChannel = $derived(resolveRemoteUpdateChannel(evidence.supervisor));
 	let selectedUpdatePolicy = $derived(resolveUpdatePolicyChoice(evidence.supervisor));
@@ -206,12 +232,14 @@
 			onApplyUpdate &&
 			evidence.supervisor?.supervised &&
 			!about.requiresFreshInstall &&
-			(about.updateAvailable || about.isStaged)
+			(about.updateAvailable || about.isStaged || applyUpdateBusy)
 		)
 	);
 	let lastCheckedLabel = $derived(
 		formatCheckedAt(
-			updateCheckResult?.checked_at_unix_ms ?? evidence.supervisor?.last_checked_unix_ms ?? null
+			activeUpdateCheckResult?.checked_at_unix_ms ??
+				evidence.supervisor?.last_checked_unix_ms ??
+				null
 		)
 	);
 </script>
@@ -482,7 +510,7 @@
 					</div>
 				{:else if about.badge.kind === 'error' && about.lastError}
 					<p class="text-xs leading-5 text-live-text" role="alert">{about.lastError}</p>
-				{:else if about.badge.kind === 'update-available' && about.targetSummary && !updateCheckResult}
+				{:else if about.badge.kind === 'update-available' && about.targetSummary && !activeUpdateCheckResult}
 					<p class="text-xs leading-5 text-primary-soft">Available: {about.targetSummary}</p>
 				{:else if about.badge.detail && (about.badge.kind === 'checking' || about.badge.kind === 'downloading' || about.badge.kind === 'staged' || about.badge.kind === 'applying')}
 					<p class="text-xs leading-5 text-text-muted" role="status">{about.badge.detail}</p>
@@ -584,7 +612,7 @@
 								disabled={!canManageAccess ||
 									updatePolicyBusy ||
 									applyUpdateBusy ||
-									about.isTransitioning}
+									controlsLockedByTransition}
 								onclick={() => void selectUpdatePolicy(option.id)}
 							>
 								{option.label}
@@ -625,7 +653,10 @@
 						<button
 							type="button"
 							class="inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
-							disabled={checkingUpdates || applyUpdateBusy || about.isTransitioning}
+							disabled={checkingUpdates ||
+								applyUpdateBusy ||
+								updatePolicyBusy ||
+								controlsLockedByTransition}
 							onclick={() => void runUpdateCheck()}
 						>
 							<RefreshCwIcon class="size-3.5 {checkingUpdates ? 'animate-spin' : ''}" />
@@ -636,17 +667,20 @@
 								type="button"
 								class="inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
 								disabled={!canManageAccess ||
+									updatePolicyBusy ||
 									applyUpdateBusy ||
 									checkingUpdates ||
-									about.isTransitioning}
+									controlsLockedByTransition}
 								onclick={() => void triggerApplyUpdate()}
 							>
 								<DownloadIcon
-									class="size-3.5 {applyUpdateBusy || about.isTransitioning ? 'animate-pulse' : ''}"
+									class="size-3.5 {applyUpdateBusy || controlsLockedByTransition
+										? 'animate-pulse'
+										: ''}"
 								/>
-								{applyUpdateBusy || about.badge.kind === 'applying'
+								{applyUpdateBusy || (controlsLockedByTransition && about.badge.kind === 'applying')
 									? 'Applying update'
-									: about.badge.kind === 'downloading'
+									: controlsLockedByTransition && about.badge.kind === 'downloading'
 										? 'Downloading update'
 										: 'Update now'}
 							</button>
@@ -664,22 +698,23 @@
 					{/if}
 					{#if updateCheckError}
 						<p class="text-xs leading-5 text-live-text" role="alert">{updateCheckError}</p>
-					{:else if updateCheckResult && !updateCheckResult.requires_fresh_install}
+					{:else if activeUpdateCheckResult && !activeUpdateCheckResult.requires_fresh_install}
 						<div class="rounded-sm border border-hairline bg-raised px-3 py-2 text-xs leading-5">
-							{#if updateCheckResult.update_available}
+							{#if activeUpdateCheckResult.update_available}
 								<p class="font-medium text-primary-soft">
-									Update available on {updateCheckResult.channel}:
-									{updateCheckResult.compatible_tag ?? updateCheckResult.compatible_version}
-									(current {updateCheckResult.current_version}).
+									Update available on {activeUpdateCheckResult.channel}:
+									{activeUpdateCheckResult.compatible_tag ??
+										activeUpdateCheckResult.compatible_version}
+									(current {activeUpdateCheckResult.current_version}).
 								</p>
-							{:else if updateCheckResult.not_modified}
+							{:else if activeUpdateCheckResult.not_modified}
 								<p class="text-text-muted">
-									Remote {updateCheckResult.channel} feed is unchanged since the last check (current
-									{updateCheckResult.current_version}).
+									Remote {activeUpdateCheckResult.channel} feed is unchanged since the last check (current
+									{activeUpdateCheckResult.current_version}).
 								</p>
 							{:else}
 								<p class="text-text-muted">
-									Up to date on {updateCheckResult.channel} ({updateCheckResult.current_version}).
+									Up to date on {activeUpdateCheckResult.channel} ({activeUpdateCheckResult.current_version}).
 								</p>
 							{/if}
 						</div>
