@@ -375,4 +375,205 @@ describe('AppearanceSystemSection', () => {
 			localStorage.clear();
 		}
 	});
+
+	it('renders About build metadata, Up to date badge, and switches Master builds, Releases, and Manual policies', async () => {
+		const onSetUpdatePolicy = vi.fn();
+		const view = await render(AppearanceSystemSection, {
+			health: makeHealth({
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					update_check_unavailable_reason: null,
+					running_slot: 'release-0.4.2-slot-a',
+					running_version: '0.4.2',
+					pending_slot: null,
+					pending_version: null,
+					last_checked_unix_ms: 1_750_000_000_000,
+					allow_local: false,
+					status_detail: null,
+					build_commit_sha: '8b742a161c06b1650f1d',
+					build_seq: 1234,
+					build_channel: 'release',
+					supervisor_version: '0.4.2',
+					runner_protocol_version: 2,
+					up_to_date: true,
+					update_available: false,
+					update_state: 'idle'
+				}
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn(),
+			onSetUpdatePolicy
+		});
+
+		const about = view.container.querySelector('[data-about-keeppeek]');
+		expect(about?.textContent).toContain('0.4.2');
+		expect(about?.textContent).toContain('Release');
+		expect(about?.textContent).toContain('8b742a16');
+		expect(about?.textContent).toContain('#1234');
+		expect(about?.textContent).toContain('release-0.4.2-slot-a');
+		expect(about?.textContent).toContain('v2');
+		await expect.element(page.getByText('Up to date', { exact: true })).toBeVisible();
+
+		const policyGroup = page.getByRole('group', { name: 'Update policy' });
+		const masterButton = policyGroup.getByRole('button', { name: 'Master builds', exact: true });
+		const releasesButton = policyGroup.getByRole('button', { name: 'Releases', exact: true });
+		const manualButton = policyGroup.getByRole('button', { name: 'Manual', exact: true });
+
+		await expect.element(releasesButton).toHaveAttribute('aria-pressed', 'true');
+		await expect.element(masterButton).toHaveAttribute('aria-pressed', 'false');
+		await expect.element(manualButton).toHaveAttribute('aria-pressed', 'false');
+
+		await masterButton.click();
+		expect(onSetUpdatePolicy).toHaveBeenNthCalledWith(1, 'main', 'auto');
+
+		await manualButton.click();
+		expect(onSetUpdatePolicy).toHaveBeenNthCalledWith(2, 'release', 'manual');
+
+		await releasesButton.click();
+		expect(onSetUpdatePolicy).toHaveBeenNthCalledWith(3, 'release', 'auto');
+		expect(view.container.textContent).not.toContain('Stable');
+		await view.unmount();
+	});
+
+	it('triggers Update now when a compatible update is available and shows Installer required safely on breaking runner updates', async () => {
+		const onApplyUpdate = vi.fn();
+		const view = await render(AppearanceSystemSection, {
+			health: makeHealth({
+				supervisor: {
+					supervised: true,
+					active_channel: 'main',
+					configured_channel: 'main',
+					update_mode: 'manual',
+					update_check_supported: true,
+					update_check_unavailable_reason: null,
+					running_slot: 'main-1234',
+					running_version: '0.4.2-main.1234',
+					pending_slot: null,
+					pending_version: null,
+					last_checked_unix_ms: 1_750_000_000_000,
+					allow_local: false,
+					status_detail: null,
+					build_channel: 'main',
+					update_available: true,
+					up_to_date: false,
+					remote_tag: 'main-1235',
+					remote_build_seq: 1235,
+					remote_commit_sha: 'abcdef0123456789',
+					requires_fresh_install: false,
+					update_state: 'idle'
+				}
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn(),
+			onApplyUpdate
+		});
+
+		await expect.element(page.getByText('Update available', { exact: true })).toBeVisible();
+		const updateNow = page.getByRole('button', { name: 'Update now', exact: true });
+		await expect.element(updateNow).toBeEnabled();
+		await updateNow.click();
+		expect(onApplyUpdate).toHaveBeenCalledWith('main');
+
+		await view.rerender({
+			health: makeHealth({
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					update_check_unavailable_reason: null,
+					running_slot: 'release-0.4.2',
+					running_version: '0.4.2',
+					pending_slot: null,
+					pending_version: null,
+					last_checked_unix_ms: 1_750_000_100_000,
+					allow_local: false,
+					status_detail: null,
+					update_available: true,
+					requires_fresh_install: true,
+					breaking_runner_reason: 'Runner protocol bumped from v1 to v2.',
+					installer_url:
+						'https://github.com/xnorpx/keeppeek/releases/download/v1.0.0/keeppeek-1.0.0-windows-x86_64-installer.exe',
+					update_state: 'idle'
+				}
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn(),
+			onApplyUpdate
+		});
+
+		await expect.element(page.getByText('Installer required', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Runner protocol bumped from v1 to v2.')).toBeVisible();
+		const installerLink = page.getByRole('link', { name: 'Download Windows installer' });
+		await expect
+			.element(installerLink)
+			.toHaveAttribute(
+				'href',
+				'https://github.com/xnorpx/keeppeek/releases/download/v1.0.0/keeppeek-1.0.0-windows-x86_64-installer.exe'
+			);
+		await expect.element(installerLink).toHaveAttribute('target', '_blank');
+		await expect.element(installerLink).toHaveAttribute('rel', 'noopener noreferrer');
+		expect(
+			[...view.container.querySelectorAll('button')].some((btn) =>
+				btn.textContent?.includes('Update now')
+			)
+		).toBe(false);
+
+		// Untrusted installer URLs must never render as clickable links.
+		await view.rerender({
+			health: makeHealth({
+				supervisor: {
+					supervised: true,
+					active_channel: 'release',
+					configured_channel: 'release',
+					update_mode: 'auto',
+					update_check_supported: true,
+					update_check_unavailable_reason: null,
+					running_slot: 'release-0.4.2',
+					running_version: '0.4.2',
+					pending_slot: null,
+					pending_version: null,
+					last_checked_unix_ms: 1_750_000_200_000,
+					allow_local: false,
+					status_detail: null,
+					requires_fresh_install: true,
+					breaking_runner_reason: 'Runner update required.',
+					installer_url: 'https://untrusted.example/keeppeek-installer.exe',
+					update_state: 'idle'
+				}
+			}),
+			recordingMaintenanceSupported: false,
+			timeZoneOverride: 'UTC',
+			reducedMotionOverride: false,
+			onrestart: vi.fn(),
+			oncheckupdates: vi.fn(),
+			onApplyUpdate
+		});
+		expect(view.container.querySelector('[data-installer-required-notice] a')).toBeNull();
+		await view.unmount();
+	});
+
+	it('renders cleanly without update callbacks or supervisor health evidence', async () => {
+		const view = await render(AppearanceSystemSection, {
+			health: makeHealth({ supervisor: undefined }),
+			onrestart: vi.fn()
+		});
+		await expect.element(page.getByText('Not checked yet', { exact: true })).toBeVisible();
+		expect(view.container.querySelector('[data-update-policy]')).toBeNull();
+		await view.unmount();
+	});
 });

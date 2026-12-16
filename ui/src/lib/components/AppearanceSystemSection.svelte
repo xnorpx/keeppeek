@@ -5,11 +5,24 @@
 	import {
 		appearanceSystemEvidence,
 		COLOR_SCHEME_OPTIONS,
+		deriveAboutSystemStatus,
+		formatSupervisorChannelSummary,
 		resolveDisplayTimeZone,
+		resolveRemoteUpdateChannel,
+		resolveUpdatePolicyChoice,
+		UPDATE_POLICY_OPTIONS,
+		updateSettingsForPolicy,
+		type AboutUpdateBadgeTone,
 		type DisplayTimeZonePreference,
-		type ThemePreference
+		type ThemePreference,
+		type UpdatePolicyChoice
 	} from '$lib/appearance-system';
-	import type { CameraCatalogInfo, ServerHealthResponse, UpdateCheckResult } from '$lib/types';
+	import type {
+		CameraCatalogInfo,
+		ServerHealthResponse,
+		SupervisorUpdateMode,
+		UpdateCheckResult
+	} from '$lib/types';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
 	import DownloadIcon from '@lucide/svelte/icons/download';
@@ -19,6 +32,11 @@
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SunMoonIcon from '@lucide/svelte/icons/sun-moon';
 	import ReportBugButton from './ReportBugButton.svelte';
+
+	type UpdateActionFeedback = {
+		tone: 'success' | 'error';
+		message: string;
+	};
 
 	type Props = {
 		health: ServerHealthResponse | null;
@@ -30,9 +48,19 @@
 		downloadingDiagnostics?: boolean;
 		diagnosticsError?: string | null;
 		recordingMaintenanceSupported?: boolean;
+		canManageAccess?: boolean;
+		updatePolicyBusy?: boolean;
+		applyUpdateBusy?: boolean;
+		updatePolicyFeedback?: UpdateActionFeedback | null;
+		applyUpdateFeedback?: UpdateActionFeedback | null;
 		onrestart: () => void;
 		ondownloaddiagnostics?: () => void | Promise<void>;
 		oncheckupdates?: () => Promise<UpdateCheckResult>;
+		onSetUpdatePolicy?: (
+			channel: 'release' | 'main',
+			mode: SupervisorUpdateMode
+		) => void | Promise<void>;
+		onApplyUpdate?: (channel?: 'release' | 'main') => void | Promise<void>;
 	};
 
 	let {
@@ -45,9 +73,16 @@
 		downloadingDiagnostics = false,
 		diagnosticsError = null,
 		recordingMaintenanceSupported = false,
+		canManageAccess = true,
+		updatePolicyBusy = false,
+		applyUpdateBusy = false,
+		updatePolicyFeedback = null,
+		applyUpdateFeedback = null,
 		onrestart,
 		ondownloaddiagnostics,
-		oncheckupdates
+		oncheckupdates,
+		onSetUpdatePolicy,
+		onApplyUpdate
 	}: Props = $props();
 	const appearance = useAppearanceState();
 	let browserTimeZone = $state<string | null>(null);
@@ -99,23 +134,12 @@
 		return new Date(unixMs).toLocaleString();
 	}
 
-	function updateChannelDisplay(): { label: string; muted: boolean } {
-		const supervisor = evidence.supervisor;
-		if (!supervisor) return { label: 'Unavailable', muted: true };
-		if (!supervisor.supervised) {
-			return {
-				label: supervisor.configured_channel
-					? `Standalone (configured: ${supervisor.configured_channel})`
-					: 'Standalone (unsupervised)',
-				muted: false
-			};
-		}
-		const active = supervisor.active_channel ?? 'release';
-		const suffix =
-			supervisor.configured_channel && supervisor.configured_channel !== active
-				? ` · configured: ${supervisor.configured_channel}`
-				: '';
-		return { label: `${active} (${supervisor.update_mode})${suffix}`, muted: false };
+	function badgeToneClass(tone: AboutUpdateBadgeTone): string {
+		if (tone === 'healthy') return 'border-healthy/45 bg-healthy/10 text-healthy-text';
+		if (tone === 'accent') return 'border-primary/45 bg-primary/10 text-primary-soft';
+		if (tone === 'warning') return 'border-activity/50 bg-activity/10 text-activity-text';
+		if (tone === 'danger') return 'border-live/50 bg-live/10 text-live-text';
+		return 'border-hairline-strong bg-surface text-text-muted';
 	}
 
 	async function runUpdateCheck(): Promise<void> {
@@ -129,6 +153,20 @@
 		} finally {
 			checkingUpdates = false;
 		}
+	}
+
+	async function selectUpdatePolicy(policy: UpdatePolicyChoice): Promise<void> {
+		if (!onSetUpdatePolicy || !canManageAccess || updatePolicyBusy || applyUpdateBusy) return;
+		const next = updateSettingsForPolicy(policy, currentRemoteChannel);
+		updateCheckResult = null;
+		updateCheckError = null;
+		await onSetUpdatePolicy(next.channel, next.mode);
+	}
+
+	async function triggerApplyUpdate(): Promise<void> {
+		if (!onApplyUpdate || !canManageAccess || applyUpdateBusy || !canApplyUpdate) return;
+		updateCheckError = null;
+		await onApplyUpdate(currentRemoteChannel);
 	}
 
 	const themeOptions: Array<{ value: ThemePreference; label: string }> = [
@@ -156,7 +194,21 @@
 			?.querySelector<HTMLButtonElement>(`[data-color-scheme-option="${nextOption.id}"]`)
 			?.focus();
 	}
-	let channelDisplay = $derived(updateChannelDisplay());
+	let about = $derived(deriveAboutSystemStatus(health, updateCheckResult, checkingUpdates));
+	let channelDisplay = $derived(formatSupervisorChannelSummary(evidence.supervisor));
+	let currentRemoteChannel = $derived(resolveRemoteUpdateChannel(evidence.supervisor));
+	let selectedUpdatePolicy = $derived(resolveUpdatePolicyChoice(evidence.supervisor));
+	let selectedPolicyOption = $derived(
+		UPDATE_POLICY_OPTIONS.find((option) => option.id === selectedUpdatePolicy) ?? null
+	);
+	let canApplyUpdate = $derived(
+		Boolean(
+			onApplyUpdate &&
+			evidence.supervisor?.supervised &&
+			!about.requiresFreshInstall &&
+			(about.updateAvailable || about.isStaged)
+		)
+	);
 	let lastCheckedLabel = $derived(
 		formatCheckedAt(
 			updateCheckResult?.checked_at_unix_ms ?? evidence.supervisor?.last_checked_unix_ms ?? null
@@ -346,11 +398,98 @@
 					{healthError}
 				</p>
 			{/if}
-			<dl class="divide-y divide-hairline border-y border-hairline text-xs">
-				<div class="flex justify-between gap-3 py-2.5">
-					<dt class="text-text-muted">Version</dt>
-					<dd class="font-mono">{evidence.system.version ?? 'Unavailable'}</dd>
+			<div
+				class="space-y-2.5 rounded-sm border border-hairline bg-raised/60 p-3"
+				data-about-keeppeek
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<h4 class="font-mono text-2xs tracking-caps text-text-faint">ABOUT KEEPPEEK</h4>
+					<span
+						data-update-status-badge
+						data-update-status={about.badge.kind}
+						class="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-2xs tracking-caps {badgeToneClass(
+							about.badge.tone
+						)}"
+					>
+						{about.badge.label}
+					</span>
 				</div>
+				<dl class="divide-y divide-hairline border-t border-hairline text-xs">
+					<div class="flex justify-between gap-3 py-2">
+						<dt class="text-text-muted">Version</dt>
+						<dd class="text-right font-mono">{about.runningVersion ?? 'Unavailable'}</dd>
+					</div>
+					{#if about.buildChannelLabel}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Build channel</dt>
+							<dd class="text-right font-mono">{about.buildChannelLabel}</dd>
+						</div>
+					{/if}
+					{#if about.shortCommitSha}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Commit</dt>
+							<dd class="text-right font-mono" title={about.commitSha ?? undefined}>
+								{about.shortCommitSha}
+							</dd>
+						</div>
+					{/if}
+					{#if about.buildSeq !== null}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Build</dt>
+							<dd class="text-right font-mono">#{about.buildSeq}</dd>
+						</div>
+					{/if}
+					{#if about.supervisorVersion}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Supervisor</dt>
+							<dd class="text-right font-mono">{about.supervisorVersion}</dd>
+						</div>
+					{/if}
+					{#if about.runningSlot}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Active slot</dt>
+							<dd class="max-w-[65%] text-right font-mono break-all">{about.runningSlot}</dd>
+						</div>
+					{/if}
+					{#if about.runnerProtocolVersion !== null}
+						<div class="flex justify-between gap-3 py-2">
+							<dt class="text-text-muted">Runner protocol</dt>
+							<dd class="text-right font-mono">v{about.runnerProtocolVersion}</dd>
+						</div>
+					{/if}
+				</dl>
+				{#if about.requiresFreshInstall}
+					<div
+						role="alert"
+						data-installer-required-notice
+						class="rounded-sm border border-activity/50 bg-activity/10 px-3 py-2 text-xs leading-5"
+					>
+						<p class="text-activity-text font-medium">Windows installer update required</p>
+						<p class="mt-1 text-text-muted">
+							{about.breakingReason ??
+								'This update includes a breaking runner or supervisor change and requires the Windows installer.'}
+						</p>
+						{#if about.installerUrl}
+							<a
+								href={about.installerUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="mt-1.5 inline-flex items-center gap-1 font-medium text-primary-soft underline underline-offset-2 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+							>
+								Download Windows installer <ExternalLinkIcon class="size-3" />
+							</a>
+						{/if}
+					</div>
+				{:else if about.badge.kind === 'error' && about.lastError}
+					<p class="text-xs leading-5 text-live-text" role="alert">{about.lastError}</p>
+				{:else if about.badge.kind === 'update-available' && about.targetSummary && !updateCheckResult}
+					<p class="text-xs leading-5 text-primary-soft">Available: {about.targetSummary}</p>
+				{:else if about.badge.detail && (about.badge.kind === 'checking' || about.badge.kind === 'downloading' || about.badge.kind === 'staged' || about.badge.kind === 'applying')}
+					<p class="text-xs leading-5 text-text-muted" role="status">{about.badge.detail}</p>
+				{/if}
+			</div>
+
+			<dl class="divide-y divide-hairline border-y border-hairline text-xs">
 				<div class="flex justify-between gap-3 py-2.5">
 					<dt class="text-text-muted">Host</dt>
 					<dd class="font-mono">{evidence.system.hostName ?? 'Unavailable'}</dd>
@@ -425,26 +564,109 @@
 				{/if}
 			</dl>
 
+			{#if evidence.supervisor && onSetUpdatePolicy}
+				<div class="space-y-2" data-update-policy>
+					<p class="font-mono text-2xs tracking-caps text-text-faint">UPDATE POLICY</p>
+					<div
+						class="grid grid-cols-3 overflow-hidden rounded-sm border border-hairline-strong"
+						role="group"
+						aria-label="Update policy"
+					>
+						{#each UPDATE_POLICY_OPTIONS as option (option.id)}
+							<button
+								type="button"
+								data-update-policy-option={option.id}
+								class="min-h-9 border-r border-hairline px-2 py-1.5 text-xs leading-tight last:border-r-0 disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11 {selectedUpdatePolicy ===
+								option.id
+									? 'bg-primary font-semibold text-on-primary'
+									: 'bg-raised text-text-muted'}"
+								aria-pressed={selectedUpdatePolicy === option.id}
+								disabled={!canManageAccess ||
+									updatePolicyBusy ||
+									applyUpdateBusy ||
+									about.isTransitioning}
+								onclick={() => void selectUpdatePolicy(option.id)}
+							>
+								{option.label}
+							</button>
+						{/each}
+					</div>
+					<p class="text-xs leading-5 text-text-faint">
+						{#if selectedPolicyOption}
+							{selectedPolicyOption.description}
+						{:else if evidence.supervisor.update_mode === 'notify'}
+							Notify-only mode is active in config.toml ({currentRemoteChannel}). Choose a policy
+							above to switch.
+						{/if}
+						{#if !evidence.supervisor.supervised}
+							Saved to config.toml for future supervised runs; standalone binaries do not
+							self-update.
+						{/if}
+						{#if !canManageAccess}
+							Administrator access is required to change update policy.
+						{/if}
+					</p>
+					{#if updatePolicyFeedback}
+						<p
+							class="text-xs leading-5 {updatePolicyFeedback.tone === 'error'
+								? 'text-live-text'
+								: 'text-healthy-text'}"
+							role={updatePolicyFeedback.tone === 'error' ? 'alert' : 'status'}
+						>
+							{updatePolicyFeedback.message}
+						</p>
+					{/if}
+				</div>
+			{/if}
+
 			{#if evidence.supervisor?.supervised && evidence.supervisor.update_check_supported && oncheckupdates}
 				<div class="space-y-2">
-					<button
-						type="button"
-						class="inline-flex h-8 w-full items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
-						disabled={checkingUpdates}
-						onclick={() => void runUpdateCheck()}
-					>
-						<RefreshCwIcon class="size-3.5 {checkingUpdates ? 'animate-spin' : ''}" />
-						{checkingUpdates ? 'Checking for updates' : 'Check for updates'}
-					</button>
+					<div class="flex flex-wrap gap-2">
+						<button
+							type="button"
+							class="inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-2 rounded-sm border border-hairline-strong bg-raised px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+							disabled={checkingUpdates || applyUpdateBusy || about.isTransitioning}
+							onclick={() => void runUpdateCheck()}
+						>
+							<RefreshCwIcon class="size-3.5 {checkingUpdates ? 'animate-spin' : ''}" />
+							{checkingUpdates ? 'Checking for updates' : 'Check for updates'}
+						</button>
+						{#if canApplyUpdate}
+							<button
+								type="button"
+								class="inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-2 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+								disabled={!canManageAccess ||
+									applyUpdateBusy ||
+									checkingUpdates ||
+									about.isTransitioning}
+								onclick={() => void triggerApplyUpdate()}
+							>
+								<DownloadIcon
+									class="size-3.5 {applyUpdateBusy || about.isTransitioning ? 'animate-pulse' : ''}"
+								/>
+								{applyUpdateBusy || about.badge.kind === 'applying'
+									? 'Applying update'
+									: about.badge.kind === 'downloading'
+										? 'Downloading update'
+										: 'Update now'}
+							</button>
+						{/if}
+					</div>
+					{#if applyUpdateFeedback}
+						<p
+							class="text-xs leading-5 {applyUpdateFeedback.tone === 'error'
+								? 'text-live-text'
+								: 'text-healthy-text'}"
+							role={applyUpdateFeedback.tone === 'error' ? 'alert' : 'status'}
+						>
+							{applyUpdateFeedback.message}
+						</p>
+					{/if}
 					{#if updateCheckError}
 						<p class="text-xs leading-5 text-live-text" role="alert">{updateCheckError}</p>
-					{:else if updateCheckResult}
+					{:else if updateCheckResult && !updateCheckResult.requires_fresh_install}
 						<div class="rounded-sm border border-hairline bg-raised px-3 py-2 text-xs leading-5">
-							{#if updateCheckResult.requires_fresh_install && updateCheckResult.newer_major_version}
-								<p class="font-medium text-activity">
-									Major version {updateCheckResult.newer_major_version} requires a fresh supervisor install.
-								</p>
-							{:else if updateCheckResult.update_available}
+							{#if updateCheckResult.update_available}
 								<p class="font-medium text-primary-soft">
 									Update available on {updateCheckResult.channel}:
 									{updateCheckResult.compatible_tag ?? updateCheckResult.compatible_version}

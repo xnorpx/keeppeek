@@ -4,19 +4,28 @@ import { describe, expect, it } from 'vitest';
 import {
 	appearanceSystemEvidence,
 	COLOR_SCHEME_OPTIONS,
+	deriveAboutSystemStatus,
 	DISPLAY_TIMEZONE_OPTIONS,
 	DISPLAY_TIMEZONE_STORAGE_KEY,
+	formatBuildChannelLabel,
 	formatServerTimeZone,
+	formatShortCommitSha,
+	formatSupervisorChannelSummary,
 	formatUtcOffset,
 	normalizeColorScheme,
 	normalizeDisplayTimeZonePreference,
 	normalizeThemePreference,
 	resolveDisplayTimeZone,
 	resolveEffectiveTheme,
+	resolveRemoteUpdateChannel,
+	resolveUpdatePolicyChoice,
+	safeInstallerUrl,
+	UPDATE_POLICY_OPTIONS,
+	updateSettingsForPolicy,
 	type ColorScheme,
 	type EffectiveTheme
 } from '$lib/appearance-system';
-import type { ServerHealthResponse } from '$lib/types';
+import type { ServerHealthResponse, SupervisorUpdateStatus, UpdateCheckResult } from '$lib/types';
 
 const paperThemeCss =
 	readFileSync(fileURLToPath(new URL('../styles/paper-theme.css', import.meta.url)), 'utf8') +
@@ -365,5 +374,259 @@ describe('appearance and system evidence', () => {
 			timeZone: 'UTC',
 			shortLabel: 'UTC'
 		});
+	});
+
+	it('maps the 3-choice update policy without misrepresenting notify mode or using Stable', () => {
+		expect(UPDATE_POLICY_OPTIONS.map((option) => option.label)).toEqual([
+			'Master builds',
+			'Releases',
+			'Manual'
+		]);
+		expect(UPDATE_POLICY_OPTIONS.some((option) => option.label === 'Stable')).toBe(false);
+
+		const baseSupervisor: SupervisorUpdateStatus = {
+			supervised: true,
+			active_channel: 'release',
+			configured_channel: 'release',
+			update_mode: 'auto',
+			update_check_supported: true,
+			update_check_unavailable_reason: null,
+			running_slot: 'slot-a',
+			running_version: '0.4.1',
+			pending_slot: null,
+			pending_version: null,
+			last_checked_unix_ms: null,
+			allow_local: false,
+			status_detail: null
+		};
+
+		expect(resolveUpdatePolicyChoice(null)).toBeNull();
+		expect(resolveUpdatePolicyChoice(baseSupervisor)).toBe('release');
+		expect(
+			resolveUpdatePolicyChoice({
+				...baseSupervisor,
+				active_channel: 'main',
+				configured_channel: 'main',
+				update_mode: 'auto'
+			})
+		).toBe('main');
+		expect(resolveUpdatePolicyChoice({ ...baseSupervisor, update_mode: 'manual' })).toBe('manual');
+		expect(resolveUpdatePolicyChoice({ ...baseSupervisor, update_mode: 'notify' })).toBeNull();
+
+		expect(updateSettingsForPolicy('main', 'release')).toEqual({ channel: 'main', mode: 'auto' });
+		expect(updateSettingsForPolicy('release', 'main')).toEqual({
+			channel: 'release',
+			mode: 'auto'
+		});
+		expect(updateSettingsForPolicy('manual', 'main')).toEqual({ channel: 'main', mode: 'manual' });
+		expect(updateSettingsForPolicy('manual', 'release')).toEqual({
+			channel: 'release',
+			mode: 'manual'
+		});
+		expect(updateSettingsForPolicy('manual', null)).toEqual({
+			channel: 'release',
+			mode: 'manual'
+		});
+
+		expect(
+			resolveRemoteUpdateChannel({
+				...baseSupervisor,
+				configured_channel: null,
+				active_channel: 'main'
+			})
+		).toBe('main');
+		expect(formatSupervisorChannelSummary(null)).toEqual({ label: 'Unavailable', muted: true });
+		expect(
+			formatSupervisorChannelSummary({
+				...baseSupervisor,
+				supervised: false,
+				active_channel: null,
+				configured_channel: 'release'
+			})
+		).toEqual({ label: 'Standalone (configured: release)', muted: false });
+		expect(formatSupervisorChannelSummary(baseSupervisor)).toEqual({
+			label: 'release (auto)',
+			muted: false
+		});
+		expect(
+			formatSupervisorChannelSummary({
+				...baseSupervisor,
+				active_channel: 'main',
+				configured_channel: 'main',
+				update_mode: 'manual'
+			})
+		).toEqual({ label: 'main (manual)', muted: false });
+	});
+
+	it('validates installer URLs strictly against https://github.com/xnorpx/keeppeek/', () => {
+		expect(
+			safeInstallerUrl(
+				'https://github.com/xnorpx/keeppeek/releases/download/v2.0.0/keeppeek-2.0.0-windows-x86_64-installer.exe'
+			)
+		).toBe(
+			'https://github.com/xnorpx/keeppeek/releases/download/v2.0.0/keeppeek-2.0.0-windows-x86_64-installer.exe'
+		);
+		expect(safeInstallerUrl('https://github.com/xnorpx/keeppeek/releases/latest')).toBe(
+			'https://github.com/xnorpx/keeppeek/releases/latest'
+		);
+		expect(safeInstallerUrl('http://github.com/xnorpx/keeppeek/releases')).toBeNull();
+		expect(safeInstallerUrl('https://evil.example/xnorpx/keeppeek/installer.exe')).toBeNull();
+		expect(safeInstallerUrl('https://github.com/other/keeppeek/releases')).toBeNull();
+		expect(
+			safeInstallerUrl('https://github.com/xnorpx/keeppeek/../other/releases/installer.exe')
+		).toBeNull();
+		expect(safeInstallerUrl('javascript:alert(1)')).toBeNull();
+		expect(safeInstallerUrl(null)).toBeNull();
+	});
+
+	it('derives About build identity and status badges safely across all lifecycle states', () => {
+		expect(formatBuildChannelLabel('main')).toBe('Master');
+		expect(formatBuildChannelLabel('release')).toBe('Release');
+		expect(formatBuildChannelLabel('local')).toBe('Development');
+		expect(formatBuildChannelLabel(null)).toBeNull();
+		expect(formatShortCommitSha('8b742a161c06b1650f1d')).toBe('8b742a16');
+		expect(formatShortCommitSha('   ')).toBeNull();
+
+		// Safe when supervisor is undefined (e.g. DemoLogsDiagnosticsStory)
+		const minimal = deriveAboutSystemStatus({
+			version: '0.4.1-dev',
+			system: {}
+		} as unknown as ServerHealthResponse);
+		expect(minimal.runningVersion).toBe('0.4.1-dev');
+		expect(minimal.buildChannelLabel).toBeNull();
+		expect(minimal.shortCommitSha).toBeNull();
+		expect(minimal.badge.kind).toBe('not-checked');
+
+		const makeHealthWithSupervisor = (
+			overrides: Partial<SupervisorUpdateStatus>
+		): ServerHealthResponse =>
+			({
+				version: '0.4.1',
+				system: {
+					supervisor: {
+						supervised: true,
+						active_channel: 'main',
+						configured_channel: 'main',
+						update_mode: 'auto',
+						update_check_supported: true,
+						update_check_unavailable_reason: null,
+						running_slot: 'main-1234',
+						running_version: '0.4.1-main.1234',
+						pending_slot: null,
+						pending_version: null,
+						last_checked_unix_ms: 1_750_000_000_000,
+						allow_local: false,
+						status_detail: null,
+						build_commit_sha: '8b742a161c06b165',
+						build_seq: 1234,
+						build_channel: 'main',
+						supervisor_version: '0.4.1',
+						runner_protocol_version: 2,
+						...overrides
+					}
+				}
+			}) as unknown as ServerHealthResponse;
+
+		const upToDate = deriveAboutSystemStatus(
+			makeHealthWithSupervisor({ up_to_date: true, update_available: false })
+		);
+		expect(upToDate).toMatchObject({
+			runningVersion: '0.4.1-main.1234',
+			buildChannelLabel: 'Master',
+			shortCommitSha: '8b742a16',
+			buildSeq: 1234,
+			supervisorVersion: '0.4.1',
+			runningSlot: 'main-1234',
+			runnerProtocolVersion: 2,
+			badge: { kind: 'up-to-date', label: 'Up to date', tone: 'healthy' }
+		});
+
+		const available = deriveAboutSystemStatus(
+			makeHealthWithSupervisor({
+				up_to_date: false,
+				update_available: true,
+				remote_tag: 'main-1235',
+				remote_build_seq: 1235,
+				remote_commit_sha: 'abcdef0123456789'
+			})
+		);
+		expect(available.badge).toMatchObject({
+			kind: 'update-available',
+			label: 'Update available',
+			tone: 'accent'
+		});
+		expect(available.targetSummary).toBe('main-1235 (#1235 · abcdef01)');
+
+		const installerRequired = deriveAboutSystemStatus(
+			makeHealthWithSupervisor({
+				update_available: true,
+				requires_fresh_install: true,
+				breaking_runner_reason: 'Runner protocol v3 requires the Windows installer.',
+				installer_url: 'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0'
+			})
+		);
+		expect(installerRequired.badge).toMatchObject({
+			kind: 'installer-required',
+			label: 'Installer required',
+			tone: 'warning'
+		});
+		expect(installerRequired.updateAvailable).toBe(false);
+		expect(installerRequired.installerUrl).toBe(
+			'https://github.com/xnorpx/keeppeek/releases/tag/v1.0.0'
+		);
+
+		const untrustedInstaller = deriveAboutSystemStatus(
+			makeHealthWithSupervisor({
+				requires_fresh_install: true,
+				installer_url: 'https://malicious.invalid/installer.exe'
+			})
+		);
+		expect(untrustedInstaller.installerUrl).toBeNull();
+
+		expect(
+			deriveAboutSystemStatus(makeHealthWithSupervisor({ update_state: 'downloading' })).badge.kind
+		).toBe('downloading');
+		expect(
+			deriveAboutSystemStatus(makeHealthWithSupervisor({ update_state: 'staged' })).badge.kind
+		).toBe('staged');
+		expect(
+			deriveAboutSystemStatus(makeHealthWithSupervisor({ update_state: 'applying' })).badge.kind
+		).toBe('applying');
+		expect(
+			deriveAboutSystemStatus(
+				makeHealthWithSupervisor({
+					update_state: 'error',
+					last_update_error: 'Manifest signature verification failed.'
+				})
+			).badge
+		).toMatchObject({
+			kind: 'error',
+			label: 'Error',
+			detail: 'Manifest signature verification failed.'
+		});
+
+		const freshCheck: UpdateCheckResult = {
+			channel: 'main',
+			current_version: '0.4.1',
+			not_modified: false,
+			compatible_tag: 'main-1240',
+			compatible_version: '0.4.1-main.1240',
+			signed_manifest_available: true,
+			standalone_binary_available: true,
+			newer_major_version: null,
+			requires_fresh_install: false,
+			checked_at_unix_ms: 1_750_000_050_000,
+			update_available: true,
+			supervisor: null,
+			compatible_build_seq: 1240,
+			compatible_commit_sha: '1122334455667788',
+			up_to_date: false
+		};
+		const fromCheck = deriveAboutSystemStatus(
+			makeHealthWithSupervisor({ up_to_date: true }),
+			freshCheck
+		);
+		expect(fromCheck.badge.kind).toBe('update-available');
+		expect(fromCheck.targetSummary).toBe('main-1240 (#1240 · 11223344)');
 	});
 });

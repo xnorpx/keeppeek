@@ -11,6 +11,8 @@
 		SanitizedConfig,
 		ServerHealthResponse,
 		SettingsConfigUpdate,
+		SupervisorUpdateMode,
+		SupervisorUpdateStatus,
 		UpdateCheckResult
 	} from '$lib/types';
 	import * as Card from '$lib/components/ui/card/index.js';
@@ -54,6 +56,14 @@
 		port: string;
 	};
 
+	type UpdateActionFeedback = {
+		tone: 'success' | 'error';
+		message: string;
+	};
+
+	const updatePollIntervalMs = 2_000;
+	const updatePollAttemptsMax = 60;
+
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
 	const appearance = useOptionalAppearanceState();
@@ -76,6 +86,16 @@
 	let savingRuntimeSettings = $state(false);
 	let downloadingDiagnostics = $state(false);
 	let diagnosticsError = $state<string | null>(null);
+	let updatePolicyBusy = $state(false);
+	let applyUpdateBusy = $state(false);
+	let updatePolicyFeedback = $state<UpdateActionFeedback | null>(null);
+	let applyUpdateFeedback = $state<UpdateActionFeedback | null>(null);
+	let activeUpdateState = $derived(serverHealth?.system?.supervisor?.update_state);
+	let pollingUpdateHealth = $derived(
+		activeUpdateState === 'checking' ||
+			activeUpdateState === 'downloading' ||
+			activeUpdateState === 'applying'
+	);
 	let runtimeSettingsError = $state<string | null>(null);
 	let runtimeSettingsForm = $state<RuntimeSettingsForm>(emptyRuntimeSettingsForm());
 	let restartTargetOrigin = $state<string | null>(null);
@@ -124,6 +144,38 @@
 		);
 		for (const el of targets) observer.observe(el);
 		return () => observer.disconnect();
+	});
+
+	$effect(() => {
+		if (!pollingUpdateHealth) return;
+		let cancelled = false;
+		let timer: number | null = null;
+		let attempts = 0;
+		const controller = new AbortController();
+
+		const pollOnce = async () => {
+			if (cancelled || attempts >= updatePollAttemptsMax) return;
+			attempts += 1;
+			try {
+				const nextHealth = await controlClient.getHealth(controller.signal);
+				if (cancelled) return;
+				serverHealth = nextHealth;
+				serverHealthError = null;
+			} catch {
+				// Transient disconnect is expected while the supervisor restarts into a new slot.
+				if (cancelled) return;
+			}
+			if (!cancelled && attempts < updatePollAttemptsMax) {
+				timer = window.setTimeout(() => void pollOnce(), updatePollIntervalMs);
+			}
+		};
+
+		timer = window.setTimeout(() => void pollOnce(), updatePollIntervalMs);
+		return () => {
+			cancelled = true;
+			controller.abort();
+			if (timer !== null) window.clearTimeout(timer);
+		};
 	});
 
 	onMount(() => {
@@ -210,18 +262,75 @@
 		}
 	}
 
+	function applySupervisorSnapshot(supervisor: SupervisorUpdateStatus): void {
+		if (!serverHealth) return;
+		serverHealth = {
+			...serverHealth,
+			system: {
+				...serverHealth.system,
+				supervisor
+			}
+		};
+	}
+
 	async function checkForUpdates(): Promise<UpdateCheckResult> {
 		const result = await controlClient.checkForUpdates();
-		if (result.supervisor && serverHealth) {
-			serverHealth = {
-				...serverHealth,
-				system: {
-					...serverHealth.system,
-					supervisor: result.supervisor
-				}
-			};
+		if (result.supervisor) {
+			applySupervisorSnapshot(result.supervisor);
 		}
 		return result;
+	}
+
+	async function saveUpdatePolicy(
+		channel: 'release' | 'main',
+		mode: SupervisorUpdateMode
+	): Promise<void> {
+		if (updatePolicyBusy) return;
+		updatePolicyBusy = true;
+		updatePolicyFeedback = null;
+		try {
+			const result = await controlClient.setUpdateSettings(channel, mode);
+			applySupervisorSnapshot(result.supervisor);
+			updatePolicyFeedback = {
+				tone: 'success',
+				message:
+					mode === 'manual'
+						? 'Update policy saved: Manual (background auto-updates disabled).'
+						: `Update policy saved: ${channel === 'main' ? 'Master builds' : 'Releases'} (automatic).`
+			};
+		} catch (cause) {
+			updatePolicyFeedback = {
+				tone: 'error',
+				message: cause instanceof Error ? cause.message : 'Unable to save update policy.'
+			};
+		} finally {
+			updatePolicyBusy = false;
+		}
+	}
+
+	async function applyPendingUpdate(channel?: 'release' | 'main'): Promise<void> {
+		if (applyUpdateBusy) return;
+		applyUpdateBusy = true;
+		applyUpdateFeedback = null;
+		try {
+			const result = await controlClient.applyUpdate(channel);
+			applySupervisorSnapshot(result.supervisor);
+			applyUpdateFeedback = {
+				tone: 'success',
+				message:
+					result.detail.trim() ||
+					(result.queued
+						? 'Update queued with supervisor. KeepPeek will restart into the new slot once verified.'
+						: 'Update request acknowledged.')
+			};
+		} catch (cause) {
+			applyUpdateFeedback = {
+				tone: 'error',
+				message: cause instanceof Error ? cause.message : 'Unable to start the update.'
+			};
+		} finally {
+			applyUpdateBusy = false;
+		}
 	}
 
 	async function exportDiagnostics(): Promise<void> {
@@ -691,9 +800,16 @@
 						recordingMaintenanceSupported={capabilities.supports(
 							'keeppeek.recording-maintenance.v1'
 						)}
+						canManageAccess={administrator}
+						{updatePolicyBusy}
+						{applyUpdateBusy}
+						{updatePolicyFeedback}
+						{applyUpdateFeedback}
 						onrestart={() => void restartRecorder()}
 						ondownloaddiagnostics={exportDiagnostics}
 						oncheckupdates={checkForUpdates}
+						onSetUpdatePolicy={saveUpdatePolicy}
+						onApplyUpdate={applyPendingUpdate}
 					/>
 					{#if administrator && capabilities.supports(usageReportingCapability)}
 						<div class="mt-6">
