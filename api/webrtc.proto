@@ -1928,6 +1928,8 @@ message ServerCommand {
     ListAccessAudit list_access_audit = 12;
     ExternalAuthenticationCommand external_authentication = 13;
     CheckForUpdates check_for_updates = 14;
+    SetUpdateSettings set_update_settings = 15;
+    ApplyUpdate apply_update = 16;
   }
 }
 
@@ -1944,10 +1946,41 @@ enum SupervisorUpdateMode {
   SUPERVISOR_UPDATE_MODE_UNSPECIFIED = 0;
   SUPERVISOR_UPDATE_MODE_NOTIFY = 1;
   SUPERVISOR_UPDATE_MODE_AUTO = 2;
+  SUPERVISOR_UPDATE_MODE_MANUAL = 3;
+}
+
+enum SupervisorUpdateState {
+  SUPERVISOR_UPDATE_STATE_UNSPECIFIED = 0;
+  SUPERVISOR_UPDATE_STATE_IDLE = 1;
+  SUPERVISOR_UPDATE_STATE_CHECKING = 2;
+  SUPERVISOR_UPDATE_STATE_DOWNLOADING = 3;
+  SUPERVISOR_UPDATE_STATE_STAGED = 4;
+  SUPERVISOR_UPDATE_STATE_APPLYING = 5;
+  SUPERVISOR_UPDATE_STATE_ERROR = 6;
 }
 
 message CheckForUpdates {
   SupervisorUpdateChannel channel = 1;
+}
+
+message SetUpdateSettings {
+  SupervisorUpdateChannel channel = 1;
+  SupervisorUpdateMode mode = 2;
+}
+
+message SetUpdateSettingsResult {
+  SupervisorStatusSnapshot supervisor = 1;
+}
+
+message ApplyUpdate {
+  SupervisorUpdateChannel channel = 1;
+}
+
+message ApplyUpdateResult {
+  SupervisorUpdateChannel channel = 1;
+  bool queued = 2;
+  string detail = 3;
+  SupervisorStatusSnapshot supervisor = 4;
 }
 
 message SupervisorStatusSnapshot {
@@ -1964,6 +1997,22 @@ message SupervisorStatusSnapshot {
   optional uint64 last_checked_unix_ms = 11;
   bool allow_local = 12;
   optional string status_detail = 13;
+  optional string build_commit_sha = 14;
+  optional uint64 build_seq = 15;
+  optional string build_channel = 16;
+  optional string supervisor_version = 17;
+  uint32 runner_protocol_version = 18;
+  optional bool up_to_date = 19;
+  optional bool update_available = 20;
+  optional string remote_tag = 21;
+  optional string remote_version = 22;
+  optional uint64 remote_build_seq = 23;
+  optional string remote_commit_sha = 24;
+  bool requires_fresh_install = 25;
+  optional string breaking_runner_reason = 26;
+  optional string installer_url = 27;
+  SupervisorUpdateState update_state = 28;
+  optional string last_update_error = 29;
 }
 
 message CheckForUpdatesResult {
@@ -1979,6 +2028,13 @@ message CheckForUpdatesResult {
   uint64 checked_at_unix_ms = 10;
   bool update_available = 11;
   SupervisorStatusSnapshot supervisor = 12;
+  optional uint64 compatible_build_seq = 13;
+  optional string compatible_commit_sha = 14;
+  bool up_to_date = 15;
+  optional string breaking_runner_reason = 16;
+  optional string installer_url = 17;
+  optional string current_commit_sha = 18;
+  optional uint64 current_build_seq = 19;
 }
 
 message ExternalAuthenticationCommand {
@@ -3388,6 +3444,8 @@ message Ok {
     CheckForUpdatesResult check_for_updates_result = 65;
     CameraLoginProbeResult camera_login_probe_result = 66;
     RetentionBookmarkResult retention_bookmark_result = 67;
+    SetUpdateSettingsResult set_update_settings_result = 68;
+    ApplyUpdateResult apply_update_result = 69;
   }
   reserved 3, 5, 8, 17, 18;
   reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
