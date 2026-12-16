@@ -343,6 +343,9 @@ describe('Events browser contract', () => {
 		).toThrow(/daylight saving time/i);
 
 		expect(
+			shiftEventBrowserDate('not-a-date', -1, pacific, Date.parse('2026-08-19T01:00:00Z'))
+		).toBe('2026-08-18');
+		expect(
 			eventFilterSummary(
 				{
 					date: '2026-08-18',

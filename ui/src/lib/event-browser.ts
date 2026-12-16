@@ -1,6 +1,7 @@
 import type { CameraListItem, RecordingEvent } from './types';
 import type { EventPreviewKeyframe } from './control-client';
 import {
+	civilDateForTimestamp,
 	civilDayBounds,
 	civilTimeToUtcMs,
 	formatFullTimestamp,
@@ -110,9 +111,14 @@ export function activeEventBrowserPreset(
 	return 'day';
 }
 
-export function shiftEventBrowserDate(date: string, deltaDays: number): string {
+export function shiftEventBrowserDate(
+	date: string,
+	deltaDays: number,
+	timeZone = 'UTC',
+	nowMs = Date.now()
+): string {
 	if (!parseCivilDateYmd(date) || !Number.isInteger(deltaDays)) {
-		return new Date().toISOString().slice(0, 10);
+		return civilDateForTimestamp(nowMs, sanitizeTimeZone(timeZone));
 	}
 	return shiftCivilDate(date, deltaDays);
 }

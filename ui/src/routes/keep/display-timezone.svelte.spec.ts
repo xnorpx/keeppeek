@@ -20,7 +20,7 @@ vi.mock('$lib/appearance-context', () => ({
 }));
 vi.mock('$lib/capability-context', async () => {
 	const { CapabilityState } = await import('$lib/capability-state.svelte');
-	return { useCapabilityState: () => new CapabilityState([]) };
+	return { useCapabilityState: () => new CapabilityState(['keeppeek.media-export.v1']) };
 });
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn(), goto: vi.fn() }));
 vi.mock('$app/paths', () => ({ resolve: (value: string) => value }));
@@ -65,7 +65,7 @@ function makePlayback(anchorMs: number) {
 function setupFixture(initialPreference: 'utc' | 'site' = 'utc') {
 	window.localStorage.setItem(DISPLAY_TIMEZONE_STORAGE_KEY, initialPreference);
 	const appearance = new AppearanceState();
-	appearance.syncServerTimeZone('America/Los_Angeles', -25_200);
+	appearance.syncServerTimeZone('America/Los_Angeles');
 	context.appearance = appearance;
 
 	const cursor = makePlayback(eveningInstantMs);
@@ -74,7 +74,7 @@ function setupFixture(initialPreference: 'utc' | 'site' = 'utc') {
 		{ startMs: rangeStartMs, endMs: rangeEndMs }
 	]);
 	const getRecordingsInRange = vi.fn(
-		async (_ids: string[], _date: string, startMs: number, endMs: number) => {
+		async (_ids: string[], date: string, startMs: number, endMs: number) => {
 			const clippedStart = Math.max(startMs, rangeStartMs);
 			const clippedEnd = Math.min(endMs, rangeEndMs);
 			if (clippedStart >= clippedEnd) return [{ segments: [], events: [] }];
@@ -82,11 +82,11 @@ function setupFixture(initialPreference: 'utc' | 'site' = 'utc') {
 				{
 					segments: [
 						{
-							stream: 'sub',
-							date: '2026-08-19',
-							hour: '02',
-							filename: 'evening.mp4',
-							url: 'stored:front:sub',
+							stream: 'sub' as const,
+							date,
+							hour: new Date(clippedStart).toISOString().slice(11, 13),
+							filename: `${clippedStart}-${clippedEnd}.mp4`,
+							url: `stored:front:sub:${clippedStart}:${clippedEnd}`,
 							start_time_ms: clippedStart,
 							end_time_ms: clippedEnd,
 							duration_ms: clippedEnd - clippedStart
@@ -100,7 +100,7 @@ function setupFixture(initialPreference: 'utc' | 'site' = 'utc') {
 
 	context.control.mockReturnValue({
 		onCapabilities: (listener: (values: string[]) => void) => {
-			listener(['keeppeek.stored-media']);
+			listener(['keeppeek.stored-media', 'keeppeek.media-export.v1']);
 			return () => {};
 		},
 		onAccessState: (listener: (value: { status: 'authenticated'; session: null }) => void) => {
@@ -120,6 +120,7 @@ function setupFixture(initialPreference: 'utc' | 'site' = 'utc') {
 		getRecordingAvailabilityRanges,
 		getRecordingDates: async () => ['2026-08-19', '2026-08-18'],
 		getRecordingsInRange,
+		listExports: vi.fn(async () => []),
 		queryStoredTimeline: async () => ({
 			ranges: [
 				{
@@ -195,6 +196,30 @@ describe('Keep display time zone switching and deep-link invariance', () => {
 			await expect
 				.element(page.getByRole('combobox', { name: 'Recording date' }))
 				.toHaveValue('2026-08-18');
+
+			// Wait for background civil-day coverage top-up to merge the UTC-clipped and full Pacific segments.
+			await vi.waitFor(() => expect(fixture.getRecordingsInRange).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => {
+				const availabilityBars = view.container.querySelectorAll('[data-timeline-availability]');
+				expect(availabilityBars.length).toBe(1);
+			});
+			expect(fixture.cursor.playback.close).not.toHaveBeenCalled();
+			expect(fixture.openStoredMedia).toHaveBeenCalledOnce();
+
+			// Switch to Export and verify FROM before 00:00Z (16:30 PDT = 23:30Z) is NOT clipped to 17:00 PDT (00:00Z).
+			await page.getByRole('button', { name: 'Export', exact: true }).click();
+			const toInput = page.getByLabelText(/TO \(PDT \/ UTC-7\)/i);
+			const fromInput = page.getByLabelText(/FROM \(PDT \/ UTC-7\)/i);
+			await expect.element(fromInput).toBeVisible();
+			await toInput.fill('16:31:00');
+			await fromInput.fill('16:30:00');
+			const exportSection = view.container.querySelector<HTMLElement>('[data-keep-export]');
+			await expect
+				.element(exportSection!)
+				.toHaveAttribute('data-export-start-ms', String(Date.parse('2026-08-18T23:30:00Z')));
+			await expect
+				.element(exportSection!)
+				.toHaveAttribute('data-export-end-ms', String(Date.parse('2026-08-18T23:31:00Z')));
 			await view.unmount();
 		} finally {
 			window.history.replaceState(null, '', original);

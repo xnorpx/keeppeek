@@ -157,14 +157,11 @@
 	setShellHealthPublisher((health) => (shellHealth = health));
 	$effect(() => {
 		if (accessState.status !== 'authenticated') {
-			appearance.syncServerTimeZone(null, null);
+			appearance.syncServerTimeZone(null);
 			return;
 		}
 		if (shellHealth?.system) {
-			appearance.syncServerTimeZone(
-				shellHealth.system.timezone_name ?? null,
-				shellHealth.system.timezone_offset_seconds ?? null
-			);
+			appearance.syncServerTimeZone(shellHealth.system.timezone_name ?? null);
 		}
 	});
 	let shellStatusIndicators = $derived.by(() => {

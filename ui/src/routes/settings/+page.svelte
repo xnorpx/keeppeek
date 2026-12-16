@@ -196,10 +196,7 @@
 			serverHealth = nextHealth.value;
 			serverHealthError = nextHealth.error;
 			if (nextHealth.value?.system) {
-				appearance?.syncServerTimeZone(
-					nextHealth.value.system.timezone_name ?? null,
-					nextHealth.value.system.timezone_offset_seconds ?? null
-				);
+				appearance?.syncServerTimeZone(nextHealth.value.system.timezone_name ?? null);
 			}
 			catalogInfo = nextCatalogInfo;
 		} catch (cause) {

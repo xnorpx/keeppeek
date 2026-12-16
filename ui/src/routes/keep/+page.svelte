@@ -737,10 +737,7 @@
 		const health = await controlClient.getHealth().catch(() => null);
 		if (version !== routeVersion) return;
 		if (health?.system) {
-			appearance?.syncServerTimeZone(
-				health.system.timezone_name ?? null,
-				health.system.timezone_offset_seconds ?? null
-			);
+			appearance?.syncServerTimeZone(health.system.timezone_name ?? null);
 		}
 		configuredFrameRates = new Map(
 			(health?.cameras ?? []).flatMap((camera) =>
@@ -865,7 +862,9 @@
 				return;
 			}
 			if (response && response.segments.length > 0) {
-				segments = mergeRecordingSegments([...segments, ...response.segments]);
+				const merged = mergeRecordingSegments([...segments, ...response.segments]);
+				segments = merged;
+				syncSelectedToMergedSegment(merged, targetDate);
 				if (!dates.includes(targetDate)) {
 					dates = [...dates, targetDate].toSorted().toReversed();
 				}
@@ -2405,12 +2404,109 @@
 		};
 	}
 
+	const SYNTHETIC_STORED_RANGE_URL = /^stored:(.+):(main|sub):(\d+):(\d+)$/;
+
 	function mergeRecordingSegments(candidates: readonly RecordingSegment[]): RecordingSegment[] {
-		const merged = new Map<string, RecordingSegment>();
+		if (candidates.length <= 1) return [...candidates];
+		const byStream = new Map<'main' | 'sub', RecordingSegment[]>();
 		for (const segment of candidates) {
-			merged.set(`${segment.stream}:${segment.start_time_ms}:${segment.end_time_ms}`, segment);
+			const list = byStream.get(segment.stream);
+			if (list) list.push(segment);
+			else byStream.set(segment.stream, [segment]);
 		}
-		return [...merged.values()];
+		const merged: RecordingSegment[] = [];
+		for (const [streamId, list] of byStream) {
+			const sorted = list.toSorted(
+				(left, right) =>
+					left.start_time_ms - right.start_time_ms || left.end_time_ms - right.end_time_ms
+			);
+			for (const candidate of sorted) {
+				const previous = merged.at(-1);
+				if (!previous || previous.stream !== streamId) {
+					merged.push(candidate);
+					continue;
+				}
+				if (
+					candidate.start_time_ms === previous.start_time_ms &&
+					candidate.end_time_ms === previous.end_time_ms
+				) {
+					merged[merged.length - 1] = candidate;
+					continue;
+				}
+				const overlapping = candidate.start_time_ms < previous.end_time_ms;
+				const touchingSynthetic =
+					candidate.start_time_ms === previous.end_time_ms &&
+					SYNTHETIC_STORED_RANGE_URL.test(previous.url) &&
+					SYNTHETIC_STORED_RANGE_URL.test(candidate.url);
+				if (!overlapping && !touchingSynthetic) {
+					merged.push(candidate);
+					continue;
+				}
+				const startTimeMs = Math.min(previous.start_time_ms, candidate.start_time_ms);
+				const endTimeMs = Math.max(previous.end_time_ms, candidate.end_time_ms);
+				const sourceMatch =
+					SYNTHETIC_STORED_RANGE_URL.exec(candidate.url) ??
+					SYNTHETIC_STORED_RANGE_URL.exec(previous.url);
+				const sourceId = sourceMatch?.[1] || cameraId;
+				const date = selectedDate || candidate.date || previous.date;
+				merged[merged.length - 1] = {
+					stream: streamId,
+					date,
+					hour: new Date(startTimeMs).toISOString().slice(11, 13),
+					filename: `${startTimeMs}-${endTimeMs}.mp4`,
+					url: sourceId
+						? `stored:${sourceId}:${streamId}:${startTimeMs}:${endTimeMs}`
+						: candidate.url,
+					start_time_ms: startTimeMs,
+					end_time_ms: endTimeMs,
+					duration_ms: endTimeMs - startTimeMs
+				};
+			}
+		}
+		return merged;
+	}
+
+	function syncSelectedToMergedSegment(
+		mergedSegments: readonly RecordingSegment[],
+		targetDate: string
+	): void {
+		const current = selected;
+		if (!current) return;
+		const anchorMs = playheadMs ?? current.start_time_ms;
+		const replacement =
+			mergedSegments.find(
+				(candidate) =>
+					candidate.stream === current.stream &&
+					anchorMs >= candidate.start_time_ms &&
+					anchorMs <= candidate.end_time_ms
+			) ??
+			mergedSegments.find(
+				(candidate) =>
+					candidate.stream === current.stream &&
+					candidate.start_time_ms <= current.start_time_ms &&
+					candidate.end_time_ms >= current.end_time_ms
+			);
+		if (!replacement) return;
+		const nextSelected =
+			replacement.date === targetDate ? replacement : { ...replacement, date: targetDate };
+		if (
+			current.url !== nextSelected.url ||
+			current.start_time_ms !== nextSelected.start_time_ms ||
+			current.end_time_ms !== nextSelected.end_time_ms ||
+			current.date !== nextSelected.date
+		) {
+			selected = nextSelected;
+		}
+		if (retryPlaybackTarget && retryPlaybackTarget.cameraId === cameraId) {
+			retryPlaybackTarget = {
+				...retryPlaybackTarget,
+				segment: nextSelected,
+				offsetSeconds:
+					playheadMs !== null
+						? Math.max(0, (playheadMs - nextSelected.start_time_ms) / 1000)
+						: retryPlaybackTarget.offsetSeconds
+			};
+		}
 	}
 
 	function rememberPlaybackTarget(
@@ -2934,10 +3030,11 @@
 			) {
 				return;
 			}
-			segments = mergeRecordingSegments([...segments, ...response.segments]);
+			const merged = mergeRecordingSegments([...segments, ...response.segments]);
+			segments = merged;
 			recordingCoverage = [...recordingCoverage, { startMs, endMs }];
 			const target = recordingTarget(
-				response.segments
+				merged
 					.filter((segment) => segment.stream === streamId)
 					.toSorted((left, right) => left.start_time_ms - right.start_time_ms),
 				timestampMs

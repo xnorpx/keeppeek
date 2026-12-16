@@ -53,9 +53,7 @@
 	data-display-timezone-pill
 	data-display-timezone={resolved.timeZone}
 	data-display-timezone-mode={preference}
-	class="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-hairline bg-raised p-0.5 {compact
-		? 'text-2xs'
-		: 'text-2xs'}"
+	class="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-hairline bg-raised p-0.5 text-2xs"
 	role="group"
 	aria-label="Display time zone"
 >
@@ -72,9 +70,9 @@
 			<button
 				type="button"
 				data-display-timezone-mode-button={option.value}
-				class="rounded-xs px-2 font-semibold whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {compact
-					? 'h-9 text-2xs'
-					: 'h-11 min-w-11 text-2xs md:h-7 md:min-w-0'} {preference === option.value
+				class="rounded-xs px-2 text-2xs font-semibold whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none {compact
+					? 'min-h-11 min-w-11'
+					: 'h-11 min-w-11 md:h-7 md:min-w-0'} {preference === option.value
 					? 'bg-primary text-on-primary'
 					: 'text-text-muted hover:text-foreground'}"
 				aria-pressed={preference === option.value}

@@ -560,15 +560,7 @@ fn configured_site_timezone_at(
     configured: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<(String, i32)> {
-    let raw = configured?;
-    if raw.is_empty()
-        || raw.len() > MAX_TIMEZONE_NAME_BYTES
-        || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-        || raw.trim() != raw
-    {
-        return None;
-    }
-    let tz = Tz::from_str(raw).ok()?;
+    let tz = Tz::from_str(configured?).ok()?;
     let offset_seconds = now.with_timezone(&tz).offset().fix().local_minus_utc();
     Some((tz.name().to_owned(), offset_seconds))
 }

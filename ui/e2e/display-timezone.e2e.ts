@@ -234,6 +234,81 @@ test('switches UTC and Site on /events, loads evening events across UTC midnight
 	);
 });
 
+test('default today on /events follows UTC to Site at 01:00Z without locking onto tomorrow UTC date', async ({
+	page
+}) => {
+	// 2026-08-19T01:00:00Z is 2026-08-19 in UTC, but 2026-08-18 18:00 PDT in America/Los_Angeles.
+	const lateEveningNowMs = Date.parse('2026-08-19T01:00:00Z');
+	await page.setViewportSize({ width: 1440, height: 840 });
+	await page.addInitScript((nowMs) => {
+		Date.now = () => nowMs;
+	}, lateEveningNowMs);
+	await mockControlPeer(page, {
+		cameras,
+		health: {
+			system: {
+				timezone_name: 'America/Los_Angeles',
+				timezone_offset_seconds: -25_200
+			}
+		},
+		storedEvents: [
+			{
+				sourceId: 'front-door',
+				event: {
+					id: 'evt-pdt-1630',
+					source: 'camera',
+					kind: 'person',
+					start_time_ms: Date.parse('2026-08-18T23:30:00Z'), // 16:30 PDT on 2026-08-18
+					end_time_ms: Date.parse('2026-08-18T23:30:10Z'),
+					confidence: 0.91,
+					bbox: null,
+					zone: 'porch',
+					thumbnail_url: null
+				}
+			},
+			{
+				sourceId: 'front-door',
+				event: {
+					id: 'evt-pdt-1730',
+					source: 'camera',
+					kind: 'vehicle',
+					start_time_ms: Date.parse('2026-08-19T00:30:00Z'), // 17:30 PDT on 2026-08-18 / 00:30 UTC on 2026-08-19
+					end_time_ms: Date.parse('2026-08-19T00:30:10Z'),
+					confidence: 0.87,
+					bbox: null,
+					zone: 'driveway',
+					thumbnail_url: null
+				}
+			}
+		]
+	});
+
+	await page.goto('/events');
+	const dateInput = page.getByLabel('Event date');
+	const nextDayButton = page.getByRole('button', { name: 'Next day' });
+	await expect(dateInput).toHaveValue('2026-08-19');
+	await expect(nextDayButton).toBeDisabled();
+	await expect(page.locator('[data-event-card]')).toHaveCount(1);
+	await expect(page.locator('[data-event-card="front-door:evt-pdt-1730"]')).toBeVisible();
+
+	// Switching UTC -> Site shifts default today from 2026-08-19 (UTC) to 2026-08-18 (PDT) and loads both events.
+	const pill = page.locator('[data-display-timezone-pill]');
+	await pill.getByRole('button', { name: 'Site', exact: true }).click();
+	await expect(pill).toHaveAttribute('data-display-timezone', 'America/Los_Angeles');
+	await expect(dateInput).toHaveValue('2026-08-18');
+	await expect(nextDayButton).toBeDisabled();
+	await expect(page.locator('[data-event-card]')).toHaveCount(2);
+	await expect(page.locator('[data-event-card="front-door:evt-pdt-1630"]')).toBeVisible();
+	await expect(page.locator('[data-event-card="front-door:evt-pdt-1730"]')).toBeVisible();
+
+	// Cold reload in Site mode also resolves default today to 2026-08-18 without sticking on 2026-08-19.
+	await page.goto('/events');
+	await expect(pill).toHaveAttribute('data-display-timezone', 'America/Los_Angeles');
+	await expect(dateInput).toHaveValue('2026-08-18');
+	await expect(nextDayButton).toBeDisabled();
+	await expect(page.locator('[data-event-card]')).toHaveCount(2);
+});
+
 test('keeps guest /share completely isolated from operator localStorage display time zone preferences', async ({
 	page
 }) => {

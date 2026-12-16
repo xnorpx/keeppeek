@@ -303,6 +303,10 @@ describe('AppearanceSystemSection', () => {
 
 		const group = page.getByRole('group', { name: 'Display time zone' });
 		await expect.element(group).toBeVisible();
+		const optionLabels = [...group.element().querySelectorAll('button')].map((button) =>
+			button.textContent?.trim()
+		);
+		expect(optionLabels).toEqual(['UTC', 'Site', 'Browser']);
 		const utcButton = group.getByRole('button', { name: 'UTC', exact: true });
 		const siteButton = group.getByRole('button', { name: 'Site', exact: true });
 		const browserButton = group.getByRole('button', { name: 'Browser', exact: true });
@@ -340,6 +344,35 @@ describe('AppearanceSystemSection', () => {
 		const summary = fallbackView.container.querySelector('[data-display-timezone-summary]');
 		expect(summary?.textContent).toContain('UTC (site unavailable)');
 		expect(summary?.textContent).toContain('Server time zone is unavailable. Displaying UTC.');
+		await fallbackView.unmount();
 		localStorage.clear();
+	});
+
+	it('does not loop or mutate shared appearance state when rendered with divergent health timezone props', async () => {
+		localStorage.setItem('keeppeek-display-timezone', 'site');
+		try {
+			const view = await render(AppearanceSystemSection, {
+				health: makeHealth({ timezone_name: 'America/New_York' }),
+				recordingMaintenanceSupported: false,
+				timeZoneOverride: 'UTC',
+				reducedMotionOverride: false,
+				onrestart: vi.fn(),
+				oncheckupdates: vi.fn()
+			});
+			await view.rerender({
+				health: makeHealth({ timezone_name: 'America/Los_Angeles' }),
+				recordingMaintenanceSupported: false,
+				timeZoneOverride: 'UTC',
+				reducedMotionOverride: false,
+				onrestart: vi.fn(),
+				oncheckupdates: vi.fn()
+			});
+			expect(
+				view.container.querySelector('[data-display-timezone-summary]')?.textContent
+			).toContain('America/Los_Angeles');
+			await view.unmount();
+		} finally {
+			localStorage.clear();
+		}
 	});
 });

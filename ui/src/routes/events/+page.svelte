@@ -215,7 +215,7 @@
 				nowMs - filters.rangeEndMs <= 10 * 60_000)
 	);
 	let isToday = $derived(!hasExplicitRange && filters.date === currentDate);
-	let previousDayDate = $derived(shiftEventBrowserDate(filters.date, -1));
+	let previousDayDate = $derived(shiftEventBrowserDate(filters.date, -1, activeTimeZone, nowMs));
 	let canStepNextDay = $derived(!hasExplicitRange && filters.date < currentDate);
 	let convertibleCommonFilters = $derived(expressionToCommonFilters(advancedDraft, filters));
 	let visibleRecords = $derived(records.map(workflowRecord));
@@ -273,9 +273,20 @@
 			return;
 		}
 		if (previousActiveTimeZone === tz) return;
+		const prevTz = previousActiveTimeZone;
 		previousActiveTimeZone = tz;
 		untrack(() => {
-			if (!destroyed && cameras.length > 0 && !hasExplicitRange) {
+			if (destroyed || hasExplicitRange) return;
+			const referenceNowMs = Date.now();
+			nowMs = referenceNowMs;
+			if (filters.date === civilDateForTimestamp(referenceNowMs, prevTz)) {
+				const nextToday = civilDateForTimestamp(referenceNowMs, tz);
+				if (nextToday !== filters.date) {
+					filters = { ...filters, date: nextToday };
+					syncUrl('replace');
+				}
+			}
+			if (cameras.length > 0) {
 				void loadFirstPage();
 			}
 		});
@@ -1734,7 +1745,7 @@
 	}
 
 	function stepDate(deltaDays: number): void {
-		const nextDate = shiftEventBrowserDate(filters.date, deltaDays);
+		const nextDate = shiftEventBrowserDate(filters.date, deltaDays, activeTimeZone, nowMs);
 		updateFilters({
 			date: nextDate > currentDate ? currentDate : nextDate,
 			rangeStartMs: null,

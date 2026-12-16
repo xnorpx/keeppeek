@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import {
 	COLOR_SCHEME_STORAGE_KEY,
 	DISPLAY_TIMEZONE_STORAGE_KEY,
@@ -31,7 +32,6 @@ export class AppearanceState {
 	colorScheme = $state<ColorScheme>('paper');
 	timeZonePreference = $state<DisplayTimeZonePreference>(readInitialTimeZonePreference());
 	serverTimeZoneName = $state<string | null>(null);
-	serverTimeZoneOffsetSeconds = $state<number | null>(null);
 	browserTimeZone = $state<string | null>(detectBrowserTimeZone());
 	activeTimeZone = $derived<ResolvedDisplayTimeZone>(
 		resolveDisplayTimeZone(this.timeZonePreference, this.serverTimeZoneName, this.browserTimeZone)
@@ -80,16 +80,11 @@ export class AppearanceState {
 		this.#applyTimeZonePreference(preference, true);
 	}
 
-	syncServerTimeZone(
-		name: string | null | undefined,
-		offsetSeconds?: number | null | undefined
-	): void {
+	syncServerTimeZone(name: string | null | undefined): void {
 		const nextName = name?.trim() || null;
-		const nextOffset =
-			typeof offsetSeconds === 'number' && Number.isFinite(offsetSeconds) ? offsetSeconds : null;
-		if (this.serverTimeZoneName !== nextName) this.serverTimeZoneName = nextName;
-		if (this.serverTimeZoneOffsetSeconds !== nextOffset) {
-			this.serverTimeZoneOffsetSeconds = nextOffset;
+		// Untrack the read so calling syncServerTimeZone inside an $effect never subscribes to serverTimeZoneName.
+		if (untrack(() => this.serverTimeZoneName) !== nextName) {
+			this.serverTimeZoneName = nextName;
 		}
 	}
 

@@ -1902,7 +1902,6 @@ fn load_from_path(path: PathBuf) -> anyhow::Result<(Config, PathBuf)> {
         store_access_key_secret(&path, &mut secrets, cfg.access_key)?;
     }
     cfg.access.validate()?;
-    cfg.server.validate()?;
     cfg.direct_card.validate()?;
     cfg.mcp.validate()?;
     let now_unix_secs = std::time::SystemTime::now()
@@ -2488,7 +2487,6 @@ fn validated_configuration_table_with_secrets(
 ) -> anyhow::Result<Config> {
     let config = config_from_table(root, secrets)?;
     config.access.validate()?;
-    config.server.validate()?;
     crate::access::validate_configuration(root)?;
     config.direct_card.validate()?;
     config.mcp.validate()?;

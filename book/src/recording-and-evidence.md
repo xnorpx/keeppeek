@@ -76,7 +76,7 @@ Open **Timelapse** in **Keep** to inspect quiet periods via sparse sampled frame
 
 Unavailable ranges (`Missing`, `Retained`, `Privacy`, `UnsupportedCodec`, `Corrupt`, `OpenRecording`) render as explicit gap cards. KeepPeek never repeats a stale frame across a gap.
 
-Generating a timelapse MP4 (**Generate Silent MP4**) is a separate Administrator action using a capability-gated local FFmpeg worker (`libx264` / `libopenh264`, fixed safe arguments). Output is always **silent** (`-an`, never carries source audio) and is a time-compressed derivative rather than continuous source evidence. Optional timestamp overlays render in the configured site timezone. The companion SHA-256-verified JSON provenance manifest (`schema_version = 1`, **Manifest JSON**) records exact UTC source timestamps, `(recording_id, fragment_sequence, sample_ordinal)` identities, sampling settings, and omitted gap intervals. Source recordings remain read-only and immutable.
+Generating a timelapse MP4 (**Generate Silent MP4**) is a separate Administrator action using a capability-gated local FFmpeg worker (`libx264` / `libopenh264`, fixed safe arguments). Output is always **silent** (`-an`, never carries source audio) and is a time-compressed derivative rather than continuous source evidence. Optional timestamp overlays and the manifest timezone field resolve in order: camera privacy-schedule timezone, `[server].site_timezone`, then `UTC` (see [Server settings](./configuration-reference.md#server-settings)). The companion SHA-256-verified JSON provenance manifest (`schema_version = 1`, **Manifest JSON**) records exact UTC source timestamps, `(recording_id, fragment_sequence, sample_ordinal)` identities, sampling settings, and omitted gap intervals. Source recordings remain read-only and immutable.
 
 | Timelapse bound           | Limit / default                                                                              |
 | ------------------------- | -------------------------------------------------------------------------------------------- |
@@ -103,16 +103,16 @@ Use the link icon in Keep's command bar (or beside **Open at this moment** in Ev
 
 These links require server authentication and camera authorization. They are not public shares and contain no access keys, session IDs, media URLs, or file paths. Treat camera IDs and event filter context as private operational data. Inspection zoom crops are never included.
 
-| `/keep` query parameter                      | Meaning                                                                                                                        |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `camera`                                     | Server-provided camera source identifier.                                                                                      |
-| `at`                                         | Absolute Unix UTC timestamp in integer milliseconds (wins over conflicting `date` and opens the same instant in any timezone). |
-| `date`                                       | Canonical UTC `YYYY-MM-DD` derived from `at` (Keep selects the active local civil day containing `at`).                        |
-| `stream`                                     | Requested preference: `auto`, `high`, `low`, `main`, or `sub`.                                                                 |
-| `mode`                                       | Omitted for Timeline. Otherwise `stories`, `swimlanes`, `timelapse`, or `export`.                                              |
-| `event`                                      | Optional event identifier.                                                                                                     |
-| `returnTo`                                   | Optional verified local `/events` route preserving supported filters and selected event.                                       |
-| `compare`, `audio`, `rangeStart`, `rangeEnd` | Optional synchronized comparison cameras (`2`–`4`), audio camera, and marked range (`<= 2 min`).                               |
+| `/keep` query parameter                      | Meaning                                                                                                                                                                                                     |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `camera`                                     | Server-provided camera source identifier.                                                                                                                                                                   |
+| `at`                                         | Absolute Unix UTC timestamp in integer milliseconds (wins over conflicting `date` and opens the same instant in any timezone).                                                                              |
+| `date`                                       | With `at`, Keep writes the canonical UTC `YYYY-MM-DD` for portable links and opens the active civil day containing `at`. Without `at`, Keep reads and writes `date` as a civil date in the active timezone. |
+| `stream`                                     | Requested preference: `auto`, `high`, `low`, `main`, or `sub`.                                                                                                                                              |
+| `mode`                                       | Omitted for Timeline. Otherwise `stories`, `swimlanes`, `timelapse`, or `export`.                                                                                                                           |
+| `event`                                      | Optional event identifier.                                                                                                                                                                                  |
+| `returnTo`                                   | Optional verified local `/events` route preserving supported filters and selected event.                                                                                                                    |
+| `compare`, `audio`, `rangeStart`, `rangeEnd` | Optional synchronized comparison cameras (`2`–`4`), audio camera, and marked range (`<= 2 min`).                                                                                                            |
 
 KeepPeek restores playback for retained, supported media within `max(1 s, 1 source frame)`. Missing and unauthorized cameras share one unavailable-or-not-authorized message. Malformed links fail visibly instead of substituting another camera.
 

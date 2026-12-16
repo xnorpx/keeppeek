@@ -56,14 +56,6 @@
 	let updateCheckResult = $state<UpdateCheckResult | null>(null);
 	let updateCheckError = $state<string | null>(null);
 	let evidence = $derived(appearanceSystemEvidence(health));
-	$effect(() => {
-		if (health?.system) {
-			appearance.syncServerTimeZone(
-				health.system.timezone_name ?? null,
-				health.system.timezone_offset_seconds ?? null
-			);
-		}
-	});
 	let effectiveBrowserTimeZone = $derived(browserTimeZone ?? appearance.browserTimeZone);
 	let resolvedTimeZone = $derived(
 		resolveDisplayTimeZone(
@@ -76,9 +68,9 @@
 		value: DisplayTimeZonePreference;
 		label: string;
 	}> = [
+		{ value: 'utc', label: 'UTC' },
 		{ value: 'site', label: 'Site' },
-		{ value: 'browser', label: 'Browser' },
-		{ value: 'utc', label: 'UTC' }
+		{ value: 'browser', label: 'Browser' }
 	];
 
 	onMount(() => {

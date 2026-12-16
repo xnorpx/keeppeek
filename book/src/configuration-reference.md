@@ -156,15 +156,15 @@ First-run startup generates `KEEPPEEK_ACCESS_KEY` in `secrets.toml` and referenc
 
 ## Server settings
 
-**Type:** `ServerConfig` (`deny_unknown_fields`) | **Section:** `[server]` | **Ownership:** Operator | **Apply:** Restart | **Sources:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [src/health.rs](https://github.com/xnorpx/keeppeek/blob/main/src/health.rs)
+**Type:** `ServerConfig` (`deny_unknown_fields`) | **Section:** `[server]` | **Ownership:** Operator | **Apply:** Restart | **Sources:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [src/health.rs](https://github.com/xnorpx/keeppeek/blob/main/src/health.rs), [src/server/timelapse.rs](https://github.com/xnorpx/keeppeek/blob/main/src/server/timelapse.rs)
 
-`[server]` overrides the host timezone that `SystemHealth` reports for the physical recorder site. Set `site_timezone` on Docker or UTC hosts so the UI **Site** display timezone mode uses your physical location. KeepPeek keeps storage, catalog records, filenames, and wire APIs in UTC.
+`[server]` overrides the host timezone that `SystemHealth` reports for the physical recorder site. Set `site_timezone` on Docker or UTC hosts so the UI **Site** display timezone mode uses your physical location. When a camera has no privacy-schedule timezone, `[server].site_timezone` also sets the timezone for timelapse MP4 timestamp overlays and manifests. KeepPeek keeps storage, catalog records, filenames, and wire APIs in UTC.
 
 | Field           | Type             | Default | Limits and notes                                                                                                                                                                                                             |
 | --------------- | ---------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `site_timezone` | `Option<String>` | Absent  | Valid IANA timezone name, max `128` UTF-8 bytes (for example, `"America/Los_Angeles"`). KeepPeek rejects empty values, leading or trailing spaces, and control bytes. When absent, `SystemHealth` detects the host timezone. |
 
-KeepPeek omits `[server]` when `site_timezone` is absent.
+KeepPeek omits `[server]` when `site_timezone` is absent. Activity summaries configure their own separate `[analytics].timezone` default (see [Activity analytics](#activity-analytics)). Because `server` is a reserved top-level section key, rename any legacy `[server]` camera namespace before upgrading.
 
 ```toml
 [server]
