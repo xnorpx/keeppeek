@@ -15,7 +15,9 @@ WORKDIR /app
 COPY . .
 
 RUN bun install --no-save --cwd ui --registry=https://registry.npmjs.org/ \
-    && cargo build --locked --release --bin keeppeek \
+    && KEEPPEEK_UI_BUILD_DIR=/app/ui/build bun run --cwd ui build
+
+RUN KEEPPEEK_PREBUILT_UI_DIR=/app/ui/build cargo build --locked --release --bin keeppeek \
     && mkdir --parents /container-config/keeppeek
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f

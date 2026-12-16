@@ -241,7 +241,7 @@ async function runPublicDemoSelectionFlow(
 	await director.focusCamera('#free-demo-cameras', 1.45, 520);
 	await director.showLowerThird(
 		'FREE PUBLIC DEMO CAMERAS',
-		'Slovakia · UC San Diego · Western Cape · France · Wowza',
+		'Slovakia · UC San Diego · Western Cape · France',
 		6_500
 	);
 

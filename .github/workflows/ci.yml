@@ -604,8 +604,8 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
-    # ponytail: Allow 90m for Windows core (cold-cache full workspace nextest on main), 60m for macOS core, 45m for Linux core and non-Linux durable-state, and 30m for Linux durable-state.
-    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os == 'windows-latest' && 90 || (matrix.os == 'macos-latest' && 60 || 45)) || (matrix.os != 'ubuntu-latest' && 45 || 30) }}
+    # ponytail: Allow 90m for Windows core (cold-cache full workspace nextest on main), 75m for macOS core, 45m for Linux core and non-Linux durable-state, and 30m for Linux durable-state.
+    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os == 'windows-latest' && 90 || (matrix.os == 'macos-latest' && 75 || 45)) || (matrix.os != 'ubuntu-latest' && 45 || 30) }}
     strategy:
       fail-fast: false
       matrix:

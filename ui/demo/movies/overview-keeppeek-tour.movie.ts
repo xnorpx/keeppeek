@@ -398,7 +398,7 @@ export const overviewKeepPeekTourMovie: FlagshipMovieSpec = {
 		badge: 'OPEN SOURCE · AGPL-3.0 SERVER · MIT PUBLIC API',
 		title: 'Run KeepPeek locally in 60 seconds.',
 		subtitle: 'github.com/xnorpx/keeppeek',
-		footer: 'Try five built-in free public demo cameras with zero hardware setup.',
+		footer: 'Try four built-in free public demo cameras with zero hardware setup.',
 		badges: ['LINUX', 'DOCKER', 'MACOS', 'WINDOWS'],
 		durationMs: 8_600,
 		transition: 'xfade',
