@@ -57,6 +57,7 @@ Opening the link loads the isolated `/share` page. It strips the secret URL frag
 | **Tab isolation**           | A second guest tab cannot switch an existing tab to different evidence via the shared cookie.                                                                                                                                              |
 | **Usage accounting**        | First delivered media bytes durably commit `1` view (seeks in that session reuse it). Downloads count per started transfer. Page loads and failed requests consume `0` uses. Crashes count conservatively and committed uses never refund. |
 | **HTTP boundary rules**     | `/share` and `/guest/*` require HTTPS, exact configured `Host` and `Origin`, reject `Authorization` headers, and enforce bounded request sizes.                                                                                            |
+| **Timestamps and theme**    | `/share` never reads operator browser `localStorage` timezone or theme preferences. It keeps dark KeepPeek Paper and always renders timestamps with explicit `UTC` labels.                                                                 |
 
 ## Revoke, invalidation, and restart behavior
 
