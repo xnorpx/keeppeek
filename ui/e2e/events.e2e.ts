@@ -62,7 +62,7 @@ test('sends UTC range and zone filters server-side with bounded text debounce', 
 	await page.getByLabel('From (UTC)').press('Tab');
 	await page.getByLabel('To (UTC)').fill('07:00');
 	await page.getByLabel('To (UTC)').press('Tab');
-	await page.getByLabel('Zone').fill('porch');
+	await page.getByLabel('Zone', { exact: true }).fill('porch');
 	await page.getByRole('searchbox', { name: 'Search events' }).fill('p');
 	await page.getByRole('searchbox', { name: 'Search events' }).fill('pe');
 	await page.getByRole('searchbox', { name: 'Search events' }).fill('person');
